@@ -1,0 +1,384 @@
+# 14. IA nativa: um framework feito para humanos e, principalmente, para agentes
+
+> **Premissa:** a maior parte do código de projetos RoRs será escrita por agentes de IA, com humanos definindo objetivos, revisando e aprovando. O framework deve então oferecer **de fábrica** o que hoje cada time monta à mão: contexto, ferramentas (MCP), skills, agentes especializados, memória, verificação automática e guardrails. Os projetos **estendem** isso (design system, regras de negócio), mas **não precisam recriar** o básico.
+
+## 14.1 Por que agentes falham e o que o RoRs faz a respeito
+
+| Falha típica de agentes | Causa | Resposta do RoRs |
+|-------------------------|-------|------------------|
+| Inventa APIs que não existem | O framework é mais novo que o treinamento do modelo | Documentação **da versão exata** servida via MCP (`docs.search`) + `llms.txt` + diagnósticos com sugestão de correção |
+| Cada feature segue um padrão diferente | Muitos jeitos de fazer a mesma coisa | **Um jeito óbvio** por tarefa + geradores determinísticos + lint de convenções |
+| Precisa ler o projeto inteiro | Código espalhado por camadas técnicas | **Fatias verticais**: uma feature = uma pasta = um contexto pequeno. `rors ai context` monta o pacote mínimo |
+| "Funciona na minha cabeça" | Falta de verificação objetiva | `rors verify --json`: um comando, resultado estruturado e códigos de erro estáveis |
+| Atalhos inseguros (SQL concatenado, policy esquecida) | Otimiza para "passar" | O tipo impede, o `check` bloqueia, e as **zonas protegidas** exigem humano |
+| Esquece decisões entre sessões | Sem memória persistente | **Memória versionada no repositório**, com escopo, revisão humana e detecção de obsolescência |
+| Ações destrutivas | Ferramentas amplas demais | **Perfis de permissão** no MCP, produção inacessível por padrão, auditoria de toda chamada |
+| Gasta tokens com boilerplate | Escreve à mão o que um gerador faria | Geradores expostos como ferramentas MCP, com diff em modo dry-run |
+| Cada time cria dezenas de agentes e skills | Nada vem pronto | **Biblioteca oficial** de skills e papéis de agente, em formato portátil e extensível por camadas |
+
+## 14.2 Princípios de design orientado a agentes
+
+1. **Um jeito óbvio.** Para cada tarefa existe um caminho idiomático documentado, e o lint (`RORS-CONV-*`) aponta desvios. Isso vale para humanos também.
+2. **Localidade.** Tudo o que uma feature precisa está na fatia. Arquivos têm orçamento de tamanho (`[ai.budgets] max_file_lines = 400`), porque arquivos grandes degradam a precisão dos agentes.
+3. **Geradores antes de geração livre.** Código estrutural (migrations, records, actions, páginas, testes) vem de geradores determinísticos, e o agente escreve só a lógica de negócio.
+4. **Feedback rápido, estruturado e determinístico.** Todo diagnóstico tem código estável, local exato, explicação (`rors explain RORS-E0412`) e, quando possível, **correção aplicável por máquina** (`rors fix`).
+5. **Explícito > implícito.** Nada de mágica invisível. `rors explain` mostra a expansão de qualquer convenção.
+6. **Conhecimento versionado.** A documentação acompanha a versão instalada, e o agente nunca consulta a doc de outra versão.
+7. **Menor privilégio e humano no circuito** para o que é irreversível ou sensível.
+8. **Memória como código:** em arquivos no repositório, revisável em PR e com dono.
+
+## 14.3 Visão geral dos componentes
+
+```mermaid
+flowchart TB
+    subgraph DEV["Tempo de desenvolvimento: rors-ai-dev"]
+        CTX[Contexto<br/>AGENTS.md hierárquico · rors ai context]
+        MCP[Servidor MCP do projeto<br/>rors mcp]
+        SK[Skills + papéis de agente<br/>biblioteca oficial em camadas]
+        MEM[Memória do projeto<br/>decisões · convenções · glossário]
+        VER[Verificação<br/>rors verify · rors fix · impact]
+        GRD[Guardrails<br/>perfis · zonas protegidas · auditoria]
+    end
+    subgraph RUN["Tempo de execução: rors-ai"]
+        LLM[Clientes LLM multi-provedor]
+        TOOLS["Actions como ferramentas<br/>#[action(tool)]"]
+        AMCP[Servidor MCP da aplicação<br/>/mcp + OAuth 2.1]
+        RAG[RAG · Vector&lt;N&gt; · embeddings]
+        EVAL[Evals · guardrails · custos]
+    end
+    AG[Agentes: Claude Code, Codex, Copilot, Cursor, Gemini…] --> CTX & MCP & SK
+    MCP --> VER & MEM & GRD
+    USR[Usuários finais e agentes externos] --> AMCP --> TOOLS
+```
+
+## 14.4 Contexto: AGENTS.md hierárquico e sincronização multi-ferramenta
+
+### Estrutura
+
+| Arquivo | Conteúdo | Origem |
+|---------|----------|--------|
+| `AGENTS.md` (raiz) | Stack, comandos (`rors verify`, `rors test`), arquitetura PSA resumida, convenções, zonas protegidas, onde ficam as skills | **Seções geradas** (entre marcadores `<!-- rors:begin … -->`) + seções livres do time |
+| `app/src/features/<fatia>/AGENTS.md` | Propósito da fatia, nível (1–5), API pública, eventos emitidos e consumidos, invariantes de domínio, **glossário** (linguagem ubíqua), dono | Gerado do `slice.toml` + conteúdo humano |
+| `web/AGENTS.md` | Design system, componentes disponíveis, padrões de página | Gerado + extensões do time de design |
+
+`rors ai sync` mantém as seções geradas atualizadas e cria os **adaptadores** para cada ferramenta a partir dessa fonte única, sem duplicar conteúdo:
+
+| Ferramenta | Arquivos gerados |
+|------------|------------------|
+| Ferramentas que leem `AGENTS.md` nativamente | nenhum (usam a fonte) |
+| Claude Code | `CLAUDE.md` importando `@AGENTS.md`, `.claude/skills/`, `.claude/agents/`, regras de permissão (negar `.env`, `credentials/`) e registro do MCP |
+| GitHub Copilot | `.github/copilot-instructions.md` |
+| Cursor | `.cursor/rules/*.mdc` |
+| Outras | Adaptadores plugáveis (`rors ai adapters add <nome>`), porque os formatos evoluem |
+
+`rors verify` detecta **deriva**: se o `slice.toml` mudou e o `AGENTS.md` da fatia não foi ressincronizado, gera o aviso `RORS-AI-010`.
+
+### Pacote de contexto sob demanda
+
+```bash
+rors ai context "adicionar cupom de desconto no checkout" --budget 30k
+```
+
+O comando seleciona as fatias relevantes (por glossário, rotas e símbolos), o subconjunto do schema, as rotas, os contratos, as memórias aplicáveis e as skills sugeridas, e entrega um pacote dentro do orçamento de tokens. O mesmo recurso está disponível como ferramenta MCP (`context.pack`).
+
+## 14.5 Servidor MCP do projeto (`rors mcp`)
+
+Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para qualquer agente compatível. Ele roda via stdio (local) ou HTTP com streaming (ambientes remotos e agentes em nuvem).
+
+### Ferramentas
+
+| Categoria | Ferramenta | Efeito | Perfil mínimo |
+|-----------|-----------|--------|---------------|
+| **Conhecimento** | `docs.search`, `docs.get` | Documentação da versão instalada do RoRs e das crates principais | `read` |
+| | `conventions.get` | Convenções do projeto (rors.toml + AGENTS.md) | `read` |
+| | `explain` | Expansão de action, model, macro ou código de erro | `read` |
+| | `routes.list`, `schema.get`, `contracts.get`, `slice.describe` | Estrutura do projeto em JSON | `read` |
+| | `context.pack` | Pacote de contexto para uma tarefa | `read` |
+| **Geração** | `generate` | Qualquer gerador. **Dry-run por padrão** (retorna o diff), `apply: true` para gravar | `develop` |
+| | `migration.plan` | Planeja expand/contract para uma mudança de schema | `read` |
+| **Verificação** | `verify` | Gate completo (§14.7), com resultado estruturado | `read` |
+| | `check`, `lint`, `test.run` (com filtro e `impacted_only`) | Verificações parciais e rápidas | `read` |
+| | `impact` | Arquivos alterados → fatias, rotas e testes afetados | `read` |
+| | `fix` | Aplica correções automáticas de diagnósticos | `develop` |
+| **Runtime de dev** | `logs.tail`, `traces.search`, `requests.recent`, `n_plus_one.list`, `jobs.status`, `mail.preview` | Evidência real do app rodando em dev | `read` |
+| | `db.query` | SQL **somente leitura** no banco de **dev/test**, com limite de linhas e mascaramento de PII | `develop` |
+| | `db.migrate`, `db.reset` | Só no banco de dev. `reset` exige confirmação | `develop` |
+| **Memória** | `memory.search`, `memory.propose` | Consulta e propõe memórias (§14.8) | `read` / `develop` |
+| **Nunca expostas** | deploy, credenciais, banco de produção, `git push` | — | — |
+
+### Recursos e prompts MCP
+
+- **Recursos:** `rors://schema`, `rors://routes`, `rors://slices/{nome}`, `rors://conventions`, `rors://decisions/{id}`, `rors://errors/{código}`.
+- **Prompts:** `/rors-feature`, `/rors-fix-test`, `/rors-review`, `/rors-migration`, que funcionam como atalhos para as skills correspondentes.
+
+### Exemplo de resposta estruturada
+
+```json
+{
+  "tool": "verify",
+  "status": "failed",
+  "summary": { "errors": 1, "warnings": 1, "tests": { "run": 42, "failed": 0 } },
+  "diagnostics": [
+    {
+      "code": "RORS-SEC-020",
+      "severity": "error",
+      "message": "Action de comando sem autorização",
+      "file": "app/src/features/orders/actions/apply_coupon.rs",
+      "line": 12,
+      "explain": "rors://errors/RORS-SEC-020",
+      "fix": { "kind": "insert", "line": 18, "text": "    authorize!(user, OrderPolicy::update, &order)?;", "applicable": "with_review" }
+    },
+    {
+      "code": "RORS-PERF-003",
+      "severity": "warning",
+      "message": "Query sem limite em tabela marcada como `large` (orders)",
+      "file": "app/src/features/orders/actions/list_coupons.rs",
+      "line": 9
+    }
+  ]
+}
+```
+
+## 14.6 Skills e papéis de agente prontos
+
+### Biblioteca oficial de skills
+
+As skills seguem o formato aberto **Agent Skills** (pasta com `SKILL.md` + scripts e referências) e vêm instaladas com o framework, versionadas junto com ele:
+
+| Skill | Quando o agente usa | O que ela orienta |
+|-------|---------------------|-------------------|
+| `rors-feature` | Nova funcionalidade | Planejar a fatia (nível 1 a 5) → geradores → domínio → policy → testes → `verify` |
+| `rors-crud` | Cadastro simples | `scaffold` com os campos certos, sem abstrações desnecessárias |
+| `rors-api` | Endpoint para terceiros | `generate api`, versionamento, OpenAPI, testes de contrato |
+| `rors-migration` | Mudança de schema | Expand/contract, lint, data migration em lotes |
+| `rors-auth-policy` | Login, papéis, permissões | RBAC/ABAC, testes de matriz de autorização (zona protegida) |
+| `rors-job` | Processamento assíncrono | Idempotência, retries, enfileiramento transacional |
+| `rors-realtime` | Atualização ao vivo | SSE vs. Cable, canais tipados, autorização no `join` |
+| `rors-page` | Tela nova | Página Bridge, props tipadas, componentes do design system do projeto |
+| `rors-debug` | Teste falhando ou bug | Reproduzir → `traces.search`/`logs.tail` → hipótese → teste de regressão → correção |
+| `rors-performance` | Lentidão | N+1, `explain`, índices, cache, orçamento de bundle |
+| `rors-security-review` | Antes do PR | Checklist ASVS, `check security/authz/crypto`, segredos |
+| `rors-i18n` | Textos novos | Chaves Fluent, pluralização, todos os locales |
+| `rors-observability` | Nova métrica ou alerta | `#[metric]`, SLOs, dashboards |
+| `rors-pqc` | Criptografia | Perfis, `rors crypto audit/migrate` |
+| `rors-upgrade` | Atualizar o framework | `rors upgrade` + codemods + verificação |
+| `rors-ai-feature` | Feature com LLM no app | `rors-ai`, tools, evals, guardrails de custo e PII |
+
+### Papéis de agente (subagentes)
+
+| Papel | Responsabilidade | Ferramentas MCP liberadas |
+|-------|------------------|---------------------------|
+| `planner` | Quebra a tarefa, escolhe fatias e nível, identifica zonas protegidas | Conhecimento, `context.pack`, `memory.search` |
+| `implementer` | Escreve o código usando geradores e skills | Todas de `develop` |
+| `test-writer` | Testes de domínio, action, policy e contrato | `generate`, `test.run`, `impact` |
+| `reviewer` | Revisão de código e de convenções, independente do implementer | Somente leitura + `verify` |
+| `security-auditor` | Revisão de segurança e criptografia | Somente leitura + `check security/authz/crypto` |
+| `migration-guardian` | Avalia risco de migrations e planeja expand/contract | `migration.plan`, `schema.get`, `db.query` |
+
+### Personalização em camadas
+
+```text
+framework (rors)            → skills e agentes oficiais
+  └─ organização            → `rors add @acme/ai-standards` (padrões corporativos, compliance)
+       └─ projeto           → .rors/ai/skills/, .rors/ai/agents/
+            └─ fatia        → app/src/features/<fatia>/.ai/ (regras locais)
+```
+
+- **Precedência:** o nível mais específico vence. Uma skill do projeto com o mesmo nome **substitui** a oficial, e com `extends = "rors-page"` ela **complementa**.
+- **Exemplo de design:** o time cria `.rors/ai/skills/design-system/SKILL.md` com tokens, componentes permitidos, regras de acessibilidade e referência ao Figma, e declara `extends = "rors-page"`. Todas as páginas geradas por agentes passam a seguir o design system, sem criar um agente novo.
+- `rors ai skills list` mostra a árvore efetiva e a origem de cada skill.
+
+## 14.7 Verificação, qualidade e aprovação humana
+
+### `rors verify`: a definição de pronto
+
+Um único comando, usado por humanos, agentes e CI, com saída `--json`:
+
+| Etapa | Conteúdo | Falha bloqueia? |
+|-------|----------|-----------------|
+| Formatação | `rustfmt`, `prettier` | Sim (corrigível por `rors fix`) |
+| Lint | `clippy` + lints do RoRs (convenções, performance, segurança) | Sim para `error` |
+| Checks | Tipos, rotas, SQL, I18n, boundaries, authz, crypto, providers | Sim |
+| Testes | Impactados pelo diff (`--all` no CI) | Sim |
+| Frontend | `tsc --noEmit`, ESLint, orçamento de bundle | Sim |
+| Migrations | Lint de segurança e reversibilidade | Sim |
+| Cobertura do diff | Linhas novas cobertas ≥ limiar (`[ai.quality] diff_coverage = 80`) | Configurável |
+| Orçamentos | Tamanho de arquivo e complexidade ciclomática | Aviso |
+| Contexto | Deriva entre `slice.toml` e `AGENTS.md` | Aviso |
+| Zonas protegidas | Alteração sem aprovação humana registrada | Sim |
+
+**Velocidade é requisito.** `rors verify` usa o grafo de impacto para rodar só o necessário e cacheia resultados por hash de conteúdo. O alvo é um ciclo de poucos segundos em fatias pequenas, porque agentes iteram dezenas de vezes por tarefa.
+
+### Zonas protegidas e aprovação humana
+
+```toml
+# rors.toml
+[ai.protected]
+paths = [
+  "app/src/features/accounts/**",       # autenticação
+  "**/policies.rs",                     # autorização
+  "config/security.toml",               # criptografia, CSP, rate limit
+  "config/deploy.toml",
+  "config/credentials/**",
+]
+patterns = ["sql_unsafe!", "#[csrf(skip", "#[public]", "drop_table", "remove_column"]
+```
+
+- O agente **pode propor** (diff via `generate` em dry-run ou edição local), mas o `rors verify` falha com `RORS-AI-001` até existir aprovação humana. A aprovação é feita por revisão obrigatória no PR (`CODEOWNERS` gerado) e/ou pelo trailer `Approved-By:` validado no CI.
+- O MCP recusa `apply: true` em geradores que tocam zonas protegidas quando o perfil é `develop`.
+
+### Perfis de permissão
+
+```toml
+[ai.permissions]
+default = "develop"             # read | develop | maintain
+maintain_requires = "human"     # atualizar dependências exige aprovação explícita
+never = ["production", "credentials", "deploy", "git.push"]
+```
+
+### Proveniência e auditoria
+
+- Toda chamada MCP vai para `.rors/ai/audit.jsonl` (ferramenta, argumentos sem segredos, resultado, agente, timestamp).
+- Commits feitos por agentes carregam trailers (`Co-Authored-By`, `AI-Session`). `rors ai report` resume o que foi gerado por IA, revisado e aprovado por humanos, o que ajuda em compliance.
+- **Injeção de prompt:** saídas de ferramentas com conteúdo de dados (logs, linhas do banco, e-mails capturados) vêm marcadas como `untrusted_data`, e as skills oficiais instruem o agente a tratá-las como dados, nunca como instruções.
+
+## 14.8 Memória
+
+"Memória" tem dois sentidos no RoRs, e ambos são tratados.
+
+### A) Memória dos agentes sobre o projeto
+
+**Problema:** cada sessão de agente começa do zero. Sem memória, decisões são refeitas e erros se repetem. Com memória sem controle, informações desatualizadas viram verdades.
+
+| Tipo | Local | Exemplo |
+|------|-------|---------|
+| **Decisão (ADR)** | `docs/decisions/NNNN-titulo.md` | "Usamos Cedar para ABAC de reembolso porque…" |
+| **Convenção** | `.rors/ai/memory/conventions/*.md` | "Valores monetários sempre em `Money`, nunca `f64`" |
+| **Armadilha** | `.rors/ai/memory/gotchas/*.md` | "O gateway X retorna 200 com erro no corpo. Verificar `status`" |
+| **Glossário** | `AGENTS.md` de cada fatia | "Pedido ≠ Carrinho: o pedido só existe após o pagamento" |
+
+```markdown
+---
+id: gotcha-0007
+type: gotcha
+scope: slice:orders
+refs: [app/src/infra/payments/stripe.rs, "fn capture_payment"]
+verified_at: 2026-12-05
+verified_commit: 3f2a9c1
+author: agent:implementer (aprovado por @tech-lead)
+---
+A captura do Stripe pode retornar `requires_action` em cartões 3DS. Não tratar como erro:
+enfileirar `AwaitCustomerAction` e notificar via OrderChannel.
+```
+
+- **Escrita controlada:** agentes usam `memory.propose`, que cria o arquivo **no diff**. A memória só passa a valer após revisão no PR, e humanos podem editá-la como qualquer código.
+- **Escopo:** `project`, `slice:<nome>` ou `path:<glob>`. O `context.pack` só inclui memórias do escopo da tarefa, economizando tokens.
+- **Detecção de obsolescência:** `rors ai memory check` (parte do `verify`) verifica se os `refs` ainda existem. Se o arquivo ou símbolo sumiu, a memória é marcada como `stale` e sai do contexto até ser revisada.
+- **Consolidação:** `rors ai memory compact` sugere a fusão de duplicatas e a remoção de memórias antigas, também via PR.
+- **Busca:** índice local (BM25) sem dependências externas, com embeddings opcionais.
+
+### B) Controle de memória em tempo de execução
+
+O Rust já garante segurança de memória. O RoRs adiciona **controle de consumo**, essencial quando código gerado por IA pode carregar uma tabela inteira em memória sem perceber:
+
+| Mecanismo | Detalhe |
+|-----------|---------|
+| Tabelas marcadas `large` | `#[record(large)]`: `.all()` sem limite gera erro em dev e `RORS-PERF-003` no check. O framework sugere `.stream()` ou `.find_in_batches()` |
+| Limites por padrão | Body, multipart, buffers de WebSocket e filas por conexão, todos limitados |
+| Streaming | Respostas grandes, exportações e uploads trafegam como streams, com memória constante |
+| Consciência de cgroup | No boot, o RoRs lê o limite de memória do container e dimensiona pools, caches e concorrência de jobs |
+| Métricas do alocador | jemalloc/mimalloc com estatísticas exportadas e alerta de crescimento contínuo (suspeita de vazamento lógico) |
+| Testes | `rors test --mem-profile` aponta os maiores alocadores por teste |
+
+### C) Memória em features de IA da aplicação
+
+Para apps que têm assistentes ou agentes próprios, o `rors-ai` oferece um **store de conversas** com isolamento por usuário e tenant, sumarização automática, memória vetorial (pgvector) e **políticas de retenção e exclusão** (LGPD/GDPR: `rors-ai` responde a pedidos de exclusão de dados do titular).
+
+## 14.9 IA em tempo de execução: `rors-ai`
+
+| Recurso | Design |
+|---------|--------|
+| **Provedores** | Interface única para Anthropic, OpenAI, Google, Azure OpenAI, Bedrock, Vertex e modelos locais (Ollama/vLLM). Troca por configuração, com fallback entre provedores |
+| **Saída estruturada** | `ctx.ai().generate::<ProductDescription>(prompt)`: o JSON Schema vem do tipo `Contract` e a resposta é validada e desserializada |
+| **Ferramentas** | `#[action(tool)]` expõe uma action **existente** como ferramenta de LLM **e** do MCP, com a mesma validação, a mesma policy e a mesma auditoria. Uma única fonte de verdade |
+| **Confirmação humana** | `#[action(tool, confirm)]`: comandos sensíveis pedem confirmação do usuário antes de executar |
+| **Servidor MCP da aplicação** | `r.mcp("/mcp", …)` expõe as ferramentas aos usuários finais e aos agentes deles, com autorização **OAuth 2.1** via `rors-identity` |
+| **Loop de agente** | `Agent::new(model).tools(…).max_steps(10).budget(Usd(0.50))`, com limites de passos, tokens e custo |
+| **RAG** | Tipo de coluna `Vector<N>` (pgvector no PostgreSQL, adaptadores para outros stores), `#[derive(Embeddable)]`, indexação por job e busca híbrida (vetorial + texto) |
+| **Prompts** | Arquivos versionados em `prompts/` com template Askama e tipos verificados |
+| **Evals** | `rors ai eval`: datasets em `evals/`, avaliadores (exatos, por regra, LLM-as-judge) e execução no CI com regressão bloqueante |
+| **Guardrails** | Redação de PII antes do envio, validação de saída, limites de custo por usuário e tenant, cache de respostas e de prompt |
+| **Observabilidade** | Convenções GenAI do OpenTelemetry: tokens, custo, latência e ferramentas chamadas (ver [Observabilidade](10-observabilidade.md)) |
+
+```rust
+#[action(POST "/orders/{id}/refund", name = "orders.refund", tool(description = "Reembolsa um pedido pago"), confirm)]
+pub async fn refund_order(ctx: Ctx, user: Current<User>, order: Load<Order>, Json(input): Json<RefundForm>) -> Result<Json<RefundResult>> {
+    authorize!(user, OrderPolicy::refund, &order)?;   // a mesma regra vale para humano, UI e agente
+    // …
+}
+```
+
+## 14.10 Fluxo típico de um agente em um projeto RoRs
+
+```mermaid
+sequenceDiagram
+    participant H as Humano
+    participant A as Agente
+    participant M as rors mcp
+    H->>A: "Adicionar cupons de desconto no checkout"
+    A->>M: context.pack + memory.search("cupom", "checkout")
+    M-->>A: fatia orders (nível 4), schema, eventos, glossário, 2 memórias
+    A->>M: generate slice coupons + model Coupon (dry-run)
+    M-->>A: diff proposto
+    A->>M: generate (apply) → escreve domínio + policy + testes
+    A->>M: verify (impacted)
+    M-->>A: RORS-SEC-020 em apply_coupon.rs:12 + fix sugerido
+    A->>M: fix → verify
+    M-->>A: ✅ tudo verde · zona protegida? não
+    A->>M: memory.propose("Cupons não acumulam com promoção de frete")
+    A->>H: PR com resumo, diff, resultado do verify e memória proposta
+    H->>H: revisa e aprova
+```
+
+## 14.11 RoRs-Bench: produtividade com IA como métrica do framework
+
+Para garantir que o RoRs continue "fácil para agentes", o projeto mantém o **RoRs-Bench**: um conjunto de tarefas reais (criar feature, corrigir bug, adicionar endpoint, migração com renomeação, otimizar N+1) executadas com vários agentes a cada release.
+
+| Métrica | Significado |
+|---------|-------------|
+| Taxa de sucesso | Tarefa concluída com `rors verify` verde e testes ocultos aprovados |
+| Verify na primeira tentativa | Qualidade do contexto e das skills |
+| Tokens e tempo por tarefa | Eficiência das ferramentas e dos geradores |
+| Violações de zona protegida | Eficácia dos guardrails |
+
+Uma mudança no framework que piora o RoRs-Bench é tratada como **regressão**, do mesmo jeito que uma queda de performance.
+
+## 14.12 Configuração (`rors.toml`)
+
+```toml
+[ai]
+enabled = true
+adapters = ["agents-md", "claude", "copilot", "cursor"]
+mcp = { transport = ["stdio", "http"], audit = true }
+
+[ai.budgets]
+max_file_lines = 400
+max_fn_lines = 60
+context_default_tokens = 30000
+
+[ai.quality]
+diff_coverage = 80
+require_tests_for = ["command", "policy", "domain"]
+
+[ai.permissions]
+default = "develop"
+never = ["production", "credentials", "deploy", "git.push"]
+
+[ai.protected]
+paths = ["app/src/features/accounts/**", "**/policies.rs", "config/security.toml", "config/deploy.toml"]
+patterns = ["sql_unsafe!", "#[csrf(skip", "#[public]", "drop_table", "remove_column"]
+
+[ai.memory]
+dirs = [".rors/ai/memory", "docs/decisions"]
+stale_check = true
+```

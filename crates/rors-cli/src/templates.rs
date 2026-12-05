@@ -1,0 +1,218 @@
+//! Templates dos geradores. Marcadores: `__NAME__` (nome do crate em snake_case),
+//! `__TITLE__` (nome legível), `__PRESET__`, `__RORS_DEP__`, `__VERSION__`,
+//! `__SLICE__`, `__FN__`, `__METHOD__`, `__PATH__`, `__ROUTE_NAME__`.
+
+pub const CARGO_TOML: &str = r#"[package]
+name = "__NAME__"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Cada projeto RoRs é a raiz do próprio workspace (fatias podem virar crates em crates/).
+[workspace]
+
+[dependencies]
+__RORS_DEP__
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+linker_messages = "allow"
+"#;
+
+pub const RORS_TOML: &str = r#"# Configuração do projeto Rust on Rails.
+# Tudo tem um padrão: só declare o que quiser mudar.
+# Veja a origem de qualquer valor com: rors config show <chave> --origin
+# Documentação de uma chave:            rors config explain <chave>
+
+[app]
+name = "__NAME__"
+rors = "__VERSION__"
+defaults_version = "__VERSION__"
+preset = "__PRESET__"
+
+[server]
+port = 3000
+
+# Configuração da própria aplicação: lida e validada no boot com `.settings::<Settings>()`.
+[settings]
+title = "__TITLE__"
+"#;
+
+pub const CONFIG_DEFAULT: &str = r#"# Valores comuns a todos os ambientes (sobrescrevem o rors.toml).
+"#;
+
+pub const CONFIG_DEVELOPMENT: &str = r#"[log]
+level = "info,__NAME__=debug"
+format = "pretty"
+"#;
+
+pub const CONFIG_TEST: &str = r#"[log]
+level = "warn"
+"#;
+
+pub const CONFIG_PRODUCTION: &str = r#"[server]
+host = "0.0.0.0"
+
+[log]
+level = "info"
+format = "json"
+"#;
+
+pub const MAIN_RS: &str = r#"#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    rors::run(__NAME__::app()).await
+}
+"#;
+
+pub const LIB_RS: &str = r#"//! Composição da aplicação __TITLE__.
+
+pub mod features;
+
+use serde::Deserialize;
+
+/// Configuração da aplicação, lida de `[settings]` e validada no boot.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub title: String,
+}
+
+/// As actions das fatias são descobertas automaticamente; serviços (ports → adapters)
+/// são registrados aqui com `.provide::<dyn Porta>(Arc::new(Adaptador))`.
+pub fn app() -> rors::AppBuilder {
+    rors::App::builder()
+        .root(rors::project_root!())
+        .settings::<Settings>()
+}
+"#;
+
+pub const FEATURES_MOD_RS: &str = r#"//! Fatias verticais: uma pasta por funcionalidade.
+
+pub mod home;
+"#;
+
+pub const SLICE_MOD_RS: &str = r#"//! Fatia `__SLICE__`.
+
+mod actions;
+"#;
+
+pub const HOME_ACTIONS_RS: &str = r#"use rors::prelude::*;
+
+use crate::Settings;
+
+#[action(GET "/", name = "home.index")]
+pub async fn index(ctx: Ctx) -> Html<String> {
+    let settings = ctx.get::<Settings>();
+    Html(format!(
+        "<h1>{}</h1><p>Rust on Rails está funcionando no ambiente <code>{}</code>.</p>",
+        settings.title,
+        ctx.env()
+    ))
+}
+"#;
+
+pub const SLICE_ACTIONS_RS: &str = r#"use rors::prelude::*;
+
+#[action(GET "/__SLICE_PATH__", name = "__SLICE__.index")]
+pub async fn index(ctx: Ctx) -> Result<Json<Vec<String>>> {
+    let _ = ctx;
+    Ok(Json(Vec::new()))
+}
+"#;
+
+pub const ACTION_STUB: &str = r#"
+#[action(__METHOD__ "__PATH__", name = "__ROUTE_NAME__")]
+pub async fn __FN__(ctx: Ctx) -> Result<Json<()>> {
+    let _ = ctx;
+    Err(AppError::new(
+        StatusCode::NOT_IMPLEMENTED,
+        "RORS-GEN-501",
+        "Action gerada por `rors generate action` e ainda não implementada.",
+    ))
+}
+"#;
+
+pub const SMOKE_TEST_RS: &str = r#"use rors::axum::http::StatusCode;
+use rors::testing::TestApp;
+
+#[tokio::test]
+async fn health_check_responds() {
+    let app = TestApp::new(__NAME__::app());
+    app.get("/up").await.assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn home_page_renders() {
+    let app = TestApp::new(__NAME__::app());
+    let res = app.get("/").await.assert_status(StatusCode::OK);
+    assert!(res.text().contains("__TITLE__"));
+}
+"#;
+
+pub const SLICE_TEST_RS: &str = r#"use rors::axum::http::StatusCode;
+use rors::testing::TestApp;
+
+#[tokio::test]
+async fn __SLICE___index_responds() {
+    let app = TestApp::new(__NAME__::app());
+    app.get("/__SLICE_PATH__").await.assert_status(StatusCode::OK);
+}
+"#;
+
+pub const GITIGNORE: &str = "/target\n.env\nconfig/credentials/*.key\n.rors/ai/audit.jsonl\n";
+
+pub const CLAUDE_MD: &str = "@AGENTS.md\n";
+
+pub const README_MD: &str = r#"# __TITLE__
+
+Aplicação criada com [Rust on Rails](https://github.com/rust-on-rails/rors) (preset `__PRESET__`).
+
+```bash
+rors server          # sobe em http://localhost:3000
+rors routes          # lista as rotas
+rors verify          # formatação, lint, testes e configuração
+```
+"#;
+
+pub const AGENTS_MD: &str = r#"# __TITLE__: guia para agentes e humanos
+
+Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
+
+## Comandos
+
+| Objetivo | Comando |
+|----------|---------|
+| Subir o servidor | `rors server` |
+| Listar rotas | `rors routes` (`--json` para máquinas) |
+| Ver configuração efetiva e origem | `rors config show [chave] --origin` |
+| Documentação de uma chave | `rors config explain <chave>` |
+| Nova fatia | `rors generate slice <nome>` |
+| Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
+| **Definição de pronto** | `rors verify` (`--json` para resultado estruturado) |
+
+## Arquitetura
+
+- **Fatias verticais** em `src/features/<fatia>/`: tudo de uma funcionalidade fica junto.
+- **Actions** são funções `async` com `#[action(MÉTODO "/path", name = "recurso.acao")]`. Não existem controllers.
+  A rota é registrada automaticamente; não edite nenhuma tabela de rotas.
+- GET/HEAD são *queries* (sem efeitos colaterais); os demais métodos são *commands*.
+- Erros: retorne `rors::Result<T>`; use `AppError::not_found(..)`, `Validation::new().check(..).finish()?`.
+  As respostas de erro saem em `application/problem+json` com código estável (`RORS-...`).
+- Regras de negócio puras ficam em `domain.rs` da fatia (sem I/O). Integrações externas ficam atrás de
+  uma `trait` (porta) registrada em `src/lib.rs` com `.provide::<dyn Porta>(...)`.
+- Configuração: `rors.toml` → `config/default.toml` → `config/<env>.toml` → `RORS__SECAO__CHAVE` → linha de comando.
+  Chaves desconhecidas são erro. A configuração da aplicação fica em `[settings]` (struct `Settings`).
+
+## Regras
+
+1. Antes de concluir qualquer tarefa, rode `rors verify` e só termine com tudo verde.
+2. Prefira os geradores (`rors generate ...`) a escrever estrutura à mão.
+3. Toda action de comando nova precisa de teste em `tests/`.
+4. Não use `unsafe` (proibido pelo lint do projeto).
+5. Nunca leia nem exiba `config/credentials/*.key` ou `.env`.
+"#;

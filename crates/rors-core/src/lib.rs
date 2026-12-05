@@ -1,0 +1,13 @@
+//! Núcleo do Rust on Rails: configuração em camadas com origem rastreável, contexto da
+//! aplicação e registro de serviços.
+
+pub mod config;
+mod ctx;
+pub mod duration;
+
+pub use config::{Config, ConfigError, ConfigLoader, FrameworkConfig, LogFormat, Source};
+pub use ctx::{Ctx, Services};
+pub use duration::HumanDuration;
+
+/// Versão dos padrões do framework definidos por esta versão do crate.
+pub const DEFAULTS_VERSION: &str = "0.1";

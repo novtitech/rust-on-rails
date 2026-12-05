@@ -1,0 +1,167 @@
+# 10. Observabilidade
+
+## 10.1 Princípios
+
+1. **Instrumentação zero-config.** Toda action, query, job, e-mail, evento, mensagem de canal, chamada HTTP de saída e chamada a LLM gera um span, métricas e logs correlacionados, **sem código do usuário**.
+2. **OpenTelemetry como padrão único.** O framework não tem formato proprietário: traces, métricas e logs saem via OTLP para qualquer backend.
+3. **Correlação total.** `trace_id` presente em logs, exemplars de métricas, páginas de erro, e-mails de alerta, jobs e eventos (propagado pelo outbox).
+4. **Custo controlado.** Amostragem, limites de cardinalidade e filtros de dados sensíveis vêm configurados.
+
+```mermaid
+flowchart LR
+    APP[App RoRs<br/>tracing + opentelemetry] -- OTLP --> COL[OpenTelemetry Collector]
+    APP -- /metrics --> PROM[(Prometheus)]
+    COL --> TEMPO[(Tempo / Jaeger)]
+    COL --> LOKI[(Loki / Elastic)]
+    COL --> PROM
+    COL --> VENDOR[(Datadog · New Relic · Honeycomb · Azure Monitor · Cloud Trace · X-Ray)]
+    PROM & TEMPO & LOKI --> GRAF[Grafana<br/>dashboards + alertas gerados]
+```
+
+## 10.2 Logging estruturado
+
+**Base:** `tracing` + `tracing-subscriber`. Os logs são **eventos dentro de spans**, então herdam o contexto (request, usuário, tenant, trace) automaticamente.
+
+| Ambiente | Formato | Exemplo |
+|----------|---------|---------|
+| development | Legível, colorido, com árvore de spans | `GET /products 200 4.1ms · db=2q/1.3ms` |
+| production | **JSON** (uma linha por evento), compatível com o modelo de dados de logs do OTel | ver abaixo |
+
+```json
+{"ts":"2026-12-05T12:01:03.412Z","level":"INFO","msg":"request completed",
+ "service":"ecommerce","version":"1.4.2","env":"production","role":"web",
+ "trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7",
+ "http.method":"POST","http.route":"/products","http.status":303,"duration_ms":12.4,
+ "action":"catalog::create_product","user.id":"u_01J…","tenant.id":"t_01J…",
+ "db.queries":3,"db.duration_ms":4.2}
+```
+
+```rust
+// logs de domínio: campos tipados, sem interpolação de string
+info!(order_id = %order.id, total = %order.total, "order placed");
+```
+
+**Proteções:**
+- **Redação:** campos configurados (`password`, `token`, `authorization`, `cpf`, `card_number`…) e tipos marcados com `#[sensitive]` são substituídos por `[FILTERED]` **no tipo**: o `Debug` gerado já omite o valor.
+- **Amostragem de logs** de alto volume (`debug` amostrado em produção) e limite de taxa por callsite para evitar tempestades de logs.
+- **Nível dinâmico:** `rors ops log-level catalog=debug --for 10m` altera o filtro em tempo de execução, sem restart, com expiração automática.
+
+## 10.3 Métricas
+
+**Base:** `opentelemetry` metrics com exportação OTLP **e** endpoint Prometheus (`/metrics`, protegido por token ou rede interna). As métricas seguem as **convenções semânticas do OpenTelemetry** (HTTP, DB, messaging, GenAI) e, quando o tipo existe, as de runtime.
+
+| Grupo | Métricas padrão (exemplos) | Método |
+|-------|----------------------------|--------|
+| HTTP | `http.server.request.duration` (histograma), `http.server.active_requests` | RED |
+| Banco | `db.client.operation.duration`, `db.client.connection.count{state}`, `db.client.connection.wait_time`, `rors_db_n_plus_one_total` | RED + USE |
+| Jobs | `rors_jobs_enqueued_total`, `rors_jobs_duration`, `rors_jobs_failed_total`, `rors_jobs_queue_latency` (tempo na fila), `rors_jobs_queue_depth` | RED + saturação |
+| Outbox / eventos | `rors_outbox_pending`, `rors_outbox_dispatch_lag`, `rors_events_handled_total` | Saturação |
+| Cable / SSE | `rors_cable_connections`, `rors_cable_messages_total`, `rors_cable_dropped_slow_clients_total` | USE |
+| Runtime | Tarefas Tokio ativas, latência do scheduler (`tokio-metrics`), memória do alocador, uso de CPU | USE |
+| Cache | `rors_cache_hits_total`, `rors_cache_misses_total` | Eficiência |
+| IA | `gen_ai.client.token.usage`, `gen_ai.client.operation.duration`, custo estimado por modelo | Custo |
+| Negócio | `#[metric]` em eventos de domínio: `orders_placed_total{payment_method}` | Personalizado |
+
+**Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
+
+**Exemplars:** histogramas carregam `trace_id`, e no Grafana o clique em um pico de latência leva direto ao trace.
+
+## 10.4 Tracing
+
+| Span automático | Atributos principais |
+|-----------------|----------------------|
+| Requisição HTTP | `http.route`, `http.request.method`, `http.response.status_code`, `user.id`, `tenant.id` |
+| Action | `rors.action`, `rors.slice`, `rors.kind` (command/query) |
+| Policy | `rors.policy`, `rors.decision`, `rors.reason` |
+| Query SQL | `db.system`, `db.operation.name`, `db.query.text` (**parametrizada**, sem valores), `db.collection.name`, linhas retornadas |
+| Transação | duração, eventos emitidos, jobs enfileirados |
+| Job | `messaging.*` com **link** para o trace que o enfileirou (via metadados do outbox) |
+| Evento de domínio | Assinante, latência entre emissão e processamento |
+| HTTP de saída | Propagação de `traceparent` para serviços externos |
+| Render SSR | Tempo do isolate, tamanho do HTML |
+| LLM e ferramentas | `gen_ai.*` (modelo, tokens, ferramentas chamadas) |
+
+- **Propagação:** W3C Trace Context e Baggage na entrada e na saída (HTTP, brokers de mensagens, jobs).
+- **Amostragem:** *parent-based* + taxa configurável, com **tail sampling** recomendado no Collector (manter 100% dos erros e das requisições lentas).
+- **Spans manuais:** `#[instrument]` (do `tracing`) funciona normalmente. `rors::span!("pricing.calculate")` é um atalho.
+
+## 10.5 OpenTelemetry
+
+```toml
+# config/telemetry.toml
+[otel]
+enabled = true
+endpoint = "${OTEL_EXPORTER_OTLP_ENDPOINT}"   # padrão: http://localhost:4317
+protocol = "grpc"                              # ou "http/protobuf"
+service_name = "ecommerce"
+resource = { "deployment.environment" = "production", "service.version" = "${RORS_VERSION}" }
+
+[otel.traces]
+sampler = "parentbased_traceidratio"
+ratio = 0.1
+
+[otel.logs]
+export = true          # logs também via OTLP, além do stdout
+
+[otel.metrics]
+interval = "15s"
+prometheus = { enabled = true, path = "/metrics" }
+```
+
+- As variáveis padrão `OTEL_*` são respeitadas e têm precedência, o que facilita a integração com operadores Kubernetes e agentes de nuvem.
+- `rors deploy` injeta `service.version`, `service.instance.id`, `k8s.*` e `cloud.*` automaticamente.
+- `rors g otel-collector` gera um `otel-collector.yaml` com tail sampling, redação e exportadores para os backends escolhidos.
+
+## 10.6 Prometheus
+
+- Endpoint `/metrics` em formato texto Prometheus/OpenMetrics, com exemplars.
+- `rors g monitoring --prometheus` gera:
+  - `ServiceMonitor`/`PodMonitor` (Prometheus Operator) para Kubernetes;
+  - **regras de gravação** (taxas e percentis pré-calculados);
+  - **regras de alerta** derivadas dos SLOs (§10.8).
+
+## 10.7 Grafana
+
+`rors g monitoring --grafana` gera dashboards **como código** (JSON provisionável) específicos da aplicação, porque conhecem as fatias, as actions e as filas:
+
+| Dashboard | Conteúdo |
+|-----------|----------|
+| **Visão geral** | Taxa, erros e latência (p50/p95/p99) por fatia, SLOs e error budget, deploys anotados |
+| **Actions** | Top actions por latência e por erro, com link para os traces de exemplo |
+| **Banco** | Pool (uso, espera), queries mais lentas por template, N+1 detectados, réplica vs. primário |
+| **Jobs e outbox** | Profundidade e latência por fila, falhas, retries, lag do outbox |
+| **Tempo real** | Conexões Cable/SSE, mensagens por segundo, clientes lentos desconectados |
+| **Runtime** | Tokio (tarefas, latência do scheduler), memória, CPU, por instância |
+| **Segurança** | Logins falhos, rate limits acionados, negações de autorização, violações de CSP |
+| **IA** | Tokens e custo por modelo e por feature, latência de LLM, ferramentas mais chamadas, taxa de erro |
+
+**Ambiente local:** `rors observability up` sobe Grafana + Prometheus + Tempo + Loki (stack LGTM) via Docker Compose com os dashboards provisionados. Isso permite ver a telemetria real no desenvolvimento, além do painel `/_rors`.
+
+## 10.8 SLOs como código
+
+```toml
+# config/slo.toml
+[[slo]]
+name = "checkout-availability"
+match = { slice = "orders", kind = "command" }
+objective = 99.9          # % de requisições sem 5xx
+window = "30d"
+
+[[slo]]
+name = "catalog-latency"
+match = { action = "catalog::list_products" }
+latency = { threshold = "200ms", objective = 99.0 }
+```
+
+A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas janelas** (padrão do Google SRE Workbook) e painéis de error budget. O `rors deploy` pode **bloquear deploys** quando o error budget estiver esgotado (`deploy.guard = "slo"`).
+
+## 10.9 Saúde, erros e profiling
+
+| Recurso | Detalhe |
+|---------|---------|
+| `/up` (liveness) | Processo vivo. Não depende do banco |
+| `/ready` (readiness) | Banco, migrations aplicadas, cache e broker acessíveis, e não está em shutdown |
+| Rastreamento de erros | Integração Sentry (ou compatível) com `trace_id`, usuário, release e source maps do frontend |
+| Profiling contínuo | `pprof` opcional + exportação para Pyroscope/Grafana Profiles. `rors ops profile --cpu 30s` em produção |
+| Painel `/_rors` (dev) | Visão local dos mesmos dados: requisições, queries, N+1, jobs, e-mails, eventos, traces |
+| Acesso para agentes | Os mesmos dados ficam expostos via ferramentas MCP somente leitura (`rors.traces.search`, `rors.logs.tail`), para que agentes de IA depurem com evidência real, ver [IA nativa](14-ia-nativa.md) |

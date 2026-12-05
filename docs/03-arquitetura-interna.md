@@ -1,0 +1,360 @@
+# 3. Arquitetura interna
+
+## 3.1 Camadas do framework
+
+```mermaid
+flowchart TB
+    subgraph L5["Camada 5: Ferramentas"]
+        CLI[rors CLI] --- GEN[Geradores] --- DEV[Dev Server + Painel /_rors] --- LSP[Diagnósticos / explain]
+    end
+    subgraph L4["Camada 4: Aplicação (código do usuário)"]
+        SL[Fatias: actions, domain, records, pages, policies, jobs, events]
+    end
+    subgraph L3["Camada 3: Módulos de produto"]
+        AUTH[auth] --- POL[policy] --- MAIL[mailer] --- CABLE[cable] --- JOBS[jobs] --- I18N[i18n] --- STOR[storage] --- CACHE[cache]
+    end
+    subgraph L2["Camada 2: Núcleo"]
+        WEB[web: roteamento, extractors, respostas] --- REC[record: ORM + query builder + sql!] --- MIG[migrate] --- EVT[events + outbox] --- CFG[config + credentials] --- TEL[telemetry]
+    end
+    subgraph L1["Camada 1: Fundação (ecossistema)"]
+        TOKIO[tokio] --- HYPER[hyper/axum/tower] --- SQLX[sqlx / tiberius] --- TRACING[tracing/otel] --- SERDE[serde/specta]
+    end
+    L5 --> L4 --> L3 --> L2 --> L1
+```
+
+**Regra interna:** uma camada só conhece as camadas abaixo dela. As crates da camada 3 são *opcionais* (feature flags), então um app só-API não compila `cable` nem SSR.
+
+## 3.2 Componentes (crates)
+
+O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crates internas conforme as features habilitadas.
+
+| Crate | Responsabilidade | Equivalente Rails |
+|-------|------------------|-------------------|
+| `rors-core` | `App`, ciclo de vida, sistema de módulos, contexto tipado (`Ctx`), injeção de dependências em compilação | Railties |
+| `rors-web` | Roteamento, `#[action]`, extractors, respostas (`Json`, `Page`, `Redirect`, `Stream`, `Sse`), sessões, CSRF, cookies, flash | Action Controller / Action Dispatch |
+| `rors-record` | ORM com 3 níveis (Active Record, query builder tipado, `sql!`), associações, changesets, escopos, multi-db | Active Record |
+| `rors-migrate` | DSL de migrations, snapshot de schema, lint de migrations perigosas | Active Record Migrations |
+| `rors-events` | Event bus em processo, assinantes, Transactional Outbox, adaptadores de broker | Active Support Notifications (bem mais completo) |
+| `rors-messaging` | Integração entre sistemas: RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT, com outbox/inbox, sagas e AsyncAPI ([Mensageria](16-mensageria.md)) | (não existe no Rails) |
+| `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
+| `rors-jobs` | Filas no banco (`SKIP LOCKED`), retries, cron, unicidade, prioridades, adaptador Redis opcional | Active Job + Solid Queue |
+| `rors-mailer` | Mailers, templates Askama, preview, entrega via SMTP/SES/SendGrid, envio via job | Action Mailer |
+| `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
+| `rors-view` | Protocolo **Bridge** (páginas React), SSR opcional, templates Askama, islands | Action View |
+| `rors-assets` | Integração com Vite, manifest, fingerprint, embutir assets no binário | Asset Pipeline / Propshaft |
+| `rors-auth` | Senhas (Argon2id), sessões, passkeys (WebAuthn), OAuth/OIDC, MFA TOTP, tokens de API, magic links | Devise / `has_secure_password` / gerador `authentication` do Rails 8 |
+| `rors-policy` | Policies por recurso, escopos de autorização, RBAC/ABAC | Pundit / CanCanCan |
+| `rors-i18n` | Fluent, chaves verificadas em compilação, pluralização, formatação de moeda e data por locale | I18n |
+| `rors-telemetry` | Logs estruturados, traces, métricas Prometheus, exportação OTLP, `/up`, `/metrics` | Logger + Instrumentation |
+| `rors-cache` | Cache em memória (moka), Redis, DB, cache de fragmentos e de queries | Active Support Cache |
+| `rors-storage` | Uploads, variantes de imagem, S3/GCS/Azure/disco, URLs assinadas | Active Storage |
+| `rors-flags` | Feature flags de runtime compatíveis com OpenFeature ([Configuração](17-configuracao-e-modularidade.md#177-feature-flags-da-aplicação-runtime)) | (Flipper) |
+| `rors-test` | `TestApp`, cliente HTTP, factories, transação por teste, fakes de portas, snapshot | Minitest/RSpec + FactoryBot |
+| `rors-contract` | `#[derive(Contract)]`, geração de TS, rotas tipadas, OpenAPI | (não existe no Rails) |
+| `rors-crypto` | API criptográfica com agilidade de algoritmo, perfis pós-quânticos, colunas criptografadas, CBOM ([Segurança](09-seguranca.md)) | Active Record Encryption (bem mais amplo) |
+| `rors-graphql` (opcional) | GraphQL sobre `async-graphql` com DataLoader automático e policies ([Sistema Web](08-sistema-web.md)) | (gems externas) |
+| `rors-identity` (opcional) | Servidor OAuth 2.1 / OpenID Connect | (Doorkeeper) |
+| `rors-ai-dev` | MCP do projeto, skills, papéis de agente, memória, `rors verify`, guardrails ([IA nativa](14-ia-nativa.md)) | (não existe no Rails) |
+| `rors-ai` | IA em tempo de execução: provedores LLM, `#[action(tool)]`, MCP da aplicação, RAG, evals | (não existe no Rails) |
+| `rors-cli` | Binário `rors`: geradores, dev server, build, deploy | Rails CLI |
+| `rors-macros` | Macros procedurais (`#[action]`, `#[derive(Record)]`, `sql!`, `t!`...) | (metaprogramação Ruby) |
+
+## 3.3 Fluxo de uma requisição
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Cliente
+    participant H as Hyper (HTTP/1.1, HTTP/2)
+    participant MW as Tower Middleware
+    participant R as Router (tabela compilada)
+    participant EX as Extractors
+    participant P as Policy
+    participant A as Action
+    participant DB as Record / Transação
+    participant OB as Outbox
+    participant RS as Resposta
+
+    C->>H: POST /products
+    H->>MW: Request
+    Note over MW: trace + request_id → timeout → limite de concorrência → compressão → secure headers → CORS → sessão → CSRF → autenticação → tenant → rate limit
+    MW->>R: Request enriquecido
+    R->>EX: match O(1) por método+path (radix tree)
+    Note over EX: Ctx, Current<User>, Form<ProductForm> (desserializa + valida)<br/>erro de validação → 422 tipado
+    EX->>P: authorize!(user, ProductPolicy::create)
+    P-->>A: permitido (ou 403 / redirect para login)
+    A->>DB: begin → Product::create(input, &tx)
+    A->>OB: tx.emit(ProductCreated) / Job.enqueue(&tx)
+    DB->>DB: commit (dados + eventos + jobs atomicamente)
+    A->>RS: Redirect / Page / Json / Stream
+    RS->>C: Resposta (HTML shell, JSON Bridge ou API)
+    OB-->>OB: Dispatcher entrega eventos após o commit (assinantes, jobs, broker)
+```
+
+### Detalhes importantes do fluxo
+
+1. **Tabela de rotas montada em compilação.** As macros `#[action]` registram rotas via *distributed slices* (`linkme`). Em tempo de execução, o boot apenas monta a radix tree. Rotas duplicadas ou conflitantes geram erro no boot de teste (`rors check routes`).
+2. **Extractors são o "strong parameters" do RoRs.** `Form<T>`, `Json<T>`, `Query<T>` e `Path<T>` desserializam **e validam** (`#[derive(Validate)]`). Campos não declarados são ignorados, então mass assignment é impossível por construção.
+3. **Erros têm um único caminho.** Toda action retorna `rors::Result<T>`, e o `AppError` é convertido em:
+   - HTML/Bridge: página de erro ou redirect com flash;
+   - API: `application/problem+json` (RFC 9457);
+   - dev: página de erro rica com o trace, a query que falhou e o código-fonte.
+4. **Efeitos após o commit.** Eventos e jobs emitidos com `&tx` só são entregues se a transação fizer commit. Isso resolve o problema clássico dos callbacks `after_save` do Rails.
+5. **Backpressure.** `ConcurrencyLimit`, `LoadShed` e timeouts por rota protegem o processo de sobrecarga, e trabalho bloqueante vai para `spawn_blocking` automaticamente em `#[action(blocking)]`.
+
+## 3.4 Anatomia de uma Action
+
+Uma action é uma função assíncrona. Não existe classe controller.
+
+```rust
+// app/src/features/catalog/actions/create_product.rs
+use rors::prelude::*;
+use crate::features::catalog::{Product, ProductForm, ProductPolicy, events::ProductCreated};
+
+#[action(POST "/products", name = "products.create")]
+pub async fn create_product(
+    ctx: Ctx,
+    user: Current<User>,
+    Form(input): Form<ProductForm>,
+) -> Result<Redirect> {
+    authorize!(user, ProductPolicy::create)?;
+
+    let tx = ctx.db.begin().await?;
+    let product = Product::create(input, &tx).await?;
+    tx.emit(ProductCreated { id: product.id });
+    tx.commit().await?;
+
+    Ok(redirect_to!(products.show, id = product.id)
+        .notice(t!("catalog.product.created", name = &product.name)))
+}
+```
+
+```rust
+// app/src/features/catalog/actions/list_products.rs  (Query: sem efeitos colaterais)
+#[action(GET "/products", name = "products.index")]
+pub async fn list_products(ctx: Ctx, Query(f): Query<ProductFilter>) -> Result<Page<ProductsIndex>> {
+    let products = Product::query()
+        .scoped(&f)                       // escopos declarados no Record
+        .preload(Product::category)
+        .paginate(f.page, 24)
+        .all(ctx.db.reader())             // réplica de leitura, se configurada
+        .await?;
+
+    Ok(Page::new("catalog/ProductsIndex", ProductsIndex { products, filter: f }))
+}
+```
+
+`#[action]` gera:
+- o registro da rota e o nome (`products.create`) usado por `redirect_to!` e pelos helpers TS;
+- os metadados para `rors routes`, OpenAPI e o painel `/_rors`;
+- um span de tracing com atributos (`action`, `user.id`, `tenant`);
+- a classificação **Command** (POST/PUT/PATCH/DELETE) ou **Query** (GET/HEAD). Uma Query que tenta abrir transação de escrita gera aviso em dev.
+
+## 3.5 Sistema de módulos
+
+### Fatia = módulo Rust com um manifesto
+
+Toda pasta em `app/src/features/*` é uma fatia. As actions, os jobs e os assinantes declarados com macros são **descobertos automaticamente** (convenção). O arquivo `mod.rs` só existe para expor a API pública e configurar o que foge da convenção.
+
+```rust
+// app/src/features/catalog/mod.rs
+mod actions;
+mod domain;
+mod policies;
+mod records;
+pub mod events;
+
+pub use records::{Product, ProductId, Category};
+pub use events::ProductCreated;
+
+#[rors::slice]
+impl Catalog {
+    // Opcional: só o que foge da convenção
+    fn configure(app: &mut SliceBuilder) {
+        app.subscribe::<orders::OrderPlaced>(handlers::reserve_stock)
+           .layer(rate_limit::per_ip(100, Minute));
+    }
+}
+```
+
+### Composição da aplicação
+
+```rust
+// app/src/app.rs
+pub fn app() -> App {
+    App::builder()
+        .config::<AppConfig>()                     // config tipada, validada no boot
+        .slice::<features::accounts::Accounts>()
+        .slice::<features::catalog::Catalog>()
+        .slice::<features::orders::Orders>()
+        // Ports & Adapters: ligação em compilação, sem container de reflexão
+        .provide::<dyn PaymentGateway>(|cfg| StripeGateway::new(&cfg.stripe))
+        .provide::<dyn Storage>(|cfg| S3Storage::new(&cfg.storage))
+        .routes(routes::draw)
+        .build()
+}
+```
+
+```rust
+// app/src/routes.rs: só montagem e escopos (as rotas ficam nas actions)
+pub fn draw(r: &mut Routes) {
+    r.mount::<Catalog>("/");
+    r.mount::<Orders>("/orders").layer(require_login());
+    r.scope("/admin", |r| {
+        r.layer(require_role(Role::Admin));
+        r.mount::<admin::Admin>("/");
+    });
+    r.api("/api/v1", |r| r.mount::<catalog::api::CatalogApi>("/"));
+}
+```
+
+### Injeção de dependências sem reflexão
+
+- `Ctx` é um handle barato (`Arc` interno) para os serviços registrados.
+- `ctx.get::<dyn PaymentGateway>()` é resolvido por `TypeId` com verificação no **boot**: se faltar um provider, a aplicação não sobe, e `rors check` acusa o problema antes do deploy.
+- Nos testes: `TestApp::new().provide::<dyn PaymentGateway>(FakePaymentGateway::approving())`.
+
+### Engines (plugins)
+
+Fatias reutilizáveis distribuídas como crates, equivalentes às Rails Engines:
+
+```bash
+rors add rors-admin        # painel administrativo gerado a partir dos Records
+rors add rors-billing      # assinaturas e cobrança recorrente
+```
+
+Uma engine é uma crate que exporta um `#[rors::slice]`, suas migrations e suas páginas. `rors add` registra a fatia e copia as migrations.
+
+### Fatia → crate (escala de compilação)
+
+```bash
+rors extract crate catalog
+```
+
+O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os imports e transforma as regras de fronteira em dependências do Cargo. Isso traz **compilação paralela e incremental por fatia**, essencial em bases grandes.
+
+## 3.6 Equivalentes dos recursos amados do Rails
+
+| Rails | RoRs | Como funciona | O que melhora |
+|-------|------|---------------|---------------|
+| **Active Record** | `rors-record` | `#[derive(Record)]`, associações, escopos, changesets, 3 níveis de API | Tipos verificados, sem N+1 silencioso, sem callbacks ocultos ([detalhes](04-camada-de-dados.md)) |
+| **Action Controller** | Actions | Uma função por caso de uso, extractors validados | Sem "fat controller" e sem filtros `before_action` invisíveis (middlewares e policies explícitos) |
+| **Action Mailer** | `rors-mailer` | `#[mailer]`, templates Askama (HTML + texto), preview em `/_rors/mail` | Template verificado em compilação, envio sempre via job transacional |
+| **Action Cable** | `rors-cable` | `#[channel("orders:{id}")]`, mensagens tipadas, `useChannel()` tipado no TS | Tipos compartilhados, milhões de conexões por nó com Tokio, fallback SSE |
+| **Action View** | `rors-view` | Páginas React via Bridge, ou Askama + islands | Props tipadas, SSR opcional com streaming ([detalhes](05-frontend.md)) |
+| **Asset Pipeline** | `rors-assets` + Vite | Vite no dev (HMR), manifest e fingerprint no build, assets embutidos no binário | Deploy de um arquivo só, `Cache-Control: immutable` automático |
+| **Scaffolding** | `rors generate scaffold` | Gera a fatia completa: migration, record, actions, páginas TSX, policy, testes | Gera também os tipos TS e os testes de policy |
+| **Migrations** | `rors-migrate` | DSL Rust reversível ou SQL puro, snapshot `db/schema.rs` | Lint de migrations perigosas (estilo `strong_migrations`) e geração por dialeto |
+| **Helpers** | Funções + `shared/` + helpers TS gerados | `format_money`, `routes.*`, `t()` | Helpers de rota tipados nos dois lados |
+| **Generators** | `rors generate *` | Templates customizáveis em `.rors/templates/` | Geradores do usuário em Rust ou Tera |
+| **Convention over Configuration** | Macros + descoberta automática | Nomes de tabela, rotas REST, filas, chaves I18n por convenção | Convenções verificadas em compilação, `rors explain` |
+| **Hot Reload** | `rors server` | Hot-patching de funções + reinício incremental + Vite HMR | Ver §3.7 |
+| **Background Jobs** | `rors-jobs` | `#[derive(Job)]`, fila no próprio banco (`SKIP LOCKED`), cron | Enfileiramento transacional, sem Redis obrigatório |
+| **I18n** | `rors-i18n` (Fluent) | `t!("chave", var = x)`, arquivos `.ftl` | Chave ausente = erro de compilação, gramática rica (plural, gênero) |
+| **Authentication** | `rors generate auth` | Código gerado na sua app (estilo Rails 8): senha, passkeys, OAuth, MFA | Argon2id, passkeys e proteção contra enumeração por padrão |
+| **Authorization** | `rors-policy` | `impl Policy<Product>`, `authorize!`, `policy_scope` | `rors check` encontra actions sem autorização |
+| **ORM** | `rors-record` | Ver [Camada de Dados](04-camada-de-dados.md) | SQL Server, réplicas, multi-tenant |
+| **Logging** | `rors-telemetry` | JSON estruturado em produção, legível em dev, filtragem de parâmetros sensíveis | Correlação automática com trace_id |
+| **Telemetria** | `rors-telemetry` | OpenTelemetry (traces, métricas, logs), `/metrics` Prometheus | Spans automáticos por action, query, job, e-mail e evento |
+| **CLI integrada** | `rors` | Ver [CLI](07-cli.md) | `explain`, `check`, `doctor`, `deploy` |
+
+### Exemplos curtos
+
+**Job**
+```rust
+#[derive(Job, Serialize, Deserialize)]
+#[job(queue = "mailers", retries = 5, backoff = "exponential", unique_for = "10m")]
+pub struct SendOrderConfirmation { pub order_id: OrderId }
+
+impl Perform for SendOrderConfirmation {
+    async fn perform(self, ctx: JobCtx) -> Result<()> {
+        let order = Order::find(self.order_id, &ctx.db).await?;
+        OrderMailer::confirmation(&order).deliver_now(&ctx).await
+    }
+}
+
+// Dentro de uma action: só será executado se a transação fizer commit
+SendOrderConfirmation { order_id: order.id }.enqueue(&tx).await?;
+```
+
+**Policy**
+```rust
+pub struct ProductPolicy;
+
+impl Policy<Product> for ProductPolicy {
+    fn create(user: &User) -> bool { user.has_role(Role::Catalog) }
+    fn update(user: &User, p: &Product) -> bool { user.is_admin() || p.owner_id == user.id }
+    fn scope(user: &User, q: QueryOf<Product>) -> QueryOf<Product> {
+        if user.is_admin() { q } else { q.filter(products::published.eq(true)) }
+    }
+}
+```
+
+**Canal em tempo real**
+```rust
+#[channel("orders:{order_id}")]
+pub struct OrderChannel { order_id: OrderId }
+
+impl Channel for OrderChannel {
+    type Message = OrderStatusChanged;           // vira tipo TS
+    async fn join(&self, user: &Current<User>, ctx: &Ctx) -> Result<bool> {
+        Ok(Order::find(self.order_id, &ctx.db).await?.customer_id == user.id)
+    }
+}
+
+OrderChannel { order_id }.broadcast(&ctx, OrderStatusChanged::Shipped).await?;
+```
+```tsx
+useChannel(channels.orders({ orderId }), (msg) => setStatus(msg.status)); // msg: OrderStatusChanged
+```
+
+**I18n**
+```ftl
+# config/locales/pt-BR/catalog.ftl
+catalog-product-created = Produto "{ $name }" criado com sucesso.
+catalog-stock = { $count ->
+    [0] Esgotado
+    [one] Resta { $count } unidade
+   *[other] Restam { $count } unidades
+}
+```
+
+## 3.7 Hot reload em Rust: estratégia realista
+
+Recompilar Rust é mais lento que recarregar Ruby. Por isso, o RoRs combina quatro técnicas, da mais rápida para a mais lenta:
+
+| Mudança | Técnica | Latência alvo |
+|---------|---------|---------------|
+| TSX, CSS, Tailwind | Vite HMR | instantâneo |
+| Arquivos `.ftl`, `config/*.toml` | Recarga em tempo de execução (só em dev) | < 100 ms |
+| Templates Askama | Modo dev interpretado (em produção, compilado) | < 200 ms |
+| Corpo de funções Rust | **Hot-patching**: recompila só a crate alterada com Cranelift e aplica o patch no processo vivo (técnica do `subsecond`) | ~1 s |
+| Mudança estrutural (structs, assinaturas, macros) | Reinício incremental com `mold`/`lld`, **socket preservado** (`listenfd`) para o navegador não perder a conexão | poucos segundos |
+
+O `rors server` também mantém o estado do dev (sessão de login, conexões do pool) entre reinícios sempre que possível.
+
+## 3.8 Concorrência, escalabilidade e resiliência
+
+- **Stateless por padrão:** sessões em cookie criptografado (ou DB/Redis), e nenhum estado em memória obrigatório. Nós web escalam horizontalmente atrás de qualquer load balancer.
+- **Jobs:** vários workers consomem a mesma fila com `FOR UPDATE SKIP LOCKED` (PostgreSQL, MySQL 8+, MariaDB 10.6+). Para SQL Server e SQLite, o RoRs usa hints e estratégias equivalentes por dialeto.
+- **Cable:** o pub/sub entre nós começa com PostgreSQL `LISTEN/NOTIFY` e troca para Redis ou NATS sem mudar o código.
+- **Integração entre serviços:** o outbox publica em RabbitMQ, Kafka, NATS ou nos brokers de nuvem, e o broker é escolhido por configuração ([Mensageria](16-mensageria.md)).
+- **Banco:** pool por papel (primário e réplicas), roteamento automático de leituras em Queries e *sticky reads* após escrita na mesma sessão.
+- **Resiliência:** timeouts por action e por query, circuit breaker nos adaptadores (`#[port(circuit_breaker)]`), retries com jitter em jobs e shutdown gracioso (drena requisições e devolve jobs à fila).
+
+## 3.9 Segurança por padrão
+
+Resumo abaixo. O detalhamento completo, incluindo JWT, OAuth2/OIDC, RBAC/ABAC e criptografia pós-quântica, está em [Segurança](09-seguranca.md).
+
+| Ameaça | Proteção padrão |
+|--------|-----------------|
+| SQL injection | Query builder e `sql!` sempre com bind. Interpolação de string em SQL não compila |
+| XSS | React e Askama escapam por padrão, e a CSP é gerada com nonce |
+| CSRF | Token por sessão em formulários e no Bridge (header) |
+| Mass assignment | Extractors tipados: só os campos do struct são aceitos |
+| Senhas | Argon2id com parâmetros OWASP, comparação em tempo constante |
+| Força bruta | Rate limit por IP e por conta em login, reset e MFA |
+| Segredos | `config/credentials/*.age` criptografados, chave fora do repositório |
+| Vazamento em logs | Filtro de parâmetros (`password`, `token`, `cpf`...) configurável |
+| Código inseguro | Código gerado com `#![forbid(unsafe_code)]` |
+| Auditoria | `#[record(audited)]` grava quem alterou o quê e quando (tabela de auditoria) |

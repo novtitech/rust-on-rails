@@ -1,0 +1,180 @@
+# 11. Deploy
+
+## 11.1 O artefato: um binário, vários papéis
+
+O `rors build` produz um **binário estático** (Linux musl ou glibc, amd64 e arm64) contendo código, assets fingerprintados e pré-comprimidos, migrations, locales e templates. Toda estratégia de deploy é uma forma diferente de executar esse mesmo artefato:
+
+| Papel | Comando | Escala | Observação |
+|-------|---------|--------|------------|
+| `web` | `./ecommerce serve` | Horizontal (stateless) | HTTP, Bridge, API, GraphQL, Cable, SSE, MCP |
+| `worker` | `./ecommerce worker --queues default,mailers` | Por profundidade de fila | Jobs e assinantes assíncronos |
+| `scheduler` | `./ecommerce scheduler` | **1 instância** (com lock no banco por segurança) | Cron e despacho do outbox |
+| `migrate` | `./ecommerce migrate` | Uma vez por release | Roda antes de o tráfego ir para a nova versão |
+| `all` | `./ecommerce all` | Vertical | Apps pequenos: tudo em um processo |
+
+O shutdown é gracioso: ao receber `SIGTERM`, `/ready` passa a falhar, as requisições em andamento são drenadas, as conexões Cable recebem um aviso de reconexão e os jobs em execução terminam ou voltam para a fila.
+
+## 11.2 Pipeline de release
+
+```mermaid
+flowchart LR
+    B[rors build<br/>check + test + lint] --> S[Assinar<br/>ML-DSA+Ed25519 · SBOM · CBOM]
+    S --> P[Publicar<br/>registry / artefato]
+    P --> M[Release<br/>./app migrate]
+    M --> D[Deploy<br/>rolling · blue/green · canary]
+    D --> V{Verificar<br/>/ready · smoke · SLO}
+    V -- ok --> OK[Promover]
+    V -- falha --> RB[Rollback automático]
+```
+
+- **Migrations compatíveis com a versão anterior** são exigidas pelo lint (expand/contract, ver [Camada de dados](04-camada-de-dados.md)). Assim, o rollback de código nunca precisa reverter o schema.
+- **Verificação pós-deploy:** health, smoke tests declarados (`config/deploy.toml → smoke = ["GET /up", "GET /products"]`) e observação do SLO por N minutos. Uma degradação dispara rollback automático.
+- **Ambientes de preview por PR:** `rors deploy preview --pr 123` cria um ambiente efêmero (Fly, Railway, namespace k8s ou Cloud Run com tag de revisão) com banco semeado, que é destruído quando o PR é fechado.
+- **CI gerado:** `rors g ci github|gitlab|azure-devops` cria o workflow com cache de compilação (`sccache`), testes, `rors check`, build multi-arch e deploy.
+
+## 11.3 Configuração unificada
+
+```toml
+# config/deploy.toml
+[defaults]
+image = "ghcr.io/acme/ecommerce"
+strategy = "rolling"                 # rolling | blue_green | canary
+smoke = ["GET /up", "GET /products"]
+guard = "slo"                        # bloqueia o deploy se o error budget estiver esgotado
+roles = { web = { min = 2, max = 20 }, worker = { min = 1, max = 10, scale_on = "queue_depth" }, scheduler = { count = 1 } }
+
+[production]
+target = "aws"
+region = "sa-east-1"
+
+[staging]
+target = "fly"
+app = "ecommerce-staging"
+
+[onprem]
+target = "vps"
+hosts = ["10.0.0.11", "10.0.0.12"]
+```
+
+Os segredos são referenciados, nunca copiados: `secret://aws-sm/…`, `secret://azure-kv/…`, `secret://gcp-sm/…`, `secret://vault/…` ou o arquivo `credentials/<env>.age`.
+
+## 11.4 Suporte nativo por alvo
+
+### Docker
+
+`rors build --docker` (ou `rors g dockerfile` para personalizar):
+- multi-stage com `cargo-chef`, que cacheia dependências e reduz builds incrementais de minutos para segundos;
+- imagem final **distroless** (ou `scratch` com musl), usuário não-root e filesystem somente leitura. A imagem tem tipicamente dezenas de MB;
+- multi-arch (`linux/amd64`, `linux/arm64`);
+- attestations de **SBOM e proveniência** (BuildKit), assinatura compatível com Sigstore/cosign e assinatura PQ do RoRs;
+- `deploy/docker-compose.yml` para desenvolvimento: PostgreSQL, Redis (opcional), Mailpit e a stack de observabilidade.
+
+### Kubernetes
+
+`rors deploy --target k8s` aplica direto, ou `--eject helm|kustomize` grava os manifests em `deploy/k8s/`.
+
+| Recurso gerado | Detalhe |
+|----------------|---------|
+| `Deployment` por papel | `web`, `worker`, `scheduler` (`replicas: 1` + lock no banco) |
+| Migração | `Job` como hook `pre-upgrade` do Helm |
+| Probes | `livenessProbe: /up`, `readinessProbe: /ready`, `startupProbe` |
+| Escala do web | `HorizontalPodAutoscaler` (CPU e RPS via métricas customizadas) |
+| Escala do worker | `ScaledObject` do **KEDA** com o scaler de PostgreSQL (query de profundidade de fila) ou Redis |
+| Disponibilidade | `PodDisruptionBudget`, `topologySpreadConstraints` |
+| Rede | `Service`, `Ingress` ou Gateway API, `NetworkPolicy` (só web recebe tráfego externo) |
+| Segredos | `ExternalSecret` (External Secrets Operator) apontando para o gerenciador de nuvem |
+| Observabilidade | `ServiceMonitor`, anotações OTel, dashboards Grafana como `ConfigMap` |
+| Segurança | `securityContext` restritivo (non-root, sem escalada, seccomp `RuntimeDefault`), compatível com Pod Security `restricted` |
+| Canary | Integração opcional com Argo Rollouts, usando a análise de SLO do RoRs |
+
+### AWS
+
+| Necessidade | Serviço padrão | Alternativa |
+|-------------|----------------|-------------|
+| Computação | **ECS on Fargate** (um serviço por papel) | EKS (via alvo k8s) |
+| Banco | RDS / Aurora (PostgreSQL, MySQL, MariaDB, SQL Server) | — |
+| Cache, pub/sub | ElastiCache (Valkey/Redis) | Banco (padrão RoRs) |
+| Mensageria | Amazon MQ (RabbitMQ), MSK (Kafka), SQS/SNS | Bus no banco |
+| NoSQL | DocumentDB, Keyspaces, DynamoDB | — |
+| Arquivos | S3 + CloudFront (assets via `--assets cdn`) | — |
+| E-mail | SES | — |
+| Segredos e chaves | Secrets Manager + KMS | SSM Parameter Store |
+| Balanceamento | ALB (HTTP/2, WebSocket) | — |
+| Observabilidade | ADOT Collector → CloudWatch / X-Ray | Grafana gerenciado |
+| Escala do worker | Application Auto Scaling por métrica de fila | — |
+
+### Azure
+
+| Necessidade | Serviço padrão | Alternativa |
+|-------------|----------------|-------------|
+| Computação | **Azure Container Apps** (escala por KEDA embutida, inclusive por fila) | AKS (via alvo k8s) |
+| Banco | Azure Database for PostgreSQL / MySQL (Flexible Server), **Azure SQL** | — |
+| Cache, pub/sub | Azure Managed Redis | Banco |
+| Mensageria | Service Bus, Event Hubs (API Kafka) | Bus no banco |
+| NoSQL | Cosmos DB (API MongoDB / NoSQL) | — |
+| Arquivos | Blob Storage + Front Door | — |
+| E-mail | Azure Communication Services Email | SMTP externo |
+| Segredos e chaves | Key Vault (+ Managed Identity, sem segredos estáticos) | — |
+| Observabilidade | Azure Monitor / Application Insights via OTLP | Grafana gerenciado |
+
+O suporte de primeira classe ao **SQL Server / Azure SQL** torna o RoRs uma opção natural para empresas que já estão no ecossistema Microsoft.
+
+### GCP
+
+| Necessidade | Serviço padrão | Alternativa |
+|-------------|----------------|-------------|
+| Computação | **Cloud Run** (web com WebSocket/SSE, worker com CPU sempre alocada e instâncias mínimas) | GKE (via alvo k8s) |
+| Migração | Cloud Run Job executado antes da nova revisão | — |
+| Banco | Cloud SQL (PostgreSQL, MySQL, SQL Server) via conector com IAM | AlloyDB |
+| Cache, pub/sub | Memorystore | Banco |
+| Mensageria | Pub/Sub, Managed Service for Apache Kafka | Bus no banco |
+| Arquivos | Cloud Storage + Cloud CDN | — |
+| Segredos | Secret Manager + Workload Identity | — |
+| Observabilidade | Cloud Trace / Monitoring / Logging via OTLP | Grafana gerenciado |
+| Rollout | Divisão de tráfego por revisão (canary nativo) | — |
+
+### Fly.io
+
+- Gera o `fly.toml` com **process groups** (`web`, `worker`, `scheduler`) a partir dos papéis.
+- `release_command = "./ecommerce migrate"`.
+- Os segredos ficam nos secrets do Fly, e os health checks usam `/up` e `/ready`.
+- Multirregião: réplicas de leitura próximas dos usuários com o roteamento de leitura do `rors-record` e escrita no primário.
+- Storage compatível com S3 (Tigris) configurado no `rors-storage`.
+
+### Railway
+
+- Gera o `railway.toml` com um serviço por papel, build pelo Dockerfile gerado, comando de pré-deploy para as migrations e health check em `/ready`.
+- Provisiona PostgreSQL/MySQL/Redis pelos templates da plataforma e injeta as variáveis de conexão.
+- Ambientes de preview por PR mapeados para os ambientes do Railway.
+
+### VPS Linux (on-premises ou qualquer provedor)
+
+Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
+
+```bash
+rors deploy onprem              # build → envio → troca sem downtime em cada host
+rors deploy onprem --rollback
+rors deploy onprem accessory up postgres   # serviços auxiliares em containers
+```
+
+| Recurso | Detalhe |
+|---------|---------|
+| Execução | Container Docker/Podman **ou** binário puro com unidades **systemd** geradas (com hardening: `ProtectSystem`, `NoNewPrivileges`, usuário dedicado) |
+| Proxy | `rors-proxy` (Rust): TLS automático via ACME, HTTP/2, troca blue/green por host após `/ready` e TLS híbrido pós-quântico |
+| Bootstrap | `rors deploy onprem --bootstrap` prepara o host (usuário, firewall, diretórios, logrotate, node exporter opcional) |
+| Ambientes isolados | Suporte a deploy **air-gapped**: `rors build --bundle` gera um pacote assinado para transferir sem acesso à internet |
+
+## 11.5 Infraestrutura como código
+
+`rors deploy --target aws|azure|gcp --eject terraform` gera módulos **OpenTofu/Terraform** com tudo o que o alvo precisa (rede, banco, cache, storage, segredos, computação, observabilidade). Assim, os times de plataforma podem revisar, adaptar e assumir a infraestrutura, e o RoRs passa a fazer só o deploy da aplicação.
+
+## 11.6 Resumo por alvo
+
+| Alvo | Complexidade operacional | Melhor para | Escala do worker | Zero downtime |
+|------|--------------------------|-------------|------------------|---------------|
+| VPS Linux | Baixa | Custo mínimo, on-premises, air-gapped | Manual ou por host | ✅ proxy blue/green |
+| Fly.io | Muito baixa | Multirregião, times pequenos | Por process group | ✅ |
+| Railway | Muito baixa | Protótipos, previews | Por serviço | ✅ |
+| Docker (genérico) | Variável | Qualquer orquestrador | Depende | Depende |
+| AWS / Azure / GCP | Média | Empresas já na nuvem | KEDA / auto scaling por fila | ✅ |
+| Kubernetes | Alta | Plataformas internas, multi-time | KEDA por fila | ✅ rolling/canary |

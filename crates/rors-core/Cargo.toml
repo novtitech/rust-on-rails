@@ -1,0 +1,21 @@
+[package]
+name = "rors-core"
+description = "Núcleo do Rust on Rails: configuração em camadas, contexto e serviços"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+serde.workspace = true
+strsim.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

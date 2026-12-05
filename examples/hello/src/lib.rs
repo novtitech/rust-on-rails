@@ -1,0 +1,34 @@
+//! Aplicação de exemplo: um catálogo de produtos com o RoRs.
+//!
+//! Mostra fatias verticais (`features/`), uma porta com adaptador em memória (`infra/`),
+//! configuração tipada em `[settings]` e testes de integração com `TestApp`.
+
+pub mod features;
+pub mod infra;
+
+use std::sync::Arc;
+
+use features::catalog::ProductRepo;
+use serde::Deserialize;
+
+/// Configuração da aplicação, lida de `[settings]` e validada no boot.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub store_name: String,
+    #[serde(default = "default_page_size")]
+    pub page_size: usize,
+}
+
+fn default_page_size() -> usize {
+    20
+}
+
+/// Composição da aplicação: fatias são descobertas pelas actions; serviços são ligados aqui.
+pub fn app() -> rors::AppBuilder {
+    rors::App::builder()
+        .root(rors::project_root!())
+        .settings::<Settings>()
+        .provide::<dyn ProductRepo>(Arc::new(infra::InMemoryProducts::seeded()))
+        .require::<dyn ProductRepo>()
+}

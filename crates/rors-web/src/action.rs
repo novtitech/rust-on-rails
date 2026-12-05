@@ -1,0 +1,303 @@
+//! Registro de actions em tempo de link e montagem da tabela de rotas.
+//!
+//! A macro `#[action]` adiciona um [`ActionDef`] ao slice distribuído [`ACTIONS`]. No boot,
+//! [`RouteTable::collect`] valida tudo (rotas duplicadas, nomes duplicados, sintaxe de path)
+//! antes de montar o roteador.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+
+use axum::Router;
+use axum::routing::MethodRouter;
+use rors_core::Ctx;
+use serde::Serialize;
+
+/// Roteador de método produzido por uma action.
+pub type ActionRoute = MethodRouter<Ctx>;
+
+/// Todas as actions registradas com `#[action]` nos crates linkados ao binário.
+#[linkme::distributed_slice]
+pub static ACTIONS: [ActionDef];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
+}
+
+impl HttpMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            HttpMethod::Get => "GET",
+            HttpMethod::Head => "HEAD",
+            HttpMethod::Post => "POST",
+            HttpMethod::Put => "PUT",
+            HttpMethod::Patch => "PATCH",
+            HttpMethod::Delete => "DELETE",
+            HttpMethod::Options => "OPTIONS",
+        }
+    }
+
+    /// Queries não mudam estado; commands mudam (CQRS leve).
+    pub const fn kind(self) -> ActionKind {
+        match self {
+            HttpMethod::Get | HttpMethod::Head | HttpMethod::Options => ActionKind::Query,
+            _ => ActionKind::Command,
+        }
+    }
+}
+
+impl fmt::Display for HttpMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionKind {
+    Query,
+    Command,
+}
+
+/// Metadados de uma action, gerados por `#[action]`.
+#[derive(Debug)]
+pub struct ActionDef {
+    /// Nome da rota (`products.show`), usado por helpers de URL e pelo `rors routes`.
+    pub name: &'static str,
+    pub method: HttpMethod,
+    pub path: &'static str,
+    /// Caminho completo da função (`hello::features::catalog::actions::show_product`).
+    pub handler: &'static str,
+    pub file: &'static str,
+    pub line: u32,
+    pub route: fn() -> ActionRoute,
+}
+
+impl ActionDef {
+    pub fn kind(&self) -> ActionKind {
+        self.method.kind()
+    }
+
+    fn location(&self) -> String {
+        format!("{} ({}:{})", self.handler, self.file.replace('\\', "/"), self.line)
+    }
+}
+
+/// Visão serializável de uma rota (`rors routes --json`, MCP).
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteInfo {
+    pub name: &'static str,
+    pub method: HttpMethod,
+    pub path: &'static str,
+    pub kind: ActionKind,
+    pub handler: &'static str,
+    pub file: String,
+    pub line: u32,
+}
+
+impl From<&ActionDef> for RouteInfo {
+    fn from(def: &ActionDef) -> Self {
+        Self {
+            name: def.name,
+            method: def.method,
+            path: def.path,
+            kind: def.kind(),
+            handler: def.handler,
+            file: def.file.replace('\\', "/"),
+            line: def.line,
+        }
+    }
+}
+
+/// Problema encontrado ao montar a tabela de rotas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteProblem {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl fmt::Display for RouteProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
+/// Tabela de rotas validada.
+#[derive(Debug)]
+pub struct RouteTable {
+    actions: Vec<&'static ActionDef>,
+}
+
+impl RouteTable {
+    /// Coleta as actions de [`ACTIONS`] e valida.
+    pub fn collect(reserved: &[(&str, &str)]) -> Result<Self, Vec<RouteProblem>> {
+        Self::from_actions(ACTIONS.iter().collect(), reserved)
+    }
+
+    /// Valida um conjunto arbitrário de actions. `reserved` lista rotas do próprio framework
+    /// (`("GET", "/up")`) que actions não podem ocupar.
+    pub fn from_actions(
+        mut actions: Vec<&'static ActionDef>,
+        reserved: &[(&str, &str)],
+    ) -> Result<Self, Vec<RouteProblem>> {
+        actions.sort_by(|a, b| (a.path, a.method).cmp(&(b.path, b.method)));
+        let mut problems = Vec::new();
+
+        for def in &actions {
+            if !def.path.starts_with('/') {
+                problems.push(RouteProblem {
+                    code: "RORS-WEB-001",
+                    message: format!("o path `{}` de {} deve começar com `/`", def.path, def.location()),
+                });
+            }
+            if def.path.split('/').any(|seg| seg.starts_with(':') || seg.starts_with('*')) {
+                problems.push(RouteProblem {
+                    code: "RORS-WEB-002",
+                    message: format!(
+                        "o path `{}` de {} usa a sintaxe antiga; use `{{param}}` ou `{{*resto}}`",
+                        def.path,
+                        def.location()
+                    ),
+                });
+            }
+            if let Some((m, p)) = reserved.iter().find(|(m, p)| *m == def.method.as_str() && *p == def.path) {
+                problems.push(RouteProblem {
+                    code: "RORS-WEB-003",
+                    message: format!("{m} {p} é reservado pelo framework e não pode ser usado por {}", def.location()),
+                });
+            }
+        }
+
+        let mut by_route: HashMap<(HttpMethod, &str), &ActionDef> = HashMap::new();
+        let mut by_name: HashMap<&str, &ActionDef> = HashMap::new();
+        for def in &actions {
+            if let Some(prev) = by_route.insert((def.method, def.path), def) {
+                problems.push(RouteProblem {
+                    code: "RORS-WEB-004",
+                    message: format!(
+                        "rota duplicada {} {}: {} e {}",
+                        def.method,
+                        def.path,
+                        prev.location(),
+                        def.location()
+                    ),
+                });
+            }
+            if let Some(prev) = by_name.insert(def.name, def) {
+                problems.push(RouteProblem {
+                    code: "RORS-WEB-005",
+                    message: format!("nome de rota duplicado `{}`: {} e {}", def.name, prev.location(), def.location()),
+                });
+            }
+        }
+
+        if problems.is_empty() { Ok(Self { actions }) } else { Err(problems) }
+    }
+
+    pub fn actions(&self) -> &[&'static ActionDef] {
+        &self.actions
+    }
+
+    pub fn infos(&self) -> Vec<RouteInfo> {
+        self.actions.iter().map(|d| RouteInfo::from(*d)).collect()
+    }
+
+    pub fn find(&self, name: &str) -> Option<&'static ActionDef> {
+        self.actions.iter().copied().find(|d| d.name == name)
+    }
+
+    /// Monta o roteador agrupando os métodos de cada path.
+    pub fn router(&self) -> Router<Ctx> {
+        let mut grouped: BTreeMap<&str, ActionRoute> = BTreeMap::new();
+        for def in &self.actions {
+            let route = (def.route)();
+            let merged = match grouped.remove(def.path) {
+                Some(existing) => existing.merge(route),
+                None => route,
+            };
+            grouped.insert(def.path, merged);
+        }
+        grouped.into_iter().fold(Router::new(), |router, (path, route)| router.route(path, route))
+    }
+}
+
+/// Formata a tabela de rotas para o terminal.
+pub fn format_routes(infos: &[RouteInfo]) -> String {
+    let w_name = infos.iter().map(|i| i.name.len()).max().unwrap_or(4).max(4);
+    let w_path = infos.iter().map(|i| i.path.len()).max().unwrap_or(4).max(4);
+    let mut out = format!("{:<w_name$}  {:<7}  {:<w_path$}  {:<7}  ACTION\n", "NOME", "MÉTODO", "PATH", "TIPO");
+    for i in infos {
+        let kind = match i.kind {
+            ActionKind::Query => "query",
+            ActionKind::Command => "command",
+        };
+        out.push_str(&format!(
+            "{:<w_name$}  {:<7}  {:<w_path$}  {:<7}  {}\n",
+            i.name,
+            i.method.as_str(),
+            i.path,
+            kind,
+            i.handler
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noop() -> ActionRoute {
+        axum::routing::get(|| async { "ok" })
+    }
+
+    fn leak(def: ActionDef) -> &'static ActionDef {
+        Box::leak(Box::new(def))
+    }
+
+    fn def(name: &'static str, method: HttpMethod, path: &'static str) -> &'static ActionDef {
+        leak(ActionDef { name, method, path, handler: name, file: "test.rs", line: 1, route: noop })
+    }
+
+    #[test]
+    fn valid_table() {
+        let t = RouteTable::from_actions(vec![def("a", HttpMethod::Get, "/a"), def("b", HttpMethod::Post, "/a")], &[])
+            .unwrap();
+        assert_eq!(t.actions().len(), 2);
+        assert!(t.find("b").is_some());
+    }
+
+    #[test]
+    fn detects_duplicates_and_bad_paths() {
+        let problems = RouteTable::from_actions(
+            vec![
+                def("a", HttpMethod::Get, "/a"),
+                def("a", HttpMethod::Get, "/a"),
+                def("c", HttpMethod::Get, "/items/:id"),
+                def("d", HttpMethod::Get, "sem-barra"),
+                def("e", HttpMethod::Get, "/up"),
+            ],
+            &[("GET", "/up")],
+        )
+        .unwrap_err();
+        let codes: Vec<_> = problems.iter().map(|p| p.code).collect();
+        assert!(codes.contains(&"RORS-WEB-001"));
+        assert!(codes.contains(&"RORS-WEB-002"));
+        assert!(codes.contains(&"RORS-WEB-003"));
+        assert!(codes.contains(&"RORS-WEB-004"));
+        assert!(codes.contains(&"RORS-WEB-005"));
+    }
+
+    #[test]
+    fn method_kinds() {
+        assert_eq!(HttpMethod::Get.kind(), ActionKind::Query);
+        assert_eq!(HttpMethod::Delete.kind(), ActionKind::Command);
+    }
+}

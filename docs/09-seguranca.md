@@ -1,0 +1,262 @@
+# 9. Segurança
+
+## 9.1 Princípios
+
+1. **Seguro por padrão, inseguro só por exceção explícita.** Desativar uma proteção exige código visível (`#[csrf(skip, reason = "...")]`), que é registrado no `rors check security` e destacado na revisão.
+2. **O tipo é a primeira barreira.** Entradas não validadas, HTML não escapado e SQL concatenado são **tipos diferentes** e não se misturam sem conversão explícita.
+3. **Defesa em profundidade.** Cada ameaça tem pelo menos duas camadas (ex.: CSRF = Fetch Metadata + token + SameSite).
+4. **Agilidade criptográfica.** Nenhum algoritmo é fixo no formato de dados, e todos os artefatos criptográficos carregam o identificador do algoritmo. Isso viabiliza a transição pós-quântica (§9.9).
+5. **Segurança verificável por máquina.** Toda regra tem um código estável (`RORS-SEC-0xx`) verificado por `rors check security`. Assim, humanos e agentes de IA recebem o mesmo feedback.
+
+## 9.2 Base: Rust já elimina classes inteiras de falhas
+
+| Classe de vulnerabilidade | Rails/Laravel/Node | RoRs |
+|---------------------------|--------------------|------|
+| Buffer overflow, use-after-free, double free | Possível em extensões nativas | Eliminado (código seguro; `#![forbid(unsafe_code)]` no código gerado) |
+| Data races | Possível (threads, GIL parcial) | Eliminado pelo compilador (`Send`/`Sync`) |
+| Desserialização insegura (gadgets) | `Marshal`, `unserialize`, YAML | Impossível: `serde` só desserializa para tipos declarados |
+| ReDoS | Engines com backtracking | A crate `regex` garante tempo linear |
+| Null pointer | `nil`/`null` em toda parte | `Option<T>` obrigatório |
+| Mass assignment | `permit` esquecido | Impossível: o struct é a lista de campos |
+
+Na cadeia de suprimentos: `cargo-audit` (RustSec), `cargo-deny` (licenças, fontes, duplicatas) e `cargo-vet` opcional rodam no `rors check`, e o build gera um **SBOM CycloneDX**.
+
+## 9.3 CSRF
+
+| Camada | Mecanismo |
+|--------|-----------|
+| 1. Fetch Metadata | Rejeita requisições de mudança de estado com `Sec-Fetch-Site: cross-site`. Navegadores modernos enviam esse header sempre |
+| 2. Verificação de origem | `Origin`/`Referer` comparados com os hosts permitidos quando o Fetch Metadata está ausente |
+| 3. Token sincronizado | Token por sessão (mascarado por requisição contra BREACH). Formulários Askama o incluem automaticamente, e o Bridge envia em `X-CSRF-Token` |
+| 4. Cookies | `SameSite=Lax`, `Secure`, `HttpOnly` e o prefixo `__Host-` por padrão |
+
+APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam credenciais ambientes. Uma action que aceita cookie **e** muda estado sem CSRF gera o erro `RORS-SEC-001`.
+
+## 9.4 XSS
+
+| Camada | Mecanismo |
+|--------|-----------|
+| React | Escape automático. `dangerouslySetInnerHTML` só aceita o tipo `SafeHtml` gerado pelo servidor (regra ESLint do `@rors/eslint-plugin`) |
+| Askama | Autoescape por contexto (HTML, atributo). `|safe` só para `SafeHtml` |
+| Rich text | `SafeHtml::sanitize(input)` com `ammonia` (allowlist de tags e atributos) |
+| Props do Bridge | O JSON embutido no HTML é escapado contra `</script>`, `<!--` e U+2028 |
+| CSP | **CSP estrita com nonce** + `strict-dynamic`, sem `unsafe-inline`. Violações são reportadas em `/_rors/csp-report` (métricas e alerta) |
+| Trusted Types | `require-trusted-types-for 'script'` opcional (`security.trusted_types = true`) |
+| Uploads | `Content-Type` verificado por magic bytes. SVG servido com `Content-Disposition: attachment` ou sanitizado. Downloads de domínio separado opcional |
+
+## 9.5 SQL Injection
+
+| Caminho | Proteção |
+|---------|----------|
+| Nível 1 e 2 (Record e query builder) | Todo valor vira bind. Identificadores vêm do schema tipado |
+| Nível 3 (`sql!`) | `{var}` vira bind, e a macro **não aceita** expressões que gerem SQL (só valores) |
+| Identificadores dinâmicos (ordenar por coluna escolhida pelo usuário) | `SortBy::<Product>::parse(input)` só aceita colunas da whitelist declarada |
+| Escape hatch | `sql_unsafe!(reason = "...", ...)` existe, gera `RORS-SEC-010` em todo `rors check` e exige aprovação humana (ver [IA nativa](14-ia-nativa.md#zonas-protegidas-e-aprovação-humana)) |
+| Lint | `format!`/`concat!` passados para qualquer API de SQL geram erro de compilação via tipo `SqlFragment` (sem `From<String>`) |
+
+O mesmo vale para outros intérpretes: comandos de shell (`Command` com argumentos separados, nunca string), LDAP, caminhos de arquivo (`SafePath` impede `..`) e **SSRF**. O cliente HTTP do framework (`ctx.http()`) bloqueia por padrão IPs privados, link-local e de metadados de nuvem (`169.254.169.254`), com allowlist configurável.
+
+## 9.6 Rate limiting
+
+- **Algoritmo:** GCRA (*generic cell rate algorithm*, variante de token bucket com memória O(1) por chave), via `governor`.
+- **Armazenamento:** memória local (um nó), Redis ou banco (cluster), trocável por configuração.
+- **Chaves:** IP (com suporte correto a `X-Forwarded-For` atrás de proxies confiáveis), usuário, token de API, tenant, rota ou combinação.
+
+```toml
+# config/security.toml
+[rate_limit]
+store = "redis"
+
+[[rate_limit.rules]]
+name = "login"
+match = { action = "accounts.sign_in" }
+key = ["ip", "param:email"]           # por IP e por conta (contra credential stuffing distribuído)
+limit = "5/min"
+penalty = "exponential"               # bloqueio crescente após violações repetidas
+
+[[rate_limit.rules]]
+name = "api"
+match = { scope = "/api" }
+key = ["token"]
+limit = "1000/min"
+burst = 100
+```
+
+As respostas usam 429 com `Retry-After` e os headers `RateLimit-Policy` / `RateLimit`. Para uso pesado por tenant, as **quotas** (por dia ou mês) ficam em `rors-billing`.
+
+## 9.7 Autenticação: sessões, JWT, OAuth2 e OpenID Connect
+
+### Sessões (padrão para aplicações web)
+
+O token da sessão é opaco, aleatório (256 bits) e guardado em cookie `__Host-` criptografado. A sessão fica em uma tabela, o que permite listar dispositivos, revogar sessões e invalidar todas após a troca de senha. A rotação acontece no login e na elevação de privilégio (MFA).
+
+### JWT: uso consciente
+
+| Uso | Recomendação RoRs |
+|-----|-------------------|
+| Sessão de navegador | **Não use JWT.** Prefira a sessão opaca, que é revogável e menor |
+| API de terceiros | Token opaco (`rors_pat_…`) com escopos, hash no banco e prefixo detectável por secret scanners |
+| Serviço ↔ serviço, federação, SSO | **JWT** |
+
+Quando o JWT é usado, as regras são obrigatórias e não configuráveis para baixo:
+- allowlist de algoritmos por chave (`kid` → `alg`), com `none` e confusão HS/RS impossíveis;
+- validação de `iss`, `aud`, `exp`, `nbf` e `iat` com tolerância de relógio limitada;
+- chaves publicadas em **JWKS** (`/.well-known/jwks.json`) com rotação automática e sobreposição;
+- access tokens curtos (5–15 min) e refresh tokens **rotativos com detecção de reuso** (reuso revoga toda a família);
+- tokens *sender-constrained* com **DPoP** (RFC 9449) opcionais para clientes públicos.
+
+### OAuth2 e OpenID Connect
+
+| Papel | Módulo | Recursos |
+|-------|--------|----------|
+| **Cliente** (login social, SSO corporativo) | `rors-auth` (`rors g auth --oauth google,microsoft --oidc keycloak`) | Authorization Code + **PKCE obrigatório**, `state` e `nonce`, discovery OIDC, validação do ID token, vinculação de identidades a `User`, mapeamento de grupos para papéis |
+| **Servidor de autorização / provedor OIDC** | `rors-identity` (opcional) | Alinhado ao **OAuth 2.1**: Authorization Code + PKCE, Client Credentials, Device Code, Refresh com rotação, introspection, revocation, PAR, DPoP, consentimento, registro dinâmico de clientes (necessário para o MCP, ver [IA nativa](14-ia-nativa.md)), UserInfo, JWKS |
+| **Resource server** (API protegida por IdP externo) | `rors-auth` | `api_auth(Jwt::from_issuer("https://login.microsoftonline.com/…"))` com cache de JWKS |
+
+**Recomendação empresarial:** se já existe um IdP corporativo (Entra ID, Okta, Keycloak, Cognito), use o RoRs como **cliente OIDC** e resource server. O `rors-identity` atende quem precisa *ser* o provedor (SaaS B2B, ecossistema de parceiros, servidores MCP próprios).
+
+### Outros fatores
+
+Passkeys (WebAuthn) como método preferencial, MFA TOTP com códigos de recuperação, magic links de uso único e expiração curta, e autenticação mTLS para serviços internos.
+
+## 9.8 Autorização: RBAC e ABAC
+
+Os dois modelos coexistem. A **policy** é o ponto único de decisão, e o RBAC é só uma das fontes de atributos dela.
+
+```mermaid
+flowchart LR
+    A[Action] -->|authorize!| P[Policy&lt;Recurso&gt;]
+    P --> RBAC[(Papéis e permissões<br/>RBAC)]
+    P --> ATTR[Atributos<br/>sujeito · recurso · ambiente]
+    P --> CEDAR[[Cedar opcional<br/>políticas externalizadas]]
+    P --> DEC{Decisão}
+    DEC --> LOG[(Log de auditoria<br/>de decisões)]
+```
+
+### RBAC
+
+`rors g rbac` gera as tabelas `roles`, `permissions`, `role_permissions` e `user_roles` (com **escopo de tenant**), além de um enum de permissões:
+
+```rust
+#[derive(Permission)]
+pub enum Perm {
+    #[perm("products.create")] ProductsCreate,
+    #[perm("products.update")] ProductsUpdate,
+    #[perm("orders.refund")]   OrdersRefund,
+}
+
+if !user.can(Perm::OrdersRefund) { return Err(Forbidden.into()); }
+```
+
+As permissões são carregadas uma vez por sessão (cache invalidado por evento `RolesChanged`). Papéis são dados, então podem ser editados no `rors-admin` sem deploy.
+
+### ABAC
+
+Policies em Rust recebem **sujeito, recurso e ambiente**:
+
+```rust
+impl Policy<Order> for OrderPolicy {
+    fn refund(s: &Subject, order: &Order, env: &Env) -> Decision {
+        let ok = s.can(Perm::OrdersRefund)
+            && order.tenant_id == s.tenant_id
+            && order.total <= s.attr::<Money>("refund_limit")
+            && env.time.is_business_hours(&s.time_zone)
+            && order.paid_at.elapsed() < Days(30);
+        Decision::from(ok).reason("refund_policy_v2")
+    }
+
+    // Autorização de listas: filtro aplicado no SQL, sem vazar registros e sem filtrar em memória
+    fn scope(s: &Subject, q: QueryOf<Order>) -> QueryOf<Order> {
+        q.filter(orders::tenant_id.eq(s.tenant_id))
+    }
+}
+```
+
+**Cedar (opcional, `rors-policy/cedar`).** Para empresas que precisam alterar regras sem deploy, o RoRs integra o **Cedar**, linguagem de políticas da AWS implementada em Rust e avaliada em processo:
+- o schema Cedar (entidades e ações) é **gerado dos Records e das actions**;
+- as políticas são validadas contra o schema no build, ou na publicação quando vêm do banco;
+- as políticas ficam versionadas no banco, com trilha de auditoria e simulação ("quem poderia fazer X?") no `rors-admin`.
+
+### Garantias
+
+- `rors check authz` lista as actions de comando sem `authorize!`, `Load<T>` (que aplica o escopo) ou `#[public]` explícito, e falha o build (`RORS-SEC-020`).
+- Toda negação gera evento de auditoria. Permissões concedidas a ações sensíveis (`#[sensitive]`) também.
+- Os testes gerados de policy cobrem a matriz papel × ação.
+
+## 9.9 Criptografia pós-quântica (NIST)
+
+### Contexto
+
+Computadores quânticos relevantes quebrariam **RSA, ECDH e ECDSA/EdDSA** (algoritmo de Shor). A criptografia **simétrica** (AES-256, ChaCha20) e os **hashes** (SHA-256/384, SHA-3, Argon2) continuam seguros com chaves de 256 bits. A ameaça imediata é **"harvest now, decrypt later"**: tráfego gravado hoje pode ser decifrado no futuro. Por isso, a **troca de chaves** é a prioridade.
+
+O NIST publicou os padrões em agosto de 2024, e o roadmap do NIST (IR 8547) prevê depreciar algoritmos vulneráveis em 2030 e proibi-los em 2035:
+
+| Padrão | Algoritmo | Tipo | Uso no RoRs |
+|--------|-----------|------|-------------|
+| **FIPS 203** | **ML-KEM** (Kyber) | Encapsulamento de chaves | TLS híbrido, envelope de chaves, segredos |
+| **FIPS 204** | **ML-DSA** (Dilithium) | Assinatura | Tokens entre serviços, assinatura de releases, webhooks assimétricos |
+| **FIPS 205** | **SLH-DSA** (SPHINCS+) | Assinatura baseada em hash | Chaves raiz de longa duração (assinatura de releases, CA interna) |
+| FIPS 206 (em padronização) | FN-DSA (Falcon) | Assinatura compacta | Suporte previsto após publicação final |
+| (seleção 2025) | HQC | KEM de backup | Suporte previsto após padronização |
+
+### Implementação: `rors-crypto`
+
+```mermaid
+flowchart TB
+    API["API estável: rors::crypto<br/>seal() · open() · sign() · verify() · kem()"] --> ENV["Envelope versionado<br/>alg_id · key_id · versão · payload"]
+    ENV --> PROF{Perfil criptográfico}
+    PROF --> H[hybrid: X25519+ML-KEM-768<br/>Ed25519+ML-DSA-65]
+    PROF --> PQ[pq: ML-KEM-768 / ML-DSA-65]
+    PROF --> CNSA[cnsa2: ML-KEM-1024 / ML-DSA-87 / AES-256 / SHA-384]
+    PROF --> FIPS[fips: módulo aws-lc-rs FIPS 140-3]
+    H & PQ & CNSA & FIPS --> BACK[Backends: aws-lc-rs · RustCrypto ml-kem / ml-dsa / slh-dsa]
+```
+
+- **Backend principal:** `aws-lc-rs`, que tem ML-KEM, módulo com validação FIPS 140-3 e é o provider do `rustls`. **Backend alternativo:** as crates RustCrypto (`ml-kem`, `ml-dsa`, `slh-dsa`), em Rust puro e úteis para WASM e targets sem C. Elas ainda não têm auditoria formal ampla, então o RoRs as marca como tal no `rors crypto inventory`.
+- **Perfis** (`config/security.toml` → `crypto.profile`): `hybrid` (**padrão**), `pq`, `cnsa2`, `fips`. O perfil `classical` existe só para compatibilidade legada e gera aviso em todo build.
+- **Híbrido por padrão:** cada operação combina um algoritmo clássico com um pós-quântico. Se o pós-quântico tiver uma falha descoberta (são algoritmos novos), o clássico ainda protege, e vice-versa.
+
+### Onde a PQC é aplicada
+
+| Superfície | Padrão RoRs | Observação |
+|------------|-------------|------------|
+| **TLS do servidor** (HTTPS embutido e proxy do `rors deploy`) | Troca de chaves híbrida **X25519MLKEM768** preferida, com fallback clássico | Suportada pelo `rustls` com `aws-lc-rs` e pelos navegadores atuais |
+| **TLS de saída** (`ctx.http()`, SMTP, brokers) | Oferece X25519MLKEM768 | O `rors crypto audit` relata quais conexões negociaram PQ |
+| **TLS com o banco** | Oferece grupos híbridos | Depende do servidor (ex.: PostgreSQL compilado com OpenSSL 3.5+). Relatado no audit |
+| **Criptografia de colunas** (`#[encrypted]`) | AES-256-GCM-SIV (simétrico, já resistente) com DEK por registro | As DEKs são embrulhadas por KEK. A distribuição de KEKs entre serviços usa **ML-KEM híbrido** |
+| **Busca em colunas criptografadas** | Índice cego com HMAC-SHA-256 | `#[encrypted(searchable)]` |
+| **Credenciais** (`config/credentials/*.age`) | Envelope híbrido ML-KEM-768 + X25519 | A chave mestra pode vir de KMS/HSM |
+| **Sessões, CSRF, cookies** | HMAC-SHA-256 / AEAD com chaves de 256 bits | Já resistentes. Sem mudança necessária |
+| **Senhas** | Argon2id | Já resistente |
+| **JWT entre serviços** | Perfil `hybrid`: assinatura dupla (EdDSA + ML-DSA-65). Perfil `pq`: só ML-DSA-65 | ML-DSA para JOSE/COSE ainda está em padronização na IETF. Use entre serviços RoRs ou parceiros compatíveis |
+| **Webhooks de saída** | HMAC-SHA-256 (simétrico) | ML-DSA opcional quando o receptor precisa de verificação pública |
+| **Assinatura de releases e SBOM** | ML-DSA-65 + Ed25519. Chave raiz em SLH-DSA | Verificada pelo `rors deploy` antes de trocar o tráfego |
+| **Passkeys** | Algoritmos atuais do autenticador | Pronto para algoritmos ML-DSA no COSE quando os autenticadores suportarem |
+
+### Custos honestos
+
+| Item | Clássico | Pós-quântico | Impacto |
+|------|----------|--------------|---------|
+| Chave pública do KEM | X25519: 32 B | ML-KEM-768: 1.184 B | Handshake TLS ~2,3 KB maior. Irrelevante para HTTP comum |
+| Assinatura | Ed25519: 64 B | ML-DSA-65: 3.309 B | **Um JWT com ML-DSA não cabe em um cookie (~4 KB)**. Mais um motivo para sessões opacas |
+| Assinatura hash-based | — | SLH-DSA-128s: 7.856 B, assinatura lenta | Só para chaves raiz e releases |
+| CPU | — | ML-KEM é muito rápido, comparável ou superior ao ECDH | Sem impacto relevante |
+
+### Ferramentas
+
+```bash
+rors crypto inventory          # CBOM (Cryptographic Bill of Materials, CycloneDX): todo uso de cripto no app e nas dependências
+rors crypto audit              # quantum-vulnerável? quais conexões negociaram PQ? chaves fracas ou hardcoded?
+rors crypto rotate --key kek   # rotação com re-embrulho em background (job), sem downtime
+rors crypto migrate --to pq    # plano de migração: lista artefatos a re-cifrar ou re-assinar e gera os jobs
+```
+
+O `rors check crypto` falha o build se encontrar geração de **novas** chaves RSA/ECDSA fora do perfil `classical`, algoritmos depreciados (SHA-1, MD5, AES-CBC sem MAC) ou chaves no código.
+
+## 9.10 Segredos, auditoria e resposta a incidentes
+
+- **Segredos:** `config/credentials/<env>.age` criptografados no repositório, ou referências a gerenciadores externos (`secret://aws-sm/prod/stripe`, `secret://azure-kv/...`, `secret://gcp-sm/...`, `secret://vault/...`), resolvidas no boot e nunca registradas em log.
+- **Auditoria:** `#[record(audited)]` + log de decisões de autorização + log de ações administrativas, em tabela append-only (com hash encadeado opcional para evidência de adulteração), exportável para SIEM via OpenTelemetry Logs.
+- **Headers e TLS:** HSTS com preload opcional, TLS 1.3 preferido, certificados ACME automáticos no proxy do `rors deploy`.
+- **Varredura contínua:** `rors security scan` reúne `cargo-audit`, `cargo-deny`, `npm audit`/`pnpm audit`, `rors check security/authz/crypto` e, opcionalmente, um baseline DAST (OWASP ZAP) contra o ambiente de staging.
+- **Mapeamento:** cada regra `RORS-SEC-*` referencia o item correspondente do **OWASP ASVS** e do **OWASP Top 10**, facilitando auditorias e certificações.

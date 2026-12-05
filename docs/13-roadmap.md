@@ -1,0 +1,138 @@
+# 13. Roadmap
+
+## 13.1 Princípios do roadmap
+
+1. **Fatia vertical do framework primeiro:** o MVP permite construir uma aplicação real de ponta a ponta (do `rors new` ao deploy), ainda que com menos opções. Isso é melhor que ter um ORM completo sem web, ou uma web completa sem deploy.
+2. **IA nativa desde o MVP.** MCP, `rors verify` e skills **não são** um add-on posterior: definem como o próprio framework é testado (RoRs-Bench).
+3. **Segurança e PQC por padrão desde o início.** É mais barato nascer com agilidade criptográfica que migrar depois.
+4. **Estabilidade antes de amplitude:** a 1.0 congela as APIs centrais, e as versões seguintes ampliam bancos, frontends e alvos.
+
+As durações são **estimativas** para um time central de 6–10 engenheiros, com contribuições da comunidade.
+
+## 13.2 Visão em linha do tempo
+
+```mermaid
+gantt
+    title Rust on Rails: evolução
+    dateFormat YYYY-MM
+    axisFormat %Y-%m
+    section MVP
+    Núcleo web + record + CLI + Bridge      :mvp1, 2027-01, 5M
+    Jobs, auth, verify, MCP, deploy básico   :mvp2, after mvp1, 3M
+    section 1.0
+    Bancos, módulos de produto, SSR          :v1a, after mvp2, 6M
+    Observabilidade, deploy multi-cloud, PQC :v1b, after mvp2, 6M
+    Estabilização, docs, LTS                 :v1c, after v1a, 3M
+    section 2.0
+    GraphQL, Leptos, identity, Cedar, nível 5 :v2, after v1c, 12M
+    section 3.0
+    NoSQL, multiplataforma, autonomia de agentes :v3, after v2, 12M
+```
+
+## 13.3 MVP (versão 0.x, ~8 meses)
+
+**Objetivo:** provar a tese "produtividade de Rails com o compilador do Rust", construindo e colocando em produção um e-commerce de referência.
+
+| Área | Escopo |
+|------|--------|
+| Núcleo | `rors-core`, `rors-web` (actions, extractors, middleware padrão, erros), sistema de fatias, config tipada |
+| Dados | `rors-record` níveis 1–3 (PostgreSQL e SQLite), associações, preload/lazy explícito, changesets, migrations com lint básico |
+| Frontend | Bridge + React + TS + Vite + Tailwind, contratos e rotas TS gerados, CSR |
+| Produto | `rors-jobs` (fila no banco), `rors g auth` (senha + sessões + reset), policies simples, I18n Fluent |
+| CLI | `new`, `generate (model, scaffold, action, migration, api)`, `db *`, `server` (reinício rápido com socket preservado), `routes`, `test`, `check`, `explain`, `build` |
+| IA | `AGENTS.md` gerado, **`rors mcp`** (conhecimento, geração em dry-run, verify, routes/schema), `rors verify --json`, 6 skills essenciais (`feature`, `crud`, `migration`, `page`, `debug`, `security-review`) |
+| Segurança | CSRF, CSP com nonce, Argon2id, rate limit local, `rors check authz`, **TLS híbrido X25519MLKEM768** no servidor embutido |
+| Observabilidade | Logs estruturados, spans automáticos, `/metrics`, painel `/_rors` (requisições, queries, N+1) |
+| Deploy | Binário único, Docker, VPS via SSH |
+
+**Critérios de saída:**
+- e-commerce de referência em produção, escrito majoritariamente por agentes usando apenas as ferramentas do framework;
+- CRUD completo (`new` → `scaffold` → `server`) em **menos de 10 minutos**;
+- reinício após mudança estrutural em **menos de 5 s** em projeto médio;
+- baseline do **RoRs-Bench** publicado;
+- benchmark público reproduzível comparando o overhead do framework ao Axum puro.
+
+### Estado da implementação
+
+| Marco | Entregue | Situação |
+|-------|----------|----------|
+| **M1: núcleo** (0.1.0) | `rors-core` (config em camadas com origem, `[settings]` tipado, `Ctx`/serviços), `rors-web` (actions com registro automático, problem+json, middleware padrão, `TestApp`), `#[action]`, CLI (`new`, `generate slice/action`, `server`, `routes`, `config`, `verify --json`, `doctor`) e `examples/hello` | ✅ concluído |
+| M2: dados | `rors-record` níveis 1–3 (PostgreSQL e SQLite), migrations, `generate model/scaffold` | próximo |
+| M3: IA | `rors mcp`, skills essenciais, memória versionada | planejado |
+| M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite | planejado |
+
+## 13.4 Versão 1.0 (~+15 meses após o MVP)
+
+**Objetivo:** ficar pronto para produção empresarial com API estável.
+
+| Área | Escopo |
+|------|--------|
+| Estabilidade | API pública congelada (SemVer), política de depreciação, **LTS de 24 meses**, `rors upgrade` com codemods |
+| Dados | MySQL, MariaDB e **SQL Server**, réplicas de leitura, multi-tenant (linha e schema), expand/contract assistido, `.with()` tipado, `lazy_batch` |
+| Web | Cable (WebSocket com presença e retomada), SSE tipado, REST completo (OpenAPI 3.1, idempotência, ETag), webhooks |
+| Frontend | SSR com streaming (V8 embutido ou sidecar), islands, orçamento de bundle, 103 Early Hints |
+| Mensageria e NoSQL | `rors-messaging` com **RabbitMQ, Kafka, NATS JetStream, Redis Streams e SQS/SNS**, inbox idempotente, DLQ, AsyncAPI. **`rors-kv` (Redis/Valkey)**. **`rors-es` com PostgreSQL** como event store |
+| Produto | Mailer, storage, cache, eventos de domínio + **outbox**, RBAC + ABAC em Rust, passkeys, MFA, OAuth2/OIDC cliente, auditoria |
+| Segurança | **`rors-crypto`** com perfis `hybrid`/`pq`/`cnsa2`/`fips`, colunas criptografadas, inventário CBOM, `rors security scan`, mapeamento OWASP ASVS |
+| Observabilidade | OpenTelemetry completo, dashboards Grafana e alertas gerados, SLOs como código |
+| Deploy | Kubernetes (Helm/Kustomize + KEDA), AWS, Azure, GCP, Fly.io, Railway, IaC (OpenTofu), previews por PR, rollback guiado por SLO |
+| IA | Biblioteca completa de skills e papéis de agente, **memória do projeto** com detecção de obsolescência, zonas protegidas, perfis de permissão, auditoria, `rors ai context`, **`rors-ai`** runtime (provedores, saída estruturada, `#[action(tool)]`, MCP da aplicação, RAG com pgvector, evals) |
+| DX | Hot-patching de funções (estável em Linux e macOS, beta em Windows), extensão para VS Code e JetBrains (diagnósticos `RORS-*`, navegação action ↔ página) |
+
+**Critérios de saída:**
+- 3 aplicações de referência externas em produção (incluindo uma com SQL Server);
+- RoRs-Bench: taxa de sucesso igual ou maior que a de projetos Rails/Laravel equivalentes, com os mesmos agentes;
+- auditoria de segurança independente do núcleo e do `rors-crypto`;
+- documentação completa em inglês e português, com guia de migração "vindo do Rails/Laravel".
+
+## 13.5 Versão 2.0 (~+12 meses)
+
+**Objetivo:** cobrir arquiteturas de grande escala e ampliar o alcance.
+
+| Área | Escopo |
+|------|--------|
+| Arquitetura nível 5 | Sagas, contratos Avro/Protobuf com schema registry, brokers **Azure Service Bus, Google Pub/Sub, Pulsar e MQTT**, extração de fatia para serviço (`rors extract service`), contratos de eventos versionados, read models (CQRS completo) |
+| Dados | **`rors-document` (MongoDB)**, **`rors-wide` (Cassandra/ScyllaDB)**, `rors-analytics` (**ClickHouse**), **`rors-es` com KurrentDB (EventStoreDB)**, `rors-search` (OpenSearch/Meilisearch), sharding por tenant |
+| Web | **GraphQL** (`rors-graphql`, DataLoader automático, persisted queries, federation), **HTTP/3**, gRPC (`tonic`) integrado |
+| Frontend | **Leptos** como opção de primeira classe, **RSC experimental**, HTMX + Askama |
+| Identidade | **`rors-identity`** (servidor OAuth 2.1 / OIDC, DPoP, registro dinâmico para MCP), **Cedar** para políticas externalizadas |
+| Ecossistema | `rors-admin`, `rors-billing`, marketplace de engines com verificação de assinatura |
+| IA | Orquestração multiagente de referência (planner → implementer → reviewer) via skills, **agentes de manutenção** (atualização de dependências, correção de lint em massa) com PRs revisáveis, evals de features de IA no CI com relatórios de regressão |
+| PQC | JWT/COSE com ML-DSA conforme a padronização IETF, assinatura PQ de passkeys quando houver suporte |
+
+## 13.6 Versão 3.0 (~+12 meses)
+
+**Objetivo:** tornar o RoRs uma plataforma, não só um framework.
+
+| Área | Escopo |
+|------|--------|
+| Dados | DynamoDB e Cosmos DB (API NoSQL), AMQP 1.0 genérico (ActiveMQ Artemis), EventBridge / Event Grid |
+| Multiplataforma | Dioxus para desktop e mobile compartilhando Records, contratos e actions (offline-first com sincronização) |
+| Distribuição | Multirregião ativo-ativo assistido, deploy em edge com componentes WASM (WASI) para actions de leitura |
+| Frontend | "Server Components em Rust" (renderização Leptos no servidor dentro de árvores React) |
+| IA | **Ciclo autônomo supervisionado:** erros de produção (traces + logs) geram issues com reprodução, e um agente propõe a correção como PR com teste de regressão, aprovada por humanos. Otimização guiada por telemetria (índices, cache) |
+| PQC | FN-DSA (FIPS 206) e HQC quando padronizados, perfis atualizados conforme o cronograma NIST IR 8547 (depreciação 2030, proibição 2035) |
+| Governança | Fundação independente, programa de certificação de engines, LTS corporativo |
+
+## 13.7 Governança do projeto
+
+| Aspecto | Proposta |
+|---------|----------|
+| Licença | **MIT OR Apache-2.0** (padrão do ecossistema Rust) |
+| Decisões | Processo de **RFC** público para mudanças de API, arquitetura ou convenções |
+| Releases | Minor a cada 6 semanas, patch quando necessário, LTS a partir da 1.0 |
+| Segurança | Política de divulgação responsável, avisos no RustSec, CVE para vulnerabilidades |
+| Qualidade | Toda PR do framework passa pelo RoRs-Bench (regressão de produtividade com IA) e pelo benchmark de performance |
+| Comunidade | Guia de contribuição, "good first issues", documentação bilíngue (en, pt-BR) |
+
+## 13.8 KPIs por fase
+
+| KPI | MVP | 1.0 | 2.0 | 3.0 |
+|-----|-----|-----|-----|-----|
+| Tempo até o primeiro CRUD | < 10 min | < 5 min | < 5 min | < 5 min |
+| Reinício após mudança estrutural (projeto médio) | < 5 s | < 3 s | < 2 s | < 2 s |
+| Mudança de corpo de função aplicada (hot-patch) | — | ~1 s | < 1 s | < 1 s |
+| RoRs-Bench: verify verde na 1ª tentativa | baseline | ≥ 70% | ≥ 80% | ≥ 85% |
+| Aplicações em produção conhecidas | 1 (referência) | 3+ | 50+ | 500+ |
+| Bancos SQL suportados | 2 | 5 | 5 | 5 |
+| Alvos de deploy nativos | 2 | 8 | 8+ | 8+ e edge |

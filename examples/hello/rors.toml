@@ -1,0 +1,12 @@
+[app]
+name = "hello"
+rors = "0.1"
+defaults_version = "0.1"
+preset = "api"
+
+[server]
+port = 3000
+
+[settings]
+store_name = "Loja Exemplo"
+page_size = 20

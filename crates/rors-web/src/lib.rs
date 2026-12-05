@@ -1,0 +1,14 @@
+//! Camada web do Rust on Rails: actions registradas em tempo de link, roteamento validado,
+//! erros em problem+json, middleware padrão, servidor e utilitários de teste.
+
+pub mod action;
+mod app;
+mod error;
+mod extract;
+mod middleware;
+pub mod testing;
+
+pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
+pub use app::{App, AppBuilder, BootError, init_tracing, run};
+pub use error::{AppError, FieldErrors, Problem, Result, Validation};
+pub use extract::{Json, Path, Query, RequestId};

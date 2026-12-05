@@ -1,0 +1,31 @@
+# Rust on Rails (repositório do framework): guia para agentes e humanos
+
+Documentação, mensagens de erro, comentários e textos de CLI são escritos em **português (pt-BR)**.
+
+## Mapa
+
+- `docs/`: arquitetura e decisões (fonte da verdade do design). Mudou o comportamento? Atualize o documento correspondente.
+- `crates/rors-core`: configuração em camadas, `Ctx`, `Services`, `HumanDuration`.
+- `crates/rors-web`: actions/rotas, erros problem+json, extratores, middleware, servidor, `run` (CLI embutida do app), `testing::TestApp`.
+- `crates/rors-macros`: `#[action]` (gera um item no slice `ACTIONS` via `linkme`).
+- `crates/rors`: fachada pública; `__private` é detalhe de implementação das macros.
+- `crates/rors-cli`: binário `rors`; templates do projeto gerado em `src/templates.rs`.
+- `examples/hello`: app de referência; seus testes de integração são o contrato de comportamento.
+
+## Comandos
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo run -p hello -- routes
+```
+
+## Regras
+
+1. Antes de concluir: testes, clippy com `-D warnings` e fmt, tudo verde.
+2. `unsafe` é proibido (lint do workspace).
+3. Todo erro voltado ao usuário tem código estável (`RORS-<ÁREA>-<NNN>`) e mensagem que diz como corrigir. Não reutilize nem renumere códigos existentes.
+4. Toda chave de configuração nova entra em `KEY_DOCS` (`rors-core/src/config.rs`) com descrição, tipo e versão.
+5. Padrões fortes, controle total: todo recurso novo tem padrão seguro e pode ser configurado ou desligado (docs/17).
+6. Mudou um template em `rors-cli`? Gere um projeto (`rors new`) e rode `rors verify` nele.

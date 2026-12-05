@@ -1,0 +1,123 @@
+//! Utilitários de teste: sobe a aplicação em memória, sem abrir portas.
+//!
+//! ```ignore
+//! let app = TestApp::new(my_app::app());
+//! app.get("/products").await.assert_status(StatusCode::OK);
+//! ```
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use rors_core::Ctx;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tower::ServiceExt;
+
+use crate::app::{App, AppBuilder};
+
+/// Aplicação em memória para testes de integração.
+#[derive(Debug)]
+pub struct TestApp {
+    app: App,
+    router: Router,
+}
+
+impl TestApp {
+    /// Faz o boot no ambiente `test`.
+    ///
+    /// # Panics
+    ///
+    /// Se o boot falhar (configuração, serviços ou rotas inválidos), com a mensagem completa.
+    pub fn new(builder: AppBuilder) -> Self {
+        let app = builder.env("test").build().unwrap_or_else(|e| panic!("falha no boot da aplicação de teste:\n{e}"));
+        let router = app.router();
+        Self { app, router }
+    }
+
+    pub fn app(&self) -> &App {
+        &self.app
+    }
+
+    pub fn ctx(&self) -> &Ctx {
+        self.app.ctx()
+    }
+
+    pub async fn get(&self, uri: &str) -> TestResponse {
+        self.request(Request::get(uri).body(Body::empty()).expect("requisição válida")).await
+    }
+
+    pub async fn delete(&self, uri: &str) -> TestResponse {
+        self.request(Request::delete(uri).body(Body::empty()).expect("requisição válida")).await
+    }
+
+    pub async fn post_json<T: Serialize>(&self, uri: &str, body: &T) -> TestResponse {
+        self.send_json(Method::POST, uri, body).await
+    }
+
+    pub async fn put_json<T: Serialize>(&self, uri: &str, body: &T) -> TestResponse {
+        self.send_json(Method::PUT, uri, body).await
+    }
+
+    pub async fn patch_json<T: Serialize>(&self, uri: &str, body: &T) -> TestResponse {
+        self.send_json(Method::PATCH, uri, body).await
+    }
+
+    async fn send_json<T: Serialize>(&self, method: Method, uri: &str, body: &T) -> TestResponse {
+        let bytes = serde_json::to_vec(body).expect("corpo serializável");
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(bytes))
+            .expect("requisição válida");
+        self.request(req).await
+    }
+
+    pub async fn request(&self, req: Request<Body>) -> TestResponse {
+        let response = self.router.clone().oneshot(req).await.expect("o roteador do Axum é infalível");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("corpo legível");
+        TestResponse { status, headers, body }
+    }
+}
+
+/// Resposta capturada em um teste.
+#[derive(Debug, Clone)]
+pub struct TestResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+impl TestResponse {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// # Panics
+    ///
+    /// Se o corpo não for JSON compatível com `T`.
+    pub fn json<T: DeserializeOwned>(&self) -> T {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("corpo não é o JSON esperado ({e}):\n{}", self.text()))
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    /// Código estável de um corpo problem+json (`RORS-WEB-404`…).
+    pub fn problem_code(&self) -> Option<String> {
+        serde_json::from_slice::<serde_json::Value>(&self.body).ok()?.get("code")?.as_str().map(str::to_owned)
+    }
+
+    /// # Panics
+    ///
+    /// Se o status for diferente, mostrando o corpo recebido.
+    #[track_caller]
+    pub fn assert_status(self, expected: StatusCode) -> Self {
+        assert_eq!(self.status, expected, "status inesperado; corpo:\n{}", self.text());
+        self
+    }
+}

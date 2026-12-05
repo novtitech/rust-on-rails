@@ -1,0 +1,265 @@
+# 8. Sistema Web
+
+O sistema web (`rors-web`) fica sobre **Hyper** (HTTP/1.1 e HTTP/2), **Axum** (roteamento e extractors) e **Tower** (middleware). O RoRs adiciona as convenções, a tipagem ponta a ponta e as integrações (Bridge, Cable, GraphQL, OpenAPI). HTTP/3 (QUIC via `quinn` + `h3`) está planejado como feature opcional (ver [Roadmap](13-roadmap.md)).
+
+## 8.1 Rotas
+
+### Onde as rotas moram
+
+| Elemento | Local | Responsabilidade |
+|----------|-------|------------------|
+| Método + path + nome | `#[action(...)]` na própria action | A rota fica **junto do código que ela executa**, e quem lê a action sabe como chegar a ela |
+| Prefixo, escopo, middleware, versão | `app/src/routes.rs` | Montagem das fatias e políticas transversais |
+| Tabela consolidada | `rors routes` / painel `/_rors/routes` / MCP `rors.routes` | Visão global para humanos e agentes |
+
+```rust
+#[action(GET "/products/{id}", name = "products.show")]
+pub async fn show_product(ctx: Ctx, Path(id): Path<ProductId>) -> Result<Page<ProductShow>> { … }
+```
+
+- **Parâmetros tipados:** `{id}` é desserializado como `ProductId` (UUID). Um valor inválido retorna 404, e não 500.
+- **Restrições:** `{slug:[a-z0-9-]+}`, `{year:u16}` e o curinga `{*path}`.
+- **Rotas nomeadas** geram helpers em Rust (`url_for!(products.show, id = p.id)`) e em TypeScript (`routes.products.show({ id })`). Uma rota inexistente não compila em nenhum dos dois lados.
+- **Convenção REST:** `rors g scaffold` gera as 7 ações clássicas:
+
+| Action | Método e path | Nome | Tipo |
+|--------|---------------|------|------|
+| `list_products` | `GET /products` | `products.index` | Query |
+| `new_product` | `GET /products/new` | `products.new` | Query |
+| `create_product` | `POST /products` | `products.create` | Command |
+| `show_product` | `GET /products/{id}` | `products.show` | Query |
+| `edit_product` | `GET /products/{id}/edit` | `products.edit` | Query |
+| `update_product` | `PATCH /products/{id}` | `products.update` | Command |
+| `delete_product` | `DELETE /products/{id}` | `products.delete` | Command |
+
+### Montagem (`routes.rs`)
+
+```rust
+pub fn draw(r: &mut Routes) {
+    r.mount::<Accounts>("/");
+    r.mount::<Catalog>("/");
+
+    r.scope("/orders", |r| {
+        r.layer(require_login());
+        r.mount::<Orders>("/");
+    });
+
+    r.scope("/admin", |r| {
+        r.layer(require_role(Role::Admin)).layer(audit_trail());
+        r.mount::<admin::Admin>("/");
+    });
+
+    r.host("{tenant}.ecommerce.com", |r| r.layer(resolve_tenant()));   // roteamento por subdomínio
+
+    r.api("/api/v1", |r| {
+        r.layer(api_auth(TokenKind::Bearer)).layer(rate_limit::per_token(1_000, Minute));
+        r.mount::<catalog::api::CatalogApi>("/");
+    });
+
+    r.graphql("/graphql", schema::build());                    // §8.6
+    r.cable("/cable");                                         // §8.7
+    r.mcp("/mcp", ai::app_tools());                            // ver 14-ia-nativa.md
+    r.health("/up", "/ready");
+}
+```
+
+**Implementação:** as rotas são coletadas em tempo de link (`linkme`) e montadas uma vez no boot em uma radix tree (`matchit`, via Axum). O match é por segmentos e não depende da quantidade de rotas. Rotas conflitantes falham no `rors check routes` e no boot do `TestApp`.
+
+## 8.2 Middleware
+
+O middleware é composto por **camadas Tower**. Isso dá compatibilidade com todo o ecossistema `tower-http` e o mesmo modelo para HTTP, GraphQL e WebSocket.
+
+### Pilha padrão (em ordem de execução)
+
+| # | Camada | Função | Configurável em |
+|---|--------|--------|-----------------|
+| 1 | `RequestId` | Gera ou propaga `x-request-id` | — |
+| 2 | `Trace` | Span OpenTelemetry da requisição, propaga `traceparent` (W3C) | `telemetry.toml` |
+| 3 | `Panic` | Converte panic em 500 sem derrubar o processo e registra o erro | — |
+| 4 | `Timeout` | Timeout global e por rota (`#[action(timeout = "2s")]`) | `web.toml` |
+| 5 | `LoadShed` + `ConcurrencyLimit` | Rejeita com 503 sob sobrecarga em vez de degradar tudo | `web.toml` |
+| 6 | `BodyLimit` | Limite de payload por rota | `#[action(body_limit = "10MB")]` |
+| 7 | `Compression` | br / zstd / gzip por negociação | — |
+| 8 | `SecureHeaders` | CSP com nonce, HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, COOP/COEP | `security.toml` |
+| 9 | `Cors` | Políticas por escopo | `security.toml` |
+| 10 | `Session` | Cookie criptografado (AEAD) ou store em DB/Redis | `security.toml` |
+| 11 | `Csrf` | Token sincronizado para formulários e Bridge (ver [Segurança](09-seguranca.md)) | — |
+| 12 | `Authenticate` | Resolve `Current<User>` (sessão, token, JWT, mTLS) | `auth.toml` |
+| 13 | `Tenant` | Resolve o tenant por subdomínio, header ou usuário | `rors.toml` |
+| 14 | `RateLimit` | Token bucket por IP, usuário, token ou rota | `security.toml` |
+| 15 | `Locale` | Resolve o idioma (`?locale`, usuário, `Accept-Language`) | `i18n.toml` |
+
+### Middleware personalizado
+
+Para 90% dos casos, uma função assíncrona basta, sem implementar `tower::Service` manualmente:
+
+```rust
+#[middleware]
+pub async fn require_verified_email(user: Current<User>, req: Request, next: Next) -> Result<Response> {
+    if !user.email_verified() {
+        return Ok(redirect_to!(accounts.verify_email).into_response());
+    }
+    next.run(req).await
+}
+```
+
+- **Aplicação:** global (`app.layer(...)`), por escopo (`r.layer(...)`), por fatia (`SliceBuilder::layer`) ou por action (`#[action(..., layer = require_verified_email)]`).
+- **Ordem explícita:** a ordem é exatamente a da declaração, e `rors explain action products.create` mostra a pilha efetiva. Não há `before_action` herdado de forma invisível.
+- **Dados entre camadas:** são passados por *extensions* tipadas (`req.extensions().get::<Tenant>()`) e expostos às actions como extractors (`Current<Tenant>`).
+
+## 8.3 Controllers → Actions
+
+O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural](02-analise-arquitetural.md#23-decisão-progressive-slices-architecture-psa). Na prática:
+
+| Conceito do Rails | Equivalente no RoRs |
+|-------------------|---------------------|
+| `ProductsController#create` | `actions/create_product.rs` → `async fn create_product` |
+| `before_action :authenticate_user!` | Extractor `Current<User>` (a action não compila sem ele no tipo) ou middleware de escopo |
+| `before_action :set_product` | Extractor `Load<Product>` (busca pelo `{id}`, retorna 404 e aplica o escopo da policy) |
+| `params.require(:product).permit(...)` | `Form<ProductForm>`: o struct é a lista de campos permitidos |
+| `respond_to { html; json }` | Tipo de retorno `Negotiate<Page<T>, Json<T>>` |
+| `rescue_from` | `impl From<DomainError> for AppError` (mapeamento tipado) |
+| `flash[:notice]` | `.notice(t!(…))` na resposta |
+
+### Extractors disponíveis
+
+| Extractor | Função |
+|-----------|--------|
+| `Ctx` | Acesso a db, cache, config, serviços (ports) |
+| `Path<T>`, `Query<T>`, `Form<T>`, `Json<T>`, `Multipart<T>` | Entrada desserializada **e validada** |
+| `Current<User>`, `Current<Tenant>`, `MaybeCurrent<User>` | Identidade resolvida pelo middleware |
+| `Load<Product>` | Record carregado pelo path, já com o escopo da policy aplicado |
+| `Locale`, `Headers`, `Cookies`, `ClientIp`, `IdempotencyKey` | Contexto da requisição |
+
+### Respostas disponíveis
+
+| Tipo | Uso |
+|------|-----|
+| `Page<T>` | Página React (Bridge) |
+| `Html<Template>` | Template Askama (+ islands) |
+| `Json<T>` / `Resource<T>` | API |
+| `Redirect` | 303 após comando, com flash |
+| `Sse<S>` | Server-Sent Events (§8.8) |
+| `Stream<S>` / `Download` | Arquivos e respostas grandes sem carregar tudo em memória |
+| `NoContent`, `Created<T>`, `Accepted<T>` | Semântica REST |
+| `Negotiate<A, B>` | Negociação de conteúdo |
+
+## 8.4 APIs REST
+
+`rors g api Product` gera uma API com as seguintes convenções, todas configuráveis:
+
+| Aspecto | Convenção RoRs |
+|---------|----------------|
+| Versionamento | Prefixo `/api/v1`. Versões depreciadas emitem os headers `Deprecation` e `Sunset` |
+| Representação | `Resource<T>` separado do Record (o modelo de persistência nunca vaza) |
+| Erros | `application/problem+json` (RFC 9457) com `code` estável (`RORS-VAL-001`) e erros por campo |
+| Paginação | Por cursor (`?cursor=…&limit=…`) com `Link` header. Offset opcional |
+| Filtros | `?filter[price][gte]=10&filter[category]=shoes`, com whitelist declarada no tipo `ProductFilter` |
+| Ordenação | `?sort=-created_at,name` com whitelist |
+| Campos esparsos | `?fields=id,name,price` |
+| Concorrência otimista | `ETag` + `If-Match` (412 em conflito), `If-None-Match` (304) |
+| Idempotência | `Idempotency-Key` em POST: a resposta fica armazenada por 24 h e a repetição devolve o mesmo resultado |
+| Rate limit | Headers `RateLimit-Policy` / `RateLimit` (draft IETF) e 429 com `Retry-After` |
+| Documentação | **OpenAPI 3.1** gerado dos tipos (`/api/openapi.json`) + UI em `/api/docs` (dev) |
+| Clientes | `web/src/generated/api-client.ts`. Outros SDKs via `rors g sdk --lang python|kotlin|swift` (geradores OpenAPI) |
+| Testes de contrato | Snapshot do OpenAPI. Uma quebra de compatibilidade falha o CI e exige uma nova versão |
+
+```rust
+#[action(GET "/products", name = "api.v1.products.index", api)]
+pub async fn index(ctx: Ctx, Query(q): Query<ApiQuery<ProductFilter>>) -> Result<Json<Paginated<ProductResource>>> {
+    let page = Product::query().api_filter(&q).cursor_page(&q, &ctx.db).await?;
+    Ok(Json(page.map(ProductResource::from)))
+}
+```
+
+## 8.5 Webhooks (entrada e saída)
+
+- **Entrada:** `#[webhook(provider = "stripe")]` verifica assinatura, timestamp (proteção contra replay) e idempotência pelo ID do evento, e enfileira o processamento como job. A resposta 200 é imediata.
+- **Saída:** `rors-webhooks` com endpoints registrados por cliente, assinatura HMAC-SHA256 (com opção pós-quântica, ver [Segurança](09-seguranca.md#99-criptografia-pós-quântica-nist)), retries exponenciais pelo outbox e painel de entregas.
+
+## 8.6 GraphQL (`rors-graphql`, opcional)
+
+**Base:** `async-graphql`, que é madura, usa macros e suporta subscriptions e federation. O RoRs adiciona a integração com Records, Policies e eager loading.
+
+```bash
+rors g graphql Product           # tipo, queries, mutations e testes
+```
+
+```rust
+#[graphql_object(from = Product, policy = ProductPolicy)]
+impl ProductGql {
+    fields!(id, name, price, stock);                 // projeção explícita, sem expor colunas internas
+    #[assoc] async fn category(&self) -> Category;   // DataLoader automático (sem N+1)
+    #[assoc] async fn reviews(&self, first: i32) -> Connection<Review>;
+}
+
+#[graphql_mutation]
+async fn create_product(ctx: &GqlCtx, input: ProductForm) -> Result<ProductGql> {
+    // reutiliza o mesmo changeset e a mesma policy da action HTTP
+}
+```
+
+| Preocupação | Solução padrão |
+|-------------|----------------|
+| N+1 | `#[assoc]` usa o mecanismo de preload do `rors-record` com batch por requisição |
+| Autorização | Policy por objeto e por campo (`#[authorize(ProductPolicy::view_cost)]`) |
+| Abuso | Limites de profundidade, complexidade e aliases. Introspection desligada em produção |
+| Performance | **Persisted queries** (allowlist gerada no build do frontend) e cache por operação |
+| Subscriptions | Transporte `graphql-ws` sobre o Cable (§8.7) |
+| Federation | Apollo Federation v2 opcional (`--federation`) |
+| Tipos no frontend | `graphql-codegen` gera hooks tipados a partir do schema exportado |
+
+**Recomendação:** REST + Bridge cobre a maioria das aplicações. GraphQL é indicado quando há **muitos clientes heterogêneos** (mobile, parceiros) consumindo grafos de dados variáveis.
+
+## 8.7 WebSockets (`rors-cable`)
+
+```mermaid
+flowchart LR
+    B1[Navegador A] <-- WS --> N1[Nó web 1]
+    B2[Navegador B] <-- WS --> N2[Nó web 2]
+    N1 <--> PS[(Pub/Sub<br/>PG NOTIFY · Redis · NATS)]
+    N2 <--> PS
+    J[Worker / Job] -- broadcast --> PS
+```
+
+| Aspecto | Design |
+|---------|--------|
+| Canais | `#[channel("orders:{order_id}")]` com parâmetros tipados e autorização em `join` |
+| Mensagens | Enums `Contract` → tipos TS. Codificação JSON (padrão) ou MessagePack (`?codec=msgpack`) |
+| Autenticação | No handshake (cookie de sessão ou token). Reautorização periódica para sessões revogadas |
+| Presença | `Presence::track(user)` com CRDT simples entre nós (ao estilo do Phoenix Presence) |
+| Entrega | *At-most-once* por padrão. Com `#[channel(durable)]`, há buffer por canal com offset, e o cliente retoma com `resume_from` após reconectar |
+| Backpressure | Fila limitada por conexão. Clientes lentos são desconectados com código 1013 em vez de consumir memória ilimitada |
+| Escala | Cada conexão é uma task Tokio, com poucos KB por conexão ociosa. O pub/sub entre nós é trocável |
+| Cliente | `@rors/cable`: reconexão com backoff, `useChannel`, `usePresence` |
+| Broadcast a partir de dados | `#[record(broadcasts = "catalog:products")]` publica created/updated/deleted após o commit (via outbox) |
+
+## 8.8 Server-Sent Events (SSE)
+
+O SSE é preferível a WebSocket quando o fluxo é **só do servidor para o cliente**: notificações, progresso de jobs e **streaming de respostas de LLM**. Ele atravessa proxies HTTP sem configuração especial.
+
+```rust
+#[action(GET "/imports/{id}/progress")]
+pub async fn import_progress(ctx: Ctx, Path(id): Path<ImportId>, last: LastEventId) -> Result<Sse<impl Stream<Item = SseEvent<ImportProgress>>>> {
+    let stream = ctx.events().subscribe::<ImportProgress>(id).resume_from(last);
+    Ok(Sse::new(stream).keep_alive(Duration::from_secs(15)))
+}
+```
+
+- **Eventos tipados** (`SseEvent<T>` → `useEventSource<ImportProgress>(routes.imports.progress({ id }))`).
+- **Retomada:** `Last-Event-ID` é suportado nativamente quando a fonte é durável.
+- **Compatibilidade:** compressão desligada automaticamente para `text/event-stream`, e os headers anti-buffering (`X-Accel-Buffering: no`) são incluídos.
+- **Integração com o Bridge:** `#[bridge(live)]` em uma prop faz a página receber atualizações via SSE sem código extra.
+
+## 8.9 Escolha do canal de comunicação
+
+| Necessidade | Use |
+|-------------|-----|
+| Páginas da aplicação web | Bridge (`Page<T>`) |
+| Clientes externos, mobile, parceiros | REST (`/api/v1`) + OpenAPI |
+| Grafos variáveis com muitos clientes | GraphQL |
+| Atualizações servidor → cliente | SSE |
+| Bidirecional e de baixa latência (chat, colaboração, jogos) | WebSocket (Cable) |
+| Ferramentas para agentes de IA | MCP (`/mcp`), ver [IA nativa](14-ia-nativa.md) |
+| Comunicação assíncrona entre serviços | Outbox → RabbitMQ, Kafka, NATS, SQS/SNS, Service Bus, Pub/Sub, Pulsar ([Mensageria](16-mensageria.md)) |
+| Comunicação síncrona entre serviços | gRPC (`tonic`) ou REST interno |

@@ -1,0 +1,18 @@
+[package]
+name = "hello"
+description = "Aplicação de exemplo do Rust on Rails"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rors.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
