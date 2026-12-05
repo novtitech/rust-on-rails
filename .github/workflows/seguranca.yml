@@ -61,6 +61,10 @@ jobs:
     name: Revisão de dependências
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    # Complementar ao cargo-deny (que cobre advisories e licenças do Cargo). Depende do
+    # "Dependency graph" do repositório (Settings > Code security); enquanto ele estiver
+    # desativado a API responde 403, e isso não deve bloquear PRs.
+    continue-on-error: true
     permissions:
       contents: read
     steps:
