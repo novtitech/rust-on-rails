@@ -59,8 +59,12 @@ fn db_commands_migrate_report_and_roll_back() {
     assert_eq!(report["migrations"][0]["state"], "applied");
     assert_eq!(report["migrations"][0]["version"], 20261205120000_i64);
 
-    let out = hello(&url, &["db", "rollback", "--steps", "1"]);
-    assert!(stdout(&out).contains("▸ desfeita 20261205120000_create_products"), "{}", stdout(&out));
+    assert_eq!(report["migrations"][1]["version"], 20261205130000_i64);
+
+    let out = hello(&url, &["db", "rollback", "--steps", "2"]);
+    for id in ["20261205130000_create_categories", "20261205120000_create_products"] {
+        assert!(stdout(&out).contains(&format!("▸ desfeita {id}")), "{}", stdout(&out));
+    }
     assert!(stdout(&hello(&url, &["db", "rollback"])).contains("nenhuma migration aplicada para desfazer"));
 }
 

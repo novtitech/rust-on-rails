@@ -16,7 +16,7 @@
 //! }
 //! ```
 
-pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, HumanDuration, Services, config};
+pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
 pub use rors_macros::action;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::migration;
@@ -38,8 +38,8 @@ macro_rules! project_root {
     };
 }
 
-/// Camada de dados: banco (`Db`), transações e migrations. Ative a feature `sqlite` e/ou
-/// `postgres` do crate `rors`.
+/// Camada de dados: banco (`Db`), transações, migrations, Records e changesets. Ative a
+/// feature `sqlite` e/ou `postgres` do crate `rors`.
 ///
 /// ```ignore
 /// use rors::prelude::*;
@@ -59,9 +59,10 @@ macro_rules! project_root {
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub mod record {
     pub use rors_core::admin::{DatabaseAdmin, MigrationInfo, MigrationState};
+    pub use rors_macros::{Changeset, Record};
     pub use rors_record::{
-        Column, ColumnType, CtxDbExt, Db, DbError, DefaultValue, Dialect, Migration, Migrator, OnDelete, TableBuilder,
-        Tx, sqlx,
+        Changeset, Column, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect, Executor, FieldType, Id,
+        MAX_PAGE_SIZE, Migration, Migrator, OnDelete, ParseError, Record, TableBuilder, Timestamp, Tx, sqlx,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -85,7 +86,7 @@ pub mod prelude {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
         migration,
-        record::{CtxDbExt as _, DatabaseExt as _, Migration},
+        record::{Changeset, CtxDbExt as _, DatabaseExt as _, Id, Migration, Record, Timestamp},
     };
     pub use axum::http::StatusCode;
     pub use axum::response::{Html, IntoResponse, Redirect};
@@ -96,6 +97,9 @@ pub mod prelude {
 pub mod __private {
     pub use axum;
     pub use linkme;
+    /// Itens usados por `#[derive(Record)]` e `#[derive(Changeset)]`.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_record::__private as record;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::{MIGRATIONS, MigrationDef};
     pub use rors_web::action::{ACTIONS, ActionDef, ActionRoute, HttpMethod};

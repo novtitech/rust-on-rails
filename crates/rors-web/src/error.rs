@@ -12,7 +12,8 @@ use serde::Serialize;
 pub type Result<T, E = AppError> = std::result::Result<T, E>;
 
 /// Erros por campo (`{"name": ["é obrigatório"]}`).
-pub type FieldErrors = BTreeMap<String, Vec<String>>;
+pub use rors_core::FieldErrors;
+use rors_core::{ErrorKind, error_class};
 
 /// Erro de aplicação convertido automaticamente em resposta HTTP.
 ///
@@ -92,8 +93,24 @@ impl<E> From<E> for AppError
 where
     E: std::error::Error + Send + Sync + 'static,
 {
+    /// Erros classificados (um `rors_core::ErrorClass` na cadeia de `source()`, como os
+    /// `DbError` de "não encontrado" e "validação") viram `404`, `422` ou `409` com o código e
+    /// a mensagem pública da classe; os demais viram `500`.
     fn from(err: E) -> Self {
-        let mut app = AppError::internal(err.to_string());
+        let mut app = match error_class::classify(&err) {
+            Some(class) => {
+                let status = match class.kind {
+                    ErrorKind::NotFound => StatusCode::NOT_FOUND,
+                    ErrorKind::Validation => StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorKind::Conflict => StatusCode::CONFLICT,
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                };
+                let mut app = AppError::new(status, class.code, class.detail.clone());
+                app.fields = class.fields.clone();
+                app
+            }
+            None => AppError::internal(err.to_string()),
+        };
         app.source = Some(Box::new(err));
         app
     }
@@ -198,5 +215,41 @@ impl Validation {
     /// `Ok(())` se não houver erros, ou um [`AppError`] 422 com os erros por campo.
     pub fn finish(self) -> Result<()> {
         if self.errors.is_empty() { Ok(()) } else { Err(AppError::validation(self.errors)) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rors_core::ErrorClass;
+
+    #[derive(Debug)]
+    struct Missing(ErrorClass);
+
+    impl fmt::Display for Missing {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("detalhe interno: tabela `pedidos`")
+        }
+    }
+
+    impl std::error::Error for Missing {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn classified_errors_keep_their_status_code_and_public_detail() {
+        let err = AppError::from(Missing(ErrorClass::not_found("PED-001", "Pedido não encontrado.")));
+        assert_eq!((err.status(), err.code()), (StatusCode::NOT_FOUND, "PED-001"));
+        assert_eq!(err.to_string(), "[PED-001] Pedido não encontrado.", "a mensagem pública, não o detalhe interno");
+
+        let fields = FieldErrors::from([("name".to_owned(), vec!["é obrigatório".to_owned()])]);
+        let err = AppError::from(ErrorClass::validation("RORS-VAL-001", "Dados inválidos.", fields.clone()));
+        assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err.fields(), &fields);
+
+        assert_eq!(AppError::from(ErrorClass::conflict("X-409", "Ocupado.")).status(), StatusCode::CONFLICT);
+        assert_eq!(AppError::from(std::fmt::Error).status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

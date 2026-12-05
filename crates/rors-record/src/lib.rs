@@ -31,6 +31,7 @@ compile_error!("rors-record precisa de ao menos um dialeto: ative a feature `sql
 mod db;
 mod error;
 pub mod migration;
+mod record;
 
 use std::sync::Arc;
 
@@ -42,6 +43,7 @@ pub use error::DbError;
 pub use migration::{
     Column, ColumnType, DefaultValue, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
+pub use record::{Changeset, Date, Executor, FieldType, Id, MAX_PAGE_SIZE, ParseError, Record, Timestamp};
 /// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
 /// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.
 pub use sqlx;
@@ -84,6 +86,15 @@ impl CtxDbExt for Ctx {
             )
         })
     }
+}
+
+/// Itens usados pelo código gerado por `#[derive(Record)]` e `#[derive(Changeset)]`.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::record::ops::*;
+    pub use crate::record::validate::{self, Length};
+    pub use crate::record::{Param, Row};
+    pub use rors_core::FieldErrors;
 }
 
 struct Admin {
