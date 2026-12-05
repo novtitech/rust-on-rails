@@ -118,7 +118,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 | `before_action :set_product` | Extractor `Load<Product>` (busca pelo `{id}`, retorna 404 e aplica o escopo da policy) |
 | `params.require(:product).permit(...)` | `Form<ProductForm>`: o struct é a lista de campos permitidos |
 | `respond_to { html; json }` | Tipo de retorno `Negotiate<Page<T>, Json<T>>` |
-| `rescue_from` | `impl From<DomainError> for AppError` (mapeamento tipado) |
+| `rescue_from` | Erro de domínio com um `rors::ErrorClass` como `source()`: `?` responde `404`, `422` ou `409` com o código dele ([ADR 0004](decisoes/0004-records-e-changesets.md)). Os erros de Record já vêm classificados |
 | `flash[:notice]` | `.notice(t!(…))` na resposta |
 
 ### Extractors disponíveis

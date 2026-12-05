@@ -3,11 +3,13 @@
 //! O código gerado referencia apenas `::rors::__private`, nunca crates internos diretamente,
 //! para que o usuário dependa só da crate fachada `rors`.
 
+mod record;
+
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use syn::{Ident, ItemFn, LitStr, Token, parse_macro_input};
+use syn::{DeriveInput, Ident, ItemFn, LitStr, Token, parse_macro_input};
 
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
@@ -199,6 +201,62 @@ fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::Token
             define: #fn_name,
         };
     })
+}
+
+/// Liga um struct a uma tabela e gera `find`, `all`, `page`, `count`, `create`, `update` e
+/// `delete`, além do apelido `<Struct>Id` para a chave primária (ADR 0004).
+///
+/// Exige `#[record(table = "...")]` e o campo `id`. Com `#[record(timestamps)]`, os campos
+/// `created_at` e `updated_at` são preenchidos pelo framework.
+///
+/// Os métodos são inerentes ao struct, então seus nomes ficam reservados: não defina no
+/// mesmo struct `find`, `all`, `page`, `count`, `create`, `update`, `delete`, nem os nomes
+/// previstos para os próximos marcos (`query`, `find_by`, `reload`, `exists`, `preload`),
+/// e não declare outro item chamado `<Struct>Id` no mesmo módulo.
+///
+/// ```ignore
+/// #[derive(Record, Debug, Serialize)]
+/// #[record(table = "products", timestamps)]
+/// pub struct Product {
+///     pub id: ProductId,
+///     pub name: String,
+///     pub created_at: Timestamp,
+///     pub updated_at: Timestamp,
+/// }
+/// ```
+#[proc_macro_derive(Record, attributes(record))]
+pub fn derive_record(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    record::expand_record(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Dados aceitos para criar ou alterar um Record, com validações (ADR 0004).
+///
+/// `#[changeset(for = Record)]` liga ao Record; cada campo precisa existir nele com o mesmo
+/// tipo, salvo os marcados com `#[changeset(skip)]`. Com `#[changeset(for = Record, prepare)]`,
+/// o método inerente `fn prepare(&mut self)` roda antes das validações (sem o `prepare` no
+/// atributo, o método não é chamado). Validações: `not_blank`, `email`, `length(min, max)`,
+/// `range(min, max)` e `custom = função`, onde a função recebe `&T` e devolve
+/// `Result<(), String>`. Em campos `Option<T>`, elas valem só para `Some`; o `Option` é
+/// reconhecido pela escrita do tipo, então um apelido (`type Talvez = Option<String>`) não
+/// é tratado como opcional.
+///
+/// Uma coluna derivada (preenchida no `prepare`, com `#[serde(skip)]`) pode ter seus erros,
+/// de validação e de unicidade, mostrados em outro campo: `#[changeset(errors_on = "name")]`.
+///
+/// ```ignore
+/// #[derive(Changeset, Deserialize)]
+/// #[changeset(for = Product)]
+/// #[serde(deny_unknown_fields)]
+/// pub struct ProductForm {
+///     #[validate(not_blank, length(max = 120))]
+///     pub name: String,
+/// }
+/// ```
+#[proc_macro_derive(Changeset, attributes(changeset, validate))]
+pub fn derive_changeset(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    record::expand_changeset(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Mesmas regras de `rors_record::migration::parse_id`, aplicadas na compilação.

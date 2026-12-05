@@ -5,11 +5,13 @@ pub mod admin;
 pub mod config;
 mod ctx;
 pub mod duration;
+pub mod error_class;
 
 pub use admin::{DatabaseAdmin, MigrationInfo, MigrationState};
 pub use config::{Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, LogFormat, PoolSection, Source};
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;
+pub use error_class::{ErrorClass, ErrorKind, FieldErrors};
 
 /// Versão dos padrões do framework definidos por esta versão do crate.
 pub const DEFAULTS_VERSION: &str = "0.2";

@@ -1,5 +1,7 @@
 //! Erros da camada de dados, com códigos estáveis `RORS-DB-*`.
 
+use rors_core::{ErrorClass, FieldErrors};
+
 /// Erro de origem (driver), sem expor o tipo do `sqlx` na API pública.
 pub type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
 
@@ -70,10 +72,46 @@ pub enum DbError {
     /// Definição inválida na DSL de migrations (identificador, coluna, índice…).
     #[error("[RORS-DB-009] migration {version}_{name} inválida: {message}")]
     InvalidDefinition { version: i64, name: String, message: String },
+
+    /// Nenhuma linha com o id pedido. Vira `404` numa action.
+    #[error("[RORS-DB-012] registro não encontrado em `{table}` com id {id}")]
+    NotFound {
+        table: &'static str,
+        id: i64,
+        /// Classe usada pela camada web (`404`, mensagem pública sem o nome da tabela).
+        #[source]
+        class: ErrorClass,
+    },
+
+    /// Dados de um changeset inválidos, inclusive valor já usado numa coluna única. Vira
+    /// `422` com os erros por campo.
+    #[error("[RORS-VAL-001] dados inválidos: {}", describe(&.0.fields))]
+    Validation(#[source] ErrorClass),
+
+    /// Conflito com outros registros. Vira `409`: unicidade sem coluna identificável
+    /// (`RORS-DB-013`) ou chave estrangeira violada (`RORS-DB-014`).
+    #[error("[{}] conflito em `{table}`: {}", class.code, class.detail)]
+    Conflict {
+        table: &'static str,
+        #[source]
+        class: ErrorClass,
+    },
 }
 
 impl DbError {
+    /// Os erros por campo, se for um erro de validação.
+    pub fn field_errors(&self) -> Option<&FieldErrors> {
+        match self {
+            DbError::Validation(class) => Some(&class.fields),
+            _ => None,
+        }
+    }
+
     pub(crate) fn driver(context: impl Into<String>, source: impl Into<Source>) -> Self {
         DbError::Driver { context: context.into(), source: source.into() }
     }
+}
+
+fn describe(fields: &FieldErrors) -> String {
+    fields.iter().map(|(field, messages)| format!("{field}: {}", messages.join(", "))).collect::<Vec<_>>().join("; ")
 }

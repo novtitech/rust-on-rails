@@ -1,7 +1,7 @@
 use rors::prelude::*;
 
-/// Tabela de produtos do catálogo (o repositório ainda é em memória; `#[derive(Record)]`
-/// chega no incremento M2.2).
+/// Tabela de produtos do catálogo. O repositório do catálogo ainda é em memória: ele passa a
+/// usar Records quando o query builder chegar (M2.3), para manter a busca por nome.
 #[migration("20261205120000_create_products")]
 fn create_products(m: &mut Migration) {
     m.create_table("products", |t| {

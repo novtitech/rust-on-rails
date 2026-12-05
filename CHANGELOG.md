@@ -22,8 +22,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `.database()` no `AppBuilder` (features `sqlite`/`postgres` do `rors`), `ctx.db()` e comandos `db migrate`, `db rollback [--steps N]` e `db status [--json]` no binário da aplicação e na CLI (`rors db ...`); `config check` passa a testar a conexão;
   - códigos de erro `RORS-DB-001` a `RORS-DB-011`;
   - `rors-record` exige `libsqlite3-sys` 0.40 ou superior (SQLite 3.54, sem a RUSTSEC-2026-0459) também nas aplicações que o usam.
+- Marco M2.2, Records e changesets ([ADR 0004](docs/decisoes/0004-records-e-changesets.md)):
+  - `#[derive(Record)]` com `#[record(table = "...", timestamps)]`: gera `find`, `all`, `page` (tamanho limitado a `MAX_PAGE_SIZE`), `count`, `create`, `update(&mut self, ...)` e `delete(self, ...)`, e o apelido `<Struct>Id = Id<Struct>` (chave primária tipada sobre `i64`);
+  - executor explícito: `&db`, `&ctx.db()` ou `&mut tx`;
+  - `#[derive(Changeset)]` com `#[changeset(for = Record, prepare)]`, `#[changeset(skip)]`, `#[changeset(errors_on = "campo")]` e validações `not_blank`, `email`, `length`, `range` e `custom`, com mensagens em pt-BR; os campos são conferidos contra o Record na compilação, e a assinatura de `prepare` também;
+  - `Timestamp` (UTC, microssegundos, RFC 3339) e `Date` (`AAAA-MM-DD`), entre os anos 0000 e 9999, implementados sobre a crate `time` sem expor os tipos dela;
+  - erros com `?` numa action: registro inexistente vira `404` (`RORS-DB-012`), changeset inválido, valor repetido em coluna única e referência inexistente (PostgreSQL) viram `422` (`RORS-VAL-001`) com erros por campo; violações em colunas fora do changeset viram `409` (`RORS-DB-013` para unicidade, `RORS-DB-014` para chave estrangeira, inclusive ao excluir um registro ainda referenciado);
+  - `ErrorClass` no `rors-core` (e em `rors::ErrorClass`): um erro que o expõe como `source()` é convertido pelo `AppError` no status, código e mensagem pública dele; `FieldErrors` passa a morar no `rors-core` (mesmo tipo);
+  - fatia `categories` no `examples/hello`, com CRUD via HTTP sobre Records; `slugify` passa para `src/shared.rs`.
 - `AppBuilder::on_boot`: gancho de boot que registra serviços dependentes da configuração.
-- Job de CI `PostgreSQL` que roda os cenários de migrations contra um PostgreSQL 17 real.
+- Job de CI `PostgreSQL` que roda os cenários de migrations e de Records contra um PostgreSQL 17 real.
 
 ## [0.2.0] - 2026-12-05
 

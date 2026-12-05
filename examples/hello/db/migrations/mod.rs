@@ -5,3 +5,4 @@
 //! Um arquivo não declarado aqui não entra no binário.
 
 mod m20261205120000_create_products;
+mod m20261205130000_create_categories;

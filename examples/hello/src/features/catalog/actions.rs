@@ -29,7 +29,7 @@ pub async fn show_product(ctx: Ctx, Path(id): Path<ProductId>) -> Result<Json<Pr
 pub async fn create_product(ctx: Ctx, Json(input): Json<NewProduct>) -> Result<(StatusCode, Json<Product>)> {
     domain::validate(&input)?;
     let repo = ctx.get::<dyn ProductRepo>();
-    let slug = domain::slugify(&input.name);
+    let slug = crate::shared::slugify(&input.name);
     if repo.slug_taken(&slug) {
         let mut v = Validation::new();
         v.add("name", "já existe um produto com este nome");

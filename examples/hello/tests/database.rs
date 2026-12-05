@@ -11,22 +11,22 @@ async fn migrations_declared_with_the_macro_are_discovered_and_applied() {
     let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a porta de administração");
 
     let before = admin.status().await.unwrap();
-    assert_eq!(before.len(), 1);
-    assert_eq!((before[0].version, before[0].name.as_str()), (20261205120000, "create_products"));
-    assert_eq!(before[0].state, MigrationState::Pending);
+    let ids: Vec<_> = before.iter().map(|m| (m.version, m.name.as_str())).collect();
+    assert_eq!(ids, [(20261205120000, "create_products"), (20261205130000, "create_categories")]);
+    assert!(before.iter().all(|m| m.state == MigrationState::Pending));
 
     let applied = admin.migrate().await.unwrap();
-    assert_eq!(applied.len(), 1);
-    assert_eq!(admin.status().await.unwrap()[0].state, MigrationState::Applied);
+    assert_eq!(applied.len(), 2);
+    assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Applied));
 
     // a tabela existe e aceita linhas
     let pool = app.ctx().db();
     let pool = pool.as_sqlite().unwrap();
     rors::record::sqlx::query("INSERT INTO products (name, slug) VALUES ('Café', 'cafe')").execute(pool).await.unwrap();
 
-    let undone = admin.rollback(1).await.unwrap();
-    assert_eq!(undone.len(), 1);
-    assert_eq!(admin.status().await.unwrap()[0].state, MigrationState::Pending);
+    let undone = admin.rollback(2).await.unwrap();
+    assert_eq!(undone.len(), 2);
+    assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Pending));
 }
 
 #[tokio::test]

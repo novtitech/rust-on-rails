@@ -42,7 +42,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 | Marco | Escopo | Situação |
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
-| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations) concluído |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations) e M2.2 (Records e changesets) concluídos |
 | M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
 | M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
 
@@ -145,7 +145,7 @@ async fn creates_a_product() {
 }
 ```
 
-O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo, banco SQLite com migrations e 28 testes de integração.
+O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo, banco SQLite com migrations, Records e changesets, e 33 testes de integração.
 
 ## Configuração
 
@@ -194,8 +194,8 @@ rust-on-rails/
 │   ├── rors/          # fachada pública: prelude, run, project_root!
 │   ├── rors-core/     # configuração em camadas, Ctx, registro de serviços
 │   ├── rors-web/      # actions, rotas, erros, extratores, middleware, servidor, TestApp
-│   ├── rors-macros/   # #[action], #[migration]
-│   ├── rors-record/   # camada de dados: Db, Tx, migrations (SQLite e PostgreSQL)
+│   ├── rors-macros/   # #[action], #[migration], #[derive(Record)], #[derive(Changeset)]
+│   ├── rors-record/   # camada de dados: Db, Tx, migrations, Records e changesets (SQLite e PostgreSQL)
 │   └── rors-cli/      # binário `rors` e templates de projeto
 ├── examples/hello/    # app de referência (contrato de comportamento)
 ├── docs/              # arquitetura e decisões (17 documentos)
