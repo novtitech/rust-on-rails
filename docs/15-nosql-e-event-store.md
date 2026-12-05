@@ -18,7 +18,7 @@ O que **todos** os módulos compartilham:
 | Telemetria | Spans e métricas com as convenções do OpenTelemetry (`db.system = redis`, `mongodb`, `cassandra`…) |
 | Configuração | `config/database.toml`, com segredos via `secret://` |
 | Testes | Containers efêmeros no `rors test` (Testcontainers) ou fakes em memória gerados |
-| Migrations | `rors-migrate` com um "dialeto" por família (CQL, índices do Mongo, validações de schema) |
+| Migrations | DSL de migrations do `rors-record` com um "dialeto" por família (CQL, índices do Mongo, validações de schema) |
 | Health | Incluídos no `/ready` |
 | Integração com eventos | O outbox pode projetar eventos para qualquer um deles (read models) |
 

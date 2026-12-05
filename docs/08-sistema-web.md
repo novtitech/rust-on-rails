@@ -167,7 +167,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 ```rust
 #[action(GET "/products", name = "api.v1.products.index", api)]
 pub async fn index(ctx: Ctx, Query(q): Query<ApiQuery<ProductFilter>>) -> Result<Json<Paginated<ProductResource>>> {
-    let page = Product::query().api_filter(&q).cursor_page(&q, &ctx.db).await?;
+    let page = Product::query().api_filter(&q).cursor_page(&q, &ctx.db()).await?;
     Ok(Json(page.map(ProductResource::from)))
 }
 ```

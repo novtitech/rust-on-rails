@@ -222,7 +222,7 @@ flowchart TB
 |------------|-------------|------------|
 | **TLS do servidor** (HTTPS embutido e proxy do `rors deploy`) | Troca de chaves híbrida **X25519MLKEM768** preferida, com fallback clássico | Suportada pelo `rustls` com `aws-lc-rs` e pelos navegadores atuais |
 | **TLS de saída** (`ctx.http()`, SMTP, brokers) | Oferece X25519MLKEM768 | O `rors crypto audit` relata quais conexões negociaram PQ |
-| **TLS com o banco** | Oferece grupos híbridos | Depende do servidor (ex.: PostgreSQL compilado com OpenSSL 3.5+). Relatado no audit |
+| **TLS com o banco** | Oferece grupos híbridos (planejado; o M2.1 usa `rustls` com `ring`, só grupos clássicos, ver ADR 0003) | Depende do servidor (ex.: PostgreSQL compilado com OpenSSL 3.5+). Relatado no audit |
 | **Criptografia de colunas** (`#[encrypted]`) | AES-256-GCM-SIV (simétrico, já resistente) com DEK por registro | As DEKs são embrulhadas por KEK. A distribuição de KEKs entre serviços usa **ML-KEM híbrido** |
 | **Busca em colunas criptografadas** | Índice cego com HMAC-SHA-256 | `#[encrypted(searchable)]` |
 | **Credenciais** (`config/credentials/*.age`) | Envelope híbrido ML-KEM-768 + X25519 | A chave mestra pode vir de KMS/HSM |

@@ -33,7 +33,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-core` | `App`, ciclo de vida, sistema de módulos, contexto tipado (`Ctx`), injeção de dependências em compilação | Railties |
 | `rors-web` | Roteamento, `#[action]`, extractors, respostas (`Json`, `Page`, `Redirect`, `Stream`, `Sse`), sessões, CSRF, cookies, flash | Action Controller / Action Dispatch |
 | `rors-record` | ORM com 3 níveis (Active Record, query builder tipado, `sql!`), associações, changesets, escopos, multi-db | Active Record |
-| `rors-migrate` | DSL de migrations, snapshot de schema, lint de migrations perigosas | Active Record Migrations |
+| `rors-record` (migrations) | DSL de migrations, snapshot de schema, lint de migrations perigosas (no `rors-record` desde o M2.1, ADR 0003) | Active Record Migrations |
 | `rors-events` | Event bus em processo, assinantes, Transactional Outbox, adaptadores de broker | Active Support Notifications (bem mais completo) |
 | `rors-messaging` | Integração entre sistemas: RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT, com outbox/inbox, sagas e AsyncAPI ([Mensageria](16-mensageria.md)) | (não existe no Rails) |
 | `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
@@ -119,7 +119,7 @@ pub async fn create_product(
 ) -> Result<Redirect> {
     authorize!(user, ProductPolicy::create)?;
 
-    let tx = ctx.db.begin().await?;
+    let tx = ctx.db().begin().await?;
     let product = Product::create(input, &tx).await?;
     tx.emit(ProductCreated { id: product.id });
     tx.commit().await?;
@@ -137,7 +137,7 @@ pub async fn list_products(ctx: Ctx, Query(f): Query<ProductFilter>) -> Result<P
         .scoped(&f)                       // escopos declarados no Record
         .preload(Product::category)
         .paginate(f.page, 24)
-        .all(ctx.db.reader())             // réplica de leitura, se configurada
+        .all(ctx.db().reader())             // réplica de leitura, se configurada
         .await?;
 
     Ok(Page::new("catalog/ProductsIndex", ProductsIndex { products, filter: f }))
@@ -244,7 +244,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 | **Action View** | `rors-view` | Páginas React via Bridge, ou Askama + islands | Props tipadas, SSR opcional com streaming ([detalhes](05-frontend.md)) |
 | **Asset Pipeline** | `rors-assets` + Vite | Vite no dev (HMR), manifest e fingerprint no build, assets embutidos no binário | Deploy de um arquivo só, `Cache-Control: immutable` automático |
 | **Scaffolding** | `rors generate scaffold` | Gera a fatia completa: migration, record, actions, páginas TSX, policy, testes | Gera também os tipos TS e os testes de policy |
-| **Migrations** | `rors-migrate` | DSL Rust reversível ou SQL puro, snapshot `db/schema.rs` | Lint de migrations perigosas (estilo `strong_migrations`) e geração por dialeto |
+| **Migrations** | `rors-record` | DSL Rust reversível ou SQL puro, snapshot `db/schema.rs` | Lint de migrations perigosas (estilo `strong_migrations`) e geração por dialeto |
 | **Helpers** | Funções + `shared/` + helpers TS gerados | `format_money`, `routes.*`, `t()` | Helpers de rota tipados nos dois lados |
 | **Generators** | `rors generate *` | Templates customizáveis em `.rors/templates/` | Geradores do usuário em Rust ou Tera |
 | **Convention over Configuration** | Macros + descoberta automática | Nomes de tabela, rotas REST, filas, chaves I18n por convenção | Convenções verificadas em compilação, `rors explain` |
@@ -268,7 +268,7 @@ pub struct SendOrderConfirmation { pub order_id: OrderId }
 
 impl Perform for SendOrderConfirmation {
     async fn perform(self, ctx: JobCtx) -> Result<()> {
-        let order = Order::find(self.order_id, &ctx.db).await?;
+        let order = Order::find(self.order_id, &ctx.db()).await?;
         OrderMailer::confirmation(&order).deliver_now(&ctx).await
     }
 }
@@ -298,7 +298,7 @@ pub struct OrderChannel { order_id: OrderId }
 impl Channel for OrderChannel {
     type Message = OrderStatusChanged;           // vira tipo TS
     async fn join(&self, user: &Current<User>, ctx: &Ctx) -> Result<bool> {
-        Ok(Order::find(self.order_id, &ctx.db).await?.customer_id == user.id)
+        Ok(Order::find(self.order_id, &ctx.db()).await?.customer_id == user.id)
     }
 }
 

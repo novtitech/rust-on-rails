@@ -102,11 +102,12 @@ ecommerce/
 │
 ├── db/
 │   ├── migrations/
-│   │   ├── 20261205115800_create_rors_infra.rs    # outbox, jobs, auditoria (gerada por `rors new`)
-│   │   ├── 20261205115900_create_users.rs
-│   │   ├── 20261205115901_create_sessions.rs
-│   │   ├── 20261205120000_create_categories.rs
-│   │   └── 20261205120100_create_products.rs
+│   │   ├── mod.rs                                  # declara cada migration (incluído em src/lib.rs com #[path])
+│   │   ├── m20261205115800_create_rors_infra.rs   # outbox, jobs, auditoria (gerada por `rors new`)
+│   │   ├── m20261205115900_create_users.rs
+│   │   ├── m20261205115901_create_sessions.rs
+│   │   ├── m20261205120000_create_categories.rs
+│   │   └── m20261205120100_create_products.rs
 │   ├── schema.rs                   # GERADO: fonte de verdade dos tipos de coluna
 │   └── seeds/
 │       ├── mod.rs
@@ -121,7 +122,6 @@ ecommerce/
 │   ├── development.toml
 │   ├── test.toml
 │   ├── production.toml
-│   ├── database.toml
 │   ├── jobs.toml                   # filas, concorrência, cron
 │   ├── deploy.toml                 # alvos de `rors deploy`
 │   ├── credentials/
@@ -204,7 +204,7 @@ ecommerce/
 | Policy | `<Record>Policy` | `ProductPolicy` |
 | Evento | passado, sem sufixo | `OrderPlaced` |
 | Job | imperativo | `SendOrderConfirmation` |
-| Migration | `<timestamp>_<verbo>_<objeto>.rs` | `20261205120100_create_products.rs` |
+| Migration | `m<timestamp>_<verbo>_<objeto>.rs`, declarado em `db/migrations/mod.rs` | `m20261205120100_create_products.rs` |
 | Chave I18n | `<fatia>-<contexto>-<mensagem>` | `catalog-product-created` |
 
 ## `rors.toml`
@@ -221,8 +221,8 @@ primary_key = "uuid_v7"        # ou "bigint"
 default_locale = "pt-BR"
 time_zone = "America/Sao_Paulo"
 
-[database]
-dialects = ["postgres"]
+[database]                     # ADR 0003; em produção a URL vem de RORS__DATABASE__URL
+url = "postgres://localhost/minha_loja_development"
 
 [frontend]
 kind = "react"                 # react | leptos | htmx | none

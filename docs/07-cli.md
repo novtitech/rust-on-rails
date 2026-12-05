@@ -46,7 +46,7 @@ rors
 │   ├── ci         github|gitlab|azure-devops
 │   └── sdk        --lang <linguagem>  cliente a partir do OpenAPI
 ├── db
-│   ├── create | drop | migrate | rollback [--step N] | redo | reset | status
+│   ├── create | drop | migrate | rollback [--steps N] | redo | reset | status
 │   ├── seed | setup                   setup = create + migrate + seed
 │   ├── lint                           detecta migrations perigosas
 │   └── console                        psql/mysql/sqlite3/sqlcmd com a URL certa
@@ -118,7 +118,7 @@ Saída:
   create  ecommerce/Cargo.toml
   create  ecommerce/rors.toml
   create  ecommerce/app/src/{main,lib,app,routes,config}.rs
-  create  ecommerce/db/migrations/20261205115800_create_rors_infra.rs
+  create  ecommerce/db/migrations/m20261205115800_create_rors_infra.rs
   create  ecommerce/config/{default,development,test,production,database,jobs,deploy}.toml
   create  ecommerce/web/ (vite + react + ts + tailwind)
   create  ecommerce/deploy/{Dockerfile,docker-compose.yml}
@@ -140,7 +140,7 @@ rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
 
 | Arquivo | Conteúdo |
 |---------|----------|
-| `db/migrations/<ts>_create_products.rs` | `create_table` com colunas, índices e FKs |
+| `db/migrations/m<ts>_create_products.rs` | `create_table` com colunas, índices e FKs |
 | `app/src/features/catalog/records.rs` | `#[derive(Record)] struct Product` (+ `ProductId`), associação `belongs_to(Category)` |
 | `db/seeds/factories.rs` | `factory!(Product { name: fake::Name, ... })` |
 | `app/src/features/catalog/tests/product_test.rs` | Teste de persistência e validações |

@@ -92,7 +92,7 @@ O envelope segue o padrão **CloudEvents** (CNCF): `id`, `source`, `type`, `spec
 ### Publicação (sempre via outbox)
 
 ```rust
-let tx = ctx.db.begin().await?;
+let tx = ctx.db().begin().await?;
 let order = Order::create(form, &tx).await?;
 tx.publish(OrderPlaced::from(&order));      // grava no outbox, na mesma transação
 tx.commit().await?;                         // o relay entrega ao broker depois do commit
@@ -111,7 +111,7 @@ Para casos sem transação (telemetria, por exemplo), existe `ctx.messaging().pu
     dlq = true,
 )]
 async fn create_invoice(msg: Received<OrderPlaced>, ctx: Ctx) -> Result<Ack> {
-    let tx = ctx.db.begin().await?;
+    let tx = ctx.db().begin().await?;
     Invoice::create_for(&msg.payload, &tx).await?;
     tx.commit().await?;
     Ok(Ack)
