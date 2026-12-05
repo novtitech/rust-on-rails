@@ -567,6 +567,7 @@ pub struct Config {
 
 impl Config {
     /// Configuração só com os padrões (útil em testes).
+    #[expect(clippy::expect_used, reason = "os padrões do framework são constantes e cobertos por testes")]
     pub fn defaults() -> Self {
         ConfigLoader::new(PathBuf::from("."))
             .env_vars(Vec::<(String, String)>::new())

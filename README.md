@@ -37,7 +37,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 
 ## Estado do projeto
 
-**Versão 0.1.0: marco 1 do MVP.** Ainda não publicado no crates.io; use a partir do código-fonte.
+**Versão 0.2.0: marco 1 do MVP e governança para agentes de IA.** Ainda não publicado no crates.io; use a partir do código-fonte.
 
 | Marco | Escopo | Situação |
 |-------|--------|----------|

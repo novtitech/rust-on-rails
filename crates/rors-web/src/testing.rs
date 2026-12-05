@@ -5,6 +5,12 @@
 //! app.get("/products").await.assert_status(StatusCode::OK);
 //! ```
 
+#![expect(
+    clippy::panic,
+    clippy::expect_used,
+    reason = "utilitário de teste: uma falha deve abortar o teste com mensagem clara"
+)]
+
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};

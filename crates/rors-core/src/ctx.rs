@@ -95,6 +95,7 @@ impl Ctx {
     ///
     /// Se o serviço não foi registrado. Use `App::builder().require::<T>()` para que a
     /// ausência seja detectada no boot, e não durante uma requisição.
+    #[expect(clippy::panic, reason = "contrato documentado em # Panics; `require::<T>()` detecta a ausência no boot")]
     pub fn get<T: ?Sized + Send + Sync + 'static>(&self) -> Arc<T> {
         self.try_get::<T>().unwrap_or_else(|| {
             panic!(
