@@ -1,0 +1,38 @@
+name: Bug
+description: Algo não funciona como deveria
+labels: ["bug", "triagem"]
+body:
+  - type: markdown
+    attributes:
+      value: "Obrigado pelo relato! Vulnerabilidades **não** devem ser relatadas aqui; veja SECURITY.md."
+  - type: textarea
+    id: descricao
+    attributes:
+      label: O que aconteceu
+      description: Descreva o comportamento observado e o esperado.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduzir
+    attributes:
+      label: Como reproduzir
+      description: Passos mínimos, de preferência com um projeto gerado por `rors new`.
+      placeholder: |
+        1. rors new demo --preset api
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: saida
+    attributes:
+      label: Saída e mensagens de erro
+      description: Inclua o código `RORS-...`, se houver.
+      render: text
+  - type: textarea
+    id: ambiente
+    attributes:
+      label: Ambiente
+      description: Cole a saída de `rors doctor` e informe a versão ou commit do RoRs.
+      render: text
+    validations:
+      required: true

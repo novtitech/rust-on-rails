@@ -29,3 +29,4 @@ cargo run -p hello -- routes
 4. Toda chave de configuração nova entra em `KEY_DOCS` (`rors-core/src/config.rs`) com descrição, tipo e versão.
 5. Padrões fortes, controle total: todo recurso novo tem padrão seguro e pode ser configurado ou desligado (docs/17).
 6. Mudou um template em `rors-cli`? Gere um projeto (`rors new`) e rode `rors verify` nele.
+7. Fluxo Git: nunca faça push em `main` (protegida, só via PR). Crie `feat/…`, `fix/…`, `docs/…` a partir de `develop` e abra o PR para `develop`. Commits em Conventional Commits, em pt-BR. Detalhes em [CONTRIBUTING.md](CONTRIBUTING.md).

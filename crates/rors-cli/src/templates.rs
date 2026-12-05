@@ -170,7 +170,7 @@ pub const CLAUDE_MD: &str = "@AGENTS.md\n";
 
 pub const README_MD: &str = r#"# __TITLE__
 
-Aplicação criada com [Rust on Rails](https://github.com/rust-on-rails/rors) (preset `__PRESET__`).
+Aplicação criada com [Rust on Rails](https://github.com/novtitech/rust-on-rails) (preset `__PRESET__`).
 
 ```bash
 rors server          # sobe em http://localhost:3000

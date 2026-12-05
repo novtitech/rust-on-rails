@@ -1,0 +1,28 @@
+name: Funcionalidade
+description: Sugira uma melhoria ou um novo recurso
+labels: ["melhoria", "triagem"]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Problema
+      description: Que dor ou limitação esta proposta resolve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Proposta
+      description: Como você imagina o uso? Exemplos de código ou de comandos ajudam muito.
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+  - type: checkboxes
+    id: arquitetura
+    attributes:
+      label: Impacto
+      options:
+        - label: Muda a API pública, convenções ou formato de configuração (precisa de RFC, veja CONTRIBUTING.md)

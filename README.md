@@ -1,62 +1,238 @@
 # Rust on Rails (RoRs)
 
-> Produtividade de Rails com o compilador do Rust. Framework full stack projetado para ser usado por humanos e, principalmente, por agentes de IA.
+[![CI](https://github.com/novtitech/rust-on-rails/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/novtitech/rust-on-rails/actions/workflows/ci.yml)
+[![Licença: MIT OR Apache-2.0](https://img.shields.io/badge/licen%C3%A7a-MIT%20OR%20Apache--2.0-blue.svg)](#licença)
+![Rust 2024](https://img.shields.io/badge/rust-edition%202024-orange.svg)
+![Estado: MVP em construção](https://img.shields.io/badge/estado-MVP%20em%20constru%C3%A7%C3%A3o-yellow.svg)
 
-**Estado:** marco 1 do MVP (`0.1.0`): núcleo web, configuração em camadas, actions descobertas automaticamente, testes em memória e CLI. Ainda não publicado no crates.io.
+> **Produtividade de Rails com o compilador do Rust.** Framework full stack projetado para ser usado por humanos e, principalmente, por agentes de IA: convenções fortes, erros que explicam como corrigir e uma definição de pronto executável (`rors verify`).
 
-A arquitetura completa (17 documentos) está em [`docs/`](docs/README.md).
+---
 
-## Experimente em 1 minuto
+## Sumário
+
+- [Por que o RoRs](#por-que-o-rors)
+- [Estado do projeto](#estado-do-projeto)
+- [Começando](#começando)
+- [Conceitos em 5 minutos](#conceitos-em-5-minutos)
+- [Configuração](#configuração)
+- [CLI](#cli)
+- [Estrutura do repositório](#estrutura-do-repositório)
+- [Documentação de arquitetura](#documentação-de-arquitetura)
+- [Contribuindo](#contribuindo)
+- [Segurança](#segurança)
+- [Licença](#licença)
+
+## Por que o RoRs
+
+| Princípio | O que significa na prática |
+|-----------|----------------------------|
+| **Convenção que compila** | Geradores criam a estrutura; o compilador e o boot validam rotas, serviços e configuração antes da primeira requisição. |
+| **Fatias verticais, não MVC** | Cada funcionalidade vive em `src/features/<fatia>/` (actions, domínio, portas, testes). Não existem controllers: cada caso de uso é uma função. |
+| **Padrões fortes, controle total** | Tudo tem um padrão seguro e tudo pode ser configurado, trocado ou desligado. Cada valor mostra de onde veio. |
+| **Feito para agentes de IA** | `AGENTS.md` gerado, códigos de erro estáveis (`RORS-*`), saídas `--json` e `rors verify` como critério objetivo de pronto. |
+| **Seguro por padrão** | `unsafe` proibido, corpo com campo desconhecido rejeitado (sem *mass assignment*), erros internos sem vazamento em produção. Criptografia pós-quântica NIST planejada desde o núcleo. |
+
+O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spring Boot, ASP.NET Core, Axum e Actix, está em [`docs/`](docs/README.md).
+
+## Estado do projeto
+
+**Versão 0.1.0: marco 1 do MVP.** Ainda não publicado no crates.io; use a partir do código-fonte.
+
+| Marco | Escopo | Situação |
+|-------|--------|----------|
+| **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🔜 próximo |
+| M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
+| M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
+
+Detalhes e versões 1.0 a 3.0 no [roadmap](docs/13-roadmap.md).
+
+## Começando
+
+### Pré-requisitos
+
+- Rust estável (edition 2024), com `rustfmt` e `clippy`
+- Git
+
+### Instalação a partir do código-fonte
 
 ```bash
-cargo build -p rors-cli                     # gera target/debug/rors(.exe)
-rors new minha-loja --preset api            # usa o framework deste repositório (path)
-cd minha-loja
-rors g slice orders                         # nova fatia vertical
-rors g action orders cancel_order --method POST --path "/orders/{id}/cancel"
-rors routes                                 # tabela de rotas (query/command)
-rors server                                 # http://localhost:3000
-rors verify                                 # fmt + clippy + testes + config (--json para agentes)
+git clone https://github.com/novtitech/rust-on-rails.git
+cd rust-on-rails
+cargo install --path crates/rors-cli      # instala o binário `rors`
+rors doctor                               # confere o ambiente
 ```
 
-> No Git Bash do Windows, paths que começam com `/` são convertidos em caminhos do Windows. Use `MSYS_NO_PATHCONV=1` ou rode no PowerShell.
+### Primeiro projeto
 
-## Como é uma action
+```bash
+rors new minha-loja --preset api   # usa o framework do clone (ou --rors-path <caminho>/crates/rors)
+cd minha-loja
+rors g slice orders
+rors g action orders cancel_order --method POST --path "/orders/{id}/cancel"
+rors routes          # tabela de rotas
+rors server          # http://localhost:3000 (health check em /up)
+rors verify          # fmt + clippy + testes + config (--json para agentes e CI)
+```
+
+> **Windows / Git Bash:** paths que começam com `/` são convertidos em caminhos do Windows. Use `MSYS_NO_PATHCONV=1` ou rode no PowerShell.
+
+O projeto gerado já vem com `AGENTS.md` (e `CLAUDE.md` apontando para ele), testes de fumaça, configuração por ambiente e `.gitignore` que protege credenciais.
+
+## Conceitos em 5 minutos
+
+### Actions
 
 ```rust
 use rors::prelude::*;
 
 #[action(GET "/products/{id}", name = "products.show")]
 pub async fn show(ctx: Ctx, Path(id): Path<u64>) -> Result<Json<Product>> {
-    let repo = ctx.get::<dyn ProductRepo>();
-    repo.get(id).map(Json).ok_or_else(|| AppError::not_found("produto não encontrado"))
+    ctx.get::<dyn ProductRepo>()
+        .get(id)
+        .map(Json)
+        .ok_or_else(|| AppError::not_found(format!("Produto {id} não encontrado.")))
 }
 ```
 
-Não existe tabela de rotas para editar: a macro registra a action no link (via `linkme`), e o boot valida duplicatas, sintaxe e rotas reservadas. O exemplo completo (CRUD, ports & adapters, validação, 17 testes de integração) está em [`examples/hello`](examples/hello).
+- A macro registra a action automaticamente; **não existe tabela de rotas para editar**.
+- O boot falha com mensagem clara em rota duplicada, nome duplicado, sintaxe `:param` antiga ou rota reservada.
+- `GET`/`HEAD` são *queries*; os demais métodos são *commands* (CQRS leve, visível em `rors routes`).
 
-## O que já existe
+### Erros
 
-| Crate | Conteúdo |
-|-------|----------|
-| [`rors-core`](crates/rors-core) | Configuração em camadas (padrões → `rors.toml` → `config/default.toml` → `config/<env>.toml` → `RORS__SECAO__CHAVE` → linha de comando) com **origem de cada valor**, chaves desconhecidas como erro (com sugestão), `[settings]` tipado da aplicação, `Ctx` e registro de serviços (ports → adapters) |
-| [`rors-web`](crates/rors-web) | Actions, `RouteTable` validada, erros `application/problem+json` (RFC 9457) com códigos estáveis `RORS-*`, extratores que nunca vazam 500, middleware padrão (request id UUIDv7, tracing, timeout → 503, pânico → 500), servidor com shutdown gracioso, `TestApp` em memória |
-| [`rors-macros`](crates/rors-macros) | `#[action(MÉTODO "/path", name = "...")]` com validação em tempo de compilação |
-| [`rors`](crates/rors) | Fachada: `rors::prelude::*`, `rors::run`, `project_root!()` |
-| [`rors-cli`](crates/rors-cli) | `new`, `generate slice/action`, `server`, `routes`, `config show/explain/check`, `verify [--json]`, `doctor` |
+Toda falha vira `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)) com código estável:
 
-Todo binário de aplicação também responde a `serve`, `routes [--json]`, `config show [chave] [--origin] [--json]`, `config explain <chave>` e `config check`.
-
-## Desenvolvimento do framework
-
-```bash
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
+```json
+{ "type": "about:blank", "title": "Unprocessable Entity", "status": 422,
+  "detail": "Os dados enviados são inválidos.", "code": "RORS-VAL-001",
+  "errors": { "name": ["é obrigatório"] } }
 ```
 
-Próximos marcos (ver [roadmap](docs/13-roadmap.md#133-mvp-versão-0x-8-meses)): `rors-record` (PostgreSQL/SQLite, migrations, scaffold), `rors mcp`, segurança padrão (CSRF, CSP, Argon2id, rate limit), Bridge + React/Vite e `/metrics`.
+```rust
+Validation::new()
+    .check("name", !input.name.trim().is_empty(), "é obrigatório")
+    .check("price_cents", input.price_cents >= 0, "não pode ser negativo")
+    .finish()?;
+```
+
+JSON malformado, `content-type` ausente, campo desconhecido, id inválido, timeout e pânico também viram respostas tipadas (400, 415, 422, 404, 503 e 500), nunca uma página genérica.
+
+### Portas e adaptadores
+
+```rust
+pub trait ProductRepo: Send + Sync { fn get(&self, id: u64) -> Option<Product>; /* ... */ }
+
+pub fn app() -> rors::AppBuilder {
+    rors::App::builder()
+        .root(rors::project_root!())
+        .settings::<Settings>()                                    // [settings] validado no boot
+        .provide::<dyn ProductRepo>(Arc::new(InMemoryProducts::seeded()))
+        .require::<dyn ProductRepo>()                              // boot falha se faltar
+}
+```
+
+### Testes sem abrir portas
+
+```rust
+#[tokio::test]
+async fn creates_a_product() {
+    let app = TestApp::new(hello::app());
+    let res = app.post_json("/products", &json!({"name": "Café", "price_cents": 3500}))
+        .await
+        .assert_status(StatusCode::CREATED);
+}
+```
+
+O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo e 17 testes de integração.
+
+## Configuração
+
+Camadas, da menor para a maior prioridade:
+
+```
+padrões do framework → rors.toml → config/default.toml → config/<env>.toml → RORS__SECAO__CHAVE → linha de comando
+```
+
+```bash
+rors config show server.port --origin
+# server.port = 4000
+#   ├─ padrão do framework (defaults 0.1) → 3000
+#   ├─ rors.toml → 3000
+#   └─ variável de ambiente RORS__SERVER__PORT → 4000   ← efetivo
+
+rors config explain web.timeout
+rors config check          # valida config, serviços e rotas sem subir o servidor
+```
+
+Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dizer `web.timeout`?"). A configuração da própria aplicação fica em `[settings]` e é desserializada numa struct tipada no boot.
+
+## CLI
+
+| Comando | Descrição |
+|---------|-----------|
+| `rors new <nome> [--preset fullstack\|api\|minimal]` | Cria um projeto |
+| `rors generate slice <nome>` | Nova fatia vertical (actions + teste) |
+| `rors generate action <fatia> <fn> --method POST --path /x` | Nova action (stub 501 até ser implementada) |
+| `rors server [--port] [--env]` | Servidor de desenvolvimento |
+| `rors routes [--json]` | Tabela de rotas |
+| `rors config show\|explain\|check` | Configuração efetiva, origem e documentação |
+| `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config |
+| `rors doctor` | Diagnóstico do ambiente |
+
+O binário de cada aplicação também aceita `serve`, `routes`, `config ...` diretamente (útil em containers).
+
+## Estrutura do repositório
+
+```
+rust-on-rails/
+├── crates/
+│   ├── rors/          # fachada pública: prelude, run, project_root!
+│   ├── rors-core/     # configuração em camadas, Ctx, registro de serviços
+│   ├── rors-web/      # actions, rotas, erros, extratores, middleware, servidor, TestApp
+│   ├── rors-macros/   # #[action]
+│   └── rors-cli/      # binário `rors` e templates de projeto
+├── examples/hello/    # app de referência (contrato de comportamento)
+├── docs/              # arquitetura e decisões (17 documentos)
+└── .github/           # CI, templates de issue e PR
+```
+
+## Documentação de arquitetura
+
+| Tema | Documento |
+|------|-----------|
+| Visão, objetivos e filosofia | [01-visao-geral](docs/01-visao-geral.md) |
+| Por que não MVC; arquitetura escolhida | [02-analise-arquitetural](docs/02-analise-arquitetural.md) |
+| Camadas, crates e fluxo de requisição | [03-arquitetura-interna](docs/03-arquitetura-interna.md) |
+| ORM e bancos de dados | [04-camada-de-dados](docs/04-camada-de-dados.md) |
+| Frontend (React, SSR, islands, Leptos) | [05-frontend](docs/05-frontend.md) |
+| Segurança e criptografia pós-quântica | [09-seguranca](docs/09-seguranca.md) |
+| IA nativa (MCP, skills, memória) | [14-ia-nativa](docs/14-ia-nativa.md) |
+| Configuração e modularidade | [17-configuracao-e-modularidade](docs/17-configuracao-e-modularidade.md) |
+
+Índice completo em [`docs/README.md`](docs/README.md).
+
+## Contribuindo
+
+Contribuições são bem-vindas! Leia o [guia de contribuição](CONTRIBUTING.md) antes de abrir um PR. Em resumo:
+
+- trabalhe a partir de `develop` e abra o PR para `develop`; `main` só recebe PRs de release e hotfix;
+- commits no padrão [Conventional Commits](https://www.conventionalcommits.org/pt-br/);
+- `cargo fmt`, `cargo clippy -- -D warnings` e `cargo test` verdes;
+- documentação e mensagens em português (pt-BR).
+
+Este projeto segue um [Código de Conduta](CODE_OF_CONDUCT.md). Agentes de IA que colaboram no repositório devem seguir o [`AGENTS.md`](AGENTS.md).
+
+## Segurança
+
+Não abra issue pública para vulnerabilidades. Veja a [política de segurança](SECURITY.md).
 
 ## Licença
 
-MIT OR Apache-2.0.
+Licenciado, à sua escolha, sob:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) ou <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) ou <https://opensource.org/licenses/MIT>)
+
+Salvo declaração explícita em contrário, qualquer contribuição submetida intencionalmente para inclusão neste projeto, conforme definido na licença Apache-2.0, será licenciada duplamente como acima, sem termos ou condições adicionais.
