@@ -44,8 +44,8 @@ const STEPS: &[Spec] = &[
 ];
 
 fn tail(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(lines)..].join("\n")
+    let total = text.lines().count();
+    text.lines().skip(total.saturating_sub(lines)).collect::<Vec<_>>().join("\n")
 }
 
 pub fn run(root: &Path, json: bool) -> Result<ExitCode> {

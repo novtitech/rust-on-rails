@@ -1,0 +1,5 @@
+# Normaliza fins de linha no repositório.
+* text=auto
+
+# Scripts de shell (hooks e skills) precisam de LF para rodar no bash, inclusive no Git Bash do Windows.
+*.sh text eol=lf
