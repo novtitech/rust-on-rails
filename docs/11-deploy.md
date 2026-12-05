@@ -20,7 +20,7 @@ O shutdown é gracioso: ao receber `SIGTERM`, `/ready` passa a falhar, as requis
 flowchart LR
     B[rors build<br/>check + test + lint] --> S[Assinar<br/>ML-DSA+Ed25519 · SBOM · CBOM]
     S --> P[Publicar<br/>registry / artefato]
-    P --> M[Release<br/>./app migrate]
+    P --> M[Release<br/>./app db migrate]
     M --> D[Deploy<br/>rolling · blue/green · canary]
     D --> V{Verificar<br/>/ready · smoke · SLO}
     V -- ok --> OK[Promover]

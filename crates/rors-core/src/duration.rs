@@ -70,7 +70,7 @@ impl fmt::Display for HumanDuration {
         if ms == 0 {
             return f.write_str("0s");
         }
-        if ms % 1_000 != 0 {
+        if !ms.is_multiple_of(1_000) {
             return write!(f, "{ms}ms");
         }
         let s = self.0.as_secs();

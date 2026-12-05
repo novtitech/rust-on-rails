@@ -1,11 +1,13 @@
 //! Núcleo do Rust on Rails: configuração em camadas com origem rastreável, contexto da
 //! aplicação e registro de serviços.
 
+pub mod admin;
 pub mod config;
 mod ctx;
 pub mod duration;
 
-pub use config::{Config, ConfigError, ConfigLoader, FrameworkConfig, LogFormat, Source};
+pub use admin::{DatabaseAdmin, MigrationInfo, MigrationState};
+pub use config::{Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, LogFormat, PoolSection, Source};
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;
 

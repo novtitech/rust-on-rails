@@ -55,6 +55,9 @@ enum Cmd {
     /// Configuração efetiva, origem dos valores e documentação das chaves
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// Banco de dados: migrations
+    #[command(subcommand)]
+    Db(DbCmd),
     /// Definição de pronto: formatação, lint, testes e configuração
     Verify {
         /// Resultado estruturado para agentes e CI
@@ -109,6 +112,30 @@ enum ConfigCmd {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum DbCmd {
+    /// Aplica as migrations pendentes
+    Migrate {
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Desfaz as últimas migrations aplicadas
+    Rollback {
+        /// Quantas migrations desfazer
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        steps: u32,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Estado de cada migration
+    Status {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -157,6 +184,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ConfigCmd::Explain { key } => vec!["config".into(), "explain".into(), key],
                 ConfigCmd::Check { env } => {
                     let mut a = vec!["config".to_owned(), "check".to_owned()];
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+            };
+            cargo_run(&root, &args, true)
+        }
+        Cmd::Db(c) => {
+            let root = project_root()?;
+            let args = match c {
+                DbCmd::Migrate { env } => {
+                    let mut a = vec!["db".to_owned(), "migrate".to_owned()];
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Rollback { steps, env } => {
+                    let mut a = vec!["db".to_owned(), "rollback".to_owned(), "--steps".to_owned(), steps.to_string()];
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Status { json, env } => {
+                    let mut a = vec!["db".to_owned(), "status".to_owned()];
+                    if json {
+                        a.push("--json".into());
+                    }
                     push_opt(&mut a, "--env", env);
                     a
                 }

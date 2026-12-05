@@ -85,7 +85,7 @@ let n = Product::count(&db).await?;
 
 **Decisões de design:**
 
-1. **O executor é sempre explícito** (`&db`, `&tx`, `ctx.db.reader()`). Não existe conexão global, então transações e testes são triviais e não há surpresa de "qual conexão estou usando".
+1. **O executor é sempre explícito** (`&db`, `&tx`, `ctx.db().reader()`). Não existe conexão global, então transações e testes são triviais e não há surpresa de "qual conexão estou usando".
 2. **Associações não carregam sozinhas.** `p.category.get()?` em uma associação não carregada retorna um erro claro. Para carregar, ou se faz `.preload(Product::category)` na query, ou se chama `p.category(&db).await?` (lazy explícito, com `await` visível). O detector de N+1 alerta em dev quando um lazy load acontece dentro de um loop.
 3. **Não há callbacks.** Normalização e valores derivados ficam nos **changesets**. Efeitos colaterais ficam em **eventos** e **jobs**.
 
@@ -294,25 +294,33 @@ for row in &rows {
 ## 4.10 Transações, multi-banco e multi-tenant
 
 ```rust
-let tx = ctx.db.begin().await?;                 // ou .begin_with(Isolation::Serializable)
+let tx = ctx.db().begin().await?;                 // ou .begin_with(Isolation::Serializable)
 let sp = tx.savepoint().await?;                 // savepoints aninhados
 sp.rollback().await?;
 tx.commit().await?;                             // drop sem commit = rollback automático (RAII)
 ```
 
+A conexão fica na seção `[database]` da configuração em camadas ([ADR 0003](decisoes/0003-fundacao-da-camada-de-dados.md)), e não num arquivo separado. Implementado desde o M2.1:
+
 ```toml
-# config/database.toml
-[primary]
-url = "${DATABASE_URL}"
-pool = { min = 2, max = 20, acquire_timeout = "3s" }
+# rors.toml ou config/<env>.toml
+[database]
+url = "sqlite://db/development.sqlite3"   # em produção: RORS__DATABASE__URL
 
-[primary.replicas]
-urls = ["${DATABASE_REPLICA_URL}"]
-sticky_after_write = "2s"
-
-[analytics]                      # segundo banco (por exemplo, SQL Server legado)
-url = "${LEGACY_MSSQL_URL}"
+[database.pool]
+max_connections = 10
+min_connections = 0
+acquire_timeout = "3s"
+idle_timeout = "10m"
 ```
+
+- `database.url` é **sensível**: aparece mascarada (`postgres://app:****@db/loja`) em `config show`, `config explain`, logs e mensagens de erro. Prefira a variável de ambiente a gravá-la num arquivo versionado.
+- Sem `url`, a aplicação não tem banco; chamar `.database()` sem `url` é erro de boot (`RORS-DB-001`). Em produção, deixe `url = ""` em `config/production.toml` para que a ausência da variável falhe fechado.
+- Caminhos SQLite relativos partem da raiz do projeto; o arquivo e o diretório são criados se não existirem. `sqlite::memory:` dá um banco isolado por pool (útil em `config/test.toml`).
+
+- **TLS:** fora de `development` e `test`, PostgreSQL remoto exige `sslmode=verify-full` ou `verify-ca` na URL (também vale `PGSSLMODE`); sem isso, o boot falha com `RORS-DB-011`. Socket Unix e `localhost` são aceitos. Para assumir o risco explicitamente: `database.allow_insecure_tls = true`.
+
+Planejado (incrementos seguintes do M2): réplicas de leitura e bancos adicionais. O formato será decidido em ADR antes da implementação, sem misturar nomes de bancos com as chaves `url` e `pool` de `[database]` (por exemplo, `[databases.<nome>]`).
 
 ```rust
 #[derive(Record)]
@@ -327,33 +335,66 @@ pub struct LegacyInvoice { ... }
 
 ## 4.11 Migrations
 
-```rust
-// db/migrations/20261205120000_create_products.rs
-use rors::migration::prelude::*;
+Implementado no M2.1 ([ADR 0003](decisoes/0003-fundacao-da-camada-de-dados.md)), com a feature `sqlite` e/ou `postgres` do crate `rors`:
 
-#[migration]
-pub fn change(m: &mut Migration) {
-    m.create_table("products", |t| {
-        t.id();                                          // UUIDv7 por padrão (configurável: bigint)
-        t.string("name").limit(120).not_null();
-        t.string("slug").limit(140).not_null().unique();
-        t.decimal("price", 12, 2).not_null();
-        t.integer("stock").not_null().default(0);
-        t.boolean("published").not_null().default(false);
-        t.references("category").not_null().foreign_key().index();
-        t.timestamps();
+```rust
+// db/migrations/m20261205120000_create_products.rs
+// (declarado em db/migrations/mod.rs, que src/lib.rs inclui com #[path = "../db/migrations/mod.rs"])
+use rors::prelude::*;
+
+#[migration("20261205120000_create_products")]
+fn create_products(m: &mut Migration) {
+    m.create_table("products", |t| {                     // ganha `id` autoincremental (t.without_id() para não)
+        t.string("name");                                // colunas são NOT NULL por padrão
+        t.string("slug").unique();
+        t.decimal("price", 12, 2);
+        t.integer("stock").default(0);
+        t.boolean("published").default(false);
+        t.references("category_id", "categories").on_delete(OnDelete::Cascade);
+        t.text("notes").nullable();
+        t.timestamps();                                  // created_at e updated_at com CURRENT_TIMESTAMP
     });
+    m.add_index("products", &["published", "name"]);
+}
+
+// na composição da aplicação
+pub fn app() -> rors::AppBuilder {
+    rors::App::builder().root(rors::project_root!()).database()   // ctx.db() nas actions
 }
 ```
 
-- `change` é reversível automaticamente. Para casos irreversíveis, usa-se `up`/`down`.
-- `m.sql_for(Dialect::Postgres, "...")` permite trechos específicos de um dialeto.
+- **Registro:** `#[migration("AAAAMMDDhhmmss_nome")]` valida o identificador na compilação e registra a função em tempo de link (como `#[action]`). As migrations ficam embutidas no binário; a ordem é a da versão.
+- **Reversível por construção:** a mesma função serve para aplicar e desfazer. `create_table`, `alter_table` (adiciona colunas), `rename_table`, `rename_column`, `add_index`/`add_unique_index` e `m.sql(up, down)` sabem a sua inversa. `drop_table`, `drop_column` e `m.irreversible_sql(up)` tornam a migration irreversível: o rollback dela falha com `RORS-DB-006` sem alterar nada.
+- **Tipos:** `string`, `text`, `integer`, `big_integer`, `boolean`, `float`, `decimal(p, s)`, `date`, `timestamp`, `uuid`, `json`, `binary` e `references(coluna, tabela)`, traduzidos para cada dialeto (`JSONB`, `TIMESTAMPTZ` e `UUID` no PostgreSQL; `TEXT`, `TIMESTAMP` e `BLOB` no SQLite).
+- **Validação antes de executar:** identificadores precisam ser `snake_case` (até 63 caracteres) e são sempre citados; coluna `NOT NULL` adicionada sem `default` a uma tabela existente é recusada. Todo o SQL do lote é gerado antes da primeira instrução (`RORS-DB-009`).
+- **Execução:** uma transação por migration, registrada em `rors_schema_migrations`. Migrations concorrentes são serializadas (`BEGIN IMMEDIATE` no SQLite, *advisory lock* no PostgreSQL). Se uma falha, só ela é desfeita (`RORS-DB-007`); as anteriores do lote ficam aplicadas.
+- **Comandos:** `rors db migrate`, `rors db rollback [--steps N]` e `rors db status [--json]`, também disponíveis no binário da aplicação (`./app db migrate`). Migration aplicada no banco e ausente do código bloqueia `migrate` e `rollback` (`RORS-DB-008`).
+
+| Código | Situação |
+|--------|----------|
+| `RORS-DB-001` | `database.url` ausente ou inválida |
+| `RORS-DB-002` | dialeto não suportado ou não compilado (feature desligada) |
+| `RORS-DB-003` | falha de conexão ou consulta |
+| `RORS-DB-004` | versão de migration duplicada |
+| `RORS-DB-005` | identificador de migration fora do formato |
+| `RORS-DB-006` | rollback de migration irreversível |
+| `RORS-DB-007` | migration falhou (e foi desfeita) |
+| `RORS-DB-008` | migration aplicada ausente do código |
+| `RORS-DB-009` | definição inválida na DSL |
+| `RORS-DB-010` | comando `db` ou `ctx.db()` numa aplicação sem `.database()` |
+| `RORS-DB-011` | PostgreSQL remoto sem TLS verificado fora de `development`/`test` |
+
+Planejado para os próximos incrementos:
+
+- chave primária UUIDv7 configurável em `[conventions]`, `t.string(...).limit(n)` e índices declarados na coluna;
+- `m.sql_for(Dialect::Postgres, "...")` para trechos específicos de um dialeto;
+- `rors generate migration` e a regeneração de `db/schema.rs` depois de cada `db migrate` (M2.3/M2.4).
 - **Lint de migrations** (`rors db lint`, executado também no `rors build`):
   - índice sem `CONCURRENTLY` em tabela grande no PostgreSQL;
   - `NOT NULL` sem default em tabela com dados;
   - renomear coluna em uso (sugere a estratégia expand/contract);
   - remoção de coluna ainda referenciada no código (verificada contra o schema e os Records).
-- As migrations são **embutidas no binário**, e `./app migrate` roda no release, sem precisar de toolchain no servidor.
+- As migrations são **embutidas no binário**, e `./app db migrate` roda no release, sem precisar de toolchain no servidor.
 
 **Migrations de dados** ficam separadas das de schema (`db/data_migrations/`). Elas rodam em lotes (`find_in_batches`), podem ser retomadas após falha e não bloqueiam o deploy (`rors g data_migration BackfillProductSlugs`).
 

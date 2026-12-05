@@ -16,9 +16,18 @@ allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-3-Clause",
+    "ISC",          # ring, rustls-webpki, untrusted (TLS do sqlx); equivalente à MIT. Rever se o TLS trocar de backend.
     "Unicode-3.0",
+    "Zlib",         # foldhash (hashbrown do sqlx); permissiva, sem copyleft. Rever a cada release.
 ]
 confidence-threshold = 0.93
+
+# Exceções por crate: a licença só vale para o crate listado.
+[[licenses.exceptions]]
+# Lista de autoridades certificadoras da Mozilla embutida (dados, não código), usada pelo TLS do sqlx.
+# Rever quando o sqlx deixar de usar webpki-roots ou se o RoRs passar a usar raízes do sistema (ADR 0003).
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
 
 [licenses.private]
 ignore = true

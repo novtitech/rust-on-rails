@@ -1,0 +1,3 @@
+# Cada TestApp ganha um banco SQLite em memória isolado.
+[database]
+url = "sqlite::memory:"

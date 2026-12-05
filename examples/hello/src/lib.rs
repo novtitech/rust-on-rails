@@ -1,7 +1,11 @@
 //! Aplicação de exemplo: um catálogo de produtos com o RoRs.
 //!
 //! Mostra fatias verticais (`features/`), uma porta com adaptador em memória (`infra/`),
-//! configuração tipada em `[settings]` e testes de integração com `TestApp`.
+//! configuração tipada em `[settings]`, banco SQLite com migrations em `db/migrations/` e
+//! testes de integração com `TestApp`.
+
+#[path = "../db/migrations/mod.rs"]
+mod migrations;
 
 pub mod features;
 pub mod infra;
@@ -9,6 +13,7 @@ pub mod infra;
 use std::sync::Arc;
 
 use features::catalog::ProductRepo;
+use rors::record::DatabaseExt as _;
 use serde::Deserialize;
 
 /// Configuração da aplicação, lida de `[settings]` e validada no boot.
@@ -29,6 +34,7 @@ pub fn app() -> rors::AppBuilder {
     rors::App::builder()
         .root(rors::project_root!())
         .settings::<Settings>()
+        .database()
         .provide::<dyn ProductRepo>(Arc::new(infra::InMemoryProducts::seeded()))
         .require::<dyn ProductRepo>()
 }

@@ -7,12 +7,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rors.workspace = true
+rors = { workspace = true, features = ["sqlite", "postgres"] }
 serde.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

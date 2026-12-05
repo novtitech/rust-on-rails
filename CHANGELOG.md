@@ -6,6 +6,25 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+### Incompatível
+
+- Versão mínima do Rust sobe de 1.85 para 1.94 (exigência do `sqlx` 0.9).
+- `database` deixa de ser seção reservada e passa a ser interpretada: `[database]` aceita só `url` e `[database.pool]`. Projetos com o exemplo antigo `[database] dialects = [...]` precisam trocar para `url` ([ADR 0003](docs/decisoes/0003-fundacao-da-camada-de-dados.md)).
+- `FrameworkConfig` ganha o campo `database`, `KeyDoc` ganha `sensitive` e `BootError` ganha a variante `Hook`. Os três passam a `#[non_exhaustive]` (como os novos `MigrationInfo` e `MigrationState`), para que seções, campos e variantes futuros não quebrem de novo: construa `FrameworkConfig` a partir de `Default` e inclua um braço `_` ao fazer `match` em `BootError`.
+
+### Adicionado
+
+- Marco M2.1, fundação da camada de dados ([ADR 0003](docs/decisoes/0003-fundacao-da-camada-de-dados.md)):
+  - crate `rors-record`: `Db` (pool preguiçoso), `Tx` (rollback ao descartar), SQLite e PostgreSQL por feature (`sqlx` 0.9 sem macros nem carregamento de extensões; exige Rust 1.94);
+  - seção `[database]` (`url`, `allow_insecure_tls`, `pool.max_connections`, `pool.min_connections`, `pool.acquire_timeout`, `pool.idle_timeout`) com a URL marcada como sensível e mascarada em `config show`, `config show --origin`, `--json`, `config explain`, logs e erros (inclusive senhas com `?`, `#` ou `@` sem codificação);
+  - PostgreSQL remoto fora de `development`/`test` exige TLS verificado (`sslmode=verify-full`/`verify-ca`), com opt-out explícito em `database.allow_insecure_tls`;
+  - migrations em DSL Rust reversível (`create_table`, `alter_table`, `rename_*`, `add_index`, `m.sql(up, down)`…), registradas com `#[migration("AAAAMMDDhhmmss_nome")]` validado na compilação, uma transação por migration e tabela `rors_schema_migrations`;
+  - `.database()` no `AppBuilder` (features `sqlite`/`postgres` do `rors`), `ctx.db()` e comandos `db migrate`, `db rollback [--steps N]` e `db status [--json]` no binário da aplicação e na CLI (`rors db ...`); `config check` passa a testar a conexão;
+  - códigos de erro `RORS-DB-001` a `RORS-DB-011`;
+  - `rors-record` exige `libsqlite3-sys` 0.40 ou superior (SQLite 3.54, sem a RUSTSEC-2026-0459) também nas aplicações que o usam.
+- `AppBuilder::on_boot`: gancho de boot que registra serviços dependentes da configuração.
+- Job de CI `PostgreSQL` que roda os cenários de migrations contra um PostgreSQL 17 real.
+
 ## [0.2.0] - 2026-12-05
 
 ### Incompatível
