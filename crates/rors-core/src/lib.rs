@@ -10,4 +10,4 @@ pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;
 
 /// Versão dos padrões do framework definidos por esta versão do crate.
-pub const DEFAULTS_VERSION: &str = "0.1";
+pub const DEFAULTS_VERSION: &str = "0.2";
