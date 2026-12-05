@@ -12,6 +12,15 @@ Documentação, mensagens de erro, comentários e textos de CLI são escritos em
 - `crates/rors-cli`: binário `rors`; templates do projeto gerado em `src/templates.rs`.
 - `examples/hello`: app de referência; seus testes de integração são o contrato de comportamento.
 
+## Governança para agentes
+
+Regras, agentes revisores, skills e hooks ficam em [`.claude/`](.claude/README.md) e valem para qualquer ferramenta de IA:
+
+- **Regras:** [`.claude/rules/`](.claude/rules): leia as que se aplicam aos arquivos que vai editar (cada uma declara seus caminhos em `paths:`); `seguranca.md` e `colaboracao-git.md` valem sempre.
+- **Antes de concluir:** siga [`.claude/skills/verificando-pronto/SKILL.md`](.claude/skills/verificando-pronto/SKILL.md): sem evidência não há "pronto".
+- **Para implementar:** [`implementando-funcionalidade`](.claude/skills/implementando-funcionalidade/SKILL.md); **para revisar:** [`revisando-pr`](.claude/skills/revisando-pr/SKILL.md).
+- Decisões de arquitetura viram ADR em [`docs/decisoes/`](docs/decisoes/README.md).
+
 ## Comandos
 
 ```bash
@@ -19,6 +28,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo run -p hello -- routes
+cargo deny check          # supply chain (cargo install --locked cargo-deny)
 ```
 
 ## Regras

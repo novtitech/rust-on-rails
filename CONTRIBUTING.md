@@ -17,6 +17,7 @@ Ao participar, você concorda em seguir o [Código de Conduta](CODE_OF_CONDUCT.m
 9. [Mudanças de arquitetura (RFC)](#9-mudanças-de-arquitetura-rfc)
 10. [Releases](#10-releases)
 11. [Licenciamento das contribuições](#11-licenciamento-das-contribuições)
+12. [Agentes de IA e auditoria automática](#12-agentes-de-ia-e-auditoria-automática)
 
 ## 1. Formas de contribuir
 
@@ -169,3 +170,14 @@ O projeto segue [SemVer](https://semver.org/lang/pt-BR/). Enquanto estiver em `0
 ## 11. Licenciamento das contribuições
 
 O projeto é licenciado sob **MIT OR Apache-2.0**. Salvo declaração explícita em contrário, qualquer contribuição submetida intencionalmente para inclusão neste projeto, conforme definido na licença Apache-2.0, será licenciada duplamente como acima, sem termos ou condições adicionais. Ao abrir um PR, você declara ter o direito de submeter o código sob essas licenças.
+
+## 12. Agentes de IA e auditoria automática
+
+O repositório versiona regras, agentes revisores, skills e hooks em [`.claude/`](.claude/README.md) (decisão na [ADR 0002](docs/decisoes/0002-governanca-com-agentes-de-ia.md)). Eles valem para quem usa Claude Code e servem de referência para qualquer outra ferramenta, a partir do [`AGENTS.md`](AGENTS.md).
+
+- **Antes de abrir o PR**, rode a skill `/verificando-pronto` e, se quiser uma revisão prévia, `/revisando-pr` na sua branch.
+- **Hooks** bloqueiam commit/push em `main` e `develop`, force push e `--no-verify`, e formatam arquivos Rust editados. Precisam de `bash` (no Windows, o Git Bash).
+- **Lints estritos** no workspace: `unwrap`, `expect`, `panic!`, indexação, `todo!` e `dbg!` são proibidos fora de testes; exceções usam `#[expect(lint, reason = "...")]`.
+- **CI de auditoria:** além de `CI`, rodam `Segurança` (cargo-deny, CodeQL, revisão de dependências, zizmor), `Regras de PR` (título e origem da branch) e o OpenSSF Scorecard semanal.
+- **Revisão por IA** (`claude.yml`): comenta automaticamente em PRs de branches deste repositório e responde a `@claude` de colaboradores, quando o secret `ANTHROPIC_API_KEY` está configurado. Ela não aprova nem faz merge: a decisão continua humana.
+- Mudanças em `.claude/`, `.github/`, `deny.toml`, `clippy.toml` e `AGENTS.md` exigem revisão de CODEOWNERS.

@@ -1,0 +1,92 @@
+name: Claude
+
+# Revisão automática de PR e assistente sob demanda (@claude), usando as rules, os agentes
+# e as skills versionados em .claude/. Requer o secret ANTHROPIC_API_KEY; sem ele, os jobs
+# terminam sem fazer nada. Só roda para PRs de branches deste repositório (forks não têm
+# acesso a secrets e o conteúdo deles poderia tentar injetar instruções no agente).
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened]
+  # Necessário para o assistente @claude. Mitigação: o job só roda para OWNER/MEMBER/COLLABORATOR
+  # (author_association) e faz checkout da branch padrão, nunca do código de um PR.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  revisao:
+    name: Revisão por IA
+    if: >-
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    steps:
+      - name: Verifica a chave da API
+        id: chave
+        env:
+          CHAVE: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -n "$CHAVE" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "::notice::ANTHROPIC_API_KEY não configurado; revisão por IA ignorada."; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.chave.outputs.ok == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19 # v1
+        if: steps.chave.outputs.ok == 'true'
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          prompt: |
+            Use a skill revisando-pr para revisar o PR #${{ github.event.pull_request.number }}
+            do repositório ${{ github.repository }} (base: ${{ github.event.pull_request.base.ref }}).
+            Ao final, publique o relatório consolidado como UM comentário no PR com
+            `gh pr comment ${{ github.event.pull_request.number }} --body-file <arquivo>`.
+            Não aprove, não solicite mudanças formalmente e não faça merge.
+          claude_args: >-
+            --max-turns 60
+            --allowedTools "Read,Grep,Glob,Agent,Skill,Write,Bash(gh pr view *),Bash(gh pr diff *),Bash(gh pr checks *),Bash(gh pr comment *),Bash(git diff *),Bash(git log *),Bash(git blame *),Bash(cargo check *),Bash(cargo clippy *),Bash(cargo test *)"
+
+  assistente:
+    name: Assistente (@claude)
+    if: >-
+      (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
+      contains(github.event.comment.body, '@claude') &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - name: Verifica a chave da API
+        id: chave
+        env:
+          CHAVE: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -n "$CHAVE" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "::notice::ANTHROPIC_API_KEY não configurado; assistente ignorado."; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.chave.outputs.ok == 'true'
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19 # v1
+        if: steps.chave.outputs.ok == 'true'
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          claude_args: --max-turns 40

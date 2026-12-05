@@ -24,6 +24,8 @@
 | 16 | [Mensageria](16-mensageria.md) | RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT; outbox, inbox, sagas, AsyncAPI | Integração |
 | 17 | [Configuração e modularidade](17-configuracao-e-modularidade.md) | Padrões por preset, módulos ativáveis, configuração em camadas, substituição de componentes, `eject`, feature flags | Configurabilidade |
 
+Decisões registradas individualmente (ADRs): [`decisoes/`](decisoes/README.md).
+
 ## Decisões-chave (resumo)
 
 | Tema | Decisão | Justificativa curta |

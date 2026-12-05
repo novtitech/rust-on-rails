@@ -1,2 +1,13 @@
 # Mantenedores responsáveis pela revisão (veja CONTRIBUTING.md).
-*  @edinaldo-novti
+*                 @edinaldo-novti
+
+# Governança: regras para agentes, CI, supply chain e contratos de contribuição.
+/.claude/         @edinaldo-novti
+/.github/         @edinaldo-novti
+/AGENTS.md        @edinaldo-novti
+/CLAUDE.md        @edinaldo-novti
+/CONTRIBUTING.md  @edinaldo-novti
+/SECURITY.md      @edinaldo-novti
+/deny.toml        @edinaldo-novti
+/clippy.toml      @edinaldo-novti
+/docs/decisoes/   @edinaldo-novti

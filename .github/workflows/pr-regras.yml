@@ -1,0 +1,57 @@
+name: Regras de PR
+
+on:
+  pull_request:
+    branches: [main, develop]
+    types: [opened, reopened, edited, synchronize]
+
+permissions: {}
+
+jobs:
+  titulo:
+    name: Título em Conventional Commits
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            docs
+            refactor
+            perf
+            test
+            build
+            ci
+            chore
+            revert
+          requireScope: false
+          subjectPattern: ^(?![A-Z]).+$
+          subjectPatternError: |
+            A descrição "{subject}" do título deve começar com letra minúscula
+            (ex.: "feat(cli): adiciona generate migration"). Veja CONTRIBUTING.md.
+
+  origem:
+    name: Origem da branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: main só recebe release/* e hotfix/*
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [ "$BASE_REF" = "main" ]; then
+            case "$HEAD_REF" in
+              release/*|hotfix/*) echo "OK: $HEAD_REF -> main" ;;
+              *) echo "::error::PRs para main devem vir de release/* ou hotfix/* (recebido: '$HEAD_REF'). Abra o PR para develop."; exit 1 ;;
+            esac
+          else
+            case "$HEAD_REF" in
+              feat/*|fix/*|docs/*|refactor/*|perf/*|test/*|build/*|ci/*|chore/*|release/*|hotfix/*|dependabot/*|main) echo "OK: $HEAD_REF -> $BASE_REF" ;;
+              *) echo "::warning::Nome de branch fora do padrão (feat/, fix/, docs/...): '$HEAD_REF'. Veja CONTRIBUTING.md." ;;
+            esac
+          fi
