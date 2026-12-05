@@ -1094,14 +1094,16 @@ mod tests {
                 passwords.push(format!("Zq{a}9{b}Xw"));
             }
         }
-        for pw in &passwords {
-            for url in [
+        // A mensagem de falha cita só índices: nem um teste imprime senha (CodeQL rust/cleartext-logging).
+        for (n, pw) in passwords.iter().enumerate() {
+            let urls = [
                 format!("postgres://app:{pw}@db.interno:5432/loja"),
                 format!("postgres://app:{pw}@db/loja?sslmode=verify-full"),
                 format!("postgres://db/loja?user=app&password={pw}"),
-            ] {
-                let masked = mask_url(&url);
-                assert!(!masked.contains(pw.as_str()), "{url} -> {masked}");
+            ];
+            for (k, url) in urls.iter().enumerate() {
+                let leaked = mask_url(url).contains(pw.as_str());
+                assert!(!leaked, "a senha nº {n} vazou na URL de formato nº {k}");
             }
         }
     }
