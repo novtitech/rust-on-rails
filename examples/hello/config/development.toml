@@ -1,0 +1,4 @@
+# Banco local de desenvolvimento (não é segredo). Fica aqui, e não em rors.toml, para que
+# nenhum outro ambiente herde esta URL: em produção ela vem de RORS__DATABASE__URL.
+[database]
+url = "sqlite://db/development.sqlite3"

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::HeaderName;
 use axum::routing::get;
+use rors_core::admin::{DatabaseAdmin, MigrationState};
 use rors_core::config::{Config, ConfigError, ConfigLoader, LogFormat};
 use rors_core::{Ctx, Services};
 use serde::de::DeserializeOwned;
@@ -18,18 +19,24 @@ use crate::action::{RouteProblem, RouteTable, format_routes};
 use crate::error::AppError;
 use crate::middleware::apply_default_stack;
 
-type SettingsHook = Box<dyn FnOnce(&Config, &mut Services) -> Result<(), ConfigError> + Send>;
+type BootHook = Box<dyn FnOnce(&Config, &mut Services) -> Result<(), BootError> + Send>;
+
+/// Erro devolvido por um gancho de [`AppBuilder::on_boot`].
+pub type BootHookError = Box<dyn std::error::Error + Send + Sync + 'static>;
 type RoutesHook = Box<dyn FnOnce(Router<Ctx>) -> Router<Ctx> + Send>;
 /// Serviço exigido: nome legível + verificação de presença no registro.
 type Requirement = (&'static str, fn(&Services) -> bool);
 
 /// Erro de boot: a aplicação não sobe com configuração, serviços ou rotas inválidos.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum BootError {
     Config(ConfigError),
     MissingServices(Vec<&'static str>),
     Routes(Vec<RouteProblem>),
     InvalidHeader(String),
+    /// Um gancho de [`AppBuilder::on_boot`] falhou; a mensagem traz o código do erro.
+    Hook(BootHookError),
 }
 
 impl fmt::Display for BootError {
@@ -51,11 +58,20 @@ impl fmt::Display for BootError {
                 Ok(())
             }
             BootError::InvalidHeader(h) => write!(f, "[RORS-CFG-004] web.request_id_header inválido: `{h}`"),
+            BootError::Hook(e) => write!(f, "{e}"),
         }
     }
 }
 
-impl std::error::Error for BootError {}
+impl std::error::Error for BootError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            BootError::Config(e) => Some(e),
+            BootError::Hook(e) => e.source(),
+            _ => None,
+        }
+    }
+}
 
 impl From<ConfigError> for BootError {
     fn from(e: ConfigError) -> Self {
@@ -72,7 +88,7 @@ pub struct AppBuilder {
     overrides: Vec<(String, Value)>,
     services: Services,
     required: Vec<Requirement>,
-    settings: Vec<SettingsHook>,
+    hooks: Vec<BootHook>,
     routes: Vec<RoutesHook>,
 }
 
@@ -99,7 +115,7 @@ impl AppBuilder {
             overrides: Vec::new(),
             services: Services::default(),
             required: Vec::new(),
-            settings: Vec::new(),
+            hooks: Vec::new(),
             routes: Vec::new(),
         }
     }
@@ -148,12 +164,25 @@ impl AppBuilder {
 
     /// Lê `[settings]` como `T`, valida no boot e registra como serviço (`ctx.get::<T>()`).
     pub fn settings<T: DeserializeOwned + Send + Sync + 'static>(mut self) -> Self {
-        self.settings.push(Box::new(|config, services| {
+        self.hooks.push(Box::new(|config, services| {
             let value: T = config.settings()?;
             services.insert(Arc::new(value));
             Ok(())
         }));
         self.required.push((type_name::<T>(), has::<T>));
+        self
+    }
+
+    /// Executa `hook` no boot, com a configuração carregada, para registrar serviços que
+    /// dependem dela (ex.: `.database()`). Um erro impede a aplicação de subir.
+    ///
+    /// Os ganchos rodam na ordem em que foram declarados, antes da checagem de `require`.
+    pub fn on_boot<F, E>(mut self, hook: F) -> Self
+    where
+        F: FnOnce(&Config, &mut Services) -> Result<(), E> + Send + 'static,
+        E: Into<BootHookError>,
+    {
+        self.hooks.push(Box::new(|config, services| hook(config, services).map_err(|e| BootError::Hook(e.into()))));
         self
     }
 
@@ -164,10 +193,10 @@ impl AppBuilder {
     }
 
     fn resolve_root(&self) -> PathBuf {
-        if let Some(root) = &self.root {
-            if root.is_dir() {
-                return root.clone();
-            }
+        if let Some(root) = &self.root
+            && root.is_dir()
+        {
+            return root.clone();
         }
         if let Some(root) = std::env::var_os("RORS_ROOT") {
             return PathBuf::from(root);
@@ -190,7 +219,7 @@ impl AppBuilder {
         let config = loader.load()?;
 
         let mut services = std::mem::take(&mut self.services);
-        for hook in self.settings.drain(..) {
+        for hook in self.hooks.drain(..) {
             hook(&config, &mut services)?;
         }
         let missing: Vec<_> =
@@ -308,7 +337,10 @@ Comandos:
   config show [chave] [--origin] [--json]
                             mostra a configuração efetiva e de onde veio cada valor
   config explain <chave>    documentação de uma chave
-  config check              valida configuração, serviços e rotas sem subir o servidor
+  config check              valida configuração, serviços, rotas e a conexão com o banco
+  db migrate                aplica as migrations pendentes
+  db rollback [--steps N]   desfaz as N últimas migrations (padrão: 1)
+  db status [--json]        estado de cada migration
   help                      esta ajuda
 
 Opções globais:
@@ -321,16 +353,27 @@ struct Cli {
     positional: Vec<String>,
     json: bool,
     origin: bool,
+    steps: Option<u32>,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
     let mut positional = Vec::new();
-    let (mut json, mut origin) = (false, false);
+    let (mut json, mut origin, mut steps) = (false, false, None);
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => json = true,
             "--origin" => origin = true,
+            "--steps" => {
+                let n: u32 = it
+                    .next()
+                    .ok_or("--steps exige um valor")?
+                    .parse()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .ok_or("--steps precisa ser um número inteiro maior que zero")?;
+                steps = Some(n);
+            }
             "--env" => builder = builder.env(it.next().ok_or("--env exige um valor")?),
             "--port" => {
                 let port: i64 =
@@ -343,14 +386,77 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             other => positional.push(other.to_owned()),
         }
     }
-    Ok((builder, Cli { positional, json, origin }))
+    Ok((builder, Cli { positional, json, origin, steps }))
 }
 
-fn render_value(v: &Value) -> String {
-    match v {
+/// Valor de configuração pronto para exibir, com segredos mascarados.
+fn render_value(key: &str, v: &Value) -> String {
+    match Config::display_value(key, v) {
         Value::String(s) => format!("\"{s}\""),
         other => other.to_string(),
     }
+}
+
+/// `db migrate | rollback | status`, pela porta [`DatabaseAdmin`] registrada por `.database()`.
+async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
+    let Some(admin) = app.ctx().try_get::<dyn DatabaseAdmin>() else {
+        eprintln!(
+            "✗ [RORS-DB-010] esta aplicação não usa banco de dados. Ative a feature `sqlite` ou `postgres` do \
+             crate `rors`, chame `.database()` em `App::builder()` e defina `RORS__DATABASE__URL`"
+        );
+        return ExitCode::FAILURE;
+    };
+    let (result, verb) = match action {
+        "migrate" => (admin.migrate().await, "aplicada"),
+        "rollback" => (admin.rollback(cli.steps.unwrap_or(1)).await, "desfeita"),
+        "status" => (admin.status().await, ""),
+        other => {
+            eprintln!(
+                "subcomando desconhecido `db {other}`; use `db migrate`, `db rollback` ou `db status`
+
+{HELP}"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let migrations = match result {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("✗ {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if cli.json {
+        let report = serde_json::json!({ "command": action, "database": admin.describe(), "migrations": migrations });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        return ExitCode::SUCCESS;
+    }
+    println!("  banco: {}", admin.describe());
+    match action {
+        "status" if migrations.is_empty() => println!("  nenhuma migration declarada"),
+        "status" => {
+            for m in &migrations {
+                let mark = match m.state {
+                    MigrationState::Applied => "✔",
+                    MigrationState::Pending => "·",
+                    MigrationState::MissingFromCode => "⚠",
+                    _ => "?",
+                };
+                let at = m.applied_at.as_deref().map(|a| format!("  ({a})")).unwrap_or_default();
+                println!("  {mark} {}_{:<40} {}{at}", m.version, m.name, m.state);
+            }
+        }
+        "migrate" if migrations.is_empty() => println!("✔ nenhuma migration pendente"),
+        "rollback" if migrations.is_empty() => println!("✔ nenhuma migration aplicada para desfazer"),
+        _ => {
+            for m in &migrations {
+                println!("  ▸ {verb} {}_{}", m.version, m.name);
+            }
+            println!("✔ {} migration(s) {verb}(s)", migrations.len());
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// Ponto de entrada do binário da aplicação: interpreta a linha de comando e executa.
@@ -372,14 +478,15 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
     if let ["config", "explain", key] = words.as_slice() {
         return match Config::explain(key) {
             Some(doc) => {
-                let default = Config::defaults().get(key).map(render_value).unwrap_or_default();
+                let default = Config::defaults().get(key).map(|v| render_value(key, v)).unwrap_or_default();
                 println!(
-                    "{}\n  {}\n  Tipo: {} · Padrão: {} · Recarregável: {} · Desde: {}",
+                    "{}\n  {}\n  Tipo: {} · Padrão: {} · Recarregável: {} · Sensível: {} · Desde: {}",
                     doc.key,
                     doc.description,
                     doc.kind,
                     default,
                     if doc.reloadable { "sim" } else { "não" },
+                    if doc.sensitive { "sim (valor mascarado na saída)" } else { "não" },
                     doc.since
                 );
                 ExitCode::SUCCESS
@@ -423,8 +530,22 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             if !reserved.is_empty() {
                 println!("  ⚠ seções aceitas, mas ainda não interpretadas por esta versão: {}", reserved.join(", "));
             }
+            if let Some(admin) = app.ctx().try_get::<dyn DatabaseAdmin>() {
+                match admin.check().await {
+                    Ok(()) => println!("✔ banco acessível ({})", admin.describe()),
+                    Err(e) => {
+                        eprintln!(
+                            "✗ banco inacessível ({})
+{e}",
+                            admin.describe()
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             ExitCode::SUCCESS
         }
+        ["db", action] => run_db(&app, action, &cli).await,
         ["config", "show", rest @ ..] => {
             let cfg = app.ctx().config();
             match rest {
@@ -433,20 +554,26 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
                     if cli.json {
                         let json: Vec<_> = entries
                             .iter()
-                            .map(|e| serde_json::json!({"key": e.key, "value": e.value.to_string(), "source": e.source.to_string()}))
+                            .map(|e| {
+                                serde_json::json!({
+                                    "key": e.key,
+                                    "value": Config::display_value(&e.key, &e.value).to_string(),
+                                    "source": e.source.to_string(),
+                                })
+                            })
                             .collect();
                         println!("{}", serde_json::to_string_pretty(&json).unwrap_or_default());
                     } else {
                         let w = entries.iter().map(|e| e.key.len()).max().unwrap_or(0);
                         for e in entries {
-                            println!("{:<w$} = {:<24} # {}", e.key, render_value(&e.value), e.source);
+                            println!("{:<w$} = {:<24} # {}", e.key, render_value(&e.key, &e.value), e.source);
                         }
                     }
                     ExitCode::SUCCESS
                 }
                 [key] => match cfg.get(key) {
                     Some(value) => {
-                        println!("{key} = {}", render_value(value));
+                        println!("{key} = {}", render_value(key, value));
                         if cli.origin {
                             let layers = cfg.origins(key);
                             for (i, layer) in layers.iter().enumerate() {
@@ -455,7 +582,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
                                     "  {} {} → {}{}",
                                     if last { "└─" } else { "├─" },
                                     layer.source,
-                                    render_value(&layer.value),
+                                    render_value(key, &layer.value),
                                     if last { "   ← efetivo" } else { "" }
                                 );
                             }

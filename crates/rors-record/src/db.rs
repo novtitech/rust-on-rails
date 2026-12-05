@@ -1,0 +1,408 @@
+//! Conexão com o banco (`Db`) e transações (`Tx`).
+
+use std::fmt;
+use std::path::Path;
+
+use rors_core::config::{DatabaseSection, mask_url};
+
+use crate::error::DbError;
+
+/// Dialeto SQL de um banco suportado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Dialect {
+    Sqlite,
+    Postgres,
+}
+
+impl Dialect {
+    /// Dialeto indicado pelo esquema da URL (`sqlite:`, `postgres://`, `postgresql://`).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Url`] se a URL estiver vazia e [`DbError::Dialect`] se o esquema for desconhecido.
+    pub fn from_url(url: &str) -> Result<Self, DbError> {
+        let url = url.trim();
+        if url.is_empty() {
+            return Err(DbError::Url(
+                "`database.url` não está definida. Defina `RORS__DATABASE__URL` (ex.: `sqlite://db/development.sqlite3` \
+                 ou `postgres://usuario:senha@localhost/banco`)"
+                    .into(),
+            ));
+        }
+        let scheme = url.split_once(':').map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_default();
+        match scheme.as_str() {
+            "sqlite" => Ok(Dialect::Sqlite),
+            "postgres" | "postgresql" => Ok(Dialect::Postgres),
+            other => Err(DbError::Dialect(format!(
+                "esquema de URL `{other}` não suportado em `{}`. Suportados nesta versão: `sqlite:` e `postgres://`",
+                mask_url(url)
+            ))),
+        }
+    }
+
+    /// Nome curto (`sqlite`, `postgres`), igual à feature do crate.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Dialect::Sqlite => "sqlite",
+            Dialect::Postgres => "postgres",
+        }
+    }
+
+    fn compiled(self) -> bool {
+        match self {
+            Dialect::Sqlite => cfg!(feature = "sqlite"),
+            Dialect::Postgres => cfg!(feature = "postgres"),
+        }
+    }
+}
+
+impl fmt::Display for Dialect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Pool {
+    #[cfg(feature = "sqlite")]
+    Sqlite(sqlx::SqlitePool),
+    #[cfg(feature = "postgres")]
+    Postgres(sqlx::PgPool),
+}
+
+/// Pool de conexões com o banco da aplicação.
+///
+/// Barato de clonar. Criado de forma preguiçosa: nenhuma conexão é aberta até a primeira
+/// consulta, então o boot não depende do banco estar no ar (ADR 0003).
+#[derive(Clone)]
+pub struct Db {
+    pub(crate) pool: Pool,
+    dialect: Dialect,
+    masked_url: String,
+}
+
+impl fmt::Debug for Db {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Db").field("dialect", &self.dialect).field("url", &self.masked_url).finish()
+    }
+}
+
+impl Db {
+    /// Cria o pool a partir da seção `[database]`. Caminhos SQLite relativos são resolvidos
+    /// a partir de `root` (a raiz do projeto), e o arquivo é criado se não existir.
+    ///
+    /// Precisa ser chamado dentro de um runtime Tokio (o pool agenda tarefas de manutenção).
+    ///
+    /// # Errors
+    ///
+    /// URL ausente ou inválida (`RORS-DB-001`), dialeto não compilado (`RORS-DB-002`) ou
+    /// chamada fora de um runtime Tokio (`RORS-DB-003`).
+    pub fn connect_lazy(section: &DatabaseSection, root: &Path) -> Result<Self, DbError> {
+        let dialect = Dialect::from_url(&section.url)?;
+        if !dialect.compiled() {
+            return Err(DbError::Dialect(format!(
+                "o suporte a `{dialect}` não foi compilado. Ative a feature `{dialect}` do crate `rors` \
+                 (ex.: `rors = {{ version = \"…\", features = [\"{dialect}\"] }}`)"
+            )));
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(DbError::driver(
+                "criação do pool",
+                "o pool de conexões precisa de um runtime Tokio; crie o `Db` dentro de `#[tokio::main]` ou `#[tokio::test]`",
+            ));
+        }
+        let masked_url = section.masked_url();
+        let pool = build_pool(dialect, section, root, &masked_url)?;
+        Ok(Self { pool, dialect, masked_url })
+    }
+
+    /// Cria o pool a partir da configuração carregada, aplicando a política de transporte:
+    /// fora de `development` e `test`, PostgreSQL remoto exige TLS verificado
+    /// (`sslmode=verify-full` ou `verify-ca`), a menos que `database.allow_insecure_tls = true`.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Db::connect_lazy`] e `RORS-DB-011` (TLS não verificado).
+    pub fn from_config(config: &rors_core::Config) -> Result<Self, DbError> {
+        let section = &config.framework().database;
+        let relaxed_env = matches!(config.env(), "development" | "test");
+        if Dialect::from_url(&section.url)? == Dialect::Postgres && !relaxed_env && !section.allow_insecure_tls {
+            #[cfg(feature = "postgres")]
+            if let Some(problem) = pg_transport_problem(&section.url) {
+                return Err(DbError::InsecureTransport(format!(
+                    "{problem} em `{}` (ambiente `{}`)",
+                    section.masked_url(),
+                    config.env()
+                )));
+            }
+        }
+        Self::connect_lazy(section, config.root())
+    }
+
+    /// Dialeto deste banco.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    /// URL com a senha mascarada.
+    pub fn masked_url(&self) -> &str {
+        &self.masked_url
+    }
+
+    /// Abre uma conexão e executa `SELECT 1`.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` se o banco estiver inacessível.
+    pub async fn ping(&self) -> Result<(), DbError> {
+        let context = || format!("conexão com {}", self.masked_url);
+        match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => sqlx::query("SELECT 1").execute(p).await.map(drop),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => sqlx::query("SELECT 1").execute(p).await.map(drop),
+        }
+        .map_err(|e| DbError::driver(context(), e))
+    }
+
+    /// Inicia uma transação. Se o [`Tx`] for descartado sem [`Tx::commit`], tudo é desfeito.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` se não for possível obter uma conexão.
+    pub async fn begin(&self) -> Result<Tx, DbError> {
+        let inner = match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.begin().await.map(TxInner::Sqlite),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.begin().await.map(TxInner::Postgres),
+        }
+        .map_err(|e| DbError::driver("início de transação", e))?;
+        Ok(Tx { inner })
+    }
+
+    /// Fecha o pool, esperando as conexões em uso serem devolvidas.
+    pub async fn close(&self) {
+        match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.close().await,
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.close().await,
+        }
+    }
+
+    /// Pool SQLite do `sqlx`, para SQL escrito à mão (escape hatch, sem verificação de schema).
+    #[cfg(feature = "sqlite")]
+    pub fn as_sqlite(&self) -> Option<&sqlx::SqlitePool> {
+        match &self.pool {
+            Pool::Sqlite(p) => Some(p),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(_) => None,
+        }
+    }
+
+    /// Pool PostgreSQL do `sqlx`, para SQL escrito à mão (escape hatch, sem verificação de schema).
+    #[cfg(feature = "postgres")]
+    pub fn as_postgres(&self) -> Option<&sqlx::PgPool> {
+        match &self.pool {
+            Pool::Postgres(p) => Some(p),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(_) => None,
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "sqlite"), expect(unused_variables, reason = "`root` só resolve caminhos de arquivos SQLite"))]
+fn build_pool(dialect: Dialect, section: &DatabaseSection, root: &Path, masked: &str) -> Result<Pool, DbError> {
+    let invalid = |e: sqlx::Error| DbError::Url(format!("`database.url` inválida (`{masked}`): {e}"));
+    match dialect {
+        #[cfg(feature = "sqlite")]
+        Dialect::Sqlite => {
+            use std::str::FromStr as _;
+            let mut options = sqlx::sqlite::SqliteConnectOptions::from_str(&section.url).map_err(invalid)?;
+            let file = options.get_filename().to_path_buf();
+            // Bancos em memória usam nomes `file:...`; arquivos relativos partem da raiz do projeto.
+            let in_memory = file.to_string_lossy().starts_with("file:");
+            if !in_memory {
+                let file = if file.is_relative() { root.join(file) } else { file };
+                if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(dir)
+                        .map_err(|e| DbError::driver(format!("criação do diretório {}", dir.display()), e))?;
+                }
+                options = options.filename(file).create_if_missing(true);
+            }
+            Ok(Pool::Sqlite(pool_options(section).connect_lazy_with(options)))
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            use std::str::FromStr as _;
+            let options = sqlx::postgres::PgConnectOptions::from_str(&section.url).map_err(invalid)?;
+            Ok(Pool::Postgres(pool_options(section).connect_lazy_with(options)))
+        }
+        #[allow(unreachable_patterns, reason = "o braço só é alcançável com algum dialeto desligado")]
+        other => Err(DbError::Dialect(format!("o suporte a `{other}` não foi compilado"))),
+    }
+}
+
+/// Por que a conexão PostgreSQL não tem TLS verificado, ou `None` se tem (ou se é local:
+/// socket Unix, `localhost`, `127.0.0.1` ou `::1`). Considera também `PGSSLMODE`.
+#[cfg(feature = "postgres")]
+fn pg_transport_problem(url: &str) -> Option<String> {
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+    use std::str::FromStr as _;
+    // URL inválida: o erro com código certo sai de `connect_lazy` logo depois.
+    let options = PgConnectOptions::from_str(url).ok()?;
+    let host = options.get_host();
+    let local = options.get_socket().is_some()
+        || host.starts_with('/')
+        || matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    match options.get_ssl_mode() {
+        _ if local => None,
+        PgSslMode::VerifyCa | PgSslMode::VerifyFull => None,
+        mode => Some(format!(
+            "conexão PostgreSQL remota com `sslmode={mode:?}` (TLS opcional ou sem verificar o certificado)"
+        )),
+    }
+}
+
+fn pool_options<DB: sqlx::Database>(section: &DatabaseSection) -> sqlx::pool::PoolOptions<DB> {
+    let pool = &section.pool;
+    sqlx::pool::PoolOptions::new()
+        .max_connections(pool.max_connections)
+        .min_connections(pool.min_connections)
+        .acquire_timeout(pool.acquire_timeout.as_duration())
+        .idle_timeout(pool.idle_timeout.as_duration())
+}
+
+pub(crate) enum TxInner {
+    #[cfg(feature = "sqlite")]
+    Sqlite(sqlx::Transaction<'static, sqlx::Sqlite>),
+    #[cfg(feature = "postgres")]
+    Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
+}
+
+/// Transação em andamento. Descartada sem [`Tx::commit`], é desfeita (rollback).
+pub struct Tx {
+    pub(crate) inner: TxInner,
+}
+
+impl fmt::Debug for Tx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let dialect = match &self.inner {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(_) => Dialect::Sqlite,
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(_) => Dialect::Postgres,
+        };
+        f.debug_struct("Tx").field("dialect", &dialect).finish()
+    }
+}
+
+impl Tx {
+    /// Confirma a transação.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` se o banco recusar o commit.
+    pub async fn commit(self) -> Result<(), DbError> {
+        match self.inner {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(tx) => tx.commit().await,
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(tx) => tx.commit().await,
+        }
+        .map_err(|e| DbError::driver("commit", e))
+    }
+
+    /// Desfaz a transação explicitamente (o mesmo que descartá-la, mas aguardando o banco).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` se o banco recusar o rollback.
+    pub async fn rollback(self) -> Result<(), DbError> {
+        match self.inner {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(tx) => tx.rollback().await,
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(tx) => tx.rollback().await,
+        }
+        .map_err(|e| DbError::driver("rollback", e))
+    }
+
+    /// Transação SQLite do `sqlx`, para SQL escrito à mão.
+    #[cfg(feature = "sqlite")]
+    pub fn as_sqlite(&mut self) -> Option<&mut sqlx::Transaction<'static, sqlx::Sqlite>> {
+        match &mut self.inner {
+            TxInner::Sqlite(tx) => Some(tx),
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(_) => None,
+        }
+    }
+
+    /// Transação PostgreSQL do `sqlx`, para SQL escrito à mão.
+    #[cfg(feature = "postgres")]
+    pub fn as_postgres(&mut self) -> Option<&mut sqlx::Transaction<'static, sqlx::Postgres>> {
+        match &mut self.inner {
+            TxInner::Postgres(tx) => Some(tx),
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(_) => None,
+        }
+    }
+
+    /// Executa SQL sem parâmetros (uma ou mais instruções). Uso interno das migrations.
+    pub(crate) async fn execute_script(&mut self, sql: &str) -> Result<(), sqlx::Error> {
+        let sql = sqlx::AssertSqlSafe(sql.to_owned());
+        match &mut self.inner {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(tx) => sqlx::raw_sql(sql).execute(&mut **tx).await.map(drop),
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(tx) => sqlx::raw_sql(sql).execute(&mut **tx).await.map(drop),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialect_comes_from_the_url_scheme() {
+        assert_eq!(Dialect::from_url("sqlite://db/dev.sqlite3").unwrap(), Dialect::Sqlite);
+        assert_eq!(Dialect::from_url("sqlite::memory:").unwrap(), Dialect::Sqlite);
+        assert_eq!(Dialect::from_url("postgres://u:p@h/db").unwrap(), Dialect::Postgres);
+        assert_eq!(Dialect::from_url("PostgreSQL://h/db").unwrap(), Dialect::Postgres);
+    }
+
+    #[test]
+    fn empty_url_explains_how_to_configure() {
+        let err = Dialect::from_url("  ").unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-001]") && err.contains("RORS__DATABASE__URL"), "{err}");
+    }
+
+    #[test]
+    fn unknown_scheme_is_rejected_without_leaking_the_password() {
+        let err = Dialect::from_url("mysql://app:s3nh4@h/db").unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-002]"), "{err}");
+        assert!(!err.contains("s3nh4"), "{err}");
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn remote_postgres_requires_verified_tls() {
+        assert!(pg_transport_problem("postgres://app:s@db.interno/loja").is_some());
+        assert!(pg_transport_problem("postgres://app:s@db.interno/loja?sslmode=require").is_some());
+        assert!(pg_transport_problem("postgres://app:s@db.interno/loja?sslmode=verify-full").is_none());
+        assert!(pg_transport_problem("postgres://app:s@db.interno/loja?sslmode=verify-ca").is_none());
+        assert!(pg_transport_problem("postgres://app:s@localhost/loja").is_none());
+        assert!(pg_transport_problem("postgres://app:s@127.0.0.1:5432/loja").is_none());
+        assert!(pg_transport_problem("postgres:///loja?host=/var/run/postgresql").is_none());
+    }
+
+    #[test]
+    fn connecting_outside_a_runtime_is_an_error_not_a_panic() {
+        let section = DatabaseSection { url: "sqlite::memory:".into(), ..Default::default() };
+        let err = Db::connect_lazy(&section, Path::new(".")).unwrap_err().to_string();
+        assert!(err.contains("runtime Tokio"), "{err}");
+    }
+}

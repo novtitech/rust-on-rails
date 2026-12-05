@@ -23,7 +23,7 @@ use toml::{Table, Value};
 use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
-pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log"];
+pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -34,7 +34,6 @@ pub const SETTINGS_SECTION: &str = "settings";
 pub const RESERVED_SECTIONS: &[&str] = &[
     "features",
     "conventions",
-    "database",
     "frontend",
     "architecture",
     "security",
@@ -58,11 +57,13 @@ pub const ENV_PREFIX: &str = "RORS__";
 /// Configuração tipada das seções interpretadas pelo framework.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct FrameworkConfig {
     pub app: AppSection,
     pub server: ServerSection,
     pub web: WebSection,
     pub log: LogSection,
+    pub database: DatabaseSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,18 +146,145 @@ pub enum LogFormat {
     Json,
 }
 
+/// Seção `[database]`: conexão com o banco de dados (ADR 0003).
+///
+/// Sem `url`, a aplicação não tem banco. O `Debug` mascara a senha da URL.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseSection {
+    /// URL de conexão (`postgres://usuario:senha@host/banco`, `sqlite://db/dev.sqlite3`).
+    /// Sensível: prefira `RORS__DATABASE__URL` a gravá-la em arquivo versionado.
+    pub url: String,
+    /// Permite PostgreSQL remoto sem TLS verificado fora de `development`/`test`. **Inseguro.**
+    pub allow_insecure_tls: bool,
+    pub pool: PoolSection,
+}
+
+impl DatabaseSection {
+    /// Indica se há um banco configurado (`url` não vazia).
+    pub fn is_configured(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+
+    /// URL com a senha mascarada, segura para logs e mensagens de erro.
+    pub fn masked_url(&self) -> String {
+        mask_url(&self.url)
+    }
+}
+
+impl fmt::Debug for DatabaseSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseSection")
+            .field("url", &self.masked_url())
+            .field("allow_insecure_tls", &self.allow_insecure_tls)
+            .field("pool", &self.pool)
+            .finish()
+    }
+}
+
+/// Seção `[database.pool]`: limites do pool de conexões.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PoolSection {
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub acquire_timeout: HumanDuration,
+    pub idle_timeout: HumanDuration,
+}
+
+impl Default for PoolSection {
+    fn default() -> Self {
+        Self {
+            max_connections: 10,
+            min_connections: 0,
+            acquire_timeout: HumanDuration::from_secs(3),
+            idle_timeout: HumanDuration::from_secs(600),
+        }
+    }
+}
+
+/// Mascara a senha de uma URL de conexão: a parte após `:` no *userinfo* e parâmetros de
+/// consulta cujo nome (decodificado) contém `password`. O restante (esquema, host, banco)
+/// é preservado para que a URL continue útil em diagnósticos.
+///
+/// Pensada para URLs malformadas também: o *userinfo* vai até o **último** `@` da URL
+/// inteira, então uma senha com `?`, `#`, `/`, `:` ou `@` sem codificação continua
+/// mascarada. Na dúvida, mascara-se mais do que o necessário, nunca menos.
+pub fn mask_url(url: &str) -> String {
+    const MASK: &str = "****";
+
+    let (mut out, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => match rest.rsplit_once('@') {
+            // Só há senha no userinfo se houver `:` antes do último `@`.
+            Some((info, after)) if info.contains(':') => {
+                let user = info.split_once(':').map_or(info, |(user, _)| user);
+                (format!("{scheme}://{user}:{MASK}@"), after)
+            }
+            _ => (format!("{scheme}://"), rest),
+        },
+        None => (String::new(), url),
+    };
+
+    match rest.split_once('?') {
+        Some((path, query)) => {
+            let params: Vec<String> = query
+                .split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some((name, _)) if percent_decode(name).to_ascii_lowercase().contains("password") => {
+                        format!("{name}={MASK}")
+                    }
+                    _ => pair.to_owned(),
+                })
+                .collect();
+            out.push_str(path);
+            out.push('?');
+            out.push_str(&params.join("&"));
+        }
+        None => out.push_str(rest),
+    }
+    out
+}
+
+/// Decodifica `%XX` (para comparar nomes de parâmetro como `pass%77ord`); sequências
+/// inválidas ficam como estão.
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b, hex) {
+            (b'%', Some(decoded)) => {
+                out.push(decoded);
+                i += 3;
+            }
+            _ => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Documentação das chaves (`rors config explain`)
 // ---------------------------------------------------------------------------------------------
 
 /// Documentação de uma chave de configuração do framework.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeyDoc {
     pub key: &'static str,
     pub description: &'static str,
     pub kind: &'static str,
     /// Se a chave pode mudar sem reiniciar o processo (suporte a recarga chega em versões futuras).
     pub reloadable: bool,
+    /// Valor secreto: aparece mascarado em `config show` e `config explain`.
+    pub sensitive: bool,
     pub since: &'static str,
 }
 
@@ -166,6 +294,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Nome da aplicação, usado em logs, telemetria e no binário.",
         kind: "string",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -173,6 +302,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Versão do RoRs com a qual o projeto foi criado.",
         kind: "string",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -180,6 +310,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Versão dos padrões do framework adotados pelo projeto. Atualize com `rors upgrade defaults`.",
         kind: "string",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -187,6 +318,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Preset usado na criação do projeto (fullstack, api, minimal ou preset de organização).",
         kind: "string",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -194,6 +326,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Endereço em que o servidor HTTP escuta.",
         kind: "string",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -201,6 +334,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Porta do servidor HTTP. Use 0 para uma porta livre aleatória.",
         kind: "integer (0-65535)",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -208,6 +342,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Tempo máximo para drenar requisições em andamento ao encerrar.",
         kind: "duration",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -215,6 +350,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Tempo máximo de processamento de uma requisição antes de responder 503.",
         kind: "duration",
         reloadable: true,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -222,6 +358,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Caminho do health check de liveness.",
         kind: "string",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -229,6 +366,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Header usado para propagar o identificador da requisição.",
         kind: "string",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -236,6 +374,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Filtro de logs no formato do tracing (ex.: `info`, `rors_web=debug,info`).",
         kind: "string",
         reloadable: true,
+        sensitive: false,
         since: "0.1",
     },
     KeyDoc {
@@ -243,7 +382,57 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         description: "Formato dos logs: `pretty` (desenvolvimento) ou `json` (produção).",
         kind: "\"pretty\" | \"json\"",
         reloadable: false,
+        sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "database.url",
+        description: "URL de conexão com o banco (`postgres://…` ou `sqlite://…`). Vazia: aplicação sem banco. \
+                      Sensível: defina por `RORS__DATABASE__URL`, não em arquivo versionado.",
+        kind: "string (URL)",
+        reloadable: false,
+        sensitive: true,
+        since: "0.3",
+    },
+    KeyDoc {
+        key: "database.allow_insecure_tls",
+        description: "Fora de `development` e `test`, o PostgreSQL remoto exige `sslmode=verify-full` ou `verify-ca` na URL. `true` desliga essa exigência (tráfego e senha podem ser lidos ou alterados na rede).",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.3",
+    },
+    KeyDoc {
+        key: "database.pool.max_connections",
+        description: "Número máximo de conexões abertas no pool (mínimo 1).",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.3",
+    },
+    KeyDoc {
+        key: "database.pool.min_connections",
+        description: "Conexões mantidas abertas mesmo ociosas (não pode passar de `max_connections`).",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.3",
+    },
+    KeyDoc {
+        key: "database.pool.acquire_timeout",
+        description: "Tempo máximo de espera por uma conexão livre do pool antes de falhar.",
+        kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.3",
+    },
+    KeyDoc {
+        key: "database.pool.idle_timeout",
+        description: "Tempo após o qual uma conexão ociosa acima de `min_connections` é fechada.",
+        kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.3",
     },
 ];
 
@@ -424,9 +613,26 @@ impl ConfigLoader {
             .collect();
         let framework = FrameworkConfig::deserialize(Value::Table(framework_table))
             .map_err(|e| ConfigError::Invalid(e.to_string()))?;
+        validate_framework(&framework)?;
 
         Ok(Config { env, root: self.root, framework, merged, origins })
     }
+}
+
+/// Regras entre chaves que o tipo sozinho não expressa.
+fn validate_framework(framework: &FrameworkConfig) -> Result<(), ConfigError> {
+    let pool = &framework.database.pool;
+    if pool.max_connections == 0 {
+        return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
+    }
+    if pool.min_connections > pool.max_connections {
+        return Err(ConfigError::Invalid(format!(
+            "`database.pool.min_connections` ({}) é maior que `database.pool.max_connections` ({}); \
+             reduza o mínimo ou aumente o máximo",
+            pool.min_connections, pool.max_connections
+        )));
+    }
+    Ok(())
 }
 
 fn read_toml(path: &Path) -> Result<Option<Table>, ConfigError> {
@@ -625,6 +831,26 @@ impl Config {
         KEY_DOCS.iter().find(|d| d.key == key)
     }
 
+    /// Indica se a chave guarda um segredo (ver [`KeyDoc::sensitive`]).
+    pub fn is_sensitive(key: &str) -> bool {
+        Self::explain(key).is_some_and(|d| d.sensitive)
+    }
+
+    /// Valor pronto para exibição: segredos mascarados, demais chaves como estão.
+    ///
+    /// Use sempre que um valor de configuração for impresso (CLI, logs, respostas).
+    /// Tabelas (`config show database`) são percorridas e seus segredos também mascarados.
+    pub fn display_value(key: &str, value: &Value) -> Value {
+        match value {
+            Value::Table(table) => {
+                Value::Table(table.iter().map(|(k, v)| (k.clone(), Self::display_value(&join(key, k), v))).collect())
+            }
+            _ if !Self::is_sensitive(key) => value.clone(),
+            Value::String(s) => Value::String(mask_url(s)),
+            _ => Value::String("****".into()),
+        }
+    }
+
     /// Seções reservadas presentes na configuração (aceitas, mas ainda não interpretadas).
     pub fn reserved_sections(&self) -> Vec<&str> {
         self.merged.keys().map(String::as_str).filter(|k| RESERVED_SECTIONS.contains(k)).collect()
@@ -794,6 +1020,119 @@ mod tests {
         let entry = cfg.entries().into_iter().find(|e| e.key == "app.name").unwrap();
         assert_eq!(entry.value, Value::String("loja".into()));
         assert_eq!(entry.source, Source::File("rors.toml".into()));
+    }
+
+    #[test]
+    fn database_section_defaults_to_no_database() {
+        let cfg = Config::defaults();
+        let db = &cfg.framework().database;
+        assert_eq!(db.url, "");
+        assert!(!db.is_configured());
+        assert_eq!(db.pool.max_connections, 10);
+        assert_eq!(db.pool.acquire_timeout, HumanDuration::from_secs(3));
+    }
+
+    #[test]
+    fn database_url_comes_from_env_var() {
+        let dir = project(&[("rors.toml", "[database.pool]\nmax_connections = 4\n")]);
+        let cfg = loader(&dir).env_vars([("RORS__DATABASE__URL", "sqlite://db/dev.sqlite3")]).load().unwrap();
+        assert_eq!(cfg.framework().database.url, "sqlite://db/dev.sqlite3");
+        assert_eq!(cfg.framework().database.pool.max_connections, 4);
+        assert!(cfg.reserved_sections().is_empty());
+    }
+
+    #[test]
+    fn unknown_database_key_suggests_closest() {
+        let dir = project(&[("rors.toml", "[database]\nurll = \"x\"\n")]);
+        let err = loader(&dir).load().unwrap_err().to_string();
+        assert!(err.contains("database.url"), "{err}");
+    }
+
+    #[test]
+    fn sensitive_values_are_masked_for_display() {
+        let shown = |raw: &str| match Config::display_value("database.url", &Value::String(raw.into())) {
+            Value::String(s) => s,
+            other => panic!("tipo inesperado: {other}"),
+        };
+        assert_eq!(shown("postgres://app:s3nh4@db:5432/loja"), "postgres://app:****@db:5432/loja");
+        assert_eq!(shown("postgres://db/loja?user=app&password=s3nh4"), "postgres://db/loja?user=app&password=****");
+        assert_eq!(shown("sqlite://db/dev.sqlite3"), "sqlite://db/dev.sqlite3");
+        assert_eq!(shown("postgres://app:p%40ss@h/x"), "postgres://app:****@h/x");
+        assert_eq!(shown("postgres://app:a/b@c:d@h:5432/x"), "postgres://app:****@h:5432/x");
+        assert_eq!(shown("postgres://app@h/x"), "postgres://app@h/x");
+        assert_eq!(shown("postgres://h/x?sslpassword=k&dbname=x"), "postgres://h/x?sslpassword=****&dbname=x");
+        assert_eq!(Config::display_value("database.url", &Value::Integer(1)), Value::String("****".into()));
+        // senhas malformadas (sem codificação) nunca vazam
+        assert_eq!(shown("postgres://app:pa?ss@db/loja"), "postgres://app:****@db/loja");
+        assert_eq!(shown("postgres://app:a#b?c@db/loja"), "postgres://app:****@db/loja");
+        assert_eq!(
+            shown("postgres://db/loja?user=app&pass%77ord=s3nh4"),
+            "postgres://db/loja?user=app&pass%77ord=****"
+        );
+        assert_eq!(shown("postgres://db/loja?PASSWORD=s3nh4"), "postgres://db/loja?PASSWORD=****");
+        assert_eq!(shown("file:x.db?password=s3nh4"), "file:x.db?password=****");
+        assert_eq!(shown("sqlite::memory:"), "sqlite::memory:");
+        assert_eq!(shown(""), "");
+        // chaves não sensíveis aparecem como estão
+        assert_eq!(Config::display_value("app.name", &Value::String("a:b@c".into())), Value::String("a:b@c".into()));
+        assert!(Config::explain("database.url").unwrap().sensitive);
+
+        let mut section = Table::new();
+        section.insert("url".into(), Value::String("postgres://app:s3nh4@db/loja".into()));
+        let shown = Config::display_value("database", &Value::Table(section)).to_string();
+        assert!(!shown.contains("s3nh4") && shown.contains("app:****@db"), "{shown}");
+    }
+
+    /// Propriedade: para qualquer senha (inclusive com caracteres especiais sem codificação),
+    /// a URL mascarada não a contém.
+    #[test]
+    fn masked_url_never_contains_the_password() {
+        let specials = ['?', '#', '@', '/', ':', '&', '=', '%', ' ', 'ç'];
+        let mut passwords = Vec::new();
+        for (i, a) in specials.iter().enumerate() {
+            for b in &specials[i..] {
+                passwords.push(format!("Zq{a}9{b}Xw"));
+            }
+        }
+        for pw in &passwords {
+            for url in [
+                format!("postgres://app:{pw}@db.interno:5432/loja"),
+                format!("postgres://app:{pw}@db/loja?sslmode=verify-full"),
+                format!("postgres://db/loja?user=app&password={pw}"),
+            ] {
+                let masked = mask_url(&url);
+                assert!(!masked.contains(pw.as_str()), "{url} -> {masked}");
+            }
+        }
+    }
+
+    #[test]
+    fn database_debug_output_hides_the_password() {
+        let db = DatabaseSection { url: "postgres://app:s3nh4@db/loja".into(), ..Default::default() };
+        let debug = format!("{db:?}");
+        assert!(!debug.contains("s3nh4"), "{debug}");
+        assert!(debug.contains("app:****@db"), "{debug}");
+    }
+
+    #[test]
+    fn invalid_pool_limits_are_rejected() {
+        let dir = project(&[(
+            "rors.toml",
+            "[database.pool]
+min_connections = 5
+max_connections = 2
+",
+        )]);
+        let err = loader(&dir).load().unwrap_err().to_string();
+        assert!(err.contains("RORS-CFG-002") && err.contains("min_connections"), "{err}");
+
+        let dir = project(&[(
+            "rors.toml",
+            "[database.pool]
+max_connections = 0
+",
+        )]);
+        assert!(matches!(loader(&dir).load().unwrap_err(), ConfigError::Invalid(_)));
     }
 
     #[test]

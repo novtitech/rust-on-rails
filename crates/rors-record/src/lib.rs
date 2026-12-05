@@ -1,0 +1,118 @@
+//! Camada de dados do Rust on Rails: conexão (`Db`), transações (`Tx`) e migrations.
+//!
+//! Este é o incremento M2.1 descrito na ADR 0003. O banco vem da seção `[database]` da
+//! configuração e chega às actions por `ctx.db()`:
+//!
+//! ```ignore
+//! use rors::prelude::*;
+//!
+//! #[action(GET "/health/db")]
+//! pub async fn db_health(ctx: Ctx) -> Result<&'static str> {
+//!     ctx.db().ping().await?;
+//!     Ok("ok")
+//! }
+//! ```
+//!
+//! Migrations são funções registradas com `#[migration]`:
+//!
+//! ```ignore
+//! #[migration("20261205120000_create_products")]
+//! fn create_products(m: &mut Migration) {
+//!     m.create_table("products", |t| {
+//!         t.string("name");
+//!         t.timestamps();
+//!     });
+//! }
+//! ```
+
+#[cfg(not(any(feature = "sqlite", feature = "postgres")))]
+compile_error!("rors-record precisa de ao menos um dialeto: ative a feature `sqlite` ou `postgres`");
+
+mod db;
+mod error;
+pub mod migration;
+
+use std::sync::Arc;
+
+use rors_core::admin::{AdminFuture, DatabaseAdmin, MigrationInfo};
+use rors_core::{Config, Ctx, Services};
+
+pub use db::{Db, Dialect, Tx};
+pub use error::DbError;
+pub use migration::{
+    Column, ColumnType, DefaultValue, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
+};
+/// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
+/// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.
+pub use sqlx;
+
+/// Cria o [`Db`] a partir da configuração e registra nos serviços o `Db` e a porta
+/// [`DatabaseAdmin`] usada por `db migrate`, `db rollback` e `db status`.
+///
+/// Não abre conexões (pool preguiçoso), mas valida a URL e as migrations declaradas.
+///
+/// # Errors
+///
+/// Os de [`Db::connect_lazy`] e de [`Migrator::new`].
+pub fn install(config: &Config, services: &mut Services) -> Result<(), DbError> {
+    let db = Db::from_config(config)?;
+    let migrator = Migrator::new(db.clone())?;
+    tracing::debug!(dialect = %db.dialect(), url = db.masked_url(), "banco configurado");
+    services.insert(Arc::new(db));
+    services.insert::<dyn DatabaseAdmin>(Arc::new(Admin { migrator }));
+    Ok(())
+}
+
+/// Acesso ao banco a partir do contexto: `ctx.db()`.
+pub trait CtxDbExt {
+    /// O banco registrado por `.database()` no boot.
+    ///
+    /// # Panics
+    ///
+    /// Se a aplicação não chamou `.database()` em `App::builder()` (`RORS-DB-010`). O boot
+    /// não detecta esse esquecimento; cubra a action com um teste via `TestApp`.
+    fn db(&self) -> Arc<Db>;
+}
+
+impl CtxDbExt for Ctx {
+    #[expect(clippy::panic, reason = "contrato documentado em # Panics, como `Ctx::get`")]
+    fn db(&self) -> Arc<Db> {
+        self.try_get::<Db>().unwrap_or_else(|| {
+            panic!(
+                "[RORS-DB-010] `ctx.db()` sem banco configurado: chame `.database()` em `App::builder()` \
+                 e defina `database.url` (ex.: `RORS__DATABASE__URL`)"
+            )
+        })
+    }
+}
+
+struct Admin {
+    migrator: Migrator,
+}
+
+fn boxed(e: DbError) -> rors_core::admin::AdminError {
+    Box::new(e)
+}
+
+impl DatabaseAdmin for Admin {
+    fn describe(&self) -> String {
+        let db = self.migrator.db();
+        format!("{} · {}", db.dialect(), db.masked_url())
+    }
+
+    fn check(&self) -> AdminFuture<'_, ()> {
+        Box::pin(async move { self.migrator.db().ping().await.map_err(boxed) })
+    }
+
+    fn migrate(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
+        Box::pin(async move { self.migrator.migrate().await.map_err(boxed) })
+    }
+
+    fn rollback(&self, steps: u32) -> AdminFuture<'_, Vec<MigrationInfo>> {
+        Box::pin(async move { self.migrator.rollback(steps).await.map_err(boxed) })
+    }
+
+    fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
+        Box::pin(async move { self.migrator.status().await.map_err(boxed) })
+    }
+}

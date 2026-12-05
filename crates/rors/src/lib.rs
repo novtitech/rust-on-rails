@@ -18,9 +18,11 @@
 
 pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, HumanDuration, Services, config};
 pub use rors_macros::action;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub use rors_macros::migration;
 pub use rors_web::{
-    ActionKind, App, AppBuilder, AppError, BootError, FieldErrors, HttpMethod, Json, Path, Query, RequestId, Result,
-    RouteInfo, RouteTable, Validation, run, testing,
+    ActionKind, App, AppBuilder, AppError, BootError, BootHookError, FieldErrors, HttpMethod, Json, Path, Query,
+    RequestId, Result, RouteInfo, RouteTable, Validation, run, testing,
 };
 
 pub use axum;
@@ -36,9 +38,55 @@ macro_rules! project_root {
     };
 }
 
+/// Camada de dados: banco (`Db`), transações e migrations. Ative a feature `sqlite` e/ou
+/// `postgres` do crate `rors`.
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).database()
+/// }
+///
+/// #[migration("20261205120000_create_products")]
+/// fn create_products(m: &mut Migration) {
+///     m.create_table("products", |t| {
+///         t.string("name");
+///         t.timestamps();
+///     });
+/// }
+/// ```
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub mod record {
+    pub use rors_core::admin::{DatabaseAdmin, MigrationInfo, MigrationState};
+    pub use rors_record::{
+        Column, ColumnType, CtxDbExt, Db, DbError, DefaultValue, Dialect, Migration, Migrator, OnDelete, TableBuilder,
+        Tx, sqlx,
+    };
+
+    /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
+    pub trait DatabaseExt: Sized {
+        /// Cria o pool (preguiçoso) a partir de `[database]`, registra o [`Db`] (`ctx.db()`) e
+        /// habilita `db migrate | rollback | status`. Sem `database.url`, o boot falha
+        /// (`RORS-DB-001`).
+        fn database(self) -> Self;
+    }
+
+    impl DatabaseExt for crate::AppBuilder {
+        fn database(self) -> Self {
+            self.on_boot(rors_record::install)
+        }
+    }
+}
+
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::{App, AppError, Ctx, Json, Path, Query, RequestId, Result, Validation, action};
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use crate::{
+        migration,
+        record::{CtxDbExt as _, DatabaseExt as _, Migration},
+    };
     pub use axum::http::StatusCode;
     pub use axum::response::{Html, IntoResponse, Redirect};
     pub use std::sync::Arc;
@@ -48,5 +96,7 @@ pub mod prelude {
 pub mod __private {
     pub use axum;
     pub use linkme;
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_record::{MIGRATIONS, MigrationDef};
     pub use rors_web::action::{ACTIONS, ActionDef, ActionRoute, HttpMethod};
 }
