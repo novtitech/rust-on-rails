@@ -1,7 +1,7 @@
 [app]
 name = "hello"
-rors = "0.1"
-defaults_version = "0.1"
+rors = "0.2"
+defaults_version = "0.2"
 preset = "api"
 
 [server]

@@ -57,6 +57,7 @@ gantt
 | Marco | Entregue | Situação |
 |-------|----------|----------|
 | **M1: núcleo** (0.1.0) | `rors-core` (config em camadas com origem, `[settings]` tipado, `Ctx`/serviços), `rors-web` (actions com registro automático, problem+json, middleware padrão, `TestApp`), `#[action]`, CLI (`new`, `generate slice/action`, `server`, `routes`, `config`, `verify --json`, `doctor`) e `examples/hello` | ✅ concluído |
+| **Governança** (0.2.0) | Rules, agentes revisores, skills e hooks em `.claude/`; lints estritos de robustez; auditoria contínua no CI (cargo-deny, CodeQL, dependency review, zizmor, Scorecard, regras de PR); ADRs em `docs/decisoes/` | ✅ concluído |
 | M2: dados | `rors-record` níveis 1–3 (PostgreSQL e SQLite), migrations, `generate model/scaffold` | próximo |
 | M3: IA | `rors mcp`, skills essenciais, memória versionada | planejado |
 | M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite | planejado |

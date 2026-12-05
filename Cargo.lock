@@ -275,7 +275,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rors",
  "serde",
@@ -553,7 +553,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rors"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "linkme",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "rors-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "rors-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "serde",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "rors-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "rors-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "linkme",

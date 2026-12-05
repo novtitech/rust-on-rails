@@ -6,7 +6,7 @@ Segurança é um objetivo central do Rust on Rails (veja [docs/09-seguranca.md](
 
 | Versão | Suporte |
 |--------|---------|
-| `0.1.x` (branch `main`) | ✅ correções de segurança |
+| `0.2.x` (branch `main`) | ✅ correções de segurança |
 | `develop` | ✅ (em desenvolvimento) |
 
 Enquanto o projeto estiver em `0.x`, apenas a versão mais recente recebe correções.
