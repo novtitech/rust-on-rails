@@ -32,6 +32,7 @@
 //! let p = Product::find(id, &ctx.db()).await?;       // 404 se não existe
 //! ```
 
+mod assoc;
 mod datetime;
 mod exec;
 mod id;
@@ -42,6 +43,7 @@ mod value;
 
 use rors_core::{ErrorClass, FieldErrors};
 
+pub use assoc::{BelongsTo, HasMany, HasOne, Load, References, With, WithQuery};
 pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::Executor;
 pub use id::Id;
@@ -70,6 +72,11 @@ pub trait Record: Sized + Send + Sync + 'static {
 
     #[doc(hidden)]
     fn __decode(row: &Row) -> Result<Self, DbError>;
+
+    /// Valor da chave (`Id<T>` ou `Option<Id<T>>`) na coluna `column`, para o carregamento
+    /// antecipado de associações; `None` se a coluna for nula ou não for chave.
+    #[doc(hidden)]
+    fn __key(&self, column: &str) -> Option<i64>;
 }
 
 /// Dados aceitos para criar ou alterar um Record. Implementado por `#[derive(Changeset)]`.
@@ -115,6 +122,7 @@ pub mod ops {
         }
     }
 
+    pub use super::assoc::{belongs_to, child, children, has_many, has_one, parent};
     pub use super::query::{column, find_by, query};
 
     pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {

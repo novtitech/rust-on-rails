@@ -63,6 +63,12 @@ pub trait FieldType: sealed::Sealed + Sized + Send + Sync + 'static {
 
     #[doc(hidden)]
     fn decode(row: &Row, column: &str) -> Result<Self, sqlx::Error>;
+
+    /// O valor como chave de associação: `Some` só em `Id<T>` (e `Option<Id<T>>` preenchido).
+    #[doc(hidden)]
+    fn __as_key(&self) -> Option<i64> {
+        None
+    }
 }
 
 pub(crate) enum RowInner {
@@ -205,6 +211,10 @@ impl<T: FieldType> FieldType for Option<T> {
     fn decode(row: &Row, column: &str) -> Result<Self, sqlx::Error> {
         if row.is_null(column)? { Ok(None) } else { T::decode(row, column).map(Some) }
     }
+
+    fn __as_key(&self) -> Option<i64> {
+        self.as_ref().and_then(FieldType::__as_key)
+    }
 }
 
 impl<T: 'static> sealed::Sealed for Id<T> {}
@@ -219,6 +229,10 @@ impl<T: 'static> FieldType for Id<T> {
 
     fn decode(row: &Row, column: &str) -> Result<Self, sqlx::Error> {
         i64::decode(row, column).map(Id::new)
+    }
+
+    fn __as_key(&self) -> Option<i64> {
+        Some(self.get())
     }
 }
 

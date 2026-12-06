@@ -1,0 +1,397 @@
+//! Código gerado pelos geradores de dados. O formato segue o `rustfmt` padrão, e o gerador
+//! ainda passa o `rustfmt` nos arquivos escritos.
+
+use super::Names;
+use super::fields::{Field, Kind};
+
+/// Corpo de uma migration que não segue nenhum padrão de nome.
+pub const EMPTY_MIGRATION_BODY: &str =
+    "    // DSL: m.create_table, m.alter_table, m.add_index, m.rename_column, m.sql(up, down)…
+    let _ = m;
+";
+
+/// Arquivo da migration.
+pub fn migration(stamp: &str, label: &str, body: &str, doc: &str) -> String {
+    let on_delete = if body.contains("OnDelete::") { "use rors::record::OnDelete;\n" } else { "" };
+    format!(
+        "use rors::prelude::*;\n{on_delete}\n/// {doc}\n#[migration(\"{stamp}_{label}\")]\nfn {label}(m: &mut Migration) {{\n{body}}}\n"
+    )
+}
+
+/// `create_table` com os campos, `timestamps` e os índices das referências e de `:index`.
+pub fn create_table(table: &str, fields: &[Field]) -> String {
+    let mut body = format!("    m.create_table(\"{table}\", |t| {{\n");
+    for field in fields {
+        body.push_str(&format!("        {};\n", field.column_call()));
+    }
+    body.push_str("        t.timestamps();\n    });\n");
+    for field in fields.iter().filter(|f| f.needs_index()) {
+        body.push_str(&format!("    m.add_index(\"{table}\", &[\"{}\"]);\n", field.column()));
+    }
+    body
+}
+
+/// `alter_table` com colunas novas. `uniq` vira índice único: o SQLite não adiciona coluna
+/// `UNIQUE`.
+pub fn add_columns(table: &str, fields: &[Field]) -> String {
+    let mut body = format!("    m.alter_table(\"{table}\", |t| {{\n");
+    for field in fields {
+        let plain = Field { unique: false, ..field.clone() };
+        body.push_str(&format!("        {};\n", plain.column_call()));
+    }
+    body.push_str("    });\n");
+    for field in fields {
+        if field.unique {
+            body.push_str(&format!("    m.add_unique_index(\"{table}\", &[\"{}\"]);\n", field.column()));
+        } else if field.needs_index() {
+            body.push_str(&format!("    m.add_index(\"{table}\", &[\"{}\"]);\n", field.column()));
+        }
+    }
+    body
+}
+
+/// `use` de `records.rs` (as referências a outras fatias são acrescentadas pelo chamador).
+pub fn record_imports(fields: &[Field]) -> Vec<String> {
+    let mut imports = vec!["use rors::prelude::*;".to_owned()];
+    if fields.iter().any(|f| f.kind == Kind::Date) {
+        imports.push("use rors::record::Date;".to_owned());
+    }
+    imports.push("use serde::{Deserialize, Serialize};".to_owned());
+    imports
+}
+
+/// Record e changeset.
+pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
+    let Names { record, table, .. } = names;
+    let mut attr = format!("table = \"{table}\", timestamps");
+    for field in fields {
+        if let Kind::References { target, .. } = &field.kind {
+            attr.push_str(&format!(", belongs_to({target})"));
+        }
+    }
+    let attr_line = format!("#[record({attr})]");
+    let attr_block = if attr_line.len() <= 100 {
+        attr_line
+    } else {
+        let parts: Vec<String> = split_attr(&attr).into_iter().map(|p| format!("    {p},\n")).collect();
+        format!("#[record(\n{})]", parts.concat())
+    };
+
+    let mut out = format!(
+        "/// `{record}` gravado na tabela `{table}` (gerado por `rors generate {command}`).\n\
+         #[derive(Record, Debug, Clone, PartialEq, Serialize)]\n{attr_block}\npub struct {record} {{\n    pub id: {record}Id,\n"
+    );
+    for field in fields {
+        out.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
+    }
+    out.push_str("    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}\n\n");
+    out.push_str(&format!(
+        "/// Dados aceitos para criar ou alterar um `{record}`: só estes campos são gravados.\n\
+         #[derive(Changeset, Debug, Deserialize)]\n#[changeset(for = {record})]\n#[serde(deny_unknown_fields)]\n\
+         pub struct {record}Form {{\n"
+    ));
+    for field in fields {
+        if field.is_required_string() {
+            out.push_str("    #[validate(not_blank, length(max = 255))]\n");
+        } else if field.kind == Kind::String {
+            out.push_str("    #[validate(length(max = 255))]\n");
+        }
+        if field.nullable {
+            out.push_str("    #[serde(default)]\n");
+        }
+        out.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// Divide `table = "x", timestamps, belongs_to(A)` nas vírgulas de nível zero.
+fn split_attr(attr: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_i32, 0);
+    for (i, c) in attr.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(attr.get(start..i).unwrap_or_default().trim().to_owned());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(attr.get(start..).unwrap_or_default().trim().to_owned());
+    parts
+}
+
+/// `mod.rs` de uma fatia nova.
+pub fn slice_mod(slice: &str, command: &str) -> String {
+    format!("//! Fatia `{slice}` (gerada por `rors generate {command}`).\n")
+}
+
+/// Struct dos parâmetros de página de `GET /<tabela>`.
+pub fn page_struct(names: &Names) -> String {
+    format!("{}Page", heck::ToUpperCamelCase::to_upper_camel_case(names.table.as_str()))
+}
+
+/// Nomes das funções das cinco actions.
+pub fn action_functions(names: &Names) -> [String; 5] {
+    let Names { table, var, .. } = names;
+    [
+        format!("list_{table}"),
+        format!("show_{var}"),
+        format!("create_{var}"),
+        format!("update_{var}"),
+        format!("delete_{var}"),
+    ]
+}
+
+/// Aviso no topo de um `actions.rs` novo: ainda não há autorização (ADR 0007).
+pub const PUBLIC_ROUTES_NOTE: &str = "//! Actions JSON geradas por `rors generate resource`.
+//!
+//! Atenção: estas rotas são públicas, inclusive as que alteram dados. O RoRs ainda não tem
+//! autorização (planejada no módulo de autenticação): não as exponha em produção sem proteção
+//! na frente (rede privada ou proxy autenticado).
+";
+
+/// `use` de `actions.rs`.
+pub fn action_imports(names: &Names) -> Vec<String> {
+    vec![
+        "use rors::prelude::*;".to_owned(),
+        "use serde::Deserialize;".to_owned(),
+        format!("use super::records::{{{0}, {0}Form, {0}Id, {1}}};", names.record, names.table),
+    ]
+}
+
+/// As cinco actions JSON.
+pub fn actions(names: &Names) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let page = page_struct(names);
+    let [list, show, create, update, delete] = action_functions(names);
+    let index_sig = one_line_or_split(
+        &format!("pub async fn {list}(ctx: Ctx, Query(params): Query<{page}>) -> Result<Json<Paginated<{record}>>> {{"),
+        &["ctx: Ctx", &format!("Query(params): Query<{page}>")],
+        &format!("pub async fn {list}("),
+        &format!(") -> Result<Json<Paginated<{record}>>> {{"),
+    );
+    let create_sig = one_line_or_split(
+        &format!(
+            "pub async fn {create}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{"
+        ),
+        &["ctx: Ctx", &format!("Json(form): Json<{record}Form>")],
+        &format!("pub async fn {create}("),
+        &format!(") -> Result<(StatusCode, Json<{record}>)> {{"),
+    );
+    let update_sig = one_line_or_split(
+        &format!(
+            "pub async fn {update}(ctx: Ctx, Path(id): Path<{record}Id>, Json(form): Json<{record}Form>) -> Result<Json<{record}>> {{"
+        ),
+        &["ctx: Ctx", &format!("Path(id): Path<{record}Id>"), &format!("Json(form): Json<{record}Form>")],
+        &format!("pub async fn {update}("),
+        &format!(") -> Result<Json<{record}>> {{"),
+    );
+    format!(
+        r#"/// Página de `GET /{path}`: `?page=` (a partir de 1) e `?per_page=` (padrão 20).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct {page} {{
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}}
+
+#[action(GET "/{path}", name = "{table}.index")]
+{index_sig}
+    let page = {record}::query()
+        .order({table}::id.asc())
+        .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
+        .await?;
+    Ok(Json(page))
+}}
+
+#[action(GET "/{path}/{{id}}", name = "{table}.show")]
+pub async fn {show}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{record}>> {{
+    Ok(Json({record}::find(id, &ctx.db()).await?))
+}}
+
+#[action(POST "/{path}", name = "{table}.create")]
+{create_sig}
+    let {var} = {record}::create(form, &ctx.db()).await?;
+    Ok((StatusCode::CREATED, Json({var})))
+}}
+
+#[action(PUT "/{path}/{{id}}", name = "{table}.update")]
+{update_sig}
+    let db = ctx.db();
+    let mut {var} = {record}::find(id, &db).await?;
+    {var}.update(form, &db).await?;
+    Ok(Json({var}))
+}}
+
+#[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
+pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+    let db = ctx.db();
+    {record}::find(id, &db).await?.delete(&db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}}
+"#
+    )
+}
+
+/// Assinatura numa linha se couber em 100 colunas; senão, um parâmetro por linha.
+fn one_line_or_split(line: &str, params: &[&str], open: &str, close: &str) -> String {
+    if line.len() <= 100 {
+        return line.to_owned();
+    }
+    let params: String = params.iter().map(|p| format!("    {p},\n")).collect();
+    format!("{open}\n{params}{close}")
+}
+
+/// Corpo JSON de exemplo com todos os campos.
+fn sample_body(fields: &[Field]) -> String {
+    let pairs: Vec<String> = fields.iter().map(|f| format!("\"{}\": {}", f.column(), f.sample_json())).collect();
+    format!("json!({{ {} }})", pairs.join(", "))
+}
+
+const TEST_APP: &str = r#"/// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
+async fn app() -> TestApp {
+    let app = TestApp::new(__CRATE__::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração do banco");
+    admin.migrate().await.expect("as migrations aplicam");
+    app
+}
+"#;
+
+/// Teste de persistência do `generate model`.
+pub fn model_test(names: &Names, fields: &[Field], crate_name: &str) -> String {
+    let Names { record, var, table, slice, .. } = names;
+    let mut out = format!(
+        "//! Persistência de `{record}` (gerado por `rors generate model`).\n\n\
+         use {crate_name}::features::{slice}::{{{record}, {record}Form}};\n\
+         use rors::prelude::*;\nuse rors::record::DatabaseAdmin;\nuse rors::testing::TestApp;\nuse serde_json::json;\n\n"
+    );
+    out.push_str(&TEST_APP.replace("__CRATE__", crate_name));
+    out.push_str(&format!(
+        "\n/// Dados de exemplo (fictícios).\nfn form() -> {record}Form {{\n    serde_json::from_value({}).expect(\"dados de exemplo válidos\")\n}}\n",
+        sample_body(fields)
+    ));
+    if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_need_an_existing_{name}() {{
+    let app = app().await;
+    let db = app.ctx().db();
+    assert!({record}::create(form(), &db).await.is_err(), "o `{column}` 999 não existe");
+    assert_eq!({record}::count(&db).await.expect("conta"), 0);
+}}
+"#,
+            name = reference.name,
+            column = reference.column(),
+        ));
+    } else {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_are_saved_found_and_deleted() {{
+    let app = app().await;
+    let db = app.ctx().db();
+    let {var} = {record}::create(form(), &db).await.expect("grava");
+    assert_eq!({record}::find({var}.id, &db).await.expect("encontra"), {var});
+    assert_eq!({record}::count(&db).await.expect("conta"), 1);
+    {var}.delete(&db).await.expect("apaga");
+    assert_eq!({record}::count(&db).await.expect("conta"), 0);
+}}
+"#
+        ));
+    }
+    if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
+        let name = &field.name;
+        out.push_str(&format!(
+            r#"
+#[test]
+fn blank_{name}_is_rejected() {{
+    let mut form = form();
+    form.{name} = " ".to_owned();
+    assert!(form.validate().is_err());
+}}
+"#
+        ));
+    }
+    out
+}
+
+/// Teste HTTP do `generate resource`.
+pub fn resource_test(names: &Names, fields: &[Field], crate_name: &str) -> String {
+    let Names { record, table, path, .. } = names;
+    let mut out = format!(
+        "//! Contrato HTTP de `/{path}` (gerado por `rors generate resource {record}`).\n\n\
+         use rors::axum::http::StatusCode;\nuse rors::record::DatabaseAdmin;\nuse rors::testing::TestApp;\n\
+         use serde_json::{{Value, json}};\n\n"
+    );
+    out.push_str(&TEST_APP.replace("__CRATE__", crate_name));
+    out.push_str(&format!(
+        "\n/// Corpo válido de exemplo (fictício).\nfn valid() -> Value {{\n    {}\n}}\n",
+        sample_body(fields)
+    ));
+    if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_need_an_existing_{name}() {{
+    let app = app().await;
+    let res = app.post_json("/{path}", &valid()).await;
+    // 409 no SQLite; 422 no campo `{column}` no PostgreSQL, que informa a coluna
+    assert!(
+        matches!(res.status, StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY),
+        "o `{column}` 999 não existe: {{}}",
+        res.text()
+    );
+    let page: Value = app.get("/{path}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 0);
+    let res = app.get("/{path}/1").await.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-012"));
+}}
+"#,
+            name = reference.name,
+            column = reference.column(),
+        ));
+    } else {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_are_created_listed_updated_and_deleted() {{
+    let app = app().await;
+    let created: Value = app.post_json("/{path}", &valid()).await.assert_status(StatusCode::CREATED).json();
+    let id = created["id"].as_i64().expect("id numérico");
+    let shown: Value = app.get(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::OK).json();
+    assert_eq!(shown, created);
+    let page: Value = app.get("/{path}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 1);
+
+    app.put_json(&format!("/{path}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
+    app.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    let res = app.get(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-012"));
+}}
+"#
+        ));
+    }
+    if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
+        let name = &field.name;
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn blank_{name}_is_a_422_with_the_field_error() {{
+    let mut body = valid();
+    body["{name}"] = json!(" ");
+    let res = app().await.post_json("/{path}", &body).await;
+    let res = res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"));
+    let body: Value = res.json();
+    assert!(body["errors"]["{name}"].is_array(), "{{body}}");
+}}
+"#
+        ));
+    }
+    out
+}

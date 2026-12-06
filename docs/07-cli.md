@@ -1,10 +1,14 @@
 # 7. CLI `rors`
 
+Este documento descreve a CLI completa planejada (7.1 a 7.4) e, na seção 7.5, o que já está disponível.
+
+**Sumário:** [7.1 Princípios](#71-princípios-da-cli) · [7.2 Mapa de comandos](#72-mapa-de-comandos) · [7.3 Comandos principais](#73-comandos-principais-em-detalhe) · [7.4 Fluxo típico](#74-fluxo-típico-do-zero-ao-deploy) · [7.5 Disponível hoje](#75-disponível-hoje-m25)
+
 ## 7.1 Princípios da CLI
 
 1. **Todo gerador gera uma fatia coerente:** código Rust, migration, página TS, teste e policy. Nunca um arquivo solto.
-2. **`--dry-run` em todo comando que escreve arquivos**, mostrando o diff antes de aplicar.
-3. **Idempotência:** rodar o gerador de novo não duplica código. Ele detecta o que já existe e só oferece o que falta.
+2. **`--dry-run` em todo comando que escreve arquivos**, mostrando o diff antes de aplicar. Hoje os geradores de dados mostram a lista de arquivos, sem o diff.
+3. **Idempotência:** rodar o gerador de novo não duplica código. Ele detecta o que já existe e só oferece o que falta. Hoje o gerador recusa o que já existe, sem escrever nada (ADR 0007).
 4. **Templates sobrescrevíveis** em `.rors/templates/` (estilo `lib/templates` do Rails).
 5. **Saída legível por máquina:** `--json` em todos os comandos de leitura (`routes`, `db status`, `check`), útil para CI e IDEs.
 6. **O binário da aplicação não depende da CLI:** em produção, só existe `./ecommerce <papel>`.
@@ -103,6 +107,8 @@ rors
 
 ### `rors new ecommerce`
 
+> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5).
+
 ```bash
 rors new ecommerce                                  # PostgreSQL + React + Bridge (padrão)
 rors new ecommerce --db mysql|mariadb|sqlite|sqlserver
@@ -132,6 +138,8 @@ Saída:
 ```
 
 ### `rors generate model Product`
+
+> Os tipos `string:120`, `decimal`, `money`, `uuid`, `json`, `enum` e `attachment`, `default=`, as factories e a pergunta sobre `rors db migrate` são planejados. O que existe hoje está na seção 7.5.
 
 ```bash
 rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
@@ -168,7 +176,7 @@ rors g controller Product index show
 
 ### `rors generate migration CreateProducts`
 
-O nome é interpretado por convenção, como no Rails:
+O nome é interpretado por convenção, como no Rails. A tabela abaixo é o plano; o comportamento de hoje (sem `CONCURRENTLY`, com `RemoveXFromY` irreversível e sem renomeação) está na seção 7.5.
 
 | Padrão do nome | Gera |
 |----------------|------|
@@ -298,3 +306,94 @@ rors verify                    # a mesma definição de pronto usada por agentes
 rors build
 rors deploy production
 ```
+
+## 7.5 Disponível hoje (M2.5)
+
+Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em geração de banco e de dados. As decisões estão na [ADR 0007](decisoes/0007-geradores-de-dados.md).
+
+### `rors new` com banco
+
+| Opção | Banco de desenvolvimento | Testes |
+|-------|-------------------------|--------|
+| (padrão) `--db sqlite` | `sqlite://db/development.sqlite3` (fora do git) | `sqlite::memory:`, um banco isolado por `TestApp` |
+| `--db postgres` | `postgres://localhost/<app>_development` (crie com `createdb` ou defina `RORS__DATABASE__URL`) | SQLite em memória; a feature `sqlite` entra só em `[dev-dependencies]` |
+| `--db none` | sem banco, como antes do M2.5 | sem banco |
+
+Em produção, a URL vem de `RORS__DATABASE__URL`, e sem ela o boot falha (`RORS-DB-001`). Defina também `RORS_ENV=production`: sem ele, o app roda em `development`.
+
+### Geradores de dados
+
+| Comando | Gera |
+|---------|------|
+| `rors g migration <NomeEmCamel> [campos…]` | uma migration em `db/migrations/`, registrada no `mod.rs` |
+| `rors g model <Record> [campos…] [--in <fatia>]` | migration `create_<tabela>`, Record, changeset `<Record>Form` e teste de persistência em `tests/<tabela>.rs` |
+| `rors g resource <Record> [campos…] [--in <fatia>]` | o mesmo do `model`, mais as cinco actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP |
+| `rors g scaffold …` | ainda não disponível: responde com o comando `resource` equivalente |
+
+Todos aceitam `--dry-run` (lista os arquivos sem escrever) e `--json`. Sem `--in`, a fatia é a tabela (`OrderItem` → `order_items`). Um conflito (arquivo, Record, rota, função ou migration que já existe) é recusado antes de escrever o primeiro arquivo.
+
+As actions do `resource` são **públicas**: o RoRs ainda não tem autorização. A CLI avisa a cada `resource`; não as exponha em produção sem proteção na frente.
+
+**Campos:** `nome:tipo[:null|uniq|index]`, com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary` e `references`. `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
+
+**Nomes de migration:**
+
+| Nome | Corpo |
+|------|-------|
+| `CreateProducts campos…` | `create_table` com os campos e `timestamps` |
+| `AddSkuToProducts sku:string:null` | `alter_table`; todo campo precisa de `:null` (o SQLite recusa `NOT NULL` sem padrão); `uniq` vira `add_unique_index` |
+| `RemoveSkuFromProducts sku` | `drop_column` (irreversível) |
+| `AddIndexToProducts name slug:uniq` | `add_index`, ou `add_unique_index` com algum `:uniq` |
+| outro | migration vazia, com um comentário que indica a DSL |
+
+Depois de gerar, aplique com `rors db migrate`. Exemplo real:
+
+```text
+$ rors g model Category name:string:uniq --in catalog
+  create  db/migrations/m20261206020723_create_categories.rs
+  update  db/migrations/mod.rs
+  create  src/features/catalog/records.rs
+  create  src/features/catalog/mod.rs
+  update  src/features/mod.rs
+  create  tests/categories.rs
+
+  ✔ Próximo passo: rors db migrate
+$ rors g resource Review body:text rating:integer product:references:null
+  create  db/migrations/m20261206020725_create_reviews.rs
+  update  db/migrations/mod.rs
+  create  src/features/reviews/records.rs
+  create  src/features/reviews/mod.rs
+  update  src/features/mod.rs
+  create  src/features/reviews/actions.rs
+  create  tests/reviews.rs
+
+  ⚠ As rotas geradas são públicas, inclusive as que alteram dados: o RoRs ainda não tem autorização. Não as exponha em produção sem proteção na frente.
+
+  ✔ Próximo passo: rors db migrate
+$ rors g migration AddStockToProducts stock:integer
+✗ a coluna `stock` precisa de `:null` (`stock:…:null`): o SQLite recusa adicionar coluna NOT NULL sem valor padrão, e `default=` ainda não está disponível. Preencha os valores e torne-a obrigatória depois
+```
+
+### Banco em projeto existente
+
+Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro passos, que são o que o `rors new` faz:
+
+1. No `Cargo.toml`, a feature do banco: `rors = { version = "…", features = ["sqlite"] }` (ou `["postgres"]`, com `rors = { version = "…", features = ["sqlite"] }` em `[dev-dependencies]` para os testes).
+2. Crie `db/migrations/mod.rs` com um comentário (`//! Migrations de schema.`). Os geradores exigem esse arquivo.
+3. Em `src/lib.rs`, declare o módulo e ligue o banco:
+
+   ```rust
+   #[path = "../db/migrations/mod.rs"]
+   mod migrations;
+
+   use rors::record::DatabaseExt as _;
+
+   pub fn app() -> rors::AppBuilder {
+       rors::App::builder()
+           .root(rors::project_root!())
+           .settings::<Settings>()
+           .database()
+   }
+   ```
+
+4. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.

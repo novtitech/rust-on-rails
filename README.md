@@ -37,12 +37,12 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 
 ## Estado do projeto
 
-**Versão 0.3.0: marco 1 do MVP, governança para agentes de IA e a primeira parte da camada de dados (M2.1 a M2.3).** Ainda não publicado no crates.io; use a partir do código-fonte.
+**Versão 0.4.0: marco 1 do MVP, governança para agentes de IA e a camada de dados até as associações e os geradores (M2.1 a M2.5).** Ainda não publicado no crates.io; use a partir do código-fonte.
 
 | Marco | Escopo | Situação |
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
-| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets) e M2.3 (query builder) concluídos |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações) e M2.5 (geradores `migration`, `model` e `resource`) concluídos |
 | M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
 | M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
 
@@ -145,7 +145,7 @@ async fn creates_a_product() {
 }
 ```
 
-O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo, banco SQLite com migrations, Records, changesets e query builder, e 34 testes de integração.
+O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo, banco SQLite com migrations, Records, changesets, query builder e associações, e 35 testes de integração.
 
 ## Configuração
 

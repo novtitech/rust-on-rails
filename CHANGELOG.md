@@ -6,6 +6,26 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.4.0] - 2026-12-06
+
+### Adicionado
+
+- Marco M2.4, associações entre Records ([ADR 0006](docs/decisoes/0006-associacoes.md)): ([#11](https://github.com/novtitech/rust-on-rails/pull/11))
+  - `belongs_to(Alvo)`, `has_one(Alvo)` e `has_many(Alvo)` no `#[record(...)]`, com `name = "..."` e `fk = "..."` para autorreferência, duas chaves para a mesma tabela e plurais irregulares; chave estrangeira ausente ou de outro tipo é erro de compilação, nos dois lados da associação;
+  - navegação gerada no Record: `post.author(&db)` (`Option` se a chave aceitar `NULL`), `author.profile(&db)` (`has_one`, `Option`) e `author.posts()`, que devolve um `QueryOf` com filtro, ordem e paginação;
+  - carregamento antecipado com `QueryOf::with(posts::author)` ou uma tupla de até quatro associações: uma consulta por associação, não uma por Record; o resultado é `With<R, T>` (`Deref` para o Record, `loaded()` e `into_parts()`), com `all`, `first` e `paginate`;
+  - filtro pela associação com subconsulta: `posts::author.has(authors::name.eq(..))`, `authors::posts.has(..)` e `exists()`; negados com `.not()`, incluem as linhas de chave nula;
+  - nomes de associação reservados: campos, outras associações, os métodos gerados e previstos (`reload`, `exists`, `preload`) e os de `With` (`record`, `loaded`, `into_parts`);
+  - `examples/hello`: categorias com mãe e filhas (`parent_id`); `GET /categories` traz a mãe de cada categoria (`with`), `GET /categories/{id}/children` lista as filhas paginadas e `GET /categories?parent=<slug>` filtra pela mãe.
+- Marco M2.5, geradores da camada de dados ([ADR 0007](docs/decisoes/0007-geradores-de-dados.md)): ([#12](https://github.com/novtitech/rust-on-rails/pull/12))
+  - `rors new` cria o projeto com banco: SQLite por padrão (`db/migrations`, `.database()`, URL de desenvolvimento e SQLite em memória nos testes); `--db postgres` usa o PostgreSQL em desenvolvimento (os testes seguem no SQLite, só em `[dev-dependencies]`), e `--db none` cria sem banco, como antes; o `README.md` e o `AGENTS.md` gerados lembram que produção exige `RORS_ENV=production` e `RORS__DATABASE__URL`;
+  - `rors generate migration <Nome> [campos…]`: o nome escolhe o corpo (`CreateX`, `AddXToY`, `RemoveXFromY`, `AddIndexToY`); carimbo UTC sempre crescente e registro no `db/migrations/mod.rs`;
+  - `rors generate model <Record> [campos…] [--in <fatia>]`: migration, Record, changeset com validações e teste de persistência; `categoria:references` cria a chave estrangeira, o índice e o `belongs_to`;
+  - `rors generate resource`: o mesmo do `model`, mais as cinco actions JSON (`index` paginado, `show`, `create`, `update`, `delete`) e o teste HTTP. As rotas são públicas até existir autorização: o `actions.rs` novo e a CLI avisam;
+  - campos `nome:tipo[:null|uniq|index]` com `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary` e `references`; tipos ainda não disponíveis (`decimal`, `json`…) são recusados com a alternativa, assim como nomes que parecem segredo (`password`, `api_token`…) e nomes que não compilariam (`Type`, `--in type`);
+  - todo gerador confere os conflitos antes de escrever o primeiro arquivo, aceita `--dry-run` e `--json` e passa o `rustfmt` no que escreveu; o projeto gerado passa no `rors verify`;
+  - `generate scaffold` responde que ainda não está disponível e indica o `resource`.
+
 ## [0.3.0] - 2026-12-05
 
 ### Incompatível
@@ -78,7 +98,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `examples/hello`: aplicação de referência com CRUD e 17 testes de integração.
 - Documentação de arquitetura em `docs/` (17 documentos).
 
-[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.3.0...develop
+[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.4.0...develop
+[0.4.0]: https://github.com/novtitech/rust-on-rails/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/novtitech/rust-on-rails/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/novtitech/rust-on-rails/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/novtitech/rust-on-rails/releases/tag/v0.1.0

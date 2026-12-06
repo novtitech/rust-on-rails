@@ -61,9 +61,9 @@ pub mod record {
     pub use rors_core::admin::{DatabaseAdmin, MigrationInfo, MigrationState};
     pub use rors_macros::{Changeset, Record};
     pub use rors_record::{
-        Changeset, Column, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect, Executor, Expr, FieldType,
-        Id, MAX_PAGE_SIZE, Migration, Migrator, OnDelete, Operand, Order, Paginated, ParseError, QueryOf, Record,
-        TableBuilder, Timestamp, Tx, TypedColumn, sqlx,
+        BelongsTo, Changeset, Column, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect, Executor, Expr,
+        FieldType, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Migration, Migrator, OnDelete, Operand, Order, Paginated,
+        ParseError, QueryOf, Record, References, TableBuilder, Timestamp, Tx, TypedColumn, With, WithQuery, sqlx,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.

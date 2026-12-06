@@ -215,18 +215,36 @@ fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::Token
 /// do módulo (dois Records da mesma tabela no mesmo módulo). Dentro dele, os tipos dos campos
 /// são resolvidos com `use super::*`: escreva-os importados ou com caminho absoluto.
 ///
+/// Associações (ADR 0006) são declaradas no mesmo atributo:
+///
+/// - `belongs_to(Category)`: chave `category_id` neste Record, do tipo `Id<Category>` ou
+///   `Option<Id<Category>>`; gera `p.category(&db).await?`, que devolve `Category` ou
+///   `Option<Category>`;
+/// - `has_many(Review)`: chave `product_id` em `Review`; gera `p.reviews()`, um
+///   `QueryOf<Review>`;
+/// - `has_one(Inventory)`: chave `product_id` em `Inventory`; gera
+///   `p.inventory(&db).await?`, que devolve `Option<Inventory>`.
+///
+/// `name = "..."` e `fk = "..."` mudam o nome (padrão: o tipo em snake_case, no plural em
+/// `has_many`) e a chave estrangeira. Cada associação gera também um descritor no módulo de
+/// colunas (`products::category`), usado em `query().with(..)` e nos filtros `has(..)` e
+/// `exists()`. O alvo é o nome do Record ou um caminho `crate::...`, nunca `self::`/`super::`.
+///
 /// Os métodos são inerentes ao struct, então seus nomes ficam reservados: não defina no
 /// mesmo struct `find`, `find_by`, `all`, `page`, `count`, `create`, `update`, `delete`,
-/// `query`, nem os nomes previstos para os próximos marcos (`reload`, `exists`, `preload`),
-/// e não declare outro item chamado `<Struct>Id` ou com o nome do módulo de colunas no mesmo
-/// módulo.
+/// `query`, os nomes previstos para os próximos marcos (`reload`, `exists`, `preload`) nem os
+/// nomes das associações, e não declare outro item chamado `<Struct>Id` ou com o nome do
+/// módulo de colunas no mesmo módulo. Uma associação não pode se chamar como um campo, como
+/// outra associação, como esses métodos ou como os de `With` (`record`, `loaded`,
+/// `into_parts`).
 ///
 /// ```ignore
-/// #[derive(Record, Debug, Serialize)]
-/// #[record(table = "products", timestamps)]
+/// #[derive(Record, Debug, Clone, Serialize)]
+/// #[record(table = "products", timestamps, belongs_to(Category), has_many(Review))]
 /// pub struct Product {
 ///     pub id: ProductId,
 ///     pub name: String,
+///     pub category_id: CategoryId,
 ///     pub created_at: Timestamp,
 ///     pub updated_at: Timestamp,
 /// }

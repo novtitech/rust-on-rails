@@ -249,6 +249,18 @@ enum Node {
         needle: Param,
         mode: TextMode,
     },
+    /// `coluna IN (SELECT seleção FROM tabela WHERE ...)`: filtro por associação (ADR 0006).
+    /// Com `not_null`, a subconsulta descarta `seleção` nula (sem isso, `NOT IN` sobre uma
+    /// lista com `NULL` nunca é verdadeiro). Com `nullable_column`, vira
+    /// `(coluna IS NOT NULL AND coluna IN (...))`: negada, a linha de chave nula entra.
+    Subquery {
+        column: &'static str,
+        nullable_column: bool,
+        table: &'static str,
+        select: &'static str,
+        not_null: bool,
+        filter: Option<Box<Node>>,
+    },
     /// `AND`/`OR` n-ários: `a.or(b).or(c)` (ou `filter` em laço) não aumenta a profundidade.
     And(Vec<Node>),
     Or(Vec<Node>),
@@ -292,6 +304,33 @@ impl<R> Expr<R> {
 
     fn nested(node: Node, depth: u16) -> Self {
         if depth > MAX_DEPTH { Self::new(Node::TooDeep) } else { Self { node, depth, _record: PhantomData } }
+    }
+
+    /// `coluna = valor`, sem coluna tipada (chave estrangeira de uma associação).
+    pub(crate) fn key_eq(column: &'static str, value: Param) -> Self {
+        Self::new(Node::Compare { column, op: "=", value })
+    }
+
+    /// `coluna IN (valores)`, sem coluna tipada (carregamento antecipado).
+    pub(crate) fn key_in(column: &'static str, values: Vec<Param>) -> Self {
+        Self::new(Node::In { column, values })
+    }
+
+    /// `coluna IN (SELECT seleção FROM tabela [WHERE condição])`, com a condição sobre as
+    /// colunas de outro Record. A subconsulta conta na profundidade.
+    pub(crate) fn subquery<T>(
+        (column, nullable_column): (&'static str, bool),
+        table: &'static str,
+        select: &'static str,
+        not_null: bool,
+        condition: Option<Expr<T>>,
+    ) -> Self {
+        let node = |filter| Node::Subquery { column, nullable_column, table, select, not_null, filter };
+        match condition {
+            None => Self::new(node(None)),
+            Some(inner) if matches!(inner.node, Node::TooDeep) => Self::new(Node::TooDeep),
+            Some(inner) => Self::nested(node(Some(Box::new(inner.node))), inner.depth + 1),
+        }
     }
 
     fn join(self, other: Expr<R>, or: bool) -> Expr<R> {
@@ -490,6 +529,32 @@ impl SqlBuf {
                 self.node(inner);
                 self.push(")");
             }
+            Node::Subquery { column, nullable_column, table, select, not_null, filter } => {
+                if *nullable_column {
+                    self.push("(");
+                    self.column(column);
+                    self.push(" IS NOT NULL AND ");
+                }
+                self.column(column);
+                self.push(" IN (SELECT ");
+                self.column(select);
+                self.push(" FROM ");
+                self.column(table);
+                if *not_null || filter.is_some() {
+                    self.push(" WHERE ");
+                }
+                if *not_null {
+                    self.column(select);
+                    self.push(" IS NOT NULL");
+                }
+                if let Some(inner) = filter {
+                    if *not_null {
+                        self.push(" AND ");
+                    }
+                    self.node(inner);
+                }
+                self.push(if *nullable_column { "))" } else { ")" });
+            }
         }
     }
 
@@ -618,7 +683,12 @@ impl<R: Record> QueryOf<R> {
         out
     }
 
-    async fn fetch(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<R>, DbError> {
+    pub(crate) async fn fetch(
+        &self,
+        conn: Conn<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<R>, DbError> {
         let query = self.select_sql(conn.dialect(), limit, offset);
         query.check::<R>()?;
         let rows = conn
@@ -628,7 +698,7 @@ impl<R: Record> QueryOf<R> {
         rows.iter().map(R::__decode).collect()
     }
 
-    async fn count_rows(&self, conn: Conn<'_>) -> Result<i64, DbError> {
+    pub(crate) async fn count_rows(&self, conn: Conn<'_>) -> Result<i64, DbError> {
         let query = self.count_sql(conn.dialect());
         query.check::<R>()?;
         let context = || format!("contagem em `{}`", R::TABLE);
@@ -684,6 +754,10 @@ impl<R: Record> QueryOf<R> {
             .await
             .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
         Ok(row.is_some())
+    }
+
+    pub(crate) fn limits(&self) -> (Option<u32>, Option<u64>) {
+        (self.limit, self.offset)
     }
 
     /// Uma página (a partir de 1) e o total de linhas que passam nos filtros. O tamanho fica
@@ -836,6 +910,10 @@ mod tests {
         fn __decode(_: &crate::record::Row) -> Result<Self, DbError> {
             Ok(Thing)
         }
+
+        fn __key(&self, _: &str) -> Option<i64> {
+            None
+        }
     }
 
     const NAME: TypedColumn<Thing, String> = column("name");
@@ -874,6 +952,37 @@ mod tests {
         assert_eq!(render(NAME.icontains("x"), Dialect::Postgres), r#"strpos(lower("name"), lower($1)) > 0"#);
         assert_eq!(render(NOTE.starts_with("x"), Dialect::Postgres), r#"strpos("note", $1) = 1"#);
         assert_eq!(render(NAME.eq_any(Vec::<String>::new()), Dialect::Sqlite), "(1 = 0)");
+    }
+
+    #[test]
+    fn association_filters_are_subqueries_that_ignore_null_keys() {
+        let render = |e: Expr<Thing>, d| {
+            let mut out = SqlBuf::new(d);
+            out.node(&e.node);
+            (out.text, out.params.len())
+        };
+        let has =
+            Expr::<Thing>::subquery(("id", false), "posts", "thing_id", true, Some(NAME.eq("x").or(NOTE.is_null())));
+        assert_eq!(
+            render(has.not(), Dialect::Postgres),
+            (
+                r#"(NOT "id" IN (SELECT "thing_id" FROM "posts" WHERE "thing_id" IS NOT NULL AND ("name" = $1 OR "note" IS NULL)))"#
+                    .to_owned(),
+                1
+            )
+        );
+        let parent = Expr::<Thing>::subquery::<Thing>(("owner_id", true), "owners", "id", false, None);
+        assert_eq!(
+            render(parent.not(), Dialect::Sqlite).0,
+            r#"(NOT ("owner_id" IS NOT NULL AND "owner_id" IN (SELECT "id" FROM "owners")))"#
+        );
+
+        // a condição da subconsulta conta na profundidade
+        let mut deep = NAME.eq("x");
+        for _ in 1..MAX_DEPTH {
+            deep = deep.not();
+        }
+        assert!(matches!(Expr::<Thing>::subquery(("id", false), "t", "x", true, Some(deep)).node, Node::TooDeep));
     }
 
     #[test]
