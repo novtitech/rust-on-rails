@@ -1,0 +1,426 @@
+//! Campos da linha de comando (`name:string:uniq`), nomes por convenção e carimbos de
+//! migration.
+
+use anyhow::{Result, bail};
+use heck::{ToSnakeCase, ToUpperCamelCase};
+
+/// Tipo de um campo, com o tipo Rust e o método da DSL de migration correspondentes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    String,
+    Text,
+    Integer,
+    BigInt,
+    Float,
+    Boolean,
+    Date,
+    DateTime,
+    Binary,
+    /// Chave estrangeira para o Record `target` (tabela `table`).
+    References {
+        target: String,
+        table: String,
+    },
+}
+
+/// Tipos aceitos, na ordem mostrada nas mensagens.
+const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, references";
+
+/// Tipos previstos no docs/07 que ainda não existem, com a alternativa de hoje.
+const PLANNED_KINDS: &[(&str, &str)] = &[
+    ("decimal", "use `integer` com centavos (`price_cents:integer`)"),
+    ("money", "use `integer` com centavos (`price_cents:integer`)"),
+    ("uuid", "use `string`"),
+    ("json", "use `text` e serialize no código"),
+    ("enum", "use `string` e valide no changeset"),
+    ("attachment", "guarde o caminho do arquivo em `string`"),
+];
+
+/// Nomes de associação reservados pelo `#[derive(Record)]` (ADR 0006).
+const RESERVED_ASSOCIATIONS: &[&str] = &[
+    "find",
+    "query",
+    "find_by",
+    "all",
+    "page",
+    "count",
+    "create",
+    "update",
+    "delete",
+    "id",
+    "reload",
+    "exists",
+    "preload",
+    "record",
+    "loaded",
+    "into_parts",
+];
+
+/// Palavras reservadas do Rust (edição 2024).
+pub(crate) const RUST_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn",
+    "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
+    "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become",
+    "box", "do", "final", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+/// Nomes que o código gerado já usa (prelude do `rors`, variáveis das actions): um Record não
+/// pode se chamar assim.
+const RESERVED_RECORDS: &[&str] = &[
+    "Record",
+    "Changeset",
+    "Id",
+    "Migration",
+    "Paginated",
+    "QueryOf",
+    "Timestamp",
+    "Date",
+    "Ctx",
+    "Json",
+    "Path",
+    "Query",
+    "App",
+    "AppError",
+    "Result",
+    "Validation",
+    "StatusCode",
+    "Html",
+    "Redirect",
+    "Arc",
+    "Db",
+    "Form",
+    "Params",
+    "Page",
+    "Option",
+    "String",
+    "Vec",
+    "Box",
+    "Self",
+    "TestApp",
+    "DatabaseAdmin",
+    "Value",
+];
+
+/// Nome que sugere segredo (senha, token, chave): não pode ir para uma resposta JSON.
+fn looks_secret(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('_').collect();
+    ["password", "passwd", "secret", "token", "digest", "salt", "otp", "pin"].iter().any(|w| parts.contains(w))
+        || name.contains("api_key")
+        || name.contains("private_key")
+}
+
+/// Palavra reservada do Rust?
+pub fn is_keyword(name: &str) -> bool {
+    RUST_KEYWORDS.contains(&name)
+}
+
+/// Um campo: `name:string:uniq` vira `Field { name: "name", kind: String, unique: true, .. }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    pub name: String,
+    pub kind: Kind,
+    pub nullable: bool,
+    pub unique: bool,
+    pub index: bool,
+}
+
+impl Field {
+    /// Nome da coluna: o do campo, ou `<nome>_id` numa referência.
+    pub fn column(&self) -> String {
+        match self.kind {
+            Kind::References { .. } => format!("{}_id", self.name),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// Tipo Rust do campo no Record e no changeset.
+    pub fn rust_type(&self) -> String {
+        let ty = match &self.kind {
+            Kind::String | Kind::Text => "String".to_owned(),
+            Kind::Integer => "i32".to_owned(),
+            Kind::BigInt => "i64".to_owned(),
+            Kind::Float => "f64".to_owned(),
+            Kind::Boolean => "bool".to_owned(),
+            Kind::Date => "Date".to_owned(),
+            Kind::DateTime => "Timestamp".to_owned(),
+            Kind::Binary => "Vec<u8>".to_owned(),
+            Kind::References { target, .. } => format!("{target}Id"),
+        };
+        if self.nullable { format!("Option<{ty}>") } else { ty }
+    }
+
+    /// Chamada da DSL que cria a coluna: `t.string("name").unique()`.
+    pub fn column_call(&self) -> String {
+        let column = self.column();
+        let mut call = match &self.kind {
+            Kind::References { table, .. } => format!("t.references(\"{column}\", \"{table}\")"),
+            other => format!("t.{}(\"{column}\")", dsl_method(other)),
+        };
+        if self.nullable {
+            call.push_str(".nullable()");
+            if matches!(self.kind, Kind::References { .. }) {
+                call.push_str(".on_delete(OnDelete::SetNull)");
+            }
+        }
+        if self.unique {
+            call.push_str(".unique()");
+        }
+        call
+    }
+
+    /// Valor de exemplo no JSON dos testes gerados (fictício). Uma referência obrigatória
+    /// aponta para um `id` que não existe.
+    pub fn sample_json(&self) -> String {
+        match &self.kind {
+            Kind::String => "\"Exemplo\"".to_owned(),
+            Kind::Text => "\"Texto de exemplo\"".to_owned(),
+            Kind::Integer | Kind::BigInt => "1".to_owned(),
+            Kind::Float => "1.5".to_owned(),
+            Kind::Boolean => "true".to_owned(),
+            Kind::Date => "\"2026-01-15\"".to_owned(),
+            Kind::DateTime => "\"2026-01-15T10:00:00Z\"".to_owned(),
+            Kind::Binary => "[1, 2, 3]".to_owned(),
+            Kind::References { .. } if self.nullable => "null".to_owned(),
+            Kind::References { .. } => "999".to_owned(),
+        }
+    }
+
+    /// Referência obrigatória: o teste gerado não consegue criar o alvo.
+    pub fn is_required_reference(&self) -> bool {
+        matches!(self.kind, Kind::References { .. }) && !self.nullable
+    }
+
+    /// String obrigatória: recebe `not_blank`.
+    pub fn is_required_string(&self) -> bool {
+        self.kind == Kind::String && !self.nullable
+    }
+
+    /// Precisa de índice próprio além do `UNIQUE` (referências e `:index`).
+    pub fn needs_index(&self) -> bool {
+        !self.unique && (self.index || matches!(self.kind, Kind::References { .. }))
+    }
+}
+
+fn dsl_method(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::String => "string",
+        Kind::Text => "text",
+        Kind::Integer => "integer",
+        Kind::BigInt => "big_integer",
+        Kind::Float => "float",
+        Kind::Boolean => "boolean",
+        Kind::Date => "date",
+        Kind::DateTime => "timestamp",
+        Kind::Binary => "binary",
+        Kind::References { .. } => "references",
+    }
+}
+
+/// Nome de campo, coluna ou tabela: snake_case ASCII começando com letra, até 63 caracteres
+/// (as mesmas regras das migrations).
+pub fn check_snake(what: &str, name: &str) -> Result<()> {
+    let ok = name.len() <= 63
+        && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !ok {
+        bail!("{what} inválido `{name}`: use snake_case começando com letra, até 63 caracteres");
+    }
+    Ok(())
+}
+
+/// Nome de Record ou de migration: CamelCase ASCII começando com maiúscula.
+pub fn check_camel(what: &str, name: &str) -> Result<()> {
+    let ok =
+        name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_alphanumeric());
+    if !ok {
+        bail!("{what} inválido `{name}`: use CamelCase, como `{}`", name.to_upper_camel_case());
+    }
+    Ok(())
+}
+
+/// Nome de Record válido e livre.
+pub fn check_record_name(name: &str) -> Result<()> {
+    check_camel("nome de Record", name)?;
+    if RESERVED_RECORDS.contains(&name) {
+        bail!("o Record não pode se chamar `{name}`: o nome já é usado pelo código gerado; escolha outro");
+    }
+    let var = name.to_snake_case();
+    if is_keyword(&var) {
+        bail!(
+            "o Record não pode se chamar `{name}`: o código gerado usaria a variável `{var}`, palavra reservada do Rust"
+        );
+    }
+    check_snake("nome de tabela", &table_name(name))
+}
+
+/// Plural em inglês, com as mesmas regras do `#[derive(Record)]` (ADR 0006).
+pub fn plural(word: &str) -> String {
+    if let Some(stem) = word.strip_suffix('y')
+        && !stem.is_empty()
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        return format!("{stem}ies");
+    }
+    if ["s", "x", "z", "ch", "sh"].iter().any(|end| word.ends_with(end)) {
+        return format!("{word}es");
+    }
+    format!("{word}s")
+}
+
+/// Tabela de um Record: `OrderItem` → `order_items`.
+pub fn table_name(record: &str) -> String {
+    plural(&record.to_snake_case())
+}
+
+/// `name:string:uniq` e afins, na ordem dada.
+pub fn parse_fields(args: &[String]) -> Result<Vec<Field>> {
+    let mut fields: Vec<Field> = Vec::new();
+    for arg in args {
+        let field = parse_field(arg)?;
+        if fields.iter().any(|f| f.column() == field.column()) {
+            bail!("o campo `{}` aparece mais de uma vez", field.column());
+        }
+        fields.push(field);
+    }
+    Ok(fields)
+}
+
+fn parse_field(arg: &str) -> Result<Field> {
+    let mut parts = arg.split(':');
+    let name = parts.next().unwrap_or_default();
+    let Some(kind) = parts.next() else {
+        bail!("campo `{arg}` sem tipo: use `nome:tipo[:modificador]`, como `price:integer` ou `name:string:uniq`");
+    };
+    check_snake("nome de campo", name)?;
+    if matches!(name, "id" | "created_at" | "updated_at") {
+        bail!("`{name}` é gerado automaticamente: não o declare como campo");
+    }
+    if RUST_KEYWORDS.contains(&name) {
+        bail!("`{name}` é palavra reservada do Rust e não pode ser nome de campo; escolha outro");
+    }
+    if looks_secret(name) {
+        bail!(
+            "o campo `{name}` parece um segredo, e o Record gerado devolve todos os campos nas respostas JSON. \
+             Senhas chegam com o módulo de autenticação (nunca as guarde em texto); para outro segredo, gere sem \
+             este campo e acrescente-o à mão com `#[serde(skip_serializing)]`"
+        );
+    }
+    if let Some((_, hint)) = PLANNED_KINDS.iter().find(|(k, _)| kind == *k || kind.starts_with(&format!("{k}{{"))) {
+        bail!("o tipo `{kind}` (em `{arg}`) ainda não está disponível; por ora, {hint}");
+    }
+    let kind = match kind {
+        "string" => Kind::String,
+        "text" => Kind::Text,
+        "integer" => Kind::Integer,
+        "bigint" => Kind::BigInt,
+        "float" => Kind::Float,
+        "boolean" => Kind::Boolean,
+        "date" => Kind::Date,
+        "datetime" | "timestamp" => Kind::DateTime,
+        "binary" => Kind::Binary,
+        "references" => references(name)?,
+        other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
+    };
+    let mut field = Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false };
+    for modifier in parts {
+        match modifier {
+            "null" => field.nullable = true,
+            "uniq" => field.unique = true,
+            "index" => field.index = true,
+            m if m.starts_with("default") => {
+                bail!("`{m}` (em `{arg}`) ainda não está disponível; acrescente `.default(...)` na migration gerada")
+            }
+            m if m.chars().all(|c| c.is_ascii_digit()) && field.kind == Kind::String => bail!(
+                "o limite `{m}` (em `{arg}`) ainda não está disponível: a coluna é VARCHAR(255) e o changeset valida \
+                 `length(max = 255)`; ajuste a validação no código gerado"
+            ),
+            m => bail!("modificador `{m}` desconhecido em `{arg}`; use `null`, `uniq` ou `index`"),
+        }
+    }
+    Ok(field)
+}
+
+fn references(name: &str) -> Result<Kind> {
+    if let Some(stem) = name.strip_suffix("_id") {
+        bail!("use `{stem}:references`: o gerador cria a coluna `{name}`");
+    }
+    if RESERVED_ASSOCIATIONS.contains(&name) {
+        bail!("`{name}` é nome reservado de associação (ADR 0006); escolha outro nome para a referência");
+    }
+    let target = name.to_upper_camel_case();
+    Ok(Kind::References { table: table_name(&target), target })
+}
+
+/// Só os nomes de coluna (`AddIndexTo…`, `Remove…From…`): aceita `nome`, `nome:tipo` e o
+/// modificador `uniq`. Devolve as colunas e se algum pediu `uniq`.
+pub fn parse_columns(args: &[String]) -> Result<(Vec<String>, bool)> {
+    let mut columns = Vec::new();
+    let mut unique = false;
+    for arg in args {
+        let mut parts = arg.split(':');
+        let name = parts.next().unwrap_or_default();
+        check_snake("nome de coluna", name)?;
+        unique |= parts.any(|p| p == "uniq");
+        if columns.iter().any(|c| c == name) {
+            bail!("a coluna `{name}` aparece mais de uma vez");
+        }
+        columns.push(name.to_owned());
+    }
+    Ok((columns, unique))
+}
+
+// -------------------------------------------------------------------------------------------
+// Carimbos de migration (`AAAAMMDDhhmmss`, UTC)
+// -------------------------------------------------------------------------------------------
+
+/// Segundos desde 1970 → `AAAAMMDDhhmmss`.
+pub fn stamp(secs: u64) -> String {
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}{m:02}{d:02}{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// `AAAAMMDDhhmmss` → segundos desde 1970, se for uma data válida.
+pub fn parse_stamp(s: &str) -> Option<u64> {
+    if s.len() != 14 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let num = |a: usize, b: usize| s.get(a..b).and_then(|p| p.parse::<i64>().ok());
+    let (y, mo, d, h, mi, se) = (num(0, 4)?, num(4, 6)?, num(6, 8)?, num(8, 10)?, num(10, 12)?, num(12, 14)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 59 {
+        return None;
+    }
+    let days = days_from_civil(y, mo, d);
+    let secs = days.checked_mul(86_400)?.checked_add(h * 3600 + mi * 60 + se)?;
+    u64::try_from(secs).ok().filter(|&v| stamp(v) == s)
+}
+
+/// Próximo carimbo: a hora atual, ou o último existente mais um segundo, se for maior.
+pub fn next_stamp(now: u64, existing: impl IntoIterator<Item = u64>) -> String {
+    let last = existing.into_iter().max();
+    stamp(last.map_or(now, |l| now.max(l.saturating_add(1))))
+}
+
+// Algoritmos de Howard Hinnant (calendário gregoriano proléptico).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }, m, d)
+}

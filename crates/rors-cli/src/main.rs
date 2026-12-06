@@ -1,5 +1,6 @@
 //! `rors`: CLI do Rust on Rails.
 
+mod data;
 mod generate;
 mod templates;
 mod verify;
@@ -35,6 +36,9 @@ enum Cmd {
         /// Não inicializa um repositório git
         #[arg(long)]
         no_git: bool,
+        /// Banco: sqlite (padrão), postgres (desenvolvimento; testes em SQLite) ou none
+        #[arg(long = "db", default_value = "sqlite", value_parser = clap::builder::PossibleValuesParser::new(generate::Database::NAMES))]
+        database: String,
     },
     /// Geradores
     #[command(alias = "g", subcommand)]
@@ -68,6 +72,16 @@ enum Cmd {
     Doctor,
 }
 
+/// Ajuda dos campos dos geradores de dados.
+const FIELDS_HELP: &str = "Campos `nome:tipo[:modificador…]`.
+
+Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, references.
+Modificadores: null (aceita NULL; campo Option), uniq (único), index (índice).
+`categoria:references` cria `categoria_id`, a chave estrangeira, o índice e o `belongs_to(Categoria)`;
+o Record `Categoria` já precisa existir.
+
+Exemplo: rors g resource Product name:string:uniq price_cents:integer category:references";
+
 #[derive(Debug, Subcommand)]
 enum GenerateCmd {
     /// Nova fatia vertical em src/features/<nome>
@@ -83,6 +97,59 @@ enum GenerateCmd {
         /// Nome da rota (padrão: <fatia>.<função>)
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Nova migration; o nome escolhe o corpo (CreateX, AddXToY, RemoveXFromY, AddIndexToY)
+    Migration {
+        /// Nome em CamelCase, como CreateProducts ou AddSkuToProducts
+        name: String,
+        #[arg(long_help = FIELDS_HELP)]
+        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        fields: Vec<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Novo Record: migration, Record, changeset e teste de persistência
+    Model {
+        /// Nome do Record em CamelCase, como Product
+        name: String,
+        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        #[arg(long_help = FIELDS_HELP)]
+        fields: Vec<String>,
+        /// Fatia de destino (padrão: a tabela, como `products`)
+        #[arg(long = "in")]
+        slice: Option<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Recurso JSON: o mesmo do model, mais as 5 actions e o teste HTTP
+    Resource {
+        /// Nome do Record em CamelCase, como Product
+        name: String,
+        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        #[arg(long_help = FIELDS_HELP)]
+        fields: Vec<String>,
+        /// Fatia de destino (padrão: a tabela, como `products`)
+        #[arg(long = "in")]
+        slice: Option<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ainda não disponível: use `generate resource`
+    Scaffold {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Alias de compatibilidade com o Rails: no RoRs não há controllers
     Controller {
@@ -149,7 +216,9 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Cmd::New { name, preset, path, rors_path, no_git } => cmd_new(&name, &preset, path, rors_path, no_git),
+        Cmd::New { name, preset, path, rors_path, no_git, database } => {
+            cmd_new(&name, &preset, path, rors_path, no_git, generate::Database::parse(&database)?)
+        }
         Cmd::Generate(g) => cmd_generate(g),
         Cmd::Server { port, env } => {
             let root = project_root()?;
@@ -268,11 +337,14 @@ fn cmd_new(
     path: Option<PathBuf>,
     rors_path: Option<PathBuf>,
     no_git: bool,
+    database: generate::Database,
 ) -> Result<ExitCode> {
     let dir = path.unwrap_or_else(|| PathBuf::from(name));
     let rors_path = rors_path.or_else(local_rors_path);
-    let rors_dep = generate::rors_dependency(rors_path.as_deref());
-    let changes = generate::new_project(&dir, &generate::NewProject { name, preset, rors_dep })?;
+    let rors_dep = generate::rors_dependency(rors_path.as_deref(), database);
+    let rors_dev_dep = generate::rors_dev_dependency(rors_path.as_deref(), database);
+    let opts = generate::NewProject { name, preset, rors_dep, rors_dev_dep, database };
+    let changes = generate::new_project(&dir, &opts)?;
     print_changes(&dir, &changes);
 
     if !no_git && !dir.join(".git").exists() {
@@ -284,16 +356,144 @@ fn cmd_new(
             "\n  ⚠ O rors ainda não está publicado no crates.io. Use --rors-path <caminho>/crates/rors\n    ou edite a dependência em Cargo.toml."
         );
     }
+    let krate = heck::ToSnakeCase::to_snake_case(name);
+    let migrate = match database {
+        generate::Database::None => String::new(),
+        generate::Database::Sqlite => "\n      rors db migrate".to_owned(),
+        generate::Database::Postgres => {
+            format!("\n      createdb {krate}_development   # ou defina RORS__DATABASE__URL\n      rors db migrate")
+        }
+    };
     println!(
-        "\n  ✔ Pronto! Próximos passos:\n      cd {}\n      rors server\n      rors verify",
+        "\n  ✔ Pronto! Próximos passos:\n      cd {}{migrate}\n      rors server\n      rors verify",
         dir.display().to_string().replace('\\', "/")
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Segundos desde 1970 (carimbo das migrations).
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Formata os arquivos Rust escritos por um gerador (os `use` acrescentados ficam na ordem do
+/// `rustfmt`). `mod.rs`, `lib.rs` e `main.rs` ficam de fora: o `rustfmt` desceria nos módulos
+/// filhos e reformataria arquivos que o gerador não tocou (os `mod` já entram em ordem). Sem
+/// `rustfmt`, só avisa: o código continua válido.
+fn format_rust(root: &Path, changes: &[generate::Change], quiet: bool) {
+    let declares_modules = |p: &Path| p.file_name().is_some_and(|n| n == "mod.rs" || n == "lib.rs" || n == "main.rs");
+    let files: Vec<PathBuf> = changes
+        .iter()
+        .filter(|c| c.path.extension().is_some_and(|e| e == "rs") && !declares_modules(&c.path))
+        .map(|c| root.join(&c.path))
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let ok = Command::new("rustfmt")
+        .args(["--edition", &project_edition(root)])
+        .args(&files)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok && !quiet {
+        println!("  ⚠ rustfmt não rodou nos arquivos gerados; rode `cargo fmt` antes do `rors verify`");
+    }
+}
+
+/// Edição do Rust declarada no `Cargo.toml` do projeto (padrão: 2024).
+fn project_edition(root: &Path) -> String {
+    std::fs::read_to_string(root.join("Cargo.toml"))
+        .ok()
+        .and_then(|manifest| {
+            manifest.lines().find_map(|l| {
+                let value = l.trim().strip_prefix("edition")?.trim_start().strip_prefix('=')?;
+                Some(value.trim().trim_matches('"').to_owned())
+            })
+        })
+        .unwrap_or_else(|| "2024".to_owned())
+}
+
+/// Saída de `generate --json`: estável para agentes e CI.
+#[derive(serde::Serialize)]
+struct GenerateReport<'a> {
+    tool: &'a str,
+    status: &'a str,
+    dry_run: bool,
+    changes: Vec<ChangeJson>,
+    warnings: Vec<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+struct ChangeJson {
+    action: &'static str,
+    path: String,
+}
+
+const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive as que alteram dados: o RoRs ainda não tem \
+                                     autorização. Não as exponha em produção sem proteção na frente.";
+
+/// Como os geradores de dados mostram o resultado.
+#[derive(Debug, Clone, Copy)]
+struct Output {
+    dry_run: bool,
+    json: bool,
+}
+
+fn cmd_data(root: &Path, plan: data::Plan, out: Output, warnings: &[&str]) -> Result<ExitCode> {
+    let changes = plan.apply(root, out.dry_run)?;
+    if !out.dry_run {
+        format_rust(root, &changes, out.json);
+    }
+    if out.json {
+        let report = GenerateReport {
+            tool: "generate",
+            status: "ok",
+            dry_run: out.dry_run,
+            changes: changes
+                .iter()
+                .map(|c| ChangeJson { action: c.action, path: c.path.display().to_string().replace('\\', "/") })
+                .collect(),
+            warnings: warnings.to_vec(),
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    // caminhos relativos à raiz do projeto
+    print_changes(Path::new(""), &changes);
+    for warning in warnings {
+        println!("\n  ⚠ {warning}");
+    }
+    if out.dry_run {
+        println!("\n  (simulação: nada foi escrito)");
+    } else {
+        println!("\n  ✔ Próximo passo: rors db migrate");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
     let root = project_root()?;
     let changes = match g {
+        GenerateCmd::Migration { name, fields, dry_run, json } => {
+            let plan = data::migration(&root, &name, &fields, now_secs())?;
+            return cmd_data(&root, plan, Output { dry_run, json }, &[]);
+        }
+        GenerateCmd::Model { name, fields, slice, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            return cmd_data(&root, data::model(&root, &opts, now_secs())?, Output { dry_run, json }, &[]);
+        }
+        GenerateCmd::Resource { name, fields, slice, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let plan = data::resource(&root, &opts, now_secs())?;
+            return cmd_data(&root, plan, Output { dry_run, json }, &[PUBLIC_ROUTES_WARNING]);
+        }
+        GenerateCmd::Scaffold { args } => bail!(
+            "o `generate scaffold` (com páginas e policy) ainda não está disponível.\n  \
+             Para a fatia com banco e as actions JSON, use os mesmos argumentos em:\n    rors generate resource {}",
+            args.join(" ")
+        ),
         GenerateCmd::Slice { name } => generate::slice(&root, &name)?,
         GenerateCmd::Action { slice, function, method, path, name } => generate::action(
             &root,
@@ -309,13 +509,15 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let resource = args.first().map_or("recurso", String::as_str);
             bail!(
                 "no RoRs não existem controllers: cada caso de uso é uma action (uma função).\n  \
-                 Use:\n    rors generate slice <fatia>\n    rors generate action <fatia> <funcao> --method GET --path /{}\n  \
-                 (o `generate scaffold` completo chega com o rors-record)",
+                 Para um recurso com banco e as 5 actions JSON:\n    rors generate resource {} name:string\n  \
+                 Para actions avulsas:\n    rors generate slice <fatia>\n    rors generate action <fatia> <funcao> --method GET --path /{}",
+                heck::ToUpperCamelCase::to_upper_camel_case(resource),
                 heck::ToKebabCase::to_kebab_case(resource)
             )
         }
     };
-    print_changes(&root, &changes);
+    print_changes(Path::new(""), &changes);
+    format_rust(&root, &changes, false);
     Ok(ExitCode::SUCCESS)
 }
 

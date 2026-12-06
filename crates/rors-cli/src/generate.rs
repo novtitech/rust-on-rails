@@ -21,13 +21,13 @@ pub struct Change {
     pub path: PathBuf,
 }
 
-fn validate_ident(kind: &str, name: &str) -> Result<()> {
+pub(crate) fn validate_ident(kind: &str, name: &str) -> Result<()> {
     let ok = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
     if !ok {
         bail!("{kind} inválido `{name}`: use snake_case começando com letra (sugestão: `{}`)", name.to_snake_case());
     }
-    if RESERVED_NAMES.contains(&name) {
+    if RESERVED_NAMES.contains(&name) || crate::data::is_keyword(name) {
         bail!("{kind} `{name}` é reservado; escolha outro nome");
     }
     Ok(())
@@ -46,13 +46,61 @@ fn write_new(root: &Path, rel: &str, content: &str, changes: &mut Vec<Change>) -
     Ok(())
 }
 
-/// Dependência do `rors` no projeto gerado: caminho local (desenvolvimento do framework) ou
-/// versão publicada.
-pub fn rors_dependency(rors_path: Option<&Path>) -> String {
-    match rors_path {
-        Some(path) => format!("rors = {{ path = \"{}\" }}", path.display().to_string().replace('\\', "/")),
-        None => format!("rors = \"{}\"", env!("CARGO_PKG_VERSION")),
+/// Banco do projeto gerado (ADR 0007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Database {
+    Sqlite,
+    /// PostgreSQL em desenvolvimento; os testes seguem no SQLite em memória.
+    Postgres,
+    None,
+}
+
+impl Database {
+    pub const NAMES: &'static [&'static str] = &["sqlite", "postgres", "none"];
+
+    pub fn parse(name: &str) -> Result<Self> {
+        match name {
+            "sqlite" => Ok(Self::Sqlite),
+            "postgres" => Ok(Self::Postgres),
+            "none" => Ok(Self::None),
+            other => bail!("banco desconhecido `{other}`; use um de: {}", Self::NAMES.join(", ")),
+        }
     }
+
+    fn features(self) -> &'static str {
+        match self {
+            Self::Sqlite => "[\"sqlite\"]",
+            Self::Postgres => "[\"postgres\"]",
+            Self::None => "",
+        }
+    }
+}
+
+/// Dependência do `rors` no projeto gerado: caminho local (desenvolvimento do framework) ou
+/// versão publicada, com as features do banco.
+pub fn rors_dependency(rors_path: Option<&Path>, database: Database) -> String {
+    let source = match rors_path {
+        Some(path) => format!("path = \"{}\"", path.display().to_string().replace('\\', "/")),
+        None => format!("version = \"{}\"", env!("CARGO_PKG_VERSION")),
+    };
+    match database {
+        Database::None if rors_path.is_none() => format!("rors = \"{}\"", env!("CARGO_PKG_VERSION")),
+        Database::None => format!("rors = {{ {source} }}"),
+        db => format!("rors = {{ {source}, features = {} }}", db.features()),
+    }
+}
+
+/// Dependência só de teste: com `--db postgres`, os testes usam SQLite em memória e o driver
+/// SQLite fica fora do binário de produção (o resolver 2 só une as features no build de teste).
+pub fn rors_dev_dependency(rors_path: Option<&Path>, database: Database) -> String {
+    if database != Database::Postgres {
+        return String::new();
+    }
+    let source = match rors_path {
+        Some(path) => format!("path = \"{}\"", path.display().to_string().replace('\\', "/")),
+        None => format!("version = \"{}\"", env!("CARGO_PKG_VERSION")),
+    };
+    format!("rors = {{ {source}, features = [\"sqlite\"] }}\n")
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +108,9 @@ pub struct NewProject<'a> {
     pub name: &'a str,
     pub preset: &'a str,
     pub rors_dep: String,
+    /// Linha de `[dev-dependencies]` (vazia fora do `--db postgres`).
+    pub rors_dev_dep: String,
+    pub database: Database,
 }
 
 /// `rors new`: cria a estrutura completa em `dir` (que não pode existir ou deve estar vazio).
@@ -82,32 +133,60 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
         format!("{}.{}", parts.next().unwrap_or("0"), parts.next().unwrap_or("1"))
     };
     let title = crate_name.to_title_case();
+    let (db_commands, db_readme) = match opts.database {
+        Database::None => ("", ""),
+        _ => (t::AGENTS_DB_ROWS, t::README_DB_LINES),
+    };
     let render = |s: &str| {
-        s.replace("__RORS_DEP__", &opts.rors_dep)
+        s.replace("__DB_ROWS__\n", db_commands)
+            .replace("__DB_LINES__\n", db_readme)
+            .replace("__RORS_DEV_DEP__\n", &opts.rors_dev_dep)
+            .replace("__RORS_DEP__", &opts.rors_dep)
             .replace("__NAME__", &crate_name)
             .replace("__TITLE__", &title)
             .replace("__PRESET__", opts.preset)
             .replace("__VERSION__", &version)
     };
 
-    let files: &[(&str, &str)] = &[
+    let (development, test, lib, gitignore) = match opts.database {
+        Database::Sqlite => (
+            format!("{}{}", t::CONFIG_DEVELOPMENT, t::DEVELOPMENT_SQLITE),
+            format!("{}{}", t::CONFIG_TEST, t::TEST_SQLITE),
+            t::LIB_RS_DB,
+            format!("{}{}", t::GITIGNORE, t::GITIGNORE_SQLITE),
+        ),
+        Database::Postgres => (
+            format!("{}{}", t::CONFIG_DEVELOPMENT, t::DEVELOPMENT_POSTGRES),
+            format!("{}{}", t::CONFIG_TEST, t::TEST_SQLITE),
+            t::LIB_RS_DB,
+            format!("{}{}", t::GITIGNORE, t::GITIGNORE_SQLITE),
+        ),
+        Database::None => {
+            (t::CONFIG_DEVELOPMENT.to_owned(), t::CONFIG_TEST.to_owned(), t::LIB_RS, t::GITIGNORE.to_owned())
+        }
+    };
+    let home_mod = t::SLICE_MOD_RS.replace("__SLICE__", "home");
+    let mut files: Vec<(&str, &str)> = vec![
         ("Cargo.toml", t::CARGO_TOML),
         ("rors.toml", t::RORS_TOML),
         ("config/default.toml", t::CONFIG_DEFAULT),
-        ("config/development.toml", t::CONFIG_DEVELOPMENT),
-        ("config/test.toml", t::CONFIG_TEST),
+        ("config/development.toml", &development),
+        ("config/test.toml", &test),
         ("config/production.toml", t::CONFIG_PRODUCTION),
         ("src/main.rs", t::MAIN_RS),
-        ("src/lib.rs", t::LIB_RS),
+        ("src/lib.rs", lib),
         ("src/features/mod.rs", t::FEATURES_MOD_RS),
-        ("src/features/home/mod.rs", &t::SLICE_MOD_RS.replace("__SLICE__", "home")),
+        ("src/features/home/mod.rs", &home_mod),
         ("src/features/home/actions.rs", t::HOME_ACTIONS_RS),
         ("tests/smoke.rs", t::SMOKE_TEST_RS),
         ("AGENTS.md", t::AGENTS_MD),
         ("CLAUDE.md", t::CLAUDE_MD),
         ("README.md", t::README_MD),
-        (".gitignore", t::GITIGNORE),
+        (".gitignore", &gitignore),
     ];
+    if opts.database != Database::None {
+        files.push(("db/migrations/mod.rs", t::MIGRATIONS_MOD_RS));
+    }
 
     let mut changes = Vec::new();
     for (rel, template) in files {
@@ -161,11 +240,7 @@ pub fn slice(root: &Path, name: &str) -> Result<Vec<Change>> {
     let current = fs::read_to_string(&features_mod)?;
     let line = format!("pub mod {name};");
     if !current.lines().any(|l| l.trim() == line) {
-        let mut updated = current.trim_end().to_owned();
-        updated.push('\n');
-        updated.push_str(&line);
-        updated.push('\n');
-        fs::write(&features_mod, updated)?;
+        fs::write(&features_mod, crate::data::append_line(&current, &line, "pub mod "))?;
         changes.push(Change { action: "update", path: PathBuf::from("src/features/mod.rs") });
     }
     Ok(changes)
@@ -229,7 +304,7 @@ pub fn action(root: &Path, opts: &NewAction<'_>) -> Result<Vec<Change>> {
     let slice_mod = slice_dir.join("mod.rs");
     let mod_content = fs::read_to_string(&slice_mod).unwrap_or_default();
     if !mod_content.lines().any(|l| l.trim() == "mod actions;" || l.trim() == "pub mod actions;") {
-        fs::write(&slice_mod, format!("{}\nmod actions;\n", mod_content.trim_end()))?;
+        fs::write(&slice_mod, crate::data::append_line(&mod_content, "mod actions;", "mod "))?;
         changes.push(Change { action: "update", path: PathBuf::from(format!("src/features/{}/mod.rs", opts.slice)) });
     }
     Ok(changes)
@@ -245,7 +320,9 @@ mod tests {
             &NewProject {
                 name: "loja",
                 preset: "fullstack",
-                rors_dep: rors_dependency(Some(Path::new("C:\\x\\rors"))),
+                rors_dep: rors_dependency(Some(Path::new("C:\\x\\rors")), Database::Sqlite),
+                rors_dev_dep: String::new(),
+                database: Database::Sqlite,
             },
         )
         .unwrap()
@@ -256,16 +333,26 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 16);
+        assert_eq!(changes.len(), 17);
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"loja\""));
-        assert!(cargo.contains("rors = { path = \"C:/x/rors\" }"));
+        assert!(cargo.contains("rors = { path = \"C:/x/rors\", features = [\"sqlite\"] }"));
         assert!(fs::read_to_string(dir.join("src/main.rs")).unwrap().contains("loja::app()"));
         assert!(fs::read_to_string(dir.join("rors.toml")).unwrap().contains("preset = \"fullstack\""));
         assert_eq!(crate_name(&dir).unwrap(), "loja");
         for change in &changes {
             let content = fs::read_to_string(dir.join(&change.path)).unwrap();
-            for marker in ["__NAME__", "__TITLE__", "__PRESET__", "__VERSION__", "__RORS_DEP__", "__SLICE__"] {
+            for marker in [
+                "__NAME__",
+                "__TITLE__",
+                "__PRESET__",
+                "__VERSION__",
+                "__RORS_DEP__",
+                "__SLICE__",
+                "__DB_ROWS__",
+                "__DB_LINES__",
+                "__RORS_DEV_DEP__",
+            ] {
                 assert!(!content.contains(marker), "{marker} não substituído em {}", change.path.display());
             }
         }
@@ -274,7 +361,13 @@ mod tests {
     #[test]
     fn new_project_refuses_bad_input() {
         let tmp = tempfile::tempdir().unwrap();
-        let opts = |name, preset| NewProject { name, preset, rors_dep: rors_dependency(None) };
+        let opts = |name, preset| NewProject {
+            name,
+            preset,
+            rors_dep: rors_dependency(None, Database::None),
+            rors_dev_dep: String::new(),
+            database: Database::None,
+        };
         assert!(new_project(&tmp.path().join("a"), &opts("9x", "api")).is_err());
         assert!(new_project(&tmp.path().join("b"), &opts("loja", "inexistente")).is_err());
         assert!(new_project(&tmp.path().join("c"), &opts("test", "api")).is_err());
@@ -287,7 +380,14 @@ mod tests {
     fn names_are_normalized_to_snake_case() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("minha-loja");
-        new_project(&dir, &NewProject { name: "Minha-Loja", preset: "api", rors_dep: rors_dependency(None) }).unwrap();
+        let opts = NewProject {
+            name: "Minha-Loja",
+            preset: "api",
+            rors_dep: rors_dependency(None, Database::None),
+            rors_dev_dep: String::new(),
+            database: Database::None,
+        };
+        new_project(&dir, &opts).unwrap();
         assert_eq!(crate_name(&dir).unwrap(), "minha_loja");
     }
 
