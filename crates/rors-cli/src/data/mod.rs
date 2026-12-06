@@ -1,0 +1,514 @@
+//! Geradores da camada de dados (ADR 0007): `generate migration`, `model` e `resource`.
+//!
+//! Cada gerador monta um [`Plan`] com todos os arquivos a criar e alterar, conferindo os
+//! conflitos antes; só então [`Plan::apply`] escreve. Um erro não deixa o projeto pela metade.
+
+mod fields;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use heck::{ToKebabCase, ToSnakeCase};
+
+pub use fields::{
+    Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,
+};
+
+use crate::generate::Change;
+
+const MIGRATIONS_DIR: &str = "db/migrations";
+const MIGRATIONS_MOD: &str = "db/migrations/mod.rs";
+const FEATURES_MOD: &str = "src/features/mod.rs";
+
+/// Arquivos a criar e alterar, com o conteúdo final de cada um.
+#[derive(Debug, Default)]
+pub struct Plan {
+    files: BTreeMap<String, Planned>,
+    order: Vec<String>,
+}
+
+#[derive(Debug)]
+struct Planned {
+    content: String,
+    create: bool,
+}
+
+impl Plan {
+    /// Conteúdo atual: o já planejado, senão o do disco.
+    fn current(&self, root: &Path, rel: &str) -> Result<Option<String>> {
+        if let Some(planned) = self.files.get(rel) {
+            return Ok(Some(planned.content.clone()));
+        }
+        let path = root.join(rel);
+        if path.exists() {
+            return fs::read_to_string(&path).map(Some).with_context(|| format!("lendo {}", path.display()));
+        }
+        Ok(None)
+    }
+
+    fn create(&mut self, root: &Path, rel: &str, content: String) -> Result<()> {
+        if self.files.contains_key(rel) || root.join(rel).exists() {
+            bail!("{rel} já existe; nada foi alterado");
+        }
+        self.order.push(rel.to_owned());
+        self.files.insert(rel.to_owned(), Planned { content, create: true });
+        Ok(())
+    }
+
+    /// Grava `content` em `rel`, criando o arquivo se ainda não existir.
+    fn put(&mut self, root: &Path, rel: &str, content: String) {
+        if let Some(planned) = self.files.get_mut(rel) {
+            planned.content = content;
+            return;
+        }
+        let create = !root.join(rel).exists();
+        self.order.push(rel.to_owned());
+        self.files.insert(rel.to_owned(), Planned { content, create });
+    }
+
+    /// Escreve tudo (ou, em `dry_run`, só devolve o que seria escrito).
+    pub fn apply(self, root: &Path, dry_run: bool) -> Result<Vec<Change>> {
+        let mut changes = Vec::new();
+        let mut files = self.files;
+        for rel in self.order {
+            let Some(planned) = files.remove(&rel) else { continue };
+            if !dry_run {
+                let path = root.join(&rel);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).with_context(|| format!("criando {}", parent.display()))?;
+                }
+                fs::write(&path, &planned.content).with_context(|| format!("escrevendo {}", path.display()))?;
+            }
+            changes.push(Change { action: if planned.create { "create" } else { "update" }, path: PathBuf::from(rel) });
+        }
+        Ok(changes)
+    }
+
+    #[cfg(test)]
+    fn content(&self, rel: &str) -> Option<&str> {
+        self.files.get(rel).map(|p| p.content.as_str())
+    }
+}
+
+/// O projeto tem banco (`db/migrations/mod.rs`)?
+fn require_database(root: &Path) -> Result<()> {
+    if !root.join(MIGRATIONS_MOD).is_file() {
+        bail!(
+            "este projeto não tem banco ({MIGRATIONS_MOD} não existe). Projetos novos já vêm com SQLite \
+             (`rors new <nome>`); para ligar o banco num projeto existente, siga a seção \
+             \"Banco em projeto existente\" do docs/07-cli.md do Rust on Rails"
+        );
+    }
+    Ok(())
+}
+
+// -------------------------------------------------------------------------------------------
+// Migrations
+// -------------------------------------------------------------------------------------------
+
+/// Migrations existentes: (segundos do carimbo, nome sem carimbo).
+fn existing_migrations(root: &Path) -> Result<Vec<(u64, String)>> {
+    let dir = root.join(MIGRATIONS_DIR);
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&dir).with_context(|| format!("lendo {}", dir.display()))? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix('m').and_then(|n| n.strip_suffix(".rs")) else { continue };
+        if rest.as_bytes().get(14) != Some(&b'_') {
+            continue;
+        }
+        let (Some(stamp), Some(label)) = (rest.get(..14), rest.get(15..)) else { continue };
+        if let Some(secs) = parse_stamp(stamp) {
+            found.push((secs, label.to_owned()));
+        }
+    }
+    Ok(found)
+}
+
+/// Planeja o arquivo da migration e o registro no `mod.rs`. Devolve o nome do módulo.
+fn plan_migration(plan: &mut Plan, root: &Path, label: &str, body: &str, doc: &str, now: u64) -> Result<String> {
+    let existing = existing_migrations(root)?;
+    if existing.iter().any(|(_, l)| l == label) {
+        bail!("já existe uma migration `{label}` em {MIGRATIONS_DIR}; escolha outro nome");
+    }
+    let stamp = next_stamp(now, existing.iter().map(|(s, _)| *s));
+    let module = format!("m{stamp}_{label}");
+    plan.create(root, &format!("{MIGRATIONS_DIR}/{module}.rs"), render::migration(&stamp, label, body, doc))?;
+    let current = plan.current(root, MIGRATIONS_MOD)?.unwrap_or_default();
+    plan.put(root, MIGRATIONS_MOD, append_line(&current, &format!("mod {module};"), "mod "));
+    Ok(module)
+}
+
+/// `rors generate migration <NomeEmCamel> [campos…]`.
+pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<Plan> {
+    require_database(root)?;
+    fields::check_camel("nome de migration", name)?;
+    let label = name.to_snake_case();
+    if fields::is_keyword(&label) {
+        bail!(
+            "a migration `{name}` viraria a função `{label}`, palavra reservada do Rust; escolha um nome mais descritivo"
+        );
+    }
+    let (body, doc) = migration_body(name, args)?;
+    let mut plan = Plan::default();
+    plan_migration(&mut plan, root, &label, &body, &doc, now)?;
+    Ok(plan)
+}
+
+/// Corpo da migration conforme o nome (ADR 0007, item 6), e o comentário de documentação.
+fn migration_body(name: &str, args: &[String]) -> Result<(String, String)> {
+    if let Some(table) = after_prefix(name, "AddIndexTo") {
+        let table = table.to_snake_case();
+        let (columns, unique) = parse_columns(args)?;
+        if columns.is_empty() {
+            bail!("informe as colunas do índice: `rors g migration {name} coluna [outra…]`");
+        }
+        let list = columns.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+        let method = if unique { "add_unique_index" } else { "add_index" };
+        return Ok((format!("    m.{method}(\"{table}\", &[{list}]);\n"), format!("Índice em `{table}`.")));
+    }
+    if let Some(table) = after_prefix(name, "Create") {
+        let table = table.to_snake_case();
+        let fields = parse_fields(args)?;
+        return Ok((render::create_table(&table, &fields), format!("Tabela `{table}`.")));
+    }
+    if let Some((columns, table)) = split_camel(name, "Add", "To") {
+        let fields = parse_fields(args)?;
+        if fields.is_empty() {
+            bail!("informe as colunas: `rors g migration {name} {}:string:null`", columns.to_snake_case());
+        }
+        if let Some(field) = fields.iter().find(|f| !f.nullable) {
+            bail!(
+                "a coluna `{}` precisa de `:null` (`{}:…:null`): o SQLite recusa adicionar coluna NOT NULL sem valor \
+                 padrão, e `default=` ainda não está disponível. Preencha os valores e torne-a obrigatória depois",
+                field.column(),
+                field.name
+            );
+        }
+        let table = table.to_snake_case();
+        return Ok((render::add_columns(&table, &fields), format!("Colunas novas em `{table}`.")));
+    }
+    if let Some((_, table)) = split_camel(name, "Remove", "From") {
+        let table = table.to_snake_case();
+        let (columns, _) = parse_columns(args)?;
+        if columns.is_empty() {
+            bail!("informe as colunas a remover: `rors g migration {name} coluna [outra…]`");
+        }
+        let body: String = columns.iter().map(|c| format!("    m.drop_column(\"{table}\", \"{c}\");\n")).collect();
+        return Ok((body, format!("Remove colunas de `{table}`. **Irreversível**: os dados das colunas se perdem.")));
+    }
+    if !args.is_empty() {
+        bail!(
+            "o nome `{name}` não segue nenhum padrão (CreateX, AddXToY, RemoveXFromY, AddIndexToY), então os campos \
+             não teriam onde entrar; gere a migration sem campos e escreva o corpo"
+        );
+    }
+    Ok((render::EMPTY_MIGRATION_BODY.to_owned(), "Descreva aqui o que esta migration muda.".to_owned()))
+}
+
+/// O resto do nome depois de `prefix`, se começar com maiúscula (`CreateProducts` → `Products`;
+/// `CreatedAtBackfill` não segue o padrão).
+fn after_prefix<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    name.strip_prefix(prefix).filter(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// `AddSkuToProducts` com ("Add", "To") → ("Sku", "Products"). Divide no último `To` seguido de
+/// maiúscula, para que `AddTokenToUsers` dê ("Token", "Users").
+fn split_camel<'a>(name: &'a str, prefix: &str, sep: &str) -> Option<(&'a str, &'a str)> {
+    let rest = after_prefix(name, prefix)?;
+    let at = rest
+        .match_indices(sep)
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            i > 0 && rest.get(i + sep.len()..).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_uppercase()))
+        })
+        .last()?;
+    Some((rest.get(..at)?, rest.get(at + sep.len()..)?))
+}
+
+// -------------------------------------------------------------------------------------------
+// Model e resource
+// -------------------------------------------------------------------------------------------
+
+/// Opções de `generate model` e `generate resource`.
+#[derive(Debug, Clone)]
+pub struct DataOpts<'a> {
+    pub record: &'a str,
+    pub fields: &'a [String],
+    pub slice: Option<&'a str>,
+    pub crate_name: &'a str,
+}
+
+/// Nomes derivados do Record (ADR 0007, item 5).
+#[derive(Debug, Clone)]
+pub struct Names {
+    pub record: String,
+    pub var: String,
+    pub table: String,
+    pub path: String,
+    pub slice: String,
+}
+
+impl Names {
+    fn new(record: &str, slice: Option<&str>) -> Result<Self> {
+        check_record_name(record)?;
+        let table = table_name(record);
+        let slice = slice.map_or_else(|| table.clone(), str::to_owned);
+        crate::generate::validate_ident("nome de fatia", &slice)?;
+        Ok(Self { record: record.to_owned(), var: record.to_snake_case(), path: table.to_kebab_case(), table, slice })
+    }
+}
+
+/// Fatias e Records existentes: procura `pub struct <Nome>` em `src/features/*/records.rs`.
+fn find_record(root: &Path, record: &str) -> Result<Option<String>> {
+    let features = root.join("src/features");
+    let Ok(dirs) = fs::read_dir(&features) else { return Ok(None) };
+    let mut slices: Vec<String> = Vec::new();
+    for entry in dirs {
+        let entry = entry?;
+        if entry.path().join("records.rs").is_file() {
+            slices.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    slices.sort();
+    for slice in slices {
+        let content = fs::read_to_string(features.join(&slice).join("records.rs"))?;
+        if declares_struct(&content, record) {
+            return Ok(Some(slice));
+        }
+    }
+    Ok(None)
+}
+
+fn declares_struct(content: &str, name: &str) -> bool {
+    content.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("pub struct ")
+            .and_then(|rest| rest.strip_prefix(name))
+            .is_some_and(|after| after.is_empty() || after.starts_with([' ', '{', '<', '(', ';']))
+    })
+}
+
+/// O teste gerado vai em `tests/<tabela>.rs`.
+fn plan_test(plan: &mut Plan, root: &Path, names: &Names, content: String) -> Result<()> {
+    let rel = format!("tests/{}.rs", names.table);
+    if root.join(&rel).exists() {
+        bail!(
+            "{rel} já existe (talvez criado por `rors g slice {}`) e o teste gerado iria nele; apague-o ou \
+             renomeie-o e rode o gerador de novo. Nada foi alterado",
+            names.table
+        );
+    }
+    plan.create(root, &rel, content)
+}
+
+/// `generate model`: migration, Record, changeset e teste de persistência.
+pub fn model(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
+    let (mut plan, names, fields) = plan_record(root, opts, now, "model")?;
+    plan_test(&mut plan, root, &names, render::model_test(&names, &fields, opts.crate_name))?;
+    Ok(plan)
+}
+
+/// `generate resource`: o mesmo do `model`, mais as cinco actions JSON e o teste HTTP.
+pub fn resource(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
+    let (mut plan, names, fields) = plan_record(root, opts, now, "resource")?;
+    let actions_rel = format!("src/features/{}/actions.rs", names.slice);
+    let current = plan.current(root, &actions_rel)?;
+    if let Some(existing) = &current {
+        for route in ["index", "show", "create", "update", "delete"] {
+            if existing.contains(&format!("name = \"{}.{route}\"", names.table)) {
+                bail!("a rota `{}.{route}` já existe em {actions_rel}; use `--in <outra_fatia>`", names.table);
+            }
+        }
+        for function in render::action_functions(&names) {
+            if existing.contains(&format!("fn {function}(")) {
+                bail!("a função `{function}` já existe em {actions_rel}");
+            }
+        }
+        if declares_struct(existing, &render::page_struct(&names)) {
+            bail!("o struct `{}` já existe em {actions_rel}", render::page_struct(&names));
+        }
+    }
+    let mut content = merge(current.as_deref(), &render::action_imports(&names), &render::actions(&names));
+    if current.is_none() {
+        content = format!("{}\n{content}", render::PUBLIC_ROUTES_NOTE);
+    }
+    plan.put(root, &actions_rel, content);
+    let mod_rel = format!("src/features/{}/mod.rs", names.slice);
+    let module = plan.current(root, &mod_rel)?.unwrap_or_default();
+    if !module.lines().any(|l| matches!(l.trim(), "mod actions;" | "pub mod actions;")) {
+        plan.put(root, &mod_rel, append_line(&module, "mod actions;", "mod "));
+    }
+    plan_test(&mut plan, root, &names, render::resource_test(&names, &fields, opts.crate_name))?;
+    Ok(plan)
+}
+
+/// Parte comum: migration `create_<tabela>`, Record e changeset em `records.rs`, `mod.rs` da
+/// fatia e `src/features/mod.rs`.
+fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Result<(Plan, Names, Vec<Field>)> {
+    require_database(root)?;
+    if !root.join(FEATURES_MOD).is_file() {
+        bail!("{FEATURES_MOD} não encontrado: execute dentro de um projeto RoRs");
+    }
+    let names = Names::new(opts.record, opts.slice)?;
+    let fields = parse_fields(opts.fields)?;
+    if fields.is_empty() {
+        bail!("informe ao menos um campo: `rors g {command} {} name:string`", names.record);
+    }
+    if let Some(slice) = find_record(root, &names.record)? {
+        bail!("o Record `{}` já existe em src/features/{slice}/records.rs", names.record);
+    }
+    // Alvos das referências: precisam existir (ADR 0007, item 4).
+    let mut imports = Vec::new();
+    for field in &fields {
+        if let Kind::References { target, .. } = &field.kind {
+            match find_record(root, target)? {
+                Some(slice) if slice == names.slice => {}
+                Some(slice) => {
+                    imports.push(format!("use crate::features::{slice}::{{{target}, {target}Id}};"));
+                }
+                None => bail!(
+                    "o Record `{target}` (de `{}:references`) não existe em src/features/*/records.rs; gere-o antes \
+                     com `rors g {command} {target} ...`",
+                    field.name
+                ),
+            }
+        }
+    }
+
+    let mut plan = Plan::default();
+    let body = render::create_table(&names.table, &fields);
+    let doc = format!("Tabela `{}` do Record `{}` (gerada por `rors generate {command}`).", names.table, names.record);
+    plan_migration(&mut plan, root, &format!("create_{}", names.table), &body, &doc, now)?;
+
+    let records_rel = format!("src/features/{}/records.rs", names.slice);
+    let current = plan.current(root, &records_rel)?;
+    let mut needed = render::record_imports(&fields);
+    needed.extend(imports);
+    plan.put(root, &records_rel, merge(current.as_deref(), &needed, &render::record(&names, &fields, command)));
+
+    let mod_rel = format!("src/features/{}/mod.rs", names.slice);
+    let mut module = plan.current(root, &mod_rel)?.unwrap_or_else(|| render::slice_mod(&names.slice, command));
+    if !module.lines().any(|l| matches!(l.trim(), "mod records;" | "pub mod records;")) {
+        module = append_line(&module, "mod records;", "mod ");
+    }
+    // como no examples/hello: o módulo de colunas fica dentro da fatia
+    let export = format!("pub use records::{{{0}, {0}Form, {0}Id}};", names.record);
+    module = append_line(&module, &export, "pub use ");
+    plan.put(root, &mod_rel, module);
+
+    let features = plan.current(root, FEATURES_MOD)?.unwrap_or_default();
+    let line = format!("pub mod {};", names.slice);
+    if !features.lines().any(|l| l.trim() == line) {
+        plan.put(root, FEATURES_MOD, append_line(&features, &line, "pub mod "));
+    }
+    Ok((plan, names, fields))
+}
+
+/// Instruções de nível zero que começam com `group`: (primeira linha, incluindo atributos e
+/// docs colados acima; linha do `group`; última linha, a que fecha com `;`).
+fn statements(lines: &[&str], group: &str) -> Vec<(usize, usize, usize)> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines.get(i).is_some_and(|l| l.starts_with(group)) {
+            let mut start = i;
+            while start > 0 && lines.get(start - 1).is_some_and(|l| l.starts_with("#[") || l.starts_with("///")) {
+                start -= 1;
+            }
+            let mut end = i;
+            while end + 1 < lines.len() && !lines.get(end).is_some_and(|l| l.trim_end().ends_with(';')) {
+                end += 1;
+            }
+            found.push((start, i, end));
+            i = end;
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Insere `line` no grupo de instruções que começam com `group` (`mod `, `pub use `…), em
+/// ordem alfabética, como o `rustfmt` deixaria. Sem o grupo, acrescenta no fim após uma linha
+/// em branco.
+pub(crate) fn append_line(content: &str, line: &str, group: &str) -> String {
+    let trimmed = content.trim_end();
+    if trimmed.is_empty() {
+        return format!("{line}\n");
+    }
+    let mut lines: Vec<&str> = trimmed.lines().collect();
+    let groups = statements(&lines, group);
+    let before = groups.iter().find(|(_, head, _)| lines.get(*head).is_some_and(|l| *l > line));
+    match (before, groups.last()) {
+        (Some(&(start, _, _)), _) => lines.insert(start, line),
+        (None, Some(&(_, _, end))) => lines.insert(end + 1, line),
+        (None, None) => return format!("{trimmed}\n\n{line}\n"),
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Junta código novo a um arquivo: só os `use` (e os nomes) que faltam, depois dos existentes,
+/// e o código no fim. Sem arquivo, cria com os `use` e o código.
+fn merge(current: Option<&str>, imports: &[String], code: &str) -> String {
+    let Some(current) = current else {
+        let local = |i: &&String| i.starts_with("use crate::") || i.starts_with("use super::");
+        let external: Vec<&str> = imports.iter().filter(|i| !local(i)).map(String::as_str).collect();
+        let internal: Vec<&str> = imports.iter().filter(local).map(String::as_str).collect();
+        let mut head = external.join("\n");
+        if !internal.is_empty() {
+            head = format!("{head}\n\n{}", internal.join("\n"));
+        }
+        return format!("{head}\n\n{code}");
+    };
+    let missing: Vec<String> = imports.iter().filter_map(|i| missing_import(current, i)).collect();
+    let mut lines: Vec<String> = current.trim_end().lines().map(str::to_owned).collect();
+    if !missing.is_empty() {
+        let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let at = statements(&borrowed, "use ").last().map_or_else(
+            || borrowed.iter().position(|l| !l.starts_with("//!") && !l.trim().is_empty()).unwrap_or(borrowed.len()),
+            |&(_, _, end)| end + 1,
+        );
+        for (offset, import) in missing.into_iter().enumerate() {
+            lines.insert(at + offset, import);
+        }
+    }
+    format!("{}\n\n{code}", lines.join("\n"))
+}
+
+/// O que falta de `import` em `content`: nada, a instrução inteira ou só os nomes ausentes
+/// (`use serde::Deserialize;` quando já há `use serde::Serialize;`).
+fn missing_import(content: &str, import: &str) -> Option<String> {
+    let spec = import.strip_prefix("use ")?.strip_suffix(';')?;
+    let lines: Vec<&str> = content.lines().collect();
+    let existing: Vec<String> = statements(&lines, "use ")
+        .iter()
+        .map(|&(_, head, end)| lines.get(head..=end).unwrap_or_default().join(" "))
+        .collect();
+    let (module, names) = match spec.split_once("::{") {
+        Some((module, names)) => (module, names.trim_end_matches('}')),
+        None => spec.rsplit_once("::")?,
+    };
+    let prefix = format!("use {module}::");
+    let from_module: Vec<&String> = existing.iter().filter(|s| s.starts_with(&prefix)).collect();
+    if names == "*" {
+        let glob = format!("{prefix}*");
+        return (!from_module.iter().any(|s| s.starts_with(&glob))).then(|| import.to_owned());
+    }
+    let absent: Vec<&str> = names
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .filter(|name| {
+            !from_module.iter().any(|s| s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == *name))
+        })
+        .collect();
+    match absent.as_slice() {
+        [] => None,
+        [one] => Some(format!("use {module}::{one};")),
+        many => Some(format!("use {module}::{{{}}};", many.join(", "))),
+    }
+}

@@ -1,0 +1,704 @@
+use std::fs;
+use std::path::Path;
+
+use super::*;
+use crate::generate::{Database, NewProject, new_project, rors_dependency};
+
+/// 2026-12-06 12:00:00 UTC.
+const NOW: u64 = 1_796_558_400;
+
+fn project(database: Database) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = NewProject {
+        name: "loja",
+        preset: "api",
+        rors_dep: rors_dependency(None, database),
+        rors_dev_dep: crate::generate::rors_dev_dependency(None, database),
+        database,
+    };
+    new_project(tmp.path(), &opts).unwrap();
+    tmp
+}
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn opts<'a>(record: &'a str, fields: &'a [String], slice: Option<&'a str>) -> DataOpts<'a> {
+    DataOpts { record, fields, slice, crate_name: "loja" }
+}
+
+fn read(root: &Path, rel: &str) -> String {
+    fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+fn err<T: std::fmt::Debug>(result: Result<T>) -> String {
+    format!("{:#}", result.unwrap_err())
+}
+
+// -------------------------------------------------------------------------------------------
+// Campos e nomes
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn fields_map_to_columns_and_rust_types() {
+    let fields = parse_fields(&args(&[
+        "name:string:uniq",
+        "bio:text:null",
+        "stock:integer:index",
+        "views:bigint",
+        "rating:float",
+        "active:boolean",
+        "born_on:date",
+        "seen_at:datetime:null",
+        "avatar:binary:null",
+        "category:references",
+        "main_brand:references:null",
+    ]))
+    .unwrap();
+    let shape: Vec<(String, String, String)> =
+        fields.iter().map(|f| (f.column(), f.rust_type(), f.column_call())).collect();
+    let expected = [
+        ("name", "String", "t.string(\"name\").unique()"),
+        ("bio", "Option<String>", "t.text(\"bio\").nullable()"),
+        ("stock", "i32", "t.integer(\"stock\")"),
+        ("views", "i64", "t.big_integer(\"views\")"),
+        ("rating", "f64", "t.float(\"rating\")"),
+        ("active", "bool", "t.boolean(\"active\")"),
+        ("born_on", "Date", "t.date(\"born_on\")"),
+        ("seen_at", "Option<Timestamp>", "t.timestamp(\"seen_at\").nullable()"),
+        ("avatar", "Option<Vec<u8>>", "t.binary(\"avatar\").nullable()"),
+        ("category_id", "CategoryId", "t.references(\"category_id\", \"categories\")"),
+        (
+            "main_brand_id",
+            "Option<MainBrandId>",
+            "t.references(\"main_brand_id\", \"main_brands\").nullable().on_delete(OnDelete::SetNull)",
+        ),
+    ];
+    let expected: Vec<(String, String, String)> =
+        expected.iter().map(|(a, b, c)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned())).collect();
+    assert_eq!(shape, expected);
+    let indexed: Vec<String> = fields.iter().filter(|f| f.needs_index()).map(Field::column).collect();
+    assert_eq!(indexed, ["stock", "category_id", "main_brand_id"]);
+}
+
+#[test]
+fn field_mistakes_say_how_to_fix_them() {
+    let cases = [
+        ("name", "sem tipo"),
+        ("name:strng", "use um de: string, text"),
+        ("price:decimal", "ainda não está disponível; por ora, use `integer` com centavos"),
+        ("price:decimal{12,2}", "ainda não está disponível"),
+        ("data:json", "use `text`"),
+        ("name:string:120", "o limite `120`"),
+        ("stock:integer:default=0", "`default=0`"),
+        ("name:string:unique", "modificador `unique` desconhecido"),
+        ("id:integer", "gerado automaticamente"),
+        ("created_at:datetime", "gerado automaticamente"),
+        ("type:string", "palavra reservada do Rust"),
+        ("Name:string", "snake_case"),
+        ("category_id:references", "use `category:references`"),
+        ("record:references", "nome reservado de associação"),
+    ];
+    for (field, expected) in cases {
+        let message = err(parse_fields(&args(&[field])));
+        assert!(message.contains(expected), "{field}: {message}");
+    }
+    assert!(err(parse_fields(&args(&["a:string", "a:text"]))).contains("mais de uma vez"));
+    assert!(err(parse_fields(&args(&["category:references", "category_id:integer"]))).contains("mais de uma vez"));
+}
+
+#[test]
+fn tables_follow_the_same_plural_as_the_associations() {
+    let cases = [
+        ("Product", "products"),
+        ("Category", "categories"),
+        ("Day", "days"),
+        ("Address", "addresses"),
+        ("Box", "boxes"),
+        ("Match", "matches"),
+        ("OrderItem", "order_items"),
+    ];
+    for (record, table) in cases {
+        assert_eq!(table_name(record), table);
+    }
+    assert!(err(check_record_name("product")).contains("CamelCase"));
+    assert!(err(check_record_name("Order_Item")).contains("CamelCase"));
+    assert!(err(check_record_name("Record")).contains("não pode se chamar"));
+    assert!(check_record_name("OrderItem").is_ok());
+}
+
+#[test]
+fn stamps_are_utc_and_always_increase() {
+    assert_eq!(fields::stamp(NOW), "20261206120000");
+    assert_eq!(fields::stamp(0), "19700101000000");
+    assert_eq!(fields::stamp(951_782_400), "20000229000000");
+    for secs in [0, 951_782_400, NOW, 4_102_444_799] {
+        assert_eq!(parse_stamp(&fields::stamp(secs)), Some(secs));
+    }
+    assert_eq!(parse_stamp("20261332120000"), None);
+    assert_eq!(parse_stamp("20260230120000"), None, "30 de fevereiro");
+    assert_eq!(parse_stamp("2026120612000"), None);
+    // a hora atual, ou a última existente mais um segundo
+    assert_eq!(next_stamp(NOW, []), "20261206120000");
+    assert_eq!(next_stamp(NOW, [NOW - 10]), "20261206120000");
+    assert_eq!(next_stamp(NOW, [NOW, NOW - 1]), "20261206120001");
+    assert_eq!(next_stamp(NOW, [NOW + 3600]), "20261206130001");
+}
+
+// -------------------------------------------------------------------------------------------
+// Projeto com banco
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn new_projects_come_with_a_database_unless_asked_not_to() {
+    let sqlite = project(Database::Sqlite);
+    let root = sqlite.path();
+    assert!(read(root, "Cargo.toml").contains("features = [\"sqlite\"]"));
+    assert!(read(root, "src/lib.rs").contains(".database()"));
+    assert!(read(root, "src/lib.rs").contains("mod migrations;"));
+    assert!(read(root, "db/migrations/mod.rs").contains("rors generate migration"));
+    assert!(read(root, "config/development.toml").contains("url = \"sqlite://db/development.sqlite3\""));
+    assert!(read(root, "config/test.toml").contains("url = \"sqlite::memory:\""));
+    assert!(!read(root, "config/production.toml").contains("[database]"), "produção usa RORS__DATABASE__URL");
+    assert!(read(root, ".gitignore").contains("/db/*.sqlite3*"));
+    assert!(read(root, "AGENTS.md").contains("rors generate resource"));
+
+    let postgres = project(Database::Postgres);
+    let root = postgres.path();
+    let cargo = read(root, "Cargo.toml");
+    let (deps, dev) = cargo.split_once("[dev-dependencies]").expect("seção de teste");
+    assert!(deps.contains("features = [\"postgres\"] }") && !deps.contains("\"sqlite\""), "{cargo}");
+    assert!(
+        dev.contains("rors = { version = ") && dev.contains("features = [\"sqlite\"] }"),
+        "SQLite só no teste: {cargo}"
+    );
+    assert!(read(root, "config/development.toml").contains("url = \"postgres://localhost/loja_development\""));
+    assert!(read(root, "config/test.toml").contains("url = \"sqlite::memory:\""), "testes isolados");
+
+    let none = project(Database::None);
+    let root = none.path();
+    assert!(!root.join("db").exists());
+    assert!(!read(root, "Cargo.toml").contains("\"sqlite\""));
+    assert!(!read(root, "src/lib.rs").contains("database"));
+    assert!(!read(root, "config/development.toml").contains("[database]"));
+    assert!(!read(root, "AGENTS.md").contains("rors generate resource"));
+    let message = err(model(root, &opts("Product", &args(&["name:string"]), None), NOW));
+    assert!(message.contains("não tem banco") && message.contains("rors new"), "{message}");
+}
+
+// -------------------------------------------------------------------------------------------
+// generate migration
+// -------------------------------------------------------------------------------------------
+
+fn migration_file(plan: &Plan, label: &str) -> String {
+    let rel = plan.files.keys().find(|k| k.ends_with(&format!("_{label}.rs"))).expect("migration planejada").clone();
+    plan.content(&rel).unwrap_or_default().to_owned()
+}
+
+#[test]
+fn migration_names_choose_the_body() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW);
+
+    let plan = make("CreateProducts", &["name:string:uniq", "category:references"]).unwrap();
+    let file = migration_file(&plan, "create_products");
+    assert!(file.contains("#[migration(\"20261206120000_create_products\")]"), "{file}");
+    assert!(file.contains("fn create_products(m: &mut Migration)"));
+    assert!(file.contains("        t.string(\"name\").unique();\n"));
+    assert!(file.contains("        t.references(\"category_id\", \"categories\");\n"));
+    assert!(file.contains("        t.timestamps();\n"));
+    assert!(file.contains("    m.add_index(\"products\", &[\"category_id\"]);\n"));
+    assert!(plan.content(MIGRATIONS_MOD).unwrap().ends_with("\n\nmod m20261206120000_create_products;\n"));
+
+    let file = migration_file(&make("AddSkuToProducts", &["sku:string:uniq:null"]).unwrap(), "add_sku_to_products");
+    assert!(file.contains("m.alter_table(\"products\", |t| {\n        t.string(\"sku\").nullable();\n"), "{file}");
+    assert!(file.contains("m.add_unique_index(\"products\", &[\"sku\"]);"), "o SQLite não adiciona coluna UNIQUE");
+    let file = migration_file(&make("AddOwnerToItems", &["owner:references:null"]).unwrap(), "add_owner_to_items");
+    assert!(file.contains("use rors::record::OnDelete;"), "{file}");
+
+    let file = migration_file(&make("AddTopicToUsers", &["topic:string:null"]).unwrap(), "add_topic_to_users");
+    assert!(file.contains("m.alter_table(\"users\""), "divide no último `To`: {file}");
+
+    let file = migration_file(&make("RemoveSkuFromProducts", &["sku:string"]).unwrap(), "remove_sku_from_products");
+    assert!(file.contains("m.drop_column(\"products\", \"sku\");") && file.contains("**Irreversível**"), "{file}");
+
+    let file = migration_file(&make("AddIndexToProducts", &["name", "slug:uniq"]).unwrap(), "add_index_to_products");
+    assert!(file.contains("m.add_unique_index(\"products\", &[\"name\", \"slug\"]);"), "{file}");
+
+    let file = migration_file(&make("BackfillSlugs", &[]).unwrap(), "backfill_slugs");
+    assert!(file.contains("let _ = m;"), "{file}");
+}
+
+#[test]
+fn migration_mistakes_are_refused_before_writing() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW);
+    assert!(err(make("create_products", &[])).contains("CamelCase"));
+    let message = err(make("AddSkuToProducts", &["sku:string"]));
+    assert!(message.contains("precisa de `:null`") && message.contains("SQLite"), "{message}");
+    assert!(err(make("AddSkuToProducts", &[])).contains("informe as colunas"));
+    assert!(err(make("AddIndexToProducts", &[])).contains("colunas do índice"));
+    assert!(err(make("BackfillSlugs", &["slug:string"])).contains("não segue nenhum padrão"));
+
+    make("CreateProducts", &["name:string"]).unwrap().apply(root, false).unwrap();
+    assert!(err(make("CreateProducts", &["name:string"])).contains("já existe uma migration `create_products`"));
+    // a próxima vem depois, mesmo gerada no mesmo segundo
+    let plan = make("AddSkuToProducts", &["sku:string:null"]).unwrap();
+    assert!(plan.files.contains_key("db/migrations/m20261206120001_add_sku_to_products.rs"));
+    let changes = plan.apply(root, false).unwrap();
+    let registered = read(root, MIGRATIONS_MOD);
+    assert!(
+        registered.ends_with("mod m20261206120000_create_products;\nmod m20261206120001_add_sku_to_products;\n"),
+        "{registered}"
+    );
+    assert_eq!(changes.iter().map(|c| c.action).collect::<Vec<_>>(), ["create", "update"]);
+}
+
+// -------------------------------------------------------------------------------------------
+// generate model
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn model_creates_the_migration_record_changeset_and_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string:uniq", "description:text:null", "nickname:string:null", "born_on:date"]);
+    let changes = model(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let paths: Vec<String> = changes.iter().map(|c| format!("{} {}", c.action, c.path.display())).collect();
+    assert_eq!(
+        paths,
+        [
+            "create db/migrations/m20261206120000_create_products.rs",
+            "update db/migrations/mod.rs",
+            "create src/features/products/records.rs",
+            "create src/features/products/mod.rs",
+            "update src/features/mod.rs",
+            "create tests/products.rs",
+        ]
+    );
+
+    let records = read(root, "src/features/products/records.rs");
+    assert!(
+        records.starts_with("use rors::prelude::*;\nuse rors::record::Date;\nuse serde::{Deserialize, Serialize};\n\n")
+    );
+    assert!(
+        records.contains("#[record(table = \"products\", timestamps)]\npub struct Product {\n    pub id: ProductId,\n")
+    );
+    assert!(
+        records.contains(
+            "    pub description: Option<String>,\n    pub nickname: Option<String>,\n    pub born_on: Date,\n"
+        )
+    );
+    assert!(records.contains("#[changeset(for = Product)]\n#[serde(deny_unknown_fields)]\npub struct ProductForm {"));
+    assert!(records.contains("    #[validate(not_blank, length(max = 255))]\n    pub name: String,\n"));
+    assert!(
+        records
+            .contains("    #[validate(length(max = 255))]\n    #[serde(default)]\n    pub nickname: Option<String>,\n")
+    );
+    assert!(records.contains("    #[serde(default)]\n    pub description: Option<String>,\n"));
+
+    let module = read(root, "src/features/products/mod.rs");
+    assert_eq!(
+        module,
+        "//! Fatia `products` (gerada por `rors generate model`).\n\nmod records;\n\n\
+         pub use records::{Product, ProductForm, ProductId};\n"
+    );
+    assert!(read(root, "src/features/mod.rs").ends_with("pub mod home;\npub mod products;\n"));
+
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("use loja::features::products::{Product, ProductForm};"));
+    assert!(test.contains("json!({ \"name\": \"Exemplo\", \"description\": \"Texto de exemplo\", \"nickname\": \"Exemplo\", \"born_on\": \"2026-01-15\" })"));
+    assert!(test.contains("async fn products_are_saved_found_and_deleted()"));
+    assert!(test.contains("fn blank_name_is_rejected()"));
+}
+
+#[test]
+fn references_import_the_target_or_ask_for_it_first() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let message = err(model(root, &opts("Product", &args(&["category:references"]), None), NOW));
+    assert!(message.contains("`Category`") && message.contains("rors g model Category"), "{message}");
+
+    model(root, &opts("Category", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let fields = args(&["name:string", "category:references", "parent_category:references:null"]);
+    let message = err(model(root, &opts("Product", &fields, None), NOW + 60));
+    assert!(message.contains("`ParentCategory`"), "{message}");
+
+    let fields = args(&["name:string", "category:references"]);
+    model(root, &opts("Product", &fields, None), NOW + 60).unwrap().apply(root, false).unwrap();
+    let records = read(root, "src/features/products/records.rs");
+    assert!(records.contains("use crate::features::categories::{Category, CategoryId};"), "{records}");
+    assert!(records.contains("#[record(table = \"products\", timestamps, belongs_to(Category))]"));
+    assert!(records.contains("    pub category_id: CategoryId,\n"));
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("async fn products_need_an_existing_category()"), "{test}");
+    assert!(!test.contains("are_saved_found_and_deleted"));
+}
+
+#[test]
+fn a_second_record_in_the_same_slice_reuses_its_files() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string"]), Some("catalog")), NOW).unwrap().apply(root, false).unwrap();
+    let fields = args(&["name:string", "category:references", "launched_on:date"]);
+    model(root, &opts("Product", &fields, Some("catalog")), NOW).unwrap().apply(root, false).unwrap();
+
+    let records = read(root, "src/features/catalog/records.rs");
+    assert_eq!(records.matches("use serde::{Deserialize, Serialize};").count(), 1, "{records}");
+    assert_eq!(records.matches("use rors::record::Date;").count(), 1, "o `use` que faltava entra");
+    assert!(!records.contains("use crate::features"), "o alvo está na mesma fatia");
+    assert!(records.contains("pub struct Category {") && records.contains("pub struct Product {"));
+    let module = read(root, "src/features/catalog/mod.rs");
+    assert!(module.contains(
+        "pub use records::{Category, CategoryForm, CategoryId};\npub use records::{Product, ProductForm, ProductId};\n"
+    ));
+    assert_eq!(read(root, "src/features/mod.rs").matches("pub mod catalog;").count(), 1);
+    let registered = read(root, MIGRATIONS_MOD);
+    assert!(
+        registered.contains("m20261206120000_create_categories;\nmod m20261206120001_create_products;"),
+        "{registered}"
+    );
+}
+
+#[test]
+fn a_refused_generation_writes_nothing_and_dry_run_never_writes() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(root.join("tests/products.rs"), "// do usuário\n").unwrap();
+    let before = read(root, MIGRATIONS_MOD);
+    let message = err(model(root, &opts("Product", &args(&["name:string"]), None), NOW));
+    assert!(message.contains("tests/products.rs já existe"), "{message}");
+    assert_eq!(read(root, MIGRATIONS_MOD), before);
+    assert!(!root.join("src/features/products").exists());
+    assert_eq!(fs::read_dir(root.join(MIGRATIONS_DIR)).unwrap().count(), 1, "só o mod.rs");
+    fs::remove_file(root.join("tests/products.rs")).unwrap();
+
+    let changes = model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, true).unwrap();
+    assert_eq!(changes.len(), 6);
+    assert!(!root.join("src/features/products").exists() && !root.join("tests/products.rs").exists());
+    assert_eq!(read(root, MIGRATIONS_MOD), before);
+
+    model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let message = err(model(root, &opts("Product", &args(&["name:string"]), Some("other")), NOW));
+    assert!(message.contains("o Record `Product` já existe em src/features/products/records.rs"), "{message}");
+    assert!(err(model(root, &opts("Tag", &[], None), NOW)).contains("informe ao menos um campo"));
+}
+
+// -------------------------------------------------------------------------------------------
+// generate resource
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn resource_adds_the_five_actions_and_the_http_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "price_cents:integer"]);
+    let changes = resource(root, &opts("OrderItem", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    assert!(changes.iter().any(|c| c.path == Path::new("src/features/order_items/actions.rs")));
+
+    let actions = read(root, "src/features/order_items/actions.rs");
+    assert!(actions.starts_with(
+        "//! Actions JSON geradas por `rors generate resource`.\n//!\n//! Atenção: estas rotas são públicas"
+    ));
+    assert!(actions.contains(
+        "\n\nuse rors::prelude::*;\nuse serde::Deserialize;\n\nuse super::records::{OrderItem, OrderItemForm, OrderItemId, order_items};\n"
+    ));
+    for expected in [
+        "pub struct OrderItemsPage {",
+        "#[action(GET \"/order-items\", name = \"order_items.index\")]",
+        "pub async fn list_order_items(
+    ctx: Ctx,
+    Query(params): Query<OrderItemsPage>,
+) -> Result<Json<Paginated<OrderItem>>> {",
+        ".order(order_items::id.asc())",
+        "#[action(GET \"/order-items/{id}\", name = \"order_items.show\")]",
+        "#[action(POST \"/order-items\", name = \"order_items.create\")]",
+        "    let order_item = OrderItem::create(form, &ctx.db()).await?;",
+        "#[action(PUT \"/order-items/{id}\", name = \"order_items.update\")]",
+        "pub async fn update_order_item(\n    ctx: Ctx,\n    Path(id): Path<OrderItemId>,\n    Json(form): Json<OrderItemForm>,\n) -> Result<Json<OrderItem>> {",
+        "#[action(DELETE \"/order-items/{id}\", name = \"order_items.delete\")]",
+    ] {
+        assert!(actions.contains(expected), "falta {expected}:\n{actions}");
+    }
+    let module = read(root, "src/features/order_items/mod.rs");
+    assert!(module.contains("\n\nmod actions;\nmod records;\n\npub use records::"), "{module}");
+
+    let test = read(root, "tests/order_items.rs");
+    assert!(test.contains("async fn order_items_are_created_listed_updated_and_deleted()"), "{test}");
+    assert!(test.contains("app.post_json(\"/order-items\", &valid())"));
+    assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"));
+}
+
+#[test]
+fn resource_refuses_routes_that_already_exist() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "products").unwrap();
+    let message = err(resource(root, &opts("Product", &args(&["name:string"]), None), NOW));
+    assert!(message.contains("a rota `products.index` já existe") && message.contains("--in"), "{message}");
+    assert!(!root.join("src/features/products/records.rs").exists(), "nada foi escrito");
+
+    // o teste da fatia ocupa tests/products.rs: sem ele, outra fatia recebe o recurso
+    fs::remove_file(root.join("tests/products.rs")).unwrap();
+    resource(root, &opts("Product", &args(&["name:string"]), Some("shop")), NOW).unwrap().apply(root, false).unwrap();
+    assert!(read(root, "src/features/shop/actions.rs").contains("fn list_products("));
+}
+
+#[test]
+fn imports_already_present_are_not_repeated() {
+    let current = "//! Fatia.\n\nuse rors::prelude::*;\nuse serde::{Deserialize, Serialize};\n\nfn x() {}\n";
+    let merged = merge(
+        Some(current),
+        &[
+            "use rors::prelude::*;".to_owned(),
+            "use serde::Deserialize;".to_owned(),
+            "use rors::record::Date;".to_owned(),
+        ],
+        "fn y() {}\n",
+    );
+    assert_eq!(
+        merged,
+        "//! Fatia.\n\nuse rors::prelude::*;\nuse serde::{Deserialize, Serialize};\nuse rors::record::Date;\n\nfn x() {}\n\nfn y() {}\n"
+    );
+    let records = "use super::records::{A, AForm};\n";
+    assert_eq!(missing_import(records, "use super::records::{A, AForm};"), None);
+    assert_eq!(
+        missing_import("use super::records::{A};\n", "use super::records::{A, AForm};").as_deref(),
+        Some("use super::records::AForm;")
+    );
+    assert_eq!(missing_import("use serde_json::Value;\n", "use serde::Value;").as_deref(), Some("use serde::Value;"));
+    // só os nomes que faltam: repetir `Serialize` seria E0252
+    assert_eq!(
+        missing_import("use serde::Serialize;\n", "use serde::{Deserialize, Serialize};").as_deref(),
+        Some("use serde::Deserialize;")
+    );
+    assert_eq!(missing_import("use rors::prelude::*; // tudo\n", "use rors::prelude::*;"), None);
+    // `use` em várias linhas (como o rustfmt quebra os longos)
+    let multi = "use super::records::{\n    LongRecordName, LongRecordNameForm,\n};\n";
+    assert_eq!(missing_import(multi, "use super::records::{LongRecordName, LongRecordNameForm};"), None);
+    let merged = merge(Some(multi), &["use serde::Deserialize;".to_owned()], "fn y() {}\n");
+    assert!(
+        merged.starts_with(
+            "use super::records::{\n    LongRecordName, LongRecordNameForm,\n};\nuse serde::Deserialize;\n"
+        ),
+        "{merged}"
+    );
+}
+
+#[test]
+fn lines_join_their_group_in_order() {
+    let module = "//! Fatia.\n\nmod records;\n\npub use records::{B, BForm, BId, bs};\n";
+    assert_eq!(
+        append_line(module, "mod actions;", "mod "),
+        "//! Fatia.\n\nmod actions;\nmod records;\n\npub use records::{B, BForm, BId, bs};\n"
+    );
+    assert_eq!(
+        append_line(module, "pub use records::{A, AForm, AId, a_s};", "pub use "),
+        "//! Fatia.\n\nmod records;\n\npub use records::{A, AForm, AId, a_s};\npub use records::{B, BForm, BId, bs};\n"
+    );
+    assert_eq!(append_line("//! Doc.\n", "mod m1;", "mod "), "//! Doc.\n\nmod m1;\n");
+    // atributos e docs acompanham o `mod` deles
+    assert_eq!(
+        append_line("mod a;\n#[cfg(test)]\nmod tests;\n", "mod records;", "mod "),
+        "mod a;\nmod records;\n#[cfg(test)]\nmod tests;\n"
+    );
+    // nunca dentro de um `pub use` em várias linhas
+    assert_eq!(
+        append_line("pub use records::{\n    A, B,\n};\n", "pub use records::{C, D};", "pub use "),
+        "pub use records::{\n    A, B,\n};\npub use records::{C, D};\n"
+    );
+    assert_eq!(append_line("", "pub mod a;", "pub mod "), "pub mod a;\n");
+    assert_eq!(
+        append_line("pub mod home;\npub mod x;\n", "pub mod catalog;", "pub mod "),
+        "pub mod catalog;\npub mod home;\npub mod x;\n"
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// Achados das revisões
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn names_that_would_not_compile_are_refused() {
+    for record in ["Type", "Match", "Box", "Option", "Value"] {
+        assert!(check_record_name(record).is_err(), "{record}");
+    }
+    assert!(err(check_record_name("Type")).contains("variável `type`"));
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(model(root, &opts("Product", &args(&["name:string"]), Some("type")), NOW)).contains("reservado"));
+    assert!(err(migration(root, "Match", &[], NOW)).contains("palavra reservada"));
+    // o prefixo só vale seguido de maiúscula
+    let file = migration_file(&migration(root, "CreatedAtBackfill", &[], NOW).unwrap(), "created_at_backfill");
+    assert!(file.contains("let _ = m;"), "{file}");
+    assert!(split_camel("AddressToCheck", "Add", "To").is_none());
+}
+
+#[test]
+fn secrets_are_never_generated_into_json_records() {
+    for field in
+        ["password:string", "password_digest:string", "api_token:string", "client_secret:text", "stripe_api_key:string"]
+    {
+        let message = err(parse_fields(&args(&[field])));
+        assert!(message.contains("parece um segredo") && message.contains("skip_serializing"), "{field}: {message}");
+    }
+    assert!(parse_fields(&args(&["tokenizer:string", "spinner:boolean", "description:text"])).is_ok());
+}
+
+#[test]
+fn sample_json_covers_every_kind() {
+    let fields = parse_fields(&args(&[
+        "a:string",
+        "b:text",
+        "c:integer",
+        "d:bigint",
+        "e:float",
+        "f:boolean",
+        "g:date",
+        "h:datetime",
+        "i:binary",
+        "category:references",
+        "brand:references:null",
+    ]))
+    .unwrap();
+    let samples: Vec<String> = fields.iter().map(Field::sample_json).collect();
+    assert_eq!(
+        samples,
+        [
+            "\"Exemplo\"",
+            "\"Texto de exemplo\"",
+            "1",
+            "1",
+            "1.5",
+            "true",
+            "\"2026-01-15\"",
+            "\"2026-01-15T10:00:00Z\"",
+            "[1, 2, 3]",
+            "999",
+            "null"
+        ]
+    );
+    for sample in &samples {
+        assert!(serde_json::from_str::<serde_json::Value>(sample).is_ok(), "{sample}");
+    }
+}
+
+#[test]
+fn resource_with_a_required_reference_tests_the_refusal() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    resource(root, &opts("Product", &args(&["name:string", "category:references"]), None), NOW)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    let test = read(root, "tests/products.rs");
+    for expected in [
+        "async fn products_need_an_existing_category()",
+        "\"category_id\": 999",
+        "StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY",
+        "Some(\"RORS-DB-012\")",
+    ] {
+        assert!(test.contains(expected), "falta {expected}:\n{test}");
+    }
+    assert!(!test.contains("are_created_listed_updated_and_deleted"));
+}
+
+#[test]
+fn resource_in_a_slice_with_actions_keeps_them() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "shop").unwrap();
+    resource(root, &opts("Product", &args(&["name:string"]), Some("shop")), NOW).unwrap().apply(root, false).unwrap();
+    let actions = read(root, "src/features/shop/actions.rs");
+    assert!(actions.contains("name = \"shop.index\"") && actions.contains("fn list_products("), "{actions}");
+    assert_eq!(actions.matches("use rors::prelude::*;").count(), 1);
+    assert!(actions.contains("use super::records::{Product, ProductForm, ProductId, products};"));
+    assert!(!actions.contains("rotas são públicas"), "o aviso vai só num actions.rs novo (a saída da CLI avisa)");
+    let module = read(root, "src/features/shop/mod.rs");
+    assert_eq!(module.matches("mod actions;").count(), 1, "{module}");
+    assert!(read(root, "tests/shop.rs").contains("shop_index_responds"));
+}
+
+#[test]
+fn resource_refuses_existing_functions_and_page_structs() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "shop").unwrap();
+    let actions = root.join("src/features/shop/actions.rs");
+    let original = fs::read_to_string(&actions).unwrap();
+    fs::write(&actions, format!("{original}\npub async fn list_products() {{}}\n")).unwrap();
+    let message = err(resource(root, &opts("Product", &args(&["name:string"]), Some("shop")), NOW));
+    assert!(message.contains("a função `list_products` já existe"), "{message}");
+    fs::write(&actions, format!("{original}\npub struct ProductsPage;\n")).unwrap();
+    let message = err(resource(root, &opts("Product", &args(&["name:string"]), Some("shop")), NOW));
+    assert!(message.contains("o struct `ProductsPage` já existe"), "{message}");
+    assert!(!root.join("src/features/shop/records.rs").exists(), "nada foi escrito");
+}
+
+#[test]
+fn a_slice_test_file_in_the_way_is_explained() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "products").unwrap();
+    let message = err(model(root, &opts("Product", &args(&["name:string"]), Some("catalog")), NOW));
+    assert!(message.contains("tests/products.rs já existe") && message.contains("rors g slice products"), "{message}");
+}
+
+#[test]
+fn struct_names_match_whole_words_only() {
+    assert!(!declares_struct("pub struct ProductForm {", "Product"));
+    assert!(!declares_struct("pub struct ProductsPage {", "Product"));
+    assert!(declares_struct("pub struct Product {", "Product"));
+    assert!(declares_struct("pub struct Product<'a> {", "Product"));
+    assert!(declares_struct("    pub struct Product;", "Product"));
+}
+
+#[test]
+fn rors_dependency_covers_every_database() {
+    let version = env!("CARGO_PKG_VERSION");
+    let path = Some(Path::new("C:\\x\\rors"));
+    assert_eq!(rors_dependency(None, Database::None), format!("rors = \"{version}\""));
+    assert_eq!(rors_dependency(path, Database::None), "rors = { path = \"C:/x/rors\" }");
+    assert_eq!(
+        rors_dependency(None, Database::Sqlite),
+        format!("rors = {{ version = \"{version}\", features = [\"sqlite\"] }}")
+    );
+    assert_eq!(rors_dependency(path, Database::Postgres), "rors = { path = \"C:/x/rors\", features = [\"postgres\"] }");
+    assert_eq!(crate::generate::rors_dev_dependency(path, Database::Sqlite), "");
+    assert_eq!(
+        crate::generate::rors_dev_dependency(path, Database::Postgres),
+        "rors = { path = \"C:/x/rors\", features = [\"sqlite\"] }\n"
+    );
+    assert!(err(Database::parse("mysql")).contains("sqlite, postgres, none"));
+}
+
+#[test]
+fn invalid_slices_and_column_migrations_are_refused() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    for slice in ["Loja-X", "../x", "a/b"] {
+        assert!(
+            err(model(root, &opts("Product", &args(&["name:string"]), Some(slice)), NOW)).contains("nome de fatia")
+        );
+    }
+    assert!(!root.join("src/features/products").exists());
+    let file = migration_file(
+        &migration(root, "AddOwnerToItems", &args(&["owner:references:null", "note:string:null:index"]), NOW).unwrap(),
+        "add_owner_to_items",
+    );
+    assert!(
+        file.contains("m.add_index(\"items\", &[\"owner_id\"]);")
+            && file.contains("m.add_index(\"items\", &[\"note\"]);")
+    );
+    assert!(!file.contains("add_unique_index"), "{file}");
+    assert!(err(migration(root, "RemoveSkuFromProducts", &[], NOW)).contains("informe as colunas a remover"));
+    // nomes de arquivo fora do padrão não entram na conta
+    fs::write(root.join("db/migrations/m202601011200001_x.rs"), "").unwrap();
+    fs::write(root.join("db/migrations/m20260101120000Xfoo.rs"), "").unwrap();
+    assert!(existing_migrations(root).unwrap().is_empty());
+}

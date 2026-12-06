@@ -1,6 +1,8 @@
 //! Templates dos geradores. Marcadores: `__NAME__` (nome do crate em snake_case),
 //! `__TITLE__` (nome legível), `__PRESET__`, `__RORS_DEP__`, `__VERSION__`,
-//! `__SLICE__`, `__FN__`, `__METHOD__`, `__PATH__`, `__ROUTE_NAME__`.
+//! `__SLICE__`, `__FN__`, `__METHOD__`, `__PATH__`, `__ROUTE_NAME__`, `__DB_ROWS__` e
+//! `__DB_LINES__` (comandos de banco no `AGENTS.md` e no `README.md`, vazios sem banco) e
+//! `__RORS_DEV_DEP__` (o `rors` com SQLite nos testes de um projeto PostgreSQL).
 
 pub const CARGO_TOML: &str = r#"[package]
 name = "__NAME__"
@@ -17,6 +19,7 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [dev-dependencies]
+__RORS_DEV_DEP__
 serde_json = "1"
 
 [lints.rust]
@@ -90,6 +93,66 @@ pub fn app() -> rors::AppBuilder {
         .settings::<Settings>()
 }
 "#;
+
+/// `lib.rs` de um projeto com banco: as migrations de `db/migrations/` entram no binário.
+pub const LIB_RS_DB: &str = r#"//! Composição da aplicação __TITLE__.
+
+#[path = "../db/migrations/mod.rs"]
+mod migrations;
+
+pub mod features;
+
+use rors::record::DatabaseExt as _;
+use serde::Deserialize;
+
+/// Configuração da aplicação, lida de `[settings]` e validada no boot.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub title: String,
+}
+
+/// As actions das fatias são descobertas automaticamente, e o banco vem de `[database]`
+/// (`ctx.db()`, `rors db migrate`). Serviços (ports → adapters) são registrados aqui com
+/// `.provide::<dyn Porta>(Arc::new(Adaptador))`.
+pub fn app() -> rors::AppBuilder {
+    rors::App::builder()
+        .root(rors::project_root!())
+        .settings::<Settings>()
+        .database()
+}
+"#;
+
+pub const MIGRATIONS_MOD_RS: &str = r#"//! Migrations de schema, embutidas no binário (`rors db migrate`).
+//!
+//! Cada arquivo é `m<AAAAMMDDhhmmss>_<nome>.rs` (o `m` torna o nome um módulo Rust válido),
+//! declarado abaixo, e registra uma função com `#[migration("AAAAMMDDhhmmss_nome")]`. Crie com
+//! `rors generate migration <Nome>`: um arquivo não declarado aqui não entra no binário.
+"#;
+
+pub const DEVELOPMENT_SQLITE: &str = r#"
+# Banco local de desenvolvimento (não é segredo). Fica aqui, e não em rors.toml, para que
+# nenhum outro ambiente herde esta URL: em produção ela vem de RORS__DATABASE__URL.
+[database]
+url = "sqlite://db/development.sqlite3"
+"#;
+
+pub const DEVELOPMENT_POSTGRES: &str = r#"
+# PostgreSQL local de desenvolvimento. Fica aqui, e não em rors.toml, para que nenhum outro
+# ambiente herde esta URL: em produção ela vem de RORS__DATABASE__URL. Com senha, defina
+# RORS__DATABASE__URL em vez de escrevê-la aqui.
+[database]
+url = "postgres://localhost/__NAME___development"
+"#;
+
+pub const TEST_SQLITE: &str = r#"
+# Cada TestApp ganha um banco SQLite em memória isolado.
+[database]
+url = "sqlite::memory:"
+"#;
+
+pub const GITIGNORE_SQLITE: &str = "/db/*.sqlite3*
+";
 
 pub const FEATURES_MOD_RS: &str = r#"//! Fatias verticais: uma pasta por funcionalidade.
 
@@ -176,6 +239,7 @@ Aplicação criada com [Rust on Rails](https://github.com/novtitech/rust-on-rail
 rors server          # sobe em http://localhost:3000
 rors routes          # lista as rotas
 rors verify          # formatação, lint, testes e configuração
+__DB_LINES__
 ```
 "#;
 
@@ -193,6 +257,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Documentação de uma chave | `rors config explain <chave>` |
 | Nova fatia | `rors generate slice <nome>` |
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
+__DB_ROWS__
 | **Definição de pronto** | `rors verify` (`--json` para resultado estruturado) |
 
 ## Arquitetura
@@ -216,3 +281,18 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 4. Não use `unsafe` (proibido pelo lint do projeto).
 5. Nunca leia nem exiba `config/credentials/*.key` ou `.env`.
 "#;
+
+/// Linhas de banco da tabela de comandos do `AGENTS.md` gerado.
+pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`rors db status`, `rors db rollback`) |
+| Nova migration | `rors generate migration CreateProducts name:string` (ou `AddSkuToProducts sku:string:null`) |
+| Novo Record (tabela, changeset e teste) | `rors generate model Product name:string price_cents:integer` |
+| Recurso JSON completo (Record, 5 actions e teste HTTP) | `rors generate resource Product name:string price_cents:integer` |
+| Campos dos geradores | `nome:tipo[:null|uniq|index]`; tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary`, `references` (`category:references` liga a `Category`, que já precisa existir). Rode com `--dry-run` antes |
+| Produção | `RORS_ENV=production` e `RORS__DATABASE__URL`. Sem `RORS_ENV` o app roda em `development`, com o banco de desenvolvimento |
+";
+
+/// Linhas de banco do `README.md` gerado.
+pub const README_DB_LINES: &str = "rors db migrate      # aplica as migrations de db/migrations
+rors g resource Product name:string price_cents:integer   # tabela, Record, actions e testes
+# produção: defina RORS_ENV=production e RORS__DATABASE__URL (sem RORS_ENV, roda em development)
+";
