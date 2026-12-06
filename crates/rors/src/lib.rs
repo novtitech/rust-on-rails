@@ -61,8 +61,9 @@ pub mod record {
     pub use rors_core::admin::{DatabaseAdmin, MigrationInfo, MigrationState};
     pub use rors_macros::{Changeset, Record};
     pub use rors_record::{
-        Changeset, Column, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect, Executor, FieldType, Id,
-        MAX_PAGE_SIZE, Migration, Migrator, OnDelete, ParseError, Record, TableBuilder, Timestamp, Tx, sqlx,
+        Changeset, Column, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect, Executor, Expr, FieldType,
+        Id, MAX_PAGE_SIZE, Migration, Migrator, OnDelete, Operand, Order, Paginated, ParseError, QueryOf, Record,
+        TableBuilder, Timestamp, Tx, TypedColumn, sqlx,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -86,7 +87,7 @@ pub mod prelude {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
         migration,
-        record::{Changeset, CtxDbExt as _, DatabaseExt as _, Id, Migration, Record, Timestamp},
+        record::{Changeset, CtxDbExt as _, DatabaseExt as _, Id, Migration, Paginated, QueryOf, Record, Timestamp},
     };
     pub use axum::http::StatusCode;
     pub use axum::response::{Html, IntoResponse, Redirect};

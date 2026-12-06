@@ -73,11 +73,15 @@ pub enum DbError {
     #[error("[RORS-DB-009] migration {version}_{name} inválida: {message}")]
     InvalidDefinition { version: i64, name: String, message: String },
 
-    /// Nenhuma linha com o id pedido. Vira `404` numa action.
-    #[error("[RORS-DB-012] registro não encontrado em `{table}` com id {id}")]
+    /// Nenhuma linha com o id pedido (ou que passe no filtro de `find_by`, com `id: None`).
+    /// Vira `404` numa action.
+    #[error("[RORS-DB-012] registro não encontrado em `{table}` {}", match id {
+        Some(id) => format!("com id {id}"),
+        None => "para o filtro".to_owned(),
+    })]
     NotFound {
         table: &'static str,
-        id: i64,
+        id: Option<i64>,
         /// Classe usada pela camada web (`404`, mensagem pública sem o nome da tabela).
         #[source]
         class: ErrorClass,
@@ -96,6 +100,29 @@ pub enum DbError {
         #[source]
         class: ErrorClass,
     },
+
+    /// Consulta com mais parâmetros do que o banco aceita (em geral, uma lista grande em
+    /// `eq_any`).
+    #[error(
+        "[RORS-DB-015] a consulta em `{table}` tem {count} parâmetros, acima do limite de {max} do banco; \
+         divida a lista de `eq_any` em partes menores"
+    )]
+    TooManyParameters { table: &'static str, count: usize, max: usize },
+
+    /// `delete_all` numa consulta sem filtro: apagaria a tabela inteira.
+    #[error(
+        "[RORS-DB-016] `delete_all` sem filtro em `{table}` apagaria a tabela inteira; acrescente um `filter` \
+         ou, se é isso mesmo, use `delete_all_rows`"
+    )]
+    UnfilteredDelete { table: &'static str },
+
+    /// Condição com aninhamento acima do limite (em geral, `and`/`or`/`not` alternados num
+    /// laço sobre a entrada).
+    #[error(
+        "[RORS-DB-017] a condição da consulta em `{table}` passa de {max} níveis de aninhamento; \
+         simplifique-a (para uma lista de valores, use `eq_any`)"
+    )]
+    TooDeep { table: &'static str, max: u16 },
 }
 
 impl DbError {

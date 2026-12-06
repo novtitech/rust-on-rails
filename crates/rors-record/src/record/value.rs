@@ -51,6 +51,10 @@ pub enum Param {
 /// (coluna que aceita `NULL`). O tipo precisa corresponder ao da coluna: `integer` → `i32`,
 /// `big_integer` e `references` → `i64` ou `Id<T>`, `float` → `f64`.
 pub trait FieldType: sealed::Sealed + Sized + Send + Sync + 'static {
+    /// O tipo sem `Option`: o operando aceito nas comparações do query builder.
+    #[doc(hidden)]
+    type Base: FieldType;
+
     #[doc(hidden)]
     const KIND: Kind;
 
@@ -110,6 +114,7 @@ macro_rules! base_types {
         impl sealed::Sealed for $ty {}
 
         impl FieldType for $ty {
+            type Base = Self;
             const KIND: Kind = Kind::$kind;
 
             fn into_param(self) -> Param {
@@ -147,6 +152,7 @@ macro_rules! wrapped_types {
         impl sealed::Sealed for $ty {}
 
         impl FieldType for $ty {
+            type Base = Self;
             const KIND: Kind = Kind::$kind;
 
             fn into_param(self) -> Param {
@@ -186,6 +192,7 @@ wrapped_types! {
 impl<T: FieldType> sealed::Sealed for Option<T> {}
 
 impl<T: FieldType> FieldType for Option<T> {
+    type Base = T::Base;
     const KIND: Kind = T::KIND;
 
     fn into_param(self) -> Param {
@@ -203,6 +210,7 @@ impl<T: FieldType> FieldType for Option<T> {
 impl<T: 'static> sealed::Sealed for Id<T> {}
 
 impl<T: 'static> FieldType for Id<T> {
+    type Base = Self;
     const KIND: Kind = Kind::I64;
 
     fn into_param(self) -> Param {

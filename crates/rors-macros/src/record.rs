@@ -72,8 +72,25 @@ fn named_fields<'a>(input: &'a DeriveInput, derive: &str) -> syn::Result<Vec<Nam
 // #[derive(Record)]
 // -------------------------------------------------------------------------------------------
 
+/// Módulo das colunas tipadas: o nome da tabela ou o de `columns = "..."` (`r#match` se for
+/// palavra reservada).
+fn columns_module(name: &LitStr) -> syn::Result<Ident> {
+    let text = name.value();
+    check_sql_name(&text, name.span(), "nome do módulo de colunas")?;
+    if matches!(text.as_str(), "_" | "self" | "super" | "crate") {
+        return Err(syn::Error::new(
+            name.span(),
+            format!("`{text}` não pode ser o módulo das colunas tipadas: use `#[record(columns = \"outro_nome\")]`"),
+        ));
+    }
+    let mut ident = syn::parse_str::<Ident>(&text).unwrap_or_else(|_| Ident::new_raw(&text, name.span()));
+    ident.set_span(name.span());
+    Ok(ident)
+}
+
 pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut table: Option<LitStr> = None;
+    let mut columns_name: Option<LitStr> = None;
     let mut timestamps = false;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("record")) {
         attr.parse_nested_meta(|meta| {
@@ -87,10 +104,14 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     timestamps = true;
                     Ok(())
                 }
+                "columns" => {
+                    columns_name = Some(meta.value()?.parse()?);
+                    Ok(())
+                }
                 other => match PLANNED.iter().find(|(k, _)| *k == other) {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
-                        "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"` e `timestamps`"
+                        "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps` e `columns = \"...\"`"
                     ))),
                 },
             }
@@ -148,9 +169,33 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let doc_alias = format!("Chave primária de [`{name}`].");
 
+    let module = columns_module(columns_name.as_ref().unwrap_or(&table))?;
+    let doc_module = format!(
+        "Colunas tipadas de [`{name}`] (tabela `{}`), para o query builder: `{name}::query().filter({module}::coluna.eq(..))`.",
+        table.value()
+    );
+    let column_consts = fields.iter().map(|f| {
+        let (ident, column, ty) = (f.ident, &f.column, f.ty);
+        let doc = format!("Coluna `{column}`.");
+        quote_spanned! {ty.span()=>
+            #[doc = #doc]
+            pub const #ident: ::rors::record::TypedColumn<super::#name, #ty> = ::rors::__private::record::column(#column);
+        }
+    });
+
     Ok(quote! {
         #[doc = #doc_alias]
         #vis type #alias = ::rors::record::Id<#name>;
+
+        #[doc = #doc_module]
+        #[allow(non_upper_case_globals, reason = "uma constante por coluna, com o nome da coluna")]
+        #[allow(dead_code, reason = "colunas geradas por `#[derive(Record)]`; nem todas são usadas")]
+        #vis mod #module {
+            #[allow(unused_imports, reason = "os tipos dos campos são escritos como no módulo do Record")]
+            use super::*;
+
+            #(#column_consts)*
+        }
 
         impl ::rors::record::Record for #name {
             const TABLE: &'static str = #table;
@@ -180,6 +225,23 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 exec: impl ::rors::record::Executor<'e>,
             ) -> ::core::result::Result<Self, ::rors::record::DbError> {
                 ::rors::__private::record::find(id, exec).await
+            }
+
+            /// Consulta tipada sobre a tabela, com as colunas do módulo de mesmo nome dela.
+            pub fn query() -> ::rors::record::QueryOf<Self> {
+                ::rors::__private::record::query()
+            }
+
+            /// A primeira linha (em ordem de `id`) que passa na condição.
+            ///
+            /// # Errors
+            ///
+            /// `RORS-DB-012` (`404`) se nenhuma passar; `RORS-DB-003` em falha do banco.
+            pub async fn find_by<'e>(
+                condition: ::rors::record::Expr<Self>,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<Self, ::rors::record::DbError> {
+                ::rors::__private::record::find_by(condition, exec).await
             }
 
             /// Todas as linhas, em ordem de `id`. Sem limite: para tabelas grandes, use `page`.
@@ -506,9 +568,9 @@ mod tests {
     #[test]
     fn planned_and_unknown_attributes_are_errors() {
         assert!(record_err("#[record(table = \"p\", belongs_to(C))] struct P { id: PId }").contains("M2.4"));
-        assert!(
-            record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains("desconhecido `tabel`")
-        );
+        assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
+            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps` e `columns = \"...\"`"
+        ));
         assert!(record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }").contains("M2.4"));
     }
 
@@ -540,6 +602,28 @@ mod tests {
         let out = expand_changeset(&syn::parse_str(src).unwrap()).unwrap().to_string();
         assert!(out.contains(r#"not_blank (& mut __errors , "name" , value)"#), "{out}");
         assert!(out.contains(r#"__FIELDS : & 'static [& 'static str] = & ["name" , "slug"]"#), "{out}");
+    }
+
+    #[test]
+    fn the_columns_module_is_named_after_the_table() {
+        let out = expand_record(
+            &syn::parse_str("#[record(table = \"match\")] struct M { id: MId, r#type: String }").unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(out.contains("mod r#match"), "{out}");
+        assert!(out.contains("pub const r#type : :: rors :: record :: TypedColumn < super :: M , String >"), "{out}");
+        assert!(record_err("#[record(table = \"self\")] struct S { id: SId }").contains("columns = \"outro_nome"));
+        let out = expand_record(
+            &syn::parse_str("#[record(table = \"authors\", columns = \"author_rows\")] struct A { id: AId }").unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(out.contains("mod author_rows"), "{out}");
+        assert!(
+            record_err("#[record(table = \"a\", columns = \"Bad\")] struct A { id: AId }")
+                .contains("módulo de colunas")
+        );
     }
 
     #[test]
