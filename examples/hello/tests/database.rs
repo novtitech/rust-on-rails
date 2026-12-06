@@ -12,11 +12,18 @@ async fn migrations_declared_with_the_macro_are_discovered_and_applied() {
 
     let before = admin.status().await.unwrap();
     let ids: Vec<_> = before.iter().map(|m| (m.version, m.name.as_str())).collect();
-    assert_eq!(ids, [(20261205120000, "create_products"), (20261205130000, "create_categories")]);
+    assert_eq!(
+        ids,
+        [
+            (20261205120000, "create_products"),
+            (20261205130000, "create_categories"),
+            (20261205140000, "add_parent_to_categories"),
+        ]
+    );
     assert!(before.iter().all(|m| m.state == MigrationState::Pending));
 
     let applied = admin.migrate().await.unwrap();
-    assert_eq!(applied.len(), 2);
+    assert_eq!(applied.len(), 3);
     assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Applied));
 
     // a tabela existe e aceita linhas
@@ -24,8 +31,8 @@ async fn migrations_declared_with_the_macro_are_discovered_and_applied() {
     let pool = pool.as_sqlite().unwrap();
     rors::record::sqlx::query("INSERT INTO products (name, slug) VALUES ('Café', 'cafe')").execute(pool).await.unwrap();
 
-    let undone = admin.rollback(2).await.unwrap();
-    assert_eq!(undone.len(), 2);
+    let undone = admin.rollback(3).await.unwrap();
+    assert_eq!(undone.len(), 3);
     assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Pending));
 }
 

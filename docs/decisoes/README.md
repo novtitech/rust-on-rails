@@ -9,3 +9,4 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0003](0003-fundacao-da-camada-de-dados.md) | Fundação da camada de dados: sqlx, seção `[database]` e migrations em DSL Rust | Aceita |
 | [0004](0004-records-e-changesets.md) | Records e changesets (M2.2): `Id<T>` sobre `i64`, `Timestamp`/`Date` sobre `time`, validação própria e classificação de erros | Aceita |
 | [0005](0005-query-builder-e-colunas-tipadas.md) | Query builder e colunas tipadas (M2.3): colunas geradas pelo derive, `Expr<R>` com corpo apagado, `paginate` com total e `find_by` com `404` | Proposta |
+| [0006](0006-associacoes.md) | Associações (M2.4): `belongs_to`, `has_one` e `has_many` como métodos, `with` para carregamento antecipado, filtro por subconsulta e o resto do M2 em três incrementos | Proposta |

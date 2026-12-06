@@ -1,0 +1,524 @@
+//! Associações entre Records (M2.4, ADR 0006).
+//!
+//! `belongs_to`, `has_one` e `has_many` são declarados no `#[record(...)]` e geram:
+//!
+//! - um método de navegação no Record, com o `await` visível (`post.author(&db).await?`) ou
+//!   uma consulta que o chamador executa (`author.posts().all(&db).await?`);
+//! - um descritor no módulo de colunas (`posts::author`), usado para carregar a associação de
+//!   uma lista inteira ([`QueryOf::with`]) e para filtrar por ela (`posts::author.has(..)`).
+//!
+//! ```ignore
+//! #[derive(Record)]
+//! #[record(table = "posts", belongs_to(Author))]
+//! pub struct Post { pub id: PostId, pub author_id: AuthorId, pub title: String }
+//!
+//! let author = post.author(&db).await?;                              // 1 consulta
+//! let rows = Post::query().with(posts::author).all(&db).await?;       // 2 consultas, N posts
+//! let by_ana = Post::query().filter(posts::author.has(authors::name.eq("Ana"))).all(&db).await?;
+//! ```
+
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::marker::PhantomData;
+use std::ops::Deref;
+
+use crate::error::DbError;
+use crate::record::exec::{Conn, Executor};
+use crate::record::query::{Expr, Paginated, QueryOf, TypedColumn};
+use crate::record::value::{FieldType, Param};
+use crate::record::{Id, MAX_PAGE_SIZE, Record, ops};
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Marca os tipos de um descritor sem possuí-los (`Send + Sync + Copy` para quaisquer tipos).
+type Types<T> = PhantomData<fn() -> T>;
+
+/// Chaves por consulta no carregamento antecipado: abaixo do limite de parâmetros dos dois
+/// dialetos (`RORS-DB-015`), com folga para listas grandes.
+const LOAD_CHUNK: usize = 10_000;
+
+// -------------------------------------------------------------------------------------------
+// Chave estrangeira
+// -------------------------------------------------------------------------------------------
+
+/// Tipo de uma chave estrangeira para o Record `T`: `Id<T>` ou, se a coluna aceitar `NULL`,
+/// `Option<Id<T>>`.
+///
+/// Garante na compilação que a chave de uma associação aponta para o Record certo.
+#[diagnostic::on_unimplemented(
+    message = "a chave do tipo `{Self}` não referencia `{T}`",
+    note = "a chave estrangeira de uma associação com `{T}` tem o tipo `Id<{T}>` (ou `Option<Id<{T}>>`, se aceitar NULL)",
+    note = "confira o campo apontado por `fk = \"...\"` ou o padrão `<nome>_id`"
+)]
+pub trait References<T>: FieldType + Copy + sealed::Sealed {
+    /// O que a navegação devolve: `T`, ou `Option<T>` para a chave opcional.
+    type Loaded: Send;
+
+    #[doc(hidden)]
+    fn resolve(key: Option<i64>, found: Option<T>) -> Result<Self::Loaded, DbError>;
+}
+
+impl<T: Record> sealed::Sealed for Id<T> {}
+
+impl<T: Record> References<T> for Id<T> {
+    type Loaded = T;
+
+    fn resolve(key: Option<i64>, found: Option<T>) -> Result<T, DbError> {
+        // A chave é obrigatória; sem a linha, a integridade foi quebrada fora do framework.
+        found.ok_or_else(|| ops::not_found::<T>(key))
+    }
+}
+
+impl<T: Record> sealed::Sealed for Option<Id<T>> {}
+
+impl<T: Record> References<T> for Option<Id<T>> {
+    type Loaded = Option<T>;
+
+    fn resolve(key: Option<i64>, found: Option<T>) -> Result<Option<T>, DbError> {
+        match (key, found) {
+            (None, _) => Ok(None),
+            (Some(_), Some(found)) => Ok(Some(found)),
+            (Some(key), None) => Err(ops::not_found::<T>(Some(key))),
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Descritores
+// -------------------------------------------------------------------------------------------
+
+macro_rules! descriptor_common {
+    ($name:ident < $($param:ident),+ >) => {
+        impl<$($param),+> Clone for $name<$($param),+> {
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
+
+        impl<$($param),+> Copy for $name<$($param),+> {}
+
+        impl<$($param),+> fmt::Debug for $name<$($param),+> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({}, fk = {})", stringify!($name), self.name, self.fk)
+            }
+        }
+
+        impl<$($param),+> $name<$($param),+> {
+            /// Nome da associação (o do método de navegação).
+            pub const fn name(self) -> &'static str {
+                self.name
+            }
+
+            /// Coluna da chave estrangeira.
+            pub const fn foreign_key(self) -> &'static str {
+                self.fk
+            }
+        }
+
+        impl<$($param),+> sealed::Sealed for $name<$($param),+> {}
+    };
+}
+
+/// `belongs_to`: a chave estrangeira `F` está neste Record (`R`) e aponta para `T`
+/// (`posts::author`).
+pub struct BelongsTo<R, T, F> {
+    name: &'static str,
+    fk: &'static str,
+    _types: Types<(R, T, F)>,
+}
+
+descriptor_common!(BelongsTo<R, T, F>);
+
+impl<R: Record, T: Record, F: References<T>> BelongsTo<R, T, F> {
+    /// Records cujo alvo passa na condição:
+    /// `posts::author.has(authors::name.eq("Ana"))` gera
+    /// `("author_id" IS NOT NULL AND "author_id" IN (SELECT "id" FROM "authors" WHERE ...))`.
+    /// Negada (`.not()`), inclui os Records de chave nula.
+    pub fn has(self, condition: Expr<T>) -> Expr<R> {
+        Expr::subquery((self.fk, true), T::TABLE, "id", false, Some(condition))
+    }
+
+    /// Records com a chave preenchida e o alvo existente. `.not()` dá os que não têm alvo,
+    /// inclusive os de chave nula.
+    pub fn exists(self) -> Expr<R> {
+        Expr::subquery::<T>((self.fk, true), T::TABLE, "id", false, None)
+    }
+}
+
+/// `has_many`: a chave estrangeira está em `T` e aponta para este Record (`R`)
+/// (`authors::posts`).
+pub struct HasMany<R, T> {
+    name: &'static str,
+    fk: &'static str,
+    _types: Types<(R, T)>,
+}
+
+descriptor_common!(HasMany<R, T>);
+
+/// `has_one`: como `has_many`, mas com no máximo uma linha por Record (`authors::profile`).
+pub struct HasOne<R, T> {
+    name: &'static str,
+    fk: &'static str,
+    _types: Types<(R, T)>,
+}
+
+descriptor_common!(HasOne<R, T>);
+
+macro_rules! children_filters {
+    ($name:ident) => {
+        impl<R: Record, T: Record> $name<R, T> {
+            /// Records com ao menos uma linha associada que passa na condição:
+            /// `authors::posts.has(posts::title.contains("rust"))` gera
+            /// `"id" IN (SELECT "author_id" FROM "posts" WHERE "author_id" IS NOT NULL AND ...)`.
+            pub fn has(self, condition: Expr<T>) -> Expr<R> {
+                Expr::subquery(("id", false), T::TABLE, self.fk, true, Some(condition))
+            }
+
+            /// Records com ao menos uma linha associada. `.not()` dá os que não têm nenhuma
+            /// (a subconsulta ignora chaves nulas, então o `NOT IN` funciona).
+            pub fn exists(self) -> Expr<R> {
+                Expr::subquery::<T>(("id", false), T::TABLE, self.fk, true, None)
+            }
+        }
+    };
+}
+
+children_filters!(HasMany);
+children_filters!(HasOne);
+
+/// Descritor de `belongs_to`, para o código gerado (`key` é a coluna tipada da chave).
+pub const fn belongs_to<R, T, F: References<T>>(name: &'static str, key: TypedColumn<R, F>) -> BelongsTo<R, T, F> {
+    BelongsTo { name, fk: key.name(), _types: PhantomData }
+}
+
+/// Descritor de `has_many`, para o código gerado (`key` é a coluna tipada da chave em `T`).
+pub const fn has_many<R, T, F: References<R>>(name: &'static str, key: TypedColumn<T, F>) -> HasMany<R, T> {
+    HasMany { name, fk: key.name(), _types: PhantomData }
+}
+
+/// Descritor de `has_one`, para o código gerado.
+pub const fn has_one<R, T, F: References<R>>(name: &'static str, key: TypedColumn<T, F>) -> HasOne<R, T> {
+    HasOne { name, fk: key.name(), _types: PhantomData }
+}
+
+// -------------------------------------------------------------------------------------------
+// Navegação (um Record)
+// -------------------------------------------------------------------------------------------
+
+/// Navegação de `belongs_to`: o alvo da chave, ou `None` se a chave opcional for nula.
+pub async fn parent<'e, T: Record, F: References<T>>(key: F, exec: impl Executor<'e>) -> Result<F::Loaded, DbError> {
+    match key.__as_key() {
+        None => F::resolve(None, None),
+        Some(id) => {
+            let found = ops::find::<T>(Id::new(id), exec).await?;
+            F::resolve(Some(id), Some(found))
+        }
+    }
+}
+
+/// Navegação de `has_many`: a consulta das linhas de `T` que apontam para `id`.
+pub fn children<R: Record, T: Record>(assoc: HasMany<R, T>, id: Id<R>) -> QueryOf<T> {
+    QueryOf::new().filter(Expr::key_eq(assoc.fk, Param::I64(id.get())))
+}
+
+/// Navegação de `has_one`: a primeira linha (em ordem de `id`) de `T` que aponta para `id`.
+pub async fn child<'e, R: Record, T: Record>(
+    assoc: HasOne<R, T>,
+    id: Id<R>,
+    exec: impl Executor<'e>,
+) -> Result<Option<T>, DbError> {
+    QueryOf::new().filter(Expr::key_eq(assoc.fk, Param::I64(id.get()))).first(exec).await
+}
+
+// -------------------------------------------------------------------------------------------
+// Carregamento antecipado (uma lista)
+// -------------------------------------------------------------------------------------------
+
+/// Uma ou mais associações que [`QueryOf::with`] carrega para todos os Records da consulta:
+/// um descritor (`posts::author`) ou uma tupla de até quatro.
+pub trait Load<R>: sealed::Sealed + Send + Sync {
+    /// O que fica carregado em cada Record: `T`, `Option<T>`, `Vec<T>` ou uma tupla deles.
+    type Output: Send;
+
+    #[doc(hidden)]
+    fn load<'a>(
+        &'a self,
+        parents: &'a [R],
+        conn: Conn<'a>,
+    ) -> impl Future<Output = Result<Vec<Self::Output>, DbError>> + Send + 'a;
+}
+
+fn distinct(keys: impl Iterator<Item = i64>) -> Vec<i64> {
+    let mut keys: Vec<i64> = keys.collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// As linhas de `T` com `column` em `keys`, em blocos de [`LOAD_CHUNK`]. Dentro de cada
+/// bloco, em ordem de `id`.
+async fn fetch_by<T: Record>(column: &'static str, keys: Vec<i64>, mut conn: Conn<'_>) -> Result<Vec<T>, DbError> {
+    let mut rows = Vec::new();
+    for chunk in keys.chunks(LOAD_CHUNK) {
+        let values = chunk.iter().map(|key| Param::I64(*key)).collect();
+        let query = QueryOf::<T>::new().filter(Expr::key_in(column, values));
+        rows.extend(query.fetch(conn.reborrow(), None, None).await?);
+    }
+    Ok(rows)
+}
+
+/// Agrupa as linhas de `T` pela chave que aponta para o Record pai.
+async fn fetch_children<R: Record, T: Record>(
+    fk: &'static str,
+    parents: &[R],
+    conn: Conn<'_>,
+) -> Result<HashMap<i64, Vec<T>>, DbError> {
+    let ids = distinct(parents.iter().map(|p| p.id().get()));
+    let mut groups: HashMap<i64, Vec<T>> = HashMap::new();
+    // Os filhos de um pai vêm todos do bloco do id dele, já em ordem de `id`.
+    for child in fetch_by::<T>(fk, ids, conn).await? {
+        if let Some(key) = child.__key(fk) {
+            groups.entry(key).or_default().push(child);
+        }
+    }
+    Ok(groups)
+}
+
+impl<R: Record, T: Record + Clone, F: References<T>> Load<R> for BelongsTo<R, T, F> {
+    type Output = F::Loaded;
+
+    async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
+        let keys: Vec<Option<i64>> = parents.iter().map(|p| p.__key(self.fk)).collect();
+        let found: HashMap<i64, T> = fetch_by::<T>("id", distinct(keys.iter().flatten().copied()), conn)
+            .await?
+            .into_iter()
+            .map(|t| (t.id().get(), t))
+            .collect();
+        keys.into_iter().map(|key| F::resolve(key, key.and_then(|k| found.get(&k).cloned()))).collect()
+    }
+}
+
+impl<R: Record, T: Record> Load<R> for HasMany<R, T> {
+    type Output = Vec<T>;
+
+    async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
+        let mut groups = fetch_children::<R, T>(self.fk, parents, conn).await?;
+        Ok(parents.iter().map(|p| groups.remove(&p.id().get()).unwrap_or_default()).collect())
+    }
+}
+
+impl<R: Record, T: Record> Load<R> for HasOne<R, T> {
+    type Output = Option<T>;
+
+    async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
+        let mut groups = fetch_children::<R, T>(self.fk, parents, conn).await?;
+        Ok(parents.iter().map(|p| groups.remove(&p.id().get()).and_then(|g| g.into_iter().next())).collect())
+    }
+}
+
+/// `(A, B, ...)`: carrega cada associação em ordem, no mesmo executor.
+macro_rules! tuple_load {
+    ($(($ty:ident, $list:ident, $item:ident, $idx:tt)),+) => {
+        impl<$($ty),+> sealed::Sealed for ($($ty,)+) {}
+
+        impl<R: Record, $($ty: Load<R>),+> Load<R> for ($($ty,)+) {
+            type Output = ($($ty::Output,)+);
+
+            async fn load<'a>(
+                &'a self,
+                parents: &'a [R],
+                mut conn: Conn<'a>,
+            ) -> Result<Vec<Self::Output>, DbError> {
+                $(let mut $list = self.$idx.load(parents, conn.reborrow()).await?.into_iter();)+
+                let mut out = Vec::with_capacity(parents.len());
+                while let ($(Some($item),)+) = ($($list.next(),)+) {
+                    out.push(($($item,)+));
+                }
+                Ok(out)
+            }
+        }
+    };
+}
+
+tuple_load!((A, a, ia, 0), (B, b, ib, 1));
+tuple_load!((A, a, ia, 0), (B, b, ib, 1), (C, c, ic, 2));
+tuple_load!((A, a, ia, 0), (B, b, ib, 1), (C, c, ic, 2), (D, d, id, 3));
+
+/// Um Record com as associações carregadas por [`QueryOf::with`]: o tipo prova o
+/// carregamento, então o acesso não tem `Result`.
+///
+/// O Record é acessível por `Deref` (`row.title`) ou [`With::record`]; o carregado, por
+/// [`With::loaded`]. Não implementa `Serialize`: a resposta monta o próprio formato a partir
+/// de [`With::into_parts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct With<R, L> {
+    record: R,
+    loaded: L,
+}
+
+impl<R, L> With<R, L> {
+    /// O Record.
+    pub fn record(&self) -> &R {
+        &self.record
+    }
+
+    /// O que foi carregado: `T`, `Option<T>`, `Vec<T>` ou uma tupla, na ordem do `with`.
+    pub fn loaded(&self) -> &L {
+        &self.loaded
+    }
+
+    /// Separa o Record do que foi carregado.
+    pub fn into_parts(self) -> (R, L) {
+        (self.record, self.loaded)
+    }
+}
+
+impl<R, L> Deref for With<R, L> {
+    type Target = R;
+
+    fn deref(&self) -> &R {
+        &self.record
+    }
+}
+
+/// Consulta que carrega associações, criada por [`QueryOf::with`]. Executa com `all`, `first`
+/// ou `paginate`: uma consulta para os Records e mais uma por associação (não uma por Record).
+pub struct WithQuery<R, L> {
+    query: QueryOf<R>,
+    associations: L,
+}
+
+impl<R, L: Clone> Clone for WithQuery<R, L> {
+    fn clone(&self) -> Self {
+        Self { query: self.query.clone(), associations: self.associations.clone() }
+    }
+}
+
+impl<R: Record, L> fmt::Debug for WithQuery<R, L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "WithQuery({:?})", self.query)
+    }
+}
+
+impl<R: Record> QueryOf<R> {
+    /// Carrega associações para todos os Records da consulta: `posts::author`, ou uma tupla
+    /// `(authors::posts, authors::profile)`. É a última chamada antes de `all`, `first` ou
+    /// `paginate`.
+    ///
+    /// `has_many` carrega **todas** as linhas associadas de cada Record: o `limit` e o
+    /// `paginate` limitam os Records, não as linhas associadas. Para uma coleção sem teto
+    /// (comentários de um post popular), use a navegação com `limit` ou `paginate`
+    /// (`post.comments().paginate(..)`).
+    ///
+    /// ```ignore
+    /// let rows = Post::query().with(posts::author).all(&db).await?;
+    /// for row in &rows {
+    ///     println!("{} por {}", row.title, row.loaded().name);
+    /// }
+    /// ```
+    pub fn with<L: Load<R>>(self, associations: L) -> WithQuery<R, L> {
+        WithQuery { query: self, associations }
+    }
+}
+
+impl<R: Record, L: Load<R>> WithQuery<R, L> {
+    async fn run(
+        &self,
+        mut conn: Conn<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<With<R, L::Output>>, DbError> {
+        let records = self.query.fetch(conn.reborrow(), limit, offset).await?;
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let loaded = self.associations.load(&records, conn).await?;
+        Ok(records.into_iter().zip(loaded).map(|(record, loaded)| With { record, loaded }).collect())
+    }
+
+    /// Os Records, na ordem pedida, com as associações.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-012` (`404`) se um `belongs_to` obrigatório apontar para uma linha que não
+    /// existe; os mesmos de [`QueryOf::all`].
+    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<With<R, L::Output>>, DbError> {
+        let (limit, offset) = self.query.limits();
+        self.run(exec.conn(), limit, offset).await
+    }
+
+    /// O primeiro Record, com as associações, ou `None`.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`WithQuery::all`].
+    pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<With<R, L::Output>>, DbError> {
+        let (_, offset) = self.query.limits();
+        Ok(self.run(exec.conn(), Some(1), offset).await?.into_iter().next())
+    }
+
+    /// Uma página com as associações e o total, como em [`QueryOf::paginate`].
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`WithQuery::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<With<R, L::Output>>, DbError> {
+        let page = page.max(1);
+        let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.query.count_rows(conn.reborrow()).await?).unwrap_or(0);
+        let offset = u64::from(page - 1) * u64::from(per_page);
+        let items = self.run(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Target;
+
+    impl Record for Target {
+        const TABLE: &'static str = "targets";
+        const COLUMNS: &'static [&'static str] = &["id"];
+        const TIMESTAMPS: bool = false;
+
+        fn id(&self) -> Id<Self> {
+            Id::new(1)
+        }
+
+        fn __decode(_: &crate::record::Row) -> Result<Self, DbError> {
+            Ok(Target)
+        }
+
+        fn __key(&self, _: &str) -> Option<i64> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_required_key_without_its_row_is_a_404_and_an_empty_optional_key_is_none() {
+        let missing = <Id<Target> as References<Target>>::resolve(Some(7), None);
+        assert!(matches!(missing, Err(DbError::NotFound { table: "targets", id: Some(7), .. })));
+        assert!(<Id<Target> as References<Target>>::resolve(Some(7), Some(Target)).is_ok());
+        let optional = |key, found| <Option<Id<Target>> as References<Target>>::resolve(key, found);
+        assert!(matches!(optional(None, None), Ok(None)));
+        assert!(matches!(optional(Some(7), Some(Target)), Ok(Some(Target))));
+        assert!(matches!(optional(Some(7), None), Err(DbError::NotFound { id: Some(7), .. })));
+    }
+
+    #[test]
+    fn keys_are_sorted_without_repetition() {
+        assert_eq!(distinct([3, 1, 3, 2, 1].into_iter()), [1, 2, 3]);
+        assert!(distinct(std::iter::empty()).is_empty());
+    }
+}

@@ -44,8 +44,8 @@ pub use migration::{
     Column, ColumnType, DefaultValue, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
 pub use record::{
-    Changeset, Date, Executor, Expr, FieldType, Id, MAX_PAGE_SIZE, Operand, Order, Paginated, ParseError, QueryOf,
-    Record, Timestamp, TypedColumn,
+    BelongsTo, Changeset, Date, Executor, Expr, FieldType, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Operand, Order,
+    Paginated, ParseError, QueryOf, Record, References, Timestamp, TypedColumn, With, WithQuery,
 };
 /// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
 /// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.

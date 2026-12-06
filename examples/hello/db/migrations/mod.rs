@@ -6,3 +6,4 @@
 
 mod m20261205120000_create_products;
 mod m20261205130000_create_categories;
+mod m20261205140000_add_parent_to_categories;
