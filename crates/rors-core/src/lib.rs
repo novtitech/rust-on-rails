@@ -14,4 +14,4 @@ pub use duration::HumanDuration;
 pub use error_class::{ErrorClass, ErrorKind, FieldErrors};
 
 /// Versão dos padrões do framework definidos por esta versão do crate.
-pub const DEFAULTS_VERSION: &str = "0.2";
+pub const DEFAULTS_VERSION: &str = "0.3";

@@ -6,15 +6,18 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.3.0] - 2026-12-05
+
 ### Incompatível
 
-- Versão mínima do Rust sobe de 1.85 para 1.94 (exigência do `sqlx` 0.9).
-- `database` deixa de ser seção reservada e passa a ser interpretada: `[database]` aceita só `url` e `[database.pool]`. Projetos com o exemplo antigo `[database] dialects = [...]` precisam trocar para `url` ([ADR 0003](docs/decisoes/0003-fundacao-da-camada-de-dados.md)).
-- `FrameworkConfig` ganha o campo `database`, `KeyDoc` ganha `sensitive` e `BootError` ganha a variante `Hook`. Os três passam a `#[non_exhaustive]` (como os novos `MigrationInfo` e `MigrationState`), para que seções, campos e variantes futuros não quebrem de novo: construa `FrameworkConfig` a partir de `Default` e inclua um braço `_` ao fazer `match` em `BootError`.
+- `DEFAULTS_VERSION` passa a `0.3`; projetos gerados pela CLI declaram `rors = "0.3"` e `defaults_version = "0.3"`. Os valores padrão existentes não mudaram; a seção `[database]` é nova.
+- Versão mínima do Rust sobe de 1.85 para 1.94 (exigência do `sqlx` 0.9). ([#5](https://github.com/novtitech/rust-on-rails/pull/5))
+- `database` deixa de ser seção reservada e passa a ser interpretada: `[database]` aceita só `url` e `[database.pool]`. Projetos com o exemplo antigo `[database] dialects = [...]` precisam trocar para `url` ([ADR 0003](docs/decisoes/0003-fundacao-da-camada-de-dados.md)). ([#5](https://github.com/novtitech/rust-on-rails/pull/5))
+- `FrameworkConfig` ganha o campo `database`, `KeyDoc` ganha `sensitive` e `BootError` ganha a variante `Hook`. Os três passam a `#[non_exhaustive]` (como os novos `MigrationInfo` e `MigrationState`), para que seções, campos e variantes futuros não quebrem de novo: construa `FrameworkConfig` a partir de `Default` e inclua um braço `_` ao fazer `match` em `BootError`. ([#5](https://github.com/novtitech/rust-on-rails/pull/5))
 
 ### Adicionado
 
-- Marco M2.1, fundação da camada de dados ([ADR 0003](docs/decisoes/0003-fundacao-da-camada-de-dados.md)):
+- Marco M2.1, fundação da camada de dados ([ADR 0003](docs/decisoes/0003-fundacao-da-camada-de-dados.md)): ([#5](https://github.com/novtitech/rust-on-rails/pull/5))
   - crate `rors-record`: `Db` (pool preguiçoso), `Tx` (rollback ao descartar), SQLite e PostgreSQL por feature (`sqlx` 0.9 sem macros nem carregamento de extensões; exige Rust 1.94);
   - seção `[database]` (`url`, `allow_insecure_tls`, `pool.max_connections`, `pool.min_connections`, `pool.acquire_timeout`, `pool.idle_timeout`) com a URL marcada como sensível e mascarada em `config show`, `config show --origin`, `--json`, `config explain`, logs e erros (inclusive senhas com `?`, `#` ou `@` sem codificação);
   - PostgreSQL remoto fora de `development`/`test` exige TLS verificado (`sslmode=verify-full`/`verify-ca`), com opt-out explícito em `database.allow_insecure_tls`;
@@ -22,7 +25,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `.database()` no `AppBuilder` (features `sqlite`/`postgres` do `rors`), `ctx.db()` e comandos `db migrate`, `db rollback [--steps N]` e `db status [--json]` no binário da aplicação e na CLI (`rors db ...`); `config check` passa a testar a conexão;
   - códigos de erro `RORS-DB-001` a `RORS-DB-011`;
   - `rors-record` exige `libsqlite3-sys` 0.40 ou superior (SQLite 3.54, sem a RUSTSEC-2026-0459) também nas aplicações que o usam.
-- Marco M2.2, Records e changesets ([ADR 0004](docs/decisoes/0004-records-e-changesets.md)):
+- Marco M2.2, Records e changesets ([ADR 0004](docs/decisoes/0004-records-e-changesets.md)): ([#6](https://github.com/novtitech/rust-on-rails/pull/6))
   - `#[derive(Record)]` com `#[record(table = "...", timestamps)]`: gera `find`, `all`, `page` (tamanho limitado a `MAX_PAGE_SIZE`), `count`, `create`, `update(&mut self, ...)` e `delete(self, ...)`, e o apelido `<Struct>Id = Id<Struct>` (chave primária tipada sobre `i64`);
   - executor explícito: `&db`, `&ctx.db()` ou `&mut tx`;
   - `#[derive(Changeset)]` com `#[changeset(for = Record, prepare)]`, `#[changeset(skip)]`, `#[changeset(errors_on = "campo")]` e validações `not_blank`, `email`, `length`, `range` e `custom`, com mensagens em pt-BR; os campos são conferidos contra o Record na compilação, e a assinatura de `prepare` também;
@@ -30,15 +33,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - erros com `?` numa action: registro inexistente vira `404` (`RORS-DB-012`), changeset inválido, valor repetido em coluna única e referência inexistente (PostgreSQL) viram `422` (`RORS-VAL-001`) com erros por campo; violações em colunas fora do changeset viram `409` (`RORS-DB-013` para unicidade, `RORS-DB-014` para chave estrangeira, inclusive ao excluir um registro ainda referenciado);
   - `ErrorClass` no `rors-core` (e em `rors::ErrorClass`): um erro que o expõe como `source()` é convertido pelo `AppError` no status, código e mensagem pública dele; `FieldErrors` passa a morar no `rors-core` (mesmo tipo);
   - fatia `categories` no `examples/hello`, com CRUD via HTTP sobre Records; `slugify` passa para `src/shared.rs`.
-- Marco M2.3, query builder com colunas tipadas ([ADR 0005](docs/decisoes/0005-query-builder-e-colunas-tipadas.md)):
+- Marco M2.3, query builder com colunas tipadas ([ADR 0005](docs/decisoes/0005-query-builder-e-colunas-tipadas.md)): ([#8](https://github.com/novtitech/rust-on-rails/pull/8))
   - o `#[derive(Record)]` gera um módulo com o nome da tabela e uma `TypedColumn<R, T>` por campo (`categories::name`), renomeável com `#[record(columns = "...")]`, além de `query()` e `find_by` (`404` se nada casar);
   - `QueryOf<R>` (também no prelude) com `filter`, `order`, `limit`, `offset`, `all`, `first`, `count`, `exists`, `paginate`, `delete_all` (exige filtro: `RORS-DB-016`) e `delete_all_rows`; condições `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `eq_any`, `is_null`, `is_not_null`, `contains`, `starts_with` e `icontains`, combinadas com `and`, `or` e `not`;
   - `Paginated<T>` (`items`, `page`, `per_page`, `total`, `total_pages`), também no prelude, com `Paginated::new` para montar o envelope fora do banco;
   - mesma ordem de `NULL` e mesma diferenciação de maiúsculas no SQLite e no PostgreSQL; no SQLite, `Timestamp` e o `DEFAULT` de `t.timestamps()` (`strftime(...)` no lugar de `CURRENT_TIMESTAMP`) são gravados com largura fixa, para comparar em ordem cronológica;
   - códigos `RORS-DB-015` (parâmetros demais) e `RORS-DB-017` (condição aninhada demais; `and`/`or` em laço não aninham);
   - `examples/hello`: `GET /categories` devolve `Paginated` com busca `?q=`, e `GET /categories/slug/{slug}` usa `find_by`.
-- `AppBuilder::on_boot`: gancho de boot que registra serviços dependentes da configuração.
-- Job de CI `PostgreSQL` que roda os cenários de migrations, de Records e do query builder contra um PostgreSQL 17 real.
+- `AppBuilder::on_boot`: gancho de boot que registra serviços dependentes da configuração. ([#5](https://github.com/novtitech/rust-on-rails/pull/5))
+- Job de CI `PostgreSQL` que roda os cenários de migrations, de Records e do query builder contra um PostgreSQL 17 real. ([#5](https://github.com/novtitech/rust-on-rails/pull/5), [#6](https://github.com/novtitech/rust-on-rails/pull/6), [#8](https://github.com/novtitech/rust-on-rails/pull/8))
 
 ## [0.2.0] - 2026-12-05
 
@@ -75,6 +78,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `examples/hello`: aplicação de referência com CRUD e 17 testes de integração.
 - Documentação de arquitetura em `docs/` (17 documentos).
 
-[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.2.0...develop
+[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.3.0...develop
+[0.3.0]: https://github.com/novtitech/rust-on-rails/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/novtitech/rust-on-rails/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/novtitech/rust-on-rails/releases/tag/v0.1.0
