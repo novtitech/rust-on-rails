@@ -30,8 +30,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - erros com `?` numa action: registro inexistente vira `404` (`RORS-DB-012`), changeset inválido, valor repetido em coluna única e referência inexistente (PostgreSQL) viram `422` (`RORS-VAL-001`) com erros por campo; violações em colunas fora do changeset viram `409` (`RORS-DB-013` para unicidade, `RORS-DB-014` para chave estrangeira, inclusive ao excluir um registro ainda referenciado);
   - `ErrorClass` no `rors-core` (e em `rors::ErrorClass`): um erro que o expõe como `source()` é convertido pelo `AppError` no status, código e mensagem pública dele; `FieldErrors` passa a morar no `rors-core` (mesmo tipo);
   - fatia `categories` no `examples/hello`, com CRUD via HTTP sobre Records; `slugify` passa para `src/shared.rs`.
+- Marco M2.3, query builder com colunas tipadas ([ADR 0005](docs/decisoes/0005-query-builder-e-colunas-tipadas.md)):
+  - o `#[derive(Record)]` gera um módulo com o nome da tabela e uma `TypedColumn<R, T>` por campo (`categories::name`), renomeável com `#[record(columns = "...")]`, além de `query()` e `find_by` (`404` se nada casar);
+  - `QueryOf<R>` (também no prelude) com `filter`, `order`, `limit`, `offset`, `all`, `first`, `count`, `exists`, `paginate`, `delete_all` (exige filtro: `RORS-DB-016`) e `delete_all_rows`; condições `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `eq_any`, `is_null`, `is_not_null`, `contains`, `starts_with` e `icontains`, combinadas com `and`, `or` e `not`;
+  - `Paginated<T>` (`items`, `page`, `per_page`, `total`, `total_pages`), também no prelude, com `Paginated::new` para montar o envelope fora do banco;
+  - mesma ordem de `NULL` e mesma diferenciação de maiúsculas no SQLite e no PostgreSQL; no SQLite, `Timestamp` e o `DEFAULT` de `t.timestamps()` (`strftime(...)` no lugar de `CURRENT_TIMESTAMP`) são gravados com largura fixa, para comparar em ordem cronológica;
+  - códigos `RORS-DB-015` (parâmetros demais) e `RORS-DB-017` (condição aninhada demais; `and`/`or` em laço não aninham);
+  - `examples/hello`: `GET /categories` devolve `Paginated` com busca `?q=`, e `GET /categories/slug/{slug}` usa `find_by`.
 - `AppBuilder::on_boot`: gancho de boot que registra serviços dependentes da configuração.
-- Job de CI `PostgreSQL` que roda os cenários de migrations e de Records contra um PostgreSQL 17 real.
+- Job de CI `PostgreSQL` que roda os cenários de migrations, de Records e do query builder contra um PostgreSQL 17 real.
 
 ## [0.2.0] - 2026-12-05
 

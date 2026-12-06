@@ -42,7 +42,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 | Marco | Escopo | Situação |
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
-| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations) e M2.2 (Records e changesets) concluídos |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets) e M2.3 (query builder) concluídos |
 | M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
 | M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
 
@@ -145,7 +145,7 @@ async fn creates_a_product() {
 }
 ```
 
-O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo, banco SQLite com migrations, Records e changesets, e 33 testes de integração.
+O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo, banco SQLite com migrations, Records, changesets e query builder, e 34 testes de integração.
 
 ## Configuração
 

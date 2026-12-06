@@ -1,4 +1,5 @@
-//! Contrato do `#[derive(Record)]` e do `#[derive(Changeset)]` (M2.2, ADR 0004).
+//! Contrato do `#[derive(Record)]` e do `#[derive(Changeset)]` (M2.2, ADR 0004) e do query
+//! builder com colunas tipadas (M2.3, ADR 0005).
 //!
 //! Os mesmos cenários rodam no SQLite (sempre) e no PostgreSQL (quando
 //! `RORS_TEST_POSTGRES_URL` está definida; o CI tem um job com o serviço). No PostgreSQL,
@@ -136,9 +137,10 @@ pub struct NewSample {
     pub author_id: Option<AuthorId>,
 }
 
-/// Lê `authors.name` como número: o tipo não corresponde ao da coluna.
+/// Lê `authors.name` como número: o tipo não corresponde ao da coluna. Segundo Record da
+/// mesma tabela no módulo: as colunas tipadas vão para outro módulo.
 #[derive(Record, Debug)]
-#[record(table = "authors")]
+#[record(table = "authors", columns = "wrong_authors")]
 pub struct WrongAuthor {
     pub id: Id<WrongAuthor>,
     pub name: i64,
@@ -584,4 +586,330 @@ fn record_metadata_comes_from_the_struct() {
         ["id", "name", "email", "bio", "age", "score", "active", "born_on", "avatar", "created_at", "updated_at"]
     );
     assert_eq!(Post::TABLE, "posts");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Query builder (M2.3, ADR 0005)
+// ---------------------------------------------------------------------------------------------
+
+/// Ana (34, 7.5, ativa), Bia (sem idade, 9.0, inativa), Caio (20, 5.0, ativo) e "100%_real".
+async fn people(db: &Db) -> Vec<Author> {
+    let mut out = Vec::new();
+    for (name, email, age, score, active) in [
+        ("Ana Souza", "ana@exemplo.com", Some(34), 7.5, true),
+        ("Bia Lima", "bia@exemplo.com", None, 9.0, false),
+        ("Caio Souza", "caio@exemplo.com", Some(20), 5.0, true),
+        ("100%_real", "real@exemplo.com", Some(40), 1.0, false),
+    ] {
+        let form = NewAuthor { age, score, active, ..author(name, email) };
+        out.push(Author::create(form, db).await.unwrap());
+    }
+    out
+}
+
+fn names(authors: &[Author]) -> Vec<&str> {
+    authors.iter().map(|a| a.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn queries_filter_with_typed_columns() {
+    both("filter", |db| async move {
+        people(&db).await;
+        let run = |q: QueryOf<Author>| {
+            let db = db.clone();
+            async move { q.all(&db).await.unwrap() }
+        };
+
+        assert_eq!(names(&run(Author::query().filter(authors::age.gt(30))).await), ["Ana Souza", "100%_real"]);
+        assert_eq!(names(&run(Author::query().filter(authors::age.is_null())).await), ["Bia Lima"]);
+        assert_eq!(
+            names(&run(Author::query().filter(authors::age.is_not_null()).filter(authors::active.eq(true))).await),
+            ["Ana Souza", "Caio Souza"]
+        );
+        let either = authors::score.ge(9.0).or(authors::name.eq("Caio Souza"));
+        assert_eq!(names(&run(Author::query().filter(either)).await), ["Bia Lima", "Caio Souza"]);
+        assert_eq!(
+            names(&run(Author::query().filter(authors::active.eq(true).not())).await),
+            ["Bia Lima", "100%_real"]
+        );
+        assert_eq!(
+            names(&run(Author::query().filter(authors::score.between(5.0, 7.5))).await),
+            ["Ana Souza", "Caio Souza"]
+        );
+        assert_eq!(
+            names(&run(Author::query().filter(authors::age.lt(25).and(authors::score.le(5.0)))).await),
+            ["Caio Souza"]
+        );
+        assert_eq!(names(&run(Author::query().filter(authors::email.ne("ana@exemplo.com"))).await).len(), 3);
+
+        let emails = ["bia@exemplo.com".to_owned(), "caio@exemplo.com".to_owned()];
+        assert_eq!(
+            names(&run(Author::query().filter(authors::email.eq_any(emails))).await),
+            ["Bia Lima", "Caio Souza"]
+        );
+        assert!(run(Author::query().filter(authors::email.eq_any(Vec::<String>::new()))).await.is_empty());
+        let none = Author::query().filter(authors::email.eq_any(Vec::<String>::new()).not());
+        assert_eq!(run(none).await.len(), 4, "NOT de lista vazia é verdadeiro");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn text_search_treats_wildcards_literally_and_has_a_case_insensitive_variant() {
+    both("text", |db| async move {
+        people(&db).await;
+        let found = |q: QueryOf<Author>| {
+            let db = db.clone();
+            async move { names(&q.all(&db).await.unwrap()).into_iter().map(str::to_owned).collect::<Vec<_>>() }
+        };
+        assert_eq!(found(Author::query().filter(authors::name.contains("Souza"))).await, ["Ana Souza", "Caio Souza"]);
+        assert_eq!(found(Author::query().filter(authors::name.contains("souza"))).await, Vec::<String>::new());
+        assert_eq!(found(Author::query().filter(authors::name.icontains("SOUZA"))).await, ["Ana Souza", "Caio Souza"]);
+        assert_eq!(found(Author::query().filter(authors::name.starts_with("Caio"))).await, ["Caio Souza"]);
+        assert_eq!(found(Author::query().filter(authors::name.starts_with("Souza"))).await, Vec::<String>::new());
+        // `%` e `_` não são curingas
+        assert_eq!(found(Author::query().filter(authors::name.contains("%_"))).await, ["100%_real"]);
+        assert_eq!(found(Author::query().filter(authors::name.contains("_"))).await, ["100%_real"]);
+        // coluna opcional: `Option<String>` aceita `&str` e ignora NULL
+        assert!(found(Author::query().filter(authors::bio.contains("x"))).await.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queries_order_limit_count_and_check_existence() {
+    both("order", |db| async move {
+        people(&db).await;
+        let desc = Author::query().order(authors::name.desc()).all(&db).await.unwrap();
+        assert_eq!(names(&desc), ["Caio Souza", "Bia Lima", "Ana Souza", "100%_real"]);
+        let page = Author::query().order(authors::name.asc()).limit(2).offset(1).all(&db).await.unwrap();
+        assert_eq!(names(&page), ["Ana Souza", "Bia Lima"]);
+        // empate em `active`: o `id` desempata, então a ordem é estável
+        let tied = Author::query().order(authors::active.desc()).all(&db).await.unwrap();
+        assert_eq!(names(&tied), ["Ana Souza", "Caio Souza", "Bia Lima", "100%_real"]);
+
+        let souzas = Author::query().filter(authors::name.contains("Souza"));
+        assert_eq!(souzas.clone().count(&db).await.unwrap(), 2);
+        assert!(souzas.clone().exists(&db).await.unwrap());
+        assert_eq!(souzas.first(&db).await.unwrap().map(|a| a.name), Some("Ana Souza".into()));
+        let nobody = Author::query().filter(authors::name.eq("Zé"));
+        assert!(!nobody.clone().exists(&db).await.unwrap());
+        assert_eq!(nobody.clone().count(&db).await.unwrap(), 0);
+        assert_eq!(nobody.first(&db).await.unwrap(), None);
+        assert_eq!(Author::query().count(&db).await.unwrap(), Author::count(&db).await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn find_by_is_a_404_when_nothing_matches() {
+    both("find_by", |db| async move {
+        let all = people(&db).await;
+        let bia = Author::find_by(authors::email.eq("bia@exemplo.com"), &db).await.unwrap();
+        assert_eq!(bia, all[1]);
+
+        let err = Author::find_by(authors::email.eq("ze@exemplo.com"), &db).await.unwrap_err();
+        assert!(matches!(err, DbError::NotFound { id: None, .. }), "{err}");
+        let app = AppError::from(err);
+        assert_eq!((app.status(), app.code()), (StatusCode::NOT_FOUND, "RORS-DB-012"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paginate_counts_the_total_and_bounds_the_page() {
+    both("paginate", |db| async move {
+        let a = Author::create(ana(), &db).await.unwrap();
+        for n in 1..=5 {
+            Post::create(NewPost { author_id: a.id, title: format!("Post {n}") }, &db).await.unwrap();
+        }
+        let page = Post::query().order(posts::title.desc()).paginate(2, 2, &db).await.unwrap();
+        assert_eq!(page.items.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Post 3", "Post 2"]);
+        assert_eq!((page.page, page.per_page, page.total, page.total_pages), (2, 2, 5, 3));
+        assert!(page.has_next() && page.has_prev());
+
+        let json = rors::serde_json::to_value(&page).unwrap();
+        let keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["items", "page", "per_page", "total", "total_pages"]);
+
+        // página 0 e tamanho 0 viram 1; tamanho enorme vira MAX_PAGE_SIZE; além do fim, vazio
+        let first = Post::query().paginate(0, 0, &db).await.unwrap();
+        assert_eq!((first.page, first.per_page, first.items.len(), first.total_pages), (1, 1, 1, 5));
+        assert!(!first.has_prev());
+        let beyond = Post::query().paginate(u32::MAX, u32::MAX, &db).await.unwrap();
+        assert_eq!((beyond.per_page, beyond.total, beyond.items.len()), (MAX_PAGE_SIZE, 5, 0));
+        assert!(!beyond.has_next());
+
+        let filtered = Post::query().filter(posts::title.eq("Nada")).paginate(1, 10, &db).await.unwrap();
+        assert_eq!((filtered.total, filtered.total_pages, filtered.items.len()), (0, 0, 0));
+
+        // o mesmo executor serve às duas consultas, inclusive uma transação
+        let mut tx = db.begin().await.unwrap();
+        Post::create(NewPost { author_id: a.id, title: "Post 6".into() }, &mut tx).await.unwrap();
+        let in_tx = Post::query().paginate(1, 10, &mut tx).await.unwrap();
+        assert_eq!((in_tx.total, in_tx.items.len()), (6, 6));
+        tx.rollback().await.unwrap();
+
+        let titles = page.map(|p| p.title);
+        assert_eq!((titles.items, titles.total), (vec!["Post 3".to_owned(), "Post 2".to_owned()], 5));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn delete_all_removes_only_the_matching_rows() {
+    both("delete_all", |db| async move {
+        let all = people(&db).await;
+        Post::create(NewPost { author_id: all[0].id, title: "Olá".into() }, &db).await.unwrap();
+
+        let removed = Author::query().filter(authors::active.eq(false)).delete_all(&db).await.unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(names(&Author::all(&db).await.unwrap()), ["Ana Souza", "Caio Souza"]);
+        assert_eq!(Author::query().filter(authors::name.eq("Zé")).delete_all(&db).await.unwrap(), 0);
+
+        // sem filtro (ex.: um filtro opcional que não veio): recusado, nada é apagado
+        let err = Author::query().delete_all(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-016]"), "{err}");
+        // apagar tudo é explícito; Ana ainda tem um post: conflito, e nada é apagado
+        let err = Author::query().delete_all_rows(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-014]"), "{err}");
+        assert_eq!(Author::count(&db).await.unwrap(), 2);
+        Post::query().delete_all_rows(&db).await.unwrap();
+        assert_eq!(Author::query().delete_all_rows(&db).await.unwrap(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn optional_and_typed_columns_accept_their_inner_values() {
+    both("typed", |db| async move {
+        let a = Author::create(ana(), &db).await.unwrap();
+        let now = Timestamp::now();
+        let day = Date::from_ymd(2026, 12, 5).unwrap();
+        let full = NewSample {
+            flag: Some(true),
+            small: Some(1),
+            big: Some(2),
+            ratio: Some(0.5),
+            label: Some("rótulo".into()),
+            at: Some(now),
+            day: Some(day),
+            author_id: Some(a.id),
+        };
+        let s = Sample::create(full, &db).await.unwrap();
+        let empty = NewSample {
+            flag: None,
+            small: None,
+            big: None,
+            ratio: None,
+            label: None,
+            at: None,
+            day: None,
+            author_id: None,
+        };
+        let e = Sample::create(empty, &db).await.unwrap();
+
+        let q = Sample::query()
+            .filter(samples::flag.eq(true))
+            .filter(samples::small.eq(1))
+            .filter(samples::big.ge(2))
+            .filter(samples::ratio.lt(1.0))
+            .filter(samples::label.eq("rótulo"))
+            .filter(samples::at.le(now))
+            .filter(samples::day.eq(day))
+            .filter(samples::author_id.eq(a.id));
+        assert_eq!(q.all(&db).await.unwrap(), vec![s.clone()]);
+        assert_eq!(Sample::query().filter(samples::id.eq(e.id)).first(&db).await.unwrap(), Some(e.clone()));
+        assert_eq!(Sample::query().filter(samples::author_id.is_null()).all(&db).await.unwrap(), vec![e.clone()]);
+        let ids = Sample::query().filter(samples::id.eq_any([s.id])).all(&db).await.unwrap();
+        assert_eq!(ids, vec![s.clone()]);
+        // referências também servem: `eq(&valor)` e `eq_any(&lista)`
+        let wanted = vec![s.id, e.id];
+        assert_eq!(Sample::query().filter(samples::id.eq_any(&wanted)).count(&db).await.unwrap(), 2);
+        #[expect(
+            clippy::needless_borrows_for_generic_args,
+            reason = "o teste cobre justamente o operando por referência"
+        )]
+        let by_ref = Sample::query().filter(samples::small.eq(&1));
+        assert_eq!(by_ref.first(&db).await.unwrap(), Some(s));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn huge_in_lists_are_errors_not_panics() {
+    both("huge_in", |db| async move {
+        let ids: Vec<AuthorId> = (1..=70_000).map(Id::new).collect();
+        let result = Author::query().filter(authors::id.eq_any(ids)).all(&db).await;
+        let err = result.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-015]"), "{err}");
+    })
+    .await;
+}
+
+#[test]
+fn columns_know_their_names() {
+    assert_eq!(authors::email.name(), "email");
+    assert_eq!(posts::author_id.name(), "author_id");
+    let debug = format!("{:?}", authors::name.eq("Ana"));
+    assert!(!debug.contains("Ana"), "o Debug de uma expressão não mostra valores: {debug}");
+}
+
+#[tokio::test]
+async fn timestamps_compare_chronologically_in_both_dialects() {
+    both("ts_order", |db| async move {
+        // Sem precisão fixa, o SQLite compara texto: "…:00Z" > "…:00.5Z" (`Z` > `.`).
+        let whole: Timestamp = "2026-12-05T12:00:00Z".parse().unwrap();
+        let half = whole.checked_add(Duration::from_millis(500)).unwrap();
+        let next = whole.checked_add(Duration::from_secs(1)).unwrap();
+        let mut ids = Vec::new();
+        for at in [whole, half, next] {
+            let form = NewSample {
+                flag: None,
+                small: None,
+                big: None,
+                ratio: None,
+                label: None,
+                at: Some(at),
+                day: None,
+                author_id: None,
+            };
+            ids.push(Sample::create(form, &db).await.unwrap().id);
+        }
+        let after = Sample::query().filter(samples::at.gt(whole)).all(&db).await.unwrap();
+        assert_eq!(after.iter().map(|s| s.id).collect::<Vec<_>>(), ids[1..]);
+        let latest = Sample::query().order(samples::at.desc()).first(&db).await.unwrap().unwrap();
+        assert_eq!(latest.at, Some(next));
+        assert_eq!(Sample::find(ids[1], &db).await.unwrap().at, Some(half), "ida e volta sem perder precisão");
+    })
+    .await;
+}
+
+/// SQL à mão, no dialeto do banco de teste.
+async fn raw(db: &Db, sql: &'static str) {
+    use rors::record::sqlx::raw_sql;
+    if let Some(pool) = db.as_sqlite() {
+        raw_sql(sql).execute(pool).await.unwrap();
+        return;
+    }
+    #[cfg(feature = "postgres")]
+    if let Some(pool) = db.as_postgres() {
+        raw_sql(sql).execute(pool).await.unwrap();
+        return;
+    }
+    panic!("dialeto sem suporte neste teste");
+}
+
+#[tokio::test]
+async fn rows_filled_by_the_column_default_compare_like_framework_rows() {
+    both("ts_default", |db| async move {
+        // `created_at` vem do DEFAULT da coluna (`t.timestamps()`), não do framework
+        let before = Timestamp::now().checked_sub(Duration::from_secs(60)).unwrap();
+        raw(&db, "INSERT INTO authors (name, email, score, active) VALUES ('Raw', 'raw@exemplo.com', 1.0, TRUE)").await;
+        let raw_row = Author::find_by(authors::email.eq("raw@exemplo.com"), &db).await.unwrap();
+        assert!(raw_row.created_at > before, "{:?}", raw_row.created_at);
+        assert_eq!(Author::query().filter(authors::created_at.gt(before)).count(&db).await.unwrap(), 1);
+        assert_eq!(Author::query().filter(authors::created_at.lt(before)).count(&db).await.unwrap(), 0);
+    })
+    .await;
 }

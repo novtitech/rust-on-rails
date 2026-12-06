@@ -35,6 +35,7 @@
 mod datetime;
 mod exec;
 mod id;
+mod query;
 pub(crate) mod sql;
 pub mod validate;
 mod value;
@@ -44,6 +45,7 @@ use rors_core::{ErrorClass, FieldErrors};
 pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::Executor;
 pub use id::Id;
+pub use query::{Expr, Operand, Order, Paginated, QueryOf, TypedColumn};
 pub use value::{FieldType, Param, Row};
 
 use crate::error::DbError;
@@ -109,11 +111,13 @@ pub mod ops {
     fn decode_one<R: Record>(row: Option<Row>, id: i64) -> Result<R, DbError> {
         match row {
             Some(row) => R::__decode(&row),
-            None => Err(not_found::<R>(id)),
+            None => Err(not_found::<R>(Some(id))),
         }
     }
 
-    pub(crate) fn not_found<R: Record>(id: i64) -> DbError {
+    pub use super::query::{column, find_by, query};
+
+    pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {
         DbError::NotFound {
             table: R::TABLE,
             id,
@@ -218,7 +222,7 @@ pub mod ops {
             .execute(sql, vec![Param::I64(id.get())])
             .await
             .map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))?;
-        if affected == 0 { Err(not_found::<R>(id.get())) } else { Ok(()) }
+        if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) }
     }
 
     fn now() -> Timestamp {

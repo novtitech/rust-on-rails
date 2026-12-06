@@ -43,7 +43,10 @@ pub use error::DbError;
 pub use migration::{
     Column, ColumnType, DefaultValue, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
-pub use record::{Changeset, Date, Executor, FieldType, Id, MAX_PAGE_SIZE, ParseError, Record, Timestamp};
+pub use record::{
+    Changeset, Date, Executor, Expr, FieldType, Id, MAX_PAGE_SIZE, Operand, Order, Paginated, ParseError, QueryOf,
+    Record, Timestamp, TypedColumn,
+};
 /// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
 /// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.
 pub use sqlx;

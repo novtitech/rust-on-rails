@@ -128,7 +128,7 @@ fn column_def(column: &Column, dialect: Dialect) -> Result<String, String> {
     }
     if let Some(default) = &column.default {
         def.push_str(" DEFAULT ");
-        def.push_str(&default_sql(default, &column.name)?);
+        def.push_str(&default_sql(default, &column.name, dialect)?);
     }
     if column.unique {
         def.push_str(" UNIQUE");
@@ -175,13 +175,18 @@ fn column_type(ty: ColumnType, dialect: Dialect) -> Result<String, String> {
     })
 }
 
-fn default_sql(value: &DefaultValue, column: &str) -> Result<String, String> {
+fn default_sql(value: &DefaultValue, column: &str, dialect: Dialect) -> Result<String, String> {
     Ok(match value {
         DefaultValue::Integer(v) => v.to_string(),
         DefaultValue::Float(v) if v.is_finite() => format!("{v:?}"),
         DefaultValue::Float(_) => return Err(format!("valor padrão de `{column}` não é um número finito")),
         DefaultValue::Boolean(v) => if *v { "TRUE" } else { "FALSE" }.into(),
         DefaultValue::Text(v) => format!("'{}'", v.replace('\'', "''")),
+        // No SQLite, o mesmo texto de largura fixa que o `Timestamp` grava: `CURRENT_TIMESTAMP`
+        // (`2026-12-05 12:00:00`) ficaria fora de ordem nas comparações de texto (ADR 0005).
+        DefaultValue::CurrentTimestamp if dialect == Dialect::Sqlite => {
+            "(strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))".into()
+        }
         DefaultValue::CurrentTimestamp => "CURRENT_TIMESTAMP".into(),
     })
 }
@@ -227,8 +232,8 @@ mod tests {
              \"price\" NUMERIC(10, 2) NOT NULL DEFAULT 0,\n  \"active\" BOOLEAN NOT NULL DEFAULT TRUE,\n  \
              \"notes\" TEXT DEFAULT 'it''s',\n  \
              \"category_id\" INTEGER REFERENCES \"categories\" (\"id\") ON DELETE SET NULL,\n  \
-             \"created_at\" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  \
-             \"updated_at\" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP\n)"
+             \"created_at\" TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),\n  \
+             \"updated_at\" TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))\n)"
         );
         assert_eq!(
             sqlite[1],

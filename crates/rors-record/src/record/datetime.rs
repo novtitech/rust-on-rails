@@ -55,6 +55,26 @@ impl Timestamp {
         self.0
     }
 
+    /// Texto de largura fixa (sempre 6 casas de microssegundos), para o SQLite, que guarda
+    /// instantes como texto e os compara em ordem lexicográfica.
+    #[cfg_attr(
+        all(not(feature = "sqlite"), not(test)),
+        expect(dead_code, reason = "só o SQLite guarda instantes como texto")
+    )]
+    pub(crate) fn to_fixed_text(self) -> String {
+        let t = self.0;
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}Z",
+            t.year(),
+            u8::from(t.month()),
+            t.day(),
+            t.hour(),
+            t.minute(),
+            t.second(),
+            t.microsecond()
+        )
+    }
+
     /// Instante a partir de microssegundos desde 1970-01-01T00:00:00Z; `None` fora dos anos
     /// 0000 a 9999.
     pub fn from_unix_micros(micros: i64) -> Option<Self> {
@@ -237,6 +257,9 @@ mod tests {
         assert!("ontem".parse::<Timestamp>().unwrap_err().to_string().contains("RFC 3339"));
 
         assert_eq!(t.date(), Date::from_ymd(2026, 12, 6).unwrap());
+        let whole: Timestamp = "2026-12-05T12:00:00Z".parse().unwrap();
+        assert_eq!(whole.to_fixed_text(), "2026-12-05T12:00:00.000000Z");
+        assert_eq!(t.to_fixed_text(), "2026-12-06T00:34:34.123456Z");
     }
 
     #[test]

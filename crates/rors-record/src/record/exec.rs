@@ -74,7 +74,34 @@ impl<'e> Executor<'e> for &'e mut Tx {
     }
 }
 
+/// No SQLite, instantes viram texto de largura fixa: a comparação de texto fica igual à
+/// cronológica (`…:00Z` e `…:00.5Z`, de larguras diferentes, ficariam na ordem errada).
+#[cfg(feature = "sqlite")]
+fn sqlite_params(params: Vec<Param>) -> Vec<Param> {
+    params
+        .into_iter()
+        .map(|p| match p {
+            Param::Timestamp(t) => Param::Text(t.to_fixed_text()),
+            other => other,
+        })
+        .collect()
+}
+
 impl Conn<'_> {
+    /// Empresta a mesma conexão para mais uma consulta (ex.: total e página no `paginate`).
+    pub(crate) fn reborrow(&mut self) -> Conn<'_> {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(pool) => Conn::SqlitePool(pool),
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(conn) => Conn::Sqlite(conn),
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(pool) => Conn::PgPool(pool),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(conn) => Conn::Postgres(conn),
+        }
+    }
+
     pub(crate) fn dialect(&self) -> Dialect {
         match self {
             #[cfg(feature = "sqlite")]
@@ -88,12 +115,12 @@ impl Conn<'_> {
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]
-            Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), params)
+            Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_optional(pool)
                 .await
                 .map(|r| r.map(|r| Row(RowInner::Sqlite(r)))),
             #[cfg(feature = "sqlite")]
-            Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), params)
+            Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_optional(conn)
                 .await
                 .map(|r| r.map(|r| Row(RowInner::Sqlite(r)))),
@@ -114,12 +141,12 @@ impl Conn<'_> {
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]
-            Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), params)
+            Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_all(pool)
                 .await
                 .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r))).collect()),
             #[cfg(feature = "sqlite")]
-            Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), params)
+            Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_all(conn)
                 .await
                 .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r))).collect()),
@@ -142,10 +169,12 @@ impl Conn<'_> {
         match self {
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => {
-                bind_params!(sqlx::query(sql), params).execute(pool).await.map(|r| r.rows_affected())
+                bind_params!(sqlx::query(sql), sqlite_params(params)).execute(pool).await.map(|r| r.rows_affected())
             }
             #[cfg(feature = "sqlite")]
-            Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), params).execute(conn).await.map(|r| r.rows_affected()),
+            Conn::Sqlite(conn) => {
+                bind_params!(sqlx::query(sql), sqlite_params(params)).execute(conn).await.map(|r| r.rows_affected())
+            }
             #[cfg(feature = "postgres")]
             Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params).execute(pool).await.map(|r| r.rows_affected()),
             #[cfg(feature = "postgres")]

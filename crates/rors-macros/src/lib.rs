@@ -203,16 +203,23 @@ fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::Token
     })
 }
 
-/// Liga um struct a uma tabela e gera `find`, `all`, `page`, `count`, `create`, `update` e
-/// `delete`, além do apelido `<Struct>Id` para a chave primária (ADR 0004).
+/// Liga um struct a uma tabela e gera `find`, `find_by`, `all`, `page`, `count`, `create`,
+/// `update`, `delete` e `query`, além do apelido `<Struct>Id` para a chave primária (ADRs 0004
+/// e 0005).
 ///
 /// Exige `#[record(table = "...")]` e o campo `id`. Com `#[record(timestamps)]`, os campos
 /// `created_at` e `updated_at` são preenchidos pelo framework.
 ///
+/// Gera também, ao lado do struct, um módulo com o nome da tabela e uma coluna tipada por campo
+/// (`products::name`), usada no query builder; `#[record(columns = "outro_nome")]` muda o nome
+/// do módulo (dois Records da mesma tabela no mesmo módulo). Dentro dele, os tipos dos campos
+/// são resolvidos com `use super::*`: escreva-os importados ou com caminho absoluto.
+///
 /// Os métodos são inerentes ao struct, então seus nomes ficam reservados: não defina no
-/// mesmo struct `find`, `all`, `page`, `count`, `create`, `update`, `delete`, nem os nomes
-/// previstos para os próximos marcos (`query`, `find_by`, `reload`, `exists`, `preload`),
-/// e não declare outro item chamado `<Struct>Id` no mesmo módulo.
+/// mesmo struct `find`, `find_by`, `all`, `page`, `count`, `create`, `update`, `delete`,
+/// `query`, nem os nomes previstos para os próximos marcos (`reload`, `exists`, `preload`),
+/// e não declare outro item chamado `<Struct>Id` ou com o nome do módulo de colunas no mesmo
+/// módulo.
 ///
 /// ```ignore
 /// #[derive(Record, Debug, Serialize)]

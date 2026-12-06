@@ -46,7 +46,7 @@ rors::schema! {
 }
 ```
 
-Design planejado (M2.3). No M2.2 a chave primária é `Id<T>` sobre `i64`; UUIDv7 fica como opção futura ([ADR 0004](decisoes/0004-records-e-changesets.md)).
+Design planejado para o M2.4, junto do `sql!`, que precisa do schema completo para validar SQL livre. No M2.3, as colunas tipadas do query builder vêm do `#[derive(Record)]` ([ADR 0005](decisoes/0005-query-builder-e-colunas-tipadas.md)). A chave primária é `Id<T>` sobre `i64`; UUIDv7 fica como opção futura ([ADR 0004](decisoes/0004-records-e-changesets.md)).
 
 ## 4.3 Nível 1: Record (ergonomia do Active Record)
 
@@ -101,7 +101,7 @@ category.update(form, &db).await?;     // grava só os campos do changeset; `cat
 category.delete(&db).await?;           // consome o valor
 ```
 
-- **Gerado pelo `#[derive(Record)]`:** `find`, `all`, `page`, `count`, `create`, `update(&mut self, ...)` e `delete(self, ...)`, além do apelido `<Struct>Id`. `#[record(table = "...")]` e o campo `id` são obrigatórios. Os métodos são inerentes, então esses nomes e os previstos para os próximos marcos (`query`, `find_by`, `reload`, `exists`, `preload`) ficam reservados no struct.
+- **Gerado pelo `#[derive(Record)]`:** `find`, `find_by`, `all`, `page`, `count`, `create`, `update(&mut self, ...)`, `delete(self, ...)` e `query`, além do apelido `<Struct>Id` e do módulo de colunas tipadas (§4.4). `#[record(table = "...")]` e o campo `id` são obrigatórios. Os métodos são inerentes, então esses nomes e os previstos para os próximos marcos (`reload`, `exists`, `preload`) ficam reservados no struct.
 - **Listagem:** `all` lê a tabela inteira; use-o só em tabelas pequenas e que o cliente não consiga fazer crescer. Para o resto, `page(número, tamanho)` (ordem de `id`, tamanho entre 1 e `MAX_PAGE_SIZE` = 1000).
 - **Executor explícito:** `&db`, `&ctx.db()` ou `&mut tx`. A mesma chamada funciona dentro de uma transação.
 - **Tipos de campo:** `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Timestamp`, `Date`, `Id<T>` e `Option<T>` deles. O tipo precisa corresponder ao da coluna (`integer` → `i32`, `big_integer`/`references` → `i64` ou `Id<T>`, `float` → `f64`); divergência é `RORS-DB-003` com `tabela.coluna` na mensagem. `Timestamp` (UTC, microssegundos, RFC 3339 no JSON) e `Date` (`AAAA-MM-DD`) são tipos do RoRs, entre os anos 0000 e 9999; valores fora disso são recusados na leitura (`400`/`422` na entrada, `RORS-DB-003` vindo do banco).
@@ -109,7 +109,7 @@ category.delete(&db).await?;           // consome o valor
 - **Erros automáticos com `?`:** `RORS-DB-012` vira `404`, sem o nome da tabela na resposta. Validação e violação de unicidade viram `422` (`RORS-VAL-001`) com os erros por campo ("já está em uso"). Referência a um registro inexistente vira `422` com "não existe" no PostgreSQL, que informa a coluna. Só colunas gravadas pelo changeset (ou apontadas por `errors_on`) viram erro de campo; nos demais casos, a unicidade vira `409` (`RORS-DB-013`) e a chave estrangeira (inclusive excluir um registro ainda referenciado) vira `409` (`RORS-DB-014`). A leitura da coluna não depende do idioma do servidor.
 - **Enumeração:** "já está em uso" revela que o valor existe. Em cadastro e recuperação de senha, trate o erro na action (`match` em `DbError`) e responda igual nos dois casos; o módulo de autenticação fará isso por padrão.
 
-Ainda não disponível: associações (`belongs_to`, `has_many`, `Assoc<T>`), `find_by` e escopos (dependem das colunas tipadas do `db/schema.rs`, M2.3), `Money`, soft delete, auditoria e múltiplos bancos. Esses atributos dão erro de compilação que indica o marco.
+Ainda não disponível: associações (`belongs_to`, `has_many`, `Assoc<T>`), `Money`, soft delete, auditoria e múltiplos bancos. Esses atributos dão erro de compilação que indica o marco.
 
 ### Design completo (planejado)
 
@@ -186,6 +186,8 @@ Validações que dependem do banco (`unique`, `exists`) são declaradas no chang
 
 ### Escopos
 
+Hoje (M2.3), um escopo é uma função comum que devolve `QueryOf<Self>` ou `Expr<Self>` (§4.4). A macro `#[scopes]`, que encadeia escopos como métodos, está planejada:
+
 ```rust
 #[scopes]
 impl Product {
@@ -200,6 +202,45 @@ Product::query().published().in_stock().search("tênis").all(&db).await?;
 ```
 
 ## 4.4 Nível 2: Query Builder tipado (segurança do Diesel)
+
+### Disponível hoje (M2.3)
+
+Implementado no M2.3 ([ADR 0005](decisoes/0005-query-builder-e-colunas-tipadas.md)). O `#[derive(Record)]` gera, ao lado do struct, um módulo com o nome da tabela e uma coluna tipada por campo (`categories::name: TypedColumn<Category, String>`). O exemplo é a fatia `categories` de `examples/hello`:
+
+```rust
+// examples/hello/src/features/categories/actions.rs
+let mut query = Category::query().order(categories::name.asc());
+if let Some(term) = params.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    query = query.filter(categories::name.icontains(term));   // filtro dinâmico, mesmo tipo
+}
+let page = query.paginate(params.page.unwrap_or(1), per_page, &ctx.db()).await?;   // Paginated<Category>
+
+let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?;    // 404 se nada casar
+```
+
+| Recurso | Sintaxe |
+|---------|---------|
+| Comparação | `col.eq(v)`, `ne`, `gt`, `ge`, `lt`, `le`, `between(min, max)` |
+| Lista | `col.eq_any(valores)` (vazia é falsa; acima do limite do banco, `RORS-DB-015`) |
+| `NULL` | `col.is_null()`, `col.is_not_null()` (só em colunas `Option<T>`) |
+| Texto | `col.contains(t)`, `col.starts_with(t)`, `col.icontains(t)` (sem curingas; `%` e `_` são literais) |
+| Combinação | `a.and(b)`, `a.or(b)`, `a.not()`; `.filter(..)` repetido soma com `AND` |
+| Ordem | `.order(col.asc())`, `.order(col.desc())`; o `id` sempre desempata; `NULL` por último em `asc` e primeiro em `desc`, nos dois bancos |
+| Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
+| Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
+| Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
+| Busca única | `Record::find_by(expr, &db)` → o Record ou `404` (`RORS-DB-012`); `query().filter(..).first(..)` para `Option` |
+
+- **Tipos verificados na compilação:** o operando tem o tipo da coluna (`&str` vale em colunas de texto; referências, como `eq_any(&ids)`, também). Numa coluna `Option<T>`, `eq` recebe `T`, e `= NULL` não compila. Uma condição de `Product` não entra numa consulta de `Category`.
+- **`QueryOf<R>`:** é o tipo da consulta (no prelude). Um escopo é uma função `fn publicados() -> QueryOf<Self>`. O nome evita conflito com o extrator `Query`.
+- **Limites:** `or` e `filter` em laço não aumentam a profundidade da condição; alternar `and`, `or` e `not` aumenta, e acima de 32 níveis a consulta falha com `RORS-DB-017`. `limit(n)` não tem teto: para valores vindos do cliente, use `paginate`.
+- **Mesmo comportamento nos dois bancos:** `contains` e `starts_with` diferenciam maiúsculas no SQLite e no PostgreSQL. `icontains` compara em minúsculas; no SQLite, só para letras ASCII. Essas buscas não usam índice. No SQLite, `Timestamp` e o `DEFAULT` de `t.timestamps()` são gravados com largura fixa, para comparar em ordem cronológica.
+- **Módulo de colunas:** o nome é o da tabela. Para dois Records da mesma tabela no mesmo módulo, use `#[record(columns = "outro_nome")]`. Os tipos dos campos são resolvidos com `use super::*`, então escreva-os importados ou com caminho absoluto.
+- **Duas consultas no `paginate`:** total e página. Numa transação (`&mut tx`), os dois ficam consistentes.
+
+Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações (M2.4, com as associações), upsert, `update_all`, paginação por cursor, `stream` e `explain`.
+
+### Design completo (planejado)
 
 ```rust
 let rows = Product::query()
@@ -453,9 +494,12 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-009` | definição inválida na DSL |
 | `RORS-DB-010` | comando `db` ou `ctx.db()` numa aplicação sem `.database()` |
 | `RORS-DB-011` | PostgreSQL remoto sem TLS verificado fora de `development`/`test` |
-| `RORS-DB-012` | registro não encontrado (`404` numa action) |
+| `RORS-DB-012` | registro não encontrado por `find` ou `find_by` (`404` numa action) |
 | `RORS-DB-013` | violação de unicidade sem coluna identificável ou fora do changeset (`409`) |
 | `RORS-DB-014` | chave estrangeira violada sem campo do changeset, ou exclusão de registro ainda referenciado (`409`) |
+| `RORS-DB-015` | consulta com mais parâmetros do que o banco aceita (lista grande em `eq_any`) |
+| `RORS-DB-016` | `delete_all` numa consulta sem filtro (use `delete_all_rows` para a tabela inteira) |
+| `RORS-DB-017` | condição com mais de 32 níveis de aninhamento |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:

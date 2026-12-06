@@ -1,20 +1,37 @@
 use rors::prelude::*;
 use serde::Deserialize;
 
-use super::records::{Category, CategoryForm, CategoryId};
+use super::records::{Category, CategoryForm, CategoryId, categories};
 use crate::Settings;
 
+/// Maior termo de busca aceito em `?q=`.
+const MAX_SEARCH: usize = 100;
+
 #[derive(Debug, Deserialize)]
-pub struct PageParams {
+pub struct ListParams {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
+    /// Busca no nome, sem diferenciar maiúsculas.
+    pub q: Option<String>,
 }
 
 #[action(GET "/categories", name = "categories.index")]
-pub async fn list_categories(ctx: Ctx, Query(params): Query<PageParams>) -> Result<Json<Vec<Category>>> {
+pub async fn list_categories(ctx: Ctx, Query(params): Query<ListParams>) -> Result<Json<Paginated<Category>>> {
+    let mut query = Category::query().order(categories::name.asc());
+    if let Some(term) = params.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Validation::new()
+            .check("q", term.chars().count() <= MAX_SEARCH, &format!("deve ter no máximo {MAX_SEARCH} caracteres"))
+            .finish()?;
+        query = query.filter(categories::name.icontains(term));
+    }
     let default = u32::try_from(ctx.get::<Settings>().page_size).unwrap_or(rors::record::MAX_PAGE_SIZE);
-    let per_page = params.per_page.unwrap_or(default);
-    Ok(Json(Category::page(params.page.unwrap_or(1), per_page, &ctx.db()).await?))
+    let page = query.paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(default), &ctx.db()).await?;
+    Ok(Json(page))
+}
+
+#[action(GET "/categories/slug/{slug}", name = "categories.by_slug")]
+pub async fn show_category_by_slug(ctx: Ctx, Path(slug): Path<String>) -> Result<Json<Category>> {
+    Ok(Json(Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?))
 }
 
 #[action(GET "/categories/{id}", name = "categories.show")]
