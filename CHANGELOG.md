@@ -15,6 +15,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - filtro pela associação com subconsulta: `posts::author.has(authors::name.eq(..))`, `authors::posts.has(..)` e `exists()`; negados com `.not()`, incluem as linhas de chave nula;
   - nomes de associação reservados: campos, outras associações, os métodos gerados e previstos (`reload`, `exists`, `preload`) e os de `With` (`record`, `loaded`, `into_parts`);
   - `examples/hello`: categorias com mãe e filhas (`parent_id`); `GET /categories` traz a mãe de cada categoria (`with`), `GET /categories/{id}/children` lista as filhas paginadas e `GET /categories?parent=<slug>` filtra pela mãe.
+- Marco M2.5, geradores da camada de dados ([ADR 0007](docs/decisoes/0007-geradores-de-dados.md)):
+  - `rors new` cria o projeto com banco: SQLite por padrão (`db/migrations`, `.database()`, URL de desenvolvimento e SQLite em memória nos testes); `--db postgres` usa o PostgreSQL em desenvolvimento (os testes seguem no SQLite, só em `[dev-dependencies]`), e `--db none` cria sem banco, como antes; o `README.md` e o `AGENTS.md` gerados lembram que produção exige `RORS_ENV=production` e `RORS__DATABASE__URL`;
+  - `rors generate migration <Nome> [campos…]`: o nome escolhe o corpo (`CreateX`, `AddXToY`, `RemoveXFromY`, `AddIndexToY`); carimbo UTC sempre crescente e registro no `db/migrations/mod.rs`;
+  - `rors generate model <Record> [campos…] [--in <fatia>]`: migration, Record, changeset com validações e teste de persistência; `categoria:references` cria a chave estrangeira, o índice e o `belongs_to`;
+  - `rors generate resource`: o mesmo do `model`, mais as cinco actions JSON (`index` paginado, `show`, `create`, `update`, `delete`) e o teste HTTP. As rotas são públicas até existir autorização: o `actions.rs` novo e a CLI avisam;
+  - campos `nome:tipo[:null|uniq|index]` com `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary` e `references`; tipos ainda não disponíveis (`decimal`, `json`…) são recusados com a alternativa, assim como nomes que parecem segredo (`password`, `api_token`…) e nomes que não compilariam (`Type`, `--in type`);
+  - todo gerador confere os conflitos antes de escrever o primeiro arquivo, aceita `--dry-run` e `--json` e passa o `rustfmt` no que escreveu; o projeto gerado passa no `rors verify`;
+  - `generate scaffold` responde que ainda não está disponível e indica o `resource`.
 
 ## [0.3.0] - 2026-12-05
 
