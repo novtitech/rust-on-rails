@@ -8,7 +8,7 @@ Documentação, mensagens de erro, comentários e textos de CLI são escritos em
 - `crates/rors-core`: configuração em camadas, `Ctx`, `Services`, `HumanDuration`.
 - `crates/rors-web`: actions/rotas, erros problem+json, extratores, middleware, servidor, `run` (CLI embutida do app), `testing::TestApp`.
 - `crates/rors-macros`: `#[action]` e `#[migration]` (geram itens nos slices `ACTIONS` e `MIGRATIONS` via `linkme`), `#[derive(Record)]` e `#[derive(Changeset)]`.
-- `crates/rors-record`: camada de dados (`Db`, `Tx`, DSL e execução de migrations, Records, changesets e query builder); SQLite e PostgreSQL por feature. O `sqlx` 0.9 exige Rust 1.94 (MSRV do workspace).
+- `crates/rors-record`: camada de dados (`Db`, `Tx`, DSL e execução de migrations, Records, changesets, query builder e associações); SQLite e PostgreSQL por feature. O `sqlx` 0.9 exige Rust 1.94 (MSRV do workspace).
 - `crates/rors`: fachada pública; `__private` é detalhe de implementação das macros.
 - `crates/rors-cli`: binário `rors`; templates do projeto gerado em `src/templates.rs`.
 - `examples/hello`: app de referência; seus testes de integração são o contrato de comportamento.

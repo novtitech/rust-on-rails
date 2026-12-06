@@ -46,7 +46,7 @@ rors::schema! {
 }
 ```
 
-Design planejado para o M2.4, junto do `sql!`, que precisa do schema completo para validar SQL livre. No M2.3, as colunas tipadas do query builder vêm do `#[derive(Record)]` ([ADR 0005](decisoes/0005-query-builder-e-colunas-tipadas.md)). A chave primária é `Id<T>` sobre `i64`; UUIDv7 fica como opção futura ([ADR 0004](decisoes/0004-records-e-changesets.md)).
+Design planejado para o M2.6, junto do `sql!`, que precisa do schema completo para validar SQL livre. No M2.3, as colunas tipadas do query builder vêm do `#[derive(Record)]` ([ADR 0005](decisoes/0005-query-builder-e-colunas-tipadas.md)). A chave primária é `Id<T>` sobre `i64`; UUIDv7 fica como opção futura ([ADR 0004](decisoes/0004-records-e-changesets.md)).
 
 ## 4.3 Nível 1: Record (ergonomia do Active Record)
 
@@ -101,7 +101,7 @@ category.update(form, &db).await?;     // grava só os campos do changeset; `cat
 category.delete(&db).await?;           // consome o valor
 ```
 
-- **Gerado pelo `#[derive(Record)]`:** `find`, `find_by`, `all`, `page`, `count`, `create`, `update(&mut self, ...)`, `delete(self, ...)` e `query`, além do apelido `<Struct>Id` e do módulo de colunas tipadas (§4.4). `#[record(table = "...")]` e o campo `id` são obrigatórios. Os métodos são inerentes, então esses nomes e os previstos para os próximos marcos (`reload`, `exists`, `preload`) ficam reservados no struct.
+- **Gerado pelo `#[derive(Record)]`:** `find`, `find_by`, `all`, `page`, `count`, `create`, `update(&mut self, ...)`, `delete(self, ...)` e `query`, além do apelido `<Struct>Id`, do módulo de colunas tipadas (§4.4) e, para cada associação, do método de navegação e do descritor (§4.7). `#[record(table = "...")]` e o campo `id` são obrigatórios. Os métodos são inerentes, então esses nomes e os previstos para os próximos marcos (`reload`, `exists`, `preload`) ficam reservados no struct.
 - **Listagem:** `all` lê a tabela inteira; use-o só em tabelas pequenas e que o cliente não consiga fazer crescer. Para o resto, `page(número, tamanho)` (ordem de `id`, tamanho entre 1 e `MAX_PAGE_SIZE` = 1000).
 - **Executor explícito:** `&db`, `&ctx.db()` ou `&mut tx`. A mesma chamada funciona dentro de uma transação.
 - **Tipos de campo:** `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Timestamp`, `Date`, `Id<T>` e `Option<T>` deles. O tipo precisa corresponder ao da coluna (`integer` → `i32`, `big_integer`/`references` → `i64` ou `Id<T>`, `float` → `f64`); divergência é `RORS-DB-003` com `tabela.coluna` na mensagem. `Timestamp` (UTC, microssegundos, RFC 3339 no JSON) e `Date` (`AAAA-MM-DD`) são tipos do RoRs, entre os anos 0000 e 9999; valores fora disso são recusados na leitura (`400`/`422` na entrada, `RORS-DB-003` vindo do banco).
@@ -109,7 +109,7 @@ category.delete(&db).await?;           // consome o valor
 - **Erros automáticos com `?`:** `RORS-DB-012` vira `404`, sem o nome da tabela na resposta. Validação e violação de unicidade viram `422` (`RORS-VAL-001`) com os erros por campo ("já está em uso"). Referência a um registro inexistente vira `422` com "não existe" no PostgreSQL, que informa a coluna. Só colunas gravadas pelo changeset (ou apontadas por `errors_on`) viram erro de campo; nos demais casos, a unicidade vira `409` (`RORS-DB-013`) e a chave estrangeira (inclusive excluir um registro ainda referenciado) vira `409` (`RORS-DB-014`). A leitura da coluna não depende do idioma do servidor.
 - **Enumeração:** "já está em uso" revela que o valor existe. Em cadastro e recuperação de senha, trate o erro na action (`match` em `DbError`) e responda igual nos dois casos; o módulo de autenticação fará isso por padrão.
 
-Ainda não disponível: associações (`belongs_to`, `has_many`, `Assoc<T>`), `Money`, soft delete, auditoria e múltiplos bancos. Esses atributos dão erro de compilação que indica o marco.
+As associações (`belongs_to`, `has_one`, `has_many`) estão disponíveis desde o M2.4 (§4.7). Ainda não disponível: `Money`, soft delete, auditoria e múltiplos bancos. Esses atributos dão erro de compilação que diz que ainda não estão disponíveis.
 
 ### Design completo (planejado)
 
@@ -119,7 +119,7 @@ Ainda não disponível: associações (`belongs_to`, `has_many`, `Assoc<T>`), `M
     table = "products",
     belongs_to(Category),
     has_many(Review),
-    has_many(Tag, through = "product_tags"),
+    has_many(Tag, through = ProductTag),     // planejado (§4.7)
     timestamps,
     audited,
 )]
@@ -130,9 +130,7 @@ pub struct Product {
     pub price: Money,              // rust_decimal + moeda
     pub stock: i32,
     pub published: bool,
-    pub category_id: CategoryId,
-    #[record(assoc)] pub category: Assoc<Category>,   // NotLoaded até preload
-    #[record(assoc)] pub reviews: Assoc<Vec<Review>>,
+    pub category_id: CategoryId,   // associação: método `p.category(&db)`, não campo (§4.7)
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -151,12 +149,12 @@ let n = Product::count(&db).await?;
 **Decisões de design:**
 
 1. **O executor é sempre explícito** (`&db`, `&tx`, `ctx.db().reader()`). Não existe conexão global, então transações e testes são triviais e não há surpresa de "qual conexão estou usando".
-2. **Associações não carregam sozinhas.** `p.category.get()?` em uma associação não carregada retorna um erro claro. Para carregar, ou se faz `.preload(Product::category)` na query, ou se chama `p.category(&db).await?` (lazy explícito, com `await` visível). O detector de N+1 alerta em dev quando um lazy load acontece dentro de um loop.
+2. **Associações não carregam sozinhas.** A associação é um método, não um campo: `p.category(&db).await?` vai ao banco com `await` visível, e `.with(products::category)` carrega para a lista inteira com o tipo provando o carregamento (§4.7 a §4.9, [ADR 0006](decisoes/0006-associacoes.md)).
 3. **Não há callbacks.** Normalização e valores derivados ficam nos **changesets**. Efeitos colaterais ficam em **eventos** e **jobs**.
 
 ### Changesets (inspirados no Ecto)
 
-`prepare` é um método `fn prepare(&mut self)` do próprio changeset, e essa é a forma definitiva ([ADR 0004](decisoes/0004-records-e-changesets.md)): colunas derivadas são campos `#[serde(skip)]` preenchidos nele. O que depende do `db/schema.rs` (M2.3) são `Money` e as validações com banco.
+`prepare` é um método `fn prepare(&mut self)` do próprio changeset, e essa é a forma definitiva ([ADR 0004](decisoes/0004-records-e-changesets.md)): colunas derivadas são campos `#[serde(skip)]` preenchidos nele. O que depende do `db/schema.rs` (M2.6) são `Money` e as validações com banco.
 
 ```rust
 #[derive(Changeset, Deserialize, Contract)]
@@ -238,13 +236,13 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 - **Módulo de colunas:** o nome é o da tabela. Para dois Records da mesma tabela no mesmo módulo, use `#[record(columns = "outro_nome")]`. Os tipos dos campos são resolvidos com `use super::*`, então escreva-os importados ou com caminho absoluto.
 - **Duas consultas no `paginate`:** total e página. Numa transação (`&mut tx`), os dois ficam consistentes.
 
-Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações (M2.4, com as associações), upsert, `update_all`, paginação por cursor, `stream` e `explain`.
+Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações, upsert, `update_all`, paginação por cursor, `stream` e `explain`.
 
 ### Design completo (planejado)
 
 ```rust
 let rows = Product::query()
-    .join(Product::category)
+    .join(products::category)
     .filter(products::price.between(Money::brl(50), Money::brl(300)))
     .filter(categories::slug.eq_any(["calcados", "roupas"]))
     .select((products::id, products::name, categories::name))   // tupla tipada: (ProductId, String, String)
@@ -306,101 +304,147 @@ let top: Vec<TopSeller> = sql!(
 
 ## 4.7 Relacionamentos
 
-As associações são declaradas no `#[record(...)]` e geram três coisas: o **método de navegação** (lazy explícito), o **descritor** usado no eager loading (`Product::category`) e o **join tipado** usado no query builder (`.join(Product::category)`).
+### Disponível hoje (M2.4)
 
-| Tipo | Declaração | Banco | Navegação |
-|------|------------|-------|-----------|
-| **belongs_to** | `belongs_to(Category)` | `products.category_id` com FK | `Assoc<Category>` |
-| **belongs_to opcional** | `belongs_to(Brand, optional)` | coluna `NULL`-ável | `Assoc<Option<Brand>>` |
-| **has_one** | `has_one(Inventory)` | `inventories.product_id UNIQUE` | `Assoc<Option<Inventory>>` |
-| **has_many** | `has_many(Review)` | `reviews.product_id` | `Assoc<Vec<Review>>` |
-| **has_many through** | `has_many(Tag, through = ProductTag)` | tabela de junção com Record próprio | `Assoc<Vec<Tag>>` |
-| **many_to_many simples** | `many_to_many(Tag, join_table = "product_tags")` | tabela de junção sem Record | `Assoc<Vec<Tag>>` |
-| **Autorreferência** | `belongs_to(Category, as = "parent", fk = "parent_id")` + `has_many(Category, as = "children", fk = "parent_id")` | árvore | `Assoc<Option<Category>>` / `Assoc<Vec<Category>>` |
-| **Polimórfica** | `belongs_to_poly(commentable: [Product, Order])` | `commentable_type` + `commentable_id` | `Assoc<Commentable>` (**enum gerado**, então o `match` é exaustivo) |
-| **Ordenada / filtrada** | `has_many(Review, scope = "approved", order = "created_at desc")` | — | `Assoc<Vec<Review>>` |
+Implementado no M2.4 ([ADR 0006](decisoes/0006-associacoes.md)). As associações são declaradas no `#[record(...)]` e geram duas coisas:
 
-Decisões que diferem do Rails:
+- o **método de navegação** no Record, com `await` visível;
+- o **descritor** no módulo de colunas (`categories::parent`), usado no carregamento antecipado (§4.9) e no filtro pela associação.
 
-- **Integridade no banco, não no ORM.** `dependent: :destroy` não existe. `rors g model` gera FK com `ON DELETE` explícito (`cascade`, `restrict`, `set_null`). Quando a exclusão precisa de efeito colateral (apagar o arquivo no S3, por exemplo), isso vira um **evento** `ProductDeleted`.
-- **Polimorfismo tipado.** Em vez de uma string com nome de classe, o RoRs gera `enum Commentable { Product(Product), Order(Order) }`. Adicionar um novo tipo quebra a compilação em todos os `match`, o que é o desejado.
-- **Sem `counter_cache` por callback.** Contadores usam colunas atualizadas no mesmo comando SQL (`.increment(products::reviews_count)`) ou uma view materializada.
-- **Escrita aninhada é explícita.** `accepts_nested_attributes_for` vira um changeset composto (`OrderForm { items: Vec<OrderItemForm> }`) com `insert_all` dentro da transação.
-
-## 4.8 Lazy loading (explícito e visível)
-
-No Rails, `product.category` dispara uma query de forma invisível. No RoRs, toda ida ao banco tem um `.await` visível no código:
+O exemplo é a fatia `categories` de `examples/hello`, uma árvore (autorreferência):
 
 ```rust
-let product = Product::find(id, &db).await?;
-
-// 1. Navegação lazy: retorna o valor e não altera o record
-let category: Category = product.category(&db).await?;
-
-// 2. Carregar no próprio record (exige &mut): as próximas leituras não vão ao banco
-let mut product = product;
-product.load(Product::category, &db).await?;
-let name = &product.category.get()?.name;          // Ok: já está carregado
-```
-
-**Proteções contra N+1:**
-
-| Modo | Comportamento | Padrão |
-|------|---------------|--------|
-| `strict_loading = "error"` | Lazy load sobre um record que veio de uma coleção retorna erro, com a sugestão do `preload` correto | **test** |
-| `strict_loading = "warn"` | Executa, mas registra o N+1 no painel `/_rors` com a linha do código e a sugestão | **development** |
-| `strict_loading = "off"` | Executa normalmente, e a métrica `rors_db_n_plus_one_total` continua sendo emitida | **production** |
-| `.lazy_batch()` | Records carregados na mesma query compartilham um *load group*. No primeiro lazy load, o framework carrega a associação **de todos de uma vez** (1 query em vez de N) | opt-in por query |
-
-```rust
-// Com lazy_batch: 2 queries no total, mesmo acessando dentro do loop
-let products = Product::query().published().lazy_batch().all(&db).await?;
-for p in &products {
-    let c = p.category(&db).await?;   // a 1ª chamada carrega as categorias de todos os produtos
+// examples/hello/src/features/categories/records.rs
+#[derive(Record, Debug, Clone, PartialEq, Serialize)]
+#[record(
+    table = "categories",
+    timestamps,
+    belongs_to(Category, name = "parent", fk = "parent_id"),
+    has_many(Category, name = "children", fk = "parent_id")
+)]
+pub struct Category {
+    pub id: CategoryId,
+    pub name: String,
+    pub slug: String,
+    pub description: Option<String>,
+    pub parent_id: Option<CategoryId>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 ```
 
-## 4.9 Eager loading (com garantia em compilação quando necessário)
+| Declaração | Chave estrangeira | Navegação gerada |
+|------------|-------------------|------------------|
+| `belongs_to(Author)` | campo `author_id: AuthorId` deste Record | `post.author(&db).await? -> Author` |
+| `belongs_to(Author)` com `author_id: Option<AuthorId>` | idem, aceita `NULL` | `sample.author(&db).await? -> Option<Author>` |
+| `has_many(Post)` | campo `author_id` de `Post` | `author.posts() -> QueryOf<Post>` |
+| `has_one(Sample)` | campo `author_id` de `Sample` | `author.sample(&db).await? -> Option<Sample>` |
 
-Há duas estratégias, que o desenvolvedor escolhe pelo nome do método:
+- **Nomes padrão:** `belongs_to` e `has_one` usam o nome do tipo em snake_case; `has_many` usa o plural em inglês (`Category` → `categories`). A chave de `belongs_to` é `<nome>_id`; a de `has_many` e `has_one` é `<este Record em snake_case>_id`. `name = "..."` e `fk = "..."` mudam os padrões: autorreferência, duas chaves para a mesma tabela e plurais irregulares (`name = "people"`).
+- **Opcionalidade pelo tipo:** `belongs_to` é opcional quando a chave é `Option<Id<...>>`. Não existe a opção `optional`.
+- **Conferido na compilação:** a chave de `belongs_to` precisa ser campo deste Record com tipo `Id<Alvo>` ou `Option<Id<Alvo>>`. A de `has_many` e `has_one` precisa ser campo do outro Record com tipo `Id<Este>` ou `Option<Id<Este>>`. O outro lado não precisa declarar a associação inversa.
+- **Alvo:** escreva o nome do Record importado com `use` ou um caminho `crate::...`. `self::` e `super::` são recusados, porque o descritor vive no módulo de colunas.
+- **Nomes reservados:** uma associação não pode ter o nome de um campo, de outra associação, de um método gerado (`find`, `query`, `find_by`, `all`, `page`, `count`, `create`, `update`, `delete`, `id`), dos previstos (`reload`, `exists`, `preload`) nem dos métodos de `With` (`record`, `loaded`, `into_parts`).
+- **Integridade no banco, não no ORM.** Não existe `dependent: :destroy`: a exclusão segue o `ON DELETE` da chave estrangeira (`t.references(..).on_delete(OnDelete::SetNull)` na migration). Quando a linha de um `belongs_to` obrigatório não existe mais (banco sem a FK), a navegação e o `with` devolvem `RORS-DB-012` (`404`).
 
-| Método | Estratégia | Quando usar |
-|--------|------------|-------------|
-| `.preload(assoc)` | Query separada com `WHERE fk IN (…)` | **Padrão.** Coleções (`has_many`) e grafos profundos, porque evita a explosão cartesiana |
-| `.join_load(assoc)` | `LEFT JOIN` na mesma query | `belongs_to` e `has_one`, ou quando se filtra pela associação |
-| `.preload(assoc.filter(…).order(…).limit_per(n))` | Preload filtrado, com limite por pai (window function) | "Os 3 reviews mais recentes de cada produto" |
-| `.preload(Product::category.then(Category::parent))` | Preload aninhado | Grafos profundos |
+### Design completo (planejado)
+
+| Tipo | Declaração prevista |
+|------|---------------------|
+| **has_many through** | `has_many(Tag, through = ProductTag)`, tabela de junção com Record próprio |
+| **many_to_many simples** | `many_to_many(Tag, join_table = "product_tags")`, tabela de junção sem Record |
+| **Polimórfica** | `belongs_to_poly(commentable: [Product, Order])`, com `commentable_type` + `commentable_id` e um **enum gerado** (`enum Commentable { Product(Product), Order(Order) }`), então o `match` é exaustivo |
+| **Ordenada / filtrada** | `has_many(Review, scope = "approved", order = "created_at desc")` |
+
+Hoje, essas declarações (e as opções `through`, `scope`, `order` e `join_table`) dão erro de compilação que diz que ainda não estão disponíveis. Também estão previstos:
+
+- **Join tipado** no query builder (`.join(products::category)`), com projeção (§4.4);
+- **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`.increment(products::reviews_count)`) ou uma view materializada;
+- **Escrita aninhada explícita:** `accepts_nested_attributes_for` vira um changeset composto (`OrderForm { items: Vec<OrderItemForm> }`) com `insert_all` dentro da transação.
+
+## 4.8 Navegação (explícita e visível)
+
+No Rails, `product.category` dispara uma query de forma invisível. No RoRs, a associação é um **método**, não um campo: o struct continua só com colunas, e toda ida ao banco tem um `.await` visível ou um `QueryOf` que o chamador executa.
 
 ```rust
-// Grafo completo em 3 queries, independente do número de produtos
-let products = Product::query()
-    .published()
-    .join_load(Product::category)
-    .preload(Product::reviews.filter(reviews::approved.eq(true)).order(reviews::created_at.desc()).limit_per(3))
-    .preload(Product::tags)
-    .all(&db)
-    .await?;
+// crates/rors/tests/records.rs
+assert_eq!(&first.author(&db).await.unwrap(), ana);
+// `has_many` é uma consulta: aceita filtro, ordem e contagem
+let latest = ana.posts().order(posts::title.desc()).first(&db).await.unwrap().unwrap();
+assert_eq!(ana.posts().filter(posts::title.contains("Seg")).count(&db).await.unwrap(), 1);
 
-for p in &products {
-    println!("{} ({})", p.name, p.category.get()?.name);  // sem query
-}
+// dentro de uma transação, com o mesmo executor
+let mut tx = db.begin().await.unwrap();
+assert_eq!(first.author(&mut tx).await.unwrap().name, "Ana Souza");
 ```
-
-**Garantia em compilação.** Com `Assoc<T>`, um acesso a uma associação não carregada é detectado em tempo de execução, com erro claro. Para os caminhos críticos, o método `.with(...)` muda o **tipo de retorno**, e o compilador passa a garantir que os dados existem:
 
 ```rust
-let rows: Vec<With<Product, (Category, Vec<Review>)>> = Product::query()
-    .with((Product::category, Product::reviews))
-    .all(&db)
-    .await?;
-
-for row in &rows {
-    let cat: &Category = row.category();        // sem Result: o tipo prova que foi carregado
-    let reviews: &[Review] = row.reviews();
-}
+// examples/hello/src/features/categories/actions.rs: filhas de uma categoria, paginadas
+let category = Category::find(id, &db).await?;
+let page = category.children().order(categories::name.asc()).paginate(page, per_page, &db).await?;
 ```
 
-**Eager loading para GraphQL e Bridge.** O mesmo mecanismo alimenta o `DataLoader` automático do módulo GraphQL (§[8.6](08-sistema-web.md)): associações pedidas por vários resolvers na mesma requisição são agrupadas em uma única query por associação.
+- `has_one` com mais de uma linha devolve a primeira em ordem de `id`. Para garantir uma só, crie o índice único na chave (`UNIQUE`).
+- Como não há leitura implícita, não há N+1 escondido: chamar `post.author(&db)` dentro de um laço é visivelmente uma consulta por volta. Use `with` (§4.9). Por isso o `strict_loading` previsto antes do M2.4 deixou de ser necessário.
+
+**Filtro pela associação**, com subconsulta e sem join:
+
+```rust
+// examples/hello: as filhas da categoria com o slug dado
+query = query.filter(categories::parent.has(categories::slug.eq(slug)));
+```
+
+| Expressão | SQL |
+|-----------|-----|
+| `posts::author.has(cond)` | `("author_id" IS NOT NULL AND "author_id" IN (SELECT "id" FROM "authors" WHERE cond))` |
+| `posts::author.exists()` | idem, sem `WHERE` |
+| `authors::posts.has(cond)` | `"id" IN (SELECT "author_id" FROM "posts" WHERE "author_id" IS NOT NULL AND (cond))` |
+| `authors::posts.exists()` | idem, só com o `IS NOT NULL` |
+
+- `.not()` funciona como esperado: `authors::posts.exists().not()` são os autores sem posts, e `samples::author.exists().not()` inclui as amostras de chave nula.
+- As condições se aninham (`authors::posts.has(posts::author.has(..))`) e contam na profundidade (`RORS-DB-017`) e nos parâmetros (`RORS-DB-015`) da consulta.
+
+## 4.9 Carregamento antecipado com `with`
+
+`with` carrega associações para todos os Records da consulta, com uma consulta `IN (...)` por associação: N Records custam 1 + uma consulta por associação, e não 1 + N. É a última chamada antes de `all`, `first` ou `paginate`, e muda o **tipo de retorno**: o compilador garante que os dados foram carregados.
+
+```rust
+// examples/hello/src/features/categories/actions.rs: cada categoria com a mãe
+let page = query.with(categories::parent).paginate(params.page.unwrap_or(1), per_page, &ctx.db()).await?;
+Ok(Json(page.map(|row| {
+    let (category, parent) = row.into_parts();
+    CategoryWithParent { category, parent }
+})))
+```
+
+```rust
+// crates/rors/tests/records.rs: várias associações numa tupla, até quatro
+let row = Node::query()
+    .filter(nodes::name.eq("a"))
+    .with((nodes::parent, nodes::children, nodes::parent))
+    .first(&db)
+    .await
+    .unwrap()
+    .unwrap();
+let (parent, children, again) = row.loaded();
+```
+
+- `With<R, L>` dá acesso ao Record por `Deref` (`row.name`), ao carregado por `loaded()` e separa os dois com `into_parts()`.
+- O carregado é `T` (`belongs_to` obrigatório), `Option<T>` (`belongs_to` opcional e `has_one`) ou `Vec<T>` (`has_many`, em ordem de `id`).
+- As chaves vão em blocos de 10 000, abaixo do limite de parâmetros dos dois bancos.
+- O alvo de `belongs_to` precisa ser `Clone`, porque vários Records podem apontar para a mesma linha.
+- `With` não implementa `Serialize`: a action monta o próprio DTO a partir de `into_parts()`, e o formato da API não depende de como os dados foram carregados.
+- **Cuidado com `has_many`:** o `with` carrega **todas** as linhas associadas de cada Record. `limit` e `paginate` limitam os Records, não as linhas associadas. Para uma coleção que o cliente pode fazer crescer (comentários de um post popular), navegue com `paginate` (§4.8).
+
+**Planejado:**
+
+| Recurso | Forma prevista |
+|---------|----------------|
+| Preload filtrado, com limite por pai | `.with(products::reviews.filter(..).order(..).limit_per(3))`, com window function |
+| Preload aninhado | `.with(products::category.then(categories::parent))` |
+| Carregamento por join | `.join_load(products::category)`, um `LEFT JOIN` para `belongs_to` e `has_one` |
+
+**Eager loading para GraphQL e Bridge (planejado).** O mesmo mecanismo vai alimentar o `DataLoader` automático do módulo GraphQL (§[8.6](08-sistema-web.md)): associações pedidas por vários resolvers na mesma requisição são agrupadas em uma única query por associação.
 
 ## 4.10 Transações, multi-banco e multi-tenant
 
@@ -506,7 +550,7 @@ Planejado para os próximos incrementos:
 
 - chave primária UUIDv7 configurável em `[conventions]`, `t.string(...).limit(n)` e índices declarados na coluna;
 - `m.sql_for(Dialect::Postgres, "...")` para trechos específicos de um dialeto;
-- `rors generate migration` e a regeneração de `db/schema.rs` depois de cada `db migrate` (M2.3/M2.4).
+- `rors generate migration` (M2.5) e a regeneração de `db/schema.rs` depois de cada `db migrate` (M2.6).
 - **Lint de migrations** (`rors db lint`, executado também no `rors build`):
   - índice sem `CONCURRENTLY` em tabela grande no PostgreSQL;
   - `NOT NULL` sem default em tabela com dados;
