@@ -1,0 +1,33 @@
+[package]
+name = "rors-record"
+description = "Camada de dados do Rust on Rails: conexão, transações e migrations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["sqlite", "postgres"]
+sqlite = ["sqlx/sqlite-bundled", "dep:libsqlite3-sys"]
+postgres = ["sqlx/postgres"]
+
+[dependencies]
+# Só impõe o mínimo sem a vulnerabilidade RUSTSEC-2026-0459 (SQLite 3.54) também em apps que
+# usam o crate; quem compila e embute o SQLite continua sendo o sqlx (`sqlite-bundled`).
+libsqlite3-sys = { version = "0.40", default-features = false, optional = true }
+linkme.workspace = true
+rors-core.workspace = true
+serde.workspace = true
+sqlx = { workspace = true, features = ["time"] }
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

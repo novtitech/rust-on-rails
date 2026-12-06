@@ -58,3 +58,35 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked
+
+  # Cenários de migrations do rors-record contra um PostgreSQL real (no SQLite eles rodam em `test`).
+  postgres:
+    name: PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          # Credenciais descartáveis de um contêiner que só existe durante o job.
+          POSTGRES_USER: rors
+          POSTGRES_PASSWORD: rors_ci
+          POSTGRES_DB: rors_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rors -d rors_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      RORS_TEST_POSTGRES_URL: postgres://rors:rors_ci@localhost:5432/rors_test
+      # Falha (em vez de pular) se a URL acima sumir.
+      RORS_TEST_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -p rors-record --locked --test migrations
+      - run: cargo test -p rors --features sqlite,postgres --locked --test records

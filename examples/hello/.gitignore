@@ -1,0 +1,2 @@
+# Bancos SQLite locais
+/db/*.sqlite3*

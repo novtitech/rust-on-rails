@@ -1,0 +1,112 @@
+//! Contrato da linha de comando do binário da aplicação (`hello db ...`, `hello config ...`),
+//! executando o binário de verdade.
+
+#![expect(clippy::expect_used, reason = "auxiliares de teste: falhar cedo é a asserção")]
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+/// URL com senha, para provar que ela nunca aparece na saída. Porta 1: conexão recusada.
+const SECRET_URL: &str = "postgres://app:s3nh4@127.0.0.1:1/loja";
+
+/// Executa o binário com `RORS__DATABASE__URL = url`, isolado de variáveis `RORS*` do ambiente.
+fn hello(url: &str, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.env("RORS__DATABASE__URL", url)
+        .env("RORS__DATABASE__POOL__ACQUIRE_TIMEOUT", "2s")
+        .args(["--env", "test"])
+        .args(args)
+        .output()
+        .expect("o binário do exemplo executa")
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn sqlite_url(dir: &Path) -> String {
+    format!("sqlite://{}", dir.join("cli.sqlite3").display())
+}
+
+#[test]
+fn db_commands_migrate_report_and_roll_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+
+    let out = hello(&url, &["db", "status"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("· 20261205120000_create_products"), "{}", stdout(&out));
+
+    let out = hello(&url, &["db", "migrate"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("▸ aplicada 20261205120000_create_products"), "{}", stdout(&out));
+    assert!(stdout(&hello(&url, &["db", "migrate"])).contains("nenhuma migration pendente"));
+
+    let out = hello(&url, &["db", "status", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("status --json é JSON");
+    assert_eq!(report["command"], "status");
+    assert_eq!(report["migrations"][0]["state"], "applied");
+    assert_eq!(report["migrations"][0]["version"], 20261205120000_i64);
+
+    assert_eq!(report["migrations"][1]["version"], 20261205130000_i64);
+
+    let out = hello(&url, &["db", "rollback", "--steps", "2"]);
+    for id in ["20261205130000_create_categories", "20261205120000_create_products"] {
+        assert!(stdout(&out).contains(&format!("▸ desfeita {id}")), "{}", stdout(&out));
+    }
+    assert!(stdout(&hello(&url, &["db", "rollback"])).contains("nenhuma migration aplicada para desfazer"));
+}
+
+#[test]
+fn invalid_db_invocations_exit_with_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    for args in [&["db", "bogus"][..], &["db", "rollback", "--steps", "0"], &["db", "rollback", "--steps", "x"]] {
+        let out = hello(&url, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn config_output_never_shows_the_database_password() {
+    let commands: [&[&str]; 5] = [
+        &["config", "show"],
+        &["config", "show", "--json"],
+        &["config", "show", "database.url", "--origin"],
+        &["config", "show", "database"],
+        &["config", "explain", "database.url"],
+    ];
+    for args in commands {
+        let out = hello(SECRET_URL, args);
+        let (o, e) = (stdout(&out), stderr(&out));
+        assert!(out.status.success(), "{args:?}: {e}");
+        assert!(!o.contains("s3nh4") && !e.contains("s3nh4"), "{args:?} vazou a senha:\n{o}{e}");
+        if args != ["config", "explain", "database.url"] {
+            assert!(o.contains("app:****@127.0.0.1"), "{args:?}: {o}");
+        }
+    }
+}
+
+#[test]
+fn config_check_tests_the_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = hello(&sqlite_url(dir.path()), &["config", "check"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("✔ banco acessível (sqlite"), "{}", stdout(&out));
+
+    let out = hello(SECRET_URL, &["config", "check"]);
+    let e = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{e}");
+    assert!(e.contains("[RORS-DB-003]") && !e.contains("s3nh4"), "{e}");
+}

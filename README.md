@@ -37,12 +37,12 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 
 ## Estado do projeto
 
-**Versão 0.2.0: marco 1 do MVP e governança para agentes de IA.** Ainda não publicado no crates.io; use a partir do código-fonte.
+**Versão 0.3.0: marco 1 do MVP, governança para agentes de IA e a primeira parte da camada de dados (M2.1 a M2.3).** Ainda não publicado no crates.io; use a partir do código-fonte.
 
 | Marco | Escopo | Situação |
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
-| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🔜 próximo |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets) e M2.3 (query builder) concluídos |
 | M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
 | M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
 
@@ -145,7 +145,7 @@ async fn creates_a_product() {
 }
 ```
 
-O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo e 17 testes de integração.
+O app de referência [`examples/hello`](examples/hello) mostra tudo isso com um CRUD completo, banco SQLite com migrations, Records, changesets e query builder, e 34 testes de integração.
 
 ## Configuração
 
@@ -166,6 +166,8 @@ rors config explain web.timeout
 rors config check          # valida config, serviços e rotas sem subir o servidor
 ```
 
+O banco fica em `[database]` (`url` e `[database.pool]`). A URL é sensível: `config show` e `config explain` a mostram mascarada (`postgres://app:****@db/loja`); em produção, defina-a por `RORS__DATABASE__URL`.
+
 Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dizer `web.timeout`?"). A configuração da própria aplicação fica em `[settings]` e é desserializada numa struct tipada no boot.
 
 ## CLI
@@ -178,10 +180,11 @@ Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dize
 | `rors server [--port] [--env]` | Servidor de desenvolvimento |
 | `rors routes [--json]` | Tabela de rotas |
 | `rors config show\|explain\|check` | Configuração efetiva, origem e documentação |
+| `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`) |
 | `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config |
 | `rors doctor` | Diagnóstico do ambiente |
 
-O binário de cada aplicação também aceita `serve`, `routes`, `config ...` diretamente (útil em containers).
+O binário de cada aplicação também aceita `serve`, `routes`, `config ...` e `db ...` diretamente (útil em containers e no deploy).
 
 ## Estrutura do repositório
 
@@ -191,7 +194,8 @@ rust-on-rails/
 │   ├── rors/          # fachada pública: prelude, run, project_root!
 │   ├── rors-core/     # configuração em camadas, Ctx, registro de serviços
 │   ├── rors-web/      # actions, rotas, erros, extratores, middleware, servidor, TestApp
-│   ├── rors-macros/   # #[action]
+│   ├── rors-macros/   # #[action], #[migration], #[derive(Record)], #[derive(Changeset)]
+│   ├── rors-record/   # camada de dados: Db, Tx, migrations, Records e changesets (SQLite e PostgreSQL)
 │   └── rors-cli/      # binário `rors` e templates de projeto
 ├── examples/hello/    # app de referência (contrato de comportamento)
 ├── docs/              # arquitetura e decisões (17 documentos)

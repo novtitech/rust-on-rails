@@ -3,11 +3,13 @@
 //! O código gerado referencia apenas `::rors::__private`, nunca crates internos diretamente,
 //! para que o usuário dependa só da crate fachada `rors`.
 
+mod record;
+
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use syn::{Ident, ItemFn, LitStr, Token, parse_macro_input};
+use syn::{DeriveInput, Ident, ItemFn, LitStr, Token, parse_macro_input};
 
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
@@ -137,4 +139,166 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             },
         };
     })
+}
+
+/// Registra uma migration de schema, descoberta em tempo de link (sem lista para editar).
+///
+/// O argumento é o identificador `AAAAMMDDhhmmss_nome_em_snake_case`, validado na
+/// compilação; a versão define a ordem de execução. A função recebe `&mut Migration`.
+///
+/// ```ignore
+/// use rors::record::Migration;
+///
+/// #[rors::migration("20261205120000_create_products")]
+/// fn create_products(m: &mut Migration) {
+///     m.create_table("products", |t| {
+///         t.string("name");
+///         t.timestamps();
+///     });
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn migration(args: TokenStream, item: TokenStream) -> TokenStream {
+    let id = parse_macro_input!(args as LitStr);
+    let func = parse_macro_input!(item as ItemFn);
+    expand_migration(&id, func).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
+    let (version, name) = parse_migration_id(&id.value()).map_err(|reason| {
+        syn::Error::new(
+            id.span(),
+            format!(
+                "[RORS-DB-005] identificador de migration inválido: {reason}. Use \"AAAAMMDDhhmmss_nome_em_snake_case\""
+            ),
+        )
+    })?;
+    let sig = &func.sig;
+    if sig.asyncness.is_some() {
+        return Err(syn::Error::new_spanned(
+            sig.asyncness,
+            "uma migration é `fn`, não `async fn`: ela só descreve as mudanças",
+        ));
+    }
+    if !sig.generics.params.is_empty() || sig.receiver().is_some() || sig.inputs.len() != 1 {
+        return Err(syn::Error::new_spanned(sig, "assinatura esperada: `fn nome(m: &mut Migration)`"));
+    }
+
+    let fn_name = &sig.ident;
+    let static_name = format_ident!("__RORS_MIGRATION_{}", version.to_string());
+    let version = proc_macro2::Literal::i64_unsuffixed(version);
+    Ok(quote! {
+        #func
+
+        #[::rors::__private::linkme::distributed_slice(::rors::__private::MIGRATIONS)]
+        #[linkme(crate = ::rors::__private::linkme)]
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals, reason = "nome gerado a partir da versão")]
+        static #static_name: ::rors::__private::MigrationDef = ::rors::__private::MigrationDef {
+            version: #version,
+            name: #name,
+            file: ::core::file!(),
+            define: #fn_name,
+        };
+    })
+}
+
+/// Liga um struct a uma tabela e gera `find`, `find_by`, `all`, `page`, `count`, `create`,
+/// `update`, `delete` e `query`, além do apelido `<Struct>Id` para a chave primária (ADRs 0004
+/// e 0005).
+///
+/// Exige `#[record(table = "...")]` e o campo `id`. Com `#[record(timestamps)]`, os campos
+/// `created_at` e `updated_at` são preenchidos pelo framework.
+///
+/// Gera também, ao lado do struct, um módulo com o nome da tabela e uma coluna tipada por campo
+/// (`products::name`), usada no query builder; `#[record(columns = "outro_nome")]` muda o nome
+/// do módulo (dois Records da mesma tabela no mesmo módulo). Dentro dele, os tipos dos campos
+/// são resolvidos com `use super::*`: escreva-os importados ou com caminho absoluto.
+///
+/// Os métodos são inerentes ao struct, então seus nomes ficam reservados: não defina no
+/// mesmo struct `find`, `find_by`, `all`, `page`, `count`, `create`, `update`, `delete`,
+/// `query`, nem os nomes previstos para os próximos marcos (`reload`, `exists`, `preload`),
+/// e não declare outro item chamado `<Struct>Id` ou com o nome do módulo de colunas no mesmo
+/// módulo.
+///
+/// ```ignore
+/// #[derive(Record, Debug, Serialize)]
+/// #[record(table = "products", timestamps)]
+/// pub struct Product {
+///     pub id: ProductId,
+///     pub name: String,
+///     pub created_at: Timestamp,
+///     pub updated_at: Timestamp,
+/// }
+/// ```
+#[proc_macro_derive(Record, attributes(record))]
+pub fn derive_record(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    record::expand_record(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Dados aceitos para criar ou alterar um Record, com validações (ADR 0004).
+///
+/// `#[changeset(for = Record)]` liga ao Record; cada campo precisa existir nele com o mesmo
+/// tipo, salvo os marcados com `#[changeset(skip)]`. Com `#[changeset(for = Record, prepare)]`,
+/// o método inerente `fn prepare(&mut self)` roda antes das validações (sem o `prepare` no
+/// atributo, o método não é chamado). Validações: `not_blank`, `email`, `length(min, max)`,
+/// `range(min, max)` e `custom = função`, onde a função recebe `&T` e devolve
+/// `Result<(), String>`. Em campos `Option<T>`, elas valem só para `Some`; o `Option` é
+/// reconhecido pela escrita do tipo, então um apelido (`type Talvez = Option<String>`) não
+/// é tratado como opcional.
+///
+/// Uma coluna derivada (preenchida no `prepare`, com `#[serde(skip)]`) pode ter seus erros,
+/// de validação e de unicidade, mostrados em outro campo: `#[changeset(errors_on = "name")]`.
+///
+/// ```ignore
+/// #[derive(Changeset, Deserialize)]
+/// #[changeset(for = Product)]
+/// #[serde(deny_unknown_fields)]
+/// pub struct ProductForm {
+///     #[validate(not_blank, length(max = 120))]
+///     pub name: String,
+/// }
+/// ```
+#[proc_macro_derive(Changeset, attributes(changeset, validate))]
+pub fn derive_changeset(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    record::expand_changeset(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Mesmas regras de `rors_record::migration::parse_id`, aplicadas na compilação.
+fn parse_migration_id(id: &str) -> Result<(i64, String), &'static str> {
+    let (version, name) = id.split_once('_').ok_or("falta o `_` entre a versão e o nome")?;
+    if version.len() != 14 || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("a versão precisa ter 14 dígitos (AAAAMMDDhhmmss)");
+    }
+    let part = |from: usize, to: usize| version.get(from..to).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let (month, day, hour, minute, second) = (part(4, 6), part(6, 8), part(8, 10), part(10, 12), part(12, 14));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+        return Err("a versão não é uma data e hora válidas");
+    }
+    let mut chars = name.chars();
+    let valid_name = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !valid_name {
+        return Err("o nome precisa estar em snake_case minúsculo e começar com letra");
+    }
+    let version = version.parse::<i64>().map_err(|_| "versão fora do intervalo")?;
+    Ok((version, name.to_owned()))
+}
+
+#[cfg(test)]
+mod migration_id_tests {
+    use super::parse_migration_id;
+
+    #[test]
+    fn same_rules_as_the_runtime_parser() {
+        assert_eq!(
+            parse_migration_id("20261205120000_create_products"),
+            Ok((20261205120000, "create_products".into()))
+        );
+        for bad in ["x", "2026120512000_x", "20261305120000_x", "20261205120060_x", "20261205120000_X"] {
+            assert!(parse_migration_id(bad).is_err(), "{bad}");
+        }
+    }
 }

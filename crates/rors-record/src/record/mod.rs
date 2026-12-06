@@ -1,0 +1,384 @@
+//! Nível 1 do `rors-record`: Records e changesets (M2.2, ADR 0004).
+//!
+//! `#[derive(Record)]` liga um struct a uma tabela e gera `find`, `all`, `page`, `count`,
+//! `create`, `update` e `delete`. `#[derive(Changeset)]` descreve os dados aceitos para
+//! criar ou alterar um Record, com validações e normalização (`prepare`), no lugar de
+//! callbacks.
+//!
+//! ```ignore
+//! use rors::prelude::*;
+//!
+//! #[derive(Record, Debug, Serialize)]
+//! #[record(table = "products", timestamps)]
+//! pub struct Product {
+//!     pub id: ProductId,
+//!     pub name: String,
+//!     pub price_cents: i64,
+//!     pub created_at: Timestamp,
+//!     pub updated_at: Timestamp,
+//! }
+//!
+//! #[derive(Changeset, Deserialize)]
+//! #[changeset(for = Product)]
+//! #[serde(deny_unknown_fields)]
+//! pub struct ProductForm {
+//!     #[validate(not_blank, length(max = 120))]
+//!     pub name: String,
+//!     #[validate(range(min = 0))]
+//!     pub price_cents: i64,
+//! }
+//!
+//! let p = Product::create(form, &ctx.db()).await?;   // 422 se inválido
+//! let p = Product::find(id, &ctx.db()).await?;       // 404 se não existe
+//! ```
+
+mod datetime;
+mod exec;
+mod id;
+mod query;
+pub(crate) mod sql;
+pub mod validate;
+mod value;
+
+use rors_core::{ErrorClass, FieldErrors};
+
+pub use datetime::{Date, ParseError, Timestamp};
+pub use exec::Executor;
+pub use id::Id;
+pub use query::{Expr, Operand, Order, Paginated, QueryOf, TypedColumn};
+pub use value::{FieldType, Param, Row};
+
+use crate::error::DbError;
+
+/// Maior tamanho de página aceito por `page`; pedidos maiores são limitados a ele.
+pub const MAX_PAGE_SIZE: u32 = 1000;
+
+/// Struct ligado a uma tabela. Implementado por `#[derive(Record)]`.
+///
+/// Implemente só com o derive: itens novos (colunas tipadas, chave UUID) podem ser
+/// acrescentados em versões menores, e implementações manuais deixariam de compilar.
+pub trait Record: Sized + Send + Sync + 'static {
+    /// Nome da tabela.
+    const TABLE: &'static str;
+    #[doc(hidden)]
+    const COLUMNS: &'static [&'static str];
+    #[doc(hidden)]
+    const TIMESTAMPS: bool;
+
+    /// A chave primária.
+    fn id(&self) -> Id<Self>;
+
+    #[doc(hidden)]
+    fn __decode(row: &Row) -> Result<Self, DbError>;
+}
+
+/// Dados aceitos para criar ou alterar um Record. Implementado por `#[derive(Changeset)]`.
+///
+/// Só os campos do changeset são gravados: é uma lista branca, sem *mass assignment*.
+/// Implemente só com o derive (os itens ocultos podem mudar em versões menores).
+pub trait Changeset: Sized + Send {
+    /// O Record alterado por este changeset.
+    type Record: Record;
+
+    /// Executa as validações declaradas em `#[validate(...)]`, sem acessar o banco e sem
+    /// chamar `prepare`.
+    ///
+    /// # Errors
+    ///
+    /// `DbError::Validation` (`RORS-VAL-001`, `422`) com os erros por campo.
+    fn validate(&self) -> Result<(), DbError>;
+
+    /// Pares `(coluna, campo)`: erros da coluna aparecem no campo (`#[changeset(errors_on = "...")]`).
+    #[doc(hidden)]
+    const __ERRORS_ON: &'static [(&'static str, &'static str)] = &[];
+
+    /// Colunas gravadas pelo changeset (os campos sem `skip`).
+    #[doc(hidden)]
+    const __FIELDS: &'static [&'static str] = &[];
+
+    #[doc(hidden)]
+    fn __prepare(&mut self) {}
+
+    #[doc(hidden)]
+    fn __into_params(self) -> Vec<(&'static str, Param)>;
+}
+
+/// Operações chamadas pelos métodos que o `#[derive(Record)]` gera.
+#[doc(hidden)]
+pub mod ops {
+    use super::*;
+
+    fn decode_one<R: Record>(row: Option<Row>, id: i64) -> Result<R, DbError> {
+        match row {
+            Some(row) => R::__decode(&row),
+            None => Err(not_found::<R>(Some(id))),
+        }
+    }
+
+    pub use super::query::{column, find_by, query};
+
+    pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {
+        DbError::NotFound {
+            table: R::TABLE,
+            id,
+            class: ErrorClass::not_found("RORS-DB-012", "Registro não encontrado."),
+        }
+    }
+
+    pub async fn find<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
+        let conn = exec.conn();
+        let sql = sql::select_by_id(conn.dialect(), R::TABLE, R::COLUMNS);
+        let row = conn
+            .fetch_optional(sql, vec![Param::I64(id.get())])
+            .await
+            .map_err(|e| DbError::driver(format!("busca em `{}`", R::TABLE), e))?;
+        decode_one(row, id.get())
+    }
+
+    pub async fn all<'e, R: Record>(exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
+        fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, None)).await
+    }
+
+    pub async fn page<'e, R: Record>(number: u32, size: u32, exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
+        let size = size.clamp(1, MAX_PAGE_SIZE);
+        let offset = u64::from(number.max(1) - 1) * u64::from(size);
+        fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, Some((size, offset)))).await
+    }
+
+    async fn fetch_list<'e, R: Record>(exec: impl Executor<'e>, sql: String) -> Result<Vec<R>, DbError> {
+        let rows = exec
+            .conn()
+            .fetch_all(sql, Vec::new())
+            .await
+            .map_err(|e| DbError::driver(format!("listagem de `{}`", R::TABLE), e))?;
+        rows.iter().map(R::__decode).collect()
+    }
+
+    pub async fn count<'e, R: Record>(exec: impl Executor<'e>) -> Result<i64, DbError> {
+        let row = exec
+            .conn()
+            .fetch_optional(sql::count(R::TABLE), Vec::new())
+            .await
+            .map_err(|e| DbError::driver(format!("contagem de `{}`", R::TABLE), e))?
+            .ok_or_else(|| DbError::driver(format!("contagem de `{}`", R::TABLE), "o banco não devolveu linhas"))?;
+        row.get(R::TABLE, "count")
+    }
+
+    pub async fn create<'e, C: Changeset>(mut changeset: C, exec: impl Executor<'e>) -> Result<C::Record, DbError> {
+        changeset.__prepare();
+        changeset.validate()?;
+        let mut params = changeset.__into_params();
+        if C::Record::TIMESTAMPS {
+            let now = now();
+            for column in ["created_at", "updated_at"] {
+                if !params.iter().any(|(c, _)| *c == column) {
+                    params.push((column, Param::Timestamp(now)));
+                }
+            }
+        }
+        let (columns, values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
+        let conn = exec.conn();
+        let table = C::Record::TABLE;
+        let sql = sql::insert(conn.dialect(), table, &columns, C::Record::COLUMNS);
+        let row = conn
+            .fetch_optional(sql, values)
+            .await
+            .map_err(|e| write_error(Write::Insert, table, C::__FIELDS, C::__ERRORS_ON, e))?;
+        let row =
+            row.ok_or_else(|| DbError::driver(format!("inserção em `{table}`"), "o banco não devolveu a linha"))?;
+        C::Record::__decode(&row)
+    }
+
+    pub async fn update<'e, C: Changeset>(
+        id: Id<C::Record>,
+        mut changeset: C,
+        exec: impl Executor<'e>,
+    ) -> Result<C::Record, DbError> {
+        changeset.__prepare();
+        changeset.validate()?;
+        let mut params = changeset.__into_params();
+        if C::Record::TIMESTAMPS && !params.iter().any(|(c, _)| *c == "updated_at") {
+            params.push(("updated_at", Param::Timestamp(now())));
+        }
+        if params.is_empty() {
+            return find(id, exec).await;
+        }
+        let (columns, mut values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
+        values.push(Param::I64(id.get()));
+        let conn = exec.conn();
+        let table = C::Record::TABLE;
+        let sql = sql::update(conn.dialect(), table, &columns, C::Record::COLUMNS);
+        let row = conn
+            .fetch_optional(sql, values)
+            .await
+            .map_err(|e| write_error(Write::Update, table, C::__FIELDS, C::__ERRORS_ON, e))?;
+        decode_one(row, id.get())
+    }
+
+    pub async fn delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
+        let conn = exec.conn();
+        let sql = sql::delete(conn.dialect(), R::TABLE);
+        let affected = conn
+            .execute(sql, vec![Param::I64(id.get())])
+            .await
+            .map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))?;
+        if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) }
+    }
+
+    fn now() -> Timestamp {
+        Timestamp::now()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    Insert,
+    Update,
+    Delete,
+}
+
+impl Write {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Insert => "inserção",
+            Self::Update => "atualização",
+            Self::Delete => "exclusão",
+        }
+    }
+}
+
+/// Erro de escrita: violação de unicidade vira erro de validação no campo; o resto é
+/// `RORS-DB-003`.
+///
+/// Só colunas que o changeset grava (ou redireciona com `errors_on`) viram erro de campo:
+/// as demais (ex.: `tenant_id` numa unicidade composta) dariam ao cliente nomes do schema que
+/// ele não enviou, então o erro vira `409` genérico (`RORS-DB-013`/`RORS-DB-014`).
+fn write_error(
+    write: Write,
+    table: &'static str,
+    fields: &[&'static str],
+    errors_on: &[(&'static str, &'static str)],
+    err: sqlx::Error,
+) -> DbError {
+    let sqlx::Error::Database(db_err) = &err else {
+        return DbError::driver(format!("{} em `{table}`", write.label()), err);
+    };
+    if db_err.is_unique_violation() {
+        return field_errors(unique_columns(db_err.as_ref()), fields, errors_on, "já está em uso").unwrap_or_else(
+            || DbError::Conflict {
+                table,
+                class: ErrorClass::conflict("RORS-DB-013", "O registro conflita com outro já existente."),
+            },
+        );
+    }
+    // O SQLite reporta a exclusão bloqueada com outro código (1811), só pela mensagem.
+    if db_err.is_foreign_key_violation() || db_err.message().contains("FOREIGN KEY constraint failed") {
+        // Excluir um registro ainda referenciado nunca é erro de campo.
+        let columns = if write == Write::Delete { Vec::new() } else { fk_columns(table, db_err.as_ref()) };
+        return field_errors(columns, fields, errors_on, "não existe").unwrap_or_else(|| DbError::Conflict {
+            table,
+            class: ErrorClass::conflict("RORS-DB-014", "O registro referencia ou é referenciado por outro registro."),
+        });
+    }
+    DbError::driver(format!("{} em `{table}`", write.label()), err)
+}
+
+/// Erro `422` com `message` em cada campo, ou `None` se alguma coluna não for de um campo do
+/// changeset (ou se nenhuma for conhecida).
+fn field_errors(
+    columns: Vec<String>,
+    fields: &[&'static str],
+    errors_on: &[(&'static str, &'static str)],
+    message: &str,
+) -> Option<DbError> {
+    if columns.is_empty() {
+        return None;
+    }
+    let mut errors = FieldErrors::new();
+    for column in &columns {
+        let field = match errors_on.iter().find(|(c, _)| c == column) {
+            Some((_, field)) => *field,
+            None => *fields.iter().find(|f| *f == column)?,
+        };
+        validate::push(&mut errors, field, message);
+    }
+    Some(validate::validation_error(errors))
+}
+
+/// Colunas da chave estrangeira violada ao inserir ou alterar. Só o PostgreSQL as informa; a
+/// violação é desta tabela quando `table()` é ela (ao excluir, seria a tabela que referencia).
+/// Não depende do idioma do servidor (lê só `(colunas)=(`).
+#[cfg_attr(not(feature = "postgres"), expect(unused_variables, reason = "a coluna só é conhecida no PostgreSQL"))]
+fn fk_columns(table: &str, err: &dyn sqlx::error::DatabaseError) -> Vec<String> {
+    #[cfg(feature = "postgres")]
+    if let Some(pg) = err.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+        && pg.table() == Some(table)
+    {
+        return pg.detail().map(pg_key_columns).unwrap_or_default();
+    }
+    Vec::new()
+}
+
+/// Colunas da restrição de unicidade violada, lidas da mensagem do banco (só o nome das
+/// colunas; o valor duplicado nunca é usado).
+fn unique_columns(err: &dyn sqlx::error::DatabaseError) -> Vec<String> {
+    #[cfg(feature = "postgres")]
+    if let Some(pg) = err.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+        return pg.detail().map(pg_key_columns).unwrap_or_default();
+    }
+    sqlite_unique_columns(err.message())
+}
+
+/// PostgreSQL: `Key (email)=(ana@exemplo.com) already exists.` → `["email"]`. Lê o que está
+/// entre o primeiro `(` e `)=(`, então funciona com o servidor em outro idioma
+/// (`Chave (email)=(...) já existe.`).
+#[cfg_attr(
+    all(not(feature = "postgres"), not(test)),
+    expect(dead_code, reason = "só o PostgreSQL informa as colunas assim")
+)]
+fn pg_key_columns(detail: &str) -> Vec<String> {
+    let columns = detail
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once(")=("))
+        .map(|(cols, _)| cols.split(',').map(|c| c.trim().trim_matches('"').to_owned()).collect())
+        .unwrap_or_default();
+    only_plain_columns(columns)
+}
+
+/// SQLite: `UNIQUE constraint failed: products.slug, products.name` → `["slug", "name"]`.
+fn sqlite_unique_columns(message: &str) -> Vec<String> {
+    let columns = message
+        .split_once("UNIQUE constraint failed: ")
+        .map(|(_, cols)| {
+            cols.split(',').filter_map(|c| c.trim().rsplit_once('.').map(|(_, col)| col.to_owned())).collect()
+        })
+        .unwrap_or_default();
+    only_plain_columns(columns)
+}
+
+/// Índices de expressão (`lower(email)`) não apontam para um campo: nesse caso, nenhuma
+/// coluna (o erro vira `409`).
+fn only_plain_columns(columns: Vec<String>) -> Vec<String> {
+    let plain = |c: &String| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if columns.iter().all(plain) { columns } else { Vec::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_violations_name_their_columns_but_never_the_values() {
+        assert_eq!(pg_key_columns("Key (email)=(ana@exemplo.com) already exists."), ["email"]);
+        assert_eq!(pg_key_columns("Key (author_id, title)=(1, Olá) already exists."), ["author_id", "title"]);
+        assert!(pg_key_columns("Key (lower(email::text))=(ana) already exists.").is_empty());
+        assert!(pg_key_columns("algo inesperado").is_empty());
+        assert_eq!(pg_key_columns("Chave (email)=(ana@exemplo.com) já existe."), ["email"]);
+        assert_eq!(pg_key_columns("Key (category_id)=(9) is not present in table \"categories\"."), ["category_id"]);
+        assert_eq!(
+            sqlite_unique_columns("UNIQUE constraint failed: posts.author_id, posts.title"),
+            ["author_id", "title"]
+        );
+        assert!(sqlite_unique_columns("UNIQUE constraint failed: index 'idx_lower_email'").is_empty());
+    }
+}

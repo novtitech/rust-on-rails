@@ -1,0 +1,373 @@
+//! Migrations de ponta a ponta. Os mesmos cenários rodam no SQLite (sempre) e no PostgreSQL
+//! (quando `RORS_TEST_POSTGRES_URL` está definida; o CI tem um job com o serviço). No
+//! PostgreSQL, cada cenário roda num schema próprio e descartável.
+
+#![expect(clippy::unwrap_used, reason = "auxiliares de teste: falhar cedo é a asserção")]
+
+use std::future::Future;
+use std::path::Path;
+
+use rors_core::admin::MigrationState;
+use rors_core::config::DatabaseSection;
+use rors_record::{Db, Dialect, Migration, MigrationDef, Migrator};
+
+// ---------------------------------------------------------------------------------------------
+// Migrations de teste
+// ---------------------------------------------------------------------------------------------
+
+fn create_categories(m: &mut Migration) {
+    m.create_table("categories", |t| {
+        t.string("name").unique();
+    });
+}
+
+fn create_products(m: &mut Migration) {
+    m.create_table("products", |t| {
+        t.string("name");
+        t.integer("price_cents").default(0);
+        t.references("category_id", "categories").nullable();
+        t.timestamps();
+    });
+    m.add_index("products", &["name"]);
+}
+
+fn add_sku(m: &mut Migration) {
+    m.alter_table("products", |t| {
+        t.string("sku").nullable();
+    });
+    m.rename_column("products", "price_cents", "price");
+}
+
+fn drop_legacy(m: &mut Migration) {
+    m.create_table("legacy", |t| {
+        t.text("payload");
+    });
+    m.drop_table("legacy");
+}
+
+fn broken(m: &mut Migration) {
+    m.create_table("half_done", |t| {
+        t.text("x");
+    });
+    m.sql("ISTO NÃO É SQL", "SELECT 1");
+}
+
+fn invalid_name(m: &mut Migration) {
+    m.create_table("Invalid-Name", |t| {
+        t.text("x");
+    });
+}
+
+const fn def(version: i64, name: &'static str, define: fn(&mut Migration)) -> MigrationDef {
+    MigrationDef { version, name, file: file!(), define }
+}
+
+const BASE: [MigrationDef; 3] = [
+    def(20261205100000, "create_categories", create_categories),
+    def(20261205110000, "create_products", create_products),
+    def(20261205120000, "add_sku", add_sku),
+];
+
+// ---------------------------------------------------------------------------------------------
+// Bancos de teste
+// ---------------------------------------------------------------------------------------------
+
+/// Banco de teste e o que precisa viver enquanto ele é usado.
+struct TestDb {
+    db: Db,
+    _guard: Option<tempfile::TempDir>,
+}
+
+async fn sqlite() -> TestDb {
+    let dir = tempfile::tempdir().unwrap();
+    // URL relativa: testa também a resolução a partir da raiz do projeto e a criação do diretório.
+    let section = DatabaseSection { url: "sqlite://db/test.sqlite3".into(), ..Default::default() };
+    let db = Db::connect_lazy(&section, dir.path()).unwrap();
+    TestDb { db, _guard: Some(dir) }
+}
+
+/// Banco PostgreSQL num schema novo, ou `None` se `RORS_TEST_POSTGRES_URL` não estiver definida.
+async fn postgres(scenario: &str) -> Option<TestDb> {
+    let Some(base) = std::env::var("RORS_TEST_POSTGRES_URL").ok().filter(|u| !u.is_empty()) else {
+        assert!(
+            std::env::var_os("RORS_TEST_REQUIRE_POSTGRES").is_none(),
+            "RORS_TEST_REQUIRE_POSTGRES está definida, mas RORS_TEST_POSTGRES_URL não"
+        );
+        return None;
+    };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+    let schema = format!("rors_t_{scenario}_{}_{nanos}", std::process::id());
+
+    let admin = Db::connect_lazy(&DatabaseSection { url: base.clone(), ..Default::default() }, Path::new(".")).unwrap();
+    let pool = admin.as_postgres().unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\""))).execute(pool).await.unwrap();
+    admin.close().await;
+
+    let separator = if base.contains('?') { '&' } else { '?' };
+    let url = format!("{base}{separator}options=-c%20search_path%3D{schema}");
+    let db = Db::connect_lazy(&DatabaseSection { url, ..Default::default() }, Path::new(".")).unwrap();
+    Some(TestDb { db, _guard: None })
+}
+
+/// Executa o cenário no SQLite e, se configurado, no PostgreSQL.
+async fn both<F, Fut>(name: &str, scenario: F)
+where
+    F: Fn(Db) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let lite = sqlite().await;
+    scenario(lite.db.clone()).await;
+    match postgres(name).await {
+        Some(pg) => scenario(pg.db.clone()).await,
+        None => eprintln!("PostgreSQL pulado em `{name}`: defina RORS_TEST_POSTGRES_URL para rodar"),
+    }
+}
+
+async fn table_exists(db: &Db, table: &str) -> bool {
+    match db.dialect() {
+        Dialect::Sqlite => {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_one(db.as_sqlite().unwrap())
+                .await
+                .unwrap();
+            n > 0
+        }
+        _ => {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1",
+            )
+            .bind(table)
+            .fetch_one(db.as_postgres().unwrap())
+            .await
+            .unwrap();
+            n > 0
+        }
+    }
+}
+
+async fn columns(db: &Db, table: &str) -> Vec<String> {
+    match db.dialect() {
+        Dialect::Sqlite => sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+            .bind(table)
+            .fetch_all(db.as_sqlite().unwrap())
+            .await
+            .unwrap(),
+        _ => sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position",
+        )
+        .bind(table)
+        .fetch_all(db.as_postgres().unwrap())
+        .await
+        .unwrap(),
+    }
+}
+
+fn states(status: &[rors_core::MigrationInfo]) -> Vec<(i64, MigrationState)> {
+    status.iter().map(|m| (m.version, m.state)).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cenários
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn migrate_applies_pending_migrations_in_order_once() {
+    both("migrate", |db| async move {
+        // ordem de declaração embaralhada: a versão manda
+        let migrator = Migrator::with_migrations(db.clone(), [BASE[2], BASE[0], BASE[1]]).unwrap();
+        assert!(migrator.status().await.unwrap().iter().all(|m| m.state == MigrationState::Pending));
+
+        let applied = migrator.migrate().await.unwrap();
+        assert_eq!(
+            applied.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["create_categories", "create_products", "add_sku"]
+        );
+        assert!(table_exists(&db, "products").await);
+        assert_eq!(
+            columns(&db, "products").await,
+            ["id", "name", "price", "category_id", "created_at", "updated_at", "sku"]
+        );
+
+        let status = migrator.status().await.unwrap();
+        assert!(status.iter().all(|m| m.state == MigrationState::Applied && m.applied_at.is_some()), "{status:?}");
+
+        // idempotente
+        assert!(migrator.migrate().await.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn rollback_undoes_the_latest_migrations() {
+    both("rollback", |db| async move {
+        let migrator = Migrator::with_migrations(db.clone(), BASE).unwrap();
+        migrator.migrate().await.unwrap();
+
+        let undone = migrator.rollback(1).await.unwrap();
+        assert_eq!(undone.len(), 1);
+        assert_eq!(
+            columns(&db, "products").await,
+            ["id", "name", "price_cents", "category_id", "created_at", "updated_at"]
+        );
+
+        migrator.rollback(5).await.unwrap();
+        assert!(!table_exists(&db, "products").await);
+        assert!(!table_exists(&db, "categories").await);
+        assert!(migrator.status().await.unwrap().iter().all(|m| m.state == MigrationState::Pending));
+
+        // e aplica de novo do zero
+        assert_eq!(migrator.migrate().await.unwrap().len(), 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn irreversible_migration_blocks_rollback_without_changes() {
+    both("irreversible", |db| async move {
+        let migrations = [BASE[0], def(20261205130000, "drop_legacy", drop_legacy)];
+        let migrator = Migrator::with_migrations(db.clone(), migrations).unwrap();
+        migrator.migrate().await.unwrap();
+
+        let err = migrator.rollback(2).await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-006]") && err.contains("drop_table(\"legacy\")"), "{err}");
+        // nada foi desfeito, nem a migration reversível
+        assert!(table_exists(&db, "categories").await);
+        assert!(migrator.status().await.unwrap().iter().all(|m| m.state == MigrationState::Applied));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failing_migration_is_rolled_back_and_not_recorded() {
+    both("failing", |db| async move {
+        let migrations = [BASE[0], def(20261205130000, "broken", broken)];
+        let migrator = Migrator::with_migrations(db.clone(), migrations).unwrap();
+
+        let err = migrator.migrate().await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-007]") && err.contains("20261205130000_broken"), "{err}");
+        // a anterior ficou; a que falhou foi desfeita por inteiro (inclusive o CREATE TABLE)
+        assert!(table_exists(&db, "categories").await);
+        assert!(!table_exists(&db, "half_done").await);
+        let status = migrator.status().await.unwrap();
+        assert_eq!(
+            states(&status),
+            [(20261205100000, MigrationState::Applied), (20261205130000, MigrationState::Pending)]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn invalid_definition_is_rejected_before_touching_the_database() {
+    both("invalid", |db| async move {
+        let migrations = [BASE[0], def(20261205130000, "invalid_name", invalid_name)];
+        let migrator = Migrator::with_migrations(db.clone(), migrations).unwrap();
+        let err = migrator.migrate().await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-009]") && err.contains("Invalid-Name"), "{err}");
+        assert!(!table_exists(&db, "categories").await, "nada do lote deveria ter sido aplicado");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn applied_migrations_missing_from_code_block_migrate_and_rollback() {
+    both("missing", |db| async move {
+        Migrator::with_migrations(db.clone(), BASE).unwrap().migrate().await.unwrap();
+
+        let older = Migrator::with_migrations(db.clone(), [BASE[0], BASE[1]]).unwrap();
+        let status = older.status().await.unwrap();
+        assert_eq!(
+            status.last().map(|m| (m.version, m.state)),
+            Some((20261205120000, MigrationState::MissingFromCode))
+        );
+
+        let err = older.migrate().await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-008]") && err.contains("20261205120000"), "{err}");
+        let err = older.rollback(1).await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-008]"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transaction_is_rolled_back_when_dropped() {
+    both("tx", |db| async move {
+        Migrator::with_migrations(db.clone(), [BASE[0]]).unwrap().migrate().await.unwrap();
+        let count = |db: Db| async move {
+            match db.dialect() {
+                Dialect::Sqlite => sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM categories")
+                    .fetch_one(db.as_sqlite().unwrap())
+                    .await
+                    .unwrap(),
+                _ => sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM categories")
+                    .fetch_one(db.as_postgres().unwrap())
+                    .await
+                    .unwrap(),
+            }
+        };
+
+        for commit in [false, true] {
+            let mut tx = db.begin().await.unwrap();
+            match db.dialect() {
+                Dialect::Sqlite => {
+                    sqlx::query("INSERT INTO categories (name) VALUES (?)")
+                        .bind(format!("c{commit}"))
+                        .execute(&mut **tx.as_sqlite().unwrap())
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    sqlx::query("INSERT INTO categories (name) VALUES ($1)")
+                        .bind(format!("c{commit}"))
+                        .execute(&mut **tx.as_postgres().unwrap())
+                        .await
+                        .unwrap();
+                }
+            }
+            if commit {
+                tx.commit().await.unwrap();
+            } else {
+                drop(tx);
+            }
+        }
+        assert_eq!(count(db.clone()).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ping_reports_unreachable_database_without_the_password() {
+    let lite = sqlite().await;
+    lite.db.ping().await.unwrap();
+
+    // porta 1: conexão recusada rapidamente
+    let section = DatabaseSection {
+        url: "postgres://app:s3nh4@127.0.0.1:1/loja".into(),
+        pool: rors_core::PoolSection { acquire_timeout: rors_core::HumanDuration::from_secs(2), ..Default::default() },
+        ..Default::default()
+    };
+    let db = Db::connect_lazy(&section, Path::new(".")).unwrap();
+    assert_eq!(format!("{db:?}"), "Db { dialect: Postgres, url: \"postgres://app:****@127.0.0.1:1/loja\" }");
+    let err = db.ping().await.unwrap_err().to_string();
+    assert!(err.starts_with("[RORS-DB-003]") && !err.contains("s3nh4"), "{err}");
+}
+
+#[test]
+fn duplicate_versions_are_rejected() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let lite = sqlite().await;
+        let dup = def(20261205100000, "other", create_products);
+        let err = Migrator::with_migrations(lite.db.clone(), [BASE[0], dup]).unwrap_err().to_string();
+        assert!(
+            err.starts_with("[RORS-DB-004]") && err.contains("create_categories") && err.contains("other"),
+            "{err}"
+        );
+
+        let bad = def(20261340100000, "x", create_products);
+        let err = Migrator::with_migrations(lite.db.clone(), [bad]).unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-005]"), "{err}");
+    });
+}

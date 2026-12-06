@@ -11,3 +11,11 @@ pub async fn index(ctx: Ctx) -> Html<String> {
         ctx.env()
     ))
 }
+
+/// Verifica a conexão com o banco (`ctx.db()`), sem expor a URL.
+#[action(GET "/health/db", name = "health.db")]
+pub async fn db_health(ctx: Ctx) -> Result<Json<rors::serde_json::Value>> {
+    let db = ctx.db();
+    db.ping().await?;
+    Ok(Json(rors::serde_json::json!({ "database": db.dialect().as_str(), "status": "ok" })))
+}

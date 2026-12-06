@@ -1,0 +1,937 @@
+//! Nível 2: query builder com colunas tipadas (M2.3, ADR 0005).
+//!
+//! O `#[derive(Record)]` gera, ao lado do struct, um módulo com o nome da tabela e uma
+//! [`TypedColumn`] por campo. Uma [`Expr`] guarda o Record no tipo (filtrar `Category` com uma
+//! coluna de `Product` não compila), mas o corpo é apagado, então filtros dinâmicos não
+//! mudam o tipo da [`QueryOf`].
+//!
+//! ```ignore
+//! let page = Category::query()
+//!     .filter(categories::name.icontains(&term))
+//!     .order(categories::name.asc())
+//!     .paginate(1, 20, &ctx.db())
+//!     .await?;
+//! ```
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::{Deserialize, Serialize};
+
+use crate::db::Dialect;
+use crate::error::DbError;
+use crate::record::exec::{Conn, Executor};
+use crate::record::value::{FieldType, Param};
+use crate::record::{MAX_PAGE_SIZE, Record, Write, ops, sql, write_error};
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+// -------------------------------------------------------------------------------------------
+// Colunas e operandos
+// -------------------------------------------------------------------------------------------
+
+/// Coluna `T` da tabela do Record `R`, gerada pelo `#[derive(Record)]` (`categories::name`).
+pub struct TypedColumn<R, T> {
+    name: &'static str,
+    _types: PhantomData<fn() -> (R, T)>,
+}
+
+impl<R, T> Clone for TypedColumn<R, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R, T> Copy for TypedColumn<R, T> {}
+
+impl<R, T> fmt::Debug for TypedColumn<R, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TypedColumn({})", self.name)
+    }
+}
+
+impl<R, T> TypedColumn<R, T> {
+    /// Nome da coluna no banco.
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+}
+
+/// Valor aceito numa comparação com uma coluna de tipo `T`: o próprio `T` ou uma referência a
+/// ele e, em colunas de texto, `&str`. Numa coluna `Option<T>`, o operando é `T` (para `NULL`,
+/// use `is_null`).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` não pode ser comparado com uma coluna do tipo `{T}`",
+    note = "o operando tem o tipo da coluna (ou `&str` em colunas de texto); numa coluna `Option<T>`, passe `T`",
+    note = "para comparar com NULL, use `coluna.is_null()` ou `coluna.is_not_null()`"
+)]
+pub trait Operand<T>: sealed::Sealed + Send {
+    #[doc(hidden)]
+    fn into_param(self) -> Param;
+}
+
+impl<T: FieldType> sealed::Sealed for T {}
+
+impl<T: FieldType> Operand<T> for T {
+    fn into_param(self) -> Param {
+        FieldType::into_param(self)
+    }
+}
+
+impl sealed::Sealed for &str {}
+
+impl Operand<String> for &str {
+    fn into_param(self) -> Param {
+        Param::Text(self.to_owned())
+    }
+}
+
+impl sealed::Sealed for &String {}
+
+/// `col.eq(&valor)` e `col.eq_any(&lista)` para os tipos `Copy`.
+macro_rules! by_reference {
+    ($($ty:ty),* $(,)?) => {$(
+        impl sealed::Sealed for &$ty {}
+
+        impl Operand<$ty> for &$ty {
+            fn into_param(self) -> Param {
+                FieldType::into_param(*self)
+            }
+        }
+    )*};
+}
+
+by_reference!(bool, i16, i32, i64, f32, f64, crate::record::Timestamp, crate::record::Date);
+
+impl<T: 'static> sealed::Sealed for &crate::record::Id<T> {}
+
+impl<T: 'static> Operand<crate::record::Id<T>> for &crate::record::Id<T> {
+    fn into_param(self) -> Param {
+        FieldType::into_param(*self)
+    }
+}
+
+impl Operand<String> for &String {
+    fn into_param(self) -> Param {
+        Param::Text(self.clone())
+    }
+}
+
+impl<R: Record, T: FieldType> TypedColumn<R, T> {
+    fn compare(self, op: &'static str, value: impl Operand<T::Base>) -> Expr<R> {
+        Expr::new(Node::Compare { column: self.name, op, value: value.into_param() })
+    }
+
+    /// `coluna = valor`.
+    pub fn eq(self, value: impl Operand<T::Base>) -> Expr<R> {
+        self.compare("=", value)
+    }
+
+    /// `coluna <> valor` (como no SQL, linhas com `NULL` não entram).
+    pub fn ne(self, value: impl Operand<T::Base>) -> Expr<R> {
+        self.compare("<>", value)
+    }
+
+    /// `coluna > valor`.
+    pub fn gt(self, value: impl Operand<T::Base>) -> Expr<R> {
+        self.compare(">", value)
+    }
+
+    /// `coluna >= valor`.
+    pub fn ge(self, value: impl Operand<T::Base>) -> Expr<R> {
+        self.compare(">=", value)
+    }
+
+    /// `coluna < valor`.
+    pub fn lt(self, value: impl Operand<T::Base>) -> Expr<R> {
+        self.compare("<", value)
+    }
+
+    /// `coluna <= valor`.
+    pub fn le(self, value: impl Operand<T::Base>) -> Expr<R> {
+        self.compare("<=", value)
+    }
+
+    /// `coluna BETWEEN min AND max` (inclui os extremos).
+    pub fn between(self, min: impl Operand<T::Base>, max: impl Operand<T::Base>) -> Expr<R> {
+        Expr::new(Node::Between { column: self.name, min: min.into_param(), max: max.into_param() })
+    }
+
+    /// `coluna IN (...)`. Uma lista vazia é sempre falsa. Cada valor é um parâmetro: listas
+    /// acima do limite do banco dão `RORS-DB-015`.
+    pub fn eq_any<I>(self, values: I) -> Expr<R>
+    where
+        I: IntoIterator,
+        I::Item: Operand<T::Base>,
+    {
+        Expr::new(Node::In { column: self.name, values: values.into_iter().map(Operand::into_param).collect() })
+    }
+
+    /// Ordem crescente (`NULL` por último, nos dois dialetos).
+    pub fn asc(self) -> Order<R> {
+        Order::new(self.name, Direction::Asc)
+    }
+
+    /// Ordem decrescente (`NULL` primeiro, nos dois dialetos).
+    pub fn desc(self) -> Order<R> {
+        Order::new(self.name, Direction::Desc)
+    }
+}
+
+impl<R: Record, T: FieldType> TypedColumn<R, Option<T>> {
+    /// `coluna IS NULL`.
+    pub fn is_null(self) -> Expr<R> {
+        Expr::new(Node::Null { column: self.name, negated: false })
+    }
+
+    /// `coluna IS NOT NULL`.
+    pub fn is_not_null(self) -> Expr<R> {
+        Expr::new(Node::Null { column: self.name, negated: true })
+    }
+}
+
+impl<R: Record, T: FieldType<Base = String>> TypedColumn<R, T> {
+    fn text(self, needle: impl Operand<String>, mode: TextMode) -> Expr<R> {
+        Expr::new(Node::Text { column: self.name, needle: needle.into_param(), mode })
+    }
+
+    /// O texto contém `termo`, diferenciando maiúsculas. `%` e `_` não são curingas.
+    pub fn contains(self, term: impl Operand<String>) -> Expr<R> {
+        self.text(term, TextMode::Contains)
+    }
+
+    /// O texto contém `termo`, sem diferenciar maiúsculas (no SQLite, só letras ASCII).
+    pub fn icontains(self, term: impl Operand<String>) -> Expr<R> {
+        self.text(term, TextMode::IContains)
+    }
+
+    /// O texto começa com `prefixo`, diferenciando maiúsculas.
+    pub fn starts_with(self, prefix: impl Operand<String>) -> Expr<R> {
+        self.text(prefix, TextMode::StartsWith)
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Expressões e ordem
+// -------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextMode {
+    Contains,
+    IContains,
+    StartsWith,
+}
+
+#[derive(Clone)]
+enum Node {
+    Compare {
+        column: &'static str,
+        op: &'static str,
+        value: Param,
+    },
+    Between {
+        column: &'static str,
+        min: Param,
+        max: Param,
+    },
+    In {
+        column: &'static str,
+        values: Vec<Param>,
+    },
+    Null {
+        column: &'static str,
+        negated: bool,
+    },
+    Text {
+        column: &'static str,
+        needle: Param,
+        mode: TextMode,
+    },
+    /// `AND`/`OR` n-ários: `a.or(b).or(c)` (ou `filter` em laço) não aumenta a profundidade.
+    And(Vec<Node>),
+    Or(Vec<Node>),
+    Not(Box<Node>),
+    /// Aninhamento acima de [`MAX_DEPTH`]: a subárvore é descartada e a consulta falha com
+    /// `RORS-DB-017` ao executar.
+    TooDeep,
+}
+
+/// Maior profundidade de uma condição. A árvore é percorrida (montagem do SQL, `Debug`,
+/// `Drop`) por recursão: sem limite, uma condição montada em laço a partir da entrada estoura
+/// a pilha e derruba o processo.
+const MAX_DEPTH: u16 = 32;
+
+/// Condição booleana sobre as colunas do Record `R`, usada em [`QueryOf::filter`].
+pub struct Expr<R> {
+    node: Node,
+    depth: u16,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> Clone for Expr<R> {
+    fn clone(&self) -> Self {
+        Self { node: self.node.clone(), depth: self.depth, _record: PhantomData }
+    }
+}
+
+/// Mostra o SQL com `?` no lugar dos valores (que podem ser dados pessoais).
+impl<R> fmt::Debug for Expr<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = SqlBuf::new(Dialect::Sqlite);
+        out.node(&self.node);
+        write!(f, "Expr({})", out.text)
+    }
+}
+
+impl<R> Expr<R> {
+    fn new(node: Node) -> Self {
+        Self { node, depth: 1, _record: PhantomData }
+    }
+
+    fn nested(node: Node, depth: u16) -> Self {
+        if depth > MAX_DEPTH { Self::new(Node::TooDeep) } else { Self { node, depth, _record: PhantomData } }
+    }
+
+    fn join(self, other: Expr<R>, or: bool) -> Expr<R> {
+        if matches!(self.node, Node::TooDeep) || matches!(other.node, Node::TooDeep) {
+            return Self::new(Node::TooDeep);
+        }
+        // O vetor do operando da esquerda é reaproveitado: `a.or(b).or(c)...` em laço é linear.
+        let Expr { node: left, depth: left_depth, .. } = self;
+        let (mut items, mut deepest) = match left {
+            Node::And(children) if !or => (children, left_depth - 1),
+            Node::Or(children) if or => (children, left_depth - 1),
+            node => (vec![node], left_depth),
+        };
+        let Expr { node: right, depth: right_depth, .. } = other;
+        match right {
+            Node::And(children) if !or => {
+                deepest = deepest.max(right_depth - 1);
+                items.extend(children);
+            }
+            Node::Or(children) if or => {
+                deepest = deepest.max(right_depth - 1);
+                items.extend(children);
+            }
+            node => {
+                deepest = deepest.max(right_depth);
+                items.push(node);
+            }
+        }
+        Self::nested(if or { Node::Or(items) } else { Node::And(items) }, deepest + 1)
+    }
+
+    /// As duas condições.
+    #[must_use]
+    pub fn and(self, other: Expr<R>) -> Expr<R> {
+        self.join(other, false)
+    }
+
+    /// Uma das duas condições.
+    #[must_use]
+    pub fn or(self, other: Expr<R>) -> Expr<R> {
+        self.join(other, true)
+    }
+
+    /// A negação (`NOT`). Como no SQL, uma condição sobre `NULL` continua falsa negada.
+    #[must_use]
+    #[expect(clippy::should_implement_trait, reason = "lê como SQL: `col.eq(x).not()`")]
+    pub fn not(self) -> Expr<R> {
+        if matches!(self.node, Node::TooDeep) {
+            return self;
+        }
+        Expr::nested(Node::Not(Box::new(self.node)), self.depth + 1)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Direction {
+    Asc,
+    Desc,
+}
+
+/// Critério de ordenação, criado por `coluna.asc()` ou `coluna.desc()`.
+pub struct Order<R> {
+    column: &'static str,
+    direction: Direction,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> Clone for Order<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for Order<R> {}
+
+impl<R> fmt::Debug for Order<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Order({} {:?})", self.column, self.direction)
+    }
+}
+
+impl<R> Order<R> {
+    fn new(column: &'static str, direction: Direction) -> Self {
+        Self { column, direction, _record: PhantomData }
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// SQL
+// -------------------------------------------------------------------------------------------
+
+/// Maior número de parâmetros por consulta: `SQLITE_MAX_VARIABLE_NUMBER` (32766) e o limite
+/// do protocolo do PostgreSQL (65535).
+fn max_params(dialect: Dialect) -> usize {
+    match dialect {
+        Dialect::Postgres => 65_535,
+        _ => 32_766,
+    }
+}
+
+struct SqlBuf {
+    dialect: Dialect,
+    text: String,
+    params: Vec<Param>,
+    too_deep: bool,
+}
+
+impl SqlBuf {
+    fn new(dialect: Dialect) -> Self {
+        Self { dialect, text: String::new(), params: Vec::new(), too_deep: false }
+    }
+
+    fn push(&mut self, s: &str) {
+        self.text.push_str(s);
+    }
+
+    fn column(&mut self, name: &str) {
+        let quoted = sql::quote(name);
+        self.push(&quoted);
+    }
+
+    fn param(&mut self, value: Param) {
+        self.params.push(value);
+        match self.dialect {
+            Dialect::Postgres => {
+                let n = self.params.len();
+                self.push(&format!("${n}"));
+            }
+            _ => self.push("?"),
+        }
+    }
+
+    fn node(&mut self, node: &Node) {
+        match node {
+            Node::Compare { column, op, value } => {
+                self.column(column);
+                self.push(&format!(" {op} "));
+                self.param(value.clone());
+            }
+            Node::Between { column, min, max } => {
+                self.push("(");
+                self.column(column);
+                self.push(" BETWEEN ");
+                self.param(min.clone());
+                self.push(" AND ");
+                self.param(max.clone());
+                self.push(")");
+            }
+            Node::In { values, .. } if values.is_empty() => self.push("(1 = 0)"),
+            Node::In { column, values } => {
+                self.column(column);
+                self.push(" IN (");
+                for (i, value) in values.iter().enumerate() {
+                    if i > 0 {
+                        self.push(", ");
+                    }
+                    self.param(value.clone());
+                }
+                self.push(")");
+            }
+            Node::Null { column, negated } => {
+                self.column(column);
+                self.push(if *negated { " IS NOT NULL" } else { " IS NULL" });
+            }
+            Node::Text { column, needle, mode } => {
+                // `instr`/`strpos` não têm curingas e diferenciam maiúsculas nos dois bancos.
+                let function = if self.dialect == Dialect::Postgres { "strpos(" } else { "instr(" };
+                self.push(function);
+                let insensitive = *mode == TextMode::IContains;
+                if insensitive {
+                    self.push("lower(");
+                }
+                self.column(column);
+                self.push(if insensitive { "), lower(" } else { ", " });
+                self.param(needle.clone());
+                self.push(if insensitive { "))" } else { ")" });
+                self.push(if *mode == TextMode::StartsWith { " = 1" } else { " > 0" });
+            }
+            Node::And(items) | Node::Or(items) => {
+                let op = if matches!(node, Node::And(..)) { " AND " } else { " OR " };
+                self.push("(");
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.push(op);
+                    }
+                    self.node(item);
+                }
+                self.push(")");
+            }
+            Node::TooDeep => {
+                self.too_deep = true;
+                self.push("(1 = 0)");
+            }
+            Node::Not(inner) => {
+                self.push("(NOT ");
+                self.node(inner);
+                self.push(")");
+            }
+        }
+    }
+
+    fn filter(&mut self, filter: Option<&Node>) {
+        if let Some(node) = filter {
+            self.push(" WHERE ");
+            self.node(node);
+        }
+    }
+
+    fn check<R: Record>(&self) -> Result<(), DbError> {
+        if self.too_deep {
+            return Err(DbError::TooDeep { table: R::TABLE, max: MAX_DEPTH });
+        }
+        let max = max_params(self.dialect);
+        if self.params.len() > max {
+            return Err(DbError::TooManyParameters { table: R::TABLE, count: self.params.len(), max });
+        }
+        Ok(())
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// QueryOf
+// -------------------------------------------------------------------------------------------
+
+/// Consulta sobre a tabela do Record `R`, criada por `R::query()`.
+///
+/// Os filtros se somam com `AND`. A ordem sempre termina em `id`, então o resultado é
+/// determinístico. Nada é executado até `all`, `first`, `count`, `exists`, `paginate` ou
+/// `delete_all`.
+pub struct QueryOf<R> {
+    filter: Option<Expr<R>>,
+    order: Vec<(&'static str, Direction)>,
+    limit: Option<u32>,
+    offset: Option<u64>,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> Clone for QueryOf<R> {
+    fn clone(&self) -> Self {
+        Self {
+            filter: self.filter.clone(),
+            order: self.order.clone(),
+            limit: self.limit,
+            offset: self.offset,
+            _record: PhantomData,
+        }
+    }
+}
+
+/// Mostra o SQL (dialeto SQLite) com `?` no lugar dos valores.
+impl<R: Record> fmt::Debug for QueryOf<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "QueryOf({})", self.select_sql(Dialect::Sqlite, self.limit, self.offset).text)
+    }
+}
+
+impl<R: Record> QueryOf<R> {
+    pub(crate) fn new() -> Self {
+        Self { filter: None, order: Vec::new(), limit: None, offset: None, _record: PhantomData }
+    }
+
+    /// Acrescenta uma condição (com `AND` às anteriores).
+    #[must_use]
+    pub fn filter(mut self, condition: Expr<R>) -> Self {
+        self.filter = Some(match self.filter.take() {
+            Some(current) => current.and(condition),
+            None => condition,
+        });
+        self
+    }
+
+    /// Acrescenta um critério de ordenação; o `id` desempata no fim.
+    #[must_use]
+    pub fn order(mut self, order: Order<R>) -> Self {
+        self.order.push((order.column, order.direction));
+        self
+    }
+
+    /// No máximo `n` linhas.
+    #[must_use]
+    pub fn limit(mut self, n: u32) -> Self {
+        self.limit = Some(n);
+        self
+    }
+
+    /// Pula as primeiras `n` linhas.
+    #[must_use]
+    pub fn offset(mut self, n: u64) -> Self {
+        self.offset = Some(n);
+        self
+    }
+
+    fn select_sql(&self, dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
+        let mut out = SqlBuf::new(dialect);
+        let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
+        out.push(&format!("SELECT {} FROM {}", columns.join(", "), sql::quote(R::TABLE)));
+        out.filter(self.filter.as_ref().map(|e| &e.node));
+        out.push(" ORDER BY ");
+        for (column, direction) in &self.order {
+            out.column(column);
+            // Mesma posição do NULL nos dois dialetos (o padrão do PostgreSQL).
+            out.push(match direction {
+                Direction::Asc => " ASC NULLS LAST, ",
+                Direction::Desc => " DESC NULLS FIRST, ",
+            });
+        }
+        out.push("\"id\" ASC");
+        // Números do próprio framework (`u32`/`u64`), não texto externo: seguros no SQL.
+        match (limit, offset) {
+            (Some(limit), Some(offset)) => out.push(&format!(" LIMIT {limit} OFFSET {offset}")),
+            (Some(limit), None) => out.push(&format!(" LIMIT {limit}")),
+            // O SQLite só aceita OFFSET depois de LIMIT; -1 é "sem limite".
+            (None, Some(offset)) if dialect == Dialect::Sqlite => out.push(&format!(" LIMIT -1 OFFSET {offset}")),
+            (None, Some(offset)) => out.push(&format!(" OFFSET {offset}")),
+            (None, None) => {}
+        }
+        out
+    }
+
+    fn count_sql(&self, dialect: Dialect) -> SqlBuf {
+        let mut out = SqlBuf::new(dialect);
+        out.push(&format!("SELECT COUNT(*) AS \"count\" FROM {}", sql::quote(R::TABLE)));
+        out.filter(self.filter.as_ref().map(|e| &e.node));
+        out
+    }
+
+    async fn fetch(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<R>, DbError> {
+        let query = self.select_sql(conn.dialect(), limit, offset);
+        query.check::<R>()?;
+        let rows = conn
+            .fetch_all(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
+        rows.iter().map(R::__decode).collect()
+    }
+
+    async fn count_rows(&self, conn: Conn<'_>) -> Result<i64, DbError> {
+        let query = self.count_sql(conn.dialect());
+        query.check::<R>()?;
+        let context = || format!("contagem em `{}`", R::TABLE);
+        let row = conn
+            .fetch_optional(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(context(), e))?
+            .ok_or_else(|| DbError::driver(context(), "o banco não devolveu linhas"))?;
+        row.get(R::TABLE, "count")
+    }
+
+    /// As linhas, na ordem pedida.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-015` se houver parâmetros demais; `RORS-DB-003` em falha do banco.
+    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
+        self.fetch(exec.conn(), self.limit, self.offset).await
+    }
+
+    /// A primeira linha, ou `None`. Respeita o `offset`; o `limit` é sempre 1.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<R>, DbError> {
+        Ok(self.fetch(exec.conn(), Some(1), self.offset).await?.into_iter().next())
+    }
+
+    /// Número de linhas que passam nos filtros (ordem, limite e deslocamento não contam).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn count<'e>(self, exec: impl Executor<'e>) -> Result<i64, DbError> {
+        self.count_rows(exec.conn()).await
+    }
+
+    /// Se alguma linha passa nos filtros (ordem, limite e deslocamento não contam).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn exists<'e>(self, exec: impl Executor<'e>) -> Result<bool, DbError> {
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("SELECT 1 AS \"found\" FROM {}", sql::quote(R::TABLE)));
+        query.filter(self.filter.as_ref().map(|e| &e.node));
+        query.push(" LIMIT 1");
+        query.check::<R>()?;
+        let row = conn
+            .fetch_optional(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
+        Ok(row.is_some())
+    }
+
+    /// Uma página (a partir de 1) e o total de linhas que passam nos filtros. O tamanho fica
+    /// entre 1 e [`MAX_PAGE_SIZE`]; `limit` e `offset` da consulta são ignorados.
+    ///
+    /// São duas consultas no mesmo executor: numa transação, total e página são consistentes
+    /// entre si.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<R>, DbError> {
+        let page = page.max(1);
+        let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.count_rows(conn.reborrow()).await?).unwrap_or(0);
+        let offset = u64::from(page - 1) * u64::from(per_page);
+        let items = self.fetch(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+
+    /// Apaga as linhas que passam nos filtros (ordem, limite e deslocamento não contam) e
+    /// devolve quantas foram apagadas.
+    ///
+    /// Uma consulta sem filtro é recusada (`RORS-DB-016`): um filtro opcional que não veio não
+    /// pode apagar a tabela. Para apagar todas as linhas, use [`QueryOf::delete_all_rows`].
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-016` sem filtro; `RORS-DB-014` (`409`) se alguma linha ainda for referenciada
+    /// (nada é apagado); `RORS-DB-015` ou `RORS-DB-003` como em [`QueryOf::all`].
+    pub async fn delete_all<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        if self.filter.is_none() {
+            return Err(DbError::UnfilteredDelete { table: R::TABLE });
+        }
+        self.delete(exec).await
+    }
+
+    /// Apaga todas as linhas da tabela (os filtros são ignorados) e devolve quantas foram
+    /// apagadas. O nome é explícito de propósito: veja [`QueryOf::delete_all`].
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-014` (`409`) se alguma linha ainda for referenciada (nada é apagado);
+    /// `RORS-DB-003` em falha do banco.
+    pub async fn delete_all_rows<'e>(mut self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        self.filter = None;
+        self.delete(exec).await
+    }
+
+    async fn delete<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("DELETE FROM {}", sql::quote(R::TABLE)));
+        query.filter(self.filter.as_ref().map(|e| &e.node));
+        query.check::<R>()?;
+        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))
+    }
+}
+
+/// Coluna tipada, para o código gerado por `#[derive(Record)]` (fica em `__private`: criar uma
+/// coluna à mão contornaria a verificação de tipos).
+pub const fn column<R, T>(name: &'static str) -> TypedColumn<R, T> {
+    TypedColumn { name, _types: PhantomData }
+}
+
+/// Consulta vazia, para o `query()` gerado por `#[derive(Record)]`.
+pub fn query<R: Record>() -> QueryOf<R> {
+    QueryOf::new()
+}
+
+/// Busca a primeira linha que passa na condição; `RORS-DB-012` (`404`) se nenhuma passar.
+pub async fn find_by<'e, R: Record>(condition: Expr<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
+    QueryOf::new().filter(condition).first(exec).await?.ok_or_else(|| ops::not_found::<R>(None))
+}
+
+// -------------------------------------------------------------------------------------------
+// Paginated
+// -------------------------------------------------------------------------------------------
+
+/// Uma página de resultados com o total, devolvida por [`QueryOf::paginate`].
+///
+/// Em JSON: `{"items": [...], "page": 2, "per_page": 20, "total": 45, "total_pages": 3}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Paginated<T> {
+    /// As linhas desta página.
+    pub items: Vec<T>,
+    /// Número da página, a partir de 1.
+    pub page: u32,
+    /// Tamanho de página usado (entre 1 e [`MAX_PAGE_SIZE`]).
+    pub per_page: u32,
+    /// Total de linhas que passam nos filtros.
+    pub total: u64,
+    /// Total de páginas (`0` se não houver linhas).
+    pub total_pages: u64,
+}
+
+impl<T> Paginated<T> {
+    /// Página montada fora do [`QueryOf::paginate`] (ex.: um adaptador em memória), no mesmo
+    /// formato JSON. `page` e `per_page` são ajustados como no `paginate`.
+    pub fn new(items: Vec<T>, page: u32, per_page: u32, total: u64) -> Self {
+        let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+        Self { items, page: page.max(1), per_page, total, total_pages: total.div_ceil(u64::from(per_page)) }
+    }
+
+    /// Se existe uma página seguinte.
+    pub fn has_next(&self) -> bool {
+        u64::from(self.page) < self.total_pages
+    }
+
+    /// Se existe uma página anterior.
+    pub fn has_prev(&self) -> bool {
+        self.page > 1
+    }
+
+    /// Converte cada item (ex.: para o DTO da resposta), mantendo a paginação.
+    pub fn map<U>(self, f: impl FnMut(T) -> U) -> Paginated<U> {
+        Paginated {
+            items: self.items.into_iter().map(f).collect(),
+            page: self.page,
+            per_page: self.per_page,
+            total: self.total,
+            total_pages: self.total_pages,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::{Id, Timestamp};
+
+    struct Thing;
+
+    impl Record for Thing {
+        const TABLE: &'static str = "things";
+        const COLUMNS: &'static [&'static str] = &["id", "name"];
+        const TIMESTAMPS: bool = false;
+
+        fn id(&self) -> Id<Self> {
+            Id::new(1)
+        }
+
+        fn __decode(_: &crate::record::Row) -> Result<Self, DbError> {
+            Ok(Thing)
+        }
+    }
+
+    const NAME: TypedColumn<Thing, String> = column("name");
+    const NOTE: TypedColumn<Thing, Option<String>> = column("note");
+    const AT: TypedColumn<Thing, Option<Timestamp>> = column("at");
+
+    fn sql(query: &QueryOf<Thing>, dialect: Dialect) -> String {
+        query.select_sql(dialect, query.limit, query.offset).text
+    }
+
+    #[test]
+    fn filters_become_parameters_with_dialect_placeholders() {
+        let q = QueryOf::<Thing>::new()
+            .filter(NAME.eq("a").or(NOTE.is_null()))
+            .filter(NAME.eq_any(["b", "c"]).not())
+            .order(AT.desc())
+            .limit(10)
+            .offset(20);
+        assert_eq!(
+            sql(&q, Dialect::Postgres),
+            r#"SELECT "id", "name" FROM "things" WHERE (("name" = $1 OR "note" IS NULL) AND (NOT "name" IN ($2, $3))) ORDER BY "at" DESC NULLS FIRST, "id" ASC LIMIT 10 OFFSET 20"#
+        );
+        let buf = q.select_sql(Dialect::Sqlite, None, Some(5));
+        assert!(buf.text.ends_with(r#""id" ASC LIMIT -1 OFFSET 5"#), "{}", buf.text);
+        assert_eq!(buf.params, [Param::Text("a".into()), Param::Text("b".into()), Param::Text("c".into())]);
+    }
+
+    #[test]
+    fn text_search_uses_functions_without_wildcards() {
+        let render = |e: Expr<Thing>, d| {
+            let mut out = SqlBuf::new(d);
+            out.node(&e.node);
+            out.text
+        };
+        assert_eq!(render(NAME.contains("50%"), Dialect::Sqlite), r#"instr("name", ?) > 0"#);
+        assert_eq!(render(NAME.icontains("x"), Dialect::Postgres), r#"strpos(lower("name"), lower($1)) > 0"#);
+        assert_eq!(render(NOTE.starts_with("x"), Dialect::Postgres), r#"strpos("note", $1) = 1"#);
+        assert_eq!(render(NAME.eq_any(Vec::<String>::new()), Dialect::Sqlite), "(1 = 0)");
+    }
+
+    #[test]
+    fn debug_never_shows_values() {
+        let shown = format!("{:?}", NAME.eq("segredo@exemplo.com"));
+        assert_eq!(shown, r#"Expr("name" = ?)"#);
+        let shown = format!("{:?}", QueryOf::<Thing>::new().filter(NAME.eq("segredo")));
+        assert!(!shown.contains("segredo"), "{shown}");
+    }
+
+    #[test]
+    fn long_chains_stay_flat_and_deep_nesting_is_an_error_not_a_stack_overflow() {
+        // `or` e `filter` em laço: um nível só, qualquer tamanho
+        let mut any = NAME.eq("0");
+        let mut query = QueryOf::<Thing>::new();
+        for n in 1..50_000 {
+            any = any.or(NAME.eq(n.to_string()));
+            query = query.filter(NOTE.is_null());
+        }
+        assert_eq!(any.depth, 2);
+        let buf = QueryOf::<Thing>::new().filter(any).select_sql(Dialect::Sqlite, None, None);
+        assert_eq!((buf.params.len(), buf.check::<Thing>().is_ok()), (50_000, false), "limite de parâmetros");
+        assert!(query.select_sql(Dialect::Sqlite, None, None).check::<Thing>().is_ok());
+
+        // alternância e `not` em laço: profundidade limitada, sem estourar a pilha (nem no Drop)
+        let mut deep = NAME.eq("x");
+        for n in 0..50_000 {
+            deep = if n % 2 == 0 { deep.and(NOTE.is_null()) } else { deep.or(NOTE.is_null()) }.not();
+        }
+        assert!(format!("{deep:?}").contains("1 = 0"));
+        let buf = QueryOf::<Thing>::new().filter(deep).select_sql(Dialect::Sqlite, None, None);
+        assert!(matches!(buf.check::<Thing>(), Err(DbError::TooDeep { max: 32, .. })));
+
+        // até o limite, funciona
+        let mut ok = NAME.eq("x");
+        for _ in 1..MAX_DEPTH {
+            ok = ok.not();
+        }
+        assert_eq!(ok.depth, MAX_DEPTH);
+        let buf = QueryOf::<Thing>::new().filter(ok).select_sql(Dialect::Sqlite, None, None);
+        assert!(buf.check::<Thing>().is_ok());
+    }
+
+    #[test]
+    fn too_many_parameters_is_an_error() {
+        let mut buf = SqlBuf::new(Dialect::Sqlite);
+        buf.node(&NAME.eq_any((0..40_000).map(|n| n.to_string())).node);
+        assert!(matches!(buf.check::<Thing>(), Err(DbError::TooManyParameters { count: 40_000, max: 32_766, .. })));
+    }
+
+    #[test]
+    fn pagination_metadata() {
+        let p = Paginated::new(vec![1, 2], 1, 2, 3);
+        assert_eq!(p.total_pages, 2);
+        assert!(p.has_next() && !p.has_prev());
+        let empty = Paginated::<u8>::new(Vec::new(), 0, 0, 0);
+        assert_eq!((empty.page, empty.per_page, empty.total_pages), (1, 1, 0));
+        let q = p.map(|n| n * 10);
+        assert_eq!((q.items, q.total), (vec![10, 20], 3));
+    }
+}

@@ -1,0 +1,8 @@
+//! Migrations de schema, embutidas no binário (`hello db migrate`).
+//!
+//! Convenção: cada arquivo é `m<AAAAMMDDhhmmss>_<nome>.rs` (o `m` torna o nome um módulo Rust
+//! válido), declarado abaixo, e registra uma função com `#[migration("AAAAMMDDhhmmss_nome")]`.
+//! Um arquivo não declarado aqui não entra no binário.
+
+mod m20261205120000_create_products;
+mod m20261205130000_create_categories;

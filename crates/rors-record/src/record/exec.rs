@@ -1,0 +1,186 @@
+//! Executor explícito (`&Db`, `&Arc<Db>`, `&mut Tx`) e execução das consultas por dialeto.
+
+use std::sync::Arc;
+
+use crate::db::{Db, Dialect, Pool, Tx, TxInner};
+use crate::record::value::{Param, Row, RowInner, bind_params};
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Onde uma operação de Record executa: o pool (`&db`) ou uma transação (`&mut tx`).
+///
+/// Não existe conexão global (docs/04): toda operação recebe o executor, então fica claro
+/// em qual transação ela roda.
+///
+/// ```ignore
+/// let p = Product::find(id, &ctx.db()).await?;           // pool
+/// let mut tx = ctx.db().begin().await?;
+/// let p = Product::create(form, &mut tx).await?;         // transação
+/// tx.commit().await?;
+/// ```
+pub trait Executor<'e>: sealed::Sealed + Send {
+    #[doc(hidden)]
+    fn conn(self) -> Conn<'e>;
+}
+
+/// Conexão emprestada pelo executor.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum Conn<'e> {
+    #[cfg(feature = "sqlite")]
+    SqlitePool(&'e sqlx::SqlitePool),
+    #[cfg(feature = "sqlite")]
+    Sqlite(&'e mut sqlx::SqliteConnection),
+    #[cfg(feature = "postgres")]
+    PgPool(&'e sqlx::PgPool),
+    #[cfg(feature = "postgres")]
+    Postgres(&'e mut sqlx::PgConnection),
+}
+
+impl sealed::Sealed for &Db {}
+
+impl<'e> Executor<'e> for &'e Db {
+    fn conn(self) -> Conn<'e> {
+        match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(pool) => Conn::SqlitePool(pool),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(pool) => Conn::PgPool(pool),
+        }
+    }
+}
+
+impl sealed::Sealed for &Arc<Db> {}
+
+/// `ctx.db()` devolve `Arc<Db>`: `Product::find(id, &ctx.db())` funciona sem `&*`.
+impl<'e> Executor<'e> for &'e Arc<Db> {
+    fn conn(self) -> Conn<'e> {
+        self.as_ref().conn()
+    }
+}
+
+impl sealed::Sealed for &mut Tx {}
+
+impl<'e> Executor<'e> for &'e mut Tx {
+    fn conn(self) -> Conn<'e> {
+        match &mut self.inner {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(tx) => Conn::Sqlite(tx),
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(tx) => Conn::Postgres(tx),
+        }
+    }
+}
+
+/// No SQLite, instantes viram texto de largura fixa: a comparação de texto fica igual à
+/// cronológica (`…:00Z` e `…:00.5Z`, de larguras diferentes, ficariam na ordem errada).
+#[cfg(feature = "sqlite")]
+fn sqlite_params(params: Vec<Param>) -> Vec<Param> {
+    params
+        .into_iter()
+        .map(|p| match p {
+            Param::Timestamp(t) => Param::Text(t.to_fixed_text()),
+            other => other,
+        })
+        .collect()
+}
+
+impl Conn<'_> {
+    /// Empresta a mesma conexão para mais uma consulta (ex.: total e página no `paginate`).
+    pub(crate) fn reborrow(&mut self) -> Conn<'_> {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(pool) => Conn::SqlitePool(pool),
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(conn) => Conn::Sqlite(conn),
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(pool) => Conn::PgPool(pool),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(conn) => Conn::Postgres(conn),
+        }
+    }
+
+    pub(crate) fn dialect(&self) -> Dialect {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(_) | Conn::Sqlite(_) => Dialect::Sqlite,
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(_) | Conn::Postgres(_) => Dialect::Postgres,
+        }
+    }
+
+    pub(crate) async fn fetch_optional(self, sql: String, params: Vec<Param>) -> Result<Option<Row>, sqlx::Error> {
+        let sql = sqlx::AssertSqlSafe(sql);
+        match self {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
+                .fetch_optional(pool)
+                .await
+                .map(|r| r.map(|r| Row(RowInner::Sqlite(r)))),
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), sqlite_params(params))
+                .fetch_optional(conn)
+                .await
+                .map(|r| r.map(|r| Row(RowInner::Sqlite(r)))),
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params)
+                .fetch_optional(pool)
+                .await
+                .map(|r| r.map(|r| Row(RowInner::Postgres(r)))),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(conn) => bind_params!(sqlx::query(sql), params)
+                .fetch_optional(conn)
+                .await
+                .map(|r| r.map(|r| Row(RowInner::Postgres(r)))),
+        }
+    }
+
+    pub(crate) async fn fetch_all(self, sql: String, params: Vec<Param>) -> Result<Vec<Row>, sqlx::Error> {
+        let sql = sqlx::AssertSqlSafe(sql);
+        match self {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
+                .fetch_all(pool)
+                .await
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r))).collect()),
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), sqlite_params(params))
+                .fetch_all(conn)
+                .await
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r))).collect()),
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params)
+                .fetch_all(pool)
+                .await
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Postgres(r))).collect()),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(conn) => bind_params!(sqlx::query(sql), params)
+                .fetch_all(conn)
+                .await
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Postgres(r))).collect()),
+        }
+    }
+
+    /// Executa e devolve o número de linhas afetadas.
+    pub(crate) async fn execute(self, sql: String, params: Vec<Param>) -> Result<u64, sqlx::Error> {
+        let sql = sqlx::AssertSqlSafe(sql);
+        match self {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(pool) => {
+                bind_params!(sqlx::query(sql), sqlite_params(params)).execute(pool).await.map(|r| r.rows_affected())
+            }
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(conn) => {
+                bind_params!(sqlx::query(sql), sqlite_params(params)).execute(conn).await.map(|r| r.rows_affected())
+            }
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params).execute(pool).await.map(|r| r.rows_affected()),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(conn) => {
+                bind_params!(sqlx::query(sql), params).execute(conn).await.map(|r| r.rows_affected())
+            }
+        }
+    }
+}
