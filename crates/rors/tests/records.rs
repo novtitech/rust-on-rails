@@ -1,5 +1,5 @@
-//! Contrato do `#[derive(Record)]` e do `#[derive(Changeset)]` (M2.2, ADR 0004) e do query
-//! builder com colunas tipadas (M2.3, ADR 0005).
+//! Contrato do `#[derive(Record)]` e do `#[derive(Changeset)]` (M2.2, ADR 0004), do query
+//! builder com colunas tipadas (M2.3, ADR 0005) e das associações (M2.4, ADR 0006).
 //!
 //! Os mesmos cenários rodam no SQLite (sempre) e no PostgreSQL (quando
 //! `RORS_TEST_POSTGRES_URL` está definida; o CI tem um job com o serviço). No PostgreSQL,
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Record, Debug, Clone, PartialEq, Serialize)]
-#[record(table = "authors", timestamps)]
+#[record(table = "authors", timestamps, has_many(Post), has_one(Sample))]
 pub struct Author {
     pub id: AuthorId,
     pub name: String,
@@ -79,7 +79,7 @@ pub struct Rename {
 }
 
 #[derive(Record, Debug, Clone, PartialEq, Serialize)]
-#[record(table = "posts")]
+#[record(table = "posts", belongs_to(Author))]
 pub struct Post {
     pub id: PostId,
     pub author_id: AuthorId,
@@ -111,7 +111,7 @@ pub struct Retitle {
 
 /// Uma coluna opcional de cada tipo, para NULL tipado nos dois dialetos.
 #[derive(Record, Debug, Clone, PartialEq)]
-#[record(table = "samples")]
+#[record(table = "samples", belongs_to(Author))]
 pub struct Sample {
     pub id: SampleId,
     pub flag: Option<bool>,
@@ -146,6 +146,26 @@ pub struct WrongAuthor {
     pub name: i64,
 }
 
+/// Árvore: autorreferência com nomes e chave explícitos.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(
+    table = "nodes",
+    belongs_to(Node, name = "parent", fk = "parent_id"),
+    has_many(Node, name = "children", fk = "parent_id")
+)]
+pub struct Node {
+    pub id: NodeId,
+    pub name: String,
+    pub parent_id: Option<NodeId>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Node)]
+pub struct NewNode {
+    pub name: String,
+    pub parent_id: Option<NodeId>,
+}
+
 fn schema(m: &mut Migration) {
     m.create_table("authors", |t| {
         t.string("name");
@@ -172,6 +192,10 @@ fn schema(m: &mut Migration) {
         t.timestamp("at").nullable();
         t.date("day").nullable();
         t.references("author_id", "authors").nullable();
+    });
+    m.create_table("nodes", |t| {
+        t.string("name");
+        t.references("parent_id", "nodes").nullable();
     });
 }
 
@@ -910,6 +934,244 @@ async fn rows_filled_by_the_column_default_compare_like_framework_rows() {
         assert!(raw_row.created_at > before, "{:?}", raw_row.created_at);
         assert_eq!(Author::query().filter(authors::created_at.gt(before)).count(&db).await.unwrap(), 1);
         assert_eq!(Author::query().filter(authors::created_at.lt(before)).count(&db).await.unwrap(), 0);
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Associações (M2.4, ADR 0006)
+// ---------------------------------------------------------------------------------------------
+
+async fn post(db: &Db, author: &Author, title: &str) -> Post {
+    Post::create(NewPost { author_id: author.id, title: title.into() }, db).await.unwrap()
+}
+
+fn sample_of(author: Option<AuthorId>) -> NewSample {
+    NewSample { flag: None, small: None, big: None, ratio: None, label: None, at: None, day: None, author_id: author }
+}
+
+fn titles(posts: &[Post]) -> Vec<&str> {
+    posts.iter().map(|p| p.title.as_str()).collect()
+}
+
+#[tokio::test]
+async fn belongs_to_and_has_many_navigate_both_ways() {
+    both("assoc_nav", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        let first = post(&db, ana, "Primeiro").await;
+        post(&db, bia, "Da Bia").await;
+        post(&db, ana, "Segundo").await;
+
+        assert_eq!(&first.author(&db).await.unwrap(), ana);
+        // `has_many` é uma consulta: aceita filtro, ordem e contagem
+        assert_eq!(titles(&ana.posts().all(&db).await.unwrap()), ["Primeiro", "Segundo"]);
+        let latest = ana.posts().order(posts::title.desc()).first(&db).await.unwrap().unwrap();
+        assert_eq!(latest.title, "Segundo");
+        assert_eq!(ana.posts().filter(posts::title.contains("Seg")).count(&db).await.unwrap(), 1);
+        assert!(people[2].posts().all(&db).await.unwrap().is_empty());
+
+        // dentro de uma transação, com o mesmo executor
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(first.author(&mut tx).await.unwrap().name, "Ana Souza");
+        assert_eq!(bia.posts().count(&mut tx).await.unwrap(), 1);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn optional_belongs_to_and_has_one_return_options() {
+    both("assoc_opt", |db| async move {
+        let people = people(&db).await;
+        let orphan = Sample::create(sample_of(None), &db).await.unwrap();
+        let owned = Sample::create(sample_of(Some(people[0].id)), &db).await.unwrap();
+        Sample::create(sample_of(Some(people[0].id)), &db).await.unwrap();
+
+        assert_eq!(orphan.author(&db).await.unwrap(), None);
+        assert_eq!(owned.author(&db).await.unwrap(), Some(people[0].clone()));
+        // `has_one` com mais de uma linha: a primeira em ordem de `id`
+        assert_eq!(people[0].sample(&db).await.unwrap(), Some(owned));
+        assert_eq!(people[1].sample(&db).await.unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn with_loads_associations_for_the_whole_list() {
+    both("assoc_with", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        for (who, title) in [(ana, "A1"), (bia, "B1"), (ana, "A2")] {
+            post(&db, who, title).await;
+        }
+        let owned = Sample::create(sample_of(Some(bia.id)), &db).await.unwrap();
+        Sample::create(sample_of(None), &db).await.unwrap();
+
+        // belongs_to obrigatório: cada post com o seu autor
+        let rows = Post::query().order(posts::title.asc()).with(posts::author).all(&db).await.unwrap();
+        let pairs: Vec<(&str, &str)> = rows.iter().map(|r| (r.title.as_str(), r.loaded().name.as_str())).collect();
+        assert_eq!(pairs, [("A1", "Ana Souza"), ("A2", "Ana Souza"), ("B1", "Bia Lima")]);
+
+        // belongs_to opcional
+        let rows = Sample::query().with(samples::author).all(&db).await.unwrap();
+        let loaded: Vec<Option<&str>> = rows.iter().map(|r| r.loaded().as_ref().map(|a| a.name.as_str())).collect();
+        assert_eq!(loaded, [Some("Bia Lima"), None]);
+
+        // várias associações numa tupla; quem não tem nada recebe vazio e None
+        let rows = Author::query().with((authors::posts, authors::sample)).all(&db).await.unwrap();
+        assert_eq!(rows.len(), people.len());
+        let (record, (posts, sample)) = rows[0].clone().into_parts();
+        assert_eq!((&record, titles(&posts), sample), (ana, vec!["A1", "A2"], None));
+        assert_eq!((titles(&rows[1].loaded().0), rows[1].loaded().1.as_ref()), (vec!["B1"], Some(&owned)));
+        assert!(rows[2].loaded().0.is_empty() && rows[2].loaded().1.is_none());
+
+        // first e paginate também carregam
+        let one = Author::query().filter(authors::name.eq("Bia Lima")).with(authors::posts).first(&db).await.unwrap();
+        assert_eq!(titles(one.unwrap().loaded()), ["B1"]);
+        let page = Author::query().with(authors::posts).paginate(1, 2, &db).await.unwrap();
+        assert_eq!((page.total, page.items.len(), titles(page.items[0].loaded())), (4, 2, vec!["A1", "A2"]));
+        let nobody = || Author::query().filter(authors::id.eq(Id::new(0))).with(authors::posts);
+        assert!(nobody().all(&db).await.unwrap().is_empty());
+        assert!(nobody().first(&db).await.unwrap().is_none());
+
+        // offset e limit continuam valendo, e o carregado fica alinhado ao Record certo
+        let by_name = || Author::query().order(authors::name.asc());
+        let second = by_name().offset(1).with(authors::posts).first(&db).await.unwrap().unwrap();
+        assert_eq!((second.name.as_str(), titles(second.loaded())), ("Ana Souza", vec!["A1", "A2"]));
+        let window = by_name().limit(2).offset(1).with(authors::posts).all(&db).await.unwrap();
+        let shape: Vec<(&str, usize)> = window.iter().map(|r| (r.name.as_str(), r.loaded().len())).collect();
+        assert_eq!(shape, [("Ana Souza", 2), ("Bia Lima", 1)]);
+
+        // numa transação
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(Post::query().with(posts::author).all(&mut tx).await.unwrap().len(), 3);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queries_filter_by_their_associations() {
+    both("assoc_filter", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        post(&db, ana, "Rust na prática").await;
+        post(&db, bia, "Receitas").await;
+        // uma linha com a chave NULL: `NOT IN` não pode zerar o resultado
+        Sample::create(sample_of(None), &db).await.unwrap();
+        Sample::create(sample_of(Some(ana.id)), &db).await.unwrap();
+
+        let by_ana = Post::query().filter(posts::author.has(authors::name.eq("Ana Souza"))).all(&db).await.unwrap();
+        assert_eq!(titles(&by_ana), ["Rust na prática"]);
+        let writers = Author::query().filter(authors::posts.has(posts::title.contains("Rust"))).all(&db).await.unwrap();
+        assert_eq!(names(&writers), ["Ana Souza"]);
+        let with_posts = Author::query().filter(authors::posts.exists()).count(&db).await.unwrap();
+        assert_eq!(with_posts, 2);
+        let without_sample = Author::query().filter(authors::sample.exists().not()).all(&db).await.unwrap();
+        assert_eq!(names(&without_sample), ["Bia Lima", "Caio Souza", "100%_real"]);
+        let owned = Sample::query().filter(samples::author.has(authors::active.eq(true))).count(&db).await.unwrap();
+        assert_eq!(owned, 1);
+        let unowned = Sample::query().filter(samples::author.exists().not()).count(&db).await.unwrap();
+        assert_eq!(unowned, 1, "a amostra de chave nula");
+        // subconsulta dentro de subconsulta: autores com posts de quem se chama Ana
+        let nested = authors::posts.has(posts::author.has(authors::name.starts_with("Ana")));
+        assert_eq!(names(&Author::query().filter(nested).all(&db).await.unwrap()), ["Ana Souza"]);
+        // combinada com outras condições e com `with`
+        let rows = Author::query()
+            .filter(authors::posts.exists().and(authors::active.eq(false)))
+            .with(authors::posts)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!((rows.len(), titles(rows[0].loaded())), (1, vec!["Receitas"]));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn self_references_use_explicit_names_and_keys() {
+    both("assoc_tree", |db| async move {
+        let node = |name: &str, parent: Option<NodeId>| NewNode { name: name.into(), parent_id: parent };
+        let root = Node::create(node("raiz", None), &db).await.unwrap();
+        let a = Node::create(node("a", Some(root.id)), &db).await.unwrap();
+        Node::create(node("b", Some(root.id)), &db).await.unwrap();
+        Node::create(node("a1", Some(a.id)), &db).await.unwrap();
+
+        assert_eq!(root.parent(&db).await.unwrap(), None);
+        assert_eq!(a.parent(&db).await.unwrap(), Some(root.clone()));
+        let children: Vec<String> = root.children().all(&db).await.unwrap().into_iter().map(|n| n.name).collect();
+        assert_eq!(children, ["a", "b"]);
+
+        let rows = Node::query().with((nodes::parent, nodes::children)).all(&db).await.unwrap();
+        let shape: Vec<(&str, Option<&str>, usize)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.loaded().0.as_ref().map(|p| p.name.as_str()), r.loaded().1.len()))
+            .collect();
+        assert_eq!(shape, [("raiz", None, 2), ("a", Some("raiz"), 1), ("b", Some("raiz"), 0), ("a1", Some("a"), 0)]);
+        let leaves = Node::query().filter(nodes::children.exists().not()).count(&db).await.unwrap();
+        assert_eq!(leaves, 2);
+        // `belongs_to` negado inclui as chaves nulas: a raiz não tem mãe
+        let orphans = Node::query().filter(nodes::parent.exists().not()).all(&db).await.unwrap();
+        assert_eq!(orphans, std::slice::from_ref(&root));
+        let not_under_root = Node::query().filter(nodes::parent.has(nodes::name.eq("raiz")).not()).count(&db).await;
+        assert_eq!(not_under_root.unwrap(), 2, "a raiz (chave nula) e a1");
+
+        // tuplas de 3 e 4 associações, na ordem do `with`
+        let row = Node::query()
+            .filter(nodes::name.eq("a"))
+            .with((nodes::parent, nodes::children, nodes::parent))
+            .first(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let (parent, children, again) = row.loaded();
+        assert_eq!((parent, children.len(), again), (&Some(root.clone()), 1, &Some(root.clone())));
+        let rows = Node::query().with((nodes::children, nodes::parent, nodes::children, nodes::parent)).all(&db).await;
+        let (children, parent, more, again) = rows.unwrap()[1].loaded().clone();
+        assert_eq!((children.len(), parent.as_ref(), more.len(), again.as_ref()), (1, Some(&root), 1, Some(&root)));
+    })
+    .await;
+}
+
+#[test]
+fn associations_know_their_names_and_keys() {
+    assert_eq!((posts::author.name(), posts::author.foreign_key()), ("author", "author_id"));
+    assert_eq!((authors::posts.name(), authors::posts.foreign_key()), ("posts", "author_id"));
+    assert_eq!((authors::sample.name(), authors::sample.foreign_key()), ("sample", "author_id"));
+    assert_eq!((nodes::children.name(), nodes::children.foreign_key()), ("children", "parent_id"));
+}
+
+#[tokio::test]
+async fn with_loads_lists_larger_than_one_block_of_keys() {
+    both("assoc_blocks", |db| async move {
+        // 10 050 autores: as chaves passam de um bloco (10 000) no carregamento antecipado
+        raw(
+            &db,
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10050) \
+             INSERT INTO authors (name, email, score, active) \
+             SELECT 'A' || i, 'a' || i || '@exemplo.com', 1.0, TRUE FROM n",
+        )
+        .await;
+        raw(
+            &db,
+            "INSERT INTO posts (author_id, title) SELECT id, 'P' || name FROM authors WHERE name IN ('A1', 'A10001', 'A10050')",
+        )
+        .await;
+
+        let rows = Author::query().with(authors::posts).all(&db).await.unwrap();
+        assert_eq!(rows.len(), 10_050);
+        let mut loaded = Vec::new();
+        for row in &rows {
+            assert!(row.loaded().iter().all(|p| p.author_id == row.id), "post de outro autor em {}", row.name);
+            loaded.extend(row.loaded().iter().map(|p| (row.name.clone(), p.title.clone())));
+        }
+        let expected = [("A1", "PA1"), ("A10001", "PA10001"), ("A10050", "PA10050")];
+        assert_eq!(loaded, expected.map(|(a, p)| (a.to_owned(), p.to_owned())));
+
+        let posts = Post::query().filter(posts::title.starts_with("PA")).with(posts::author).all(&db).await.unwrap();
+        let pairs: Vec<(&str, &str)> = posts.iter().map(|p| (p.loaded().name.as_str(), p.title.as_str())).collect();
+        assert_eq!(pairs, expected);
     })
     .await;
 }

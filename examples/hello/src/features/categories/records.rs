@@ -3,13 +3,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::shared::slugify;
 
+/// Categoria do catálogo. Uma categoria pode ter uma mãe (`parent`) e filhas (`children`):
+/// autorreferência com nome e chave explícitos.
 #[derive(Record, Debug, Clone, PartialEq, Serialize)]
-#[record(table = "categories", timestamps)]
+#[record(
+    table = "categories",
+    timestamps,
+    belongs_to(Category, name = "parent", fk = "parent_id"),
+    has_many(Category, name = "children", fk = "parent_id")
+)]
 pub struct Category {
     pub id: CategoryId,
     pub name: String,
     pub slug: String,
     pub description: Option<String>,
+    pub parent_id: Option<CategoryId>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -25,6 +33,9 @@ pub struct CategoryForm {
     #[validate(length(max = 500))]
     #[serde(default)]
     pub description: Option<String>,
+    /// Categoria mãe. Uma mãe inexistente é recusada pelo banco (chave estrangeira).
+    #[serde(default)]
+    pub parent_id: Option<CategoryId>,
     #[serde(skip)]
     #[changeset(errors_on = "name")]
     pub slug: String,

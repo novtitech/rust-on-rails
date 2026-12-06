@@ -133,3 +133,68 @@ async fn searches_by_name_and_finds_by_slug() {
     let res = app.get("/categories/slug/nao-existe").await.assert_status(StatusCode::NOT_FOUND);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-012"));
 }
+
+#[tokio::test]
+async fn subcategories_navigate_load_and_filter_by_the_parent() {
+    let app = app().await;
+    let create = |body: Value| {
+        let app = &app;
+        async move {
+            let created: Value = app.post_json("/categories", &body).await.assert_status(StatusCode::CREATED).json();
+            created["id"].as_i64().unwrap_or_default()
+        }
+    };
+    let roupas = create(json!({ "name": "Roupas" })).await;
+    let camisetas = create(json!({ "name": "Camisetas", "parent_id": roupas })).await;
+    create(json!({ "name": "Calças", "parent_id": roupas })).await;
+    create(json!({ "name": "Regatas", "parent_id": camisetas })).await;
+    create(json!({ "name": "Bonés" })).await;
+
+    // filhas diretas, em ordem de nome e paginadas
+    let names = |page: &Value| -> Vec<String> {
+        page["items"].as_array().expect("lista").iter().filter_map(|c| c["name"].as_str().map(str::to_owned)).collect()
+    };
+    let children: Value = app.get(&format!("/categories/{roupas}/children")).await.assert_status(StatusCode::OK).json();
+    assert_eq!((names(&children), &children["total"]), (vec!["Calças".to_owned(), "Camisetas".to_owned()], &json!(2)));
+    assert_eq!(children["items"][1]["parent_id"], roupas);
+    let second: Value = app.get(&format!("/categories/{roupas}/children?per_page=1&page=2")).await.json();
+    assert_eq!((names(&second), &second["total_pages"]), (vec!["Camisetas".to_owned()], &json!(2)));
+    let res = app.get("/categories/999/children").await.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-012"));
+
+    // a listagem traz a mãe de cada categoria, carregada com `with`
+    let all: Value = app.get("/categories?per_page=10").await.assert_status(StatusCode::OK).json();
+    let parents: Vec<(&str, Option<&str>)> = all["items"]
+        .as_array()
+        .expect("lista")
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap_or_default(), c["parent"]["name"].as_str()))
+        .collect();
+    assert_eq!(
+        parents,
+        [
+            ("Bonés", None),
+            ("Calças", Some("Roupas")),
+            ("Camisetas", Some("Roupas")),
+            ("Regatas", Some("Camisetas")),
+            ("Roupas", None)
+        ]
+    );
+
+    // filtro pela associação: as filhas da categoria com o slug dado
+    let page: Value = app.get("/categories?parent=roupas").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&page), ["Calças", "Camisetas"]);
+
+    // a mãe precisa existir: a chave estrangeira recusa um id desconhecido (`409` no SQLite,
+    // que não informa a coluna; o PostgreSQL informa, e a resposta seria `422` em `parent_id`)
+    let res = app.post_json("/categories", &json!({ "name": "Órfã", "parent_id": 999 })).await;
+    let res = res.assert_status(StatusCode::CONFLICT);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-014"));
+    let none: Value = app.get("/categories?parent=nao-existe").await.json();
+    assert_eq!(none["total"], 0);
+
+    // apagar a mãe solta as filhas (ON DELETE SET NULL)
+    app.delete(&format!("/categories/{roupas}")).await.assert_status(StatusCode::NO_CONTENT);
+    let shown: Value = app.get(&format!("/categories/{camisetas}")).await.json();
+    assert_eq!(shown["parent_id"], Value::Null);
+}

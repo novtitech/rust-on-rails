@@ -12,9 +12,8 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Type};
 /// Atributos de `#[record(...)]` previstos para marcos seguintes: erro claro em vez de
 /// serem ignorados (a macro não mente sobre o que faz).
 const PLANNED: &[(&str, &str)] = &[
-    ("belongs_to", "associações chegam no M2.4"),
-    ("has_many", "associações chegam no M2.4"),
-    ("has_one", "associações chegam no M2.4"),
+    ("many_to_many", "`many_to_many` ainda não está disponível"),
+    ("belongs_to_poly", "associações polimórficas ainda não estão disponíveis"),
     ("soft_delete", "soft delete ainda não está disponível"),
     ("audited", "auditoria ainda não está disponível"),
     ("database", "múltiplos bancos ainda não estão disponíveis"),
@@ -69,6 +68,300 @@ fn named_fields<'a>(input: &'a DeriveInput, derive: &str) -> syn::Result<Vec<Nam
 }
 
 // -------------------------------------------------------------------------------------------
+// Associações (ADR 0006)
+// -------------------------------------------------------------------------------------------
+
+/// Métodos que o `#[derive(Record)]` gera ou que estão reservados para ele (ADR 0004:
+/// `reload`, `exists`, `preload`), e os métodos de `With` (`record`, `loaded`, `into_parts`),
+/// que esconderiam a navegação de mesmo nome num Record carregado: uma associação não pode
+/// ter esses nomes.
+const RESERVED_METHODS: &[&str] = &[
+    "find",
+    "query",
+    "find_by",
+    "all",
+    "page",
+    "count",
+    "create",
+    "update",
+    "delete",
+    "id",
+    "reload",
+    "exists",
+    "preload",
+    "record",
+    "loaded",
+    "into_parts",
+];
+
+/// Opções de associação previstas para marcos seguintes (docs/04 §4.7).
+const PLANNED_ASSOC_OPTIONS: &[&str] = &["through", "scope", "order", "join_table"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssocKind {
+    BelongsTo,
+    HasMany,
+    HasOne,
+}
+
+impl AssocKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::BelongsTo => "belongs_to",
+            Self::HasMany => "has_many",
+            Self::HasOne => "has_one",
+        }
+    }
+}
+
+struct Assoc {
+    kind: AssocKind,
+    target: Path,
+    name: String,
+    name_span: Span,
+    fk: String,
+    fk_span: Span,
+}
+
+/// `OrderItem` → `order_item` (siglas viram letra a letra: use `name` e `fk`).
+fn snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Plural regular do inglês (`category` → `categories`); irregulares usam `name = "..."`.
+fn plural(word: &str) -> String {
+    if let Some(stem) = word.strip_suffix('y')
+        && !stem.is_empty()
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        return format!("{stem}ies");
+    }
+    if ["s", "x", "z", "ch", "sh"].iter().any(|end| word.ends_with(end)) {
+        return format!("{word}es");
+    }
+    format!("{word}s")
+}
+
+/// Identificador Rust para um nome SQL já validado (`r#type` se for palavra reservada).
+fn rust_ident(name: &str, span: Span, what: &str) -> syn::Result<Ident> {
+    if matches!(name, "_" | "self" | "super" | "crate" | "Self") {
+        return Err(syn::Error::new(span, format!("`{name}` não pode ser {what}")));
+    }
+    let mut ident = syn::parse_str::<Ident>(name).unwrap_or_else(|_| Ident::new_raw(name, span));
+    ident.set_span(span);
+    Ok(ident)
+}
+
+/// `belongs_to(Category)`, `has_many(Review, name = "reviews", fk = "product_id")`.
+fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &Ident) -> syn::Result<Assoc> {
+    let usage = format!("use `{}(OutroRecord)`, com `name = \"...\"` e `fk = \"...\"` opcionais", kind.label());
+    if !meta.input.peek(syn::token::Paren) {
+        return Err(meta.error(usage));
+    }
+    let content;
+    syn::parenthesized!(content in meta.input);
+    let target: Path = content.parse().map_err(|e| syn::Error::new(e.span(), &usage))?;
+    // O descritor fica no módulo de colunas (filho do módulo do Record): lá, `self::` e
+    // `super::` apontariam para outro lugar.
+    if let Some(first) = target.segments.first()
+        && (first.ident == "self" || first.ident == "super")
+    {
+        return Err(syn::Error::new(
+            first.ident.span(),
+            format!("use o nome do Record (importado com `use`) ou um caminho `crate::...`, não `{}::`", first.ident),
+        ));
+    }
+    let (mut name, mut fk): (Option<LitStr>, Option<LitStr>) = (None, None);
+    while !content.is_empty() {
+        content.parse::<syn::Token![,]>()?;
+        if content.is_empty() {
+            break;
+        }
+        let key = content.call(Ident::parse_any)?;
+        let option = key.to_string();
+        if option == "optional" {
+            return Err(syn::Error::new(
+                key.span(),
+                "a opcionalidade vem do tipo da chave: declare o campo como `Option<Id<...>>`",
+            ));
+        }
+        if PLANNED_ASSOC_OPTIONS.contains(&option.as_str()) {
+            return Err(syn::Error::new(key.span(), format!("a opção `{option}` ainda não está disponível")));
+        }
+        content.parse::<syn::Token![=]>()?;
+        let value: LitStr = content.parse()?;
+        match option.as_str() {
+            "name" => name = Some(value),
+            "fk" => fk = Some(value),
+            "as" => return Err(syn::Error::new(key.span(), "use `name = \"...\"` para dar outro nome à associação")),
+            other => {
+                return Err(syn::Error::new(
+                    key.span(),
+                    format!(
+                        "opção desconhecida `{other}` em `{}(...)`; use `name = \"...\"` e `fk = \"...\"`",
+                        kind.label()
+                    ),
+                ));
+            }
+        }
+    }
+    let type_name = target.segments.last().map(|s| snake_case(&s.ident.unraw().to_string())).unwrap_or_default();
+    let target_span = target.span();
+    let (name, name_span) = match name {
+        Some(lit) => (lit.value(), lit.span()),
+        None if kind == AssocKind::HasMany => (plural(&type_name), target_span),
+        None => (type_name, target_span),
+    };
+    check_sql_name(&name, name_span, "nome de associação")?;
+    let (fk, fk_span) = match fk {
+        Some(lit) => (lit.value(), lit.span()),
+        None if kind == AssocKind::BelongsTo => (format!("{name}_id"), target_span),
+        None => (format!("{}_id", snake_case(&record.unraw().to_string())), target_span),
+    };
+    check_sql_name(&fk, fk_span, "nome de chave estrangeira")?;
+    Ok(Assoc { kind, target, name, name_span, fk, fk_span })
+}
+
+/// Descritor (no módulo de colunas) e método de navegação (no Record) de uma associação.
+fn expand_assoc(
+    assoc: &Assoc,
+    record: &Ident,
+    module: &Ident,
+    fields: &[NamedField<'_>],
+) -> syn::Result<(TokenStream, TokenStream)> {
+    let name = rust_ident(&assoc.name, assoc.name_span, "nome de associação")?;
+    let name_str = &assoc.name;
+    let target = &assoc.target;
+    let span = assoc.target.span();
+    let fk = &assoc.fk;
+    match assoc.kind {
+        AssocKind::BelongsTo => {
+            let Some(key) = fields.iter().find(|f| f.column == *fk) else {
+                return Err(syn::Error::new(
+                    assoc.fk_span,
+                    format!(
+                        "`belongs_to` usa a chave `{fk}`, que não é campo de `{record}`: declare o campo \
+                         (ex.: `{fk}: Option<Id<...>>`) ou indique a chave com `fk = \"...\"`"
+                    ),
+                ));
+            };
+            if key.column == "id" {
+                return Err(syn::Error::new(assoc.fk_span, "a chave de `belongs_to` não pode ser o `id`"));
+            }
+            let (key_ident, key_ty) = (key.ident, key.ty);
+            let doc = format!("Associação `belongs_to`: `{fk}` aponta para o Record do tipo indicado.");
+            let descriptor = quote_spanned! {span=>
+                #[doc = #doc]
+                pub const #name: ::rors::record::BelongsTo<super::#record, #target, #key_ty> =
+                    ::rors::__private::record::belongs_to::<super::#record, #target, #key_ty>(#name_str, #key_ident);
+            };
+            let doc = format!("Navega pela chave `{fk}` (uma consulta).");
+            let method = quote_spanned! {span=>
+                #[doc = #doc]
+                ///
+                /// # Errors
+                ///
+                /// `RORS-DB-012` (`404`) se a chave apontar para uma linha que não existe;
+                /// `RORS-DB-003` em falha do banco.
+                pub async fn #name<'e>(
+                    &self,
+                    exec: impl ::rors::record::Executor<'e>,
+                ) -> ::core::result::Result<
+                    <#key_ty as ::rors::record::References<#target>>::Loaded,
+                    ::rors::record::DbError,
+                > {
+                    ::rors::__private::record::parent::<#target, #key_ty>(self.#key_ident, exec).await
+                }
+            };
+            Ok((descriptor, method))
+        }
+        AssocKind::HasMany | AssocKind::HasOne => {
+            let fk_ident = rust_ident(fk, assoc.fk_span, "nome de chave estrangeira")?;
+            let fk_ident = quote_spanned! {assoc.fk_span=> #fk_ident};
+            let (descriptor, method) = if assoc.kind == AssocKind::HasMany {
+                let doc = format!("Associação `has_many`: a chave `{fk}` do outro Record aponta para este.");
+                let descriptor = quote_spanned! {span=>
+                    #[doc = #doc]
+                    pub const #name: ::rors::record::HasMany<super::#record, #target> =
+                        ::rors::__private::record::has_many::<super::#record, #target, _>(
+                            #name_str,
+                            <#target>::__COLUMNS.#fk_ident
+                        );
+                };
+                let doc = format!("Consulta das linhas cuja chave `{fk}` aponta para este Record.");
+                let method = quote_spanned! {span=>
+                    #[doc = #doc]
+                    pub fn #name(&self) -> ::rors::record::QueryOf<#target> {
+                        ::rors::__private::record::children(#module::#name, ::rors::record::Record::id(self))
+                    }
+                };
+                (descriptor, method)
+            } else {
+                let doc = format!("Associação `has_one`: a chave `{fk}` do outro Record aponta para este.");
+                let descriptor = quote_spanned! {span=>
+                    #[doc = #doc]
+                    pub const #name: ::rors::record::HasOne<super::#record, #target> =
+                        ::rors::__private::record::has_one::<super::#record, #target, _>(
+                            #name_str,
+                            <#target>::__COLUMNS.#fk_ident
+                        );
+                };
+                let doc = format!("A linha cuja chave `{fk}` aponta para este Record (a primeira em ordem de `id`).");
+                let method = quote_spanned! {span=>
+                    #[doc = #doc]
+                    ///
+                    /// # Errors
+                    ///
+                    /// `RORS-DB-003` em falha do banco.
+                    pub async fn #name<'e>(
+                        &self,
+                        exec: impl ::rors::record::Executor<'e>,
+                    ) -> ::core::result::Result<::core::option::Option<#target>, ::rors::record::DbError> {
+                        ::rors::__private::record::child(#module::#name, ::rors::record::Record::id(self), exec).await
+                    }
+                };
+                (descriptor, method)
+            };
+            Ok((descriptor, method))
+        }
+    }
+}
+
+/// Nomes de associação únicos, sem coincidir com campos nem com os métodos gerados.
+fn check_assoc_names(assocs: &[Assoc], fields: &[NamedField<'_>]) -> syn::Result<()> {
+    for (i, assoc) in assocs.iter().enumerate() {
+        let name = assoc.name.as_str();
+        let clash = if assocs.iter().take(i).any(|a| a.name == name) {
+            Some("outra associação")
+        } else if fields.iter().any(|f| f.column == name) {
+            Some("um campo")
+        } else if RESERVED_METHODS.contains(&name) {
+            Some("um método gerado ou reservado pelo `#[derive(Record)]`")
+        } else {
+            None
+        };
+        if let Some(what) = clash {
+            return Err(syn::Error::new(
+                assoc.name_span,
+                format!("a associação `{name}` tem o mesmo nome que {what}: dê outro nome com `name = \"...\"`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// -------------------------------------------------------------------------------------------
 // #[derive(Record)]
 // -------------------------------------------------------------------------------------------
 
@@ -92,6 +385,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut table: Option<LitStr> = None;
     let mut columns_name: Option<LitStr> = None;
     let mut timestamps = false;
+    let mut assocs: Vec<Assoc> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("record")) {
         attr.parse_nested_meta(|meta| {
             let key = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
@@ -108,10 +402,20 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     columns_name = Some(meta.value()?.parse()?);
                     Ok(())
                 }
+                "belongs_to" | "has_many" | "has_one" => {
+                    let kind = match key.as_str() {
+                        "belongs_to" => AssocKind::BelongsTo,
+                        "has_many" => AssocKind::HasMany,
+                        _ => AssocKind::HasOne,
+                    };
+                    assocs.push(parse_assoc(&meta, kind, &input.ident)?);
+                    Ok(())
+                }
                 other => match PLANNED.iter().find(|(k, _)| *k == other) {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
-                        "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps` e `columns = \"...\"`"
+                        "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
+                         `columns = \"...\"`, `belongs_to(...)`, `has_many(...)` e `has_one(...)`"
                     ))),
                 },
             }
@@ -128,7 +432,11 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let fields = named_fields(input, "Record")?;
     for f in &fields {
         if let Some(attr) = f.attrs.iter().find(|a| a.path().is_ident("record")) {
-            return Err(syn::Error::new_spanned(attr, "`#[record(...)]` em campos (associações) chega no M2.4"));
+            return Err(syn::Error::new_spanned(
+                attr,
+                "`#[record(...)]` não se aplica a campos: declare associações no atributo do struct \
+                 (ex.: `#[record(table = \"posts\", belongs_to(Author))]`)",
+            ));
         }
     }
     let Some(id_field) = fields.iter().find(|f| f.column == "id") else {
@@ -174,6 +482,20 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         "Colunas tipadas de [`{name}`] (tabela `{}`), para o query builder: `{name}::query().filter({module}::coluna.eq(..))`.",
         table.value()
     );
+    check_assoc_names(&assocs, &fields)?;
+    let mut descriptors = Vec::new();
+    let mut nav_methods = Vec::new();
+    for assoc in &assocs {
+        let (descriptor, method) = expand_assoc(assoc, name, &module, &fields)?;
+        descriptors.push(descriptor);
+        nav_methods.push(method);
+    }
+    let field_idents: Vec<&Ident> = fields.iter().map(|f| f.ident).collect();
+    let field_tys: Vec<&Type> = fields.iter().map(|f| f.ty).collect();
+    let keys = fields.iter().map(|f| {
+        let (ident, column) = (f.ident, &f.column);
+        quote! { #column => ::rors::record::FieldType::__as_key(&self.#ident) }
+    });
     let column_consts = fields.iter().map(|f| {
         let (ident, column, ty) = (f.ident, &f.column, f.ty);
         let doc = format!("Coluna `{column}`.");
@@ -195,6 +517,14 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             use super::*;
 
             #(#column_consts)*
+
+            #(#descriptors)*
+
+            /// Colunas por nome de campo, para as associações de outros Records.
+            #[doc(hidden)]
+            pub struct __Columns {
+                #(pub #field_idents: ::rors::record::TypedColumn<super::#name, #field_tys>,)*
+            }
         }
 
         impl ::rors::record::Record for #name {
@@ -211,10 +541,24 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn __decode(row: &::rors::__private::record::Row) -> ::core::result::Result<Self, ::rors::record::DbError> {
                 ::core::result::Result::Ok(Self { #(#decode),* })
             }
+
+            fn __key(&self, column: &str) -> ::core::option::Option<i64> {
+                match column {
+                    #(#keys,)*
+                    _ => ::core::option::Option::None,
+                }
+            }
         }
 
         #[allow(dead_code, reason = "métodos gerados por `#[derive(Record)]`; nem todos são usados")]
         impl #name {
+            #[doc(hidden)]
+            pub const __COLUMNS: #module::__Columns = #module::__Columns {
+                #(#field_idents: #module::#field_idents,)*
+            };
+
+            #(#nav_methods)*
+
             /// Busca pela chave primária.
             ///
             /// # Errors
@@ -567,11 +911,92 @@ mod tests {
 
     #[test]
     fn planned_and_unknown_attributes_are_errors() {
-        assert!(record_err("#[record(table = \"p\", belongs_to(C))] struct P { id: PId }").contains("M2.4"));
+        assert!(record_err("#[record(table = \"p\", many_to_many(C))] struct P { id: PId }").contains("planejado"));
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
-            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps` e `columns = \"...\"`"
+            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `columns = \"...\"`, \
+             `belongs_to(...)`, `has_many(...)` e `has_one(...)`"
         ));
-        assert!(record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }").contains("M2.4"));
+        let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");
+        assert!(e.contains("não se aplica a campos"), "{e}");
+    }
+
+    #[test]
+    fn association_names_and_keys_follow_conventions() {
+        assert_eq!(snake_case("OrderItem"), "order_item");
+        assert_eq!(snake_case("Category"), "category");
+        for (word, expected) in
+            [("category", "categories"), ("key", "keys"), ("box", "boxes"), ("status", "statuses"), ("post", "posts")]
+        {
+            assert_eq!(plural(word), expected);
+        }
+        let out = expand_record(
+            &syn::parse_str(
+                "#[record(table = \"order_items\", belongs_to(Order), belongs_to(User, name = \"buyer\"))] \
+                 struct OrderItem { id: OrderItemId, order_id: OrderId, buyer_id: Option<UserId> }",
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(
+            out.contains("pub const order : :: rors :: record :: BelongsTo < super :: OrderItem , Order , OrderId >"),
+            "{out}"
+        );
+        assert!(
+            out.contains("belongs_to :: < super :: OrderItem , User , Option < UserId > > (\"buyer\" , buyer_id)"),
+            "{out}"
+        );
+        assert!(out.contains("pub async fn buyer < 'e >"), "{out}");
+        let out = expand_record(
+            &syn::parse_str(
+                "#[record(table = \"orders\", has_many(OrderItem), has_one(Invoice))] struct Order { id: OrderId }",
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(out.contains("has_many :: < super :: Order , OrderItem , _ > (\"order_items\" , < OrderItem > :: __COLUMNS . order_id)"), "{out}");
+        assert!(
+            out.contains(
+                "has_one :: < super :: Order , Invoice , _ > (\"invoice\" , < Invoice > :: __COLUMNS . order_id)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("pub fn order_items (& self) -> :: rors :: record :: QueryOf < OrderItem >"), "{out}");
+    }
+
+    #[test]
+    fn association_mistakes_are_compile_errors() {
+        let e = record_err("#[record(table = \"p\", belongs_to(Category))] struct P { id: PId }");
+        assert!(e.contains("`belongs_to` usa a chave `category_id`, que não é campo de `P`"), "{e}");
+        let e = record_err("#[record(table = \"p\", belongs_to(C, fk = \"id\"))] struct P { id: PId }");
+        assert!(e.contains("não pode ser o `id`"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", belongs_to(U, name = \"a\"), belongs_to(U, name = \"a\", fk = \"b_id\"))] \
+             struct P { id: PId, a_id: UId, b_id: UId }",
+        );
+        assert!(e.contains("mesmo nome que outra associação"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(Count, name = \"count\"))] struct P { id: PId }");
+        assert!(e.contains("método gerado"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_one(Name))] struct P { id: PId, name: String }");
+        assert!(e.contains("mesmo nome que um campo"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(C, as = \"cs\"))] struct P { id: PId }");
+        assert!(e.contains("use `name = \"...\"`"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(C, fk = \"Bad\"))] struct P { id: PId }");
+        assert!(e.contains("nome de chave estrangeira `Bad`"), "{e}");
+        assert!(
+            record_err("#[record(table = \"p\", has_many)] struct P { id: PId }").contains("has_many(OutroRecord)")
+        );
+        let e = record_err("#[record(table = \"p\", has_many(super::C))] struct P { id: PId }");
+        assert!(e.contains("caminho `crate::...`, não `super::`"), "{e}");
+        let e = record_err("#[record(table = \"p\", belongs_to(B, optional))] struct P { id: PId, b_id: BId }");
+        assert!(e.contains("`Option<Id<...>>`"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(T, through = PT))] struct P { id: PId }");
+        assert!(e.contains("a opção `through` ainda não está disponível"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", belongs_to(R, name = \"record\"))] struct P { id: PId, record_id: RId }",
+        );
+        assert!(e.contains("método gerado ou reservado"), "{e}");
     }
 
     #[test]
