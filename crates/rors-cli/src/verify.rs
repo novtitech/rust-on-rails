@@ -141,6 +141,16 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
     }
     steps.push(authz);
 
+    // Fronteiras entre fatias (ADR 0055): aviso aqui e falha no CI, como a autorização.
+    if root.join("src/features").is_dir() {
+        let step = boundaries_step(root, in_ci());
+        failed |= step.status == "failed";
+        if !json {
+            print_step(&step);
+        }
+        steps.push(step);
+    }
+
     // Migrations (ADR 0043): risco que falha no deploy é falha; os outros, aviso.
     if root.join("db/migrations").is_dir() {
         let step = migrations_step(root);
@@ -256,6 +266,31 @@ fn authz_step(root: &Path) -> Step {
     };
     let (status, reason) = with_pending_policies(status, reason, &pending_policies(root));
     Step { name: "authz", status, seconds: rounded(start), reason, output }
+}
+
+/// `boundaries`: `rors check boundaries` sem compilar. Violação é aviso, com a dica de rodar o
+/// comando; no CI, é falha.
+fn boundaries_step(root: &Path, ci: bool) -> Step {
+    let start = Instant::now();
+    let (status, reason) = match crate::boundaries::check(root) {
+        Ok(report) if report.violations.is_empty() => ("passed", None),
+        Ok(report) => {
+            let first = report
+                .violations
+                .first()
+                .map(|v| format!(" (primeira: [{}] {}:{})", v.code, v.file, v.line))
+                .unwrap_or_default();
+            (
+                if ci { "failed" } else { "warning" },
+                Some(format!(
+                    "{} violação(ões) das fronteiras entre fatias{first}: rode `rors check boundaries`",
+                    report.violations.len()
+                )),
+            )
+        }
+        Err(e) => ("failed", Some(format!("{e:#}"))),
+    };
+    Step { name: "boundaries", status, seconds: rounded(start), reason, output: None }
 }
 
 /// Marcador da policy que o `generate scaffold` deixa para você escrever (ADR 0042).
@@ -420,6 +455,28 @@ fn typecheck(web: &Path, ci: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boundary_violations_are_a_warning_locally_and_fail_in_ci() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"loja\"\n").unwrap();
+        for (path, text) in [
+            ("src/features/a/mod.rs", "mod records;\n"),
+            ("src/features/a/records.rs", "pub struct A;\n"),
+            ("src/features/b/mod.rs", "use crate::features::a::records::A;\n"),
+        ] {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let local = boundaries_step(root, false);
+        assert_eq!(local.status, "warning");
+        let reason = local.reason.unwrap();
+        assert!(reason.contains("RORS-ARCH-001") && reason.contains("rors check boundaries"), "{reason}");
+        assert_eq!(boundaries_step(root, true).status, "failed");
+        std::fs::write(root.join("src/features/b/mod.rs"), "").unwrap();
+        assert_eq!(boundaries_step(root, true).status, "passed");
+    }
 
     #[test]
     fn contracts_up_to_date_passes_even_with_compiler_warnings_on_stderr() {

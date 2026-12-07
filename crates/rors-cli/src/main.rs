@@ -1,5 +1,6 @@
 //! `rors`: CLI do Rust on Rails.
 
+mod boundaries;
 mod data;
 mod deploy;
 mod devserver;
@@ -361,6 +362,11 @@ enum CheckCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Regras de fronteira entre fatias (API pública, `slice.toml`, domínio puro, infra, ciclos); não compila
+    Boundaries {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -542,6 +548,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             push_opt(&mut args, "--env", env);
             cargo_run(&root, &args, true)
         }
+        Cmd::Check(CheckCmd::Boundaries { json }) => boundaries::run(&project_root()?, json),
         Cmd::Check(CheckCmd::Authz { json }) => {
             let root = project_root()?;
             let mut args = vec!["check".to_owned(), "authz".to_owned()];

@@ -15,12 +15,15 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 heck.workspace = true
+# Linhas dos caminhos no `check boundaries` (ADR 0055); o `syn` já é usado pelas macros.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 rors-contract.workspace = true
 rors-cron.workspace = true
 rors-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+syn = { workspace = true, features = ["visit"] }
 time.workspace = true
 toml.workspace = true
 

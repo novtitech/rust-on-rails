@@ -51,6 +51,18 @@ catalog! {
         "Revise a memória em `.rors/ai/memory/`: atualize `refs` e `verified_at`, ou apague-a, via PR. Até lá ela fica fora de `memory_search`.";
     "RORS-AI-013", "docs/14-ia-nativa.md", "Arquivo de memória em `.rors/ai/memory/` inválido.",
         "Corrija o cabeçalho (`id`, `type: convention|gotcha` igual à pasta, `scope`, `refs: [caminho, \"caminho#símbolo\"]`, `verified_at: AAAA-MM-DD`) ou o `id` repetido.";
+    "RORS-ARCH-001", "docs/02-analise-arquitetural.md", "Uma fatia usa algo de outra fora da API pública: um submódulo (`catalog::records::Product`) ou um nome fora de `public` no `slice.toml` da outra.",
+        "Reexporte o item no `mod.rs` da outra fatia (`pub use records::Product;`) e use `crate::features::<fatia>::<Item>`; com `slice.toml`, acrescente o nome a `public`.";
+    "RORS-ARCH-002", "docs/02-analise-arquitetural.md", "A fatia tem `slice.toml` e usa outra que não está em `depends_on`.",
+        "Acrescente a fatia a `depends_on` ou troque a chamada direta por um evento que a outra fatia publica.";
+    "RORS-ARCH-003", "docs/02-analise-arquitetural.md", "O domínio (`domain.rs` ou `domain/`) usa banco, web ou I/O (`rors::record`, `rors::prelude`, `sqlx`, `tokio`, `std::fs`…).",
+        "Deixe o domínio puro: receba os dados como argumentos e devolva o resultado; o I/O fica na action ou num adaptador.";
+    "RORS-ARCH-004", "docs/02-analise-arquitetural.md", "Uma fatia usa `crate::infra` diretamente.",
+        "Declare uma porta (trait) na fatia, use-a por `ctx.get::<dyn Porta>()` e registre o adaptador em `src/lib.rs` com `.provide::<dyn Porta>(..)`.";
+    "RORS-ARCH-005", "docs/02-analise-arquitetural.md", "`slice.toml` inválido: sintaxe, chave desconhecida, `name` diferente da pasta, `level` fora de 1 a 5 ou `depends_on` com fatia inexistente.",
+        "Use `[slice]` com `name`, `level`, `depends_on` e `public` (docs/02 §2.4).";
+    "RORS-ARCH-006", "docs/02-analise-arquitetural.md", "Dependência cíclica entre fatias.",
+        "Uma das fatias deve reagir a um evento da outra em vez de chamá-la, ou o código comum vai para `src/shared/`.";
     "RORS-AUTH-001", "docs/09-seguranca.md", "Parâmetros do Argon2id inválidos em `rors::auth::Passwords`.",
         "Ajuste `[security.password]` (`memory_kib`, `iterations`, `parallelism`, `max_concurrent`) para a faixa da mensagem; `rors config explain security.password.memory_kib` mostra o padrão.";
     "RORS-AUTH-002", "docs/09-seguranca.md", "Senha vazia ou longa demais (`422`).",
