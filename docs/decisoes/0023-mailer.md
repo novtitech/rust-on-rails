@@ -56,7 +56,7 @@ Os jobs (ADR 0022) já resolvem a parte difícil: tentar de novo e enviar só de
    - `mailer.file_dir` precisa ser relativa à raiz do projeto, sem `..`.
    - O `Mail` não deve vir pronto do cliente (`Json<Mail>`), porque o cliente escolheria o destinatário e o remetente. O exemplo monta o e-mail na action, com destinatário fixo, o visitante só em `Reply-To` (endereço puro, sem nome de exibição) e um limite de requisições próprio para o formulário.
 6. **Fora deste incremento:**
-   - `#[mailer]` e templates Askama (HTML e texto verificados na compilação);
+   - `#[mailer]` e templates Askama (HTML e texto verificados na compilação). Os templates chegaram no M5.11 ([ADR 0048](0048-templates-de-email.md));
    - preview em `/_rors/mail`;
    - provedores por API (SES, SendGrid);
    - anexos, cópia oculta e DKIM;

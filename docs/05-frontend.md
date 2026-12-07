@@ -149,7 +149,7 @@ Outras opções avaliadas: **Dioxus** (forte em multiplataforma desktop/mobile, 
 
 - Tailwind v4 configurado por padrão via plugin do Vite.
 - `rors generate scaffold` gera as páginas com classes Tailwind direto nos elementos ([ADR 0042](decisoes/0042-generate-scaffold.md)). Planejado: componentes no estilo **shadcn/ui** copiados para `web/src/components/ui/`, com o código no projeto e sem dependência opaca.
-- Os templates Askama dos e-mails usam um preset Tailwind com CSS inline no build.
+- Os e-mails têm templates Askama de texto e HTML (M5.11, [ADR 0048](decisoes/0048-templates-de-email.md)). Planejado: um preset Tailwind com o CSS inline no build.
 
 ## 5.7 Integração React em detalhe
 

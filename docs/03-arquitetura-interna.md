@@ -39,7 +39,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
 | `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8), cron com o agendador (M5.9); prioridades e adaptador Redis opcional planejados | Active Job + Solid Queue |
 | `rors-cron` | Expressões cron sem dependências: leitura, conferência na compilação de `#[job(cron = "…")]` e próximos horários em UTC (M5.9) | Tarefas recorrentes do Solid Queue (`fugit`) |
-| `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); mailers com templates Askama, preview e SES/SendGrid planejados | Action Mailer |
+| `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); corpos em templates Askama com `#[derive(MailTemplate)]` (M5.11); `#[mailer]` e SES/SendGrid planejados | Action Mailer |
 | `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
 | `rors-view` | Protocolo **Bridge** (páginas React), SSR opcional, templates Askama, islands | Action View |
 | `rors-assets` | Integração com Vite, manifest, fingerprint, embutir assets no binário | Asset Pipeline / Propshaft |
@@ -240,7 +240,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 |-------|------|---------------|---------------|
 | **Active Record** | `rors-record` | `#[derive(Record)]`, associações, escopos, changesets, 3 níveis de API | Tipos verificados, sem N+1 silencioso, sem callbacks ocultos ([detalhes](04-camada-de-dados.md)) |
 | **Action Controller** | Actions | Uma função por caso de uso, extractors validados | Sem "fat controller" e sem filtros `before_action` invisíveis (middlewares e policies explícitos) |
-| **Action Mailer** | `rors-mailer` | `Mail` e `deliver_later` (M5.2, [ADR 0023](decisoes/0023-mailer.md)); preview em `/_rors/mail` (M6.10, [ADR 0037](decisoes/0037-preview-de-emails-no-painel.md)); `#[mailer]` e templates Askama (HTML + texto) planejados | Template verificado em compilação, envio sempre via job transacional |
+| **Action Mailer** | `rors-mailer` | `Mail` e `deliver_later` (M5.2, [ADR 0023](decisoes/0023-mailer.md)); preview em `/_rors/mail` (M6.10, [ADR 0037](decisoes/0037-preview-de-emails-no-painel.md)); templates Askama de texto e HTML com `#[derive(MailTemplate)]` (M5.11, [ADR 0048](decisoes/0048-templates-de-email.md)); `#[mailer]` planejado | Template verificado em compilação, envio sempre via job transacional |
 | **Action Cable** | `rors-cable` | `#[channel("orders:{id}")]`, mensagens tipadas, `useChannel()` tipado no TS | Tipos compartilhados, milhões de conexões por nó com Tokio, fallback SSE |
 | **Action View** | `rors-view` | Páginas React via Bridge, ou Askama + islands | Props tipadas, SSR opcional com streaming ([detalhes](05-frontend.md)) |
 | **Asset Pipeline** | `rors-assets` + Vite | Vite no dev (HMR), manifest e fingerprint no build, assets embutidos no binário | Deploy de um arquivo só, `Cache-Control: immutable` automático |
@@ -261,7 +261,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 
 ### Exemplos curtos
 
-**Job** (implementado no M5.1, [ADR 0022](decisoes/0022-jobs-no-banco.md); o `OrderMailer` com template é planejado)
+**Job** (implementado no M5.1, [ADR 0022](decisoes/0022-jobs-no-banco.md); o `#[mailer]` é planejado)
 ```rust
 #[derive(Job, Serialize, Deserialize)]
 #[job(queue = "mailers", max_attempts = 5)]
@@ -270,15 +270,23 @@ pub struct SendOrderConfirmation { pub order_id: i64 }
 impl Perform for SendOrderConfirmation {
     async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
         let order = Order::find(OrderId::new(self.order_id), &ctx.db()).await?;
-        let mail = Mail::new(order.email.clone(), "Pedido confirmado").with_text(format!("Pedido {}", order.id.get()));
+        let mail = Mail::new(order.email.clone(), "Pedido confirmado")
+            .with_template(&OrderConfirmation { number: order.id.get() })?;
         ctx.mailer().deliver(&mail).await?;
         Ok(())
     }
 }
 
+// Corpos em `templates/order_confirmation.txt` e `.html`, ao lado deste arquivo (M5.11)
+#[derive(MailTemplate)]
+#[mail(text = "templates/order_confirmation.txt", html = "templates/order_confirmation.html")]
+struct OrderConfirmation { number: i64 }
+
 // Dentro de uma action: só será executado se a transação fizer commit
 SendOrderConfirmation { order_id: order.id.get() }.enqueue(&mut tx).await?;
 ```
+
+Os templates de e-mail são conferidos na compilação: uma variável que não é campo do struct não compila, e o HTML escapa os valores. O texto (`.txt`) é obrigatório, e o HTML (`.html`) é opcional ([ADR 0048](decisoes/0048-templates-de-email.md)).
 
 Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Um job com `#[job(cron = "30 3 * * *")]` (e `Default`) é enfileirado pelo agendador no horário, em UTC, uma vez por horário mesmo com vários workers ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). Prioridades numéricas são planejadas.
 
