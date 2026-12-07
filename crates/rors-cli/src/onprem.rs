@@ -64,6 +64,12 @@ pub struct OnpremConfig {
     /// Troca sem janela de indisponibilidade pelo `rors-proxy` (ADR 0039).
     #[serde(default)]
     pub proxy: Option<OnpremProxy>,
+    /// Firewall do host, configurado pelo `--bootstrap` (ADR 0065).
+    #[serde(default)]
+    pub firewall: Option<crate::firewall::FirewallConfig>,
+    /// Node exporter da distribuição, instalado pelo `--bootstrap` (ADR 0065).
+    #[serde(default)]
+    pub node_exporter: Option<crate::firewall::NodeExporterConfig>,
 }
 
 /// Seção `[onprem.proxy]`: duas portas no loopback e o `rors-proxy` escolhendo a ativa.
@@ -117,6 +123,8 @@ pub struct Target {
     pub ssh_config: Option<PathBuf>,
     pub https: bool,
     pub proxy: Option<ProxyTarget>,
+    pub firewall: Option<crate::firewall::FirewallTarget>,
+    pub node_exporter: Option<crate::firewall::NodeExporterTarget>,
 }
 
 /// Lê e valida `config/deploy.toml`.
@@ -170,6 +178,8 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         Some(p) => p,
         None => crate::deploy::server_port(root),
     };
+    let (firewall, node_exporter) =
+        crate::firewall::resolve(cfg.firewall, cfg.node_exporter, port, proxy.as_ref().map(|px| px.ports))?;
     let ssh_config = match &cfg.ssh_config {
         None => None,
         Some(rel) => {
@@ -192,6 +202,8 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         ssh_config,
         https: cfg.https.unwrap_or_else(|| tls_configured(root)),
         proxy,
+        firewall,
+        node_exporter,
     })
 }
 
@@ -930,6 +942,8 @@ mod tests {
             ssh_config: None,
             https: false,
             proxy: None,
+            firewall: None,
+            node_exporter: None,
         }
     }
 
@@ -1079,6 +1093,35 @@ mod tests {
         ] {
             let text = format!("[onprem]\nhosts = [\"a\"]\n{text}");
             let err = format!("{:#}", resolve(dir.path(), "loja", cfg(&text)).unwrap_err());
+            assert!(err.contains(expected), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn firewall_and_node_exporter_sections_are_read_and_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rors.toml"), "").unwrap();
+        let cfg = |text: &str| -> OnpremConfig { toml::from_str::<DeployFile>(text).unwrap().onprem.unwrap() };
+        let t = resolve(
+            dir.path(),
+            "loja",
+            cfg("[onprem]\nhosts = [\"a\"]\n[onprem.proxy]\nports = [3001, 3002]\n\
+                 [onprem.firewall]\ntool = \"ufw\"\nactivate = true\n\
+                 [onprem.node_exporter]\nallow_from = [\"10.0.0.5\"]\n"),
+        )
+        .unwrap();
+        let fw = t.firewall.unwrap();
+        assert_eq!((fw.ports, fw.ssh_port, fw.activate), (vec![80, 443], 22, true));
+        assert_eq!(t.node_exporter.unwrap().allow_from, vec!["10.0.0.5/32"]);
+        for (text, expected) in [
+            ("[onprem.firewall]\ntool = \"ufw\"\nextra = 1\n", "extra"),
+            ("[onprem.node_exporter]\nallow_from = [\"10.0.0.5\"]\n", "exige [onprem.firewall]"),
+        ] {
+            let text = format!("[onprem]\nhosts = [\"a\"]\n{text}");
+            let err = match toml::from_str::<DeployFile>(&text) {
+                Err(e) => e.to_string(),
+                Ok(parsed) => format!("{:#}", resolve(dir.path(), "loja", parsed.onprem.unwrap()).unwrap_err()),
+            };
             assert!(err.contains(expected), "{text}: {err}");
         }
     }

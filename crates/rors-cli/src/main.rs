@@ -5,6 +5,7 @@ mod boundaries;
 mod data;
 mod deploy;
 mod devserver;
+mod firewall;
 mod generate;
 mod mcp;
 mod memory;
@@ -357,6 +358,9 @@ enum DeployCmd {
         /// Com --bootstrap: aceita unidades de deploy/systemd/ diferentes das geradas cujo SHA-256 é este (o do --dry-run)
         #[arg(long, requires = "bootstrap", value_name = "SHA256")]
         accept_units: Option<String>,
+        /// Com --bootstrap: aplica [onprem.firewall] e [onprem.node_exporter] cuja política tem este SHA-256 (o do --dry-run)
+        #[arg(long, requires = "bootstrap", value_name = "SHA256")]
+        accept_firewall: Option<String>,
         /// Usa o pacote do último `rors build` em vez de compilar
         #[arg(long, conflicts_with = "rollback")]
         skip_build: bool,
@@ -652,9 +656,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json } => verify::run(&project_root()?, json),
-        Cmd::Deploy(DeployCmd::Onprem { bootstrap: true, admin, dry_run, accept_units, json, .. }) => bootstrap::run(
+        Cmd::Deploy(DeployCmd::Onprem {
+            bootstrap: true, admin, dry_run, accept_units, accept_firewall, json, ..
+        }) => bootstrap::run(
             &project_root()?,
-            &bootstrap::BootstrapOpts { admin: admin.unwrap_or_default(), dry_run, accept_units, json },
+            &bootstrap::BootstrapOpts {
+                admin: admin.unwrap_or_default(),
+                dry_run,
+                accept_units,
+                accept_firewall,
+                json,
+            },
         ),
         Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, json, .. }) => {
             onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, json })

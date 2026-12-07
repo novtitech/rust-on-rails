@@ -32,6 +32,9 @@ pub struct BootstrapOpts {
     /// Instala unidades de `deploy/systemd/` diferentes das geradas, desde que o SHA-256 delas
     /// seja este, o mostrado pelo `--dry-run` (o aceite vale só para o conteúdo revisado).
     pub accept_units: Option<String>,
+    /// Aplica `[onprem.firewall]` e `[onprem.node_exporter]` só se o SHA-256 da política for
+    /// este, o mostrado pelo `--dry-run`: o repositório não muda o firewall do host sozinho.
+    pub accept_firewall: Option<String>,
     pub json: bool,
 }
 
@@ -193,6 +196,22 @@ fn directives(unit: &str) -> Vec<&str> {
     unit.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';')).collect()
 }
 
+/// A política de firewall vem do repositório, menos confiável que o root (ADR 0065): só é
+/// aplicada com o aceite do SHA-256 revisado no `--dry-run`.
+fn check_firewall_accept(policy_sha: Option<&str>, accepted: Option<&str>) -> Result<()> {
+    match (policy_sha, accepted) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => bail!("--accept-firewall sem [onprem.firewall] em config/deploy.toml"),
+        (Some(sha), Some(accepted)) if accepted.eq_ignore_ascii_case(sha) => Ok(()),
+        (Some(_), Some(_)) => bail!(
+            "a política de firewall de config/deploy.toml mudou desde a revisão (o SHA-256 não confere com o de --accept-firewall): revise de novo com `--dry-run`"
+        ),
+        (Some(_), None) => bail!(
+            "config/deploy.toml tem [onprem.firewall]: as regras seriam aplicadas como root no host. Revise a política com `--dry-run` e aceite-a com `--accept-firewall <sha256>`"
+        ),
+    }
+}
+
 /// SHA-256 das unidades (nome e conteúdo, em ordem): o `--accept-units` aceita exatamente isto.
 fn units_digest(units: &[Unit]) -> String {
     use sha2::{Digest as _, Sha256};
@@ -216,6 +235,10 @@ fn root_script(t: &Target, deploy_user: &str, units: &[Unit]) -> String {
     let rule = format!("{deploy_user} ALL=(root) NOPASSWD: {sudo_cmds}");
     let parent = path.rsplit_once('/').map_or("/", |(parent, _)| if parent.is_empty() { "/" } else { parent });
     let mut s = String::from("set -eu\numask 022\n");
+    // A porta SSH é conferida antes de qualquer mudança no host.
+    if let Some(fw) = &t.firewall {
+        s.push_str(&crate::firewall::preflight(fw));
+    }
     s.push_str(
         "for c in systemctl sudo useradd usermod mkdir chown stat install visudo id cmp getent cut mktemp; do command -v \"$c\" >/dev/null 2>&1 || { echo \"falta o comando $c no servidor\"; exit 3; }; done\n",
     );
@@ -317,15 +340,20 @@ fn root_script(t: &Target, deploy_user: &str, units: &[Unit]) -> String {
             q(&format!("{app}-worker.service"))
         ));
     }
+    if let Some(fw) = &t.firewall {
+        s.push_str(&crate::firewall::script(fw, t.node_exporter.as_ref()));
+    }
     s
 }
 
-/// O comando do ssh: roda o script como root, diretamente ou por `sudo -n` (sem senha).
+/// O comando do ssh: roda o script como root, diretamente ou por `sudo -n` (sem senha). A porta
+/// da conexão SSH vai como `$1`, porque o `sudo` apaga o `SSH_CONNECTION`: o firewall a confere.
 fn remote_script(root: &str) -> String {
     format!(
-        "set -eu; if [ \"$(id -u)\" = 0 ]; then sh -eu -c {r} rors-bootstrap; \
+        "set -eu; sshport=$(printf %s \"${{SSH_CONNECTION:-}}\" | cut -d' ' -f4); \
+         if [ \"$(id -u)\" = 0 ]; then sh -eu -c {r} rors-bootstrap \"$sshport\"; \
          else sudo -n true 2>/dev/null || {{ echo \"o --admin precisa ser root ou ter sudo sem senha (sudo -n)\"; exit 3; }}; \
-         sudo -n sh -eu -c {r} rors-bootstrap; fi",
+         sudo -n sh -eu -c {r} rors-bootstrap \"$sshport\"; fi",
         r = q(root)
     )
 }
@@ -406,6 +434,11 @@ pub fn run(root: &Path, opts: &BootstrapOpts) -> Result<ExitCode> {
     let units = units(root, &target)?;
     let modified: Vec<&str> = units.iter().filter(|u| !u.generated).map(|u| u.name.as_str()).collect();
     let digest = units_digest(&units);
+    let firewall = target.firewall.as_ref().map(|fw| {
+        let policy = crate::firewall::policy(fw, target.node_exporter.as_ref());
+        let sha = crate::firewall::policy_digest(&policy);
+        (policy, sha)
+    });
     if opts.dry_run {
         if opts.json {
             let hosts: Vec<_> = plans
@@ -419,8 +452,11 @@ pub fn run(root: &Path, opts: &BootstrapOpts) -> Result<ExitCode> {
                 .iter()
                 .map(|u| serde_json::json!({"name": u.name, "generated": u.generated, "content": u.content}))
                 .collect();
+            let firewall_json =
+                firewall.as_ref().map(|(policy, sha)| serde_json::json!({"policy": policy, "sha256": sha}));
             let out = serde_json::json!({"tool": "deploy", "target": "onprem", "action": "bootstrap",
-                "status": "dry_run", "units": unit_list, "units_sha256": digest, "hosts": hosts});
+                "status": "dry_run", "units": unit_list, "units_sha256": digest, "hosts": hosts,
+                "firewall": firewall_json});
             println!("{}", serde_json::to_string_pretty(&out)?);
         } else {
             for unit in &units {
@@ -430,6 +466,13 @@ pub fn run(root: &Path, opts: &BootstrapOpts) -> Result<ExitCode> {
             for plan in &plans {
                 println!("# {} (ssh {}), como root:\n", plan.host, plan.ssh);
                 println!("{}", root_script(&target, &plan.deploy_user, &units));
+            }
+            if let Some((policy, sha)) = &firewall {
+                println!(
+                    "# Política de firewall de config/deploy.toml, aplicada como root:\n{}# Depois de revisar, aceite exatamente esta política com:\n#   rors deploy onprem --bootstrap --admin {} --accept-firewall {sha}\n",
+                    policy.lines().map(|l| format!("#   {l}\n")).collect::<String>(),
+                    opts.admin
+                );
             }
             if !modified.is_empty() {
                 println!(
@@ -453,6 +496,7 @@ pub fn run(root: &Path, opts: &BootstrapOpts) -> Result<ExitCode> {
             ),
         }
     }
+    check_firewall_accept(firewall.as_ref().map(|(_, sha)| sha.as_str()), opts.accept_firewall.as_deref())?;
     let mut remote = crate::onprem::Ssh::new(target.ssh_config.clone());
     let report = execute(&mut remote, &target, &plans, &units, !opts.json);
     let ok = report.status == "passed";
@@ -493,6 +537,8 @@ mod tests {
             ssh_config: None,
             https: false,
             proxy: None,
+            firewall: None,
+            node_exporter: None,
         }
     }
 
@@ -676,10 +722,69 @@ mod tests {
         assert!(json["hosts"][0].get("changes").is_none(), "falhou: sem `changes`");
     }
 
+    #[test]
+    fn the_firewall_policy_from_the_repository_needs_the_reviewed_sha() {
+        let fw = crate::firewall::resolve(
+            Some(crate::firewall::FirewallConfig { tool: "ufw".into(), ssh_port: 22, ports: None, activate: true }),
+            None,
+            3000,
+            None,
+        )
+        .unwrap()
+        .0
+        .unwrap();
+        let policy = crate::firewall::policy(&fw, None);
+        assert!(policy.contains("ports abertas a todos = 3000") && policy.contains("activate = true"), "{policy}");
+        let sha = crate::firewall::policy_digest(&policy);
+        check_firewall_accept(None, None).unwrap();
+        check_firewall_accept(Some(&sha), Some(&sha.to_uppercase())).unwrap();
+        let err = |a: Option<&str>, b: Option<&str>| check_firewall_accept(a, b).unwrap_err().to_string();
+        assert!(err(Some(&sha), None).contains("--accept-firewall <sha256>"));
+        assert!(err(Some(&sha), Some("00")).contains("mudou desde a revisão"));
+        assert!(err(None, Some(&sha)).contains("sem [onprem.firewall]"));
+        // Outra porta muda o SHA: o aceite anterior não vale para ela.
+        let wider = crate::firewall::FirewallTarget { ports: vec![3000, 5432], ..fw };
+        assert_ne!(crate::firewall::policy_digest(&crate::firewall::policy(&wider, None)), sha);
+    }
+
+    #[test]
+    fn the_firewall_is_configured_only_when_declared_and_after_the_units() {
+        assert!(!root_script(&target(), "deploy", &generated(&target())).contains("fwon="));
+        let (firewall, node_exporter) = crate::firewall::resolve(
+            Some(crate::firewall::FirewallConfig { tool: "ufw".into(), ssh_port: 22, ports: None, activate: true }),
+            Some(crate::firewall::NodeExporterConfig { allow_from: vec!["10.0.0.5".into()], port: 9100 }),
+            3000,
+            None,
+        )
+        .unwrap();
+        let t = Target { firewall, node_exporter, ..target() };
+        let s = root_script(&t, "deploy", &generated(&t));
+        let fw = s.find("fwon=0").expect("o firewall entra no script");
+        assert!(s.find("systemctl daemon-reload").unwrap() < fw);
+        assert!(s.contains("fwrule '3000/tcp' allow 3000/tcp") && s.contains("prometheus-node-exporter"));
+        // A porta da conexão SSH chega ao script de root, também pelo sudo, que apaga o ambiente.
+        let remote = remote_script(&s);
+        assert!(remote.contains("sshport=$(printf %s \"${SSH_CONNECTION:-}\" | cut -d' ' -f4)"));
+        assert_eq!(remote.matches("rors-bootstrap \"$sshport\"").count(), 2, "root direto e sudo -n");
+    }
+
     #[cfg(unix)]
     #[test]
     fn both_scripts_are_valid_shell() {
-        for t in [target(), proxied()] {
+        let (firewall, node_exporter) = crate::firewall::resolve(
+            Some(crate::firewall::FirewallConfig {
+                tool: "firewalld".into(),
+                ssh_port: 2222,
+                ports: None,
+                activate: true,
+            }),
+            Some(crate::firewall::NodeExporterConfig { allow_from: vec!["10.0.0.0/8".into()], port: 9100 }),
+            3000,
+            Some([3001, 3002]),
+        )
+        .unwrap();
+        let guarded = Target { firewall, node_exporter, ..proxied() };
+        for t in [target(), proxied(), guarded] {
             let root = root_script(&t, "deploy", &generated(&t));
             for script in [root.clone(), remote_script(&root)] {
                 let out = std::process::Command::new("sh").args(["-n", "-c", &script]).output().unwrap();
