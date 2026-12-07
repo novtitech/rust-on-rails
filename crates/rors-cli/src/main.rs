@@ -2,6 +2,7 @@
 
 mod data;
 mod deploy;
+mod devserver;
 mod generate;
 mod mcp;
 mod memory;
@@ -53,10 +54,15 @@ enum Cmd {
     /// Sobe o servidor de desenvolvimento
     #[command(alias = "s")]
     Server {
+        /// Porta pública (padrão: `server.port` da configuração)
         #[arg(long)]
         port: Option<u16>,
+        /// Ambiente (padrão: development)
         #[arg(long)]
         env: Option<String>,
+        /// Só sobe a aplicação (`cargo run -- serve`), sem recompilar ao salvar
+        #[arg(long)]
+        no_watch: bool,
     },
     /// Lista as rotas da aplicação
     Routes {
@@ -66,7 +72,7 @@ enum Cmd {
     /// Checagens estáticas da aplicação
     #[command(subcommand)]
     Check(CheckCmd),
-    /// Grava os tipos TypeScript gerados (`contracts.ts` e `routes.ts`) em `frontend.generated_dir`
+    /// Grava os arquivos TypeScript gerados (`contracts.ts`, `routes.ts` e, com I18n, `i18n.ts`) em `frontend.generated_dir`
     Contracts {
         /// Só confere se os arquivos estão em dia (falha com RORS-CONTRACT-003)
         #[arg(long)]
@@ -439,7 +445,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cmd_new(&name, &preset, path, rors_path, no_git, generate::Database::parse(&database)?)
         }
         Cmd::Generate(g) => cmd_generate(g),
-        Cmd::Server { port, env } => {
+        Cmd::Server { port, env, no_watch: false } => {
+            devserver::run(&devserver::Options { root: project_root()?, port, env })
+        }
+        Cmd::Server { port, env, no_watch: true } => {
             let root = project_root()?;
             let mut args = vec!["serve".to_owned()];
             push_opt(&mut args, "--port", port.map(|p| p.to_string()));
