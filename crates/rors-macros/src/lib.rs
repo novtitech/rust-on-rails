@@ -152,9 +152,9 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
     let method_upper = args.method.to_string();
     let method_variant =
         Ident::new(&(method_upper[..1].to_string() + &method_upper[1..].to_ascii_lowercase()), args.method.span());
-    let routing_fn = Ident::new(&method_upper.to_ascii_lowercase(), args.method.span());
     let static_name = format_ident!("__RORS_ACTION_{}", fn_name.to_string().to_ascii_uppercase());
     let route_fn = Ident::new("__rors_route", Span::mixed_site());
+    let handler_fn = Ident::new("__rors_handler", Span::mixed_site());
     let mentions = count_authorize_tokens(func.block.to_token_stream());
     let statements = count_authorize_statements(&func.block);
     if mentions > statements {
@@ -194,7 +194,15 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             skip_authz: #skip_reason,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
-                    ::rors::__private::axum::routing::#routing_fn(#fn_name)
+                    // Uma função local, sem genéricos, por action: o maquinário do Axum é
+                    // instanciado uma vez para todas (ADR 0060).
+                    fn #handler_fn(
+                        req: ::rors::__private::axum::extract::Request,
+                        ctx: ::rors::Ctx,
+                    ) -> ::rors::__private::ActionFuture {
+                        ::rors::__private::axum::handler::Handler::call(#fn_name, req, ctx)
+                    }
+                    ::rors::__private::erased_route(::rors::__private::HttpMethod::#method_variant, #handler_fn)
                 }
                 #route_fn
             },

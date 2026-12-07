@@ -15,6 +15,24 @@ use serde::Serialize;
 /// Roteador de método produzido por uma action.
 pub type ActionRoute = MethodRouter<Ctx>;
 
+/// Futuro de uma action com o tipo apagado: o mesmo que o `Handler` do Axum devolve para funções.
+pub type ActionFuture = std::pin::Pin<Box<dyn std::future::Future<Output = axum::response::Response> + Send>>;
+
+/// Uma action com o tipo apagado, gerada por `#[action]` (ADR 0060).
+pub type ErasedAction = fn(axum::extract::Request, Ctx) -> ActionFuture;
+
+/// Rota de uma action com o tipo apagado.
+///
+/// O maquinário genérico do Axum (`MethodRouter::on`, o encaixe do handler) é instanciado uma vez,
+/// para o ponteiro de função, e não uma vez por action. O compilador agrupa essas instâncias por
+/// onde o genérico foi definido: com uma por action, uma action nova invalidava o código gerado
+/// para todas, e o reinício do `rors server` crescia com o número de actions (ADR 0060).
+pub fn erased_route(method: HttpMethod, action: ErasedAction) -> ActionRoute {
+    let handler =
+        move |axum::extract::State(ctx): axum::extract::State<Ctx>, req: axum::extract::Request| action(req, ctx);
+    axum::routing::on(method.filter(), handler)
+}
+
 /// Todas as actions registradas com `#[action]` nos crates linkados ao binário.
 #[linkme::distributed_slice]
 pub static ACTIONS: [ActionDef];
@@ -45,6 +63,19 @@ impl HttpMethod {
     }
 
     /// Queries não mudam estado; commands mudam (CQRS leve).
+    const fn filter(self) -> axum::routing::MethodFilter {
+        use axum::routing::MethodFilter;
+        match self {
+            HttpMethod::Get => MethodFilter::GET,
+            HttpMethod::Head => MethodFilter::HEAD,
+            HttpMethod::Post => MethodFilter::POST,
+            HttpMethod::Put => MethodFilter::PUT,
+            HttpMethod::Patch => MethodFilter::PATCH,
+            HttpMethod::Delete => MethodFilter::DELETE,
+            HttpMethod::Options => MethodFilter::OPTIONS,
+        }
+    }
+
     pub const fn kind(self) -> ActionKind {
         match self {
             HttpMethod::Get | HttpMethod::Head | HttpMethod::Options => ActionKind::Query,
@@ -266,6 +297,42 @@ mod tests {
 
     fn noop() -> ActionRoute {
         axum::routing::get(|| async { "ok" })
+    }
+
+    fn erased_ok(_req: axum::extract::Request, _ctx: Ctx) -> ActionFuture {
+        Box::pin(async { axum::response::IntoResponse::into_response("ok") })
+    }
+
+    async fn status(router: &Router, method: &str) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+        let req = axum::http::Request::builder().method(method).uri("/x").body(axum::body::Body::empty()).unwrap();
+        let Ok(res) = router.clone().oneshot(req).await;
+        res.status()
+    }
+
+    /// ADR 0060: a rota com o tipo apagado respeita o método, com o `HEAD` automático do `GET`.
+    #[tokio::test]
+    async fn erased_routes_answer_only_their_method() {
+        use axum::http::StatusCode;
+        let ctx = Ctx::new(
+            rors_core::ConfigLoader::new(std::env::temp_dir()).env("test").load().unwrap(),
+            rors_core::Services::default(),
+        );
+        let get = Router::new().route("/x", erased_route(HttpMethod::Get, erased_ok)).with_state(ctx.clone());
+        assert_eq!(status(&get, "GET").await, StatusCode::OK);
+        assert_eq!(status(&get, "HEAD").await, StatusCode::OK);
+        assert_eq!(status(&get, "POST").await, StatusCode::METHOD_NOT_ALLOWED);
+        for (method, name) in [
+            (HttpMethod::Post, "POST"),
+            (HttpMethod::Put, "PUT"),
+            (HttpMethod::Patch, "PATCH"),
+            (HttpMethod::Delete, "DELETE"),
+            (HttpMethod::Options, "OPTIONS"),
+        ] {
+            let router = Router::new().route("/x", erased_route(method, erased_ok)).with_state(ctx.clone());
+            assert_eq!(status(&router, name).await, StatusCode::OK, "{name}");
+            assert_eq!(status(&router, "GET").await, StatusCode::METHOD_NOT_ALLOWED, "{name}");
+        }
     }
 
     fn leak(def: ActionDef) -> &'static ActionDef {
