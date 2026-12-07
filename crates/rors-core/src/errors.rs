@@ -51,6 +51,14 @@ catalog! {
         "Revise a memória em `.rors/ai/memory/`: atualize `refs` e `verified_at`, ou apague-a, via PR. Até lá ela fica fora de `memory_search`.";
     "RORS-AI-013", "docs/14-ia-nativa.md", "Arquivo de memória em `.rors/ai/memory/` inválido.",
         "Corrija o cabeçalho (`id`, `type: convention|gotcha` igual à pasta, `scope`, `refs: [caminho, \"caminho#símbolo\"]`, `verified_at: AAAA-MM-DD`) ou o `id` repetido.";
+    "RORS-AUTH-001", "docs/09-seguranca.md", "Parâmetros do Argon2id inválidos em `rors::auth::Passwords`.",
+        "Ajuste `[security.password]` (`memory_kib`, `iterations`, `parallelism`, `max_concurrent`) para a faixa da mensagem; `rors config explain security.password.memory_kib` mostra o padrão.";
+    "RORS-AUTH-002", "docs/09-seguranca.md", "Senha vazia ou longa demais (`422`).",
+        "Envie uma senha de 1 a 1024 bytes; para limites de tamanho e força próprios, valide no changeset antes de calcular o hash.";
+    "RORS-AUTH-003", "docs/09-seguranca.md", "Hash de senha guardado inválido (não é uma string PHC do Argon2) ou falha ao calcular o hash.",
+        "Confira a coluna que guarda o hash: ela precisa conter o texto de `PasswordHash::as_str()` sem alterações (`$argon2id$v=19$...`). Hashes de outros algoritmos precisam de migração. Um hash recusado sem cálculo (custo acima de 4 vezes o atual, ou `argon2d`) aparece no log com este código.";
+    "RORS-AUTH-004", "docs/09-seguranca.md", "`ctx.passwords()` chamado sem o serviço de senhas registrado.",
+        "Chame `.passwords()` em `App::builder()` (com `use rors::prelude::*`); ele monta o `Passwords` de `[security.password]` uma vez, no boot.";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",
@@ -111,6 +119,8 @@ catalog! {
         "Cada `[[security.csrf.skip]]` precisa de `path` iniciado por `/` e `reason` preenchido; origens confiáveis são `https://host[:porta]`, sem path; CSP, HSTS e `referrer_policy` precisam ser valores de cabeçalho válidos (sem quebras de linha); regras de limite precisam de `name` único, `limit` como `N/s|min|h|d` (N > 0), `key` com `ip`, `path` ou `header:<nome>`, e proxies como IP ou CIDR.";
     "RORS-SEC-005", "docs/09-seguranca.md", "Limite de requisições excedido (`429`).",
         "Espere os segundos de `Retry-After` antes de tentar de novo. Se o limite é baixo para o uso legítimo, ajuste `[[security.rate_limit.rules]]`; atrás de proxy, configure `security.rate_limit.trusted_proxies` para que o IP do cliente seja o real.";
+    "RORS-SEC-006", "docs/09-seguranca.md", "Parâmetros de senha abaixo do mínimo da OWASP fora de `development` e `test`; a aplicação não sobe.",
+        "Use pelo menos o padrão (`[security.password] memory_kib = 19456`, `iterations = 2`) ou outra combinação da OWASP (memória ≥ 7168 KiB e memória × iterações ≥ 35840). Parâmetros baixos só em `config/test.toml`, para testes rápidos.";
     "RORS-SQL-001", "docs/04-camada-de-dados.md", "`db/schema.rs` ausente, ilegível ou inválido (compilação do `sql!`).",
         "Rode `rors db migrate` (ou `rors db schema`); não edite o arquivo à mão.";
     "RORS-SQL-002", "docs/04-camada-de-dados.md", "SQL que o parser do `sql!` não entende.",

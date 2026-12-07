@@ -1,3 +1,8 @@
 # Cada TestApp ganha um banco SQLite em memória isolado.
 [database]
 url = "sqlite::memory:"
+
+# Argon2id rápido nos testes; fora de development e test, parâmetros abaixo da OWASP impedem o boot.
+[security.password]
+memory_kib = 64
+iterations = 1

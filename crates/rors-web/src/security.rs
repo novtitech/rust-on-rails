@@ -149,6 +149,18 @@ impl Security {
             }
         }
 
+        // Senhas: faixa válida em todo ambiente; mínimo da OWASP fora dos locais.
+        cfg.password.check_range().map_err(invalid)?;
+        if strict && !cfg.password.meets_owasp_minimum() {
+            return Err(SecurityConfigError {
+                code: "RORS-SEC-006",
+                message: format!(
+                    "`[security.password]` (memory_kib = {}, iterations = {}) está abaixo do mínimo da OWASP no ambiente `{env}`; use o padrão (19456 KiB × 2) ou outra combinação recomendada. Parâmetros baixos só em `development` e `test`",
+                    cfg.password.memory_kib, cfg.password.iterations
+                ),
+            });
+        }
+
         let mut trusted = Vec::new();
         for origin in &cfg.csrf.trusted_origins {
             trusted.push(normalize_origin(origin).ok_or_else(|| {
@@ -432,6 +444,18 @@ mod tests {
         let mut cfg = section();
         cfg.headers.enabled = false;
         assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-003");
+    }
+
+    #[test]
+    fn weak_password_parameters_are_refused_outside_local_envs() {
+        let mut cfg = section();
+        cfg.password.memory_kib = 64;
+        cfg.password.iterations = 1;
+        assert!(Security::from_config(&cfg, "test").is_ok(), "testes rápidos");
+        assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-006");
+        assert_eq!(Security::from_config(&cfg, "staging").unwrap_err().code, "RORS-SEC-006");
+        cfg.password.parallelism = 0;
+        assert_eq!(Security::from_config(&cfg, "test").unwrap_err().code, "RORS-SEC-004", "faixa vale sempre");
     }
 
     #[test]

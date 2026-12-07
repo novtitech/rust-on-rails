@@ -65,6 +65,7 @@ pub struct SecuritySection {
     pub csrf: CsrfSection,
     pub headers: HeadersSection,
     pub rate_limit: RateLimitSection,
+    pub password: PasswordSection,
     /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
     pub allow_insecure: AllowInsecureSection,
 }
@@ -195,6 +196,63 @@ impl Default for RateLimitRule {
             limit: String::new(),
             burst: 0,
         }
+    }
+}
+
+/// Parâmetros do Argon2id para senhas (`rors::auth::Passwords`, ADR 0014).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PasswordSection {
+    /// Memória por hash, em KiB.
+    pub memory_kib: u32,
+    pub iterations: u32,
+    pub parallelism: u32,
+    /// Hashes calculados ao mesmo tempo pelas versões `*_async`; `0` = número de CPUs.
+    pub max_concurrent: u32,
+}
+
+impl Default for PasswordSection {
+    /// Recomendação da OWASP: 19 MiB, 2 iterações, 1 via.
+    fn default() -> Self {
+        Self { memory_kib: 19_456, iterations: 2, parallelism: 1, max_concurrent: 0 }
+    }
+}
+
+impl PasswordSection {
+    /// Os parâmetros cabem no Argon2id e num servidor (memória até 4 GiB, até 64 iterações e
+    /// 16 vias)?
+    ///
+    /// # Errors
+    ///
+    /// O que está fora da faixa.
+    pub fn check_range(&self) -> Result<(), String> {
+        if !(1..=16).contains(&self.parallelism) {
+            return Err(format!("`security.password.parallelism = {}` precisa estar entre 1 e 16", self.parallelism));
+        }
+        if !(1..=64).contains(&self.iterations) {
+            return Err(format!("`security.password.iterations = {}` precisa estar entre 1 e 64", self.iterations));
+        }
+        let min_memory = 8 * self.parallelism;
+        if self.memory_kib < min_memory || self.memory_kib > 4 * 1024 * 1024 {
+            return Err(format!(
+                "`security.password.memory_kib = {}` precisa estar entre {min_memory} (8 × parallelism) e 4194304 (4 GiB)",
+                self.memory_kib
+            ));
+        }
+        if self.max_concurrent > 1024 {
+            return Err(format!(
+                "`security.password.max_concurrent = {}` precisa estar entre 0 (número de CPUs) e 1024",
+                self.max_concurrent
+            ));
+        }
+        Ok(())
+    }
+
+    /// Atende ao mínimo da OWASP (de 47 MiB × 1 a 7 MiB × 5: memória ≥ 7 MiB e memória ×
+    /// iterações ≥ 35840 KiB)?
+    pub fn meets_owasp_minimum(&self) -> bool {
+        self.memory_kib >= 7_168 && u64::from(self.memory_kib) * u64::from(self.iterations) >= 35_840
     }
 }
 
@@ -711,6 +769,38 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "security.rate_limit.rules",
         description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `header:<nome>`; padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`) e `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:`, a parte vale `-`; o valor do cabeçalho vem do cliente, então combine `header:` com `ip`.",
         kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.memory_kib",
+        description: "Memória do Argon2id por hash de senha, em KiB (padrão OWASP: 19456 = 19 MiB). Fora de `development` e `test`, os parâmetros precisam atender ao mínimo da OWASP (memória ≥ 7168 e memória × iterações ≥ 35840), senão o boot falha (`RORS-SEC-006`).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.iterations",
+        description: "Iterações do Argon2id (padrão OWASP: 2), de 1 a 64. Hashes antigos com parâmetros diferentes são marcados para refazer (`Verification::ValidNeedsRehash`).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.parallelism",
+        description: "Vias do Argon2id (padrão: 1), de 1 a 16.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.max_concurrent",
+        description: "Quantos hashes de senha `hash_async` e `verify_async` calculam ao mesmo tempo (`0`, o padrão, = número de CPUs; até 1024). Os demais esperam a vez: limita o pico de memória (cada hash usa `memory_kib`) e de CPU sob muitos logins simultâneos.",
+        kind: "inteiro",
         reloadable: false,
         sensitive: false,
         since: "0.5",

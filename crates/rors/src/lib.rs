@@ -30,6 +30,46 @@ pub use serde;
 pub use serde_json;
 pub use tokio;
 
+/// Senhas com Argon2id (ADR 0014): `.passwords()` no boot, `ctx.passwords()` na action,
+/// `hash_async` para gravar e `verify_async` para conferir.
+///
+/// ```ignore
+/// use rors::prelude::*;
+/// use rors::auth::{Password, PasswordHash, Verification};
+///
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).passwords()
+/// }
+///
+/// async fn entrar(ctx: Ctx, senha: Password, guardado: Option<PasswordHash>) -> bool {
+///     let passwords = ctx.passwords();
+///     match guardado {
+///         Some(hash) => passwords.verify_async(senha, hash).await.is_valid(),
+///         // Mesmo tempo de uma verificação: não revela quais contas existem.
+///         None => passwords.verify_unknown_user_async(senha).await.is_valid(),
+///     }
+/// }
+/// ```
+pub mod auth {
+    pub use rors_auth::{
+        AuthError, CtxPasswordsExt, MAX_PASSWORD_BYTES, Password, PasswordHash, Passwords, Verification,
+    };
+
+    /// `.passwords()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de senhas.
+    pub trait PasswordsExt: Sized {
+        /// Monta o [`Passwords`] de `[security.password]` no boot (com o hash de referência de
+        /// `verify_unknown_user` e o limite `max_concurrent`) e o registra para
+        /// `ctx.passwords()`. Parâmetros fora da faixa impedem o boot (`RORS-AUTH-001`).
+        fn passwords(self) -> Self;
+    }
+
+    impl PasswordsExt for crate::AppBuilder {
+        fn passwords(self) -> Self {
+            self.on_boot(rors_auth::install)
+        }
+    }
+}
+
 /// Raiz do crate que chama a macro (onde fica o `rors.toml` em desenvolvimento).
 #[macro_export]
 macro_rules! project_root {
@@ -84,6 +124,7 @@ pub mod record {
 
 /// Importações do dia a dia.
 pub mod prelude {
+    pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
     pub use crate::{App, AppError, Ctx, Json, Path, Query, RequestId, Result, Validation, action};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{

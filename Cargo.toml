@@ -4,6 +4,7 @@ members = [
     "crates/rors",
     "crates/rors-core",
     "crates/rors-web",
+    "crates/rors-auth",
     "crates/rors-macros",
     "crates/rors-record",
     "crates/rors-cli",
@@ -23,11 +24,14 @@ rust-version = "1.94"
 rors = { path = "crates/rors", version = "0.4.0" }
 rors-core = { path = "crates/rors-core", version = "0.4.0" }
 rors-web = { path = "crates/rors-web", version = "0.4.0" }
+rors-auth = { path = "crates/rors-auth", version = "0.4.0" }
 rors-macros = { path = "crates/rors-macros", version = "0.4.0" }
 rors-record = { path = "crates/rors-record", version = "0.4.0", default-features = false }
 
 # externos
 anyhow = "1"
+# Senhas (rors-auth, ADR 0014): Argon2id da RustCrypto, com sal do CSPRNG do sistema.
+argon2 = { version = "0.6", features = ["zeroize"] }
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 # CSPRNG do sistema operacional (nonce da CSP); já vinha pelo `uuid`.
@@ -57,6 +61,7 @@ tower-http = { version = "0.6", features = ["trace", "catch-panic"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 uuid = { version = "1", features = ["v7"] }
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
