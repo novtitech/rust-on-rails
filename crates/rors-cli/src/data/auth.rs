@@ -16,6 +16,26 @@ const MOD_RS: &str = include_str!("../templates/auth/mod.rs");
 const RECORDS_RS: &str = include_str!("../templates/auth/records.rs");
 const ACTIONS_RS: &str = include_str!("../templates/auth/actions.rs");
 const ACCOUNTS_TEST_RS: &str = include_str!("../templates/auth/accounts_test.rs");
+const PAGES_RS: &str = include_str!("../templates/auth/pages.rs");
+const SIGN_IN_TSX: &str = include_str!("../templates/auth/SignIn.tsx");
+const SIGN_UP_TSX: &str = include_str!("../templates/auth/SignUp.tsx");
+
+/// O `@rors/react` do projeto (ADR 0021): sem ele, as páginas não compilam.
+const RORS_REACT: &str = "web/src/rors/index.ts";
+
+/// Teste das páginas, acrescentado a `tests/accounts.rs` em projetos com `web/`.
+const PAGES_TEST: &str = r#"
+#[tokio::test]
+async fn the_sign_in_and_sign_up_pages_render_through_the_bridge() {
+    let app = app().await;
+    for (uri, component) in [("/session/new", "accounts/SignIn"), ("/registration/new", "accounts/SignUp")] {
+        let req = Request::builder().uri(uri).header("X-Inertia", "true").body(Body::empty()).expect("requisição");
+        let page: Value = app.request(req).await.assert_status(StatusCode::OK).json();
+        assert_eq!(page["component"], component);
+        assert_eq!(page["props"]["redirect_to"], "/");
+    }
+}
+"#;
 
 const USERS_MIGRATION: &str = r#"    m.create_table("users", |t| {
         t.string("email").unique();
@@ -145,10 +165,33 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     plan.create(root, &format!("{SLICE}/actions.rs"), ACTIONS_RS.to_owned())?;
     let features = plan.current(root, FEATURES_MOD)?.unwrap_or_default();
     plan.put(root, FEATURES_MOD, append_line(&features, "pub mod accounts;", "pub mod "));
-    plan.create(root, TEST_RS, ACCOUNTS_TEST_RS.replace("__CRATE__", crate_name))?;
+    let mut test = ACCOUNTS_TEST_RS.replace("__CRATE__", crate_name);
+    if root.join(RORS_REACT).is_file() {
+        plan_pages(&mut plan, root)?;
+        test.push_str(PAGES_TEST);
+        warnings.push(
+            "rode `rors contracts` depois de compilar: as páginas novas usam `routes.accounts.*` e `AuthPageProps`"
+                .to_owned(),
+        );
+    } else if root.join("web/package.json").is_file() {
+        warnings.push(format!(
+            "web/ existe, mas sem o `@rors/react` ({RORS_REACT}, criado pelo `rors new` desde o M4.10): \
+             as páginas de login e cadastro não foram geradas"
+        ));
+    }
+    plan.create(root, TEST_RS, test)?;
 
     plan_config(&mut plan, root, &mut warnings)?;
     Ok(AuthPlan { plan, warnings })
+}
+
+/// Páginas `accounts/SignIn` e `accounts/SignUp` e as actions que as servem.
+fn plan_pages(plan: &mut Plan, root: &Path) -> Result<()> {
+    plan.create(root, &format!("{SLICE}/pages.rs"), PAGES_RS.to_owned())?;
+    let module = plan.current(root, &format!("{SLICE}/mod.rs"))?.unwrap_or_default();
+    plan.put(root, &format!("{SLICE}/mod.rs"), append_line(&module, "mod pages;", "mod "));
+    plan.create(root, "web/src/pages/accounts/SignIn.tsx", SIGN_IN_TSX.to_owned())?;
+    plan.create(root, "web/src/pages/accounts/SignUp.tsx", SIGN_UP_TSX.to_owned())
 }
 
 /// Acrescenta a configuração que falta; o que já está declarado vira aviso, nunca é trocado.

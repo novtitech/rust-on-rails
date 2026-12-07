@@ -776,3 +776,32 @@ fn auth_refuses_projects_without_database_or_with_a_user_record() {
         .unwrap();
     assert!(err(auth(tmp.path(), "loja", NOW)).contains("`User` já existe"));
 }
+
+#[test]
+fn auth_adds_pages_only_to_projects_with_rors_react() {
+    let api = project(Database::Sqlite);
+    let AuthPlan { plan, .. } = auth(api.path(), "loja", NOW).unwrap();
+    assert!(plan.content("src/features/accounts/pages.rs").is_none(), "sem web/, sem páginas");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = NewProject {
+        name: "loja",
+        preset: "fullstack",
+        rors_dep: rors_dependency(None, Database::Sqlite),
+        rors_dev_dep: crate::generate::rors_dev_dependency(None, Database::Sqlite),
+        database: Database::Sqlite,
+    };
+    new_project(tmp.path(), &opts).unwrap();
+    let AuthPlan { plan, warnings } = auth(tmp.path(), "loja", NOW).unwrap();
+    assert!(plan.content("src/features/accounts/mod.rs").unwrap().contains("mod pages;"));
+    assert!(plan.content("src/features/accounts/pages.rs").unwrap().contains("\"accounts/SignIn\""));
+    assert!(plan.content("web/src/pages/accounts/SignUp.tsx").unwrap().contains("routes.accounts.sign_up()"));
+    assert!(plan.content("tests/accounts.rs").unwrap().contains("the_sign_in_and_sign_up_pages_render"));
+    assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
+
+    // `web/` sem o `@rors/react` (projetos do M4.6): sem páginas, com aviso.
+    fs::remove_file(tmp.path().join("web/src/rors/index.ts")).unwrap();
+    let AuthPlan { plan, warnings } = auth(tmp.path(), "loja", NOW).unwrap();
+    assert!(plan.content("web/src/pages/accounts/SignIn.tsx").is_none());
+    assert!(warnings.iter().any(|w| w.contains("@rors/react")), "{warnings:?}");
+}
