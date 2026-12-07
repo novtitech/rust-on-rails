@@ -85,7 +85,7 @@ O comando seleciona as fatias relevantes (por glossário, rotas e símbolos), o 
 
 Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para qualquer agente compatível. Ele roda via stdio (local) ou HTTP com streaming (ambientes remotos e agentes em nuvem).
 
-> **Estado (M3.1, [ADR 0009](decisoes/0009-servidor-mcp-do-projeto.md)):** já disponível via stdio, com `conventions_get`, `routes_list`, `schema_get`, `explain`, `docs_search`, `docs_get`, `verify`, `generate` (`migration`, `model`, `resource`; simulação por padrão), `db_status` e `db_migrate`. Também estão prontos os recursos `rors://conventions`, `rors://schema`, `rors://errors/{code}` e `rors://docs/{id}`, os perfis `read`/`develop` e a auditoria em `.rors/ai/audit.jsonl`. Os nomes usam `_` no lugar do ponto (`docs_search`), porque alguns clientes recusam `.` em nomes de ferramenta. O restante da tabela é planejado. `rors new` cria o registro:
+> **Estado (M3.1, [ADR 0009](decisoes/0009-servidor-mcp-do-projeto.md)):** já disponível via stdio, com `conventions_get`, `routes_list`, `schema_get`, `explain`, `docs_search`, `docs_get`, `verify`, `generate` (`migration`, `model`, `resource`; simulação por padrão), `db_status` e `db_migrate`. Também estão prontos os recursos `rors://conventions`, `rors://schema`, `rors://errors/{code}` e `rors://docs/{id}`, os perfis `read`/`develop` e a auditoria em `.rors/ai/audit.jsonl`. As skills são servidas como prompts (`prompts/list`, `prompts/get`) desde o M3.2. Os nomes usam `_` no lugar do ponto (`docs_search`), porque alguns clientes recusam `.` em nomes de ferramenta. O restante da tabela é planejado. `rors new` cria o registro:
 >
 > ```json
 > { "mcpServers": { "rors": { "command": "rors", "args": ["mcp"] } } }
@@ -115,7 +115,7 @@ Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para 
 ### Recursos e prompts MCP
 
 - **Recursos:** `rors://schema`, `rors://routes`, `rors://slices/{nome}`, `rors://conventions`, `rors://decisions/{id}`, `rors://errors/{código}`.
-- **Prompts:** `/rors-feature`, `/rors-fix-test`, `/rors-review`, `/rors-migration`, que funcionam como atalhos para as skills correspondentes.
+- **Prompts:** cada skill efetiva (oficial ou do projeto) é um prompt de mesmo nome, com o argumento opcional `task` (hoje: `rors-feature`, `rors-crud`, `rors-migration`, `rors-debug` e `rors-security-review`). Os atalhos `/rors-fix-test` e `/rors-review` são planejados.
 
 ### Exemplo de resposta estruturada
 
@@ -148,6 +148,8 @@ Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para 
 ## 14.6 Skills e papéis de agente prontos
 
 ### Biblioteca oficial de skills
+
+> **Estado (M3.2, [ADR 0010](decisoes/0010-skills-essenciais.md)):** já disponíveis `rors-feature`, `rors-crud`, `rors-migration`, `rors-debug` e `rors-security-review`. `rors new` as instala em `.claude/skills/`, e o `rors mcp` as oferece como prompts (`prompts/get` com o argumento `task`). A personalização em `.rors/ai/skills/<nome>/SKILL.md` também funciona: mesmo nome substitui a oficial, e `rors ai sync` instala o conjunto efetivo. Também está pronto o `rors ai skills [--json]`, que o plano abaixo chama de `rors ai skills list`. O `rors ai sync` registra em `.rors/ai/skills.lock` o que instalou, para atualizar as próprias cópias sem sobrescrever edições à mão, e uma skill de projeto inválida é ignorada com aviso `RORS-AI-011`. `extends`, os níveis de organização e de fatia e as demais skills da tabela são planejados; `rors-page` chega com o Bridge (M4).
 
 As skills seguem o formato aberto **Agent Skills** (pasta com `SKILL.md` + scripts e referências) e vêm instaladas com o framework, versionadas junto com ele:
 

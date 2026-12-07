@@ -30,6 +30,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `rors verify` interrompe uma etapa que passe de 30 minutos;
   - `rors new` cria `.mcp.json` e o `AGENTS.md` gerado apresenta o servidor.
 
+- Marco M3.2, skills essenciais ([ADR 0010](docs/decisoes/0010-skills-essenciais.md)):
+  - skills oficiais `rors-feature`, `rors-crud`, `rors-migration`, `rors-debug` e `rors-security-review` (formato Agent Skills), embutidas no `rors`;
+  - `rors new` as instala em `.claude/skills/` e o `AGENTS.md` gerado indica a skill de cada tarefa;
+  - personalização em `.rors/ai/skills/<nome>/SKILL.md` (mesmo nome substitui a oficial; skill inválida é ignorada com `RORS-AI-011`);
+  - `rors ai sync [--force] [--json]` instala o conjunto efetivo sem sobrescrever edições locais; `rors ai skills [--json]` lista com a origem;
+  - `rors mcp` oferece as skills como prompts (`prompts/list`, `prompts/get` com `task`).
+
 ### Dependências
 
 - `time` (já usado pelo `rors-record`) passa a ser dependência do `rors-cli`, para o horário da auditoria.
