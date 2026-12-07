@@ -103,6 +103,12 @@ catalog! {
         "Rode `rors db migrate` (ou `rors db schema`) e versione o arquivo.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
+    "RORS-SEC-002", "docs/09-seguranca.md", "Requisição que muda estado vinda de outra origem foi recusada pela proteção contra CSRF (`403`).",
+        "Se a origem é sua, acrescente-a em `security.csrf.trusted_origins` (`https://host[:porta]`). Webhooks e callbacks entre servidores podem ser isentos em `[[security.csrf.skip]]`, com `path` e `reason`.";
+    "RORS-SEC-003", "docs/17-configuracao-e-modularidade.md", "Proteção de segurança desligada fora de `development` e `test` sem motivo registrado em arquivo; a aplicação não sobe.",
+        "Religue a proteção (`security.csrf.enabled`, `security.headers.enabled` ou `security.headers.csp`) ou, por decisão revisada, escreva o motivo em `[security.allow_insecure]` (`csrf`, `headers` ou `csp`).";
+    "RORS-SEC-004", "docs/09-seguranca.md", "Configuração de `[security]` inválida (isenção sem motivo, origem confiável malformada ou cabeçalho inválido); a aplicação não sobe.",
+        "Cada `[[security.csrf.skip]]` precisa de `path` iniciado por `/` e `reason` preenchido; origens confiáveis são `https://host[:porta]`, sem path; CSP, HSTS e `referrer_policy` precisam ser valores de cabeçalho válidos (sem quebras de linha).";
     "RORS-SQL-001", "docs/04-camada-de-dados.md", "`db/schema.rs` ausente, ilegível ou inválido (compilação do `sql!`).",
         "Rode `rors db migrate` (ou `rors db schema`); não edite o arquivo à mão.";
     "RORS-SQL-002", "docs/04-camada-de-dados.md", "SQL que o parser do `sql!` não entende.",

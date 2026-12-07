@@ -23,7 +23,7 @@ use toml::{Table, Value};
 use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
-pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database"];
+pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database", "security"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -31,18 +31,8 @@ pub const SETTINGS_SECTION: &str = "settings";
 /// Seções previstas na arquitetura e aceitas em `rors.toml`, mas ainda não interpretadas
 /// por esta versão do framework. São aceitas para que projetos possam declará-las já,
 /// e [`Config::reserved_sections`] permite avisar o usuário.
-pub const RESERVED_SECTIONS: &[&str] = &[
-    "features",
-    "conventions",
-    "frontend",
-    "architecture",
-    "security",
-    "ai",
-    "jobs",
-    "messaging",
-    "telemetry",
-    "verify",
-];
+pub const RESERVED_SECTIONS: &[&str] =
+    &["features", "conventions", "frontend", "architecture", "ai", "jobs", "messaging", "telemetry", "verify"];
 
 /// Variável de ambiente que escolhe o ambiente (`development`, `test`, `production`…).
 pub const ENV_VAR: &str = "RORS_ENV";
@@ -64,6 +54,91 @@ pub struct FrameworkConfig {
     pub web: WebSection,
     pub log: LogSection,
     pub database: DatabaseSection,
+    pub security: SecuritySection,
+}
+
+/// Proteções HTTP padrão (docs/09, ADR 0012).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SecuritySection {
+    pub csrf: CsrfSection,
+    pub headers: HeadersSection,
+    /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
+    pub allow_insecure: AllowInsecureSection,
+}
+
+/// Proteção contra CSRF por Fetch Metadata e `Origin`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CsrfSection {
+    pub enabled: bool,
+    /// Origens de outro site aceitas em requisições que mudam estado (`https://admin.exemplo.com`).
+    pub trusted_origins: Vec<String>,
+    /// Paths isentos, cada um com o motivo (ex.: webhook assinado por HMAC).
+    pub skip: Vec<CsrfSkip>,
+}
+
+impl Default for CsrfSection {
+    fn default() -> Self {
+        Self { enabled: true, trusted_origins: Vec::new(), skip: Vec::new() }
+    }
+}
+
+/// Path isento da proteção contra CSRF.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CsrfSkip {
+    /// Path exato ou prefixo (`/webhooks` cobre `/webhooks/stripe`).
+    pub path: String,
+    /// Por que a isenção é segura; obrigatório.
+    pub reason: String,
+}
+
+impl CsrfSkip {
+    /// Isenta `path` (e o que está abaixo dele) pelo motivo `reason`.
+    pub fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self { path: path.into(), reason: reason.into() }
+    }
+}
+
+/// Cabeçalhos de segurança aplicados a toda resposta.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct HeadersSection {
+    pub enabled: bool,
+    /// `Content-Security-Policy`; `{nonce}` vira o nonce da requisição. Vazio desliga a CSP.
+    pub csp: String,
+    /// `Strict-Transport-Security`, enviado só no ambiente `production`. Vazio desliga.
+    pub hsts: String,
+    pub referrer_policy: String,
+}
+
+/// CSP estrita padrão: scripts só com nonce (`strict-dynamic`), sem `unsafe-inline`.
+pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'nonce-{nonce}' 'strict-dynamic'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
+impl Default for HeadersSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            csp: DEFAULT_CSP.into(),
+            hsts: "max-age=63072000; includeSubDomains".into(),
+            referrer_policy: "strict-origin-when-cross-origin".into(),
+        }
+    }
+}
+
+/// Motivos para desligar proteções em produção. Vazio = a proteção não pode ser desligada lá.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct AllowInsecureSection {
+    pub csrf: String,
+    pub headers: String,
+    pub csp: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -451,6 +526,86 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.3",
+    },
+    KeyDoc {
+        key: "security.csrf.enabled",
+        description: "Recusa requisições que mudam estado (POST, PUT, PATCH, DELETE) vindas de outra origem, por `Sec-Fetch-Site` e `Origin` (`403 RORS-SEC-002`). Requisições sem esses cabeçalhos (clientes que não são navegadores) e com `Authorization: Bearer` sem `Cookie` passam. Desligar fora de `development` e `test` exige `security.allow_insecure.csrf`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.trusted_origins",
+        description: "Origens de outro site aceitas em requisições que mudam estado, no formato `https://host[:porta]` (sem path).",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.skip",
+        description: "Paths isentos da proteção contra CSRF, cada um com motivo obrigatório: `[[security.csrf.skip]] path = \"/webhooks\"`, `reason = \"assinado por HMAC\"`. Um path cobre os que estão abaixo dele; `/` é recusado (use `security.csrf.enabled`).",
+        kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.enabled",
+        description: "Aplica os cabeçalhos de segurança a toda resposta: CSP, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Cross-Origin-Opener-Policy` e, fora de `development` e `test`, HSTS. Desligar fora desses ambientes exige `security.allow_insecure.headers`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.csp",
+        description: "Valor de `Content-Security-Policy`. `{nonce}` vira o nonce da requisição (extrator `CspNonce`). O padrão é estrito: scripts só com nonce e `strict-dynamic`. Vazio desliga a CSP, o que fora de `development` e `test` exige `security.allow_insecure.csp`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.hsts",
+        description: "Valor de `Strict-Transport-Security`, enviado fora de `development` e `test` e validado em todos os ambientes. Vazio desliga.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.referrer_policy",
+        description: "Valor de `Referrer-Policy`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.csrf",
+        description: "Motivo para desligar `security.csrf` fora de `development` e `test`. Vazio (padrão) impede o boot com a proteção desligada (`RORS-SEC-003`); preenchido, o boot registra um aviso. Lido só de arquivos e do código: vindo de variável de ambiente, é ignorado com aviso.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.headers",
+        description: "Motivo para desligar `security.headers` fora de `development` e `test`. Vazio (padrão) impede o boot com os cabeçalhos desligados (`RORS-SEC-003`). Lido só de arquivos e do código.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.csp",
+        description: "Motivo para deixar `security.headers.csp` vazio fora de `development` e `test`. Vazio (padrão) impede o boot sem CSP (`RORS-SEC-003`). Lido só de arquivos e do código.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "ai.permissions.default",

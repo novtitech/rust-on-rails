@@ -21,8 +21,8 @@ pub use rors_macros::action;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{migration, schema, sql};
 pub use rors_web::{
-    ActionKind, App, AppBuilder, AppError, BootError, BootHookError, FieldErrors, HttpMethod, Json, Path, Query,
-    RequestId, Result, RouteInfo, RouteTable, Validation, run, testing,
+    ActionKind, App, AppBuilder, AppError, BootError, BootHookError, CspNonce, FieldErrors, HttpMethod, Json, Path,
+    Query, RequestId, Result, RouteInfo, RouteTable, Validation, run, testing,
 };
 
 pub use axum;

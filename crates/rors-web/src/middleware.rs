@@ -2,10 +2,13 @@
 //!
 //! 1. `request_id`: propaga ou gera o identificador da requisição
 //! 2. `trace`: span por requisição com método, path e request id
-//! 3. `timeout`: responde 503 em problem+json quando `web.timeout` estoura
-//! 4. `catch_panic`: converte panic em 500 sem derrubar o processo
+//! 3. `security`: recusa CSRF (`RORS-SEC-002`), gera o nonce da CSP e aplica os cabeçalhos de
+//!    segurança a toda resposta, inclusive às de erro
+//! 4. `timeout`: responde 503 em problem+json quando `web.timeout` estoura
+//! 5. `catch_panic`: converte panic em 500 sem derrubar o processo
 
 use std::any::Any;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -18,9 +21,15 @@ use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
 use crate::extract::RequestId;
+use crate::security::Security;
 
 /// Aplica a pilha padrão a um roteador já com estado.
-pub fn apply_default_stack(router: Router, timeout: Duration, request_id_header: HeaderName) -> Router {
+pub(crate) fn apply_default_stack(
+    router: Router,
+    timeout: Duration,
+    request_id_header: HeaderName,
+    security: Arc<Security>,
+) -> Router {
     router
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(middleware::from_fn(move |req: Request, next: Next| async move {
@@ -33,6 +42,7 @@ pub fn apply_default_stack(router: Router, timeout: Duration, request_id_header:
                 .into_response(),
             }
         }))
+        .layer(middleware::from_fn(move |req: Request, next: Next| security.clone().handle(req, next)))
         .layer(TraceLayer::new_for_http().make_span_with(|req: &Request| {
             let request_id = req.extensions().get::<RequestId>().map(|r| r.0.as_str()).unwrap_or("-");
             tracing::info_span!(

@@ -1,0 +1,93 @@
+//! Proteções HTTP padrão (docs/09, ADR 0012): CSRF e cabeçalhos de segurança, ponta a ponta.
+#![expect(clippy::expect_used, reason = "requisições montadas no próprio teste")]
+
+use rors::axum::body::Body;
+use rors::axum::http::{Request, StatusCode};
+use rors::testing::TestApp;
+use serde_json::json;
+
+fn app() -> TestApp {
+    TestApp::new(hello::app())
+}
+
+fn post_product(extra: &[(&str, &str)]) -> Request<Body> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut req = Request::builder().method("POST").uri("/products").header("content-type", "application/json");
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    req.body(Body::from(json!({ "name": format!("Meia {n}"), "price_cents": 1990 }).to_string()))
+        .expect("requisição válida")
+}
+
+#[tokio::test]
+async fn cross_site_state_change_is_refused_with_problem_json() {
+    let res = app().request(post_product(&[("sec-fetch-site", "cross-site")])).await;
+    let res = res.assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-002"));
+    assert_eq!(res.header("x-content-type-options"), Some("nosniff"), "a recusa também leva os cabeçalhos");
+    assert!(res.header("x-request-id").is_some());
+}
+
+#[tokio::test]
+async fn same_origin_and_non_browser_clients_pass() {
+    let app = app();
+    app.request(post_product(&[("sec-fetch-site", "same-origin")])).await.assert_status(StatusCode::CREATED);
+    app.request(post_product(&[("host", "loja.test"), ("origin", "http://loja.test")]))
+        .await
+        .assert_status(StatusCode::CREATED);
+    app.request(post_product(&[])).await.assert_status(StatusCode::CREATED);
+    let res = app.request(post_product(&[("host", "loja.test"), ("origin", "https://mal.test")])).await;
+    assert_eq!(res.assert_status(StatusCode::FORBIDDEN).problem_code().as_deref(), Some("RORS-SEC-002"));
+}
+
+#[tokio::test]
+async fn trusted_origins_and_exemptions_are_configurable() {
+    let app = TestApp::new(hello::app().set("security.csrf.trusted_origins", vec!["https://admin.loja.test"]));
+    app.request(post_product(&[("sec-fetch-site", "same-site"), ("origin", "https://admin.loja.test")]))
+        .await
+        .assert_status(StatusCode::CREATED);
+
+    let off = TestApp::new(hello::app().set("security.csrf.enabled", false));
+    off.request(post_product(&[("sec-fetch-site", "cross-site")])).await.assert_status(StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn every_response_carries_a_strict_csp_with_a_fresh_nonce() {
+    let app = app();
+    let first = app.get("/").await.assert_status(StatusCode::OK);
+    let second = app.get("/").await;
+    let csp = first.header("content-security-policy").expect("CSP").to_owned();
+    assert!(csp.contains("'strict-dynamic'") && !csp.contains("unsafe-inline"), "{csp}");
+    assert_ne!(Some(csp.as_str()), second.header("content-security-policy"), "um nonce por requisição");
+    // A página usa o nonce da própria requisição no script inline.
+    let nonce = csp.split("'nonce-").nth(1).and_then(|s| s.split('\'').next()).expect("nonce na CSP");
+    assert!(first.text().contains(&format!("nonce=\"{nonce}\"")), "{}", first.text());
+    assert_eq!(first.header("referrer-policy"), Some("strict-origin-when-cross-origin"));
+    assert!(first.header("strict-transport-security").is_none(), "HSTS só em produção");
+    let not_found = app.get("/nao-existe").await.assert_status(StatusCode::NOT_FOUND);
+    assert!(not_found.header("content-security-policy").is_some());
+}
+
+#[test]
+fn production_refuses_to_boot_with_protections_off_and_no_reason() {
+    let err = hello::app().env("production").set("security.csrf.enabled", false).build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-003"), "{err}");
+    let err = hello::app().set("security.csrf.trusted_origins", vec!["admin.loja.test"]).build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-004"), "{err}");
+}
+
+#[tokio::test]
+async fn panics_and_timeouts_also_carry_the_security_headers() {
+    use rors::axum::routing::get;
+    let app = TestApp::new(hello::app().set("web.timeout", "50ms").routes(|r| {
+        r.route("/boom", get(|| async { panic!("falha de teste") }))
+            .route("/slow", get(|| async { tokio::time::sleep(std::time::Duration::from_secs(5)).await }))
+    }));
+    for (path, status) in [("/boom", StatusCode::INTERNAL_SERVER_ERROR), ("/slow", StatusCode::SERVICE_UNAVAILABLE)] {
+        let res = app.get(path).await.assert_status(status);
+        assert!(res.header("content-security-policy").is_some(), "{path}");
+        assert_eq!(res.header("x-content-type-options"), Some("nosniff"), "{path}");
+    }
+}

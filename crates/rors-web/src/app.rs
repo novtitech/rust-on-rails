@@ -18,6 +18,7 @@ use toml::Value;
 use crate::action::{RouteProblem, RouteTable, format_routes};
 use crate::error::AppError;
 use crate::middleware::apply_default_stack;
+use crate::security::{Security, reasons_from_versioned_sources};
 
 type BootHook = Box<dyn FnOnce(&Config, &mut Services) -> Result<(), BootError> + Send>;
 
@@ -35,6 +36,8 @@ pub enum BootError {
     MissingServices(Vec<&'static str>),
     Routes(Vec<RouteProblem>),
     InvalidHeader(String),
+    /// `[security]` inválido ou proteção desligada em produção sem motivo (`RORS-SEC-003`/`004`).
+    Security(String),
     /// Um gancho de [`AppBuilder::on_boot`] falhou; a mensagem traz o código do erro.
     Hook(BootHookError),
 }
@@ -58,6 +61,7 @@ impl fmt::Display for BootError {
                 Ok(())
             }
             BootError::InvalidHeader(h) => write!(f, "[RORS-CFG-004] web.request_id_header inválido: `{h}`"),
+            BootError::Security(e) => write!(f, "{e}"),
             BootError::Hook(e) => write!(f, "{e}"),
         }
     }
@@ -217,6 +221,16 @@ impl AppBuilder {
             loader = loader.set(k, v);
         }
         let config = loader.load()?;
+        // Proteções validadas antes dos ganchos: falha sem abrir conexões.
+        let mut security_cfg = config.framework().security.clone();
+        for warning in reasons_from_versioned_sources(&mut security_cfg, &config) {
+            tracing::warn!(code = "RORS-SEC-003", "{warning}");
+        }
+        let security =
+            Security::from_config(&security_cfg, config.env()).map_err(|e| BootError::Security(e.to_string()))?;
+        for note in Security::insecure_notes(&security_cfg, config.env()) {
+            tracing::warn!(code = "RORS-SEC-003", "proteção desligada em produção ({note})");
+        }
 
         let mut services = std::mem::take(&mut self.services);
         for hook in self.hooks.drain(..) {
@@ -242,7 +256,7 @@ impl AppBuilder {
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
             .with_state(ctx.clone());
-        let router = apply_default_stack(router, web.timeout.as_duration(), header);
+        let router = apply_default_stack(router, web.timeout.as_duration(), header, Arc::new(security));
 
         Ok(App { ctx, router, table })
     }

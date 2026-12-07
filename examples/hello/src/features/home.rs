@@ -1,14 +1,18 @@
 use rors::prelude::*;
 
+use rors::CspNonce;
+
 use crate::Settings;
 
 #[action(GET "/", name = "home.index")]
-pub async fn index(ctx: Ctx) -> Html<String> {
+pub async fn index(ctx: Ctx, nonce: CspNonce) -> Html<String> {
     let settings = ctx.get::<Settings>();
+    // A CSP padrão só executa scripts com o nonce desta requisição.
     Html(format!(
-        "<h1>{}</h1><p>Rust on Rails está funcionando no ambiente <code>{}</code>.</p>",
+        "<h1>{}</h1><p>Rust on Rails está funcionando no ambiente <code>{}</code>.</p>\n<script nonce=\"{}\">document.documentElement.dataset.rors = \"ok\";</script>",
         settings.store_name,
-        ctx.env()
+        ctx.env(),
+        nonce.as_str()
     ))
 }
 

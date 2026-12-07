@@ -1,0 +1,499 @@
+//! Proteções HTTP padrão (docs/09, ADR 0012): CSRF por Fetch Metadata e `Origin`, e cabeçalhos
+//! de segurança com CSP por nonce.
+//!
+//! A configuração é validada no boot ([`Security::from_config`]): uma isenção sem motivo, uma
+//! origem malformada ou uma proteção desligada em produção sem justificativa impedem a subida.
+
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use rors_core::config::{Config, SecuritySection, Source};
+
+use crate::error::AppError;
+
+/// Nonce da Content-Security-Policy desta requisição.
+///
+/// Use-o em `<script nonce="…">` e `<style nonce="…">`. A CSP padrão só executa scripts com
+/// esse nonce; o valor é aleatório (128 bits, CSPRNG do sistema) e muda a cada requisição.
+///
+/// ```
+/// use axum::response::Html;
+/// use rors_web::CspNonce;
+///
+/// // Numa action: `#[action(GET "/painel")]`.
+/// async fn painel(nonce: CspNonce) -> Html<String> {
+///     Html(format!("<script nonce=\"{}\">iniciar()</script>", nonce.as_str()))
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CspNonce(String);
+
+impl CspNonce {
+    /// O nonce, em hexadecimal (pronto para um atributo `nonce`).
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for CspNonce {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts.extensions.get::<CspNonce>().cloned().ok_or_else(|| {
+            AppError::internal("nonce de CSP indisponível: `security.headers` está desligado nesta aplicação")
+        })
+    }
+}
+
+/// Erro de configuração de `[security]`, com o código estável.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SecurityConfigError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+}
+
+impl std::fmt::Display for SecurityConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
+fn invalid(message: impl Into<String>) -> SecurityConfigError {
+    SecurityConfigError { code: "RORS-SEC-004", message: message.into() }
+}
+
+/// Proteções validadas, prontas para o middleware.
+#[derive(Debug, Clone)]
+pub(crate) struct Security {
+    csrf: Option<Csrf>,
+    headers: Option<Headers>,
+}
+
+#[derive(Debug, Clone)]
+struct Csrf {
+    /// `scheme://host[:porta]` em minúsculas.
+    trusted: Vec<String>,
+    skip: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Headers {
+    /// Partes da CSP separadas em `{nonce}`; `None` = sem CSP.
+    csp: Option<Vec<String>>,
+    hsts: Option<HeaderValue>,
+    referrer_policy: Option<HeaderValue>,
+}
+
+/// Ambientes de desenvolvimento local. Em qualquer outro (`production`, `staging`, `prod`, um
+/// nome com erro de digitação…), desligar uma proteção exige motivo e o HSTS é enviado: o
+/// framework falha fechado quando não reconhece o ambiente.
+pub(crate) fn is_local_env(env: &str) -> bool {
+    matches!(env, "development" | "test")
+}
+
+/// Ignora motivos de `security.allow_insecure.*` vindos de variáveis de ambiente: o motivo
+/// precisa estar num arquivo versionado (docs/17 §17.6), não no ambiente do processo. Devolve os
+/// avisos (`RORS-SEC-003`) das chaves ignoradas.
+pub(crate) fn reasons_from_versioned_sources(cfg: &mut SecuritySection, config: &Config) -> Vec<String> {
+    let allow = &mut cfg.allow_insecure;
+    let mut ignored = Vec::new();
+    for (name, field) in [("csrf", &mut allow.csrf), ("headers", &mut allow.headers), ("csp", &mut allow.csp)] {
+        let key = format!("security.allow_insecure.{name}");
+        if let Some(layer) = config.origins(&key).last()
+            && let Source::Env(var) = &layer.source
+        {
+            field.clear();
+            ignored.push(format!(
+                "`{key}` veio da variável {var} e foi ignorado: o motivo precisa estar num arquivo de configuração versionado"
+            ));
+        }
+    }
+    ignored
+}
+
+/// Nonce de exemplo usado para validar a CSP no boot.
+const SAMPLE_NONCE: &str = "00000000000000000000000000000000";
+
+impl Security {
+    /// Valida `[security]` para o ambiente `env`.
+    pub(crate) fn from_config(cfg: &SecuritySection, env: &str) -> Result<Self, SecurityConfigError> {
+        let strict = !is_local_env(env);
+        let allow = &cfg.allow_insecure;
+        let refuse = |what: &str, key: &str| SecurityConfigError {
+            code: "RORS-SEC-003",
+            message: format!(
+                "{what} está desligado no ambiente `{env}` sem motivo registrado; religue-o ou escreva o motivo em `security.allow_insecure.{key}` num arquivo de configuração versionado (decisão revisada). Só `development` e `test` dispensam o motivo"
+            ),
+        };
+        if strict {
+            if !cfg.csrf.enabled && allow.csrf.trim().is_empty() {
+                return Err(refuse("`security.csrf`", "csrf"));
+            }
+            if !cfg.headers.enabled && allow.headers.trim().is_empty() {
+                return Err(refuse("`security.headers`", "headers"));
+            }
+            if cfg.headers.enabled && cfg.headers.csp.trim().is_empty() && allow.csp.trim().is_empty() {
+                return Err(refuse("a CSP (`security.headers.csp` vazio)", "csp"));
+            }
+        }
+
+        let mut trusted = Vec::new();
+        for origin in &cfg.csrf.trusted_origins {
+            trusted.push(normalize_origin(origin).ok_or_else(|| {
+                invalid(format!(
+                    "`security.csrf.trusted_origins`: `{origin}` não é uma origem; use `https://host[:porta]`, sem path"
+                ))
+            })?);
+        }
+        let mut skip = Vec::new();
+        for s in &cfg.csrf.skip {
+            if !s.path.starts_with('/') || s.path.chars().any(char::is_control) {
+                return Err(invalid(format!("`security.csrf.skip`: o path `{}` precisa começar com `/`", s.path)));
+            }
+            if s.reason.trim().is_empty() {
+                return Err(invalid(format!(
+                    "`security.csrf.skip`: a isenção de `{}` precisa de `reason` explicando por que é segura",
+                    s.path
+                )));
+            }
+            let path = s.path.trim_end_matches('/');
+            // `/` isentaria a aplicação inteira: isso é desligar o CSRF, que tem chave própria.
+            if path.is_empty() {
+                return Err(invalid(
+                    "`security.csrf.skip`: o path `/` isentaria a aplicação inteira; use `security.csrf.enabled = false` (que exige motivo fora de development e test)",
+                ));
+            }
+            skip.push(path.to_owned());
+        }
+        let csrf = cfg.csrf.enabled.then_some(Csrf { trusted, skip });
+
+        let headers = if cfg.headers.enabled {
+            let value = |key: &str, raw: &str| -> Result<Option<HeaderValue>, SecurityConfigError> {
+                let raw = raw.trim();
+                if raw.is_empty() {
+                    return Ok(None);
+                }
+                HeaderValue::from_str(raw)
+                    .map(Some)
+                    .map_err(|_| invalid(format!("`security.headers.{key}` não é um valor de cabeçalho válido")))
+            };
+            let csp = cfg.headers.csp.trim();
+            let csp = if csp.is_empty() {
+                None
+            } else {
+                value("csp", &csp.replace("{nonce}", SAMPLE_NONCE))?;
+                Some(csp.split("{nonce}").map(str::to_owned).collect())
+            };
+            Some(Headers {
+                csp,
+                // Validado em todo ambiente (falha no CI, não no deploy); enviado fora dos locais.
+                hsts: value("hsts", &cfg.headers.hsts)?.filter(|_| strict),
+                referrer_policy: value("referrer_policy", &cfg.headers.referrer_policy)?,
+            })
+        } else {
+            None
+        };
+        Ok(Self { csrf, headers })
+    }
+
+    /// Proteções desligadas com motivo fora dos ambientes locais, para o aviso no boot.
+    pub(crate) fn insecure_notes(cfg: &SecuritySection, env: &str) -> Vec<String> {
+        if is_local_env(env) {
+            return Vec::new();
+        }
+        let allow = &cfg.allow_insecure;
+        let mut notes = Vec::new();
+        if !cfg.csrf.enabled {
+            notes.push(format!("security.csrf desligado: {}", allow.csrf.trim()));
+        }
+        if !cfg.headers.enabled {
+            notes.push(format!("security.headers desligado: {}", allow.headers.trim()));
+        } else if cfg.headers.csp.trim().is_empty() {
+            notes.push(format!("CSP desligada: {}", allow.csp.trim()));
+        }
+        notes
+    }
+
+    /// Middleware: recusa CSRF, gera o nonce e aplica os cabeçalhos à resposta.
+    pub(crate) async fn handle(self: std::sync::Arc<Self>, mut req: Request, next: Next) -> Response {
+        let nonce = match &self.headers {
+            Some(_) => match new_nonce() {
+                Some(n) => Some(n),
+                // Sem aleatoriedade do sistema não há nonce seguro: falha fechado.
+                None => {
+                    return AppError::internal("CSPRNG do sistema indisponível para o nonce da CSP").into_response();
+                }
+            },
+            None => None,
+        };
+        let mut response = match &self.csrf {
+            Some(csrf)
+                if !csrf.allows(
+                    req.method(),
+                    req.uri().path(),
+                    req.uri().authority().map(|a| a.as_str()),
+                    req.headers(),
+                ) =>
+            {
+                AppError::forbidden(
+                "Requisição de outra origem recusada (proteção contra CSRF). Envie-a a partir da própria aplicação ou, se a origem é confiável, configure `security.csrf.trusted_origins`.",
+            )
+            .with_code("RORS-SEC-002")
+            .into_response()
+            }
+            _ => {
+                if let Some(n) = &nonce {
+                    req.extensions_mut().insert(CspNonce(n.clone()));
+                }
+                next.run(req).await
+            }
+        };
+        if let (Some(headers), Some(nonce)) = (&self.headers, nonce) {
+            headers.apply(response.headers_mut(), &nonce);
+        }
+        response
+    }
+}
+
+impl Csrf {
+    /// A requisição pode seguir? Segue o `CrossOriginProtection` do Go 1.25: `GET`, `HEAD` e
+    /// `OPTIONS` passam; depois valem as origens confiáveis, `Sec-Fetch-Site` e, na falta dele,
+    /// `Origin` comparado com o host da requisição (`Host` ou `:authority`). Sem nenhum dos dois,
+    /// não é um navegador. Além do Go: isenções por path e `Authorization: Bearer` **sem**
+    /// `Cookie` (sem credencial ambiente não há CSRF; com cookie, a verificação continua).
+    fn allows(&self, method: &Method, path: &str, authority: Option<&str>, headers: &HeaderMap) -> bool {
+        if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            return true;
+        }
+        if self.skip.iter().any(|p| path == p || path.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('/'))) {
+            return true;
+        }
+        let text = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+        let bearer =
+            text(header::AUTHORIZATION).is_some_and(|v| v.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("bearer ")));
+        if bearer && !headers.contains_key(header::COOKIE) {
+            return true;
+        }
+        let origin = text(header::ORIGIN);
+        if origin.and_then(normalize_origin).is_some_and(|o| self.trusted.contains(&o)) {
+            return true;
+        }
+        match text(HeaderName::from_static("sec-fetch-site")) {
+            Some(site) => site.eq_ignore_ascii_case("same-origin") || site.eq_ignore_ascii_case("none"),
+            None => match origin {
+                None => true,
+                Some(origin) => {
+                    let host = text(header::HOST).or(authority);
+                    origin_host(origin).zip(host).is_some_and(|(o, h)| o.eq_ignore_ascii_case(h))
+                }
+            },
+        }
+    }
+}
+
+impl Headers {
+    fn apply(&self, headers: &mut HeaderMap, nonce: &str) {
+        let mut set = |name: HeaderName, value: HeaderValue| {
+            // O que a action definiu prevalece.
+            headers.entry(name).or_insert(value);
+        };
+        if let Some(parts) = &self.csp
+            && let Ok(v) = HeaderValue::from_str(&parts.join(nonce))
+        {
+            set(header::CONTENT_SECURITY_POLICY, v);
+        }
+        set(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        set(HeaderName::from_static("cross-origin-opener-policy"), HeaderValue::from_static("same-origin"));
+        if let Some(v) = &self.referrer_policy {
+            set(header::REFERRER_POLICY, v.clone());
+        }
+        if let Some(v) = &self.hsts {
+            set(header::STRICT_TRANSPORT_SECURITY, v.clone());
+        }
+    }
+}
+
+/// `scheme://host[:porta]` em minúsculas, ou `None` se não for uma origem.
+fn normalize_origin(origin: &str) -> Option<String> {
+    let origin = origin.trim().to_ascii_lowercase();
+    let (scheme, rest) = origin.split_once("://")?;
+    let valid_host = !rest.is_empty()
+        && rest.chars().all(|c| c.is_ascii_alphanumeric() || "-.:[]".contains(c))
+        && !rest.starts_with(':');
+    (matches!(scheme, "http" | "https") && valid_host).then_some(origin)
+}
+
+/// `host[:porta]` de uma origem.
+fn origin_host(origin: &str) -> Option<&str> {
+    origin.split_once("://").map(|(_, rest)| rest).filter(|h| !h.is_empty() && !h.contains('/'))
+}
+
+/// 128 bits do CSPRNG do sistema, em hexadecimal.
+fn new_nonce() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rors_core::config::CsrfSkip;
+
+    impl Csrf {
+        fn allows_h(&self, method: &Method, path: &str, headers: &HeaderMap) -> bool {
+            self.allows(method, path, None, headers)
+        }
+    }
+
+    fn csrf(trusted: &[&str], skip: &[&str]) -> Csrf {
+        Csrf {
+            trusted: trusted.iter().map(|s| normalize_origin(s).unwrap()).collect(),
+            skip: skip.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (k, v) in pairs {
+            map.insert(HeaderName::from_static(k), HeaderValue::from_str(v).unwrap());
+        }
+        map
+    }
+
+    #[test]
+    fn csrf_follows_fetch_metadata_then_origin() {
+        let c = csrf(&["https://admin.exemplo.com"], &["/webhooks"]);
+        let post = Method::POST;
+        let host = ("host", "loja.exemplo.com");
+        assert!(c.allows_h(&Method::GET, "/", &headers(&[("sec-fetch-site", "cross-site")])), "GET é seguro");
+        assert!(c.allows_h(&post, "/", &headers(&[("sec-fetch-site", "same-origin")])));
+        assert!(c.allows_h(&post, "/", &headers(&[("sec-fetch-site", "none")])), "digitado na barra");
+        assert!(!c.allows_h(&post, "/", &headers(&[("sec-fetch-site", "cross-site")])));
+        assert!(!c.allows_h(&post, "/", &headers(&[("sec-fetch-site", "same-site")])), "subdomínio não é confiável");
+        assert!(!c.allows_h(&Method::DELETE, "/x", &headers(&[("sec-fetch-site", "cross-site")])));
+        // Sem Fetch Metadata: Origin x Host.
+        assert!(c.allows_h(&post, "/", &headers(&[host, ("origin", "https://loja.exemplo.com")])));
+        assert!(!c.allows_h(&post, "/", &headers(&[host, ("origin", "https://mal.exemplo")])));
+        assert!(!c.allows_h(&post, "/", &headers(&[host, ("origin", "null")])));
+        assert!(c.allows_h(&post, "/", &headers(&[host])), "sem Origin: cliente que não é navegador");
+        // Exceções.
+        let cross = ("sec-fetch-site", "cross-site");
+        assert!(c.allows_h(&post, "/", &headers(&[cross, ("origin", "https://ADMIN.exemplo.com")])));
+        assert!(c.allows_h(&post, "/webhooks/stripe", &headers(&[cross])));
+        assert!(c.allows_h(&post, "/webhooks", &headers(&[cross])));
+        assert!(!c.allows_h(&post, "/webhooks-falsos", &headers(&[cross])), "prefixo só por segmento");
+        assert!(c.allows_h(&post, "/api", &headers(&[cross, ("authorization", "Bearer abc")])));
+        assert!(!c.allows_h(&post, "/api", &headers(&[cross, ("authorization", "Basic abc")])));
+        let with_cookie = headers(&[cross, ("authorization", "Bearer x"), ("cookie", "sid=vitima")]);
+        assert!(!c.allows_h(&post, "/api", &with_cookie), "Bearer com cookie continua verificado");
+        assert!(!c.allows_h(&Method::TRACE, "/", &headers(&[cross])), "só GET, HEAD e OPTIONS são seguros");
+        // HTTP/2: sem `Host`, vale o `:authority`.
+        let origin_only = headers(&[("origin", "http://loja.test")]);
+        assert!(c.allows(&post, "/", Some("loja.test"), &origin_only));
+        assert!(!c.allows(&post, "/", Some("mal.test"), &origin_only));
+    }
+
+    fn section() -> SecuritySection {
+        SecuritySection::default()
+    }
+
+    #[test]
+    fn production_refuses_disabled_protections_without_a_reason() {
+        let mut cfg = section();
+        cfg.csrf.enabled = false;
+        assert!(Security::from_config(&cfg, "development").is_ok(), "em desenvolvimento é permitido");
+        assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-003");
+        for env in ["staging", "prod", "Production", "producao"] {
+            assert_eq!(Security::from_config(&cfg, env).unwrap_err().code, "RORS-SEC-003", "{env}: falha fechado");
+        }
+        cfg.allow_insecure.csrf = "API só com Bearer, atrás do gateway".into();
+        assert!(Security::from_config(&cfg, "production").is_ok());
+        assert_eq!(Security::insecure_notes(&cfg, "production").len(), 1);
+
+        let mut cfg = section();
+        cfg.headers.csp = String::new();
+        assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-003");
+        let mut cfg = section();
+        cfg.headers.enabled = false;
+        assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-003");
+    }
+
+    #[test]
+    fn invalid_security_config_is_refused_at_boot() {
+        let mut cfg = section();
+        cfg.csrf.skip.push(CsrfSkip::new("/webhooks", " "));
+        assert_eq!(Security::from_config(&cfg, "test").unwrap_err().code, "RORS-SEC-004");
+        for path in ["webhooks", "/", "//"] {
+            let mut cfg = section();
+            cfg.csrf.skip.push(CsrfSkip::new(path, "HMAC"));
+            assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-004", "{path}");
+        }
+        let mut cfg = section();
+        cfg.headers.hsts = "max-age=1\nX-Injetado: 1".into();
+        assert_eq!(
+            Security::from_config(&cfg, "development").unwrap_err().code,
+            "RORS-SEC-004",
+            "HSTS validado sempre"
+        );
+        for origin in ["admin.exemplo.com", "https://", "ftp://x", "https://x/path", "*"] {
+            let mut cfg = section();
+            cfg.csrf.trusted_origins.push(origin.into());
+            assert_eq!(Security::from_config(&cfg, "test").unwrap_err().code, "RORS-SEC-004", "{origin}");
+        }
+        let mut cfg = section();
+        cfg.headers.csp = "default-src 'self'
+X-Injetado: 1"
+            .into();
+        assert_eq!(Security::from_config(&cfg, "test").unwrap_err().code, "RORS-SEC-004");
+    }
+
+    #[test]
+    fn headers_carry_the_nonce_and_hsts_only_in_production() {
+        let dev = Security::from_config(&section(), "development").unwrap().headers.unwrap();
+        let mut map = HeaderMap::new();
+        dev.apply(&mut map, "abc123");
+        let csp = map.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        assert!(csp.contains("'nonce-abc123'") && !csp.contains("unsafe-inline"), "{csp}");
+        assert_eq!(map.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+        assert!(map.get(header::STRICT_TRANSPORT_SECURITY).is_none());
+        let staging = Security::from_config(&section(), "staging").unwrap().headers.unwrap();
+        assert!(staging.hsts.is_some(), "HSTS fora dos ambientes locais");
+        let prod = Security::from_config(&section(), "production").unwrap().headers.unwrap();
+        let mut map = headers(&[("content-security-policy", "default-src 'none'")]);
+        prod.apply(&mut map, "n");
+        assert!(map.get(header::STRICT_TRANSPORT_SECURITY).is_some());
+        assert_eq!(map.get(header::CONTENT_SECURITY_POLICY).unwrap(), "default-src 'none'", "a da action prevalece");
+    }
+
+    #[test]
+    fn reasons_from_env_vars_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("rors.toml"),
+            "[security.allow_insecure]\nheaders = \"CDN aplica os cabeçalhos\"\n",
+        )
+        .unwrap();
+        let config = rors_core::ConfigLoader::new(dir.path())
+            .env("production")
+            .env_vars([("RORS__SECURITY__CSRF__ENABLED", "false"), ("RORS__SECURITY__ALLOW_INSECURE__CSRF", "x")])
+            .load()
+            .unwrap();
+        let mut cfg = config.framework().security.clone();
+        let warnings = reasons_from_versioned_sources(&mut cfg, &config);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(cfg.allow_insecure.csrf.is_empty());
+        assert_eq!(cfg.allow_insecure.headers, "CDN aplica os cabeçalhos", "do arquivo vale");
+        assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-003");
+    }
+
+    #[test]
+    fn nonces_are_random_hex() {
+        let (a, b) = (new_nonce().unwrap(), new_nonce().unwrap());
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+}

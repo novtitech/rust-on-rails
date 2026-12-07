@@ -30,6 +30,8 @@ rors-record = { path = "crates/rors-record", version = "0.4.0", default-features
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
+# CSPRNG do sistema operacional (nonce da CSP); já vinha pelo `uuid`.
+getrandom = "0.4"
 heck = "0.5"
 http-body-util = "0.1"
 linkme = "0.3"
