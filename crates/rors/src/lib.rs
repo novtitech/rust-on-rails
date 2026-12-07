@@ -170,9 +170,57 @@ pub mod record {
     }
 }
 
+/// Jobs em segundo plano (ADR 0022): fila na tabela `rors_jobs` do próprio banco.
+///
+/// ```ignore
+/// use rors::prelude::*;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Job, Serialize, Deserialize)]
+/// #[job(queue = "mailers")]
+/// pub struct SendWelcome {
+///     pub user_id: i64,
+/// }
+///
+/// impl Perform for SendWelcome {
+///     async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+///         Ok(())
+///     }
+/// }
+///
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).database().jobs()
+/// }
+///
+/// // Numa action: `SendWelcome { user_id: 1 }.enqueue(&ctx.db()).await?;`
+/// ```
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub mod jobs {
+    pub use rors_core::admin::{FailedJob, JobsAdmin, JobsRun, QueueStatus};
+    pub use rors_jobs::{
+        EnqueueError, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform, create_jobs_table,
+    };
+    pub use rors_macros::Job;
+
+    /// `.jobs()` em [`AppBuilder`](crate::AppBuilder): habilita os jobs.
+    pub trait JobsExt: Sized {
+        /// Valida `[jobs]` e os nomes dos jobs e habilita `worker` e `jobs …` (e o worker no
+        /// `serve`, com `jobs.worker_in_server`). Chame depois de `.database()`.
+        fn jobs(self) -> Self;
+    }
+
+    impl JobsExt for crate::AppBuilder {
+        fn jobs(self) -> Self {
+            self.on_boot(rors_jobs::install)
+        }
+    }
+}
+
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use crate::jobs::{Job, JobError, JobsExt as _, Perform};
     pub use crate::{
         App, AppError, Contract, Ctx, Json, Page, Path, Query, RequestId, Result, Session, Validation, action,
     };
@@ -200,5 +248,11 @@ pub mod __private {
     pub use rors_record::__private as record;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::{MIGRATIONS, MigrationDef};
+    /// Itens usados por `#[derive(Job)]`.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub mod jobs {
+        pub use linkme;
+        pub use rors_jobs::{__perform, JOBS, Job, JobDef};
+    }
     pub use rors_web::action::{ACTIONS, ActionDef, ActionRoute, HttpMethod};
 }

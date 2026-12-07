@@ -1,0 +1,371 @@
+//! Contrato dos jobs em segundo plano (ADR 0022): `#[derive(Job)]`, `.jobs()`, a fila em
+//! `rors_jobs`, tentativas, o worker e a administração.
+//!
+//! Rodam no SQLite e, com `RORS_TEST_POSTGRES_URL` definida, no PostgreSQL (um schema
+//! descartável por teste), onde a reserva usa `FOR UPDATE SKIP LOCKED`.
+
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "auxiliares de teste: falhar cedo é a asserção"
+)]
+
+use std::time::Duration;
+
+use hello::features::audit::RecordAudit;
+use rors::axum::http::StatusCode;
+use rors::jobs::{Job as _, JobsAdmin};
+use rors::record::{CtxDbExt as _, DatabaseAdmin};
+use rors::testing::TestApp;
+use serde_json::{Value, json};
+
+async fn app() -> TestApp {
+    migrated(TestApp::new(on_postgres(hello::app()).await.unwrap_or_else(hello::app))).await
+}
+
+/// Com `RORS_TEST_POSTGRES_URL`, aponta a aplicação para um schema novo no PostgreSQL.
+async fn on_postgres(builder: rors::AppBuilder) -> Option<rors::AppBuilder> {
+    let base = std::env::var("RORS_TEST_POSTGRES_URL").ok().filter(|u| !u.is_empty())?;
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+    let schema = format!("rors_jobs_{}_{n}_{nanos}", std::process::id());
+    let section = rors::config::DatabaseSection { url: base.clone(), ..Default::default() };
+    let admin = rors::record::Db::connect_lazy(&section, std::path::Path::new(".")).unwrap();
+    rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+        .execute(admin.as_postgres().unwrap())
+        .await
+        .unwrap();
+    admin.close().await;
+    let separator = if base.contains('?') { '&' } else { '?' };
+    Some(builder.set("database.url", format!("{base}{separator}options=-c%20search_path%3D{schema}")))
+}
+
+async fn migrated(app: TestApp) -> TestApp {
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    app
+}
+
+fn jobs(app: &TestApp) -> std::sync::Arc<dyn JobsAdmin> {
+    app.ctx().try_get::<dyn JobsAdmin>().expect("`.jobs()` registra a administração")
+}
+
+async fn audit_messages(app: &TestApp) -> Vec<String> {
+    #[derive(rors::record::Row)]
+    struct Entry {
+        message: String,
+    }
+    rors::sql!("SELECT message FROM audit_entries ORDER BY id")
+        .fetch_all::<Entry>(&app.ctx().db())
+        .await
+        .expect("consulta")
+        .into_iter()
+        .map(|e| e.message)
+        .collect()
+}
+
+/// Antecipa os jobs agendados (a espera entre tentativas), como se o tempo tivesse passado.
+async fn time_passes(app: &TestApp) {
+    rors::sql!("UPDATE rors_jobs SET run_at = 0 WHERE failed_at IS NULL")
+        .execute(&app.ctx().db())
+        .await
+        .expect("update");
+}
+
+async fn queue(app: &TestApp, name: &str) -> rors::jobs::QueueStatus {
+    jobs(app)
+        .status()
+        .await
+        .expect("status")
+        .into_iter()
+        .find(|q| q.queue == name)
+        .unwrap_or_else(|| panic!("fila `{name}` sem jobs"))
+}
+
+async fn enqueue(app: &TestApp, message: &str) -> i64 {
+    RecordAudit { message: message.into() }.enqueue(&app.ctx().db()).await.expect("enfileira")
+}
+
+#[tokio::test]
+async fn an_action_enqueues_a_job_that_runs_later() {
+    let app = app().await;
+    let res = app.post_json("/auditoria", &json!({ "message": "pedido 42 pago" })).await;
+    let id = res.assert_status(StatusCode::ACCEPTED).json::<Value>()["job_id"].as_i64().expect("id do job");
+    assert!(id > 0);
+    assert!(audit_messages(&app).await.is_empty(), "a action só enfileira");
+    let audit = queue(&app, "audit").await;
+    assert_eq!((audit.ready, audit.scheduled, audit.running, audit.failed), (1, 0, 0, 0));
+
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (1, 0));
+    assert_eq!(audit_messages(&app).await, ["pedido 42 pago"]);
+    assert!(jobs(&app).status().await.unwrap().is_empty(), "o job concluído sai da tabela");
+}
+
+#[tokio::test]
+async fn invalid_input_is_rejected_before_enqueueing() {
+    let app = app().await;
+    let res = app.post_json("/auditoria", &json!({ "message": "  " })).await;
+    assert_eq!(res.assert_status(StatusCode::UNPROCESSABLE_ENTITY).problem_code().as_deref(), Some("RORS-VAL-001"));
+    assert!(jobs(&app).status().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_job_enqueued_in_a_transaction_exists_only_after_commit() {
+    let app = app().await;
+    let db = app.ctx().db();
+    {
+        let mut tx = db.begin().await.unwrap();
+        RecordAudit { message: "desfeito".into() }.enqueue(&mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+    }
+    assert!(jobs(&app).status().await.unwrap().is_empty(), "rollback descarta o job");
+
+    let mut tx = db.begin().await.unwrap();
+    RecordAudit { message: "confirmado".into() }.enqueue(&mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(app.perform_jobs().await.performed, 1);
+    assert_eq!(audit_messages(&app).await, ["confirmado"]);
+}
+
+#[tokio::test]
+async fn enqueue_in_waits_until_the_time_comes() {
+    let app = app().await;
+    RecordAudit { message: "depois".into() }.enqueue_in(Duration::from_secs(3600), &app.ctx().db()).await.unwrap();
+    assert_eq!(queue(&app, "audit").await.scheduled, 1);
+    assert_eq!(app.perform_jobs().await.performed, 0, "ainda não venceu");
+    time_passes(&app).await;
+    assert_eq!(app.perform_jobs().await.performed, 1);
+}
+
+#[tokio::test]
+async fn a_failing_job_is_retried_until_max_attempts_then_kept_as_failed() {
+    let app = app().await;
+    let id = enqueue(&app, "falhar").await;
+
+    for attempt in 1..=3 {
+        let run = app.perform_jobs().await;
+        assert_eq!((run.performed, run.failed), (0, 1), "tentativa {attempt}");
+        let audit = queue(&app, "audit").await;
+        if attempt < 3 {
+            assert_eq!((audit.scheduled, audit.failed), (1, 0), "volta à fila com espera");
+            assert_eq!(app.perform_jobs().await.failed, 0, "a espera não venceu na mesma chamada");
+            time_passes(&app).await;
+        } else {
+            assert_eq!((audit.ready, audit.scheduled, audit.failed), (0, 0, 1), "esgotou as tentativas");
+        }
+    }
+
+    let failed = jobs(&app).failed(10).await.unwrap();
+    let job = failed.iter().find(|j| j.id == id).expect("aparece em `failed`");
+    assert_eq!((job.name.as_str(), job.queue.as_str(), job.attempts), ("RecordAudit", "audit", 3));
+    assert_eq!(job.error, "falha simulada");
+    time_passes(&app).await;
+    assert_eq!(app.perform_jobs().await.failed, 0, "um job falho não roda sozinho");
+
+    assert!(jobs(&app).retry(id).await.unwrap());
+    assert_eq!(queue(&app, "audit").await.ready, 1, "`retry` devolve à fila");
+    assert!(!jobs(&app).retry(id).await.unwrap(), "só jobs falhos voltam");
+    app.perform_jobs().await;
+    app.perform_jobs().await;
+    time_passes(&app).await;
+    app.perform_jobs().await;
+    time_passes(&app).await;
+    app.perform_jobs().await;
+    assert_eq!(queue(&app, "audit").await.failed, 1, "o retry zera as tentativas");
+
+    assert!(jobs(&app).discard(id).await.unwrap());
+    assert!(jobs(&app).status().await.unwrap().is_empty());
+    assert!(!jobs(&app).discard(id).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_panic_or_a_timeout_fails_the_attempt_without_stopping_the_worker() {
+    let app = app().await;
+    enqueue(&app, "entrar em pânico").await;
+    enqueue(&app, "demorar").await;
+    enqueue(&app, "segue normal").await;
+
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (1, 2));
+    assert_eq!(audit_messages(&app).await, ["segue normal"]);
+
+    rors::sql!("UPDATE rors_jobs SET max_attempts = 1, failed_at = 1 WHERE failed_at IS NULL")
+        .execute(&app.ctx().db())
+        .await
+        .unwrap();
+    let errors: Vec<String> = jobs(&app).failed(10).await.unwrap().into_iter().map(|j| j.error).collect();
+    assert!(errors.iter().any(|e| e.contains("pânico")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("prazo de 300ms (`jobs.timeout`)")), "{errors:?}");
+}
+
+#[tokio::test]
+async fn a_job_without_a_registered_type_fails_with_a_clear_error() {
+    let app = app().await;
+    let id = enqueue(&app, "x").await;
+    rors::sql!("UPDATE rors_jobs SET name = 'Renomeado', max_attempts = 1 WHERE id = {id}")
+        .execute(&app.ctx().db())
+        .await
+        .unwrap();
+    assert_eq!(app.perform_jobs().await.failed, 1);
+    let failed = jobs(&app).failed(10).await.unwrap();
+    assert!(failed.first().expect("falho").error.contains("nenhum job registrado com o nome `Renomeado`"));
+}
+
+#[tokio::test]
+async fn unreadable_payload_fails_the_attempt() {
+    let app = app().await;
+    let id = enqueue(&app, "x").await;
+    rors::sql!("UPDATE rors_jobs SET payload = '{\"message\": 987654321}', max_attempts = 1 WHERE id = {id}")
+        .execute(&app.ctx().db())
+        .await
+        .unwrap();
+    assert_eq!(app.perform_jobs().await.failed, 1);
+    let error = jobs(&app).failed(10).await.unwrap().remove(0).error;
+    assert!(error.contains("dados do job `RecordAudit` ilegíveis (Data na linha 1, coluna"), "{error}");
+    assert!(!error.contains("987654321"), "o erro não repete o conteúdo do payload: {error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocking_job_keeps_its_lock_until_it_really_stops() {
+    let app = app().await;
+    let id = enqueue(&app, "bloquear").await;
+    let started = std::time::Instant::now();
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (0, 1));
+    // O prazo (300ms) estourou, mas a execução só terminou quando o job parou de fato: liberar
+    // a reserva antes deixaria uma segunda cópia rodar ao mesmo tempo.
+    assert!(started.elapsed() >= Duration::from_millis(1900), "{:?}", started.elapsed());
+    rors::sql!("UPDATE rors_jobs SET failed_at = 1 WHERE id = {id}").execute(&app.ctx().db()).await.unwrap();
+    let error = jobs(&app).failed(10).await.unwrap().remove(0).error;
+    assert!(error.contains("não parou ao ser cancelado"), "{error}");
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_long_jobs_and_returns_them_to_the_queue() {
+    let app = migrated(TestApp::new(
+        on_postgres(hello::app())
+            .await
+            .unwrap_or_else(hello::app)
+            .set("jobs.timeout", "50s")
+            .set("jobs.shutdown_timeout", "100ms"),
+    ))
+    .await;
+    let id = enqueue(&app, "demorar").await;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let worker = {
+        let (admin, ctx) = (jobs(&app), app.ctx().clone());
+        tokio::spawn(async move {
+            admin
+                .work(
+                    ctx,
+                    Box::pin(async move {
+                        let _ = stopped.await;
+                    }),
+                )
+                .await
+        })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while queue(&app, "audit").await.running == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "o worker não reservou o job");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("o worker para sem esperar os 30s do job")
+        .unwrap()
+        .unwrap();
+    let audit = queue(&app, "audit").await;
+    assert_eq!((audit.ready, audit.running, audit.failed), (1, 0, 0), "o job volta à fila, pronto");
+    let attempts = rors::sql!("SELECT attempts FROM rors_jobs WHERE id = {id}")
+        .fetch_scalar::<i64>(&app.ctx().db())
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0, "a tentativa interrompida não conta");
+}
+
+#[tokio::test]
+async fn competing_workers_run_each_job_once_until_shutdown() {
+    // Banco em arquivo, como em produção: no SQLite em memória (cache compartilhado), escritas
+    // concorrentes falham na hora com "database table is locked" em vez de esperar a vez.
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("worker.sqlite3").display());
+    let builder = on_postgres(hello::app()).await.unwrap_or_else(|| hello::app().set("database.url", url));
+    // O prazo curto do `config/test.toml` estouraria enquanto as conexões abrem. Um job que
+    // estoura o prazo depois de gravar roda de novo (entrega "pelo menos uma vez").
+    let builder = builder.set("jobs.timeout", "30s");
+    let app = migrated(TestApp::new(builder)).await;
+    // Os jobs entram antes: os dois workers disputam a mesma fila desde a primeira consulta.
+    const JOBS: usize = 20;
+    for n in 0..JOBS {
+        enqueue(&app, &format!("mensagem {n:02}")).await;
+    }
+    let (stop, _) = tokio::sync::broadcast::channel::<()>(1);
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let (admin, ctx, mut stopped) = (jobs(&app), app.ctx().clone(), stop.subscribe());
+            tokio::spawn(async move {
+                admin
+                    .work(
+                        ctx,
+                        Box::pin(async move {
+                            let _ = stopped.recv().await;
+                        }),
+                    )
+                    .await
+            })
+        })
+        .collect();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while audit_messages(&app).await.len() < JOBS {
+        assert!(tokio::time::Instant::now() < deadline, "os workers não processaram a fila");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stop.send(()).unwrap();
+    for worker in workers {
+        tokio::time::timeout(Duration::from_secs(5), worker).await.expect("o worker para").unwrap().unwrap();
+    }
+    let messages = audit_messages(&app).await;
+    let mut unique = messages.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(messages.len(), JOBS, "nenhum job rodou duas vezes: {messages:?}");
+    assert_eq!(unique.len(), JOBS);
+    assert!(jobs(&app).status().await.unwrap().is_empty(), "todos concluídos e apagados");
+}
+
+#[tokio::test]
+async fn invalid_jobs_config_stops_the_boot() {
+    for (key, value, needle) in [
+        ("jobs.concurrency", toml::Value::from(0), "jobs.concurrency"),
+        ("jobs.queues", toml::Value::from(vec!["Maiúscula"]), "jobs.queues"),
+        ("jobs.lock_timeout", toml::Value::from("100ms"), "jobs.lock_timeout"),
+        ("jobs.shutdown_timeout", toml::Value::from("2h"), "jobs.shutdown_timeout"),
+    ] {
+        let err = hello::app().env("test").set(key, value).build().expect_err("boot falha").to_string();
+        assert!(err.contains("RORS-JOB-001") && err.contains(needle), "{key}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn jobs_without_a_database_stop_the_boot() {
+    use rors::jobs::JobsExt as _;
+    let err = rors::App::builder().root(rors::project_root!()).env("test").jobs().build().expect_err("boot falha");
+    assert!(err.to_string().contains("RORS-JOB-003"), "{err}");
+}
+
+#[tokio::test]
+async fn worker_in_server_without_jobs_refuses_to_serve() {
+    let app = rors::App::builder()
+        .root(rors::project_root!())
+        .env("test")
+        .set("jobs.worker_in_server", true)
+        .build()
+        .expect("boot");
+    let err = app.serve().await.expect_err("sem `.jobs()` não sobe");
+    assert!(err.to_string().contains("RORS-JOB-003"), "{err}");
+}

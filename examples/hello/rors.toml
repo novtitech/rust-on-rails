@@ -10,3 +10,7 @@ port = 3000
 [settings]
 store_name = "Loja Exemplo"
 page_size = 20
+
+# Jobs em segundo plano (ADR 0022): filas em ordem de prioridade.
+[jobs]
+queues = ["default", "audit"]

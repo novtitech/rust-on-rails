@@ -14,7 +14,7 @@
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use rors_core::Ctx;
+use rors_core::{Ctx, JobsAdmin, JobsRun};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt;
@@ -46,6 +46,18 @@ impl TestApp {
 
     pub fn ctx(&self) -> &Ctx {
         self.app.ctx()
+    }
+
+    /// Executa agora os jobs vencidos de todas as filas, um por vez, até não sobrar nenhum
+    /// (no máximo 1000 execuções). Jobs que falham voltam à fila agendados para depois, por
+    /// isso não rodam de novo na mesma chamada.
+    ///
+    /// # Panics
+    ///
+    /// Se a aplicação não chama `.jobs()` ou se a fila não pode ser lida.
+    pub async fn perform_jobs(&self) -> JobsRun {
+        let admin = self.ctx().try_get::<dyn JobsAdmin>().unwrap_or_else(|| panic!("{}", crate::jobs::MISSING));
+        admin.run_due(self.ctx().clone(), 1000).await.unwrap_or_else(|e| panic!("falha ao executar os jobs: {e}"))
     }
 
     pub async fn get(&self, uri: &str) -> TestResponse {

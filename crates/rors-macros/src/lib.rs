@@ -4,6 +4,7 @@
 //! para que o usuário dependa só da crate fachada `rors`.
 
 mod contract;
+mod job;
 mod record;
 mod schema;
 mod sql;
@@ -325,6 +326,32 @@ pub fn derive_row(input: TokenStream) -> TokenStream {
 pub fn derive_contract(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     contract::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Job em segundo plano (ADR 0022): implementa `rors::jobs::Job` e registra o tipo para o
+/// worker, que o encontra pelo nome gravado na tabela `rors_jobs`.
+///
+/// Opções em `#[job(..)]`: `queue = "fila"` (padrão `default`), `max_attempts = N` (padrão
+/// `5`, de 1 a 100) e `name = "Nome"` (padrão: o nome do tipo; mude-o só sem jobs pendentes).
+/// O tipo precisa de `Serialize`, `Deserialize` e de uma implementação de `Perform`.
+///
+/// ```ignore
+/// #[derive(Job, Serialize, Deserialize)]
+/// #[job(queue = "mailers", max_attempts = 3)]
+/// pub struct SendWelcome {
+///     pub user_id: i64,
+/// }
+///
+/// impl Perform for SendWelcome {
+///     async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+///         Ok(())
+///     }
+/// }
+/// ```
+#[proc_macro_derive(Job, attributes(job))]
+pub fn derive_job(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    job::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Schema do banco, como gerado em `db/schema.rs` por `db migrate` (ADR 0008).

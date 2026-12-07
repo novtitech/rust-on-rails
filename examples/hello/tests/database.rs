@@ -19,12 +19,14 @@ async fn migrations_declared_with_the_macro_are_discovered_and_applied() {
             (20261205130000, "create_categories"),
             (20261205140000, "add_parent_to_categories"),
             (20261207120000, "create_rors_sessions"),
+            (20261207130000, "create_rors_jobs"),
+            (20261207140000, "create_audit_entries"),
         ]
     );
     assert!(before.iter().all(|m| m.state == MigrationState::Pending));
 
     let applied = admin.migrate().await.unwrap();
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 6);
     assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Applied));
 
     // a tabela existe e aceita linhas
@@ -32,8 +34,8 @@ async fn migrations_declared_with_the_macro_are_discovered_and_applied() {
     let pool = pool.as_sqlite().unwrap();
     rors::record::sqlx::query("INSERT INTO products (name, slug) VALUES ('Café', 'cafe')").execute(pool).await.unwrap();
 
-    let undone = admin.rollback(4).await.unwrap();
-    assert_eq!(undone.len(), 4);
+    let undone = admin.rollback(6).await.unwrap();
+    assert_eq!(undone.len(), 6);
     assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Pending));
 }
 

@@ -7,6 +7,7 @@ mod bridge;
 mod contracts;
 mod error;
 mod extract;
+mod jobs;
 mod middleware;
 mod rate_limit;
 mod security;

@@ -65,9 +65,13 @@ fn db_commands_migrate_report_and_roll_back() {
     assert_eq!(report["migrations"][1]["version"], 20261205130000_i64);
     assert_eq!(report["migrations"][2]["version"], 20261205140000_i64);
     assert_eq!(report["migrations"][3]["version"], 20261207120000_i64);
+    assert_eq!(report["migrations"][4]["version"], 20261207130000_i64);
+    assert_eq!(report["migrations"][5]["version"], 20261207140000_i64);
 
-    let out = hello(&url, &["db", "rollback", "--steps", "4"]);
+    let out = hello(&url, &["db", "rollback", "--steps", "6"]);
     for id in [
+        "20261207140000_create_audit_entries",
+        "20261207130000_create_rors_jobs",
         "20261207120000_create_rors_sessions",
         "20261205140000_add_parent_to_categories",
         "20261205130000_create_categories",
@@ -139,4 +143,34 @@ fn config_check_tests_the_connection() {
     let e = stderr(&out);
     assert_eq!(out.status.code(), Some(1), "{e}");
     assert!(e.contains("[RORS-DB-003]") && !e.contains("s3nh4"), "{e}");
+}
+
+#[test]
+fn jobs_commands_report_and_manage_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    assert!(hello(&url, &["db", "migrate"]).status.success());
+
+    let out = hello(&url, &["jobs", "status"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("nenhum job na fila"), "{}", stdout(&out));
+    let out = hello(&url, &["jobs", "status", "--json"]);
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).expect("status --json é JSON"), serde_json::json!([]));
+    let out = hello(&url, &["jobs", "failed", "--json"]);
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).expect("failed --json é JSON"), serde_json::json!([]));
+
+    let out = hello(&url, &["jobs", "retry", "7"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("não há job falho com id 7"), "{}", stderr(&out));
+    for args in [&["jobs", "retry", "abc"][..], &["jobs", "discard", "0"], &["jobs", "bogus"], &["jobs"]] {
+        assert_eq!(hello(&url, args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn help_lists_the_worker_and_jobs_commands() {
+    let out = hello("sqlite::memory:", &["help"]);
+    for cmd in ["worker", "jobs status [--json]", "jobs retry <id>", "jobs discard <id>"] {
+        assert!(stdout(&out).contains(cmd), "{cmd}: {}", stdout(&out));
+    }
 }

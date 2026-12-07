@@ -13,6 +13,7 @@ linkme.workspace = true
 rors-core.workspace = true
 rors-auth.workspace = true
 rors-contract.workspace = true
+rors-jobs = { workspace = true, optional = true }
 rors-macros.workspace = true
 rors-record = { workspace = true, optional = true }
 rors-web.workspace = true
@@ -31,8 +32,8 @@ required-features = ["sqlite"]
 [features]
 default = []
 # Camada de dados (`rors-record`), por dialeto. Sem nenhuma, a aplicação não tem banco.
-sqlite = ["dep:rors-record", "rors-record/sqlite", "rors-auth/database"]
-postgres = ["dep:rors-record", "rors-record/postgres", "rors-auth/database"]
+sqlite = ["dep:rors-record", "rors-record/sqlite", "rors-auth/database", "dep:rors-jobs", "rors-jobs/sqlite"]
+postgres = ["dep:rors-record", "rors-record/postgres", "rors-auth/database", "dep:rors-jobs", "rors-jobs/postgres"]
 
 [lints]
 workspace = true

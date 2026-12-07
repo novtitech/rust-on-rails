@@ -335,9 +335,22 @@ impl App {
         self.router.clone()
     }
 
-    /// Sobe o servidor HTTP e encerra graciosamente com Ctrl+C / SIGTERM.
+    /// Sobe o servidor HTTP e encerra graciosamente com Ctrl+C / SIGTERM. Com
+    /// `jobs.worker_in_server`, roda também um worker de jobs no mesmo processo.
+    ///
+    /// # Errors
+    ///
+    /// Falha ao abrir a porta, ou `RORS-JOB-003` com `jobs.worker_in_server` sem `.jobs()`.
     pub async fn serve(self) -> std::io::Result<()> {
         let fw = self.ctx.config().framework().clone();
+        let jobs = if fw.jobs.worker_in_server {
+            match self.ctx.try_get::<dyn rors_core::JobsAdmin>() {
+                Some(admin) => Some(admin),
+                None => return Err(std::io::Error::other(crate::jobs::MISSING_IN_SERVER)),
+            }
+        } else {
+            None
+        };
         init_tracing(&fw.log.level, fw.log.format);
         let listener = tokio::net::TcpListener::bind((fw.server.host.as_str(), fw.server.port)).await?;
         let addr = listener.local_addr()?;
@@ -350,10 +363,35 @@ impl App {
             fw.web.health_path,
         );
         tracing::info!(%addr, env = self.ctx.env(), "servidor iniciado");
+        // Um sinal só para o servidor e o worker: os dois param juntos.
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let worker = jobs.map(|admin| {
+            let ctx = self.ctx.clone();
+            let mut rx = stop_rx.clone();
+            tokio::spawn(async move {
+                let stop = Box::pin(async move {
+                    // Erro aqui significa que o emissor sumiu: também é hora de parar.
+                    let _ = rx.wait_for(|stop| *stop).await;
+                });
+                if let Err(e) = admin.work(ctx, stop).await {
+                    tracing::error!(error = %e, "o worker de jobs parou com erro");
+                }
+            })
+        });
         // O IP da conexão alimenta o limite de requisições (`security.rate_limit`).
-        axum::serve(listener, self.router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .with_graceful_shutdown(shutdown_signal())
-            .await?;
+        let served = axum::serve(listener, self.router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .with_graceful_shutdown(async move {
+                shutdown_signal().await;
+                // Sem receptores (sem worker), não há a quem avisar.
+                let _ = stop_tx.send(true);
+            })
+            .await;
+        if let Some(worker) = worker
+            && let Err(e) = worker.await
+        {
+            tracing::error!(error = %e, "o worker de jobs terminou com pânico");
+        }
+        served?;
         tracing::info!("servidor encerrado");
         Ok(())
     }
@@ -370,7 +408,7 @@ pub fn init_tracing(level: &str, format: LogFormat) {
     };
 }
 
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -406,6 +444,11 @@ Comandos:
   db rollback [--steps N]   desfaz as N últimas migrations (padrão: 1)
   db status [--json]        estado de cada migration
   db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
+  worker                    processa os jobs em segundo plano até Ctrl+C
+  jobs status [--json]      jobs por fila e estado
+  jobs failed [--json]      jobs que esgotaram as tentativas
+  jobs retry <id>           devolve um job falho à fila
+  jobs discard <id>         apaga um job falho
   contracts [--check]       grava contracts.ts e routes.ts em frontend.generated_dir (--check: só confere)
   help                      esta ajuda
 
@@ -722,6 +765,10 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             if !reserved.is_empty() {
                 println!("  ⚠ seções aceitas, mas ainda não interpretadas por esta versão: {}", reserved.join(", "));
             }
+            if cfg.framework().jobs.worker_in_server && app.ctx().try_get::<dyn rors_core::JobsAdmin>().is_none() {
+                eprintln!("✗ {}", crate::jobs::MISSING_IN_SERVER);
+                return ExitCode::FAILURE;
+            }
             if let Some(admin) = app.ctx().try_get::<dyn DatabaseAdmin>() {
                 match admin.check().await {
                     Ok(()) => println!("✔ banco acessível ({})", admin.describe()),
@@ -738,6 +785,8 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             ExitCode::SUCCESS
         }
         ["db", action] => run_db(&app, action, &cli).await,
+        ["worker"] => crate::jobs::run_worker(&app).await,
+        ["jobs", rest @ ..] => crate::jobs::run_jobs(&app, rest, &cli).await,
         ["contracts"] => crate::contracts::run_contracts(&app, &cli).await,
         ["config", "show", rest @ ..] => {
             let cfg = app.ctx().config();

@@ -1242,6 +1242,7 @@ dependencies = [
  "rors-auth",
  "rors-contract",
  "rors-core",
+ "rors-jobs",
  "rors-macros",
  "rors-record",
  "rors-web",
@@ -1304,6 +1305,21 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "rors-jobs"
+version = "0.4.0"
+dependencies = [
+ "linkme",
+ "rors-core",
+ "rors-record",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

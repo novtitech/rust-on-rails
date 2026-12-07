@@ -6,3 +6,8 @@ url = "sqlite::memory:"
 [security.password]
 memory_kib = 64
 iterations = 1
+
+# Prazo curto para o teste de job que estoura o tempo.
+[jobs]
+timeout = "300ms"
+lock_timeout = "1m"

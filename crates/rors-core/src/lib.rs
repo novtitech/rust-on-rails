@@ -8,8 +8,10 @@ pub mod duration;
 pub mod error_class;
 pub mod errors;
 
-pub use admin::{DatabaseAdmin, MigrationInfo, MigrationState};
-pub use config::{Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, LogFormat, PoolSection, Source};
+pub use admin::{DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MigrationInfo, MigrationState, QueueStatus};
+pub use config::{
+    Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, PoolSection, Source,
+};
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;
 pub use error_class::{ErrorClass, ErrorKind, FieldErrors};

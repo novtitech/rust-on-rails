@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use features::catalog::ProductRepo;
 use rors::auth::PasswordsExt as _;
+use rors::jobs::JobsExt as _;
 use rors::record::DatabaseExt as _;
 use serde::Deserialize;
 
@@ -42,6 +43,7 @@ pub fn app() -> rors::AppBuilder {
         .settings::<Settings>()
         .database()
         .passwords()
+        .jobs()
         .provide::<dyn ProductRepo>(Arc::new(infra::InMemoryProducts::seeded()))
         .require::<dyn ProductRepo>()
 }

@@ -96,3 +96,106 @@ impl fmt::Display for MigrationState {
         })
     }
 }
+
+/// Sinal de parada do worker: termina quando o processo deve encerrar.
+pub type Shutdown = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+/// Operações dos jobs em segundo plano (ADR 0022) expostas na linha de comando da aplicação.
+///
+/// O `rors-web` roda `worker` e `jobs …` sem depender do `rors-jobs`: ele busca um
+/// `Arc<dyn JobsAdmin>` nos serviços, registrado quando a aplicação chama `.jobs()`.
+pub trait JobsAdmin: Send + Sync {
+    /// Processa jobs das filas configuradas até `shutdown` terminar; espera os que estão
+    /// rodando antes de voltar.
+    fn work(&self, ctx: crate::Ctx, shutdown: Shutdown) -> AdminFuture<'_, ()>;
+
+    /// Executa agora, um por vez, os jobs vencidos de todas as filas (para testes); repete até
+    /// não haver mais nenhum vencido, no máximo `limit` execuções.
+    fn run_due(&self, ctx: crate::Ctx, limit: usize) -> AdminFuture<'_, JobsRun>;
+
+    /// Contagem por fila.
+    fn status(&self) -> AdminFuture<'_, Vec<QueueStatus>>;
+
+    /// Os jobs que esgotaram as tentativas, do mais recente ao mais antigo.
+    fn failed(&self, limit: u32) -> AdminFuture<'_, Vec<FailedJob>>;
+
+    /// Devolve um job que falhou à fila, com as tentativas zeradas. `false` se não existe.
+    fn retry(&self, id: i64) -> AdminFuture<'_, bool>;
+
+    /// Apaga um job que falhou. `false` se não existe.
+    fn discard(&self, id: i64) -> AdminFuture<'_, bool>;
+}
+
+impl fmt::Debug for dyn JobsAdmin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JobsAdmin")
+    }
+}
+
+/// Resultado de [`JobsAdmin::run_due`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct JobsRun {
+    /// Jobs que terminaram com sucesso.
+    pub performed: usize,
+    /// Jobs que falharam (voltaram à fila para outra tentativa ou esgotaram as tentativas).
+    pub failed: usize,
+}
+
+impl JobsRun {
+    /// Resultado com as contagens dadas.
+    pub const fn new(performed: usize, failed: usize) -> Self {
+        Self { performed, failed }
+    }
+}
+
+/// Jobs de uma fila, por estado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct QueueStatus {
+    pub queue: String,
+    /// Prontos para rodar agora.
+    pub ready: u64,
+    /// Agendados para depois (inclui os que esperam outra tentativa).
+    pub scheduled: u64,
+    /// Em execução por algum worker.
+    pub running: u64,
+    /// Esgotaram as tentativas.
+    pub failed: u64,
+}
+
+impl QueueStatus {
+    /// Contagem de uma fila.
+    pub fn new(queue: impl Into<String>, ready: u64, scheduled: u64, running: u64, failed: u64) -> Self {
+        Self { queue: queue.into(), ready, scheduled, running, failed }
+    }
+}
+
+/// Um job que esgotou as tentativas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct FailedJob {
+    pub id: i64,
+    pub queue: String,
+    /// Nome do job (`#[job(name = …)]` ou o nome do tipo).
+    pub name: String,
+    pub attempts: i64,
+    /// A última mensagem de erro (truncada).
+    pub error: String,
+    /// Quando falhou pela última vez, em segundos desde 1970.
+    pub failed_at: i64,
+}
+
+impl FailedJob {
+    /// Um job que falhou.
+    pub fn new(
+        id: i64,
+        queue: impl Into<String>,
+        name: impl Into<String>,
+        attempts: i64,
+        error: impl Into<String>,
+        failed_at: i64,
+    ) -> Self {
+        Self { id, queue: queue.into(), name: name.into(), attempts, error: error.into(), failed_at }
+    }
+}

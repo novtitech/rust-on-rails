@@ -23,7 +23,7 @@ use toml::{Table, Value};
 use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
-pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database", "security", "frontend"];
+pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database", "security", "frontend", "jobs"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -32,7 +32,7 @@ pub const SETTINGS_SECTION: &str = "settings";
 /// por esta versão do framework. São aceitas para que projetos possam declará-las já,
 /// e [`Config::reserved_sections`] permite avisar o usuário.
 pub const RESERVED_SECTIONS: &[&str] =
-    &["features", "conventions", "architecture", "ai", "jobs", "messaging", "telemetry", "verify"];
+    &["features", "conventions", "architecture", "ai", "messaging", "telemetry", "verify"];
 
 /// Variável de ambiente que escolhe o ambiente (`development`, `test`, `production`…).
 pub const ENV_VAR: &str = "RORS_ENV";
@@ -56,6 +56,43 @@ pub struct FrameworkConfig {
     pub database: DatabaseSection,
     pub security: SecuritySection,
     pub frontend: FrontendSection,
+    pub jobs: JobsSection,
+}
+
+/// Jobs em segundo plano na tabela `rors_jobs` (ADR 0022).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct JobsSection {
+    /// Filas que o worker processa, em ordem de prioridade.
+    pub queues: Vec<String>,
+    /// Jobs executados ao mesmo tempo por processo.
+    pub concurrency: u32,
+    /// Intervalo entre consultas quando as filas estão vazias.
+    pub poll_interval: HumanDuration,
+    /// Prazo de uma execução; acima dele, a tentativa falha.
+    pub timeout: HumanDuration,
+    /// Depois deste tempo sem terminar, um job travado (worker que caiu) volta à fila.
+    pub lock_timeout: HumanDuration,
+    /// O `serve` também roda um worker no mesmo processo.
+    pub worker_in_server: bool,
+    /// No desligamento, quanto esperar os jobs em execução antes de interrompê-los e
+    /// devolvê-los à fila.
+    pub shutdown_timeout: HumanDuration,
+}
+
+impl Default for JobsSection {
+    fn default() -> Self {
+        Self {
+            queues: vec!["default".into()],
+            concurrency: 5,
+            poll_interval: HumanDuration::from_secs(1),
+            timeout: HumanDuration::from_secs(300),
+            lock_timeout: HumanDuration::from_secs(1800),
+            worker_in_server: false,
+            shutdown_timeout: HumanDuration::from_secs(20),
+        }
+    }
 }
 
 /// Frontend da aplicação (docs/05, ADR 0015): páginas `Page` com o Bridge e os assets do Vite.
@@ -657,6 +694,62 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: true,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "jobs.queues",
+        description: "Filas que o worker (`worker`, ou o `serve` com `jobs.worker_in_server`) processa, em ordem de prioridade: a primeira com jobs prontos é atendida antes (padrão `[\"default\"]`). Nomes com letras ASCII minúsculas, dígitos, `_` e `-`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.concurrency",
+        description: "Jobs executados ao mesmo tempo por processo (padrão `5`, de 1 a 256). Cada job que usa o banco ocupa uma conexão: mantenha abaixo de `database.pool.max_connections`, ainda mais com `jobs.worker_in_server`, em que o HTTP divide o mesmo pool (o worker avisa no log ao iniciar).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.poll_interval",
+        description: "Intervalo entre consultas à tabela `rors_jobs` quando não há jobs prontos (padrão `1s`, de `10ms` a `1m`).",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.timeout",
+        description: "Prazo de uma execução de job (padrão `5m`); acima dele, a tentativa falha (`RORS-JOB-004`) e o job volta à fila com espera crescente.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.lock_timeout",
+        description: "Depois deste tempo sem terminar, um job em execução é considerado de um worker que caiu e volta à fila (padrão `30m`). Precisa ser maior que `jobs.timeout`.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.worker_in_server",
+        description: "O `serve` também roda um worker no mesmo processo (padrão `false`; use o comando `worker` em produção para escalar à parte). Exige `.jobs()`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.shutdown_timeout",
+        description: "No desligamento (Ctrl+C, SIGTERM), quanto o worker espera os jobs em execução (padrão `20s`, até `1h`; use menos que o prazo do orquestrador antes do SIGKILL). Depois disso, interrompe os jobs e os devolve à fila sem gastar a tentativa.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "frontend.kind",

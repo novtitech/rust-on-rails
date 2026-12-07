@@ -127,6 +127,16 @@ catalog! {
         "Rode `rors db migrate` (ou `rors db schema`) e versione o arquivo.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
+    "RORS-JOB-001", "docs/16-mensageria.md", "Configuração `[jobs]` inválida (fila sem nome válido, `concurrency` ou prazos fora da faixa); a aplicação não sobe.",
+        "Ajuste a chave indicada; `rors config explain jobs.<chave>` mostra a faixa aceita. `jobs.lock_timeout` precisa ser maior que `jobs.timeout`.";
+    "RORS-JOB-002", "docs/16-mensageria.md", "Dois tipos com `#[derive(Job)]` usam o mesmo nome; a aplicação não sobe.",
+        "Dê um nome único a um deles com `#[job(name = \"…\")]`. O nome fica gravado na tabela `rors_jobs`: não o mude com jobs pendentes.";
+    "RORS-JOB-003", "docs/16-mensageria.md", "`worker`, `jobs …` ou `jobs.worker_in_server` sem o serviço de jobs.",
+        "Chame `.jobs()` em `App::builder()` (depois de `.database()`) e crie a tabela com uma migration que use `rors::jobs::create_jobs_table`.";
+    "RORS-JOB-004", "docs/16-mensageria.md", "Uma tentativa de job falhou: erro devolvido, pânico, prazo (`jobs.timeout`) estourado, dados ilegíveis ou nome sem job registrado.",
+        "Veja o erro em `jobs failed` ou no log. O job volta à fila com espera crescente até `max_attempts`; depois, corrija e use `jobs retry <id>`.";
+    "RORS-JOB-005", "docs/16-mensageria.md", "Não foi possível enfileirar o job (dados que não viram JSON ou falha do banco).",
+        "Confira se o tipo serializa para JSON (sem mapas com chave não textual) e se a tabela `rors_jobs` existe (`rors db migrate`).";
     "RORS-SEC-002", "docs/09-seguranca.md", "Requisição que muda estado vinda de outra origem foi recusada pela proteção contra CSRF (`403`).",
         "Se a origem é sua, acrescente-a em `security.csrf.trusted_origins` (`https://host[:porta]`). Webhooks e callbacks entre servidores podem ser isentos em `[[security.csrf.skip]]`, com `path` e `reason`.";
     "RORS-SEC-003", "docs/17-configuracao-e-modularidade.md", "Proteção de segurança desligada fora de `development` e `test` sem motivo registrado em arquivo; a aplicação não sobe.",

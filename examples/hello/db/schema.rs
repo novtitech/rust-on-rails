@@ -1,6 +1,13 @@
 // GERADO por `db migrate` a partir do banco (sqlite). Não edite: rode `rors db schema`.
 // Lido por `sql!` na compilação; incluído como módulo, define `SCHEMA` (ADR 0008).
 rors::schema! {
+    audit_entries {
+        id -> BigInt [primary_key],
+        message -> Text,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+
     categories {
         id -> BigInt [primary_key],
         name -> Text [unique],
@@ -18,6 +25,21 @@ rors::schema! {
         price_cents -> BigInt,
         created_at -> Timestamp,
         updated_at -> Timestamp,
+    }
+
+    rors_jobs {
+        id -> BigInt [primary_key],
+        queue -> Text,
+        name -> Text,
+        payload -> Text,
+        attempts -> BigInt,
+        max_attempts -> BigInt,
+        run_at -> BigInt,
+        locked_at -> BigInt [null],
+        locked_by -> Text [null],
+        last_error -> Text [null],
+        failed_at -> BigInt [null],
+        created_at -> BigInt,
     }
 
     rors_sessions {
