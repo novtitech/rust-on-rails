@@ -51,14 +51,20 @@ O framework já tem as peças da autenticação: senhas com Argon2id (ADR 0014),
      - incrementa `password_version`, encerra todas as sessões da conta com `revoke_subject` e abre uma nova para quem trocou;
      - um login que conferiu a senha antiga e só gravou a sessão depois do `revoke_subject` escaparia da revogação. Por isso a sessão guarda a `password_version` do login, e `current_user` recusa uma sessão com outra versão.
    - **Sessão:** o `subject` é o id do usuário.
-6. **Gerador seguro:**
+5. **Gerador seguro:**
    - nenhum componente dos caminhos lidos ou gravados pode ser um link simbólico, para que o gerador não saia da raiz;
    - na ferramenta MCP, a simulação não devolve o conteúdo dos arquivos de configuração (`config/`, `*.toml`), que podem ter segredos. Ela só diz que o arquivo muda.
+6. **Páginas (M4.11):**
+   - em projetos com o `@rors/react` (`web/src/rors/index.ts`, ADR 0021), o gerador também grava `src/features/accounts/pages.rs`, com `GET /session/new` (`accounts/SignIn`) e `GET /registration/new` (`accounts/SignUp`), as props `AuthPageProps { redirect_to }` e as páginas `web/src/pages/accounts/SignIn.tsx` e `SignUp.tsx`;
+   - as páginas usam `useForm` sobre as actions JSON e mostram os erros do `422`;
+   - `tests/accounts.rs` ganha um teste das duas páginas pelo Bridge;
+   - as páginas usam `routes.accounts.*`, por isso o gerador avisa para rodar `rors contracts`;
+   - num `web/` sem o `@rors/react` (projetos do M4.6), as páginas não são geradas, e o gerador avisa.
 7. **Fora deste incremento:**
    - confirmação de e-mail e reset de senha (dependem do envio de e-mail);
    - passkeys, MFA, OAuth e *magic link*;
    - `Current<User>` e `require_login()` no framework;
-   - páginas React (`SignIn`, `SignUp`);
+   - página de troca de senha e menu com o usuário logado (exigem props compartilhadas);
    - lista de dispositivos;
    - mensagens em inglês.
 

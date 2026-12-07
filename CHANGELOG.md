@@ -123,6 +123,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - aliases `@rors/react` e `@/*` no `tsconfig.json` e no `vite.config.ts`; o `web/src/main.tsx` gerado usa `createBridgeApp`;
   - o `AGENTS.md` gerado e a skill `rors-page` passam a importar de `@rors/react`.
 
+- Marco M4.11, páginas de autenticação ([ADR 0020](docs/decisoes/0020-gerador-de-autenticacao.md), item 6):
+  - em projetos com `web/src/rors/`, o `rors generate auth` gera `GET /session/new` e `GET /registration/new` (`AuthPageProps`), as páginas `accounts/SignIn` e `accounts/SignUp` com `useForm` e um teste das duas pelo Bridge; avisa para rodar `rors contracts`.
+
+### Corrigido
+
+- `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
+
 ### Incompatível
 
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).

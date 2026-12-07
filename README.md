@@ -44,7 +44,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
 | M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, Records, query builder, `sql!`, geradores | ✅ concluído: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações), M2.5 (geradores `migration`, `model` e `resource`) e M2.6 (`db/schema.rs` e `sql!` verificado, ainda não lançado) |
 | M3: IA | `rors mcp`, skills essenciais e memória versionada do projeto (prontos, não lançados) | concluído |
-| M4: segurança e frontend | CSRF por origem, CSP com nonce (M4.1), limite de requisições (M4.2) e senhas com Argon2id (M4.3) o Bridge no servidor (M4.4) os contratos TypeScript gerados (M4.5) o `web/` com React/Vite/Tailwind no `rors new` (M4.6) as sessões com token contra CSRF (M4.7) as sessões no banco (M4.8) o `rors g auth` (M4.9) e o `@rors/react` no projeto (M4.10), prontos e não lançados; `@rors/react` planejado | em andamento |
+| M4: segurança e frontend | CSRF por origem, CSP com nonce (M4.1), limite de requisições (M4.2) e senhas com Argon2id (M4.3) o Bridge no servidor (M4.4) os contratos TypeScript gerados (M4.5) o `web/` com React/Vite/Tailwind no `rors new` (M4.6) as sessões com token contra CSRF (M4.7) as sessões no banco (M4.8) o `rors g auth` (M4.9) o `@rors/react` no projeto (M4.10) e as páginas de login e cadastro (M4.11), prontos e não lançados; `@rors/react` planejado | em andamento |
 
 Detalhes e versões 1.0 a 3.0 no [roadmap](docs/13-roadmap.md).
 

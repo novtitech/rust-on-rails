@@ -207,9 +207,10 @@ rors g api Product --version v1 --auth token
 > - `.passwords()` no `src/lib.rs`;
 > - `security.session.store = "database"` e limites de `10/min` por IP no login, no cadastro e na troca de senha, em `config/default.toml`;
 > - Argon2id rápido em `config/test.toml`;
-> - `tests/accounts.rs`.
+> - `tests/accounts.rs`;
+> - em projetos com o `@rors/react` (M4.11), as páginas `accounts/SignIn` (`GET /session/new`) e `accounts/SignUp` (`GET /registration/new`), com formulários pelo `useForm`. Depois, rode `rors contracts`.
 >
-> Configuração já declarada nunca é trocada: vira aviso. Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. Confirmação de e-mail, reset de senha (dependem de e-mail), passkeys, MFA, OAuth, `Current<User>`, `require_login()` e as páginas são planejados.
+> Configuração já declarada nunca é trocada: vira aviso. Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. Confirmação de e-mail, reset de senha (dependem de e-mail), passkeys, MFA, OAuth, `Current<User>`, `require_login()` e a página de troca de senha são planejados.
 
 ```bash
 rors g auth                                   # e-mail + senha + confirmação + reset + sessões
