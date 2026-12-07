@@ -29,7 +29,7 @@ rors
 │   ├── auth                           autenticação completa (código no projeto)
 │   ├── policy     <Record>
 │   ├── job        <Nome>
-│   ├── mailer     <Nome> [métodos]
+│   ├── mailer     <fatia> <email>…    e-mails com templates de texto e HTML (M5.12)
 │   ├── channel    <Nome>
 │   ├── event      <fatia> <Nome>
 │   ├── port       <fatia> <Nome>      trait + adapter + fake (sobe a fatia para o nível 3)
@@ -228,6 +228,25 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 - páginas `SignIn`, `SignUp`, `ForgotPassword`, `MfaChallenge`;
 - políticas de segurança: Argon2id, rate limit, proteção contra enumeração de contas e invalidação de sessões após troca de senha;
 - testes cobrindo todos os fluxos.
+
+### `rors generate mailer accounts boas_vindas`
+
+> **Estado (M5.12, [ADR 0049](decisoes/0049-generate-mailer.md)):** `rors g mailer <fatia> <email>… [--dry-run] [--json]` gera, numa fatia que já existe, para cada e-mail (snake_case, até 20 por chamada):
+> - em `src/features/<fatia>/mailers.rs` (criado ou acrescentado), o struct `<Email>Mail` com `#[derive(MailTemplate)]`, um campo `name` de exemplo, o assunto em `SUBJECT` e `to_mail(to)`, que devolve o `Mail` pronto para `deliver_later` ou `ctx.mailer().deliver(..)`;
+> - os templates `templates/<email>.txt` e `templates/<email>.html` ([ADR 0048](decisoes/0048-templates-de-email.md));
+> - um teste no próprio `mailers.rs` que renderiza os dois corpos e confere o escape do HTML;
+> - `pub mod mailers;` no `mod.rs` da fatia.
+>
+> Um e-mail ou template que já existe faz o gerador recusar tudo, sem gravar nada. Sem `.mailer()` no `src/lib.rs`, o gerador avisa. Também pela ferramenta MCP `generate` (`kind: "mailer"`, com `slice` e `name`). Previews de templates e assunto traduzido são planejados.
+
+```bash
+rors g mailer accounts boas_vindas pedido_enviado
+```
+
+```rust
+// numa action ou job da aplicação
+BoasVindasMail { name: user.name.clone() }.to_mail(&user.email)?.deliver_later(&mut tx).await?;
+```
 
 ### `rors server`
 

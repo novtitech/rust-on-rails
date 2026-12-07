@@ -168,6 +168,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M5.12, `rors generate mailer` ([ADR 0049](docs/decisoes/0049-generate-mailer.md)):
+  - `rors generate mailer <fatia> <email>… [--dry-run] [--json]`, numa fatia existente: o struct `<Email>Mail` com `#[derive(MailTemplate)]`, `SUBJECT` e `to_mail(to)` em `mailers.rs` (criado ou acrescentado, com os `use` que faltam), os templates `templates/<email>.txt` e `.html`, um teste que renderiza os dois e confere o escape do HTML e `pub mod mailers;` no `mod.rs` da fatia;
+  - nada é sobrescrito: e-mail ou template repetido recusa tudo; aviso quando o `src/lib.rs` não tem `.mailer()`;
+  - ferramenta MCP `generate` com `kind: "mailer"` (`slice` e `name`); o `AGENTS.md` gerado ensina o comando.
+
 - Marco M5.11, templates de e-mail ([ADR 0048](docs/decisoes/0048-templates-de-email.md)):
   - `#[derive(MailTemplate)]` (`rors::mailer`, também no `prelude`) com `#[mail(text = "templates/x.txt", html = "templates/x.html")]`: templates Askama relativos ao arquivo `.rs` do struct, com os campos como variáveis, conferidos na compilação; o texto é obrigatório e o HTML, opcional, sempre escapado (a extensão `.html` é exigida);
   - `Mail::with_template` põe os dois corpos; o trait `MailTemplate` (`render_text`, `render_html`) e o código novo `RORS-MAIL-005` para falha de renderização;
