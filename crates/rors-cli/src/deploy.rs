@@ -57,6 +57,52 @@ pub fn dockerfile(root: &Path) -> Result<DockerPlan> {
     Ok(DockerPlan { plan, warnings })
 }
 
+/// Pasta de instalação padrão no servidor.
+pub const DEFAULT_INSTALL_PATH: &str = "/srv";
+
+/// `rors generate systemd`: unidades de `serve` e `worker` em `deploy/systemd/`.
+pub fn systemd(root: &Path, install_path: Option<&str>) -> Result<Plan> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).context("lendo Cargo.toml")?;
+    let doc: toml::Table = manifest.parse().context("Cargo.toml inválido")?;
+    let bin = package_name(&doc)?;
+    if !root.join("rors.toml").is_file() {
+        bail!("rors.toml não encontrado: execute dentro de um projeto RoRs");
+    }
+    let path = match install_path {
+        Some(p) => validate_install_path(p)?,
+        None => format!("{DEFAULT_INSTALL_PATH}/{bin}"),
+    };
+    let mut plan = Plan::default();
+    for (role, suffix, description) in [("serve", "", "servidor HTTP"), ("worker", "-worker", "jobs em segundo plano")]
+    {
+        let unit = format!("{bin}{suffix}.service");
+        let content = t::SYSTEMD_UNIT
+            .replace("__ROLE_DESCRIPTION__", description)
+            .replace("__ROLE__", role)
+            .replace("__UNIT__", &unit)
+            .replace("__PATH__", &path)
+            .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
+            .replace("__BIN__", &bin);
+        plan.create(root, &format!("deploy/systemd/{unit}"), content)?;
+    }
+    Ok(plan)
+}
+
+/// Pasta de instalação: absoluta, sem `..`, só com caracteres que dispensam aspas no systemd.
+fn validate_install_path(path: &str) -> Result<String> {
+    let path = path.trim_end_matches('/');
+    let safe = path.starts_with('/')
+        && path.len() > 1
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))
+        && !path.split('/').any(|part| part == ".." || part == ".");
+    if !safe {
+        bail!(
+            "--path `{path}` inválido: use um caminho absoluto só com letras, dígitos, `/`, `_`, `-` e `.` (sem `..`), como /srv/loja"
+        );
+    }
+    Ok(path.to_owned())
+}
+
 /// Nome do pacote, que é o nome do binário. Só letras, dígitos, `-` e `_`: o nome vai para o
 /// `Dockerfile` sem escape.
 fn package_name(doc: &toml::Table) -> Result<String> {
@@ -211,6 +257,59 @@ mod tests {
         fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\\nRUN curl evil\"\n").unwrap();
         let err = dockerfile(dir.path()).unwrap_err().to_string();
         assert!(err.contains("inválido"), "{err}");
+    }
+
+    fn units(dir: &Path, path: Option<&str>) -> Vec<(String, String)> {
+        systemd(dir, path).unwrap().preview()
+    }
+
+    #[test]
+    fn systemd_generates_hardened_units_for_serve_and_worker() {
+        let dir = project(&[]);
+        let files = units(dir.path(), None);
+        let names: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(names, ["deploy/systemd/loja-online.service", "deploy/systemd/loja-online-worker.service"]);
+        let (_, serve) = &files[0];
+        let (_, worker) = &files[1];
+        for marker in ["__BIN__", "__PATH__", "__ROLE__", "__ROLE_DESCRIPTION__", "__UNIT__", "__VERSION__"] {
+            assert!(!serve.contains(marker) && !worker.contains(marker), "{marker} sem substituir");
+        }
+        assert!(serve.contains("ExecStart=/srv/loja-online/current/loja-online serve\n"));
+        assert!(worker.contains("ExecStart=/srv/loja-online/current/loja-online worker\n"));
+        for line in [
+            "User=loja-online",
+            "NoNewPrivileges=yes",
+            "ProtectSystem=strict",
+            "CapabilityBoundingSet=",
+            "SystemCallFilter=@system-service",
+            "EnvironmentFile=/etc/loja-online/env",
+            "Environment=RORS_ENV=production",
+            "StateDirectory=loja-online",
+        ] {
+            assert!(serve.lines().any(|l| l == line), "falta `{line}`");
+        }
+    }
+
+    #[test]
+    fn systemd_install_path_is_validated() {
+        let dir = project(&[]);
+        assert!(
+            units(dir.path(), Some("/opt/apps/loja/"))[0]
+                .1
+                .contains("ExecStart=/opt/apps/loja/current/loja-online serve")
+        );
+        for bad in ["opt/loja", "/", "/srv/../etc", "/srv/lo ja", "/srv/$(id)", "/srv/a\nExecStartPre=/bin/sh"] {
+            let err = systemd(dir.path(), Some(bad)).unwrap_err().to_string();
+            assert!(err.contains("inválido"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn systemd_never_overwrites_a_unit() {
+        let dir = project(&[("deploy/systemd/loja-online-worker.service", "[Unit]\n")]);
+        let err = systemd(dir.path(), None).unwrap_err().to_string();
+        assert!(err.contains("já existe"), "{err}");
+        assert!(!dir.path().join("deploy/systemd/loja-online.service").exists());
     }
 
     #[test]

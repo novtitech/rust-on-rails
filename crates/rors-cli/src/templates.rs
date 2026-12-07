@@ -321,6 +321,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Nova fatia | `rors generate slice <nome>` |
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
 | Build de release | `rors build`: `verify`, `npm run build` (com `web/`), `cargo build --release` e o pacote em `target/rors/<app>/` com `build-manifest.json` (SHA-256 de cada arquivo); `--docker` também gera a imagem |
+| Servidor Linux (systemd) | `rors generate systemd [--path /srv/<app>]`: unidades de `serve` e `worker` com hardening em `deploy/systemd/`; segredos em `/etc/<app>/env` (`0600`), nunca na unidade |
 | Imagem Docker | `rors generate dockerfile`: `Dockerfile` (distroless, sem root, `serve` por padrão; `db migrate` uma vez por release) e `.dockerignore`, sem sobrescrever |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |
@@ -597,3 +598,77 @@ public/build
 Dockerfile
 .dockerignore
 ";
+
+// --- `rors generate systemd` (ADR 0032). ---
+
+/// Unidade systemd de um papel do binário (`serve` ou `worker`), com hardening.
+pub const SYSTEMD_UNIT: &str = r#"# Gerado por `rors generate systemd` (RoRs __VERSION__). O arquivo é do projeto: edite à vontade.
+#
+# Instalação no servidor (como root):
+#   useradd --system --home-dir __PATH__ --shell /usr/sbin/nologin __BIN__
+#   install -d -o root -g root -m 0755 __PATH__/releases
+#   install -d -o root -g root -m 0750 /etc/__BIN__
+#   install -o root -g root -m 0600 /dev/null /etc/__BIN__/env   # RORS__DATABASE__URL=… e outros segredos
+#   # pacote do `rors build` em __PATH__/releases/<versão>; depois:
+#   ln -sfn __PATH__/releases/<versão> __PATH__/current
+#   cp __UNIT__ /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now __UNIT__
+#
+# Dados graváveis (como um banco SQLite) ficam em /var/lib/__BIN__ (StateDirectory):
+#   RORS__DATABASE__URL=sqlite:///var/lib/__BIN__/app.sqlite3?mode=rwc
+
+[Unit]
+Description=__BIN__ (__ROLE_DESCRIPTION__)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=__BIN__
+Group=__BIN__
+WorkingDirectory=__PATH__/current
+Environment=RORS_ENV=production
+Environment=RORS_ROOT=__PATH__/current
+# Porta abaixo de 1024 exige CAP_NET_BIND_SERVICE: prefira um proxy na frente (porta 3000 por padrão).
+EnvironmentFile=/etc/__BIN__/env
+ExecStart=__PATH__/current/__BIN__ __ROLE__
+Restart=on-failure
+RestartSec=2
+# SIGTERM inicia o desligamento gracioso; o prazo cobre server.shutdown_timeout (10 s por padrão).
+KillSignal=SIGTERM
+TimeoutStopSec=30
+LimitNOFILE=65536
+StateDirectory=__BIN__
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening: o processo só lê o sistema, não ganha privilégios e só usa as syscalls de serviço.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+"#;

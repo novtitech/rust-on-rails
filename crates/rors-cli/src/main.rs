@@ -212,6 +212,18 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Unidades systemd com hardening para `serve` e `worker` em deploy/systemd/
+    Systemd {
+        /// Pasta de instalação no servidor (padrão: /srv/<app>)
+        #[arg(long)]
+        path: Option<String>,
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Ainda não disponível: use `generate resource`
     Scaffold {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -782,6 +794,11 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             let next = "docker build -t <nome> . (veja os comandos no topo do Dockerfile)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Systemd { path, dry_run, json } => {
+            let plan = deploy::systemd(&root, path.as_deref())?;
+            let next = "copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
         GenerateCmd::Scaffold { args } => bail!(
             "o `generate scaffold` (com páginas e policy) ainda não está disponível.\n  \
