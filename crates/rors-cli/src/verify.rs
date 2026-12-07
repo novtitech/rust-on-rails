@@ -141,6 +141,16 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
     }
     steps.push(authz);
 
+    // Migrations (ADR 0043): risco que falha no deploy é falha; os outros, aviso.
+    if root.join("db/migrations").is_dir() {
+        let step = migrations_step(root);
+        failed |= step.status == "failed";
+        if !json {
+            print_step(&step);
+        }
+        steps.push(step);
+    }
+
     // Frontend do preset fullstack (ADR 0017): tipos gerados em dia e TypeScript compilando.
     if root.join("web/package.json").is_file() {
         for step in [contracts_step(root), web_step(root)] {
@@ -184,7 +194,7 @@ fn print_step(step: &Step) {
         _ => "⚠".to_owned(),
     };
     let reason = step.reason.as_deref().map(|r| format!(" {r}")).unwrap_or_default();
-    println!("  ▸ {:<10}{mark}{reason}", step.name);
+    println!("  ▸ {:<9} {mark}{reason}", step.name);
     if let Some(output) = &step.output {
         println!("{}\n", tail(output, 40));
     }
@@ -313,6 +323,40 @@ fn classify_authz(ok: bool, stdout: &str, stderr: &str, ci: bool) -> Outcome {
     }
 }
 
+/// `migrations`: `db lint --json`, sem consultar o banco.
+fn migrations_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["run", "--quiet", "--", "db", "lint", "--json"]);
+    let (status, reason, output) = match run_step(cmd) {
+        Ran::TimedOut(reason) | Ran::NotStarted(reason) => ("failed", Some(reason), None),
+        Ran::Done(ok, stdout, stderr) => classify_lint(ok, &stdout, &stderr),
+    };
+    Step { name: "migrations", status, seconds: rounded(start), reason, output }
+}
+
+/// Interpreta a saída de `db lint --json`; uma saída que não se entende nunca vira `passed`.
+fn classify_lint(ok: bool, stdout: &str, stderr: &str) -> Outcome {
+    let report = stdout
+        .find('{')
+        .and_then(|i| stdout.get(i..))
+        .and_then(|j| serde_json::Deserializer::from_str(j).into_iter::<serde_json::Value>().next())
+        .and_then(Result::ok);
+    let count = |name: &str| report.as_ref().and_then(|r| r.get(name)).and_then(serde_json::Value::as_u64);
+    let status = report.as_ref().and_then(|r| r.get("status")).and_then(|v| v.as_str());
+    match (ok, status, count("errors"), count("warnings")) {
+        (true, Some("ok"), Some(0), Some(0)) => ("passed", None, None),
+        (true, Some("ok"), Some(0), Some(n)) => {
+            ("warning", Some(format!("{n} aviso(s) de risco no deploy: rode `rors db lint`")), None)
+        }
+        (false, Some("failed"), Some(n), _) => {
+            ("failed", Some(format!("{n} erro(s) nas migrations (RORS-DB-021): rode `rors db lint`")), None)
+        }
+        (true, _, _, _) => ("warning", Some("saída de `db lint` não reconhecida".into()), None),
+        (false, _, _, _) => ("failed", None, Some(tail(&format!("{stdout}{stderr}"), 60))),
+    }
+}
+
 /// Interpreta a saída de `contracts --check --json`. Só o stdout é JSON (o stderr traz avisos
 /// do compilador); uma saída que não se entende nunca vira `passed`.
 fn classify_contracts(ok: bool, stdout: &str, stderr: &str) -> Outcome {
@@ -399,6 +443,26 @@ mod tests {
         assert_eq!(classify_contracts(true, "", "").0, "warning");
         assert_eq!(classify_contracts(true, "{\"status\": \"written\"}", "").0, "warning");
         assert_eq!(classify_contracts(false, "", "error[E0308]").0, "failed");
+    }
+
+    #[test]
+    fn migration_lint_errors_fail_warnings_warn_and_unknown_output_never_passes() {
+        let ok = "{\"status\": \"ok\", \"errors\": 0, \"warnings\": 0, \"findings\": []}";
+        assert_eq!(classify_lint(true, ok, ""), ("passed", None, None));
+        let warn = "{\"status\": \"ok\", \"errors\": 0, \"warnings\": 2}";
+        let (status, reason, _) = classify_lint(true, warn, "");
+        assert_eq!(
+            (status, reason.as_deref()),
+            ("warning", Some("2 aviso(s) de risco no deploy: rode `rors db lint`"))
+        );
+        let failed = "{\"status\": \"failed\", \"code\": \"RORS-DB-021\", \"errors\": 1, \"warnings\": 0}";
+        let (status, reason, _) = classify_lint(false, failed, "");
+        assert_eq!(status, "failed");
+        assert!(reason.unwrap().contains("RORS-DB-021"));
+        assert_eq!(classify_lint(true, "nada", "").0, "warning");
+        let (status, _, output) = classify_lint(false, "", "error[E0425]: não compila");
+        assert_eq!(status, "failed");
+        assert!(output.unwrap().contains("E0425"));
     }
 
     #[test]

@@ -59,6 +59,8 @@ Para renomear ou remover uma coluna em uso sem downtime:
 
 Remover coluna ou tabela com dados exige aprovação humana: pare e peça.
 
+`rors db lint` (também na etapa `migrations` do `rors verify`) aponta esses riscos sem consultar o banco: renomear ou apagar tabela ou coluna e criar índice numa tabela que já existia são aviso; uma definição que o `db migrate` recusaria é erro (`RORS-DB-021`). Depois da revisão humana, registre a decisão na migration com `m.allow(rors::record::Lint::DropColumn, "motivo")`; nunca acrescente um `allow` só para silenciar o aviso.
+
 ## 5. Pronto
 
 `rors verify` verde, `db/schema.rs` commitado junto com a migration.

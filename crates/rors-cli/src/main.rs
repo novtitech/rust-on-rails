@@ -358,6 +358,11 @@ enum DbCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Riscos das migrations para o deploy (NOT NULL sem padrão, rename, drop, índice); não usa o banco
+    Lint {
+        #[arg(long)]
+        json: bool,
+    },
     /// Regenera db/schema.rs a partir do banco (lido por `sql!` na compilação)
     Schema {
         /// Só confere se o arquivo está em dia (falha com RORS-DB-019 se não estiver)
@@ -465,6 +470,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         a.push("--json".into());
                     }
                     push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Lint { json } => {
+                    let mut a = vec!["db".to_owned(), "lint".to_owned()];
+                    if json {
+                        a.push("--json".into());
+                    }
                     a
                 }
                 DbCmd::Schema { check, json, env } => {
