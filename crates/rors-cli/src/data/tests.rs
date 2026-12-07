@@ -1182,3 +1182,84 @@ fn api_imports_ids_of_other_slices_and_tests_the_missing_reference() {
     assert!(test.contains("async fn the_v1_api_needs_an_existing_category()"), "{test}");
     assert!(!test.contains("are_created_read_updated_and_deleted"), "{test}");
 }
+
+#[test]
+fn mailer_plans_the_structs_templates_and_module_in_an_existing_slice() {
+    let tmp = project(Database::Sqlite);
+    crate::generate::slice(tmp.path(), "accounts").unwrap();
+    let MailerPlan { plan, warnings } =
+        mailer(tmp.path(), "accounts", &args(&["boas_vindas", "pedido_enviado"])).unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(".mailer()"), "{warnings:?}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(
+        paths,
+        [
+            "src/features/accounts/templates/boas_vindas.txt",
+            "src/features/accounts/templates/boas_vindas.html",
+            "src/features/accounts/templates/pedido_enviado.txt",
+            "src/features/accounts/templates/pedido_enviado.html",
+            "src/features/accounts/mailers.rs",
+            "src/features/accounts/mod.rs",
+        ]
+    );
+    let code = plan.content("src/features/accounts/mailers.rs").unwrap();
+    assert!(code.starts_with("//! E-mails da fatia"), "{code}");
+    assert!(code.contains("use rors::mailer::MailError;\nuse rors::prelude::*;\n"), "{code}");
+    for (email, ty, subject) in
+        [("boas_vindas", "BoasVindasMail", "Boas vindas"), ("pedido_enviado", "PedidoEnviadoMail", "Pedido enviado")]
+    {
+        assert!(
+            code.contains(&format!(
+                "#[mail(text = \"templates/{email}.txt\", html = \"templates/{email}.html\")]\npub struct {ty} {{"
+            )),
+            "{code}"
+        );
+        assert!(code.contains(&format!("pub const SUBJECT: &str = \"{subject}\";")), "{code}");
+        assert!(code.contains(&format!("mod {email}_tests {{")), "{code}");
+        assert!(plan.content(&format!("src/features/accounts/templates/{email}.txt")).unwrap().contains("{{ name }}"));
+    }
+    assert!(plan.content("src/features/accounts/mod.rs").unwrap().contains("pub mod mailers;"));
+}
+
+#[test]
+fn mailer_appends_to_an_existing_mailers_file_and_never_overwrites() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "accounts").unwrap();
+    fs::write(root.join("src/features/accounts/mailers.rs"), "//! Meus e-mails.\n\npub const X: u8 = 1;\n").unwrap();
+    let plan = mailer(root, "accounts", &args(&["boas_vindas"])).unwrap().plan;
+    let code = plan.content("src/features/accounts/mailers.rs").unwrap();
+    assert!(code.starts_with("//! Meus e-mails.\n"), "{code}");
+    assert!(code.contains("use rors::mailer::MailError;") && code.contains("use rors::prelude::*;"), "{code}");
+    assert!(code.contains("pub const X: u8 = 1;") && code.contains("pub struct BoasVindasMail {"), "{code}");
+    plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "src/features/accounts/mod.rs").matches("pub mod mailers;").count(), 1);
+
+    // de novo: o struct já existe
+    assert!(err(mailer(root, "accounts", &args(&["boas_vindas"]))).contains("`BoasVindasMail` já existe"));
+    // template solto com o nome de um e-mail novo
+    fs::write(root.join("src/features/accounts/templates/aviso.txt"), "meu").unwrap();
+    assert!(err(mailer(root, "accounts", &args(&["aviso"]))).contains("aviso.txt já existe"));
+    assert_eq!(read(root, "src/features/accounts/templates/aviso.txt"), "meu");
+    // com `.mailer()` no app, nenhum aviso
+    let lib = read(root, "src/lib.rs").replace("rors::App::builder()", "rors::App::builder().mailer()");
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    assert!(mailer(root, "accounts", &args(&["outro"])).unwrap().warnings.is_empty());
+}
+
+#[test]
+fn mailer_validates_the_slice_and_the_names() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(mailer(root, "accounts", &args(&["boas_vindas"]))).contains("rors generate slice accounts"));
+    crate::generate::slice(root, "accounts").unwrap();
+    assert!(err(mailer(root, "accounts", &[])).contains("ao menos um e-mail"));
+    assert!(err(mailer(root, "accounts", &args(&["BoasVindas"]))).contains("nome de e-mail inválido"));
+    assert!(err(mailer(root, "accounts", &args(&["../x"]))).contains("nome de e-mail inválido"));
+    assert!(err(mailer(root, "accounts", &args(&["match"]))).contains("reservado"));
+    assert!(err(mailer(root, "accounts", &args(&["a", "a"]))).contains("duas vezes"));
+    assert!(err(mailer(root, "Accounts", &args(&["a"]))).contains("nome de fatia inválido"));
+    let many: Vec<String> = (0..21).map(|i| format!("e{i}")).collect();
+    assert!(err(mailer(root, "accounts", &many)).contains("no máximo 20"));
+}

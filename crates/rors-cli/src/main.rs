@@ -221,6 +221,20 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// E-mails de uma fatia: struct com `#[derive(MailTemplate)]` em mailers.rs, templates de texto e HTML e teste
+    Mailer {
+        /// Fatia existente, como `accounts`
+        slice: String,
+        /// Nomes dos e-mails em snake_case, como `boas_vindas pedido_enviado`
+        #[arg(required = true)]
+        emails: Vec<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Dockerfile multi-stage (cargo-chef, distroless, sem root) e .dockerignore
     Dockerfile {
         /// Mostra o que seria criado, sem escrever
@@ -861,6 +875,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let data::AuthPlan { plan, warnings } = data::auth(&root, &krate, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Mailer { slice, emails, dry_run, json } => {
+            let data::MailerPlan { plan, warnings } = data::mailer(&root, &slice, &emails)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "escreva os templates e os campos de cada e-mail, e rode `rors verify`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Dockerfile { dry_run, json } => {
             let deploy::DockerPlan { plan, warnings } = deploy::dockerfile(&root)?;

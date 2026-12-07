@@ -206,15 +206,15 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) e de autenticação (`auth`, sem `name`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, sem `name`) e de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "api", "auth"] },
-                    "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`)" },
+                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "api", "auth", "mailer"] },
+                    "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
                     "version": { "type": "string", "description": "Só em `api`: versão no caminho, como `v1` (padrão)" },
@@ -581,6 +581,15 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             auth.plan
         }
         "migration" => data::migration(root, args.required_str("name")?, &fields, now)?,
+        "mailer" => {
+            if !fields.is_empty() || args.optional_str("version")?.is_some() {
+                return Err(ToolError::args("`mailer` não aceita `fields` nem `version`"));
+            }
+            let slice = slice.ok_or_else(|| ToolError::args("`mailer` exige `slice`: a fatia existente"))?;
+            let mailer = data::mailer(root, slice, &[args.required_str("name")?.to_owned()])?;
+            warnings = mailer.warnings;
+            mailer.plan
+        }
         "api" => {
             if !fields.is_empty() || slice.is_some() {
                 return Err(ToolError::args("`api` usa o Record existente: não aceita `fields` nem `slice`"));
@@ -608,7 +617,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api ou auth"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth ou mailer"
             )));
         }
     };
@@ -962,6 +971,34 @@ mod tests {
         let err =
             call(&read, "generate", &json!({ "kind": "api", "name": "Product", "fields": ["x:string"] })).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008");
+    }
+
+    #[test]
+    fn generate_mailer_simulates_one_email_in_an_existing_slice() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = crate::generate::NewProject {
+            name: "loja",
+            preset: "api",
+            rors_dep: crate::generate::rors_dependency(None, crate::generate::Database::Sqlite),
+            rors_dev_dep: crate::generate::rors_dev_dependency(None, crate::generate::Database::Sqlite),
+            database: crate::generate::Database::Sqlite,
+        };
+        crate::generate::new_project(dir.path(), &opts).unwrap();
+        crate::generate::slice(dir.path(), "accounts").unwrap();
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let sim =
+            call(&read, "generate", &json!({ "kind": "mailer", "slice": "accounts", "name": "boas_vindas" })).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        let code = changes.iter().find(|c| c["path"] == "src/features/accounts/mailers.rs").expect("mailers.rs");
+        assert!(code["content"].as_str().is_some_and(|t| t.contains("pub struct BoasVindasMail {")), "{code}");
+        assert!(sim["warnings"][0].as_str().is_some_and(|w| w.contains(".mailer()")), "{sim}");
+        assert!(!dir.path().join("src/features/accounts/mailers.rs").exists(), "nada gravado");
+        for bad in [
+            json!({ "kind": "mailer", "name": "boas_vindas" }),
+            json!({ "kind": "mailer", "slice": "accounts", "name": "x", "fields": ["a:string"] }),
+        ] {
+            assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008", "{bad}");
+        }
     }
 
     #[test]

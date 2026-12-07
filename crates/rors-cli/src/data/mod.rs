@@ -6,6 +6,7 @@
 mod api;
 mod auth;
 mod fields;
+mod mailer;
 mod render;
 mod scaffold;
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub use auth::{AuthPlan, auth};
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,
 };
+pub use mailer::{MailerPlan, mailer};
 pub use scaffold::{WARNING as SCAFFOLD_WARNING, scaffold};
 
 use crate::generate::Change;
