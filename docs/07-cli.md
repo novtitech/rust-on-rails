@@ -322,7 +322,7 @@ rors deploy production
 
 ## 7.5 Disponível hoje (M3.3)
 
-Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em banco, dados e IA. As decisões estão nas ADRs [0007](decisoes/0007-geradores-de-dados.md) (geradores), [0008](decisoes/0008-schema-e-sql-verificado.md) (`db/schema.rs`), [0009](decisoes/0009-servidor-mcp-do-projeto.md) (`rors mcp`) [0010](decisoes/0010-skills-essenciais.md) (skills) e [0011](decisoes/0011-memoria-versionada.md) (memória).
+Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em banco, dados, IA e jobs. As decisões estão nas ADRs [0007](decisoes/0007-geradores-de-dados.md) (geradores), [0008](decisoes/0008-schema-e-sql-verificado.md) (`db/schema.rs`), [0009](decisoes/0009-servidor-mcp-do-projeto.md) (`rors mcp`) [0010](decisoes/0010-skills-essenciais.md) (skills) e [0011](decisoes/0011-memoria-versionada.md) (memória) e [0022](decisoes/0022-jobs-no-banco.md) (jobs).
 
 ### `rors new` com banco
 
@@ -443,3 +443,30 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 
 4. Rode `rors db schema` uma vez para criar `db/schema.rs` (antes de declarar o módulo `schema`).
 5. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.
+
+### Jobs no binário da aplicação
+
+Com `.jobs()` em `App::builder()` e a tabela criada por `rors::jobs::create_jobs_table` numa migration ([ADR 0022](decisoes/0022-jobs-no-banco.md)), o binário da aplicação ganha:
+
+| Comando | Faz |
+|---------|-----|
+| `<app> worker` | processa as filas de `jobs.queues` até Ctrl+C ou SIGTERM; espera os jobs em andamento antes de sair |
+| `<app> jobs status [--json]` | jobs por fila: prontos, agendados (inclui os que esperam outra tentativa), rodando e falhos |
+| `<app> jobs failed [--json]` | os 50 jobs falhos mais recentes, com o último erro |
+| `<app> jobs retry <id>` | devolve um job falho à fila com as tentativas zeradas |
+| `<app> jobs discard <id>` | apaga um job falho |
+
+Com `jobs.worker_in_server = true`, o `serve` também roda um worker no mesmo processo. Sem `.jobs()`, esses comandos saem com `RORS-JOB-003`.
+
+```text
+$ ./hello jobs status
+FILA    PRONTOS  AGENDADOS   RODANDO  FALHOS
+audit         1          0         0       1
+$ ./hello jobs failed
+#2 RecordAudit (fila audit, 3 tentativas)
+  falha simulada
+$ ./hello jobs retry 2
+✔ job #2 de volta à fila
+```
+
+O `rors server` com worker embutido, o `--no-worker` e o painel em `/_rors` são planejados.

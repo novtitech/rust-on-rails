@@ -122,7 +122,6 @@ ecommerce/
 │   ├── development.toml
 │   ├── test.toml
 │   ├── production.toml
-│   ├── jobs.toml                   # filas, concorrência, cron
 │   ├── deploy.toml                 # alvos de `rors deploy`
 │   ├── credentials/
 │   │   ├── production.age          # segredos criptografados (versionado)

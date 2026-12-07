@@ -12,6 +12,8 @@ O RoRs separa três coisas que outros frameworks costumam misturar:
 
 Os três compartilham o **Transactional Outbox**: nada é publicado se a transação fizer rollback.
 
+> **Estado:** os jobs existem desde o M5.1 ([ADR 0022](decisoes/0022-jobs-no-banco.md)): `#[derive(Job)]`, a fila na tabela `rors_jobs`, `enqueue(&mut tx)` na transação da action, tentativas com espera exponencial, `worker` e `jobs …` no binário da aplicação. A entrega é "pelo menos uma vez": jobs precisam ser idempotentes. Eventos de domínio, o outbox e a mensageria com brokers são planejados para a 1.0.
+
 ```mermaid
 flowchart LR
     A[Action] -->|tx.emit| OB[(Outbox<br/>mesma transação)]

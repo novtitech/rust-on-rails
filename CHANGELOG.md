@@ -126,6 +126,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Marco M4.11, páginas de autenticação ([ADR 0020](docs/decisoes/0020-gerador-de-autenticacao.md), item 6):
   - em projetos com `web/src/rors/`, o `rors generate auth` gera `GET /session/new` e `GET /registration/new` (`AuthPageProps`), as páginas `accounts/SignIn` e `accounts/SignUp` com `useForm` e um teste das duas pelo Bridge; avisa para rodar `rors contracts`.
 
+- Marco M5.1, jobs em segundo plano com a fila no banco ([ADR 0022](docs/decisoes/0022-jobs-no-banco.md)):
+  - crate `rors-jobs`, reexportado em `rors::jobs` com as features `sqlite` e `postgres`: `#[derive(Job)]` (`#[job(name, queue, max_attempts)]`), `Perform`, `JobError`, `enqueue(&db | &mut tx)` e `enqueue_in(atraso, …)`, payload JSON de até 64 KiB;
+  - tabela `rors_jobs` criada por `rors::jobs::create_jobs_table` numa migration da aplicação; reserva atômica com `FOR UPDATE SKIP LOCKED` no PostgreSQL;
+  - tentativas com espera exponencial (até 1 h, com variação), prazo por execução, pânico como falha, retomada de jobs de um worker que caiu e jobs falhos guardados para inspeção;
+  - um job bloqueante que ignora o cancelamento mantém a reserva até parar, sem rodar em dobro; no desligamento, os jobs que passam de `jobs.shutdown_timeout` voltam à fila sem gastar a tentativa;
+  - seção `[jobs]` (`queues`, `concurrency`, `poll_interval`, `timeout`, `lock_timeout`, `worker_in_server`, `shutdown_timeout`) e `.jobs()` no `AppBuilder`; códigos `RORS-JOB-001` a `RORS-JOB-005`;
+  - no binário da aplicação: `worker`, `jobs status [--json]`, `jobs failed [--json]`, `jobs retry <id>`, `jobs discard <id>`, e o worker no `serve` com `jobs.worker_in_server`;
+  - porta `JobsAdmin` no `rors-core` e `TestApp::perform_jobs()`;
+  - `examples/hello`: `POST /auditoria` enfileira `RecordAudit`; testes no SQLite e, com `RORS_TEST_POSTGRES_URL`, no PostgreSQL.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
@@ -133,6 +143,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 ### Incompatível
 
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
+- `[jobs]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
 - `[frontend]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`), inclusive `ssr` e `islands`, que ainda não existem.
 - Toda aplicação passa a ter um limite de `300/min` por IP. Rotas com mais tráfego legítimo precisam de regras próprias em `[[security.rate_limit.rules]]`, e atrás de proxy é preciso declarar `security.rate_limit.trusted_proxies`.
 - `[security]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
@@ -145,6 +156,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `tower-http` ganha a feature `fs` (servir `/build/assets/`), que traz `http-range-header`, `mime_guess`, `unicase` e `tokio-util`.
 - `argon2` 0.6 (RustCrypto, MIT/Apache-2.0, feature `zeroize`) e `zeroize` 1 no novo `rors-auth`; trazem `blake2`, `password-hash`, `phc` e `base64ct`.
 - `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
+- O novo `rors-jobs` usa só dependências que o workspace já tinha (`linkme`, `serde`, `serde_json`, `thiserror`, `tokio`, `tracing`, `uuid`).
 
 ## [0.4.0] - 2026-12-06
 
