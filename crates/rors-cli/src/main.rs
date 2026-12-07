@@ -201,6 +201,16 @@ enum DbCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Regenera db/schema.rs a partir do banco (lido por `sql!` na compilação)
+    Schema {
+        /// Só confere se o arquivo está em dia (falha com RORS-DB-019 se não estiver)
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -274,6 +284,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 DbCmd::Status { json, env } => {
                     let mut a = vec!["db".to_owned(), "status".to_owned()];
+                    if json {
+                        a.push("--json".into());
+                    }
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Schema { check, json, env } => {
+                    let mut a = vec!["db".to_owned(), "schema".to_owned()];
+                    if check {
+                        a.push("--check".into());
+                    }
                     if json {
                         a.push("--json".into());
                     }

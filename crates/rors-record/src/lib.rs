@@ -32,6 +32,7 @@ mod db;
 mod error;
 pub mod migration;
 mod record;
+pub mod schema;
 
 use std::sync::Arc;
 
@@ -44,9 +45,10 @@ pub use migration::{
     Column, ColumnType, DefaultValue, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
 pub use record::{
-    BelongsTo, Changeset, Date, Executor, Expr, FieldType, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Operand, Order,
-    Paginated, ParseError, QueryOf, Record, References, Timestamp, TypedColumn, With, WithQuery,
+    BelongsTo, Changeset, Date, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Operand,
+    Order, Paginated, ParseError, QueryOf, Record, References, Sql, Timestamp, ToParam, TypedColumn, With, WithQuery,
 };
+pub use schema::{ColumnDef, Schema, SqlType, TableDef};
 /// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
 /// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.
 pub use sqlx;
@@ -97,6 +99,11 @@ pub mod __private {
     pub use crate::record::ops::*;
     pub use crate::record::validate::{self, Length};
     pub use crate::record::{Param, Row};
+    /// Itens usados pelo código gerado por `sql!`.
+    pub mod sql {
+        pub use crate::record::Sql;
+        pub use crate::record::{BindTo, bind, param, types};
+    }
     pub use rors_core::FieldErrors;
 }
 
@@ -128,5 +135,13 @@ impl DatabaseAdmin for Admin {
 
     fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
         Box::pin(async move { self.migrator.status().await.map_err(boxed) })
+    }
+
+    fn schema(&self) -> AdminFuture<'_, String> {
+        Box::pin(async move {
+            let db = self.migrator.db();
+            let schema = db.introspect().await.map_err(boxed)?;
+            Ok(schema.to_rust(db.dialect()))
+        })
     }
 }

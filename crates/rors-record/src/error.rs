@@ -123,6 +123,18 @@ pub enum DbError {
          simplifique-a (para uma lista de valores, use `eq_any`)"
     )]
     TooDeep { table: &'static str, max: u16 },
+
+    /// Falha ao gravar `db/schema.rs` depois de `db migrate`, `db rollback` ou `db schema`.
+    #[error("[RORS-DB-018] não foi possível gravar `{path}`: {source}; confira as permissões da pasta `db/`")]
+    SchemaWrite {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// `db/schema.rs` diverge do banco ou de um Record.
+    #[error("[RORS-DB-019] {0}")]
+    SchemaMismatch(String),
 }
 
 impl DbError {

@@ -381,6 +381,24 @@ fn columns_module(name: &LitStr) -> syn::Result<Ident> {
     Ok(ident)
 }
 
+/// `#[derive(Row)]`: lê cada campo da coluna de mesmo nome (resultado de `sql!`).
+pub(crate) fn expand_row(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let fields = named_fields(input, "Row")?;
+    let name = &input.ident;
+    let label = name.to_string();
+    let decode = fields.iter().map(|f| {
+        let (ident, column) = (f.ident, &f.column);
+        quote_spanned! {f.ty.span()=> #ident: row.get(#label, #column)? }
+    });
+    Ok(quote! {
+        impl ::rors::record::FromRow for #name {
+            fn __from_row(row: &::rors::__private::record::Row) -> ::core::result::Result<Self, ::rors::record::DbError> {
+                ::core::result::Result::Ok(Self { #(#decode),* })
+            }
+        }
+    })
+}
+
 pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut table: Option<LitStr> = None;
     let mut columns_name: Option<LitStr> = None;
@@ -547,6 +565,12 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     #(#keys,)*
                     _ => ::core::option::Option::None,
                 }
+            }
+        }
+
+        impl ::rors::record::FromRow for #name {
+            fn __from_row(row: &::rors::__private::record::Row) -> ::core::result::Result<Self, ::rors::record::DbError> {
+                <Self as ::rors::record::Record>::__decode(row)
             }
         }
 

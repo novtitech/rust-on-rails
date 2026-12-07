@@ -18,6 +18,20 @@ pub struct ListParams {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct StatsParams {
+    /// Só as categorias com pelo menos este número de filhas.
+    pub min_children: Option<u32>,
+}
+
+/// Linha do relatório de `/categories/stats`, lida de uma consulta `sql!` (nível 3).
+#[derive(Row, Debug, Serialize)]
+pub struct CategoryStats {
+    pub name: String,
+    pub slug: String,
+    pub children: i64,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PageParams {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
@@ -60,6 +74,26 @@ pub async fn list_categories(
         let (category, parent) = row.into_parts();
         CategoryWithParent { category, parent }
     })))
+}
+
+/// Quantas filhas cada categoria tem: um relatório com `JOIN` e `GROUP BY` em SQL livre,
+/// verificado contra `db/schema.rs` na compilação. `{min}` e `{limit}` viram parâmetros.
+#[action(GET "/categories/stats", name = "categories.stats")]
+pub async fn category_stats(ctx: Ctx, Query(params): Query<StatsParams>) -> Result<Json<Vec<CategoryStats>>> {
+    let min = i64::from(params.min_children.unwrap_or(0));
+    let limit = i64::from(page_size(&ctx));
+    let rows = sql!(
+        "SELECT c.name, c.slug, COUNT(s.id) AS children
+           FROM categories c
+           LEFT JOIN categories s ON s.parent_id = c.id
+          GROUP BY c.id, c.name, c.slug
+         HAVING COUNT(s.id) >= {min}
+          ORDER BY children DESC, c.name
+          LIMIT {limit}"
+    )
+    .fetch_all(&ctx.db())
+    .await?;
+    Ok(Json(rows))
 }
 
 #[action(GET "/categories/slug/{slug}", name = "categories.by_slug")]

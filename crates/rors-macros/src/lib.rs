@@ -4,6 +4,8 @@
 //! para que o usuário dependa só da crate fachada `rors`.
 
 mod record;
+mod schema;
+mod sql;
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
@@ -282,6 +284,68 @@ pub fn derive_record(input: TokenStream) -> TokenStream {
 pub fn derive_changeset(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     record::expand_changeset(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Struct de resultado de `sql!`: cada campo é lido da coluna de mesmo nome (ADR 0008).
+///
+/// Os tipos de campo são os mesmos dos Records (`String`, inteiros, `f64`, `bool`,
+/// `Timestamp`, `Date`, `Id<T>` e `Option<T>`). Uma coluna ausente ou de outro tipo falha na
+/// leitura com `RORS-DB-003`, com o struct e a coluna no contexto.
+///
+/// ```ignore
+/// #[derive(Row, Debug, Serialize)]
+/// pub struct CategoryCount { pub name: String, pub children: i64 }
+///
+/// let rows: Vec<CategoryCount> = sql!("SELECT c.name, COUNT(s.id) AS children FROM categories c
+///     LEFT JOIN categories s ON s.parent_id = c.id GROUP BY c.name").fetch_all(&ctx.db()).await?;
+/// ```
+#[proc_macro_derive(Row)]
+pub fn derive_row(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    record::expand_row(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Schema do banco, como gerado em `db/schema.rs` por `db migrate` (ADR 0008).
+///
+/// Expande para `pub const SCHEMA: rors::record::Schema`. Não escreva à mão: o arquivo é
+/// regenerado a partir do banco por `rors db migrate`, `rors db rollback` e `rors db schema`.
+///
+/// ```ignore
+/// rors::schema! {
+///     categories {
+///         id -> BigInt [primary_key],
+///         name -> Text [unique],
+///         parent_id -> BigInt [null, references categories(id)],
+///     }
+/// }
+/// ```
+#[proc_macro]
+pub fn schema(input: TokenStream) -> TokenStream {
+    schema::expand_schema(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// SQL livre verificado na compilação contra `db/schema.rs` (nível 3, ADR 0008).
+///
+/// - `{expressão}` vira parâmetro (`$n` no PostgreSQL, `?` no SQLite), nunca texto. O valor
+///   precisa ser de um tipo de campo, `&str` ou `&[u8]`; comparado ou gravado numa coluna, o
+///   tipo é conferido contra ela (`RORS-SQL-007`). `{{` e `}}` são chaves literais; dentro
+///   de uma string SQL, `{nome}` é erro (`RORS-SQL-006`), porque ali não seria parâmetro.
+/// - Aceita uma única instrução `SELECT`/`WITH`, `INSERT`, `UPDATE` ou `DELETE` (`RORS-SQL-003`).
+/// - Tabelas (`RORS-SQL-004`) e colunas (`RORS-SQL-005`) precisam existir no schema.
+/// - `sql!(unchecked: "…")` pula a validação contra o schema, mantendo os parâmetros e a
+///   regra de uma única instrução DML.
+///
+/// Devolve `rors::record::Sql`; execute com `fetch_all`, `fetch_one`, `fetch_optional`,
+/// `fetch_scalar` ou `execute`, passando `&db` ou `&mut tx`.
+///
+/// ```ignore
+/// let total: i64 = sql!("SELECT COUNT(*) FROM categories WHERE parent_id = {id}")
+///     .fetch_scalar(&ctx.db())
+///     .await?;
+/// ```
+#[proc_macro]
+pub fn sql(input: TokenStream) -> TokenStream {
+    sql::expand_sql(input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Mesmas regras de `rors_record::migration::parse_id`, aplicadas na compilação.

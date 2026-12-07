@@ -341,6 +341,7 @@ Comandos:
   db migrate                aplica as migrations pendentes
   db rollback [--steps N]   desfaz as N últimas migrations (padrão: 1)
   db status [--json]        estado de cada migration
+  db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
   help                      esta ajuda
 
 Opções globais:
@@ -353,17 +354,19 @@ struct Cli {
     positional: Vec<String>,
     json: bool,
     origin: bool,
+    check: bool,
     steps: Option<u32>,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
     let mut positional = Vec::new();
-    let (mut json, mut origin, mut steps) = (false, false, None);
+    let (mut json, mut origin, mut check, mut steps) = (false, false, false, None);
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => json = true,
             "--origin" => origin = true,
+            "--check" => check = true,
             "--steps" => {
                 let n: u32 = it
                     .next()
@@ -386,7 +389,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             other => positional.push(other.to_owned()),
         }
     }
-    Ok((builder, Cli { positional, json, origin, steps }))
+    Ok((builder, Cli { positional, json, origin, check, steps }))
 }
 
 /// Valor de configuração pronto para exibir, com segredos mascarados.
@@ -410,9 +413,10 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
         "migrate" => (admin.migrate().await, "aplicada"),
         "rollback" => (admin.rollback(cli.steps.unwrap_or(1)).await, "desfeita"),
         "status" => (admin.status().await, ""),
+        "schema" => return run_db_schema(app, admin.as_ref(), cli).await,
         other => {
             eprintln!(
-                "subcomando desconhecido `db {other}`; use `db migrate`, `db rollback` ou `db status`
+                "subcomando desconhecido `db {other}`; use `db migrate`, `db rollback`, `db status` ou `db schema`
 
 {HELP}"
             );
@@ -427,10 +431,23 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
         }
     };
 
+    // Depois de mudar o schema, `db/schema.rs` acompanha o banco (ADR 0008).
+    let schema = if action == "status" { Ok(None) } else { auto_dump_schema(app, admin.as_ref()).await };
+    let dumped = match &schema {
+        Ok(Some(SchemaFile::Written)) => Some(SCHEMA_PATH),
+        _ => None,
+    };
+
     if cli.json {
-        let report = serde_json::json!({ "command": action, "database": admin.describe(), "migrations": migrations });
+        let mut report =
+            serde_json::json!({ "command": action, "database": admin.describe(), "migrations": migrations });
+        if action != "status"
+            && let Some(map) = report.as_object_mut()
+        {
+            map.insert("schema".into(), serde_json::json!(dumped));
+        }
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-        return ExitCode::SUCCESS;
+        return schema_exit(schema);
     }
     println!("  banco: {}", admin.describe());
     match action {
@@ -456,7 +473,117 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
             println!("✔ {} migration(s) {verb}(s)", migrations.len());
         }
     }
+    if dumped.is_some() {
+        println!("  ▸ {SCHEMA_PATH} atualizado");
+    }
+    schema_exit(schema)
+}
+
+/// Caminho de `db/schema.rs`, relativo à raiz do projeto.
+const SCHEMA_PATH: &str = "db/schema.rs";
+
+/// Resultado de gravar `db/schema.rs`.
+#[derive(Debug, PartialEq, Eq)]
+enum SchemaFile {
+    Written,
+    Unchanged,
+}
+
+/// As migrations já foram aplicadas ou desfeitas: uma falha ao regravar `db/schema.rs` é
+/// aviso, não falha do comando (um pipeline de deploy não deve repetir nem desfazer a migração).
+fn schema_exit(result: Result<Option<SchemaFile>, String>) -> ExitCode {
+    if let Err(e) = result {
+        eprintln!("⚠ {e} (as migrations foram aplicadas; rode `db schema` para tentar de novo)");
+    }
     ExitCode::SUCCESS
+}
+
+/// Regenera `db/schema.rs` depois de `migrate`/`rollback` só no ambiente `development`, com
+/// `database.dump_schema` ligado e o código-fonte presente (`db/migrations/`). Migrar staging
+/// ou produção, mesmo a partir de um checkout, nunca sobrescreve o arquivo versionado.
+async fn auto_dump_schema(app: &App, admin: &dyn DatabaseAdmin) -> Result<Option<SchemaFile>, String> {
+    let config = app.ctx().config();
+    let root = config.root().to_path_buf();
+    if config.env() != "development"
+        || !config.framework().database.dump_schema
+        || !root.join("db").join("migrations").is_dir()
+    {
+        return Ok(None);
+    }
+    write_schema(root, admin).await.map(Some)
+}
+
+async fn write_schema(root: std::path::PathBuf, admin: &dyn DatabaseAdmin) -> Result<SchemaFile, String> {
+    let content = admin.schema().await.map_err(|e| e.to_string())?;
+    let path = root.join(SCHEMA_PATH);
+    tokio::task::spawn_blocking(move || {
+        if std::fs::read_to_string(&path).is_ok_and(|current| current == content) {
+            return Ok(SchemaFile::Unchanged);
+        }
+        let write = |path: &std::path::Path| {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(path, &content)
+        };
+        write(&path).map(|()| SchemaFile::Written).map_err(|e| {
+            format!("[RORS-DB-018] não foi possível gravar `{SCHEMA_PATH}`: {e}; confira as permissões da pasta `db/`")
+        })
+    })
+    .await
+    .map_err(|e| format!("[RORS-DB-018] falha ao gravar `{SCHEMA_PATH}`: {e}"))?
+}
+
+/// `db schema [--check]`: regenera `db/schema.rs` ou confere se está em dia.
+async fn run_db_schema(app: &App, admin: &dyn DatabaseAdmin, cli: &Cli) -> ExitCode {
+    let root = app.ctx().config().root().to_path_buf();
+    let outcome = if cli.check {
+        match admin.schema().await {
+            Ok(content) => {
+                let path = root.join(SCHEMA_PATH);
+                let current =
+                    tokio::task::spawn_blocking(move || std::fs::read_to_string(path).ok()).await.ok().flatten();
+                if current.as_deref() == Some(content.as_str()) {
+                    Ok("up_to_date")
+                } else {
+                    Err(format!(
+                        "[RORS-DB-019] `{SCHEMA_PATH}` {} em relação ao banco; rode `rors db migrate` (ou \
+                         `rors db schema`) e versione o arquivo",
+                        if current.is_some() { "está desatualizado" } else { "não existe" }
+                    ))
+                }
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    } else {
+        write_schema(root, admin).await.map(|f| if f == SchemaFile::Written { "written" } else { "unchanged" })
+    };
+    if cli.json {
+        let report = serde_json::json!({
+            "command": "schema",
+            "database": admin.describe(),
+            "path": SCHEMA_PATH,
+            "status": outcome.as_ref().map_or("error", |s| s),
+            "error": outcome.as_ref().err(),
+        });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        return if outcome.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    match outcome {
+        Ok(status) => {
+            let msg = match status {
+                "written" => "gravado",
+                "unchanged" => "já estava em dia",
+                _ => "em dia com o banco",
+            };
+            println!("✔ {SCHEMA_PATH} {msg} ({})", admin.describe());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("✗ {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Ponto de entrada do binário da aplicação: interpreta a linha de comando e executa.
@@ -604,5 +731,72 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             eprintln!("comando desconhecido: `{}`\n\n{HELP}", other.join(" "));
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rors_core::admin::{AdminFuture, MigrationInfo};
+
+    struct FakeAdmin;
+
+    impl DatabaseAdmin for FakeAdmin {
+        fn describe(&self) -> String {
+            "fake".into()
+        }
+        fn check(&self) -> AdminFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn migrate(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn rollback(&self, _steps: u32) -> AdminFuture<'_, Vec<MigrationInfo>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn schema(&self) -> AdminFuture<'_, String> {
+            Box::pin(async { Ok("rors::schema! {}\n".to_owned()) })
+        }
+    }
+
+    fn app(root: &std::path::Path, env: &str, vars: &[(&str, &str)]) -> App {
+        App::builder()
+            .root(root)
+            .env(env)
+            .env_vars(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn schema_is_dumped_only_in_development_with_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = dir.path().join(SCHEMA_PATH);
+
+        // sem db/migrations/ (binário de produção sem código-fonte): nada é escrito
+        let dumped = auto_dump_schema(&app(dir.path(), "development", &[]), &FakeAdmin).await.unwrap();
+        assert_eq!(dumped, None);
+
+        std::fs::create_dir_all(dir.path().join("db/migrations")).unwrap();
+        for env in ["test", "production", "staging"] {
+            let dumped = auto_dump_schema(&app(dir.path(), env, &[]), &FakeAdmin).await.unwrap();
+            assert_eq!(dumped, None, "{env} não sobrescreve o arquivo versionado");
+        }
+        let off = app(dir.path(), "development", &[("RORS__DATABASE__DUMP_SCHEMA", "false")]);
+        assert_eq!(auto_dump_schema(&off, &FakeAdmin).await.unwrap(), None);
+        assert!(!schema.exists());
+
+        let dev = app(dir.path(), "development", &[]);
+        assert_eq!(auto_dump_schema(&dev, &FakeAdmin).await.unwrap(), Some(SchemaFile::Written));
+        assert_eq!(std::fs::read_to_string(&schema).unwrap(), "rors::schema! {}\n");
+        assert_eq!(auto_dump_schema(&dev, &FakeAdmin).await.unwrap(), Some(SchemaFile::Unchanged));
+    }
+
+    #[test]
+    fn failing_to_rewrite_the_schema_does_not_fail_an_applied_migration() {
+        assert_eq!(schema_exit(Err("[RORS-DB-018] sem permissão".into())), ExitCode::SUCCESS);
     }
 }

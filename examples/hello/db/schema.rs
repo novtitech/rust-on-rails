@@ -1,0 +1,22 @@
+// GERADO por `db migrate` a partir do banco (sqlite). Não edite: rode `rors db schema`.
+// Lido por `sql!` na compilação; incluído como módulo, define `SCHEMA` (ADR 0008).
+rors::schema! {
+    categories {
+        id -> BigInt [primary_key],
+        name -> Text [unique],
+        slug -> Text [unique],
+        description -> Text [null],
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+        parent_id -> BigInt [null, references categories(id)],
+    }
+
+    products {
+        id -> BigInt [primary_key],
+        name -> Text,
+        slug -> Text [unique],
+        price_cents -> BigInt,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}

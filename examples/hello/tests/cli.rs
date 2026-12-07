@@ -21,6 +21,9 @@ fn hello(url: &str, args: &[&str]) -> Output {
     }
     cmd.env("RORS__DATABASE__URL", url)
         .env("RORS__DATABASE__POOL__ACQUIRE_TIMEOUT", "2s")
+        // A raiz é a do exemplo: regenerar o `db/schema.rs` versionado a partir de um banco
+        // temporário o alteraria no meio dos testes.
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
         .args(["--env", "test"])
         .args(args)
         .output()
@@ -71,6 +74,26 @@ fn db_commands_migrate_report_and_roll_back() {
         assert!(stdout(&out).contains(&format!("▸ desfeita {id}")), "{}", stdout(&out));
     }
     assert!(stdout(&hello(&url, &["db", "rollback"])).contains("nenhuma migration aplicada para desfazer"));
+}
+
+#[test]
+fn versioned_schema_matches_the_migrated_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+
+    let out = hello(&url, &["db", "schema", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "banco vazio não corresponde ao schema: {}", stdout(&out));
+    assert!(stderr(&out).contains("[RORS-DB-019]"), "{}", stderr(&out));
+
+    let out = hello(&url, &["db", "migrate", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("migrate --json é JSON");
+    assert_eq!(report["schema"], Value::Null, "com dump_schema = false nada é gravado");
+
+    let out = hello(&url, &["db", "schema", "--check", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("schema --json é JSON");
+    assert!(out.status.success(), "db/schema.rs desatualizado; rode `cargo run -p hello -- db schema`: {report}");
+    assert_eq!(report["status"], "up_to_date");
+    assert_eq!(report["path"], "db/schema.rs");
 }
 
 #[test]

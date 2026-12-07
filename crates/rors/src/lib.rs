@@ -19,7 +19,7 @@
 pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
 pub use rors_macros::action;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub use rors_macros::migration;
+pub use rors_macros::{migration, schema, sql};
 pub use rors_web::{
     ActionKind, App, AppBuilder, AppError, BootError, BootHookError, FieldErrors, HttpMethod, Json, Path, Query,
     RequestId, Result, RouteInfo, RouteTable, Validation, run, testing,
@@ -59,11 +59,12 @@ macro_rules! project_root {
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub mod record {
     pub use rors_core::admin::{DatabaseAdmin, MigrationInfo, MigrationState};
-    pub use rors_macros::{Changeset, Record};
+    pub use rors_macros::{Changeset, Record, Row};
     pub use rors_record::{
-        BelongsTo, Changeset, Column, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect, Executor, Expr,
-        FieldType, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Migration, Migrator, OnDelete, Operand, Order, Paginated,
-        ParseError, QueryOf, Record, References, TableBuilder, Timestamp, Tx, TypedColumn, With, WithQuery, sqlx,
+        BelongsTo, Changeset, Column, ColumnDef, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect,
+        Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Migration, Migrator, OnDelete,
+        Operand, Order, Paginated, ParseError, QueryOf, Record, References, Schema, Sql, SqlType, TableBuilder,
+        TableDef, Timestamp, ToParam, Tx, TypedColumn, With, WithQuery, sqlx,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -87,7 +88,10 @@ pub mod prelude {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
         migration,
-        record::{Changeset, CtxDbExt as _, DatabaseExt as _, Id, Migration, Paginated, QueryOf, Record, Timestamp},
+        record::{
+            Changeset, CtxDbExt as _, DatabaseExt as _, Id, Migration, Paginated, QueryOf, Record, Row, Timestamp,
+        },
+        sql,
     };
     pub use axum::http::StatusCode;
     pub use axum::response::{Html, IntoResponse, Redirect};

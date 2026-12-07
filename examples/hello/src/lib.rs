@@ -7,6 +7,10 @@
 #[path = "../db/migrations/mod.rs"]
 mod migrations;
 
+/// Schema do banco (`SCHEMA`), regenerado por `hello db migrate`; lido também por `sql!`.
+#[path = "../db/schema.rs"]
+pub mod schema;
+
 pub mod features;
 pub mod infra;
 pub mod shared;

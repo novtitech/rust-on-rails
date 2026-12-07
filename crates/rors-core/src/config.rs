@@ -149,7 +149,7 @@ pub enum LogFormat {
 /// Seção `[database]`: conexão com o banco de dados (ADR 0003).
 ///
 /// Sem `url`, a aplicação não tem banco. O `Debug` mascara a senha da URL.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DatabaseSection {
     /// URL de conexão (`postgres://usuario:senha@host/banco`, `sqlite://db/dev.sqlite3`).
@@ -157,7 +157,16 @@ pub struct DatabaseSection {
     pub url: String,
     /// Permite PostgreSQL remoto sem TLS verificado fora de `development`/`test`. **Inseguro.**
     pub allow_insecure_tls: bool,
+    /// Regenera `db/schema.rs` depois de `db migrate` e `db rollback` em `development`, quando
+    /// o projeto tem `db/migrations/` (ADR 0008).
+    pub dump_schema: bool,
     pub pool: PoolSection,
+}
+
+impl Default for DatabaseSection {
+    fn default() -> Self {
+        Self { url: String::new(), allow_insecure_tls: false, dump_schema: true, pool: PoolSection::default() }
+    }
 }
 
 impl DatabaseSection {
@@ -177,6 +186,7 @@ impl fmt::Debug for DatabaseSection {
         f.debug_struct("DatabaseSection")
             .field("url", &self.masked_url())
             .field("allow_insecure_tls", &self.allow_insecure_tls)
+            .field("dump_schema", &self.dump_schema)
             .field("pool", &self.pool)
             .finish()
     }
@@ -401,6 +411,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.3",
+    },
+    KeyDoc {
+        key: "database.dump_schema",
+        description: "Regenera `db/schema.rs` a partir do banco depois de `db migrate` e `db rollback` no ambiente `development`, quando o projeto tem `db/migrations/` (código-fonte presente). O arquivo é lido por `sql!` na compilação. `false` desliga; `db schema` continua disponível.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "database.pool.max_connections",
@@ -1030,6 +1048,15 @@ mod tests {
         assert!(!db.is_configured());
         assert_eq!(db.pool.max_connections, 10);
         assert_eq!(db.pool.acquire_timeout, HumanDuration::from_secs(3));
+        assert!(db.dump_schema, "db/schema.rs é regenerado por padrão");
+    }
+
+    #[test]
+    fn dump_schema_can_be_turned_off() {
+        let dir = project(&[("rors.toml", "[database]\ndump_schema = false\n")]);
+        assert!(!loader(&dir).load().unwrap().framework().database.dump_schema);
+        let cfg = loader(&dir).env_vars([("RORS__DATABASE__DUMP_SCHEMA", "true")]).load().unwrap();
+        assert!(cfg.framework().database.dump_schema);
     }
 
     #[test]

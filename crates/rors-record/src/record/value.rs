@@ -104,6 +104,17 @@ impl Row {
         })
     }
 
+    /// Nome da primeira coluna da linha (usado por `fetch_scalar`).
+    pub(crate) fn first_column(&self) -> Option<String> {
+        use sqlx::{Column as _, Row as _};
+        match &self.0 {
+            #[cfg(feature = "sqlite")]
+            RowInner::Sqlite(row) => row.columns().first().map(|c| c.name().to_owned()),
+            #[cfg(feature = "postgres")]
+            RowInner::Postgres(row) => row.columns().first().map(|c| c.name().to_owned()),
+        }
+    }
+
     fn is_null(&self, column: &str) -> Result<bool, sqlx::Error> {
         use sqlx::{Row as _, ValueRef as _};
         match &self.0 {

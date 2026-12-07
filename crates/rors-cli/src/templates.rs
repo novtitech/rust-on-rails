@@ -100,6 +100,10 @@ pub const LIB_RS_DB: &str = r#"//! Composição da aplicação __TITLE__.
 #[path = "../db/migrations/mod.rs"]
 mod migrations;
 
+/// Schema do banco (`SCHEMA`), regenerado por `rors db migrate`; lido também por `sql!`.
+#[path = "../db/schema.rs"]
+pub mod schema;
+
 pub mod features;
 
 use rors::record::DatabaseExt as _;
@@ -129,6 +133,13 @@ pub const MIGRATIONS_MOD_RS: &str = r#"//! Migrations de schema, embutidas no bi
 //! declarado abaixo, e registra uma função com `#[migration("AAAAMMDDhhmmss_nome")]`. Crie com
 //! `rors generate migration <Nome>`: um arquivo não declarado aqui não entra no binário.
 "#;
+
+/// `db/schema.rs` inicial (banco sem tabelas), igual ao que `db schema` gera.
+pub const SCHEMA_RS: &str =
+    "// GERADO por `db migrate` a partir do banco (__DIALECT__). Não edite: rode `rors db schema`.
+// Lido por `sql!` na compilação; incluído como módulo, define `SCHEMA` (ADR 0008).
+rors::schema! {}
+";
 
 pub const DEVELOPMENT_SQLITE: &str = r#"
 # Banco local de desenvolvimento (não é segredo). Fica aqui, e não em rors.toml, para que
@@ -288,6 +299,7 @@ pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`ror
 | Novo Record (tabela, changeset e teste) | `rors generate model Product name:string price_cents:integer` |
 | Recurso JSON completo (Record, 5 actions e teste HTTP) | `rors generate resource Product name:string price_cents:integer` |
 | Campos dos geradores | `nome:tipo[:null|uniq|index]`; tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary`, `references` (`category:references` liga a `Category`, que já precisa existir). Rode com `--dry-run` antes |
+| SQL livre verificado | `sql!(\"SELECT … WHERE id = {id}\").fetch_all(&ctx.db())`: valores só como `{expressão}`; tabelas e colunas conferidas contra `db/schema.rs` (regenerado por `rors db migrate`; `rors db schema --check` no CI). Crie a tabela e rode `db migrate` antes de consultá-la |
 | Produção | `RORS_ENV=production` e `RORS__DATABASE__URL`. Sem `RORS_ENV` o app roda em `development`, com o banco de desenvolvimento |
 ";
 

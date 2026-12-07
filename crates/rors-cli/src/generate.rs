@@ -187,6 +187,11 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     if opts.database != Database::None {
         files.push(("db/migrations/mod.rs", t::MIGRATIONS_MOD_RS));
     }
+    let schema_rs =
+        t::SCHEMA_RS.replace("__DIALECT__", if opts.database == Database::Postgres { "postgres" } else { "sqlite" });
+    if opts.database != Database::None {
+        files.push(("db/schema.rs", &schema_rs));
+    }
 
     let mut changes = Vec::new();
     for (rel, template) in files {
@@ -333,7 +338,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 17);
+        assert_eq!(changes.len(), 18);
+        let schema = fs::read_to_string(dir.join("db/schema.rs")).unwrap();
+        assert!(schema.contains("a partir do banco (sqlite)") && schema.ends_with("rors::schema! {}\n"), "{schema}");
+        assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains("#[path = \"../db/schema.rs\"]"));
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"loja\""));
         assert!(cargo.contains("rors = { path = \"C:/x/rors\", features = [\"sqlite\"] }"));
@@ -352,6 +360,7 @@ mod tests {
                 "__DB_ROWS__",
                 "__DB_LINES__",
                 "__RORS_DEV_DEP__",
+                "__DIALECT__",
             ] {
                 assert!(!content.contains(marker), "{marker} não substituído em {}", change.path.display());
             }

@@ -37,6 +37,7 @@ mod datetime;
 mod exec;
 mod id;
 mod query;
+mod raw;
 pub(crate) mod sql;
 pub mod validate;
 mod value;
@@ -48,6 +49,9 @@ pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::Executor;
 pub use id::Id;
 pub use query::{Expr, Operand, Order, Paginated, QueryOf, TypedColumn};
+#[doc(hidden)]
+pub use raw::{BindTo, bind, param, types};
+pub use raw::{FromRow, Sql, ToParam};
 pub use value::{FieldType, Param, Row};
 
 use crate::error::DbError;

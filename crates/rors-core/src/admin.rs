@@ -32,6 +32,13 @@ pub trait DatabaseAdmin: Send + Sync {
 
     /// Estado de todas as migrations conhecidas pelo código ou pelo banco.
     fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>>;
+
+    /// Conteúdo de `db/schema.rs` lido do banco atual (ADR 0008).
+    ///
+    /// A implementação padrão responde que a operação não é suportada.
+    fn schema(&self) -> AdminFuture<'_, String> {
+        Box::pin(async { Err("esta camada de dados não gera `db/schema.rs`".into()) })
+    }
 }
 
 impl fmt::Debug for dyn DatabaseAdmin {
