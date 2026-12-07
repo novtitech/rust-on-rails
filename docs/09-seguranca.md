@@ -38,7 +38,15 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 > - Recusas são `403` com `RORS-SEC-002`.
 > - Exceções ficam em `security.csrf.trusted_origins` e em `[[security.csrf.skip]]`, com `path` e `reason` obrigatórios. Hoje a isenção é por configuração, não por `#[csrf(skip)]`.
 >
-> Planejados: as camadas 3 e 4 (token e cookies, com as sessões) e o `RORS-SEC-001`.
+> **Estado (M4.7, [ADR 0018](decisoes/0018-sessoes-e-token-csrf.md)):** as camadas 3 e 4 também estão ligadas.
+> - O segredo do token fica no cookie `HttpOnly` `__Host-rors_csrf`, criado na primeira página.
+> - Cada página (`text/html` ou com `X-Inertia`) leva no cookie `XSRF-TOKEN` uma cópia mascarada, nova a cada vez, que o axios do Inertia devolve em `X-XSRF-TOKEN` (`X-CSRF-Token` também vale).
+> - `POST`, `PUT`, `PATCH` e `DELETE` que trazem o cookie da sessão ou o do segredo sem o token recebem `403` com `RORS-SEC-007`. Respostas JSON não ganham cookies.
+> - O login e o logout trocam o segredo.
+> - Os cookies levam `Secure`, `SameSite=Lax` e o prefixo `__Host-`. `security.session.secure = false` só vale em `development` e `test`.
+> - Desligar o token (`security.csrf.token = false`) fora desses ambientes exige `security.allow_insecure.csrf`.
+>
+> Planejados: o campo do token em formulários HTML e o `RORS-SEC-001`.
 
 ## 9.4 XSS
 
@@ -107,7 +115,7 @@ As respostas usam 429 com `Retry-After` e os headers `RateLimit-Policy` / `RateL
 
 ## 9.7 Autenticação: sessões, JWT, OAuth2 e OpenID Connect
 
-> **Estado (M4.3, [ADR 0014](decisoes/0014-senhas-argon2id.md)):** existem só as senhas, em `rors::auth` (crate `rors-auth`). Sessões, JWT, OAuth2/OIDC e `rors g auth` são planejados.
+> **Estado (M4.3, [ADR 0014](decisoes/0014-senhas-argon2id.md), e M4.7, [ADR 0018](decisoes/0018-sessoes-e-token-csrf.md)):** existem as senhas, em `rors::auth` (crate `rors-auth`), e as sessões de navegador (`rors::Session`, descritas abaixo). O armazenamento de sessões no banco, `Current<User>`, JWT, OAuth2/OIDC e `rors g auth` são planejados.
 > - **Hash:** Argon2id com os parâmetros de `[security.password]`, por padrão os da OWASP (`memory_kib = 19456`, `iterations = 2`, `parallelism = 1`). Fora de `development` e `test`, parâmetros abaixo do mínimo da OWASP impedem o boot (`RORS-SEC-006`).
 > - **Serviço:** `App::builder().passwords()` monta o `Passwords` uma vez no boot, e a action usa `ctx.passwords()` (`RORS-AUTH-004` sem o registro). As versões `*_async` calculam no máximo `max_concurrent` hashes ao mesmo tempo (padrão: número de CPUs).
 > - **Verificação:** em tempo constante, com `Verification::ValidNeedsRehash` quando o hash usa outros parâmetros ou formato, e `verify_unknown_user` para que o tempo de resposta não revele contas existentes. Um hash guardado com custo acima de 4 vezes o atual, ou `argon2d`, é recusado sem cálculo.
@@ -133,6 +141,21 @@ As respostas usam 429 com `Retry-After` e os headers `RateLimit-Policy` / `RateL
 ### Sessões (padrão para aplicações web)
 
 O token da sessão é opaco, aleatório (256 bits) e guardado em cookie `__Host-` criptografado. A sessão fica em uma tabela, o que permite listar dispositivos, revogar sessões e invalidar todas após a troca de senha. A rotação acontece no login e na elevação de privilégio (MFA).
+
+> **Estado (M4.7, [ADR 0018](decisoes/0018-sessoes-e-token-csrf.md)):**
+> - **Cookie:** guarda o token em texto, sem criptografia, porque o token não carrega dados. O armazenamento guarda só o SHA-256 dele.
+> - **Armazenamento:** o padrão é em memória (`MemoryStore`, até `security.session.max_memory_sessions`). Outro entra com `.provide::<dyn rors::session::SessionStore>(..)`. A tabela no banco é planejada.
+> - **Ciclo de vida:** a sessão nasce quando a action grava algo. `login` troca o token (fixação de sessão), e `revoke_subject` encerra todas as sessões de alguém. Expira por `security.session.idle_timeout` (padrão `12h`) e `max_age` (padrão `7d`).
+> - **Falhas:** um armazenamento com erro responde `503` (`RORS-AUTH-005`). Valores acima de 4 KiB são recusados (`RORS-AUTH-007`). Respostas que gravam a sessão ou o segredo do CSRF levam `Cache-Control: no-store`.
+>
+> ```rust
+> #[action(POST "/login", name = "sessions.create")]
+> pub async fn create(session: Session, ctx: Ctx, Json(form): Json<LoginForm>) -> Result<StatusCode> {
+>     // confira a senha com ctx.passwords() (verify_unknown_user quando o e-mail não existe)
+>     session.login(user_id.to_string())?;
+>     Ok(StatusCode::NO_CONTENT)
+> }
+> ```
 
 ### JWT: uso consciente
 

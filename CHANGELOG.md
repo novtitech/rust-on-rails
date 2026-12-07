@@ -95,8 +95,18 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - skill `rors-page` embutida.
   - `rors new` sem `--preset` passa a criar `web/`; para um projeto sem frontend, use `--preset api`.
 
+- Marco M4.7, sessões e token contra CSRF ([ADR 0018](docs/decisoes/0018-sessoes-e-token-csrf.md)):
+  - `rors::Session` (extrator, no prelude): `subject`, `is_authenticated`, `get`, `insert`, `remove`, `login` (troca o token e o segredo do CSRF), `logout` e `revoke_subject`;
+  - token opaco de 256 bits no cookie `__Host-rors_session` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`); o armazenamento guarda só o SHA-256; expiração por `idle_timeout` e `max_age`;
+  - `rors::session::SessionStore` (`load`, `create`, `update` só se existir, `delete`, `delete_subject`) com `MemoryStore` por padrão (limite `max_memory_sessions`, que descarta expiradas e anônimas primeiro); outro armazenamento com `.provide::<dyn SessionStore>(..)`;
+  - valores da sessão até 4 KiB; respostas que gravam a sessão ou o segredo do CSRF levam `Cache-Control: no-store`, e as que leem a sessão, `Vary: Cookie`;
+  - camadas 3 e 4 do CSRF: segredo no cookie `__Host-rors_csrf`, token mascarado (novo a cada página) no cookie `XSRF-TOKEN`, exigido em `X-XSRF-TOKEN` ou `X-CSRF-Token` nas requisições que mudam estado e trazem os cookies da aplicação;
+  - seção `[security.session]` (`cookie_name`, `secure`, `same_site`, `idle_timeout`, `max_age`, `max_memory_sessions`) e chaves `security.csrf.token`, `cookie_name` e `secret_cookie_name`;
+  - códigos novos `RORS-SEC-007` e `RORS-AUTH-005` a `RORS-AUTH-007`; `TestResponse::cookie`; `examples/hello` ganha a fatia `account` e `tests/sessions.rs`.
+
 ### Incompatível
 
+- Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
 - `[frontend]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`), inclusive `ssr` e `islands`, que ainda não existem.
 - Toda aplicação passa a ter um limite de `300/min` por IP. Rotas com mais tráfego legítimo precisam de regras próprias em `[[security.rate_limit.rules]]`, e atrás de proxy é preciso declarar `security.rate_limit.trusted_proxies`.
 - `[security]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
