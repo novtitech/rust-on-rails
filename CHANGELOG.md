@@ -81,6 +81,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - as páginas acrescentam `X-Inertia` ao `Vary` e, sem `Cache-Control` da action, levam `private, no-cache`;
   - códigos novos `RORS-VIEW-001` a `RORS-VIEW-004`; `examples/hello` ganha `GET /painel` e `tests/bridge.rs`.
 
+- Marco M4.5, contratos TypeScript ([ADR 0016](docs/decisoes/0016-contratos-typescript.md)):
+  - crate novo `rors-contract`; `#[derive(Contract)]` (em `rors::Contract` e no prelude) declara o tipo em `contracts.ts` como o serde o escreve em JSON: `rename_all`, `rename`, `skip`, `skip_serializing`, `skip_serializing_if` (campo opcional) e `transparent`, `///` como JSDoc e `#[contract(rename = "Nome")]`; outras opções do serde que mudam o JSON são erro de compilação;
+  - `TsType` para os tipos da biblioteca padrão (floats como `number | null`, porque `NaN` vira `null`) e para `Id`, `Timestamp`, `Date` e `Paginated`; campo sem tipo TypeScript não compila;
+  - `routes.ts`: uma função por action, agrupada pelo nome (`routes.products.show({ id })`), com parâmetros tipados e codificados (`.` e `..` são recusados), que devolve `{ url, method }`;
+  - `rors contracts [--check] [--json]` (e `contracts` no binário da aplicação) grava ou confere os arquivos em `frontend.generated_dir` (padrão `web/src/generated`); `App::typescript()` devolve os arquivos sem gravar;
+  - códigos novos `RORS-CONTRACT-001` a `RORS-CONTRACT-005`.
+
 ### Incompatível
 
 - `[frontend]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`), inclusive `ssr` e `islands`, que ainda não existem.

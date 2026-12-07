@@ -280,6 +280,7 @@ app = "ecommerce-staging"
 
 ```bash
 rors routes -g products                  # filtra rotas
+rors contracts [--check]                 # contracts.ts e routes.ts em web/src/generated (ADR 0016)
 rors explain action products.create      # rota, middlewares, policy, código expandido
 rors explain model Product               # colunas, associações, índices, SQL das queries comuns
 rors check boundaries                    # verifica as regras de fronteira entre fatias

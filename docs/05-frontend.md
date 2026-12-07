@@ -22,7 +22,8 @@ O Bridge é um protocolo de **SPA dirigida pelo servidor**: o roteamento e os da
 > - **Protocolo:** versão dos assets (`409` com `X-Inertia-Location`), recargas parciais (`X-Inertia-Partial-Data`/`-Except`) e `302` → `303` depois de `PUT`, `PATCH` e `DELETE`.
 > - **Assets:** vêm do servidor de desenvolvimento do Vite (`frontend.dev_server`, só em `development` e `test`) ou do manifest do `vite build`; só `<build_dir>/assets/` é pública, em `/build/assets/`. Todo script leva o nonce da CSP.
 > - **Configuração:** `[frontend]` com `kind = "react"`.
-> - **Planejados:** `#[derive(Contract)]` com `contracts.ts` e `routes.ts` (M4.5); `web/` no `rors new`, `@rors/react` e a skill `rors-page` (M4.6); SSR, props adiadas e preguiçosas e props compartilhadas. Por enquanto a `Page` não tem o parâmetro de tipo `Page<T>` dos exemplos abaixo, e os erros de validação continuam em problem+json (`422`).
+> - **Contratos (M4.5, [ADR 0016](decisoes/0016-contratos-typescript.md)):** `#[derive(Contract)]` declara o tipo em `contracts.ts`, seguindo o JSON do serde (`rename_all`, `rename`, `skip`, `skip_serializing_if`), e `routes.ts` traz uma função por action (`routes.products.show({ id })` → `{ url, method }`). `rors contracts [--check]` grava ou confere os dois arquivos em `frontend.generated_dir`. Genéricos, `flatten` e enums com dados ainda não são aceitos (`RORS-CONTRACT-005`), e `channels.ts`, `i18n.ts` e `api-client.ts` são planejados.
+> - **Planejados:** `web/` no `rors new`, `@rors/react` e a skill `rors-page` (M4.6); SSR, props adiadas e preguiçosas e props compartilhadas. Por enquanto a `Page` não tem o parâmetro de tipo `Page<T>` dos exemplos abaixo, e os erros de validação continuam em problem+json (`422`).
 
 ### Como funciona
 
