@@ -159,6 +159,10 @@ catalog! {
         "Use pelo menos o padrão (`[security.password] memory_kib = 19456`, `iterations = 2`) ou outra combinação da OWASP (memória ≥ 7168 KiB e memória × iterações ≥ 35840). Parâmetros baixos só em `config/test.toml`, para testes rápidos.";
     "RORS-SEC-007", "docs/09-seguranca.md", "Token contra CSRF ausente ou inválido numa requisição que muda estado e traz os cookies da aplicação (`403`).",
         "Envie o valor do cookie `XSRF-TOKEN` no cabeçalho `X-XSRF-TOKEN` (o axios do Inertia faz isso sozinho) ou em `X-CSRF-Token`. O cookie é criado na primeira página HTML; recarregue a página se ele expirou. Webhooks entre servidores ficam em `[[security.csrf.skip]]`.";
+    "RORS-SEC-020", "docs/09-seguranca.md", "Action de comando sem autorização (`check authz`): o corpo não aplica `authorize!(..)?;` e ela não declarou `skip_authz`.",
+        "Aplique `authorize!(sua_policy(..))?;` no corpo da action; se ela não decide acesso a dados de terceiros (login, cadastro, contato), declare `#[action(POST \"/caminho\", skip_authz = \"motivo\")]`.";
+    "RORS-SEC-021", "docs/09-seguranca.md", "Acesso negado por uma policy (`403`).",
+        "A policy chamada por `authorize!` negou o acesso; o motivo está no log (alvo `rors.policy`). Confira quem está logado e a regra da policy.";
     "RORS-SQL-001", "docs/04-camada-de-dados.md", "`db/schema.rs` ausente, ilegível ou inválido (compilação do `sql!`).",
         "Rode `rors db migrate` (ou `rors db schema`); não edite o arquivo à mão.";
     "RORS-SQL-002", "docs/04-camada-de-dados.md", "SQL que o parser do `sql!` não entende.",

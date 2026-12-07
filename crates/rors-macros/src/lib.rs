@@ -11,7 +11,7 @@ mod sql;
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
-use quote::{format_ident, quote};
+use quote::{ToTokens as _, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{DeriveInput, Ident, ItemFn, LitStr, Token, parse_macro_input};
 
@@ -21,6 +21,9 @@ struct ActionArgs {
     method: Ident,
     path: LitStr,
     name: Option<LitStr>,
+    /// `skip_authz = "motivo"`: a action não decide acesso a dados de terceiros
+    /// (`rors check authz`).
+    skip_authz: Option<LitStr>,
 }
 
 impl Parse for ActionArgs {
@@ -52,12 +55,20 @@ impl Parse for ActionArgs {
         }
 
         let mut name = None;
+        let mut skip_authz = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
                 break;
             }
             let key: Ident = input.parse()?;
+            if key == "public" {
+                return Err(syn::Error::new(
+                    key.span(),
+                    "`public` não existe; para uma action que não decide acesso a dados de terceiros, \
+                     use `skip_authz = \"motivo\"` (ex.: `skip_authz = \"login\"`)",
+                ));
+            }
             input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
                 "name" => {
@@ -67,15 +78,30 @@ impl Parse for ActionArgs {
                     }
                     name = Some(lit);
                 }
+                "skip_authz" => {
+                    let lit: LitStr = input.parse()?;
+                    let reason = lit.value();
+                    if reason.trim().is_empty() || reason.len() > 200 || reason.chars().any(char::is_control) {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "`skip_authz` precisa de um motivo de 1 a 200 caracteres (ex.: \"login\", \"própria conta\")",
+                        ));
+                    }
+                    if skip_authz.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), "`skip_authz` repetido"));
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
-                        format!("argumento desconhecido `{other}`; aceitos nesta versão: name"),
+                        format!(
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\" e skip_authz = \"motivo\""
+                        ),
                     ));
                 }
             }
         }
-        Ok(Self { method, path, name })
+        Ok(Self { method, path, name, skip_authz })
     }
 }
 
@@ -92,6 +118,13 @@ impl Parse for ActionArgs {
 ///
 /// A rota é registrada automaticamente em tempo de link: não é preciso listá-la em lugar
 /// nenhum. Sem `name`, o nome da rota é o nome da função.
+///
+/// Autorização (`rors check authz`, ADR 0025): a action cujo corpo tem a instrução
+/// `authorize!(..)?;` é marcada como autorizada; qualquer outro uso de `authorize!` no corpo
+/// (sem `?`, dentro de closure, como valor) é erro de compilação.
+/// `#[action(POST "/session", skip_authz = "login")]` declara, com o motivo, que ela não decide
+/// acesso a dados de terceiros. As demais actions de comando são listadas pelo
+/// `rors check authz`.
 #[proc_macro_attribute]
 pub fn action(args: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as ActionArgs);
@@ -120,6 +153,26 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
     let routing_fn = Ident::new(&method_upper.to_ascii_lowercase(), args.method.span());
     let static_name = format_ident!("__RORS_ACTION_{}", fn_name.to_string().to_ascii_uppercase());
     let route_fn = Ident::new("__rors_route", Span::mixed_site());
+    let mentions = count_authorize_tokens(func.block.to_token_stream());
+    let statements = count_authorize_statements(&func.block);
+    if mentions > statements {
+        return Err(syn::Error::new(
+            fn_name.span(),
+            "use `authorize!(..)?;` como instrução no corpo da action (fora de closures e funções \
+             internas): o `rors check authz` só considera autorizada a decisão que é aplicada com `?`",
+        ));
+    }
+    let (authz, skip_reason) = match (&args.skip_authz, statements) {
+        (Some(reason), 0) => (quote!(Skipped), quote!(::core::option::Option::Some(#reason))),
+        (Some(reason), _) => {
+            return Err(syn::Error::new(
+                reason.span(),
+                "a action tem `skip_authz` e também chama `authorize!`: escolha um (tire `skip_authz` se ela decide acesso)",
+            ));
+        }
+        (None, 0) => (quote!(Unchecked), quote!(::core::option::Option::None)),
+        (None, _) => (quote!(Authorized), quote!(::core::option::Option::None)),
+    };
 
     Ok(quote! {
         #func
@@ -135,6 +188,8 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             handler: ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#fn_name)),
             file: ::core::file!(),
             line: ::core::line!(),
+            authz: ::rors::__private::Authz::#authz,
+            skip_authz: #skip_reason,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
                     ::rors::__private::axum::routing::#routing_fn(#fn_name)
@@ -143,6 +198,67 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             },
         };
     })
+}
+
+/// Quantas vezes os tokens chamam uma macro de nome `authorize` (`authorize!`,
+/// `rors::authorize!`, `outro::authorize!`).
+fn count_authorize_tokens(tokens: proc_macro2::TokenStream) -> usize {
+    use proc_macro2::TokenTree;
+    let mut count = 0;
+    let mut previous_was_authorize = false;
+    for tree in tokens {
+        match tree {
+            TokenTree::Ident(ident) => previous_was_authorize = ident == "authorize",
+            // `authorize != x` tem `!` colado ao `=` (`Spacing::Joint`); a macro, não.
+            TokenTree::Punct(punct)
+                if punct.as_char() == '!'
+                    && punct.spacing() == proc_macro2::Spacing::Alone
+                    && previous_was_authorize =>
+            {
+                count += 1;
+                previous_was_authorize = false;
+            }
+            TokenTree::Group(group) => {
+                count += count_authorize_tokens(group.stream());
+                previous_was_authorize = false;
+            }
+            _ => previous_was_authorize = false,
+        }
+    }
+    count
+}
+
+/// Quantas instruções `authorize!(..)?;` (ou `rors::authorize!(..)?;`) o bloco tem, também
+/// dentro de blocos, `if`/`else` e braços de `match`; closures e funções internas não contam.
+fn count_authorize_statements(block: &syn::Block) -> usize {
+    block.stmts.iter().map(count_in_stmt).sum()
+}
+
+fn count_in_stmt(stmt: &syn::Stmt) -> usize {
+    match stmt {
+        syn::Stmt::Expr(syn::Expr::Try(t), Some(_)) if is_authorize_call(&t.expr) => 1,
+        syn::Stmt::Expr(expr, _) => count_in_expr(expr),
+        _ => 0,
+    }
+}
+
+fn count_in_expr(expr: &syn::Expr) -> usize {
+    match expr {
+        syn::Expr::Block(b) => count_authorize_statements(&b.block),
+        syn::Expr::If(i) => {
+            count_authorize_statements(&i.then_branch) + i.else_branch.as_ref().map_or(0, |(_, e)| count_in_expr(e))
+        }
+        syn::Expr::Match(m) => m.arms.iter().map(|arm| count_in_expr(&arm.body)).sum(),
+        _ => 0,
+    }
+}
+
+fn is_authorize_call(expr: &syn::Expr) -> bool {
+    let syn::Expr::Macro(m) = expr else {
+        return false;
+    };
+    let names: Vec<String> = m.mac.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    matches!(names.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["authorize"] | ["rors", "authorize"])
 }
 
 /// Registra uma migration de schema, descoberta em tempo de link (sem lista para editar).
@@ -431,5 +547,154 @@ mod migration_id_tests {
         for bad in ["x", "2026120512000_x", "20261305120000_x", "20261205120060_x", "20261205120000_X"] {
             assert!(parse_migration_id(bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use quote::quote;
+
+    use super::{ActionArgs, expand_action};
+
+    fn expand(args: proc_macro2::TokenStream, body: proc_macro2::TokenStream) -> Result<String, String> {
+        let args: ActionArgs = syn::parse2(args).map_err(|e| e.to_string())?;
+        let func: syn::ItemFn = syn::parse2(quote!(async fn act() -> Result<u8> #body)).map_err(|e| e.to_string())?;
+        expand_action(args, func).map(|t| t.to_string()).map_err(|e| e.to_string())
+    }
+
+    fn authz(body: proc_macro2::TokenStream) -> Result<String, String> {
+        expand(quote!(POST "/x"), body).map(|out| {
+            ["Authorized", "Skipped", "Unchecked"]
+                .into_iter()
+                .find(|v| out.contains(&format!("Authz :: {v}")))
+                .unwrap_or("?")
+                .to_owned()
+        })
+    }
+
+    #[test]
+    fn only_authorize_applied_with_question_mark_counts() {
+        assert_eq!(
+            authz(quote!({
+                authorize!(p::delete(&s))?;
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                rors::authorize!(ok)?;
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                if x {
+                    authorize!(a)?;
+                } else {
+                    authorize!(b)?;
+                }
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                match x {
+                    _ => {
+                        authorize!(a)?;
+                    }
+                }
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                let authorize = 1;
+                authorize != 2;
+                Ok(1)
+            }))
+            .unwrap(),
+            "Unchecked"
+        );
+        assert_eq!(
+            authz(quote!({
+                let s = "authorize!(x)";
+                Ok(1)
+            }))
+            .unwrap(),
+            "Unchecked"
+        );
+    }
+
+    #[test]
+    fn authorize_that_is_not_applied_is_a_compile_error() {
+        for body in [
+            quote!({
+                let _ = authorize!(p::delete(&s));
+                Ok(1)
+            }),
+            quote!({
+                authorize!(x).ok();
+                Ok(1)
+            }),
+            quote!({
+                let check = || authorize!(x);
+                Ok(1)
+            }),
+            quote!({
+                let check = || {
+                    authorize!(x)?;
+                    Ok(())
+                };
+                Ok(1)
+            }),
+            quote!({
+                fn inner() -> Result<()> {
+                    authorize!(x)?;
+                    Ok(())
+                }
+                Ok(1)
+            }),
+            quote!({
+                outro::authorize!(x)?;
+                Ok(1)
+            }),
+            quote!({ authorize!(x) }),
+        ] {
+            let err = authz(body.clone()).unwrap_err();
+            assert!(err.contains("como instrução"), "{body}: {err}");
+        }
+    }
+
+    #[test]
+    fn skip_authz_needs_a_reason_and_excludes_authorize() {
+        let out = expand(quote!(POST "/x", name = "x.create", skip_authz = "login"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("Authz :: Skipped") && out.contains("\"login\""), "{out}");
+        let err = expand(
+            quote!(POST "/x", skip_authz = "login"),
+            quote!({
+                authorize!(true)?;
+                Ok(1)
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("escolha um"), "{err}");
+        for args in [
+            quote!(POST "/x", skip_authz = ""),
+            quote!(POST "/x", skip_authz = "a", skip_authz = "b"),
+            quote!(POST "/x", public),
+            quote!(POST "/x", skip_authz),
+        ] {
+            assert!(expand(args.clone(), quote!({ Ok(1) })).is_err(), "{args}");
+        }
+        let err = expand(quote!(POST "/x", public), quote!({ Ok(1) })).unwrap_err();
+        assert!(err.contains("skip_authz"), "{err}");
     }
 }

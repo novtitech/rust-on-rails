@@ -61,7 +61,7 @@ impl std::fmt::Debug for ResetForm {
 }
 
 /// Pede o link de redefinição. Responde `202` mesmo sem conta para o e-mail.
-#[action(POST "/password/reset", name = "accounts.request_password_reset")]
+#[action(POST "/password/reset", name = "accounts.request_password_reset", skip_authz = "redefinição de senha")]
 pub async fn request_password_reset(
     ctx: Ctx,
     Json(form): Json<ResetRequest>,
@@ -75,7 +75,7 @@ pub async fn request_password_reset(
 }
 
 /// Troca a senha com o token do link e encerra todas as sessões da conta.
-#[action(PUT "/password/reset", name = "accounts.reset_password")]
+#[action(PUT "/password/reset", name = "accounts.reset_password", skip_authz = "redefinição de senha por token")]
 pub async fn reset_password(
     ctx: Ctx,
     session: Session,

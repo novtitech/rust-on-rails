@@ -17,7 +17,7 @@ pub struct ContactForm {
 }
 
 /// Recebe a mensagem e enfileira o e-mail na mesma transação.
-#[action(POST "/contato", name = "contact.create")]
+#[action(POST "/contato", name = "contact.create", skip_authz = "formulário de contato")]
 pub async fn create(ctx: Ctx, Json(form): Json<ContactForm>) -> Result<StatusCode> {
     let mail = Mail::new(STORE_INBOX, "Contato pelo site").with_reply_to(form.email.trim()).with_text(format!(
         "Mensagem de {}:\n\n{}",

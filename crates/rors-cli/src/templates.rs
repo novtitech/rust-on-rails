@@ -283,7 +283,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |
-| **Definição de pronto** | `rors verify` (`--json` para resultado estruturado) |
+| **Definição de pronto** | `rors verify` (`--json` para resultado estruturado) e, com actions de comando novas, `rors check authz` |
 
 ## Servidor MCP
 
@@ -336,7 +336,7 @@ __FRONTEND__
 
 1. Antes de concluir qualquer tarefa, rode `rors verify` e só termine com tudo verde.
 2. Prefira os geradores (`rors generate ...`) a escrever estrutura à mão.
-3. Toda action de comando nova precisa de teste em `tests/`.
+3. Toda action de comando nova precisa de teste em `tests/` e só fica pronta quando não aparece no `rors check authz`: aplique `authorize!(..)?;` ou, se ela não decide acesso a dados de terceiros, declare `skip_authz = "motivo"`.
 4. Não use `unsafe` (proibido pelo lint do projeto).
 5. Nunca leia nem exiba `config/credentials/*.key` ou `.env`.
 "#;
@@ -347,6 +347,7 @@ pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`ror
 | Novo Record (tabela, changeset e teste) | `rors generate model Product name:string price_cents:integer` |
 | Recurso JSON completo (Record, 5 actions e teste HTTP) | `rors generate resource Product name:string price_cents:integer` |
 | Autenticação (cadastro, login, logout, troca e redefinição de senha por e-mail, sessões no banco) | `rors generate auth`; numa action, exija login com `crate::features::accounts::current_user(&ctx, &session).await?`. O reset envia e-mail por job: em produção, `app.url`, `mailer.*` e o worker (`<app> worker`) |
+| Autorização | Policy = função que devolve `Decision` (`Decision::from(user.id == post.author_id).with_reason(\"author_only\")`); na action, a instrução `authorize!(policy::update(&user, &post))?;` (`403`). Actions que não decidem acesso a dados de terceiros: `#[action(POST \"/x\", skip_authz = \"motivo\")]`. `rors check authz` lista as actions de comando sem nenhum dos dois |
 | Campos dos geradores | `nome:tipo[:null|uniq|index]`; tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary`, `references` (`category:references` liga a `Category`, que já precisa existir). Rode com `--dry-run` antes |
 | SQL livre verificado | `sql!(\"SELECT … WHERE id = {id}\").fetch_all(&ctx.db())`: valores só como `{expressão}`; tabelas e colunas conferidas contra `db/schema.rs` (regenerado por `rors db migrate`; `rors db schema --check` no CI). Crie a tabela e rode `db migrate` antes de consultá-la |
 | Produção | `RORS_ENV=production` e `RORS__DATABASE__URL`. Sem `RORS_ENV` o app roda em `development`, com o banco de desenvolvimento |

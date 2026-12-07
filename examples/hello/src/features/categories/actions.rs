@@ -1,3 +1,6 @@
+//! Cadastro de categorias. O exemplo deixa `create`, `update` e `delete` sem login nem
+//! `authorize!` de propósito: o `hello check authz` os lista (ADR 0025).
+
 use rors::prelude::*;
 use serde::{Deserialize, Serialize};
 

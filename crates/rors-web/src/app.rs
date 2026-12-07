@@ -15,7 +15,7 @@ use rors_core::{Ctx, Services};
 use serde::de::DeserializeOwned;
 use toml::Value;
 
-use crate::action::{RouteProblem, RouteTable, format_routes};
+use crate::action::{RouteInfo, RouteProblem, RouteTable, format_routes};
 use crate::bridge::{ASSETS_PREFIX, Bridge, csp_with_dev_server, dev_origin};
 use crate::error::AppError;
 use crate::middleware::apply_default_stack;
@@ -430,6 +430,88 @@ pub(crate) async fn shutdown_signal() {
 // Linha de comando do binário da aplicação
 // ---------------------------------------------------------------------------------------------
 
+/// Item estável do `check authz --json` (independente do formato de `routes --json`).
+#[derive(serde::Serialize)]
+struct AuthzItem<'a> {
+    name: &'a str,
+    method: &'a str,
+    path: &'a str,
+    file: &'a str,
+    line: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+/// O que o `check authz` não confere, dito em toda saída.
+const AUTHZ_SCOPE: &str = "confere só actions de comando (POST, PUT, PATCH, DELETE) declaradas com `#[action]`; \
+                           leituras (GET) de dados de terceiros e rotas de `.routes(..)` dependem de revisão";
+
+/// `check authz` (ADR 0025): actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a
+/// instrução `authorize!(..)?;` nem `skip_authz`. Falha (`RORS-SEC-020`) se houver alguma; as
+/// `skip_authz` aparecem com o motivo, para revisão.
+fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
+    use crate::policy::Authz;
+    let commands: Vec<&RouteInfo> = infos.iter().filter(|r| r.kind == crate::ActionKind::Command).collect();
+    fn item<'a>(r: &&'a RouteInfo) -> AuthzItem<'a> {
+        AuthzItem {
+            name: r.name,
+            method: r.method.as_str(),
+            path: r.path,
+            file: &r.file,
+            line: r.line,
+            reason: r.skip_authz,
+        }
+    }
+    let authorized = commands.iter().filter(|r| r.authz == Authz::Authorized).count();
+    let skipped: Vec<AuthzItem<'_>> = commands.iter().filter(|r| r.authz == Authz::Skipped).map(item).collect();
+    // Valores futuros de `Authz` contam como sem autorização: falha fechada.
+    let unchecked: Vec<AuthzItem<'_>> =
+        commands.iter().filter(|r| !matches!(r.authz, Authz::Authorized | Authz::Skipped)).map(item).collect();
+    let queries = infos.len().saturating_sub(commands.len());
+    let ok = unchecked.is_empty();
+    if json {
+        let mut report = serde_json::json!({
+            "tool": "check.authz",
+            "status": if ok { "ok" } else { "failed" },
+            "commands": commands.len(),
+            "authorized": authorized,
+            "skipped": skipped,
+            "unchecked": unchecked,
+            "queries_not_checked": queries,
+            "scope": AUTHZ_SCOPE,
+        });
+        if !ok && let Some(map) = report.as_object_mut() {
+            map.insert("code".into(), "RORS-SEC-020".into());
+        }
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        if ok {
+            println!(
+                "✔ {} action(s) de comando: {authorized} com `authorize!`, {} com `skip_authz`",
+                commands.len(),
+                skipped.len()
+            );
+        } else {
+            eprintln!("✗ [RORS-SEC-020] {} action(s) de comando sem autorização:", unchecked.len());
+            for r in &unchecked {
+                eprintln!("  {} {}  {}  ({}:{})", r.method, r.path, r.name, r.file, r.line);
+            }
+            eprintln!(
+                "  Aplique `authorize!(sua_policy(..))?;` no corpo da action ou, se ela não decide acesso a \
+                 dados de terceiros (login, cadastro, contato), declare `#[action(.., skip_authz = \"motivo\")]`."
+            );
+        }
+        if !skipped.is_empty() {
+            println!("  Com `skip_authz` (confira o motivo):");
+            for r in &skipped {
+                println!("    {} {}  {}  \"{}\"", r.method, r.path, r.name, r.reason.unwrap_or_default());
+            }
+        }
+        println!("  Nota: {AUTHZ_SCOPE} ({queries} leitura(s) não conferida(s)).");
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 const HELP: &str = "\
 Uso: <app> [comando] [opções]
 
@@ -450,6 +532,7 @@ Comandos:
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
   contracts [--check]       grava contracts.ts e routes.ts em frontend.generated_dir (--check: só confere)
+  check authz [--json]      lista as actions de comando sem `authorize!(..)?` nem `skip_authz` (falha se houver)
   help                      esta ajuda
 
 Opções globais:
@@ -758,6 +841,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        ["check", "authz"] => check_authz(&app.routes().infos(), cli.json),
         ["config", "check"] => {
             let cfg = app.ctx().config();
             println!("✔ configuração, serviços e rotas válidos (ambiente: {})", cfg.env());

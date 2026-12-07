@@ -2,6 +2,7 @@ use rors::prelude::*;
 use serde::Deserialize;
 
 use super::domain;
+use super::policy;
 use super::ports::ProductRepo;
 use super::records::{NewProduct, Product, ProductId};
 use crate::Settings;
@@ -39,8 +40,11 @@ pub async fn create_product(ctx: Ctx, Json(input): Json<NewProduct>) -> Result<(
     Ok((StatusCode::CREATED, Json(product)))
 }
 
+/// Apaga um produto: exige login (`401`) e a policy `policy::delete` (`403`).
 #[action(DELETE "/products/{id}", name = "products.delete")]
-pub async fn delete_product(ctx: Ctx, Path(id): Path<ProductId>) -> Result<StatusCode> {
+pub async fn delete_product(ctx: Ctx, session: Session, Path(id): Path<ProductId>) -> Result<StatusCode> {
+    let subject = session.subject().ok_or_else(|| AppError::unauthorized("Faça login para apagar produtos."))?;
+    authorize!(policy::delete(&subject))?;
     if ctx.get::<dyn ProductRepo>().delete(id) {
         Ok(StatusCode::NO_CONTENT)
     } else {

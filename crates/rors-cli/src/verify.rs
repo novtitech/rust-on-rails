@@ -125,6 +125,15 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
         });
     }
 
+    // Autorização (ADR 0025): actions de comando sem `authorize!(..)?;` nem `skip_authz` são
+    // aviso aqui e falha no CI (`CI` definida), como o `typecheck`.
+    let authz = authz_step(root);
+    failed |= authz.status == "failed";
+    if !json {
+        print_step(&authz);
+    }
+    steps.push(authz);
+
     // Frontend do preset fullstack (ADR 0017): tipos gerados em dia e TypeScript compilando.
     if root.join("web/package.json").is_file() {
         for step in [contracts_step(root), web_step(root)] {
@@ -217,6 +226,41 @@ fn contracts_step(root: &Path) -> Step {
     Step { name: "contracts", status, seconds: rounded(start), reason, output }
 }
 
+/// `authz`: `check authz --json`. Actions sem autorização são aviso, com a dica de rodar
+/// `rors check authz`; no CI (`CI` definida), são falha. Uma falha de compilação ou de boot é
+/// falha.
+fn authz_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["run", "--quiet", "--", "check", "authz", "--json"]);
+    let (status, reason, output) = match run_step(cmd) {
+        Ran::TimedOut(reason) | Ran::NotStarted(reason) => ("failed", Some(reason), None),
+        Ran::Done(ok, stdout, stderr) => classify_authz(ok, &stdout, &stderr, in_ci()),
+    };
+    Step { name: "authz", status, seconds: rounded(start), reason, output }
+}
+
+/// Interpreta a saída de `check authz --json`; uma saída que não se entende nunca vira `passed`.
+fn classify_authz(ok: bool, stdout: &str, stderr: &str, ci: bool) -> Outcome {
+    let report = stdout
+        .find('{')
+        .and_then(|i| stdout.get(i..))
+        .and_then(|j| serde_json::Deserializer::from_str(j).into_iter::<serde_json::Value>().next())
+        .and_then(Result::ok);
+    let status = report.as_ref().and_then(|r| r.get("status")).and_then(|v| v.as_str());
+    let unchecked = report.as_ref().and_then(|r| r.get("unchecked")).and_then(|v| v.as_array()).map(Vec::len);
+    match (ok, status, unchecked) {
+        (true, Some("ok"), _) => ("passed", None, None),
+        (false, Some("failed"), Some(n)) => (
+            if ci { "failed" } else { "warning" },
+            Some(format!("{n} action(s) de comando sem `authorize!(..)?;` nem `skip_authz`: rode `rors check authz`")),
+            None,
+        ),
+        (true, _, _) => ("warning", Some("saída de `check authz` não reconhecida".into()), None),
+        (false, _, _) => ("failed", None, Some(tail(&format!("{stdout}{stderr}"), 60))),
+    }
+}
+
 /// Interpreta a saída de `contracts --check --json`. Só o stdout é JSON (o stderr traz avisos
 /// do compilador); uma saída que não se entende nunca vira `passed`.
 fn classify_contracts(ok: bool, stdout: &str, stderr: &str) -> Outcome {
@@ -243,8 +287,13 @@ fn classify_contracts(ok: bool, stdout: &str, stderr: &str) -> Outcome {
 /// `web`: `npm run typecheck` em `web/`. Sem `node_modules` ou sem npm, é aviso, para que o
 /// backend continue verificável numa máquina sem Node; no CI (`CI` definida), é falha, para que
 /// o typecheck não seja pulado em silêncio.
+/// `CI` definida (e diferente de `false`/`0`).
+fn in_ci() -> bool {
+    std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false" && v != "0")
+}
+
 fn web_step(root: &Path) -> Step {
-    let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false" && v != "0");
+    let ci = in_ci();
     let start = Instant::now();
     let (status, reason, output) = typecheck(&root.join("web"), ci);
     Step { name: "web", status, seconds: rounded(start), reason, output }
@@ -298,6 +347,19 @@ mod tests {
         assert_eq!(classify_contracts(true, "", "").0, "warning");
         assert_eq!(classify_contracts(true, "{\"status\": \"written\"}", "").0, "warning");
         assert_eq!(classify_contracts(false, "", "error[E0308]").0, "failed");
+    }
+
+    #[test]
+    fn authz_without_authorization_is_a_warning_and_a_broken_build_fails() {
+        let ok = "{\"tool\": \"check.authz\", \"status\": \"ok\", \"unchecked\": []}";
+        assert_eq!(classify_authz(true, ok, "", false).0, "passed");
+        let missing = "{\"status\": \"failed\", \"code\": \"RORS-SEC-020\", \"unchecked\": [{}, {}]}";
+        let (status, reason, _) = classify_authz(false, missing, "", false);
+        assert_eq!(status, "warning");
+        assert!(reason.unwrap().contains("2 action(s)"));
+        assert_eq!(classify_authz(false, missing, "", true).0, "failed", "no CI, falha");
+        assert_eq!(classify_authz(false, "", "error[E0308]", false).0, "failed");
+        assert_eq!(classify_authz(true, "", "", false).0, "warning");
     }
 
     #[test]

@@ -59,7 +59,7 @@ async fn show_product_and_not_found_cases() {
 }
 
 #[tokio::test]
-async fn create_then_fetch_then_delete() {
+async fn create_then_fetch_and_anonymous_delete_is_refused() {
     let app = app();
     let created: Product = app
         .post_json("/products", &json!({"name": "Café Especial", "price_cents": 3_500, "stock": 10}))
@@ -71,8 +71,9 @@ async fn create_then_fetch_then_delete() {
     let fetched: Product = app.get(&format!("/products/{}", created.id)).await.json();
     assert_eq!(fetched, created);
 
-    app.delete(&format!("/products/{}", created.id)).await.assert_status(StatusCode::NO_CONTENT);
-    app.get(&format!("/products/{}", created.id)).await.assert_status(StatusCode::NOT_FOUND);
+    // Apagar exige login e a policy (tests/policy.rs): sem sessão, `401`, e o produto fica.
+    app.delete(&format!("/products/{}", created.id)).await.assert_status(StatusCode::UNAUTHORIZED);
+    app.get(&format!("/products/{}", created.id)).await.assert_status(StatusCode::OK);
 }
 
 #[tokio::test]

@@ -202,3 +202,32 @@ fn config_output_never_shows_the_smtp_password() {
         assert!(stdout(&out).contains("****"), "{args:?}: {}", stdout(&out));
     }
 }
+
+#[test]
+fn check_authz_lists_command_actions_without_authorization() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = sqlite_url(dir.path());
+    let out = hello(&url, &["check", "authz", "--json"]);
+    assert!(!out.status.success(), "há actions sem autorização no exemplo");
+    let report: Value = serde_json::from_str(&stdout(&out)).expect("JSON");
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["code"], "RORS-SEC-020");
+    let mut names: Vec<&str> =
+        report["unchecked"].as_array().expect("lista").iter().filter_map(|r| r["name"].as_str()).collect();
+    names.sort_unstable();
+    // O exemplo deixa de propósito o CRUD sem login; `products.delete` usa `authorize!`.
+    assert_eq!(names, ["categories.create", "categories.delete", "categories.update", "products.create"]);
+    assert_eq!(report["authorized"], 1);
+    let skipped = report["skipped"].as_array().expect("lista");
+    let contact = skipped.iter().find(|r| r["name"] == "contact.create").expect("contato");
+    assert_eq!(contact["reason"], "formulário de contato");
+    assert_eq!(contact["method"], "POST");
+    assert!(report["queries_not_checked"].as_u64().expect("número") > 0, "{report}");
+
+    let text = hello(&url, &["check", "authz"]);
+    assert!(!text.status.success());
+    let err = stderr(&text);
+    assert!(err.contains("[RORS-SEC-020]") && err.contains("POST /categories") && err.contains("skip_authz"), "{err}");
+    let out = stdout(&text);
+    assert!(out.contains("formulário de contato") && out.contains("leitura"), "{out}");
+}

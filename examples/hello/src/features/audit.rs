@@ -42,7 +42,7 @@ pub struct AuditForm {
 }
 
 /// Enfileira a gravação da auditoria e responde na hora com o id do job.
-#[action(POST "/auditoria", name = "audit.create")]
+#[action(POST "/auditoria", name = "audit.create", skip_authz = "exemplo de job")]
 pub async fn create(ctx: Ctx, Json(form): Json<AuditForm>) -> Result<(StatusCode, Json<rors::serde_json::Value>)> {
     Validation::new()
         .check("message", !form.message.trim().is_empty() && form.message.len() <= 200, "precisa ter de 1 a 200 bytes")

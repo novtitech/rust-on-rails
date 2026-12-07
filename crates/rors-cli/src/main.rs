@@ -60,6 +60,9 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Checagens estáticas da aplicação
+    #[command(subcommand)]
+    Check(CheckCmd),
     /// Grava os tipos TypeScript gerados (`contracts.ts` e `routes.ts`) em `frontend.generated_dir`
     Contracts {
         /// Só confere se os arquivos estão em dia (falha com RORS-CONTRACT-003)
@@ -199,6 +202,15 @@ enum GenerateCmd {
 }
 
 #[derive(Debug, Subcommand)]
+enum CheckCmd {
+    /// Lista as actions de comando sem `authorize!(..)?;` nem `skip_authz` e falha se houver (RORS-SEC-020)
+    Authz {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum ConfigCmd {
     /// Valor efetivo (todas as chaves ou uma)
     Show {
@@ -319,6 +331,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 args.push("--json".into());
             }
             push_opt(&mut args, "--env", env);
+            cargo_run(&root, &args, true)
+        }
+        Cmd::Check(CheckCmd::Authz { json }) => {
+            let root = project_root()?;
+            let mut args = vec!["check".to_owned(), "authz".to_owned()];
+            if json {
+                args.push("--json".into());
+            }
             cargo_run(&root, &args, true)
         }
         Cmd::Routes { json } => {
@@ -655,8 +675,9 @@ struct ChangeJson {
     path: String,
 }
 
-const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive as que alteram dados: o RoRs ainda não tem \
-                                     autorização. Não as exponha em produção sem proteção na frente.";
+const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive as que alteram dados. Antes de expô-las, \
+                                     exija login e chame `authorize!(sua_policy(..))?` nas que alteram dados; \
+                                     `rors check authz` lista as que faltam.";
 
 /// Como os geradores de dados mostram o resultado.
 #[derive(Debug, Clone, Copy)]

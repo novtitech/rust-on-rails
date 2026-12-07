@@ -146,12 +146,12 @@ pub fn action_functions(names: &Names) -> [String; 5] {
     ]
 }
 
-/// Aviso no topo de um `actions.rs` novo: ainda não há autorização (ADR 0007).
+/// Aviso no topo de um `actions.rs` novo: as rotas nascem sem autorização (ADR 0007, ADR 0025).
 pub const PUBLIC_ROUTES_NOTE: &str = "//! Actions JSON geradas por `rors generate resource`.
 //!
-//! Atenção: estas rotas são públicas, inclusive as que alteram dados. O RoRs ainda não tem
-//! autorização (planejada no módulo de autenticação): não as exponha em produção sem proteção
-//! na frente (rede privada ou proxy autenticado).
+//! Atenção: estas rotas são públicas, inclusive as que alteram dados. Antes de expô-las, exija
+//! login (`rors generate auth`) e chame `authorize!(sua_policy(..))?` nas que alteram dados;
+//! `rors check authz` lista as que faltam.
 ";
 
 /// `use` de `actions.rs`.

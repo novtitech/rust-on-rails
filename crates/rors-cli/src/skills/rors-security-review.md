@@ -22,6 +22,9 @@ Revise o diff da branch contra a base do PR (`git diff <base>...`) item por item
 
 - Toda action que altera estado ou lê dados de outra pessoa verifica o **dono** do recurso, não só se há login.
 - As actions geradas por `rors generate resource` são públicas: não vão para produção sem proteção. Com `rors generate auth`, exija login com `accounts::current_user` e confira o dono do recurso, não só o login.
+- A decisão fica numa policy (função que devolve `Decision`) aplicada com a instrução `authorize!(..)?;` no corpo da action, antes de qualquer efeito. `#[action(.., skip_authz = "motivo")]` só em actions que não decidem acesso a dados de terceiros (login, cadastro, contato, própria conta).
+- Rode `rors check authz`: toda action de comando listada ali (`RORS-SEC-020`) precisa de `authorize!(..)?;` ou de `skip_authz`. Confira cada `skip_authz` listado e o motivo dele.
+- O `check authz` não confere leituras (`GET`): uma action que mostra dados de outra pessoa (`GET /orders/{id}`) também precisa de `authorize!(..)?;` ou de filtrar pelo dono.
 
 ## Segredos e erros
 

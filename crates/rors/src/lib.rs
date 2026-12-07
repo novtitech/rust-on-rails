@@ -94,6 +94,63 @@ pub mod contract {
     pub use rors_contract::{Contract, ContractDef, ContractError, TsType};
 }
 
+/// Autorização (ADR 0025): policies são funções que devolvem [`Decision`](policy::Decision) (ou
+/// `bool`), aplicadas na action com [`authorize!`].
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// // features/catalog/policy.rs
+/// pub fn delete(subject: Option<&str>) -> Decision {
+///     Decision::from(subject == Some("admin")).with_reason("admins_only")
+/// }
+///
+/// #[action(DELETE "/products/{id}", name = "products.delete")]
+/// pub async fn delete_product(session: Session, Path(id): Path<u64>) -> Result<StatusCode> {
+///     authorize!(policy::delete(session.subject().as_deref()))?;
+///     // …
+/// }
+/// ```
+pub mod policy {
+    pub use rors_web::policy::{Authz, Decision};
+}
+
+/// Aplica a decisão de uma policy: `authorize!(policy::update(&user, &post))?;`.
+///
+/// Devolve `Result<(), AppError>`: negado é `403` (`RORS-SEC-021`) com mensagem genérica, e um
+/// evento `rors.policy` no log com a expressão da policy e o motivo. A instrução
+/// `authorize!(..)?;` no corpo de uma `#[action]` marca a action como autorizada para o
+/// `rors check authz`; outros usos dentro da action são erro de compilação.
+///
+/// ```
+/// fn apagar(e_admin: bool) -> rors::Result<()> {
+///     rors::authorize!(rors::policy::Decision::from(e_admin).with_reason("admins_only"))?;
+///     Ok(())
+/// }
+/// assert!(apagar(true).is_ok());
+/// assert_eq!(apagar(false).unwrap_err().code(), "RORS-SEC-021");
+/// ```
+///
+/// A forma com vírgulas não existe: a policy é uma expressão.
+///
+/// ```compile_fail
+/// fn apagar(usuario: &str) -> rors::Result<()> {
+///     rors::authorize!(usuario, true)?;
+///     Ok(())
+/// }
+/// ```
+#[macro_export]
+macro_rules! authorize {
+    ($decision:expr $(,)?) => {
+        $crate::__private::authorize($decision, ::core::stringify!($decision))
+    };
+    ($($other:tt)*) => {
+        ::core::compile_error!(
+            "`authorize!` recebe uma expressão que devolve `Decision` ou `bool`: authorize!(policy::acao(&usuario, &recurso))?;"
+        )
+    };
+}
+
 /// Raiz do crate que chama a macro (onde fica o `rors.toml` em desenvolvimento).
 #[macro_export]
 macro_rules! project_root {
@@ -254,8 +311,10 @@ pub mod prelude {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform};
     pub use crate::mailer::{CtxMailerExt as _, Mail, MailerExt as _};
+    pub use crate::policy::Decision;
     pub use crate::{
         App, AppError, Contract, Ctx, Json, Page, Path, Query, RequestId, Result, Session, Validation, action,
+        authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
@@ -288,4 +347,5 @@ pub mod __private {
         pub use rors_jobs::{__perform, JOBS, Job, JobDef};
     }
     pub use rors_web::action::{ACTIONS, ActionDef, ActionRoute, HttpMethod};
+    pub use rors_web::policy::{Authz, authorize};
 }

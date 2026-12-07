@@ -9,6 +9,7 @@ mod error;
 mod extract;
 mod jobs;
 mod middleware;
+pub mod policy;
 mod rate_limit;
 mod security;
 mod session;

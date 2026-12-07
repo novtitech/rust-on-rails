@@ -1,4 +1,6 @@
-//! Cadastro, login, logout e troca de senha (gerados por `rors generate auth`).
+//! Cadastro, login, logout e troca de senha (gerados por `rors generate auth`). As actions
+//! declaram `skip_authz` para o `rors check authz` (ADR 0025): cada uma age só sobre a própria
+//! conta ou sessão.
 //!
 //! - As senhas usam Argon2id (`ctx.passwords()`), e o banco guarda só o hash.
 //! - O login responde igual, e no mesmo tempo, para e-mail inexistente e senha errada.
@@ -64,7 +66,7 @@ fn sign_in_as(session: &Session, user: &User) -> Result<()> {
 }
 
 /// Cria a conta e já faz login.
-#[action(POST "/registration", name = "accounts.sign_up")]
+#[action(POST "/registration", name = "accounts.sign_up", skip_authz = "cadastro")]
 pub async fn sign_up(
     ctx: Ctx,
     session: Session,
@@ -93,7 +95,7 @@ pub async fn sign_up(
 }
 
 /// Login com e-mail e senha.
-#[action(POST "/session", name = "accounts.sign_in")]
+#[action(POST "/session", name = "accounts.sign_in", skip_authz = "login")]
 pub async fn sign_in(
     ctx: Ctx,
     session: Session,
@@ -132,7 +134,7 @@ pub async fn sign_in(
 }
 
 /// Logout: apaga a sessão.
-#[action(DELETE "/session", name = "accounts.sign_out")]
+#[action(DELETE "/session", name = "accounts.sign_out", skip_authz = "própria sessão")]
 pub async fn sign_out(session: Session) -> StatusCode {
     session.logout();
     StatusCode::NO_CONTENT
@@ -145,7 +147,7 @@ pub async fn me(ctx: Ctx, session: Session) -> Result<Json<User>> {
 }
 
 /// Troca a senha: confere a atual, encerra todas as sessões da conta e abre uma nova.
-#[action(PUT "/password", name = "accounts.change_password")]
+#[action(PUT "/password", name = "accounts.change_password", skip_authz = "própria conta")]
 pub async fn change_password(
     ctx: Ctx,
     session: Session,

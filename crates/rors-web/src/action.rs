@@ -77,6 +77,10 @@ pub struct ActionDef {
     pub handler: &'static str,
     pub file: &'static str,
     pub line: u32,
+    /// Se o corpo aplica `authorize!(..)?`, se a action declarou `skip_authz` ou nenhum dos dois.
+    pub authz: crate::policy::Authz,
+    /// O motivo de `#[action(.., skip_authz = "motivo")]`.
+    pub skip_authz: Option<&'static str>,
     pub route: fn() -> ActionRoute,
 }
 
@@ -92,6 +96,7 @@ impl ActionDef {
 
 /// Visão serializável de uma rota (`rors routes --json`, MCP).
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RouteInfo {
     pub name: &'static str,
     pub method: HttpMethod,
@@ -100,6 +105,9 @@ pub struct RouteInfo {
     pub handler: &'static str,
     pub file: String,
     pub line: u32,
+    pub authz: crate::policy::Authz,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_authz: Option<&'static str>,
 }
 
 impl From<&ActionDef> for RouteInfo {
@@ -112,6 +120,8 @@ impl From<&ActionDef> for RouteInfo {
             handler: def.handler,
             file: def.file.replace('\\', "/"),
             line: def.line,
+            authz: def.authz,
+            skip_authz: def.skip_authz,
         }
     }
 }
@@ -263,7 +273,17 @@ mod tests {
     }
 
     fn def(name: &'static str, method: HttpMethod, path: &'static str) -> &'static ActionDef {
-        leak(ActionDef { name, method, path, handler: name, file: "test.rs", line: 1, route: noop })
+        leak(ActionDef {
+            name,
+            method,
+            path,
+            handler: name,
+            file: "test.rs",
+            line: 1,
+            authz: crate::policy::Authz::Unchecked,
+            skip_authz: None,
+            route: noop,
+        })
     }
 
     #[test]
