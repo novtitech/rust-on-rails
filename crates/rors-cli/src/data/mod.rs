@@ -5,6 +5,7 @@
 
 mod api;
 mod auth;
+mod factory;
 mod fields;
 mod job;
 mod mailer;
@@ -517,9 +518,14 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     }
     // Alvos das referências: precisam existir (ADR 0007, item 4).
     let mut imports = Vec::new();
+    let mut targets = Vec::new();
     for field in &fields {
         if let Kind::References { target, .. } = &field.kind {
-            match find_record(root, target)? {
+            let found = find_record(root, target)?;
+            if let Some(slice) = &found {
+                targets.push((target.clone(), slice.clone()));
+            }
+            match found {
                 Some(slice) if slice == names.slice => {}
                 Some(slice) => {
                     imports.push(format!("use crate::features::{slice}::{{{target}, {target}Id}};"));
@@ -566,6 +572,7 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     if !features.lines().any(|l| l.trim() == line) {
         plan.put(root, FEATURES_MOD, append_line(&features, &line, "pub mod "));
     }
+    factory::plan_factory(&mut plan, root, &names, &fields, &targets, opts.crate_name)?;
     Ok((plan, names, fields))
 }
 

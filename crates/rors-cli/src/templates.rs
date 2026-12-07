@@ -432,7 +432,7 @@ __FRONTEND__
 pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`rors db status`, `rors db rollback`, `rors db redo`) |
 | Preparar o banco do zero | `rors db setup` (create + migrate + seed); `rors db reset` apaga e refaz (só em development e test). Dados iniciais em `db/seeds/mod.rs`, idempotentes |
 | Nova migration | `rors generate migration CreateProducts name:string` (ou `AddSkuToProducts sku:string:null`) |
-| Novo Record (tabela, changeset e teste) | `rors generate model Product name:string price_cents:integer` |
+| Novo Record (tabela, changeset, factory e teste) | `rors generate model Product name:string price_cents:integer`. Em testes e seeds, crie linhas com `<app>::seeds::factories::create_product(1, &db).await?` (`db/seeds/factories.rs`) |
 | Recurso JSON completo (Record, 5 actions e teste HTTP) | `rors generate resource Product name:string price_cents:integer` |
 | API JSON versionada para um Record existente (`/api/v1/<tabela>`, `<Record>Resource`, policy da fatia e teste) | `rors generate api Product` (`--version v2` para a próxima). Tire do `ProductResource` os campos que não devem sair |
 | CRUD com páginas (preset fullstack: 7 actions, páginas em `web/src/pages/<tabela>/`, formulário, policy e teste) | `rors generate scaffold Product name:string price_cents:integer`, depois `rors db migrate` e `rors contracts`. Escreva a regra de `manage_<record>` em `policies.rs` antes de publicar: a gerada só libera escrita no desenvolvimento local, e o `rors verify` avisa enquanto ela estiver pendente |

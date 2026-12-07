@@ -317,6 +317,8 @@ fn model_creates_the_migration_record_changeset_and_test() {
             "create src/features/products/slice.toml",
             "create src/features/products/mod.rs",
             "update src/features/mod.rs",
+            "update db/seeds/mod.rs",
+            "create db/seeds/factories.rs",
             "create tests/products.rs",
         ]
     );
@@ -422,7 +424,8 @@ fn a_refused_generation_writes_nothing_and_dry_run_never_writes() {
     fs::remove_file(root.join("tests/products.rs")).unwrap();
 
     let changes = model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, true).unwrap();
-    assert_eq!(changes.len(), 7, "com o slice.toml da fatia nova");
+    assert_eq!(changes.len(), 9, "com o slice.toml da fatia nova e as factories");
+    assert!(!root.join("db/seeds/factories.rs").exists(), "a simulação não grava");
     assert!(!root.join("src/features/products").exists() && !root.join("tests/products.rs").exists());
     assert_eq!(read(root, MIGRATIONS_MOD), before);
 
@@ -1470,4 +1473,51 @@ fn adding_columns_also_adds_the_fields_to_the_record_of_the_table() {
     assert!(warnings.iter().any(|w| w.contains("nenhum Record grava a tabela `products`")), "{warnings:?}");
     let MigrationPlan { warnings, .. } = migration(root, "AddIndexToUsers", &args(&["admin"]), NOW + 3).unwrap();
     assert!(warnings.is_empty(), "índice não mexe no Record: {warnings:?}");
+}
+
+#[test]
+fn models_get_a_factory_with_valid_fictitious_data_shared_by_tests_and_seeds() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string:uniq"]), Some("catalog")), NOW)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    model(root, &opts("Owner", &args(&["name:string"]), Some("catalog")), NOW + 2).unwrap().apply(root, false).unwrap();
+    let fields = args(&[
+        "name:string",
+        "notes:text:null",
+        "price:integer",
+        "sku:integer:uniq",
+        "born_on:date",
+        "category:references",
+        "owner:references:null",
+    ]);
+    model(root, &opts("Product", &fields, Some("shop")), NOW + 3).unwrap().apply(root, false).unwrap();
+
+    let seeds = read(root, "db/seeds/mod.rs");
+    assert_eq!(seeds.matches("pub mod factories;").count(), 1, "declarado uma vez só:\n{seeds}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("pub fn category_form(n: u32) -> CategoryForm {"), "{factories}");
+    assert!(factories.contains("pub fn product_form(n: u32, category_id: CategoryId) -> ProductForm {"), "{factories}");
+    assert!(factories.contains("use crate::features::catalog::CategoryId;"), "{factories}");
+    assert!(factories.contains("use crate::features::shop::{Product, ProductForm};"), "{factories}");
+    for line in [
+        "name: format!(\"Name {n}\"),",
+        "notes: None,",
+        "price: 1,",
+        "sku: i32::try_from(n).unwrap_or(i32::MAX),",
+        "born_on: rors::record::Date::today(),",
+        "category_id,",
+        "owner_id: None,",
+    ] {
+        assert!(factories.contains(&format!("        {line}\n")), "falta {line}:\n{factories}");
+    }
+    assert!(
+        factories.contains("pub async fn create_product<'e>(n: u32, category_id: CategoryId, exec: impl Executor<'e>)"),
+        "{factories}"
+    );
+    assert_eq!(factories.matches("//! Factories").count(), 1, "o cabeçalho entra uma vez");
+    assert!(factories.contains("`loja::seeds::factories::create_category(1, &db).await?`"), "{factories}");
+    assert!(!factories.contains("category_id: category_id"), "clippy::redundant_field_names");
 }
