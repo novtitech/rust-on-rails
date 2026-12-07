@@ -554,3 +554,69 @@ fn explain_model_shows_columns_associations_schema_and_sql_in_the_dialect() {
     let delete = json(&out)["queries"][5]["sql"].as_str().unwrap().to_owned();
     assert_eq!(delete, r#"DELETE FROM "categories" WHERE "id" = $1"#);
 }
+
+/// Sobe `hello serve` numa porta livre com a entrada padrão num pipe e espera aceitar conexões.
+fn serve_with_stdin_pipe(supervised: bool) -> std::process::Child {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    if supervised {
+        cmd.env("RORS_DEV_SUPERVISOR", "stdin");
+    }
+    let mut child = cmd
+        .env("RORS__DATABASE__URL", "sqlite::memory:")
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
+        .env("RORS__SERVER__PORT", port.to_string())
+        .args(["--env", "test", "serve"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("o binário do exemplo executa");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(child.try_wait().unwrap().is_none(), "o serve encerrou antes de escutar");
+        assert!(std::time::Instant::now() < deadline, "o serve não escutou em 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child
+}
+
+fn exited_within(child: &mut std::process::Child, limit: std::time::Duration) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
+}
+
+/// ADR 0051: sob o `rors server` (`RORS_DEV_SUPERVISOR=stdin`), a aplicação encerra com o
+/// desligamento gracioso quando a CLI some, mesmo se só a CLI recebeu o sinal.
+#[test]
+fn serve_stops_gracefully_when_the_supervising_cli_goes_away() {
+    let mut child = serve_with_stdin_pipe(true);
+    drop(child.stdin.take());
+    let status = exited_within(&mut child, std::time::Duration::from_secs(15));
+    if status.is_none() {
+        let _ = child.kill();
+    }
+    assert!(status.is_some_and(|s| s.success()), "encerra com sucesso ao fechar a entrada: {status:?}");
+}
+
+/// Sem a variável, a entrada padrão não importa: um serviço do systemd tem `/dev/null` nela.
+#[test]
+fn serve_ignores_stdin_without_the_supervisor_variable() {
+    let mut child = serve_with_stdin_pipe(false);
+    drop(child.stdin.take());
+    let status = exited_within(&mut child, std::time::Duration::from_secs(1));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(status.is_none(), "sem RORS_DEV_SUPERVISOR o serve continua no ar: {status:?}");
+}

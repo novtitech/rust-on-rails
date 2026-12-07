@@ -31,8 +31,12 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// Quanto uma conexão espera a aplicação subir antes de desistir.
 const CONNECT_PATIENCE: Duration = Duration::from_secs(120);
 
-/// Quanto a aplicação tem para encerrar depois do `SIGTERM`.
+/// Quanto a aplicação tem para encerrar depois de cada pedido (fim da entrada, `SIGTERM`).
 const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// Mesma variável do `rors-web` (ADR 0051): com `stdin`, a aplicação encerra quando a entrada
+/// padrão chega ao fim.
+const SUPERVISOR_ENV: &str = "RORS_DEV_SUPERVISOR";
 
 /// Para onde as conexões vão agora.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +67,8 @@ pub(crate) struct Options {
     pub env: Option<String>,
 }
 
-/// Roda até o Ctrl-C (que chega também à aplicação, do mesmo grupo de processos).
+/// Roda até o Ctrl-C. A aplicação encerra junto: pelo sinal, que chega ao grupo de processos, ou
+/// pelo fim da entrada padrão dela quando a CLI some.
 pub(crate) fn run(opts: &Options) -> Result<ExitCode> {
     let package = crate::generate::crate_name(&opts.root)?;
     println!("  ▸ compilando {package}…");
@@ -198,6 +203,10 @@ fn start(binary: &Path, env: Option<&str>, state: &Shared) -> Result<Child> {
     let port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).context("porta local livre")?.port();
     let mut cmd = Command::new(binary);
     cmd.arg("serve").env("RORS__SERVER__HOST", "127.0.0.1").env("RORS__SERVER__PORT", port.to_string());
+    // A CLI segura a outra ponta da entrada padrão da aplicação: se a CLI sumir por qualquer
+    // motivo (`SIGTERM` só nela, `SIGKILL`, a IDE parando a tarefa), o sistema fecha o pipe e a
+    // aplicação encerra sozinha, em vez de ficar órfã com a porta e o banco.
+    cmd.env(SUPERVISOR_ENV, "stdin").stdin(Stdio::piped());
     if let Some(env) = env {
         cmd.args(["--env", env]);
     }
@@ -206,9 +215,14 @@ fn start(binary: &Path, env: Option<&str>, state: &Shared) -> Result<Child> {
     Ok(child)
 }
 
-/// Pede para a aplicação encerrar (`SIGTERM`, com o desligamento gracioso dela) e, depois do prazo,
-/// encerra à força.
+/// Pede para a aplicação encerrar com o desligamento gracioso dela e, depois do prazo, encerra à
+/// força. O pedido é fechar a entrada padrão (vale em qualquer sistema); um `SIGTERM` cobre a
+/// aplicação compilada com uma versão do framework anterior a isso.
 fn stop(child: &mut Child) {
+    drop(child.stdin.take());
+    if exited_within(child, STOP_GRACE) {
+        return;
+    }
     #[cfg(unix)]
     {
         // `kill -TERM`: o std só envia `SIGKILL`, e o projeto não usa `unsafe`.
@@ -218,19 +232,24 @@ fn stop(child: &mut Child) {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        if asked {
-            let deadline = Instant::now() + STOP_GRACE;
-            while Instant::now() < deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
+        if asked && exited_within(child, STOP_GRACE) {
+            return;
         }
     }
     // Já encerrado ou sem `kill`: o erro de "processo não existe" não importa aqui.
     let _ = child.kill();
     let _ = child.wait();
+}
+
+fn exited_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    false
 }
 
 /// Arquivos observados e a assinatura (data e tamanho) de cada um.
@@ -414,6 +433,27 @@ fn copy(mut from: TcpStream, mut to: TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A aplicação recebe `RORS_DEV_SUPERVISOR=stdin` e a entrada num pipe que a CLI segura:
+    /// fechar a entrada é o pedido de encerramento. O script falso sai com `0` só se encontrou a
+    /// variável e a entrada chegou ao fim; um `SIGTERM` o encerraria por sinal, sem sucesso.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_is_supervised_through_its_standard_input() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::write(&app, "#!/bin/sh\n[ \"$RORS_DEV_SUPERVISOR\" = stdin ] || exit 3\ncat >/dev/null\nexit 0\n")
+            .unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state: Shared = Arc::new(Mutex::new(Upstream::Starting));
+        let mut child = start(&app, None, &state).unwrap();
+        assert!(child.stdin.is_some(), "a CLI segura a outra ponta");
+        let started = Instant::now();
+        stop(&mut child);
+        assert!(started.elapsed() < STOP_GRACE, "encerrou pelo fim da entrada, sem esperar o prazo");
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
 
     #[test]
     fn the_package_binary_comes_from_the_cargo_messages() {

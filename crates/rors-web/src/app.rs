@@ -558,6 +558,52 @@ pub fn init_tracing(level: &str, format: LogFormat) {
     };
 }
 
+/// Variável que o `rors server` define ao subir a aplicação (ADR 0051): com `stdin`, o fim da
+/// entrada padrão também encerra a aplicação. A CLI segura a outra ponta do pipe, então a
+/// aplicação não sobrevive à CLI, nem quando ela recebe `SIGTERM` ou `SIGKILL` sozinha.
+pub(crate) const SUPERVISOR_ENV: &str = "RORS_DEV_SUPERVISOR";
+
+/// Termina quando a entrada padrão chega ao fim, se `RORS_DEV_SUPERVISOR=stdin`; senão, nunca.
+async fn supervisor_gone() {
+    if std::env::var_os(SUPERVISOR_ENV).is_none_or(|v| v != "stdin") {
+        return std::future::pending().await;
+    }
+    static GONE: std::sync::OnceLock<tokio::sync::watch::Receiver<bool>> = std::sync::OnceLock::new();
+    let mut rx = GONE
+        .get_or_init(|| {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            // Uma thread comum, não `spawn_blocking`: o runtime não espera por ela ao encerrar.
+            let spawned = std::thread::Builder::new().name("rors-supervisor".into()).spawn(move || {
+                wait_for_eof(&mut std::io::stdin().lock());
+                // Sem receptores, ninguém espera o aviso.
+                let _ = tx.send(true);
+            });
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "sem a thread que observa o `rors server`");
+            }
+            rx
+        })
+        .clone();
+    // Erro aqui significa que o emissor sumiu sem avisar (a thread não subiu): nunca termina.
+    if rx.wait_for(|gone| *gone).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Lê e descarta até o fim. Um erro de leitura também conta como a outra ponta fechada, menos a
+/// leitura interrompida por um sinal, que só é repetida.
+fn wait_for_eof(input: &mut impl std::io::Read) {
+    let mut buf = [0u8; 256];
+    loop {
+        match input.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
 pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -573,6 +619,7 @@ pub(crate) async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {},
         () = terminate => {},
+        () = supervisor_gone() => tracing::info!("o `rors server` encerrou; encerrando a aplicação"),
     }
 }
 
