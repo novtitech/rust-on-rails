@@ -558,6 +558,8 @@ mod tests {
             "generate",
             "db_status",
             "db_migrate",
+            "db_setup",
+            "db_seed",
         ] {
             assert!(names.contains(&expected), "{expected}");
         }

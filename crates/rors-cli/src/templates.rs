@@ -375,7 +375,7 @@ __DB_ROWS__
 
 `rors mcp` (registrado em `.mcp.json`) expõe ao agente a documentação **desta versão** do RoRs
 (`docs_search`, `docs_get`), `conventions_get`, `routes_list`, `schema_get`, `explain`, `explain_action`, `explain_model`, `generate`
-(simulação por padrão), `db_status`, `db_migrate` e `verify`. Consulte a documentação antes de supor
+(simulação por padrão), `db_status`, `db_migrate`, `db_setup`, `db_seed` e `verify`. Consulte a documentação antes de supor
 uma API. O perfil padrão é `read`; gravar com geradores e migrar exige
 `[ai.permissions] default = "develop"` no `rors.toml`, decisão humana. Cada chamada fica em
 `.rors/ai/audit.jsonl`.
