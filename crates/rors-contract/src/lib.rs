@@ -255,8 +255,11 @@ pub fn routes_ts(routes: &[RouteSpec<'_>]) -> Result<String, ContractError> {
     write_group(&mut body, &root, 1, &mut helpers);
     let mut out = String::from(GENERATED_HEADER);
     out.push_str(
-        "\nexport type Method = \"get\" | \"head\" | \"post\" | \"put\" | \"patch\" | \"delete\" | \"options\";\n\n\
+        "\n/** Métodos aceitos por `<Link href>`, `router.visit` e `useForm`. */\n\
+         export type Method = \"get\" | \"post\" | \"put\" | \"patch\" | \"delete\";\n\n\
          export interface Route {\n  url: string;\n  method: Method;\n}\n\n\
+         /** Rotas `HEAD` e `OPTIONS`: não servem para navegar nem para formulários. */\n\
+         export interface OtherRoute {\n  url: string;\n  method: \"head\" | \"options\";\n}\n\n\
          export type Query = Record<string, string | number | boolean | null | undefined>;\n\n\
          function url(path: string, query?: Query): string {\n\
          \x20 const params = new URLSearchParams();\n\
@@ -380,7 +383,8 @@ fn route_fn(route: &RouteSpec<'_>, helpers: &mut Helpers) -> String {
     } else {
         format!("params: {{ {} }}, query?: Query", params.join("; "))
     };
-    format!("({args}): Route => ({{ url: url(`{template}`, query), method: {} }})", ts_string(&method))
+    let kind = if matches!(method.as_str(), "head" | "options") { "OtherRoute" } else { "Route" };
+    format!("({args}): {kind} => ({{ url: url(`{template}`, query), method: {} }})", ts_string(&method))
 }
 
 /// Texto literal dentro de um template string do TypeScript.
@@ -441,6 +445,13 @@ mod tests {
         assert!(ts.contains("url(`/a\\`b\\${c}`, query), method: \"post\""), "{ts}");
         assert!(ts.contains("const rest = "));
         assert!(ts.contains("text === \"..\") throw new Error"), "{ts}");
+        // `Method` é o que o Inertia aceita em `<Link href>`; HEAD e OPTIONS ficam de fora.
+        assert!(ts.contains("export type Method = \"get\" | \"post\" | \"put\" | \"patch\" | \"delete\";"), "{ts}");
+        let probe = routes_ts(&[RouteSpec { name: "probe", method: "HEAD", path: "/p" }]).unwrap();
+        assert!(
+            probe.contains("probe: (query?: Query): OtherRoute => ({ url: url(`/p`, query), method: \"head\" })"),
+            "{probe}"
+        );
         let simple = routes_ts(&[RouteSpec { name: "home", method: "GET", path: "/" }]).unwrap();
         assert!(!simple.contains("const param ="), "sem helpers que o TypeScript acusaria como não usados");
     }
