@@ -40,8 +40,42 @@ Construir o e-commerce com o `rors new` e os geradores mostra onde as ferramenta
 |-------|----------|
 | Projeto (`rors new`), contas (`rors g auth`) e papel de administrador (`rors g migration AddAdminToUsers`) | Feito |
 | Catálogo (`rors g scaffold Category` e `Product --in catalog`), escrita só para administradores, vitrine pública | Feito, com teste de acesso (`401` sem login, `403` para cliente, `201` para administrador) |
-| Carrinho, checkout com estoque e e-mail de confirmação | Próximo |
-| Unidades systemd e Dockerfile | Próximo |
+| Carrinho (`rors g model CartItem --in cart`): ver, incluir (soma a quantidade, de 1 a 99, até 50 produtos), alterar e remover, com policy de dono | Feito |
+| Pedidos (`rors g model Order` e `OrderItem --in orders`, `rors g mailer orders order_confirmation`): checkout numa transação, lista paginada e detalhe com policy de dono | Feito. Regras puras em `orders/domain.rs`, fluxo em `tests/checkout.rs` e corridas em `tests/checkout_postgres.rs` (só com `RORS_TEST_POSTGRES_URL`) |
+| Unidades systemd (`rors g systemd`) e Dockerfile (`rors g dockerfile`) | Gerados. O Dockerfile não constrói dentro do repositório (lacuna 6) |
+| `rors verify` verde e deploy | Pendente: o `verify` depende de um banco local sem senha (lacuna 5), e o deploy fica para quem mantém o projeto (item 5 da decisão) |
+
+### Checkout
+
+O `POST /orders` roda numa transação só:
+
+1. lê o carrinho e os produtos;
+2. confere as linhas com `domain::total`: carrinho vazio, quantidade, produto ativo, estoque e total sem overflow;
+3. apaga o carrinho e exige que tenham saído todas as linhas lidas;
+4. baixa o estoque, em ordem de produto, com `UPDATE … WHERE stock >= {quantidade}`;
+5. grava o pedido e os itens com o preço do momento;
+6. enfileira o e-mail de confirmação.
+
+A auditoria de segurança encontrou duas corridas no PostgreSQL, ambas reproduzidas por `tests/checkout_postgres.rs` antes da correção:
+
+- **Pedido em dobro.** Dois checkouts simultâneos do mesmo usuário gravavam dois pedidos. Agora o carrinho serve de trava: o segundo apaga menos linhas e responde `409` (`SHOP-ORDERS-004`).
+- **Deadlock.** Carrinhos com os mesmos produtos em ordens opostas travavam um ao outro e um deles virava `500`. A baixa em ordem de produto evita o deadlock.
+
+Os códigos da aplicação são:
+
+| Código | Status | Quando |
+|--------|--------|--------|
+| `SHOP-CART-001` | `404` | Produto inexistente ou fora de venda |
+| `SHOP-CART-002` | `422` | O carrinho já tem 50 produtos diferentes |
+| `SHOP-ORDERS-001` | `422` | Carrinho vazio |
+| `SHOP-ORDERS-002` | `422` | Quantidade inválida ou total acima do limite |
+| `SHOP-ORDERS-003` | `409` | Produto fora de venda, sem estoque ou com o estoque mudado no meio do checkout |
+| `SHOP-ORDERS-004` | `409` | O carrinho mudou durante o checkout |
+
+Decisões conscientes:
+
+- **`403` para recurso de outro usuário.** Um item de carrinho ou um pedido de outro usuário responde `403`, e um id inexistente responde `404`. Isso revela quais ids existem, mas segue o padrão das policies do framework (`find` e depois `authorize!`).
+- **Produto com venda não pode ser excluído.** `cart_items.product_id` e `order_items.product_id` usam `ON DELETE RESTRICT`. Um produto que está num carrinho ou que já foi vendido não pode ser excluído (`409`, `RORS-DB-014`). O caminho é desativá-lo.
 
 ## Lacunas encontradas
 
@@ -52,6 +86,8 @@ Construir o e-commerce com o `rors new` e os geradores mostra onde as ferramenta
 | 3 | Num projeto com `rors g auth`, o `scaffold` ainda gera a policy de desenvolvimento local (`manage_x(ctx)`) e testes que escrevem sem login. Foi preciso reescrever a policy para receber o `User` e fazer os testes logarem como administrador | A decidir: o `scaffold` pode detectar a fatia `accounts` e gerar a policy com `current_user` |
 | 4 | O corpo JSON é lido pelo extrator antes do `authorize!`. Um cliente sem permissão que manda um corpo incompleto recebe `422`, com o nome do campo que falta, e não `403` | A decidir: autorizar antes de ler o corpo exige outra forma de declarar a policy na action |
 | 5 | O `config/development.toml` gerado recomenda `RORS__DATABASE__URL` para um banco com senha. A variável também vale nos testes: com ela no shell, o `rors verify` rodou os testes contra o banco de desenvolvimento, sem isolamento, e eles falharam por e-mails repetidos | A decidir: uma variável só do ambiente (`development`), ou o `rors test` e o `rors verify` avisarem |
+| 6 | O `rors g dockerfile` avisa, com razão, que o projeto depende de `path = "../../crates/rors"` e que o `Cargo.lock` está na raiz do workspace. O `docker build` só enxerga a pasta do projeto, então a imagem não constrói enquanto o exemplo estiver no repositório | A decidir: construir a partir da raiz do repositório com um Dockerfile próprio, ou esperar a versão publicada do `rors` |
+| 7 | O `rors g model` gera o changeset com todos os campos, inclusive `user_id`, e com `Deserialize`. Para o carrinho, o corpo da requisição precisou de structs próprias (`AddToCart`, `ChangeQuantity`), e o dono vem da sessão | A decidir: um gerador que já saiba o que é "do usuário logado" |
 
 ## Alternativas consideradas
 
