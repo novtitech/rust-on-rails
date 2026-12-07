@@ -232,7 +232,7 @@ fn migration_file(plan: &Plan, label: &str) -> String {
 fn migration_names_choose_the_body() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
-    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW);
+    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW).map(|m| m.plan);
 
     let plan = make("CreateProducts", &["name:string:uniq", "category:references"]).unwrap();
     let file = migration_file(&plan, "create_products");
@@ -275,7 +275,7 @@ fn migration_names_choose_the_body() {
 fn migration_mistakes_are_refused_before_writing() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
-    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW);
+    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW).map(|m| m.plan);
     assert!(err(make("create_products", &[])).contains("CamelCase"));
     let message = err(make("AddSkuToProducts", &["sku:string"]));
     assert!(message.contains("precisa de `:null` ou de um valor padrão"), "{message}");
@@ -577,7 +577,7 @@ fn names_that_would_not_compile_are_refused() {
     assert!(err(model(root, &opts("Product", &args(&["name:string"]), Some("type")), NOW)).contains("reservado"));
     assert!(err(migration(root, "Match", &[], NOW)).contains("palavra reservada"));
     // o prefixo só vale seguido de maiúscula
-    let file = migration_file(&migration(root, "CreatedAtBackfill", &[], NOW).unwrap(), "created_at_backfill");
+    let file = migration_file(&migration(root, "CreatedAtBackfill", &[], NOW).unwrap().plan, "created_at_backfill");
     assert!(file.contains("let _ = m;"), "{file}");
     assert!(split_camel("AddressToCheck", "Add", "To").is_none());
 }
@@ -732,7 +732,9 @@ fn invalid_slices_and_column_migrations_are_refused() {
     }
     assert!(!root.join("src/features/products").exists());
     let file = migration_file(
-        &migration(root, "AddOwnerToItems", &args(&["owner:references:null", "note:string:null:index"]), NOW).unwrap(),
+        &migration(root, "AddOwnerToItems", &args(&["owner:references:null", "note:string:null:index"]), NOW)
+            .unwrap()
+            .plan,
         "add_owner_to_items",
     );
     assert!(
@@ -852,7 +854,7 @@ fn auth_never_overwrites_and_keeps_existing_config() {
 fn auth_reuses_jobs_and_mailer_already_in_the_project() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
-    migration(root, "CreateRorsJobs", &[], NOW).unwrap().apply(root, false).unwrap();
+    migration(root, "CreateRorsJobs", &[], NOW).unwrap().plan.apply(root, false).unwrap();
     let lib = read(root, "src/lib.rs").replace(".database()", ".database()\n        .jobs()");
     let lib = lib.replace(
         "use rors::record::DatabaseExt as _;",
@@ -1434,4 +1436,38 @@ fn the_api_follows_a_policy_written_before_the_login_existed() {
     let v1 = read(root, "src/features/products/api/v1/products.rs");
     assert!(v1.contains("authorize!(manage_product(&ctx))?;"), "a assinatura da policy decide:\n{v1}");
     assert!(!v1.contains("current_user"), "{v1}");
+}
+
+#[test]
+fn adding_columns_also_adds_the_fields_to_the_record_of_the_table() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("User", &args(&["email:string"]), Some("accounts")), NOW).unwrap().apply(root, false).unwrap();
+    let before = read(root, "src/features/accounts/records.rs");
+
+    let fields =
+        args(&["admin:boolean:default=false", "nickname:string:null", "email:string:null", "team:references:null"]);
+    let MigrationPlan { plan, warnings } = migration(root, "AddAdminToUsers", &fields, NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let records = read(root, "src/features/accounts/records.rs");
+    let record = records.split("pub struct User {").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(
+        record.contains("    pub admin: bool,\n    pub nickname: Option<String>,\n    pub created_at: Timestamp,"),
+        "os campos entram antes dos timestamps:\n{record}"
+    );
+    assert_eq!(record.matches("pub email:").count(), 1, "campo que já existe fica como estava");
+    assert!(!record.contains("team_id"), "referência fica para quem gerou");
+    let form = records.split("pub struct UserForm {").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(!form.contains("admin"), "o changeset não muda: {form}");
+    assert!(warnings.iter().any(|w| w.contains("`team_id` é uma referência")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("já tem o campo `email`")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("acrescente-os também ao changeset")), "{warnings:?}");
+    assert_ne!(records, before);
+
+    let MigrationPlan { plan, warnings } =
+        migration(root, "AddSkuToProducts", &args(&["sku:string:null"]), NOW + 2).unwrap();
+    assert!(plan.preview().iter().all(|(rel, _)| !rel.ends_with("records.rs")));
+    assert!(warnings.iter().any(|w| w.contains("nenhum Record grava a tabela `products`")), "{warnings:?}");
+    let MigrationPlan { warnings, .. } = migration(root, "AddIndexToUsers", &args(&["admin"]), NOW + 3).unwrap();
+    assert!(warnings.is_empty(), "índice não mexe no Record: {warnings:?}");
 }

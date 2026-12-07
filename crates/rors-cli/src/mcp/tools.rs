@@ -632,7 +632,11 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             warnings = auth.warnings;
             auth.plan
         }
-        "migration" => data::migration(root, args.required_str("name")?, &fields, now)?,
+        "migration" => {
+            let migration = data::migration(root, args.required_str("name")?, &fields, now)?;
+            warnings = migration.warnings;
+            migration.plan
+        }
         "job" => {
             if !fields.is_empty() || args.optional_str("version")?.is_some() {
                 return Err(ToolError::args("`job` não aceita `fields` nem `version`"));

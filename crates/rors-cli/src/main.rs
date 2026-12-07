@@ -1033,8 +1033,9 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
     let root = project_root()?;
     let changes = match g {
         GenerateCmd::Migration { name, fields, dry_run, json } => {
-            let plan = data::migration(&root, &name, &fields, now_secs())?;
-            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[]);
+            let data::MigrationPlan { plan, warnings } = data::migration(&root, &name, &fields, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }
         GenerateCmd::Model { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;

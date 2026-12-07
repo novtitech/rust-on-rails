@@ -185,8 +185,16 @@ fn plan_migration(plan: &mut Plan, root: &Path, label: &str, body: &str, doc: &s
     Ok(module)
 }
 
+/// A migration e, em `AddXToY`, o Record da tabela com os campos novos.
+#[derive(Debug)]
+pub struct MigrationPlan {
+    pub plan: Plan,
+    /// O que o gerador não fez e o próximo passo para fazê-lo.
+    pub warnings: Vec<String>,
+}
+
 /// `rors generate migration <NomeEmCamel> [campos…]`.
-pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<Plan> {
+pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<MigrationPlan> {
     require_database(root)?;
     fields::check_camel("nome de migration", name)?;
     let label = name.to_snake_case();
@@ -198,7 +206,110 @@ pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<P
     let (body, doc) = migration_body(name, args)?;
     let mut plan = Plan::default();
     plan_migration(&mut plan, root, &label, &body, &doc, now)?;
-    Ok(plan)
+    let mut warnings = Vec::new();
+    if let Some((_, table)) = split_camel(name, "Add", "To")
+        && !name.starts_with("AddIndexTo")
+    {
+        warnings = plan_record_columns(&mut plan, root, &table.to_snake_case(), &parse_fields(args)?)?;
+    }
+    Ok(MigrationPlan { plan, warnings })
+}
+
+/// Acrescenta as colunas novas ao Record de `table` (ADR 0066, lacuna 1): antes de `created_at`,
+/// se houver, senão no fim da struct. Campos que já existem ficam como estão. Referências e
+/// changesets ficam para quem gerou, com aviso: a referência precisa do `use` do id de outra
+/// fatia, e o changeset mudaria o corpo que os clientes mandam.
+fn plan_record_columns(plan: &mut Plan, root: &Path, table: &str, fields: &[Field]) -> Result<Vec<String>> {
+    let Some((rel, record)) = find_record_by_table(plan, root, table)? else {
+        return Ok(vec![format!(
+            "nenhum Record grava a tabela `{table}` em src/features/*/records.rs: acrescente os campos à struct à mão"
+        )]);
+    };
+    let Some(content) = plan.current(root, &rel)? else { return Ok(Vec::new()) };
+    let mut warnings = Vec::new();
+    let mut lines = Vec::new();
+    for field in fields {
+        let column = field.column();
+        if matches!(field.kind, Kind::References { .. }) {
+            warnings.push(format!(
+                "`{column}` é uma referência: acrescente `pub {column}: {},` a `{record}` em {rel}, com o `use` do id",
+                field.rust_type()
+            ));
+        } else if struct_has_field(&content, &record, &column) {
+            warnings.push(format!("`{record}` já tem o campo `{column}`: ficou como estava"));
+        } else {
+            lines.push(format!("    pub {column}: {},", field.rust_type()));
+        }
+    }
+    if lines.is_empty() {
+        return Ok(warnings);
+    }
+    let Some(updated) = insert_struct_fields(&content, &record, &lines) else {
+        warnings.push(format!("não achei o corpo de `{record}` em {rel}: acrescente os campos à mão"));
+        return Ok(warnings);
+    };
+    plan.put(root, &rel, updated);
+    warnings.push(format!(
+        "os campos novos entraram em `{record}` ({rel}). Se vierem do formulário, acrescente-os também ao changeset"
+    ));
+    Ok(warnings)
+}
+
+/// `(src/features/<fatia>/records.rs, Record)` do `#[record(table = "<table>" …)]`.
+fn find_record_by_table(plan: &Plan, root: &Path, table: &str) -> Result<Option<(String, String)>> {
+    let Ok(dirs) = fs::read_dir(root.join("src/features")) else { return Ok(None) };
+    let mut slices: Vec<String> =
+        dirs.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    slices.sort();
+    let marker = format!("table = \"{table}\"");
+    for slice in slices {
+        let rel = format!("src/features/{slice}/records.rs");
+        let Some(content) = plan.current(root, &rel)? else { continue };
+        let mut lines = content.lines();
+        while let Some(line) = lines.next() {
+            let line = line.trim_start();
+            if !(line.starts_with("#[record(") && line.contains(&marker)) {
+                continue;
+            }
+            let record = lines.find_map(|l| {
+                let rest = l.trim_start().strip_prefix("pub struct ")?;
+                Some(rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()?.to_owned())
+            });
+            if let Some(record) = record.filter(|r| !r.is_empty()) {
+                return Ok(Some((rel, record)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// As linhas do corpo de `pub struct <name> {`, até a `}` na coluna zero.
+fn struct_body<'a>(content: &'a str, name: &str) -> Option<(usize, Vec<&'a str>)> {
+    let head = format!("pub struct {name} {{");
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.iter().position(|l| l.trim_end() == head)?;
+    let len = lines.get(start + 1..)?.iter().position(|l| *l == "}")?;
+    Some((start + 1, lines.get(start + 1..start + 1 + len)?.to_vec()))
+}
+
+fn struct_has_field(content: &str, name: &str, field: &str) -> bool {
+    let prefix = format!("pub {field}:");
+    struct_body(content, name).is_some_and(|(_, body)| body.iter().any(|l| l.trim_start().starts_with(&prefix)))
+}
+
+fn insert_struct_fields(content: &str, name: &str, fields: &[String]) -> Option<String> {
+    let (start, body) = struct_body(content, name)?;
+    let offset = body.iter().position(|l| l.trim_start().starts_with("pub created_at:")).unwrap_or(body.len());
+    let mut lines: Vec<&str> = content.lines().collect();
+    let at = start + offset;
+    for (i, field) in fields.iter().enumerate() {
+        lines.insert(at + i, field);
+    }
+    let mut out = lines.join("\n");
+    if content.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// Corpo da migration conforme o nome (ADR 0007, item 6), e o comentário de documentação.
