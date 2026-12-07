@@ -228,6 +228,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `database.n_plus_one` (`auto`, `warn`, `raise`, `off`) e `database.n_plus_one_threshold` (padrão `5`): com `auto`, aviso no log `rors.n_plus_one` em `development` e `500` com `RORS-DB-020` em `test`; nada em produção;
   - no painel, as consultas de cada requisição (`queries` em `/_rors/api/requests`) com o tempo e o N+1 marcado.
 
+- Marco M6.10, preview de e-mails no painel ([ADR 0037](docs/decisoes/0037-preview-de-emails-no-painel.md)):
+  - `/_rors/mail` (lista e `?id=`), `/_rors/mail/html` e `/_rors/api/mail` com os e-mails capturados pela entrega `file` ou `memory`;
+  - a entrega `file` grava também `<id>.json` ao lado do `.eml`, então os e-mails do worker em outro processo aparecem;
+  - o HTML do e-mail só é servido com CSP `sandbox` (sem scripts nem formulários) e mostrado num `<iframe sandbox>`;
+  - porta `MailOutbox` e tipo `CapturedMail` no `rors-core`.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.

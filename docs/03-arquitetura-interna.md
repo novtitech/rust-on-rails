@@ -239,7 +239,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 |-------|------|---------------|---------------|
 | **Active Record** | `rors-record` | `#[derive(Record)]`, associações, escopos, changesets, 3 níveis de API | Tipos verificados, sem N+1 silencioso, sem callbacks ocultos ([detalhes](04-camada-de-dados.md)) |
 | **Action Controller** | Actions | Uma função por caso de uso, extractors validados | Sem "fat controller" e sem filtros `before_action` invisíveis (middlewares e policies explícitos) |
-| **Action Mailer** | `rors-mailer` | `Mail` e `deliver_later` (M5.2, [ADR 0023](decisoes/0023-mailer.md)); `#[mailer]`, templates Askama (HTML + texto) e preview em `/_rors/mail` planejados | Template verificado em compilação, envio sempre via job transacional |
+| **Action Mailer** | `rors-mailer` | `Mail` e `deliver_later` (M5.2, [ADR 0023](decisoes/0023-mailer.md)); preview em `/_rors/mail` (M6.10, [ADR 0037](decisoes/0037-preview-de-emails-no-painel.md)); `#[mailer]` e templates Askama (HTML + texto) planejados | Template verificado em compilação, envio sempre via job transacional |
 | **Action Cable** | `rors-cable` | `#[channel("orders:{id}")]`, mensagens tipadas, `useChannel()` tipado no TS | Tipos compartilhados, milhões de conexões por nó com Tokio, fallback SSE |
 | **Action View** | `rors-view` | Páginas React via Bridge, ou Askama + islands | Props tipadas, SSR opcional com streaming ([detalhes](05-frontend.md)) |
 | **Asset Pipeline** | `rors-assets` + Vite | Vite no dev (HMR), manifest e fingerprint no build, assets embutidos no binário | Deploy de um arquivo só, `Cache-Control: immutable` automático |

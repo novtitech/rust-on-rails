@@ -200,7 +200,7 @@ A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas jane
 
 ## 10.10 Painel de desenvolvimento (`/_rors`)
 
-> **Estado (M6.8 e M6.9, ADRs [0035](decisoes/0035-painel-de-desenvolvimento.md) e [0036](decisoes/0036-consultas-por-requisicao-e-n-mais-1.md)):** existem as requisições recentes com as consultas de cada uma e o N+1 marcado, as rotas, as filas de jobs e as migrations, em HTML e em JSON. O `EXPLAIN`, o preview de e-mails, os eventos e os traces são planejados.
+> **Estado (M6.8 e M6.9, ADRs [0035](decisoes/0035-painel-de-desenvolvimento.md) e [0036](decisoes/0036-consultas-por-requisicao-e-n-mais-1.md)):** existem as requisições recentes com as consultas de cada uma e o N+1 marcado, as rotas, as filas de jobs, as migrations e os e-mails capturados (M6.10, [ADR 0037](decisoes/0037-preview-de-emails-no-painel.md)), em HTML e em JSON. O `EXPLAIN`, os eventos e os traces são planejados.
 
 O painel só existe em `development` e `test`. Em outro ambiente não há rota nem gravação, e o caminho responde `404`. Ele só atende conexões diretas do loopback (`127.0.0.1`, `::1`): de outra rede, com um cabeçalho de proxy ou com método diferente de `GET`/`HEAD`, a resposta também é `404`.
 
@@ -211,6 +211,9 @@ O painel só existe em `development` e `test`. Em outro ambiente não há rota n
 | `/_rors/api/routes` | As rotas, no formato do `rors routes --json` |
 | `/_rors/api/jobs` | As filas (`ready`, `scheduled`, `running`, `failed`) e os 20 últimos jobs que falharam; `enabled: false` sem `.jobs()` |
 | `/_rors/api/migrations` | O estado das migrations, como no `db status`; `enabled: false` sem banco |
+| `/_rors/mail` | Os 50 e-mails capturados mais recentes (`mailer.delivery` = `file` ou `memory`), inclusive os enviados por um worker em outro processo; `?id=<id>` mostra um deles, com o texto e o HTML num `<iframe sandbox>` |
+| `/_rors/mail/html?id=<id>` | O HTML do e-mail, com CSP própria: nenhum script, nenhum formulário, origem opaca |
+| `/_rors/api/mail` | Os mesmos e-mails em JSON, com os corpos; `enabled: false` sem `.mailer()` |
 
 ```toml
 [panel]
@@ -235,6 +238,32 @@ As consultas de uma requisição, na mesma execução (`GET /categories`, a entr
 ```json
 {"at_ms": 1796650991420, "duration_ms": 11.645, "id": 2, "method": "GET", "path": "/categories", "queries": {"count": 2, "templates": [{"count": 1, "errors": 0, "n_plus_one": false, "sql": "SELECT COUNT(*) AS \"count\" FROM \"categories\"", "total_ms": 5.002}, {"count": 1, "errors": 0, "n_plus_one": false, "sql": "SELECT \"id\", \"name\", \"slug\", \"description\", \"parent_id\", \"created_at\", \"updated_at\" FROM \"categories\" ORDER BY \"name\" ASC NULLS LAST, \"id\" ASC LIMIT 20 OFFSET 0", "total_ms": 4.763}], "total_ms": 9.764, "untracked": 0}, "request_id": "01a250be-7f3c-75b8-a76c-00692a20d88f", "route": "/categories", "status": 200}
 ```
+
+Um e-mail enviado pelo worker em outro processo (`./hello worker`, entrega `file`), visto pelo painel do servidor:
+
+```text
+$ curl -s -H 'Content-Type: application/json' -d '{"email":"ana@exemplo.com","message":"O pedido 42 chegou?"}' localhost:3917/contato
+$ curl -s localhost:3917/_rors/api/mail
+{
+    "enabled": true,
+    "transport": "file",
+    "mails": [
+        {
+            "id": "<id>",
+            "at_ms": 1796652052719,
+            "from": "Loja Exemplo <nao-responda@loja.exemplo>",
+            "to": [
+                "Atendimento <contato@loja.exemplo>"
+            ],
+            "reply_to": "ana@exemplo.com",
+            "subject": "Contato pelo site",
+            "text": "Mensagem de ana@exemplo.com:\n\nO pedido 42 chegou?"
+        }
+    ]
+}
+```
+
+(Formatado com `python3 -m json.tool`; o id real, um UUID v7, foi trocado por `<id>`.)
 
 Num contêiner com a porta publicada, o acesso de fora chega por outra interface e recebe `404`: abra o painel de dentro do contêiner ou por um túnel até o loopback.
 
