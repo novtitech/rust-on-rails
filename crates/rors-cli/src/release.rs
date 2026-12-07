@@ -1,0 +1,558 @@
+//! `rors build`: verify, frontend, binário de release e o pacote para deploy (ADR 0031).
+
+use std::fmt::Write as _;
+use std::fs;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+/// Prazo de cada etapa externa (`npm run build`, `cargo build`, `docker build`).
+const STEP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Nome do manifest dentro do pacote.
+pub const MANIFEST: &str = "build-manifest.json";
+
+/// Opções do `rors build`.
+#[derive(Debug, Clone, Copy)]
+pub struct BuildOpts {
+    pub skip_verify: bool,
+    pub docker: bool,
+    pub json: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct Step {
+    name: &'static str,
+    status: &'static str,
+    seconds: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct Report {
+    tool: &'static str,
+    status: &'static str,
+    steps: Vec<Step>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verify: Option<crate::verify::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bundle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest: Option<Manifest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+}
+
+/// Conteúdo de `build-manifest.json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Manifest {
+    pub app: String,
+    pub version: String,
+    pub rors: &'static str,
+    /// Commit do git, se o projeto é um repositório.
+    pub commit: Option<String>,
+    /// Havia mudanças não commitadas no momento do build.
+    pub dirty: bool,
+    pub built_at: String,
+    pub files: Vec<FileEntry>,
+}
+
+/// Um arquivo do pacote, com o tamanho e o SHA-256.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FileEntry {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// Dados do pacote vindos do `cargo metadata`.
+#[derive(Debug, Clone)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub target_dir: PathBuf,
+}
+
+pub fn run(root: &Path, opts: BuildOpts) -> Result<ExitCode> {
+    let mut report = Report {
+        tool: "build",
+        status: "failed",
+        steps: Vec::new(),
+        verify: None,
+        bundle: None,
+        manifest: None,
+        image: None,
+    };
+    let result = pipeline(root, opts, &mut report);
+    let ok = result.is_ok();
+    if ok {
+        report.status = "passed";
+    }
+    if opts.json {
+        if let Err(e) = &result {
+            report.steps.push(Step {
+                name: "error",
+                status: "failed",
+                seconds: 0.0,
+                reason: Some(e.to_string()),
+                output: None,
+            });
+        }
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+    }
+    result?;
+    if let Some(bundle) = &report.bundle {
+        let app = report.manifest.as_ref().map_or("app", |m| m.app.as_str());
+        println!("\n  ✔ build pronto: {bundle}");
+        println!("    Rodar: cd {bundle} && RORS_ENV=production RORS__DATABASE__URL=… ./{app}");
+    }
+    if let Some(image) = &report.image {
+        println!("    Imagem: {image}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
+    let progress = !opts.json;
+    if opts.docker && !root.join("Dockerfile").is_file() {
+        bail!("--docker precisa de um Dockerfile na raiz do projeto: crie com `rors generate dockerfile`");
+    }
+    if !opts.skip_verify {
+        let verify = crate::verify::collect(root, progress)?;
+        let failed = verify.failed();
+        report.verify = Some(verify);
+        if failed {
+            bail!("o `rors verify` falhou: corrija antes do build (ou use --skip-verify, por sua conta)");
+        }
+    }
+    let pkg = package(root)?;
+
+    if root.join("web/package.json").is_file() {
+        let web = root.join("web");
+        if !web.join("node_modules").is_dir() {
+            bail!("dependências do frontend não instaladas: rode `npm ci` (ou `npm install`) em web/");
+        }
+        let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+        let mut cmd = Command::new(npm);
+        cmd.current_dir(&web).args(["run", "build"]);
+        step(report, progress, "frontend", cmd, "o build do frontend falhou (`npm run build` em web/)")?;
+    }
+
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["build", "--release", "--bin", &pkg.name]);
+    if root.join("Cargo.lock").is_file() {
+        cmd.arg("--locked");
+    }
+    step(report, progress, "cargo", cmd, "o `cargo build --release` falhou")?;
+
+    let start = Instant::now();
+    let binary = pkg.target_dir.join("release").join(format!("{}{}", pkg.name, std::env::consts::EXE_SUFFIX));
+    let dest = pkg.target_dir.join("rors").join(&pkg.name);
+    let (commit, dirty) = git_state(root);
+    let built_at =
+        time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
+    let meta = BundleMeta { app: &pkg.name, version: &pkg.version, commit, dirty, built_at };
+    let manifest = bundle(root, &binary, &dest, &meta)?;
+    let seconds = rounded(start);
+    let shown = display(root, &dest);
+    if progress {
+        println!("  ▸ {:<10}✔ {seconds}s {} arquivo(s) em {shown}", "bundle", manifest.files.len());
+    }
+    report.steps.push(Step { name: "bundle", status: "passed", seconds, reason: None, output: None });
+    report.bundle = Some(shown);
+    report.manifest = Some(manifest);
+
+    if opts.docker {
+        let image = format!("{}:{}", pkg.name.to_ascii_lowercase(), pkg.version);
+        let mut cmd = Command::new("docker");
+        cmd.current_dir(root).args(["build", "-t", &image, "."]);
+        step(report, progress, "docker", cmd, "o `docker build` falhou")?;
+        report.image = Some(image);
+    }
+    Ok(())
+}
+
+/// Roda uma etapa externa com prazo; a saída só aparece se falhar.
+fn step(report: &mut Report, progress: bool, name: &'static str, cmd: Command, failure: &str) -> Result<()> {
+    if progress {
+        print!("  ▸ {name:<10}");
+        use std::io::Write as _;
+        // Só o progresso na tela: falhar ao esvaziar o buffer não muda o resultado.
+        let _ = std::io::stdout().flush();
+    }
+    let start = Instant::now();
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let out = crate::process::output_with_timeout(cmd, STEP_TIMEOUT)
+        .with_context(|| format!("não foi possível executar `{program}` (está no PATH?)"))?;
+    let seconds = rounded(start);
+    let Some(out) = out else {
+        let reason = format!("passou de {} min e foi interrompida", STEP_TIMEOUT.as_secs() / 60);
+        if progress {
+            println!("✗ {reason}");
+        }
+        report.steps.push(Step { name, status: "failed", seconds, reason: Some(reason.clone()), output: None });
+        bail!("{failure}: {reason}");
+    };
+    if out.status.success() {
+        if progress {
+            println!("✔ {seconds}s");
+        }
+        report.steps.push(Step { name, status: "passed", seconds, reason: None, output: None });
+        return Ok(());
+    }
+    let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let output = tail(&combined, 60);
+    if progress {
+        println!("✗ {seconds}s\n{}\n", tail(&combined, 40));
+    }
+    report.steps.push(Step { name, status: "failed", seconds, reason: Some(failure.to_owned()), output: Some(output) });
+    bail!("{failure}")
+}
+
+fn tail(text: &str, lines: usize) -> String {
+    let total = text.lines().count();
+    text.lines().skip(total.saturating_sub(lines)).collect::<Vec<_>>().join("\n")
+}
+
+fn rounded(start: Instant) -> f64 {
+    (start.elapsed().as_secs_f64() * 10.0).round() / 10.0
+}
+
+fn display(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).display().to_string().replace('\\', "/")
+}
+
+/// Nome, versão e pasta `target` do pacote, pelo `cargo metadata`: respeita `CARGO_TARGET_DIR`,
+/// `build.target-dir` e versões herdadas do workspace.
+fn package(root: &Path) -> Result<Package> {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["metadata", "--format-version", "1", "--no-deps"]);
+    let out = crate::process::output_with_timeout(cmd, Duration::from_secs(120))
+        .context("não foi possível executar `cargo metadata` (o cargo está no PATH?)")?
+        .context("`cargo metadata` passou de 2 min")?;
+    if !out.status.success() {
+        bail!("`cargo metadata` falhou:\n{}", tail(&String::from_utf8_lossy(&out.stderr), 20));
+    }
+    parse_metadata(root, &out.stdout)
+}
+
+fn parse_metadata(root: &Path, json: &[u8]) -> Result<Package> {
+    let meta: serde_json::Value = serde_json::from_slice(json).context("saída do `cargo metadata` não é JSON")?;
+    let target_dir =
+        meta.get("target_directory").and_then(|v| v.as_str()).context("`cargo metadata` sem target_directory")?;
+    let manifest = fs::canonicalize(root.join("Cargo.toml")).context("lendo Cargo.toml")?;
+    let packages = meta.get("packages").and_then(|v| v.as_array()).context("`cargo metadata` sem packages")?;
+    let pkg = packages
+        .iter()
+        .find(|p| {
+            p.get("manifest_path")
+                .and_then(|m| m.as_str())
+                .and_then(|m| fs::canonicalize(m).ok())
+                .is_some_and(|m| m == manifest)
+        })
+        .context("o Cargo.toml da raiz não tem [package]")?;
+    let field = |name: &str| pkg.get(name).and_then(|v| v.as_str()).map(str::to_owned);
+    let name = field("name").context("pacote sem nome")?;
+    crate::deploy::validate_package_name(&name)?;
+    Ok(Package { name, version: field("version").unwrap_or_else(|| "0.0.0".into()), target_dir: target_dir.into() })
+}
+
+/// Commit atual e se há mudanças não commitadas; `(None, false)` fora de um repositório git.
+fn git_state(root: &Path) -> (Option<String>, bool) {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git").current_dir(root).args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    match git(&["rev-parse", "HEAD"]) {
+        Some(commit) if !commit.is_empty() => {
+            let dirty = git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+            (Some(commit), dirty)
+        }
+        _ => (None, false),
+    }
+}
+
+/// Metadados do pacote que não vêm dos arquivos.
+#[derive(Debug, Clone)]
+pub struct BundleMeta<'a> {
+    pub app: &'a str,
+    pub version: &'a str,
+    pub commit: Option<String>,
+    pub dirty: bool,
+    pub built_at: String,
+}
+
+/// Monta o pacote em `dest`: o binário, `rors.toml`, os `config/*.toml` e `public/build`, mais
+/// o `build-manifest.json`. Monta numa pasta temporária ao lado e troca no fim: um build que
+/// falha no meio não deixa um pacote pela metade.
+pub fn bundle(root: &Path, binary: &Path, dest: &Path, meta: &BundleMeta<'_>) -> Result<Manifest> {
+    if !binary.is_file() {
+        bail!("binário não encontrado em {}", binary.display());
+    }
+    let parent = dest.parent().context("pasta de destino sem pai")?;
+    fs::create_dir_all(parent).with_context(|| format!("criando {}", parent.display()))?;
+    let name = dest.file_name().context("pasta de destino sem nome")?.to_string_lossy().into_owned();
+    let staging = parent.join(format!(".{name}.tmp"));
+    remove_dir(&staging)?;
+    fs::create_dir_all(&staging).with_context(|| format!("criando {}", staging.display()))?;
+
+    let mut files = Vec::new();
+    let bin_name = binary.file_name().context("binário sem nome")?.to_string_lossy().into_owned();
+    copy_file(binary, &staging, &bin_name, &mut files)?;
+    copy_file(&root.join("rors.toml"), &staging, "rors.toml", &mut files)?;
+    // Só os `config/*.toml`, que o boot lê: chaves e outros arquivos de config/ ficam de fora.
+    if let Ok(entries) = fs::read_dir(root.join("config")) {
+        let mut tomls: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".toml"))
+            .collect();
+        tomls.sort();
+        for n in tomls {
+            copy_file(&root.join("config").join(&n), &staging, &format!("config/{n}"), &mut files)?;
+        }
+    }
+    let assets = root.join("public/build");
+    if fs::symlink_metadata(&assets).is_ok_and(|m| m.is_dir()) {
+        copy_tree(&assets, &staging, "public/build", &mut files)?;
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let manifest = Manifest {
+        app: meta.app.to_owned(),
+        version: meta.version.to_owned(),
+        rors: env!("CARGO_PKG_VERSION"),
+        commit: meta.commit.clone(),
+        dirty: meta.dirty,
+        built_at: meta.built_at.clone(),
+        files,
+    };
+    let json = serde_json::to_string_pretty(&manifest)? + "\n";
+    fs::write(staging.join(MANIFEST), json).context("gravando build-manifest.json")?;
+
+    remove_dir(dest)?;
+    fs::rename(&staging, dest).with_context(|| format!("movendo o pacote para {}", dest.display()))?;
+    Ok(manifest)
+}
+
+/// Apaga uma pasta do próprio build; recusa link simbólico (que levaria para fora de `target`).
+fn remove_dir(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(_) => Ok(()),
+        Ok(m) if m.file_type().is_symlink() => {
+            bail!("{} é um link simbólico; apague-o à mão antes do build", path.display())
+        }
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path).with_context(|| format!("apagando {}", path.display())),
+        Ok(_) => fs::remove_file(path).with_context(|| format!("apagando {}", path.display())),
+    }
+}
+
+fn copy_file(src: &Path, staging: &Path, rel: &str, files: &mut Vec<FileEntry>) -> Result<()> {
+    let meta = fs::symlink_metadata(src).with_context(|| format!("lendo {}", src.display()))?;
+    if !meta.is_file() {
+        bail!("{} não é um arquivo comum (links simbólicos não entram no pacote)", src.display());
+    }
+    let to = staging.join(rel);
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("criando {}", parent.display()))?;
+    }
+    let bytes = fs::copy(src, &to).with_context(|| format!("copiando {}", src.display()))?;
+    files.push(FileEntry { path: rel.to_owned(), bytes, sha256: sha256_file(&to)? });
+    Ok(())
+}
+
+/// Copia uma árvore sem seguir links simbólicos (eles ficam de fora).
+fn copy_tree(dir: &Path, staging: &Path, rel: &str, files: &mut Vec<FileEntry>) -> Result<()> {
+    let mut entries: Vec<_> =
+        fs::read_dir(dir).with_context(|| format!("lendo {}", dir.display()))?.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let Ok(kind) = entry.file_type() else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let child = format!("{rel}/{name}");
+        if kind.is_dir() {
+            copy_tree(&entry.path(), staging, &child, files)?;
+        } else if kind.is_file() {
+            copy_file(&entry.path(), staging, &child, files)?;
+        }
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path).with_context(|| format!("lendo {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buf.get(..n).unwrap_or_default());
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        // Escrever numa String não falha.
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("rors.toml"), "[app]\nname = \"loja\"\n").unwrap();
+        fs::create_dir_all(root.join("config/credentials")).unwrap();
+        fs::create_dir_all(root.join("config/locales/en")).unwrap();
+        fs::write(root.join("config/production.toml"), "[log]\nformat = \"json\"\n").unwrap();
+        fs::write(root.join("config/default.toml"), "").unwrap();
+        fs::write(root.join("config/credentials/production.key"), "segredo-ficticio").unwrap();
+        fs::write(root.join("config/locales/en/app.ftl"), "home = Home\n").unwrap();
+        fs::write(root.join("config/notas.txt"), "x").unwrap();
+        fs::create_dir_all(root.join("public/build/assets")).unwrap();
+        fs::create_dir_all(root.join("public/build/.vite")).unwrap();
+        fs::write(root.join("public/build/assets/main.js"), "console.log(1)").unwrap();
+        fs::write(root.join("public/build/.vite/manifest.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("target/release")).unwrap();
+        fs::write(root.join("target/release/loja"), b"\x7fELF binario").unwrap();
+        dir
+    }
+
+    fn meta() -> BundleMeta<'static> {
+        BundleMeta {
+            app: "loja",
+            version: "0.1.0",
+            commit: Some("abc123".into()),
+            dirty: false,
+            built_at: "2026-12-07T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn bundle_has_the_binary_config_assets_and_a_manifest_with_hashes() {
+        let dir = project();
+        let root = dir.path();
+        let dest = root.join("target/rors/loja");
+        let manifest = bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "config/default.toml",
+                "config/production.toml",
+                "loja",
+                "public/build/.vite/manifest.json",
+                "public/build/assets/main.js",
+                "rors.toml"
+            ]
+        );
+        let bin = manifest.files.iter().find(|f| f.path == "loja").unwrap();
+        assert_eq!(bin.bytes, 12);
+        assert_eq!(bin.sha256.len(), 64);
+        assert_eq!(bin.sha256, sha256_file(&root.join("target/release/loja")).unwrap());
+        assert!(dest.join("public/build/assets/main.js").is_file());
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dest.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(written["app"], "loja");
+        assert_eq!(written["commit"], "abc123");
+        assert_eq!(written["rors"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(written["files"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn bundle_leaves_out_keys_locales_and_other_config_files() {
+        let dir = project();
+        let root = dir.path();
+        let dest = root.join("target/rors/loja");
+        bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        assert!(!dest.join("config/credentials").exists());
+        assert!(!dest.join("config/locales").exists(), "locales vão embutidos no binário");
+        assert!(!dest.join("config/notas.txt").exists());
+    }
+
+    #[test]
+    fn rebuilding_replaces_the_previous_bundle_without_leftovers() {
+        let dir = project();
+        let root = dir.path();
+        let dest = root.join("target/rors/loja");
+        bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        fs::write(dest.join("sobra.txt"), "x").unwrap();
+        fs::remove_dir_all(root.join("public")).unwrap();
+        let manifest = bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        assert!(!dest.join("sobra.txt").exists());
+        assert!(!dest.join("public").exists());
+        assert!(manifest.files.iter().all(|f| !f.path.starts_with("public/")));
+        assert!(!root.join("target/rors/.loja.tmp").exists());
+    }
+
+    #[test]
+    fn a_missing_binary_is_an_error_and_keeps_the_old_bundle() {
+        let dir = project();
+        let root = dir.path();
+        let dest = root.join("target/rors/loja");
+        bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        let err = bundle(root, &root.join("target/release/outro"), &dest, &meta()).unwrap_err().to_string();
+        assert!(err.contains("binário não encontrado"), "{err}");
+        assert!(dest.join("loja").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_in_the_assets_are_not_followed() {
+        let dir = project();
+        let root = dir.path();
+        std::os::unix::fs::symlink(root.join("config/credentials/production.key"), root.join("public/build/assets/k"))
+            .unwrap();
+        let dest = root.join("target/rors/loja");
+        let manifest = bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        assert!(!dest.join("public/build/assets/k").exists());
+        assert!(manifest.files.iter().all(|f| !f.path.ends_with("/k")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_bundle_destination_is_refused() {
+        let dir = project();
+        let root = dir.path();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.join("target/rors")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join("target/rors/loja")).unwrap();
+        let err = bundle(root, &root.join("target/release/loja"), &root.join("target/rors/loja"), &meta())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("link simbólico"), "{err}");
+        assert!(elsewhere.path().exists());
+    }
+
+    #[test]
+    fn metadata_picks_the_root_package_and_its_target_dir() {
+        let dir = project();
+        let root = dir.path();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"loja\"\n").unwrap();
+        let manifest = fs::canonicalize(root.join("Cargo.toml")).unwrap();
+        let json = serde_json::json!({
+            "target_directory": "/tmp/alvo",
+            "packages": [
+                { "name": "interna", "version": "1.0.0", "manifest_path": "/outro/Cargo.toml" },
+                { "name": "loja", "version": "0.2.0", "manifest_path": manifest }
+            ]
+        });
+        let pkg = parse_metadata(root, json.to_string().as_bytes()).unwrap();
+        assert_eq!((pkg.name.as_str(), pkg.version.as_str()), ("loja", "0.2.0"));
+        assert_eq!(pkg.target_dir, PathBuf::from("/tmp/alvo"));
+    }
+}

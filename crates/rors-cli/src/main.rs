@@ -6,6 +6,7 @@ mod generate;
 mod mcp;
 mod memory;
 mod process;
+mod release;
 mod skills;
 mod templates;
 mod verify;
@@ -82,6 +83,18 @@ enum Cmd {
     Db(DbCmd),
     /// Definição de pronto: formatação, lint, testes e configuração
     Verify {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build de release: verify, frontend, `cargo build --release` e o pacote em target/rors/<app>
+    Build {
+        /// Não roda o `rors verify` antes (por sua conta)
+        #[arg(long)]
+        skip_verify: bool,
+        /// Também gera a imagem Docker a partir do Dockerfile (`rors generate dockerfile`)
+        #[arg(long)]
+        docker: bool,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
@@ -419,6 +432,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json } => verify::run(&project_root()?, json),
+        Cmd::Build { skip_verify, docker, json } => {
+            release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json })
+        }
         Cmd::Doctor => Ok(doctor()),
         Cmd::Mcp { profile } => mcp::run(profile.as_deref()),
         Cmd::Explain { code, json } => cmd_explain(&code, json),

@@ -65,11 +65,18 @@ fn package_name(doc: &toml::Table) -> Result<String> {
         .and_then(|p| p.get("name"))
         .and_then(toml::Value::as_str)
         .context("Cargo.toml sem [package] name")?;
+    validate_package_name(name)?;
+    Ok(name.to_owned())
+}
+
+/// O nome do pacote vai sem escape para o `Dockerfile`, a tag da imagem e o caminho do pacote:
+/// só letras, dígitos, `-` e `_`.
+pub(crate) fn validate_package_name(name: &str) -> Result<()> {
     let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !valid {
         bail!("nome de pacote `{name}` inválido para o Dockerfile: use só letras, dígitos, `-` e `_`");
     }
-    Ok(name.to_owned())
+    Ok(())
 }
 
 /// Porta do servidor em produção: `config/production.toml`, senão `rors.toml`, senão 3000.

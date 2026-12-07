@@ -320,6 +320,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Documentação de uma chave | `rors config explain <chave>` |
 | Nova fatia | `rors generate slice <nome>` |
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
+| Build de release | `rors build`: `verify`, `npm run build` (com `web/`), `cargo build --release` e o pacote em `target/rors/<app>/` com `build-manifest.json` (SHA-256 de cada arquivo); `--docker` também gera a imagem |
 | Imagem Docker | `rors generate dockerfile`: `Dockerfile` (distroless, sem root, `serve` por padrão; `db migrate` uma vez por release) e `.dockerignore`, sem sobrescrever |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |

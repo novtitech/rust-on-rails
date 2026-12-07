@@ -25,6 +25,13 @@ pub(crate) struct Report {
     steps: Vec<Step>,
 }
 
+impl Report {
+    /// Alguma etapa falhou.
+    pub(crate) fn failed(&self) -> bool {
+        self.status == "failed"
+    }
+}
+
 /// Prazo de cada etapa: um teste travado não pode prender o `verify` (nem o `rors mcp`).
 const STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
