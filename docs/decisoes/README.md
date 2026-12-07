@@ -17,3 +17,4 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0011](0011-memoria-versionada.md) | Memória versionada do projeto (M3.3): convenções e armadilhas em `.rors/ai/memory/`, `memory_search` (BM25), `memory_propose` revisado no PR e `rors ai memory check` | Proposta |
 | [0012](0012-protecoes-http-padrao.md) | Proteções HTTP padrão (M4.1): CSRF sem estado por `Sec-Fetch-Site` e `Origin`, cabeçalhos de segurança com CSP por nonce e motivo obrigatório para desligar em produção | Proposta |
 | [0013](0013-limite-de-requisicoes.md) | Limite de requisições (M4.2): GCRA próprio em memória local, ligado por padrão por IP, regras por path, método e chave, proxies confiáveis e memória limitada | Proposta |
+| [0014](0014-senhas-argon2id.md) | Senhas com Argon2id no crate `rors-auth` (M4.3): parâmetros da OWASP em `[security.password]`, rehash transparente, verificação para usuário inexistente e hash fora das threads assíncronas | Proposta |

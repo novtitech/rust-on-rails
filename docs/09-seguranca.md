@@ -107,6 +107,29 @@ As respostas usam 429 com `Retry-After` e os headers `RateLimit-Policy` / `RateL
 
 ## 9.7 Autenticação: sessões, JWT, OAuth2 e OpenID Connect
 
+> **Estado (M4.3, [ADR 0014](decisoes/0014-senhas-argon2id.md)):** existem só as senhas, em `rors::auth` (crate `rors-auth`). Sessões, JWT, OAuth2/OIDC e `rors g auth` são planejados.
+> - **Hash:** Argon2id com os parâmetros de `[security.password]`, por padrão os da OWASP (`memory_kib = 19456`, `iterations = 2`, `parallelism = 1`). Fora de `development` e `test`, parâmetros abaixo do mínimo da OWASP impedem o boot (`RORS-SEC-006`).
+> - **Serviço:** `App::builder().passwords()` monta o `Passwords` uma vez no boot, e a action usa `ctx.passwords()` (`RORS-AUTH-004` sem o registro). As versões `*_async` calculam no máximo `max_concurrent` hashes ao mesmo tempo (padrão: número de CPUs).
+> - **Verificação:** em tempo constante, com `Verification::ValidNeedsRehash` quando o hash usa outros parâmetros ou formato, e `verify_unknown_user` para que o tempo de resposta não revele contas existentes. Um hash guardado com custo acima de 4 vezes o atual, ou `argon2d`, é recusado sem cálculo.
+> - **Senha em memória:** `Password` não aparece em `Debug`, é apagada ao sair de escopo e aceita até 1024 bytes (`RORS-AUTH-002`). A memória de trabalho do Argon2 ainda não é zerada (ver ADR 0014).
+>
+> ```rust
+> use rors::prelude::*; // traz `.passwords()` e `ctx.passwords()`
+> use rors::auth::Verification;
+>
+> let passwords = ctx.passwords();
+> let hash = passwords.hash_async(password).await?; // grave `hash.as_str()`
+> let result = match stored {
+>     Some(stored) => passwords.verify_async(tentativa, stored).await,
+>     None => passwords.verify_unknown_user_async(tentativa).await, // sempre `Invalid`
+> };
+> match result {
+>     Verification::Valid => { /* login */ }
+>     Verification::ValidNeedsRehash => { /* login e grave um novo hash */ }
+>     Verification::Invalid => { /* 401 */ }
+> }
+> ```
+
 ### Sessões (padrão para aplicações web)
 
 O token da sessão é opaco, aleatório (256 bits) e guardado em cookie `__Host-` criptografado. A sessão fica em uma tabela, o que permite listar dispositivos, revogar sessões e invalidar todas após a troca de senha. A rotação acontece no login e na elevação de privilégio (MFA).

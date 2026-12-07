@@ -57,6 +57,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0011-memoria-versionada",
     "decisoes/0012-protecoes-http-padrao",
     "decisoes/0013-limite-de-requisicoes",
+    "decisoes/0014-senhas-argon2id",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

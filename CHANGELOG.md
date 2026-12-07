@@ -67,6 +67,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `X-Forwarded-For` só conta quando a conexão vem de um proxy confiável, e o `serve` passa a fornecer o IP da conexão;
   - desligar fora de `development` e `test` exige `security.allow_insecure.rate_limit` (`RORS-SEC-003`), e regras inválidas impedem o boot (`RORS-SEC-004`).
 
+- Marco M4.3, senhas com Argon2id ([ADR 0014](docs/decisoes/0014-senhas-argon2id.md)):
+  - crate novo `rors-auth`, reexportado como `rors::auth`, com `Password`, `PasswordHash`, `Passwords` e `Verification`;
+  - `App::builder().passwords()` monta o serviço no boot, e a action usa `ctx.passwords()` (`RORS-AUTH-004` sem o registro);
+  - `[security.password]` (`memory_kib`, `iterations`, `parallelism`, `max_concurrent`), com o padrão da OWASP (19 MiB, 2 iterações, 1 via). Fora de `development` e `test`, parâmetros abaixo do mínimo da OWASP impedem o boot (`RORS-SEC-006`);
+  - `verify` devolve `Valid`, `ValidNeedsRehash` (hash com outros parâmetros: grave um novo) ou `Invalid`; `verify_unknown_user` gasta o mesmo tempo quando a conta não existe; `hash_async` e `verify_async` rodam fora das threads assíncronas, no máximo `max_concurrent` ao mesmo tempo (padrão: número de CPUs); um hash guardado com custo acima de 4 vezes o atual, ou `argon2d`, é recusado sem cálculo;
+  - a senha não aparece em `Debug`, é apagada da memória e tem limite de 1024 bytes; códigos novos `RORS-AUTH-001` a `RORS-AUTH-004`.
+
 ### Incompatível
 
 - Toda aplicação passa a ter um limite de `300/min` por IP. Rotas com mais tráfego legítimo precisam de regras próprias em `[[security.rate_limit.rules]]`, e atrás de proxy é preciso declarar `security.rate_limit.trusted_proxies`.
@@ -77,6 +84,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - `time` (já usado pelo `rors-record`) passa a ser dependência do `rors-cli`, para o horário da auditoria.
 - `getrandom` 0.4 (já presente pela `uuid`) passa a ser dependência direta do `rors-web`, para o nonce da CSP.
+- `argon2` 0.6 (RustCrypto, MIT/Apache-2.0, feature `zeroize`) e `zeroize` 1 no novo `rors-auth`; trazem `blake2`, `password-hash`, `phc` e `base64ct`.
 - `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
 
 ## [0.4.0] - 2026-12-06
