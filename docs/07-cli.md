@@ -2,7 +2,7 @@
 
 Este documento descreve a CLI completa planejada (7.1 a 7.4) e, na seção 7.5, o que já está disponível.
 
-**Sumário:** [7.1 Princípios](#71-princípios-da-cli) · [7.2 Mapa de comandos](#72-mapa-de-comandos) · [7.3 Comandos principais](#73-comandos-principais-em-detalhe) · [7.4 Fluxo típico](#74-fluxo-típico-do-zero-ao-deploy) · [7.5 Disponível hoje](#75-disponível-hoje-m32)
+**Sumário:** [7.1 Princípios](#71-princípios-da-cli) · [7.2 Mapa de comandos](#72-mapa-de-comandos) · [7.3 Comandos principais](#73-comandos-principais-em-detalhe) · [7.4 Fluxo típico](#74-fluxo-típico-do-zero-ao-deploy) · [7.5 Disponível hoje](#75-disponível-hoje-m33)
 
 ## 7.1 Princípios da CLI
 
@@ -307,9 +307,9 @@ rors build
 rors deploy production
 ```
 
-## 7.5 Disponível hoje (M3.2)
+## 7.5 Disponível hoje (M3.3)
 
-Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em banco, dados e IA. As decisões estão nas ADRs [0007](decisoes/0007-geradores-de-dados.md) (geradores), [0008](decisoes/0008-schema-e-sql-verificado.md) (`db/schema.rs`), [0009](decisoes/0009-servidor-mcp-do-projeto.md) (`rors mcp`) e [0010](decisoes/0010-skills-essenciais.md) (skills).
+Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em banco, dados e IA. As decisões estão nas ADRs [0007](decisoes/0007-geradores-de-dados.md) (geradores), [0008](decisoes/0008-schema-e-sql-verificado.md) (`db/schema.rs`), [0009](decisoes/0009-servidor-mcp-do-projeto.md) (`rors mcp`) [0010](decisoes/0010-skills-essenciais.md) (skills) e [0011](decisoes/0011-memoria-versionada.md) (memória).
 
 ### `rors new` com banco
 
@@ -398,6 +398,7 @@ $ rors g migration AddStockToProducts stock:integer
 | `rors explain <código> --json` | `{"status": "ok", "kind": "error_code", "code": "…", "summary": "…", "fix": "…", "doc": "docs/…"}`; código desconhecido sai com `1` e `RORS-AI-006` |
 | `rors ai sync [--force] [--json]` | instala as skills efetivas (oficiais e de `.rors/ai/skills/`) em `.claude/skills/` e registra o que instalou em `.rors/ai/skills.lock` (versione os dois). Cópias antigas são atualizadas; arquivo editado à mão fica `skipped` (`status: "partial"` no `--json`) sem `--force` ([ADR 0010](decisoes/0010-skills-essenciais.md)) |
 | `rors ai skills [--json]` | lista as skills efetivas, com a origem (`framework` ou `project`) |
+| `rors ai memory check [--json]` | confere as memórias de `.rors/ai/memory/`: obsoletas (`refs` que sumiram, `RORS-AI-012`) e inválidas (`RORS-AI-013`); sai com `1` se houver alguma ([ADR 0011](decisoes/0011-memoria-versionada.md)). O `rors verify` roda a mesma conferência como etapa `memory`, com status `warning`, que não bloqueia: o status geral do `verify --json` continua `passed` ou `failed` |
 
 Fora de um projeto, o `rors mcp` atende só a documentação, o `explain` e as skills oficiais. stdout é exclusivo do protocolo: avisos (como `RORS-AI-003`, perfil inválido) saem em stderr.
 

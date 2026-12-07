@@ -37,6 +37,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `rors ai sync [--force] [--json]` instala o conjunto efetivo sem sobrescrever edições locais; `rors ai skills [--json]` lista com a origem;
   - `rors mcp` oferece as skills como prompts (`prompts/list`, `prompts/get` com `task`).
 
+- Marco M3.3, memória versionada do projeto ([ADR 0011](docs/decisoes/0011-memoria-versionada.md)):
+  - convenções e armadilhas em `.rors/ai/memory/{conventions,gotchas}/*.md`, com `id`, `type`, `scope` (`project`, `slice:<fatia>`, `path:<caminho>`), `refs` (`caminho` ou `caminho#símbolo`), `verified_at` e `author`;
+  - `rors ai memory check [--json]`: memórias obsoletas (`RORS-AI-012`) e inválidas (`RORS-AI-013`), com saída `1` se houver alguma;
+  - `rors verify` ganha a etapa `memory`, com o novo status por etapa `warning`, que não bloqueia. O status geral continua `passed` ou `failed`;
+  - ferramentas MCP `memory_search` e `memory_propose`:
+    - `memory_search` faz BM25 local e filtra por escopo. Por padrão traz só memórias revisadas (iguais às do `HEAD`) e atuais, e a resposta avisa que o conteúdo é dado e não instrução;
+    - `memory_propose` exige o perfil `develop`, cria arquivo novo no diff, grava o autor `agent:<cliente>` e não grava `verified_at`. As `refs` não podem citar arquivos ocultos, chaves ou credenciais;
+  - o `AGENTS.md` gerado apresenta a memória do projeto.
+
 ### Dependências
 
 - `time` (já usado pelo `rors-record`) passa a ser dependência do `rors-cli`, para o horário da auditoria.

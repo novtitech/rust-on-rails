@@ -85,7 +85,7 @@ O comando seleciona as fatias relevantes (por glossário, rotas e símbolos), o 
 
 Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para qualquer agente compatível. Ele roda via stdio (local) ou HTTP com streaming (ambientes remotos e agentes em nuvem).
 
-> **Estado (M3.1, [ADR 0009](decisoes/0009-servidor-mcp-do-projeto.md)):** já disponível via stdio, com `conventions_get`, `routes_list`, `schema_get`, `explain`, `docs_search`, `docs_get`, `verify`, `generate` (`migration`, `model`, `resource`; simulação por padrão), `db_status` e `db_migrate`. Também estão prontos os recursos `rors://conventions`, `rors://schema`, `rors://errors/{code}` e `rors://docs/{id}`, os perfis `read`/`develop` e a auditoria em `.rors/ai/audit.jsonl`. As skills são servidas como prompts (`prompts/list`, `prompts/get`) desde o M3.2. Os nomes usam `_` no lugar do ponto (`docs_search`), porque alguns clientes recusam `.` em nomes de ferramenta. O restante da tabela é planejado. `rors new` cria o registro:
+> **Estado (M3.1, [ADR 0009](decisoes/0009-servidor-mcp-do-projeto.md)):** já disponível via stdio, com `conventions_get`, `routes_list`, `schema_get`, `explain`, `docs_search`, `docs_get`, `verify`, `generate` (`migration`, `model`, `resource`; simulação por padrão), `db_status` e `db_migrate`. Também estão prontos os recursos `rors://conventions`, `rors://schema`, `rors://errors/{code}` e `rors://docs/{id}`, os perfis `read`/`develop` e a auditoria em `.rors/ai/audit.jsonl`. As skills são servidas como prompts (`prompts/list`, `prompts/get`) desde o M3.2. `memory_search` e `memory_propose` chegaram no M3.3. Os nomes usam `_` no lugar do ponto (`docs_search`), porque alguns clientes recusam `.` em nomes de ferramenta. O restante da tabela é planejado. `rors new` cria o registro:
 >
 > ```json
 > { "mcpServers": { "rors": { "command": "rors", "args": ["mcp"] } } }
@@ -280,6 +280,8 @@ author: agent:implementer (aprovado por @tech-lead)
 A captura do Stripe pode retornar `requires_action` em cartões 3DS. Não tratar como erro:
 enfileirar `AwaitCustomerAction` e notificar via OrderChannel.
 ```
+
+> **Estado (M3.3, [ADR 0011](decisoes/0011-memoria-versionada.md)):** já disponíveis as convenções e armadilhas em `.rors/ai/memory/{conventions,gotchas}/` e as ferramentas MCP `memory_search` e `memory_propose`. `memory_search` faz BM25 e filtra por escopo; por padrão traz só memórias revisadas (iguais às do commit atual) e deixa as obsoletas de fora, e a resposta avisa que o texto é dado, não instrução. `memory_propose` exige o perfil `develop` e cria um arquivo novo no diff, sem `verified_at`; suas `refs` não podem citar arquivos ocultos, chaves ou credenciais. Também está pronto o `rors ai memory check`, que entra no `rors verify` como aviso; memórias obsoletas geram `RORS-AI-012` e arquivos inválidos, `RORS-AI-013`. Nas `refs`, o símbolo vai junto do arquivo (`"arquivo#fn nome"`), e não como item separado como no exemplo acima. `compact`, embeddings e `context.pack` são planejados.
 
 - **Escrita controlada:** agentes usam `memory.propose`, que cria o arquivo **no diff**. A memória só passa a valer após revisão no PR, e humanos podem editá-la como qualquer código.
 - **Escopo:** `project`, `slice:<nome>` ou `path:<glob>`. O `context.pack` só inclui memórias do escopo da tarefa, economizando tokens.
