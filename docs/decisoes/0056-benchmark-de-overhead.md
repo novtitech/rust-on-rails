@@ -90,6 +90,34 @@ overhead da pilha padrão em /json: +8.16 µs por requisição
 
 A pilha padrão passou de cerca de 10 µs para cerca de 8 µs sobre o Axum puro. O que resta se divide entre as camadas `middleware::from_fn` (uma caixa e um clone do serviço interno por camada), o request id (UUID v7 em `String`), a sessão e o roteamento com `Ctx`.
 
+### Segunda otimização: uma caixa para a pilha inteira
+
+Medindo camada por camada num roteador do Axum, o custo maior não estava nas camadas em si. Cada `Router::layer` encaixa as rotas numa nova caixa (`Route`): sete `middleware::from_fn` aplicados em sete `Router::layer` custavam cerca de 3,1 µs por requisição, e os mesmos sete num único `tower::ServiceBuilder`, cerca de 1,4 µs.
+
+A pilha padrão e as camadas opcionais (métricas, consultas e painel) passaram a entrar num único `ServiceBuilder` e num único `Router::layer`. A ordem não mudou, e dois testes a conferem de ponta a ponta no `examples/hello`:
+
+- a recusa `429` é medida no `/metrics` e leva o request id;
+- a sessão gravada antes de um pânico é salva, e o `500` leva o cookie.
+
+A mesma máquina, depois disso:
+
+```text
+rors-bench 0.4.0 · release · 20000 requisições por caso, em processo, uma thread
+
+PILHA        ROTA     MÉDIA µs     P50 µs     P99 µs      REQ/S
+axum         /ping        0.72       0.62       0.87    1383125
+rors         /ping        5.95       5.78       7.32     168010
+rors-minimo  /ping        4.12       3.96       4.67     242836
+axum         /json        0.81       0.77       0.97    1239157
+rors         /json        6.11       6.01       7.11     163800
+rors-minimo  /json        4.28       4.21       5.00     233699
+
+overhead da pilha padrão em /ping: +5.23 µs por requisição
+overhead da pilha padrão em /json: +5.30 µs por requisição
+```
+
+A pilha padrão passou de cerca de 8 µs para cerca de 5 µs sobre o Axum puro, e o tempo médio por requisição caiu cerca de 31%. O que resta está nas próprias camadas `from_fn`, que alocam uma caixa e clonam o serviço interno a cada requisição, e no trabalho delas: o request id (UUID v7 em `String`, cerca de 0,1 µs), a sessão, a CSP com nonce e o roteamento com `Ctx`.
+
 ## Alternativas consideradas
 
 | Alternativa | Por que não |

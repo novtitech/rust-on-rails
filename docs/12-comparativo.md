@@ -135,7 +135,7 @@ quadrantChart
 | Requisito | Como o RoRs atende | Risco residual |
 |-----------|--------------------|----------------|
 | **Produtividade igual** | Geradores completos, convenções, Bridge (sem API intermediária), auth gerada, jobs e mailer prontos, painel de dev, IA nativa | Compilação do Rust. Mitigação: hot-patching, Cranelift, crates por fatia, `rors verify` incremental |
-| **Performance superior** | Código nativo, sem GC, Tokio, zero-copy, sem alocação no caminho quente do framework | O overhead sobre o Axum puro é medido pelo `rors-bench` (`cargo run --release -p rors-bench`): cerca de 8 µs por requisição com a pilha padrão, ainda com alocações por requisição ([ADR 0056](decisoes/0056-benchmark-de-overhead.md)). Falta provar sob carga, por rede, contra outros runtimes antes da 1.0 |
+| **Performance superior** | Código nativo, sem GC, Tokio, zero-copy, sem alocação no caminho quente do framework | O overhead sobre o Axum puro é medido pelo `rors-bench` (`cargo run --release -p rors-bench`): cerca de 5 µs por requisição com a pilha padrão, ainda com alocações por requisição ([ADR 0056](decisoes/0056-benchmark-de-overhead.md)). Falta provar sob carga, por rede, contra outros runtimes antes da 1.0 |
 | **Segurança superior** | Rust elimina classes de bugs, segurança por tipo (SQL, HTML, mass assignment), checks obrigatórios, PQC por padrão | Erros de lógica de negócio continuam possíveis, e os testes de policy gerados ajudam |
 | **Ecossistema** | Engines, integração com crates existentes, compatibilidade com Inertia (reuso dos adaptadores) | É o maior risco. Exige comunidade, documentação excelente e casos de referência |
 

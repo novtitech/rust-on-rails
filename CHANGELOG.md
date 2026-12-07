@@ -27,7 +27,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - crate `rors-bench` (não publicada): `cargo run --release -p rors-bench -- [--iterations N] [--json]` mede `GET /ping` e `GET /json` no Axum puro, na pilha padrão do RoRs em `production` e na pilha sem limite de requisições e cabeçalhos de segurança, em processo e numa thread, com média, p50, p99, requisições por segundo e o overhead por rota;
   - toda resposta é conferida (`200`), e 4 096 clientes simulados mantêm o limite padrão ativo sem recusas;
   - linha de base no ADR: cerca de 10 µs por requisição sobre o Axum puro;
-  - primeira otimização, para cerca de 8 µs: o nonce da CSP é gerado numa só alocação e compartilhado por `Arc<str>` (`CspNonce`), o Bridge só monta a URL quando há página e o limite de requisições não copia a chave de um cliente conhecido.
+  - primeira otimização, para cerca de 8 µs: o nonce da CSP é gerado numa só alocação e compartilhado por `Arc<str>` (`CspNonce`), o Bridge só monta a URL quando há página e o limite de requisições não copia a chave de um cliente conhecido;
+  - segunda otimização, para cerca de 5 µs: a pilha padrão e as camadas de métricas, consultas e painel entram num único `tower::ServiceBuilder` e num único `Router::layer`, em vez de uma caixa (`Route`) por camada; a ordem é a mesma, conferida por testes da recusa `429` medida no `/metrics` e da sessão salva depois de um pânico.
 
 - Marco M2.6, `db/schema.rs` e SQL verificado ([ADR 0008](docs/decisoes/0008-schema-e-sql-verificado.md)):
   - `db migrate` e `db rollback` em `development` regeneram `db/schema.rs` por introspecção do banco (SQLite e PostgreSQL) quando o projeto tem `db/migrations/`; nomes vindos do banco que não sejam snake_case ficam de fora do arquivo, que é compilado como Rust; o arquivo é determinístico e usa tipos lógicos (`BigInt`, `Text`, `Varchar(n)`, `Timestamp`…) com `primary_key`, `null`, `unique` e `references`;
