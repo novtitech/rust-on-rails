@@ -101,3 +101,28 @@ async fn head_is_limited_with_get_and_ipv6_counts_by_64_prefix() {
         app.request(get_from("/up", "2001:db8:1:2::1", None)).await.assert_status(StatusCode::OK);
     }
 }
+
+/// A ordem da pilha (ADR 0056): as métricas e o request id ficam por fora do limite, então a
+/// recusa `429` é medida e identificada como qualquer outra resposta.
+#[tokio::test]
+async fn refusals_are_measured_and_carry_the_request_id() {
+    const TOKEN: &str = "token-de-teste-com-mais-de-32-caracteres";
+    let app = TestApp::new(
+        hello::app()
+            .set("metrics.token", TOKEN)
+            .set("security.rate_limit.rules", vec![rule("produtos", "/products", "1/min")]),
+    );
+    app.request(get_from("/products", "203.0.113.9", None)).await.assert_status(StatusCode::OK);
+    let res = app.request(get_from("/products", "203.0.113.9", None)).await;
+    let res = res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert!(res.header("x-request-id").is_some(), "a recusa leva o request id");
+
+    let scrape = Request::builder()
+        .uri("/metrics")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .expect("requisição válida");
+    let text = app.request(scrape).await.assert_status(StatusCode::OK).text();
+    let labels = r#"http_request_method="GET",http_route="/products",http_response_status_code="429""#;
+    assert!(text.contains(&format!("http_server_request_duration_seconds_count{{{labels}}} 1")), "{text}");
+}

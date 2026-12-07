@@ -447,3 +447,25 @@ async fn a_missing_sessions_table_answers_503_without_details() {
     assert_eq!(body["code"], "RORS-AUTH-005");
     assert!(!body.to_string().contains("rors_sessions"), "sem detalhes internos: {body}");
 }
+
+/// A ordem da pilha (ADR 0056): a sessão fica por fora do `CatchPanic`, então o que a action
+/// gravou antes de um pânico é persistido e o `500` leva o cookie.
+#[tokio::test]
+async fn a_session_written_before_a_panic_is_still_saved() {
+    let app = TestApp::new(hello::app().routes(|r| {
+        r.route(
+            "/sessao-e-panico",
+            rors::axum::routing::get(|session: rors::Session| async move {
+                session.insert("visto", true).expect("grava na sessão");
+                let explode = true;
+                if explode {
+                    panic!("explodiu depois de gravar");
+                }
+                "nunca"
+            }),
+        )
+    }));
+    let res = app.get("/sessao-e-panico").await.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-PANIC"));
+    assert!(res.cookie(SESSION).is_some(), "o 500 leva o cookie da sessão gravada");
+}

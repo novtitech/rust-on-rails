@@ -18,7 +18,7 @@ use toml::Value;
 use crate::action::{RouteInfo, RouteProblem, RouteTable, format_routes};
 use crate::bridge::{ASSETS_PREFIX, Bridge, csp_with_dev_server, dev_origin};
 use crate::error::AppError;
-use crate::middleware::apply_default_stack;
+use crate::middleware::{DefaultStack, apply_default_stack};
 use crate::rate_limit::{LimiterEnv, RateLimiter};
 use crate::security::{Security, reasons_from_versioned_sources};
 use crate::session::{SessionStore, Sessions};
@@ -393,48 +393,36 @@ impl AppBuilder {
             Arc::clone(&sessions),
             &header,
         );
-        let router = apply_default_stack(
-            router,
-            web.timeout.as_duration(),
-            header,
-            security,
-            rate_limiter,
-            Arc::new(bridge),
-            sessions,
-        );
-        // Por fora de toda a pilha: mede também as respostas da segurança e do limite (403, 429).
+        // As camadas opcionais ficam por fora da pilha padrão, nesta ordem (de dentro para fora).
         if metrics.is_some() {
             stack.wrap(crate::explain::Layer::Metrics);
         }
-        let router = match metrics {
-            Some((registry, _, _)) => router.layer(axum::middleware::from_fn(
-                move |req: axum::extract::Request, next: axum::middleware::Next| registry.clone().track(req, next),
-            )),
-            None => router,
-        };
         let n_plus_one = ctx.config().framework().database.n_plus_one.resolve(ctx.config().env());
         // O painel mostra as consultas mesmo com o detector desligado.
-        let router = if recorder.is_some() || n_plus_one != rors_core::NPlusOneMode::Off {
+        let queries = (recorder.is_some() || n_plus_one != rors_core::NPlusOneMode::Off).then(|| {
             stack.wrap(crate::explain::Layer::Queries);
-            let tracking = Arc::new(crate::queries::QueryTracking::new(
+            Arc::new(crate::queries::QueryTracking::new(
                 n_plus_one,
                 ctx.config().framework().database.n_plus_one_threshold,
-            ));
-            router.layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
-                tracking.clone().track(req, next)
-            }))
-        } else {
-            router
-        };
+            ))
+        });
         if recorder.is_some() {
             stack.wrap(crate::explain::Layer::Panel);
         }
-        let router = match recorder {
-            Some(recorder) => router.layer(axum::middleware::from_fn(
-                move |req: axum::extract::Request, next: axum::middleware::Next| recorder.clone().track(req, next),
-            )),
-            None => router,
-        };
+        let router = apply_default_stack(
+            router,
+            DefaultStack {
+                timeout: web.timeout.as_duration(),
+                request_id_header: header,
+                security,
+                rate_limiter,
+                bridge: Arc::new(bridge),
+                sessions,
+                metrics: metrics.map(|(registry, _, _)| registry),
+                queries,
+                panel: recorder,
+            },
+        );
 
         Ok(App { ctx, router, table, tls, readiness, stack: Arc::new(stack) })
     }
