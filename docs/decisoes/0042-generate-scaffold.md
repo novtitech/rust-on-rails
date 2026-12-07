@@ -38,6 +38,7 @@ O gerador precisa juntar essas peças num cadastro que funcione no primeiro `ror
      - As props são structs próprias (`<Tabela>IndexProps`, `<Record>Props`, `New<Record>Props`).
      - As escritas respondem JSON, porque o `useForm` envia JSON e lê o `422`. Depois do sucesso, a página navega para o detalhe.
    - **`policies.rs`** com `manage_<record>(ctx)`. As três escritas começam com `authorize!(manage_<record>(&ctx))?;`.
+     - Num projeto com a fatia `accounts` do `rors g auth`, as escritas começam com `let user = current_user(&ctx, &session).await?;` (`401` sem login), e a policy é `manage_<record>(ctx, _user: &User)`, ainda pendente. Os testes gerados escrevem com um cliente logado (`TestApp::client()`) e conferem o `401` sem login. O `rors g api` segue a mesma regra; se a policy já existir, a assinatura dela decide ([ADR 0066](0066-e-commerce-de-referencia.md), lacuna 3).
    - **Páginas** em `web/src/pages/<tabela>/`: `Index` (tabela paginada), `Show` (detalhe e botão de apagar com confirmação), `New` e `Edit`.
    - **Formulário** em `web/src/components/<tabela>/<Record>Form.tsx`, compartilhado por `New` e `Edit`. O campo segue o tipo:
      - `text` vira `textarea`;

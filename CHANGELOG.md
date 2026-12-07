@@ -388,6 +388,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- Num projeto com `rors generate auth`, o `rors generate scaffold` e o `rors generate api` geram as escritas com login: a action chama `current_user` (`401` sem login), a policy recebe o `User` e continua negando fora do desenvolvimento local até a regra ser escrita, e os testes escrevem com um cliente logado ([ADR 0042](docs/decisoes/0042-generate-scaffold.md), [ADR 0066](docs/decisoes/0066-e-commerce-de-referencia.md), lacuna 3).
 - O `config/development.toml` gerado com `--db postgres` indica `PGUSER` e `PGPASSWORD` ou o `~/.pgpass` para o usuário e a senha, no lugar de `RORS__DATABASE__URL`, que vale também nos testes. O `rors test` e o `rors verify` avisam quando essa variável está definida ([ADR 0066](docs/decisoes/0066-e-commerce-de-referencia.md), lacuna 5).
 - O `tests/accounts.rs` gerado pelo `rors generate auth` usa `TestApp::client()` no lugar de um `Browser` próprio, e os outros testes do projeto podem fazer o mesmo para logar ([ADR 0066](docs/decisoes/0066-e-commerce-de-referencia.md), lacuna 2).
 - A pilha padrão aloca menos por requisição ([ADR 0062](docs/decisoes/0062-alocacoes-por-requisicao.md)): de cerca de 56 para 32 alocações acima do Axum puro. As camadas usam um adaptador próprio no lugar do `axum::middleware::from_fn`, com uma caixa por camada em vez de três. O limitador com uma regra só e as métricas deixam de alocar a chave e a rota, e o request id e a CSP deixam de copiar o texto para montar o cabeçalho.
