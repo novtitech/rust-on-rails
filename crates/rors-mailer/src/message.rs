@@ -118,6 +118,11 @@ impl Mail {
         self.reply_to.as_deref()
     }
 
+    /// Só o `deliver_later` (features `sqlite`/`postgres`) fixa o `Message-ID` antes do envio.
+    #[cfg_attr(
+        not(any(test, feature = "sqlite", feature = "postgres")),
+        expect(dead_code, reason = "usado só pelo job de entrega, que exige um banco")
+    )]
     pub(crate) fn with_message_id(mut self) -> Self {
         if self.message_id.is_none() {
             self.message_id = Some(uuid::Uuid::now_v7().simple().to_string());
