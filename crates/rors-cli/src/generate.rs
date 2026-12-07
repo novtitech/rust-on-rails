@@ -414,6 +414,12 @@ mod tests {
         assert!(read(".gitattributes").contains("web/src/generated/*.ts text eol=lf"));
         assert!(read("AGENTS.md").contains("## Frontend (React pelo Bridge)"));
         assert!(read("README.md").contains("npm run dev"));
+        // `@rors/react` fica no projeto, com o mesmo alias no TypeScript e no Vite.
+        assert!(read("web/src/main.tsx").contains("import { createBridgeApp } from \"@rors/react\";"));
+        assert!(read("web/src/rors/index.ts").contains("export { useForm"));
+        let tsconfig: serde_json::Value = serde_json::from_str(&read("web/tsconfig.json")).unwrap();
+        assert_eq!(tsconfig["compilerOptions"]["paths"]["@rors/react"][0], "./src/rors/index.ts");
+        assert!(read("web/vite.config.ts").contains("{ find: \"@rors/react\", replacement: \"/src/rors/index.ts\" }"));
     }
 
     #[test]
@@ -439,7 +445,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 29 + crate::skills::official().len());
+        assert_eq!(changes.len(), 33 + crate::skills::official().len());
         assert!(dir.join(crate::skills::LOCK_PATH).is_file());
         assert!(
             fs::read_to_string(dir.join(".claude/skills/rors-feature/SKILL.md"))

@@ -64,6 +64,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0018-sessoes-e-token-csrf",
     "decisoes/0019-sessoes-no-banco",
     "decisoes/0020-gerador-de-autenticacao",
+    "decisoes/0021-rors-react-no-projeto",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

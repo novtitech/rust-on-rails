@@ -52,9 +52,9 @@ Não edite `web/src/generated/`. Versione os dois arquivos.
 `web/src/pages/catalog/ProductsIndex.tsx`:
 
 ```tsx
-import { Link } from "@inertiajs/react";
-import type { ProductsIndexProps } from "../../generated/contracts";
-import { routes } from "../../generated/routes";
+import { Link } from "@rors/react";
+import type { ProductsIndexProps } from "@/generated/contracts";
+import { routes } from "@/generated/routes";
 
 export default function ProductsIndex({ products }: ProductsIndexProps) {
   return (
@@ -71,6 +71,15 @@ export default function ProductsIndex({ products }: ProductsIndexProps) {
 ```
 
 - Links e formulários usam `routes.<nome da action>(...)`, nunca URLs escritas à mão.
+- Importe de `@rors/react` (código em `web/src/rors/`), não direto de `@inertiajs/react`.
+- Formulário que chama uma action JSON:
+
+  ```tsx
+  const form = useForm(routes.products.create(), { name: "", price_cents: 0 });
+  // <input value={form.data.name} onChange={(e) => form.setData("name", e.target.value)} />
+  // {form.errors.name?.map((m) => <p key={m}>{m}</p>)}  ← erros do 422, campo a campo
+  // <button disabled={form.processing} onClick={() => form.submit({ visit: routes.products.index() })}>
+  ```
 - Estilos com classes do Tailwind.
 - Texto das props é escapado pelo React; não use `dangerouslySetInnerHTML`.
 

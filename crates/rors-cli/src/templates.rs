@@ -366,6 +366,10 @@ pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/tsconfig.json", include_str!("templates/web/tsconfig.json")),
     ("web/vite.config.ts", include_str!("templates/web/vite.config.ts")),
     ("web/src/main.tsx", include_str!("templates/web/src/main.tsx")),
+    ("web/src/rors/index.ts", include_str!("templates/web/src/rors/index.ts")),
+    ("web/src/rors/app.tsx", include_str!("templates/web/src/rors/app.tsx")),
+    ("web/src/rors/form.ts", include_str!("templates/web/src/rors/form.ts")),
+    ("web/src/rors/http.ts", include_str!("templates/web/src/rors/http.ts")),
     ("web/src/pages/Home.tsx", include_str!("templates/web/src/pages/Home.tsx")),
     ("web/src/styles/app.css", include_str!("templates/web/src/styles/app.css")),
 ];
@@ -455,6 +459,10 @@ pub const AGENTS_FRONTEND: &str = r#"
   Produção: `npm ci && npm run build` em `web/` antes do binário (assets em `public/build`).
 - No CI (`CI` definida), o `rors verify` falha se o `typecheck` não puder rodar; rode também
   `rors contracts --check`.
+- Importe de `@rors/react` (código em `web/src/rors/`): `Link`, `router`, `usePage`, `Head` e
+  `useForm(routes.x.create(), inicial)`, que envia JSON com o token contra CSRF e põe os erros do
+  `422` em `form.errors.campo` (`form.errors._form` para os gerais);
+  `form.submit({ visit: routes.home.index() })` navega depois do sucesso.
 - Siga a skill `rors-page` para criar uma página.
 "#;
 

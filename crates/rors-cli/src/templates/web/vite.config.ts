@@ -7,6 +7,13 @@ import { defineConfig } from "vite";
 export default defineConfig(({ command }) => ({
   base: command === "build" ? "/build/" : "/",
   plugins: [react(), tailwindcss()],
+  // Os mesmos atalhos do tsconfig.json: `@rors/react` é o código em src/rors/.
+  resolve: {
+    alias: [
+      { find: "@rors/react", replacement: "/src/rors/index.ts" },
+      { find: /^@\//, replacement: "/src/" },
+    ],
+  },
   server: {
     port: 5173,
     strictPort: true,

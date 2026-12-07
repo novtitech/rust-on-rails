@@ -12,7 +12,11 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": {
+      "@/*": ["./src/*"],
+      "@rors/react": ["./src/rors/index.ts"]
+    }
   },
   "include": ["src", "vite.config.ts"]
 }
