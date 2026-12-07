@@ -11,7 +11,7 @@ pub mod errors;
 pub use admin::{DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MigrationInfo, MigrationState, PoolStats, QueueStatus};
 pub use config::{
     Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,
-    PoolSection, SmtpSection, Source,
+    PanelSection, PoolSection, SmtpSection, Source,
 };
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;

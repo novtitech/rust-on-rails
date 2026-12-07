@@ -290,6 +290,14 @@ impl AppBuilder {
         if metrics_cfg.enabled {
             reserved.push(("GET", metrics_cfg.path.as_str()));
         }
+        let panel_cfg = config.framework().panel.clone();
+        let panel_on = panel_cfg.active_in(config.env());
+        let panel_paths: Vec<String> = if panel_on {
+            crate::panel::View::ALL.iter().map(|v| v.path(&panel_cfg.path)).collect()
+        } else {
+            Vec::new()
+        };
+        reserved.extend(panel_paths.iter().map(|p| ("GET", p.as_str())));
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
         let metrics = if metrics_cfg.enabled {
             let access =
@@ -320,6 +328,28 @@ impl AppBuilder {
             );
             router = router.route(&metrics_cfg.path, axum::routing::any(endpoint));
         }
+        let recorder = if panel_on {
+            let recorder =
+                Arc::new(crate::panel::Recorder::new(panel_cfg.max_requests, &panel_cfg.path, header.clone()));
+            let panel = Arc::new(crate::panel::Panel::new(
+                Arc::clone(&recorder),
+                table.infos(),
+                ctx.clone(),
+                web.ready_timeout.as_duration(),
+                &panel_cfg.path,
+                &ctx.config().framework().app.name,
+            ));
+            for view in crate::panel::View::ALL {
+                let panel = Arc::clone(&panel);
+                router = router.route(
+                    &view.path(&panel_cfg.path),
+                    axum::routing::any(move |req: axum::extract::Request| Arc::clone(&panel).respond(view, req)),
+                );
+            }
+            Some(recorder)
+        } else {
+            None
+        };
         let readiness = Arc::new(crate::ready::Readiness::new(web.ready_timeout.as_duration()));
         {
             let (readiness, ctx) = (Arc::clone(&readiness), ctx.clone());
@@ -348,6 +378,12 @@ impl AppBuilder {
         let router = match metrics {
             Some((registry, _, _)) => router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| registry.clone().track(req, next),
+            )),
+            None => router,
+        };
+        let router = match recorder {
+            Some(recorder) => router.layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| recorder.clone().track(req, next),
             )),
             None => router,
         };
@@ -1063,6 +1099,26 @@ mod tests {
         assert_eq!(auto_dump_schema(&dev, &FakeAdmin).await.unwrap(), Some(SchemaFile::Written));
         assert_eq!(std::fs::read_to_string(&schema).unwrap(), "rors::schema! {}\n");
         assert_eq!(auto_dump_schema(&dev, &FakeAdmin).await.unwrap(), Some(SchemaFile::Unchanged));
+    }
+
+    #[tokio::test]
+    async fn the_panel_exists_only_in_local_environments() {
+        use axum::http::StatusCode;
+        use tower::ServiceExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        for (env, expected) in [
+            ("development", StatusCode::OK),
+            ("test", StatusCode::OK),
+            ("production", StatusCode::NOT_FOUND),
+            ("staging", StatusCode::NOT_FOUND),
+        ] {
+            let router = app(dir.path(), env, &[]).router();
+            let mut req = axum::http::Request::builder().uri("/_rors").body(axum::body::Body::empty()).unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 9))));
+            let res = router.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), expected, "{env}");
+        }
     }
 
     #[test]

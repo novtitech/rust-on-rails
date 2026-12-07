@@ -24,7 +24,7 @@ use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
 pub const FRAMEWORK_SECTIONS: &[&str] =
-    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics"];
+    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics", "panel"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -61,6 +61,36 @@ pub struct FrameworkConfig {
     pub mailer: MailerSection,
     pub i18n: I18nSection,
     pub metrics: MetricsSection,
+    pub panel: PanelSection,
+}
+
+/// Painel de desenvolvimento em `/_rors` (ADR 0035).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PanelSection {
+    /// Liga o painel; mesmo ligado, ele só existe em `development` e `test`.
+    pub enabled: bool,
+    pub path: String,
+    /// Requisições recentes guardadas em memória.
+    pub max_requests: usize,
+}
+
+impl Default for PanelSection {
+    fn default() -> Self {
+        Self { enabled: true, path: "/_rors".into(), max_requests: 200 }
+    }
+}
+
+impl PanelSection {
+    /// Ambientes em que o painel pode existir.
+    pub const ENVS: [&'static str; 2] = ["development", "test"];
+
+    /// Se o painel fica ativo em `env`: ligado e num ambiente local.
+    #[must_use]
+    pub fn active_in(&self, env: &str) -> bool {
+        self.enabled && Self::ENVS.contains(&env)
+    }
 }
 
 /// Endpoint de métricas Prometheus (ADR 0028).
@@ -1113,6 +1143,30 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "panel.enabled",
+        description: "Liga o painel de desenvolvimento (padrão `true`). Mesmo ligado, ele só existe em `development` e `test`, e só responde a conexões diretas do loopback; nos demais casos o caminho responde `404`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "panel.path",
+        description: "Caminho do painel (padrão `/_rors`). A API em JSON fica em `<path>/api/requests`, `<path>/api/routes` e `<path>/api/jobs`.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "panel.max_requests",
+        description: "Requisições recentes que o painel guarda em memória (padrão `200`, de 1 a 10000). As mais antigas saem primeiro.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "mailer.smtp.password",
         description: "Senha do SMTP. Sensível: defina por `RORS__MAILER__SMTP__PASSWORD`, não em arquivo versionado.",
         kind: "string",
@@ -1736,6 +1790,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_tls(&framework.server.tls)?;
     validate_metrics(&framework.metrics, &framework.web.health_path)?;
     validate_ready(&framework.web, &framework.metrics)?;
+    validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
     let pool = &framework.database.pool;
     if pool.max_connections == 0 {
         return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
@@ -1789,6 +1844,34 @@ fn validate_metrics(metrics: &MetricsSection, health_path: &str) -> Result<(), C
         return Err(ConfigError::Invalid(
             "`metrics.token` precisa de pelo menos 32 caracteres; gere com `openssl rand -hex 32`".into(),
         ));
+    }
+    Ok(())
+}
+
+/// `[panel]`: caminho fixo, próprio e sem conflito com os do framework; limite de memória.
+fn validate_panel(panel: &PanelSection, web: &WebSection, metrics: &MetricsSection) -> Result<(), ConfigError> {
+    if !panel.enabled {
+        return Ok(());
+    }
+    let path = panel.path.as_str();
+    if !path.starts_with('/') || path.len() < 2 || path.ends_with('/') || path.contains(['{', '}', '*', '?', '#', ' '])
+    {
+        return Err(ConfigError::Invalid(format!(
+            "`panel.path` ({path:?}) precisa ser um caminho fixo como \"/_rors\", sem `/` no fim"
+        )));
+    }
+    let taken = [web.health_path.as_str(), web.ready_path.as_str()]
+        .into_iter()
+        .chain(metrics.enabled.then_some(metrics.path.as_str()));
+    for other in taken {
+        if other == path || other.starts_with(&format!("{path}/")) {
+            return Err(ConfigError::Invalid(format!(
+                "`panel.path` ({path:?}) conflita com {other:?}, já usado pelo framework; escolha outro caminho"
+            )));
+        }
+    }
+    if !(1..=10_000).contains(&panel.max_requests) {
+        return Err(ConfigError::Invalid("`panel.max_requests` precisa ficar entre 1 e 10000".into()));
     }
     Ok(())
 }
@@ -2184,6 +2267,45 @@ mod tests {
         assert_eq!(cfg.env(), "development");
         assert_eq!(cfg.framework(), &FrameworkConfig::default());
         assert_eq!(cfg.origins("server.port")[0].source, Source::Default);
+    }
+
+    #[test]
+    fn panel_is_active_only_in_local_environments() {
+        let panel = PanelSection::default();
+        assert_eq!(panel.path, "/_rors");
+        assert_eq!(panel.max_requests, 200);
+        assert!(panel.active_in("development"));
+        assert!(panel.active_in("test"));
+        assert!(!panel.active_in("production"));
+        assert!(!panel.active_in("staging"));
+        let off = PanelSection { enabled: false, ..PanelSection::default() };
+        assert!(!off.active_in("development"));
+    }
+
+    #[test]
+    fn panel_config_is_validated() {
+        let dir = project(&[("rors.toml", "[panel]\npath = \"/painel\"\nmax_requests = 50\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().panel.path, "/painel");
+        assert_eq!(cfg.framework().panel.max_requests, 50);
+
+        for (toml, needle) in [
+            ("[panel]\npath = \"_rors\"\n", "panel.path"),
+            ("[panel]\npath = \"/_rors/\"\n", "panel.path"),
+            ("[panel]\npath = \"/{x}\"\n", "panel.path"),
+            ("[panel]\npath = \"/metrics\"\n", "conflita"),
+            ("[panel]\npath = \"/up\"\n[web]\nhealth_path = \"/up/x\"\n", "conflita"),
+            ("[panel]\nmax_requests = 0\n", "panel.max_requests"),
+            ("[panel]\nmax_requests = 10001\n", "panel.max_requests"),
+            ("[panel]\nextra = 1\n", "extra"),
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
+        // Desligado, o caminho não é conferido.
+        let dir = project(&[("rors.toml", "[panel]\nenabled = false\npath = \"/metrics\"\n")]);
+        assert!(loader(&dir).load().is_ok());
     }
 
     #[test]

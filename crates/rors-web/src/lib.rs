@@ -11,6 +11,7 @@ pub mod html;
 mod jobs;
 mod metrics;
 mod middleware;
+mod panel;
 pub mod policy;
 mod rate_limit;
 mod ready;

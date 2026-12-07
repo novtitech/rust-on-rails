@@ -64,7 +64,7 @@ pub(crate) struct HttpMetrics {
 }
 
 /// Método conhecido, ou `_OTHER` (convenção do OpenTelemetry contra cardinalidade).
-fn method_label(method: &Method) -> &'static str {
+pub(crate) fn method_label(method: &Method) -> &'static str {
     match *method {
         Method::GET => "GET",
         Method::POST => "POST",
@@ -172,7 +172,7 @@ pub(crate) struct MetricsAccess {
 }
 
 /// Cabeçalhos que indicam um proxy no caminho: a conexão não é mais o cliente.
-const PROXY_HEADERS: [&str; 10] = [
+pub(crate) const PROXY_HEADERS: [&str; 10] = [
     "x-forwarded-for",
     "forwarded",
     "x-real-ip",
@@ -259,7 +259,7 @@ pub(crate) async fn collect(ctx: &Ctx, timeout: Duration) -> String {
     render_collected(jobs.as_ref().map(|r| r.as_ref().map(Vec::as_slice).map_err(|_| ())), pool.flatten(), now_ms())
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
