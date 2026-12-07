@@ -90,6 +90,19 @@ impl TestApp {
         admin.enqueue_scheduled_at(ms).await.unwrap_or_else(|e| panic!("falha do agendador: {e}"))
     }
 
+    /// Um cliente com sessão: guarda os cookies das respostas, como um navegador, e devolve o
+    /// `XSRF-TOKEN` em `X-XSRF-TOKEN`, como o cliente do Inertia. Use-o para testar o que exige
+    /// login.
+    ///
+    /// ```ignore
+    /// let ana = app.client();
+    /// ana.post_json("/session", &json!({ "email": "ana@example.com", "password": SENHA })).await;
+    /// ana.get("/me").await.assert_status(StatusCode::OK);
+    /// ```
+    pub fn client(&self) -> TestClient<'_> {
+        TestClient { app: self, cookies: std::sync::Mutex::default() }
+    }
+
     pub async fn get(&self, uri: &str) -> TestResponse {
         self.request(Request::get(uri).body(Body::empty()).expect("requisição válida")).await
     }
@@ -111,14 +124,7 @@ impl TestApp {
     }
 
     async fn send_json<T: Serialize>(&self, method: Method, uri: &str, body: &T) -> TestResponse {
-        let bytes = serde_json::to_vec(body).expect("corpo serializável");
-        let req = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(bytes))
-            .expect("requisição válida");
-        self.request(req).await
+        self.request(json_request(method, uri, body)).await
     }
 
     pub async fn request(&self, req: Request<Body>) -> TestResponse {
@@ -127,6 +133,84 @@ impl TestApp {
         let headers = response.headers().clone();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("corpo legível");
         TestResponse { status, headers, body }
+    }
+}
+
+fn json_request<T: Serialize>(method: Method, uri: &str, body: &T) -> Request<Body> {
+    let bytes = serde_json::to_vec(body).expect("corpo serializável");
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .expect("requisição válida")
+}
+
+/// Cliente de teste com sessão, criado por [`TestApp::client`]: cada um é um navegador, com os
+/// próprios cookies.
+#[derive(Debug)]
+pub struct TestClient<'a> {
+    app: &'a TestApp,
+    cookies: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+}
+
+impl TestClient<'_> {
+    pub async fn get(&self, uri: &str) -> TestResponse {
+        self.request(Request::get(uri).body(Body::empty()).expect("requisição válida")).await
+    }
+
+    pub async fn delete(&self, uri: &str) -> TestResponse {
+        self.request(Request::delete(uri).body(Body::empty()).expect("requisição válida")).await
+    }
+
+    pub async fn post_json<T: Serialize>(&self, uri: &str, body: &T) -> TestResponse {
+        self.request(json_request(Method::POST, uri, body)).await
+    }
+
+    pub async fn put_json<T: Serialize>(&self, uri: &str, body: &T) -> TestResponse {
+        self.request(json_request(Method::PUT, uri, body)).await
+    }
+
+    pub async fn patch_json<T: Serialize>(&self, uri: &str, body: &T) -> TestResponse {
+        self.request(json_request(Method::PATCH, uri, body)).await
+    }
+
+    /// Envia `req` com os cookies guardados e o token contra CSRF, e guarda os cookies da
+    /// resposta (um cookie com `Max-Age=0` ou vazio é apagado).
+    pub async fn request(&self, mut req: Request<Body>) -> TestResponse {
+        {
+            let cookies = self.cookies.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !cookies.is_empty() {
+                let line: Vec<String> = cookies.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                let value = header::HeaderValue::from_str(&line.join("; ")).expect("cookies válidos");
+                req.headers_mut().insert(header::COOKIE, value);
+            }
+            if let Some(token) = cookies.get("XSRF-TOKEN") {
+                let value = header::HeaderValue::from_str(token).expect("token válido");
+                req.headers_mut().insert("x-xsrf-token", value);
+            }
+        }
+        let res = self.app.request(req).await;
+        let mut cookies = self.cookies.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for line in res.headers.get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()) {
+            let Some((name, value)) = line.split(';').next().and_then(|c| c.split_once('=')) else {
+                continue;
+            };
+            let (name, value) = (name.trim(), value.trim());
+            let expired = line.split(';').any(|attr| attr.trim().eq_ignore_ascii_case("max-age=0"));
+            if value.is_empty() || expired {
+                cookies.remove(name);
+            } else {
+                cookies.insert(name.to_owned(), value.to_owned());
+            }
+        }
+        drop(cookies);
+        res
+    }
+
+    /// O valor guardado do cookie `name`.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.cookies.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).cloned()
     }
 }
 

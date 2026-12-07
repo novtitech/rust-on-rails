@@ -469,3 +469,20 @@ async fn a_session_written_before_a_panic_is_still_saved() {
     assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-PANIC"));
     assert!(res.cookie(SESSION).is_some(), "o 500 leva o cookie da sessão gravada");
 }
+
+#[tokio::test]
+async fn a_test_client_keeps_its_own_session_between_requests() {
+    let app = app();
+    let ana = app.client();
+    let visitor = app.client();
+    ana.post_json("/conta/login", &json!({ "user": "ana" })).await.assert_status(StatusCode::NO_CONTENT);
+    assert!(ana.cookie(SESSION).is_some(), "o cookie da sessão fica guardado");
+    let me: Value = ana.get("/conta").await.assert_status(StatusCode::OK).json();
+    assert_eq!(me["subject"], "ana");
+    let other: Value = visitor.get("/conta").await.json();
+    assert!(other["subject"].is_null(), "cada cliente tem os próprios cookies: {other}");
+
+    ana.post_json("/conta/logout", &json!({})).await.assert_status(StatusCode::NO_CONTENT);
+    let me: Value = ana.get("/conta").await.json();
+    assert!(me["subject"].is_null() && me["flash"] == "Você saiu.", "{me}");
+}
