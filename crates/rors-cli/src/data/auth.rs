@@ -41,7 +41,11 @@ async fn the_account_pages_render_through_the_bridge() {
         ("/password/reset/new", "accounts/ForgotPassword"),
         ("/password/reset/edit", "accounts/ResetPassword"),
     ] {
-        let req = Request::builder().uri(uri).header("X-Inertia", "true").body(Body::empty()).expect("requisição");
+        let req = rors::axum::http::Request::builder()
+            .uri(uri)
+            .header("X-Inertia", "true")
+            .body(rors::axum::body::Body::empty())
+            .expect("requisição");
         let page: Value = app.request(req).await.assert_status(StatusCode::OK).json();
         assert_eq!(page["component"], component);
         assert_eq!(page["props"]["redirect_to"], "/");

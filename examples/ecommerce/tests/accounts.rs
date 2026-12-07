@@ -267,3 +267,23 @@ async fn reset_requests_are_rate_limited() {
     }
     assert_eq!(statuses.last(), Some(&StatusCode::TOO_MANY_REQUESTS), "{statuses:?}");
 }
+
+#[tokio::test]
+async fn the_account_pages_render_through_the_bridge() {
+    let app = app().await;
+    for (uri, component) in [
+        ("/session/new", "accounts/SignIn"),
+        ("/registration/new", "accounts/SignUp"),
+        ("/password/reset/new", "accounts/ForgotPassword"),
+        ("/password/reset/edit", "accounts/ResetPassword"),
+    ] {
+        let req = rors::axum::http::Request::builder()
+            .uri(uri)
+            .header("X-Inertia", "true")
+            .body(rors::axum::body::Body::empty())
+            .expect("requisição");
+        let page: Value = app.request(req).await.assert_status(StatusCode::OK).json();
+        assert_eq!(page["component"], component);
+        assert_eq!(page["props"]["redirect_to"], "/");
+    }
+}
