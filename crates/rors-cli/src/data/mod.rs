@@ -89,6 +89,11 @@ impl Plan {
         Ok(changes)
     }
 
+    /// Arquivos planejados e o conteúdo final de cada um, na ordem em que seriam gravados.
+    pub fn preview(&self) -> Vec<(String, String)> {
+        self.order.iter().filter_map(|rel| Some((rel.clone(), self.files.get(rel)?.content.clone()))).collect()
+    }
+
     #[cfg(test)]
     fn content(&self, rel: &str) -> Option<&str> {
         self.files.get(rel).map(|p| p.content.as_str())

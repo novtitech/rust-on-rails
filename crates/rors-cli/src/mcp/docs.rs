@@ -1,0 +1,260 @@
+//! Documentação do RoRs embutida no binário (`docs_search`, `docs_get`, `rors://docs/{id}`).
+//!
+//! O agente consulta a documentação **da versão instalada**, não a que o modelo lembra.
+
+/// Um documento de `docs/`.
+#[derive(Debug)]
+pub(crate) struct Doc {
+    /// Caminho em `docs/` sem a extensão, ex.: `14-ia-nativa` ou `decisoes/0008-schema-e-sql-verificado`.
+    pub(crate) id: &'static str,
+    pub(crate) text: &'static str,
+}
+
+impl Doc {
+    /// Título: o primeiro `# ` do documento.
+    pub(crate) fn title(&self) -> &'static str {
+        self.text.lines().find_map(|l| l.strip_prefix("# ")).unwrap_or(self.id).trim()
+    }
+}
+
+macro_rules! docs {
+    ($($id:literal),* $(,)?) => {
+        &[$(Doc { id: $id, text: include_str!(concat!("../../../../docs/", $id, ".md")) }),*]
+    };
+}
+
+/// Todos os documentos, na ordem do índice.
+pub(crate) const DOCS: &[Doc] = docs![
+    "README",
+    "01-visao-geral",
+    "02-analise-arquitetural",
+    "03-arquitetura-interna",
+    "04-camada-de-dados",
+    "05-frontend",
+    "06-estrutura-de-pastas",
+    "07-cli",
+    "08-sistema-web",
+    "09-seguranca",
+    "10-observabilidade",
+    "11-deploy",
+    "12-comparativo",
+    "13-roadmap",
+    "14-ia-nativa",
+    "15-nosql-e-event-store",
+    "16-mensageria",
+    "17-configuracao-e-modularidade",
+    "decisoes/README",
+    "decisoes/0001-arquitetura-de-fatias-progressivas",
+    "decisoes/0002-governanca-com-agentes-de-ia",
+    "decisoes/0003-fundacao-da-camada-de-dados",
+    "decisoes/0004-records-e-changesets",
+    "decisoes/0005-query-builder-e-colunas-tipadas",
+    "decisoes/0006-associacoes",
+    "decisoes/0007-geradores-de-dados",
+    "decisoes/0008-schema-e-sql-verificado",
+    "decisoes/0009-servidor-mcp-do-projeto",
+];
+
+/// O documento `id` (aceita também `docs/<id>.md`).
+pub(crate) fn get(id: &str) -> Option<&'static Doc> {
+    let id = id.trim().trim_start_matches("docs/");
+    let id = id.strip_suffix(".md").unwrap_or(id);
+    DOCS.iter().find(|d| d.id == id)
+}
+
+/// Uma seção: do título (`#`, `##`…) até o próximo título de nível igual ou maior.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Section {
+    pub(crate) heading: &'static str,
+    pub(crate) text: &'static str,
+}
+
+/// Seções do documento (títulos dentro de blocos de código não contam).
+pub(crate) fn sections(doc: &Doc) -> Vec<Section> {
+    let text = doc.text;
+    // (posição, nível, título)
+    let mut heads: Vec<(usize, usize, &'static str)> = Vec::new();
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end();
+        if trimmed.starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced {
+            let level = trimmed.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&level) && trimmed.as_bytes().get(level) == Some(&b' ') {
+                heads.push((offset, level, trimmed.get(level + 1..).unwrap_or("").trim()));
+            }
+        }
+        offset += line.len();
+    }
+    heads
+        .iter()
+        .enumerate()
+        .map(|(i, &(start, level, heading))| {
+            let end = heads.iter().skip(i + 1).find(|h| h.1 <= level).map_or(text.len(), |h| h.0);
+            Section { heading, text: text.get(start..end).unwrap_or("") }
+        })
+        .collect()
+}
+
+/// A seção cujo título começa com `prefix` (sem diferenciar maiúsculas e acentos), ex.: `14.5`.
+pub(crate) fn section(doc: &Doc, prefix: &str) -> Option<Section> {
+    let wanted = fold(prefix.trim());
+    sections(doc).into_iter().find(|s| fold(s.heading).starts_with(&wanted))
+}
+
+/// Minúsculas sem acentos, para comparar texto em português.
+pub(crate) fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
+/// Resultado de `docs_search`.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Hit {
+    pub(crate) id: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) section: &'static str,
+    pub(crate) uri: String,
+    pub(crate) score: u32,
+    pub(crate) snippet: String,
+}
+
+/// Maior número de termos considerados numa busca (consultas longas não custam mais).
+const MAX_TERMS: usize = 12;
+/// Tamanho do trecho devolvido em cada resultado, em caracteres.
+const SNIPPET_CHARS: usize = 240;
+
+/// Busca por termos nas seções: título vale mais que corpo; resultados em ordem de relevância.
+pub(crate) fn search(query: &str, limit: usize) -> Vec<Hit> {
+    let folded_query = fold(query);
+    let terms: Vec<&str> = folded_query
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '!')
+        .filter(|t| t.chars().count() >= 2)
+        .take(MAX_TERMS)
+        .collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for doc in DOCS {
+        for section in sections(doc) {
+            let heading = fold(section.heading);
+            let body = fold(section.text);
+            let mut score: u32 = 0;
+            let mut matched = 0;
+            for term in &terms {
+                let count = u32::try_from(body.matches(term).count()).unwrap_or(u32::MAX).min(10);
+                let in_heading = heading.contains(term);
+                if count > 0 || in_heading {
+                    matched += 1;
+                }
+                score = score.saturating_add(count).saturating_add(if in_heading { 8 } else { 0 });
+            }
+            if matched == 0 {
+                continue;
+            }
+            // Seções com todos os termos vêm antes das que têm só alguns.
+            if matched == terms.len() {
+                score = score.saturating_add(20);
+            }
+            hits.push(Hit {
+                id: doc.id,
+                title: doc.title(),
+                section: section.heading,
+                uri: format!("rors://docs/{}", doc.id),
+                score,
+                snippet: snippet(section.text, &terms),
+            });
+        }
+    }
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then(a.id.cmp(b.id)));
+    hits.truncate(limit);
+    hits
+}
+
+/// Trecho ao redor da primeira ocorrência de um dos termos.
+fn snippet(text: &str, terms: &[&str]) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let folded: Vec<char> = chars.iter().map(|c| fold(&c.to_string()).chars().next().unwrap_or(*c)).collect();
+    let haystack: String = folded.iter().collect();
+    let first = terms
+        .iter()
+        .filter_map(|t| haystack.find(t).map(|byte| haystack.get(..byte).map_or(0, |s| s.chars().count())))
+        .min()
+        .unwrap_or(0);
+    let start = first.saturating_sub(SNIPPET_CHARS / 3);
+    let piece: String = chars.iter().skip(start).take(SNIPPET_CHARS).collect();
+    let piece = piece.split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 { format!("…{piece}") } else { piece }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_document_is_embedded_with_a_title() {
+        for doc in DOCS {
+            assert!(!doc.text.is_empty(), "{}", doc.id);
+            assert_ne!(doc.title(), doc.id, "{} sem título", doc.id);
+        }
+        assert!(get("docs/14-ia-nativa.md").is_some());
+        assert!(get("decisoes/0008-schema-e-sql-verificado").is_some());
+        assert!(get("../Cargo.toml").is_none());
+    }
+
+    #[test]
+    fn every_markdown_file_in_docs_is_embedded() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        let mut missing = Vec::new();
+        for dir in ["", "decisoes"] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                if path.extension().is_some_and(|e| e == "md") && stem != "modelo" {
+                    let id = if dir.is_empty() { stem.to_owned() } else { format!("{dir}/{stem}") };
+                    if get(&id).is_none() {
+                        missing.push(id);
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "acrescente em DOCS: {missing:?}");
+    }
+
+    #[test]
+    fn sections_split_on_headings_outside_code_blocks() {
+        let doc = get("14-ia-nativa").unwrap();
+        let s = section(doc, "14.5").expect("seção 14.5");
+        assert!(s.heading.contains("rors mcp"), "{}", s.heading);
+        assert!(s.text.contains("### Ferramentas"));
+        assert!(!s.text.contains("## 14.6"), "a seção termina no próximo título de mesmo nível");
+        assert!(sections(doc).iter().all(|s| !s.heading.starts_with("[ai")), "títulos em blocos de código não contam");
+    }
+
+    #[test]
+    fn search_ranks_sections_with_every_term_first() {
+        let hits = search("sql! schema", 5);
+        assert!(!hits.is_empty());
+        assert!(hits.len() <= 5);
+        let top = &hits[0];
+        assert!(top.id.contains("0008") || top.id.contains("04"), "{hits:?}");
+        assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
+        // sem acento encontra com acento
+        assert!(search("migracao", 3).iter().any(|h| fold(h.snippet.as_str()).contains("migra")));
+        assert!(search("  ", 5).is_empty());
+        assert!(search("zzzznadaaqui", 5).is_empty());
+    }
+}

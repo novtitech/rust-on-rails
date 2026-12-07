@@ -1,0 +1,772 @@
+//! Ferramentas do `rors mcp`: definição (`tools/list`) e execução (`tools/call`).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::docs;
+use crate::{data, generate, verify};
+
+/// Perfil de permissão do servidor (docs/14 §14.7). `Read` < `Develop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Profile {
+    /// Consulta, verificação e geradores em simulação.
+    Read,
+    /// Também grava com geradores e migra o banco de desenvolvimento.
+    Develop,
+}
+
+impl Profile {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "read" => Some(Self::Read),
+            // `maintain` ainda não libera nada além de `develop`.
+            "develop" | "maintain" => Some(Self::Develop),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Develop => "develop",
+        }
+    }
+}
+
+/// Erro de uma ferramenta: vira `isError: true` com código estável.
+#[derive(Debug)]
+pub(crate) struct ToolError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+}
+
+impl ToolError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+
+    fn args(message: impl Into<String>) -> Self {
+        Self::new("RORS-AI-008", message)
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        json!({ "status": "error", "code": self.code, "message": self.message, "explain": format!("rors://errors/{}", self.code) })
+    }
+}
+
+impl From<anyhow::Error> for ToolError {
+    fn from(e: anyhow::Error) -> Self {
+        // Erros dos geradores e da CLI já dizem o que corrigir; a maioria cita a própria causa.
+        Self::new("RORS-AI-008", format!("{e:#}"))
+    }
+}
+
+pub(crate) type ToolResult = Result<Value, ToolError>;
+
+/// Contexto de execução das ferramentas.
+#[derive(Debug)]
+pub(crate) struct Env {
+    pub(crate) root: Option<PathBuf>,
+    pub(crate) profile: Profile,
+}
+
+impl Env {
+    fn root(&self) -> Result<&Path, ToolError> {
+        self.root.as_deref().ok_or_else(|| {
+            ToolError::new(
+                "RORS-AI-007",
+                "nenhum projeto RoRs (rors.toml) no diretório do `rors mcp`; rode-o dentro do projeto",
+            )
+        })
+    }
+
+    fn require(&self, profile: Profile, what: &str) -> Result<(), ToolError> {
+        if self.profile >= profile {
+            return Ok(());
+        }
+        Err(ToolError::new(
+            "RORS-AI-002",
+            format!(
+                "{what} exige o perfil `{}` e este servidor está em `{}`. Quem decide é um humano: \
+                 `[ai.permissions] default = \"{}\"` no rors.toml",
+                profile.as_str(),
+                self.profile.as_str(),
+                profile.as_str()
+            ),
+        ))
+    }
+}
+
+/// Definição de uma ferramenta.
+pub(crate) struct Tool {
+    pub(crate) name: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) description: &'static str,
+    /// Não altera arquivos nem o banco.
+    pub(crate) read_only: bool,
+    /// Compila e executa código do projeto (`build.rs`, macros, testes, o próprio app): não é
+    /// "somente leitura" para o cliente, e a chamada é auditada antes de rodar.
+    pub(crate) runs_code: bool,
+    schema: fn() -> Value,
+}
+
+fn no_args() -> Value {
+    json!({ "type": "object", "properties": {}, "additionalProperties": false })
+}
+
+pub(crate) const TOOLS: &[Tool] = &[
+    Tool {
+        name: "conventions_get",
+        title: "Convenções do projeto",
+        description: "Convenções do projeto: AGENTS.md e configuração efetiva (segredos mascarados). Leia antes de escrever código.",
+        read_only: true,
+        runs_code: false,
+        schema: no_args,
+    },
+    Tool {
+        name: "routes_list",
+        title: "Rotas",
+        description: "Rotas da aplicação (método, caminho, nome e action) em JSON. Compila o projeto.",
+        read_only: true,
+        runs_code: true,
+        schema: no_args,
+    },
+    Tool {
+        name: "schema_get",
+        title: "Schema do banco",
+        description: "Conteúdo de db/schema.rs: tabelas, colunas, tipos e referências, como o `sql!` os vê.",
+        read_only: true,
+        runs_code: false,
+        schema: no_args,
+    },
+    Tool {
+        name: "explain",
+        title: "Explicar código de erro ou chave",
+        description: "Explica um código de erro `RORS-<ÁREA>-<NNN>` (o que significa e como corrigir) ou uma chave de configuração (`server.port`).",
+        read_only: true,
+        runs_code: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "code": { "type": "string", "description": "Código `RORS-DB-012` ou chave `database.url`" } },
+                "required": ["code"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: "docs_search",
+        title: "Buscar na documentação",
+        description: "Busca na documentação da versão instalada do RoRs (arquitetura, CLI, dados, segurança, ADRs). Devolve seções com trecho e URI.",
+        read_only: true,
+        runs_code: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Termos, ex.: `sql! parâmetros`" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: "docs_get",
+        title: "Ler documento",
+        description: "Lê um documento da documentação (id de `docs_search`, ex.: `04-camada-de-dados`), inteiro ou uma seção (`section`: início do título, ex.: `4.3`).",
+        read_only: true,
+        runs_code: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "section": { "type": "string", "description": "Início do título da seção" }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: "verify",
+        title: "Definição de pronto",
+        description: "Roda o `rors verify` (fmt, clippy, testes, config) e devolve o resultado por etapa. Pode levar minutos.",
+        read_only: true,
+        runs_code: true,
+        schema: no_args,
+    },
+    Tool {
+        name: "generate",
+        title: "Geradores",
+        description: "Geradores de dados (`migration`, `model`, `resource`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        read_only: false,
+        runs_code: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["migration", "model", "resource"] },
+                    "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product`" },
+                    "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index]`, ex.: `price_cents:integer`" },
+                    "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
+                    "apply": { "type": "boolean", "default": false }
+                },
+                "required": ["kind", "name"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: "db_status",
+        title: "Estado das migrations",
+        description: "Migrations aplicadas e pendentes no banco de desenvolvimento.",
+        read_only: true,
+        runs_code: true,
+        schema: no_args,
+    },
+    Tool {
+        name: "db_migrate",
+        title: "Aplicar migrations",
+        description: "Aplica as migrations pendentes no banco de desenvolvimento e regenera db/schema.rs. Exige o perfil `develop`; nunca roda em outro ambiente.",
+        read_only: false,
+        runs_code: true,
+        schema: no_args,
+    },
+];
+
+impl Tool {
+    /// Entrada de `tools/list`.
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "inputSchema": (self.schema)(),
+            "annotations": {
+                "title": self.title,
+                "readOnlyHint": self.read_only && !self.runs_code,
+                "destructiveHint": false,
+                "idempotentHint": self.read_only && !self.runs_code,
+                "openWorldHint": self.runs_code
+            }
+        })
+    }
+}
+
+pub(crate) fn find(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|t| t.name == name)
+}
+
+/// Executa a ferramenta `name` (que existe) com `args`.
+pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
+    let args = Args::new(args)?;
+    // `additionalProperties: false`: um argumento desconhecido (`aply`) é erro, não silêncio.
+    if let Some(tool) = find(name) {
+        let schema = (tool.schema)();
+        let known = schema.get("properties").and_then(Value::as_object);
+        if let Some(unknown) = args.0.keys().find(|k| !known.is_some_and(|p| p.contains_key(k.as_str()))) {
+            let accepted: Vec<&str> = known.map(|p| p.keys().map(String::as_str).collect()).unwrap_or_default();
+            let shown: String = unknown.chars().take(64).collect();
+            return Err(ToolError::args(format!(
+                "argumento desconhecido `{shown}` em `{name}`; aceitos: {}",
+                if accepted.is_empty() { "nenhum".to_owned() } else { accepted.join(", ") }
+            )));
+        }
+    }
+    match name {
+        "conventions_get" => conventions(env),
+        "routes_list" => cargo_json(env.root()?, &["routes", "--json"]),
+        "schema_get" => schema(env.root()?),
+        "explain" => explain(args.required_str("code")?),
+        "docs_search" => {
+            let limit = args.optional_u64("limit")?.unwrap_or(5).clamp(1, 20);
+            let hits = docs::search(args.required_str("query")?, usize::try_from(limit).unwrap_or(5));
+            Ok(json!({ "status": "ok", "results": hits }))
+        }
+        "docs_get" => docs_get(args.required_str("id")?, args.optional_str("section")?),
+        "verify" => {
+            let report = verify::collect(env.root()?, false)?;
+            Ok(serde_json::to_value(report).map_err(anyhow::Error::from)?)
+        }
+        "generate" => generate_tool(env, &args),
+        "db_status" => cargo_json(env.root()?, &["db", "status", "--json"]),
+        "db_migrate" => db_migrate(env),
+        other => Err(ToolError::args(format!("ferramenta desconhecida `{other}`"))),
+    }
+}
+
+/// Acesso validado aos argumentos (objeto JSON).
+struct Args<'a>(&'a serde_json::Map<String, Value>);
+
+impl<'a> Args<'a> {
+    fn new(v: &'a Value) -> Result<Self, ToolError> {
+        static EMPTY: std::sync::OnceLock<serde_json::Map<String, Value>> = std::sync::OnceLock::new();
+        match v {
+            Value::Object(map) => Ok(Self(map)),
+            Value::Null => Ok(Self(EMPTY.get_or_init(serde_json::Map::new))),
+            _ => Err(ToolError::args("`arguments` precisa ser um objeto")),
+        }
+    }
+
+    fn optional_str(&self, key: &str) -> Result<Option<&'a str>, ToolError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err(ToolError::args(format!("`{key}` precisa ser texto"))),
+        }
+    }
+
+    fn required_str(&self, key: &str) -> Result<&'a str, ToolError> {
+        self.optional_str(key)?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ToolError::args(format!("`{key}` é obrigatório")))
+    }
+
+    fn optional_u64(&self, key: &str) -> Result<Option<u64>, ToolError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => {
+                v.as_u64().map(Some).ok_or_else(|| ToolError::args(format!("`{key}` precisa ser inteiro positivo")))
+            }
+        }
+    }
+
+    fn bool(&self, key: &str) -> Result<bool, ToolError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(ToolError::args(format!("`{key}` precisa ser true ou false"))),
+        }
+    }
+
+    fn strings(&self, key: &str) -> Result<Vec<String>, ToolError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|i| {
+                    i.as_str().map(str::to_owned).ok_or_else(|| ToolError::args(format!("`{key}` só aceita textos")))
+                })
+                .collect(),
+            Some(_) => Err(ToolError::args(format!("`{key}` precisa ser uma lista de textos"))),
+        }
+    }
+}
+
+/// Maior arquivo do projeto devolvido por uma ferramenta (AGENTS.md, db/schema.rs).
+const MAX_FILE: u64 = 256 * 1024;
+
+/// Lê `rel` na raiz, com limite de tamanho; `None` se não existir.
+pub(crate) fn read_project_file(root: &Path, rel: &str) -> Result<Option<String>, ToolError> {
+    let path = super::confined(root, rel).map_err(|e| ToolError::args(e.to_string()))?;
+    let Ok(meta) = std::fs::metadata(&path) else { return Ok(None) };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    if meta.len() > MAX_FILE {
+        return Err(ToolError::args(format!("{rel} passa de {} KiB; leia o arquivo diretamente", MAX_FILE / 1024)));
+    }
+    std::fs::read_to_string(&path).map(Some).map_err(|e| ToolError::args(format!("lendo {rel}: {e}")))
+}
+
+/// Valor mostrado no lugar das chaves da aplicação em `conventions_get`.
+const HIDDEN: &str = "[oculto: valor da aplicação]";
+
+fn conventions(env: &Env) -> ToolResult {
+    let root = env.root()?;
+    let agents = read_project_file(root, "AGENTS.md")?;
+    let config = match rors_core::config::ConfigLoader::new(root).load() {
+        Ok(cfg) => {
+            let entries: serde_json::Map<String, Value> = cfg
+                .entries()
+                .into_iter()
+                .map(|e| {
+                    // Só chaves documentadas do framework mostram o valor (segredos mascarados).
+                    // `[settings]` e seções reservadas são da aplicação e podem guardar segredos.
+                    let shown = if rors_core::config::Config::explain(&e.key).is_some() {
+                        serde_json::to_value(rors_core::config::Config::display_value(&e.key, &e.value))
+                            .unwrap_or(Value::Null)
+                    } else {
+                        Value::String(HIDDEN.to_owned())
+                    };
+                    (e.key, shown)
+                })
+                .collect();
+            json!({ "env": cfg.env(), "values": entries })
+        }
+        Err(e) => json!({ "error": e.to_string() }),
+    };
+    Ok(json!({ "status": "ok", "agents_md": agents, "config": config, "profile": env.profile.as_str() }))
+}
+
+fn schema(root: &Path) -> ToolResult {
+    match read_project_file(root, "db/schema.rs")? {
+        Some(text) => Ok(json!({ "status": "ok", "path": "db/schema.rs", "text": text })),
+        None => Err(ToolError::new(
+            "RORS-AI-006",
+            "db/schema.rs não existe; rode `db_migrate` (ou `rors db schema`) para gerá-lo",
+        )),
+    }
+}
+
+pub(crate) fn explain(code: &str) -> ToolResult {
+    if let Some(e) = rors_core::errors::explain(code) {
+        return Ok(json!({
+            "status": "ok", "kind": "error_code", "code": e.code, "summary": e.summary, "fix": e.fix, "doc": e.doc
+        }));
+    }
+    if let Some(k) = rors_core::config::Config::explain(code.trim()) {
+        return Ok(json!({
+            "status": "ok", "kind": "config_key", "key": k.key, "description": k.description, "type": k.kind,
+            "reloadable": k.reloadable, "sensitive": k.sensitive, "since": k.since
+        }));
+    }
+    Err(ToolError::new(
+        "RORS-AI-006",
+        format!("`{}` não é um código de erro nem uma chave de configuração conhecida{}", code.trim(), similar(code)),
+    ))
+}
+
+/// Sugestão de códigos da mesma área (`RORS-DB-…`).
+fn similar(code: &str) -> String {
+    let upper = code.trim().to_uppercase();
+    let area: String = upper.rsplit_once('-').map(|(a, _)| a.to_owned()).unwrap_or_default();
+    if area.is_empty() {
+        return String::new();
+    }
+    let codes: Vec<&str> =
+        rors_core::errors::CATALOG.iter().map(|e| e.code).filter(|c| c.starts_with(&format!("{area}-"))).collect();
+    if codes.is_empty() { String::new() } else { format!(". Códigos desta área: {}", codes.join(", ")) }
+}
+
+fn docs_get(id: &str, section: Option<&str>) -> ToolResult {
+    let doc = docs::get(id).ok_or_else(|| {
+        ToolError::new("RORS-AI-006", format!("documento `{id}` não encontrado; use `docs_search` para achar o id"))
+    })?;
+    let text = match section {
+        None => doc.text,
+        Some(prefix) => {
+            docs::section(doc, prefix)
+                .ok_or_else(|| {
+                    let titles: Vec<&str> = docs::sections(doc).iter().map(|s| s.heading).collect();
+                    ToolError::new(
+                        "RORS-AI-006",
+                        format!("seção `{prefix}` não encontrada em {id}; seções: {}", titles.join(" | ")),
+                    )
+                })?
+                .text
+        }
+    };
+    Ok(
+        json!({ "status": "ok", "id": doc.id, "title": doc.title(), "uri": format!("rors://docs/{}", doc.id), "text": text }),
+    )
+}
+
+fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
+    let root = env.root()?;
+    let kind = args.required_str("kind")?;
+    let name = args.required_str("name")?;
+    let fields = args.strings("fields")?;
+    let slice = args.optional_str("slice")?;
+    let apply = args.bool("apply")?;
+    if apply {
+        env.require(Profile::Develop, "`generate` com `apply: true`")?;
+    }
+    let now = crate::now_secs();
+    let mut warnings: Vec<&str> = Vec::new();
+    let plan = match kind {
+        "migration" => data::migration(root, name, &fields, now)?,
+        "model" | "resource" => {
+            let krate = generate::crate_name(root)?;
+            let opts = data::DataOpts { record: name, fields: &fields, slice, crate_name: &krate };
+            if kind == "model" {
+                data::model(root, &opts, now)?
+            } else {
+                warnings.push(crate::PUBLIC_ROUTES_WARNING);
+                data::resource(root, &opts, now)?
+            }
+        }
+        other => {
+            return Err(ToolError::args(format!("`kind` desconhecido `{other}`; use migration, model ou resource")));
+        }
+    };
+    let preview = plan.preview();
+    let changes = plan.apply(root, !apply)?;
+    if apply {
+        crate::format_rust(root, &changes, true);
+    }
+    let files: Vec<Value> = changes
+        .iter()
+        .map(|c| {
+            let path = c.path.display().to_string().replace('\\', "/");
+            let content = if apply { None } else { preview.iter().find(|(p, _)| *p == path).map(|(_, t)| t.clone()) };
+            json!({ "action": c.action, "path": path, "content": content })
+        })
+        .collect();
+    Ok(json!({
+        "tool": "generate",
+        "status": "ok",
+        "dry_run": !apply,
+        "changes": files,
+        "warnings": warnings,
+        "next": if apply { "db_migrate" } else { "repita com `apply: true` para gravar" }
+    }))
+}
+
+fn db_migrate(env: &Env) -> ToolResult {
+    env.require(Profile::Develop, "`db_migrate`")?;
+    let root = env.root()?;
+    if let Ok(current) = std::env::var(rors_core::config::ENV_VAR)
+        && !current.trim().is_empty()
+        && current.trim() != "development"
+    {
+        return Err(ToolError::new(
+            "RORS-AI-005",
+            format!("`db_migrate` só roda em `development` e o `rors mcp` está com RORS_ENV={current}"),
+        ));
+    }
+    // Variáveis de ambiente têm precedência sobre `config/development.toml`: com elas, o
+    // "banco de desenvolvimento" pode ser qualquer banco.
+    if let Some(var) = database_env_override(std::env::vars().map(|(k, _)| k)) {
+        return Err(ToolError::new(
+            "RORS-AI-005",
+            format!(
+                "`db_migrate` só usa o banco de `config/development.toml`, e `{var}` está definida no processo do \
+                 `rors mcp`; remova-a do ambiente do agente"
+            ),
+        ));
+    }
+    let out = cargo_with(root, &["db", "migrate", "--env", "development"], true)?;
+    Ok(json!({ "status": "ok", "env": "development", "output": tail(&out, 40) }))
+}
+
+/// Primeira variável `RORS__DATABASE__*` presente (sobrescreveria o banco de desenvolvimento).
+/// `RORS__DATABASE` (tabela inteira), `RORS__DATABASE__…` e `RORS_ROOT` (outra raiz de
+/// configuração) mudariam o banco usado.
+fn database_env_override(mut vars: impl Iterator<Item = String>) -> Option<String> {
+    vars.find(|k| {
+        let k = k.to_ascii_uppercase();
+        k == "RORS__DATABASE" || k.starts_with("RORS__DATABASE__") || k == "RORS_ROOT"
+    })
+}
+
+/// Prazo de um `cargo run` disparado pelo MCP (compilação incluída).
+const CARGO_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Últimas `n` linhas de `text`.
+fn tail(text: &str, n: usize) -> String {
+    let total = text.lines().count();
+    text.lines().skip(total.saturating_sub(n)).collect::<Vec<_>>().join("\n")
+}
+
+/// `cargo run --quiet -- <args>` no projeto, com a saída capturada (stdout é o canal do MCP).
+fn cargo(root: &Path, args: &[&str]) -> Result<String, ToolError> {
+    cargo_with(root, args, false)
+}
+
+/// Como [`cargo`]; com `clean_env`, o app não herda nenhuma variável `RORS_*` (ambiente, raiz,
+/// sobrescritas de configuração): só os arquivos do projeto decidem.
+fn cargo_with(root: &Path, args: &[&str], clean_env: bool) -> Result<String, ToolError> {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["run", "--quiet", "--"]).args(args);
+    if clean_env {
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().to_ascii_uppercase().starts_with("RORS_") {
+                cmd.env_remove(key);
+            }
+        }
+    }
+    let out = crate::process::output_with_timeout(cmd, CARGO_TIMEOUT)
+        .map_err(|e| ToolError::args(format!("não foi possível executar `cargo` ({e}); está no PATH?")))?
+        .ok_or_else(|| {
+            ToolError::args(format!(
+                "`rors {}` passou de {} s e foi interrompido; rode-o no terminal para ver o progresso",
+                args.join(" "),
+                CARGO_TIMEOUT.as_secs()
+            ))
+        })?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let code = ["RORS-DB-", "RORS-CFG-", "RORS-CORE-", "RORS-WEB-"]
+        .iter()
+        .find_map(|area| {
+            let at = stderr.find(area)?;
+            let code: String =
+                stderr.get(at..)?.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+            rors_core::errors::explain(&code).map(|e| e.code)
+        })
+        .unwrap_or("RORS-AI-008");
+    Err(ToolError::new(code, format!("`rors {}` falhou:\n{}", args.join(" "), tail(&format!("{stdout}{stderr}"), 40))))
+}
+
+fn cargo_json(root: &Path, args: &[&str]) -> ToolResult {
+    let out = cargo(root, args)?;
+    let value: Value = serde_json::from_str(out.trim())
+        .map_err(|e| ToolError::args(format!("saída de `rors {}` não é JSON ({e})", args.join(" "))))?;
+    Ok(json!({ "status": "ok", "result": value }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(profile: Profile) -> Env {
+        Env { root: None, profile }
+    }
+
+    #[test]
+    fn database_env_vars_block_db_migrate() {
+        let vars = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter();
+        assert_eq!(
+            database_env_override(vars(&["PATH", "RORS__DATABASE__URL"])).as_deref(),
+            Some("RORS__DATABASE__URL")
+        );
+        assert!(database_env_override(vars(&["rors__database__pool__max_connections"])).is_some());
+        assert_eq!(database_env_override(vars(&["RORS__DATABASE"])).as_deref(), Some("RORS__DATABASE"));
+        assert!(database_env_override(vars(&["RORS_ROOT"])).is_some());
+        assert!(database_env_override(vars(&["RORS__DATABASES_EXTRA"])).is_none());
+        assert!(database_env_override(vars(&["RORS__SERVER__PORT", "DATABASE_URL"])).is_none());
+    }
+
+    #[test]
+    fn profiles_are_ordered_and_parsed() {
+        assert!(Profile::Read < Profile::Develop);
+        assert_eq!(Profile::parse("read"), Some(Profile::Read));
+        assert_eq!(Profile::parse(" develop "), Some(Profile::Develop));
+        assert_eq!(Profile::parse("maintain"), Some(Profile::Develop));
+        assert_eq!(Profile::parse("admin"), None);
+    }
+
+    #[test]
+    fn every_tool_has_an_object_schema_and_a_unique_name() {
+        let mut names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), TOOLS.len());
+        for t in TOOLS {
+            let j = t.to_json();
+            assert_eq!(j["inputSchema"]["type"], "object", "{}", t.name);
+            assert!(t.name.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn explain_covers_error_codes_and_config_keys() {
+        let e = call(&env(Profile::Read), "explain", &json!({ "code": "rors-db-012" })).unwrap();
+        assert_eq!(e["code"], "RORS-DB-012");
+        let k = call(&env(Profile::Read), "explain", &json!({ "code": "ai.permissions.default" })).unwrap();
+        assert_eq!(k["kind"], "config_key");
+        let err = call(&env(Profile::Read), "explain", &json!({ "code": concat!("RORS", "-DB-999") })).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-006");
+        assert!(err.message.contains("RORS-DB-012"), "sugere códigos da área: {}", err.message);
+    }
+
+    #[test]
+    fn unknown_arguments_are_rejected() {
+        let e = env(Profile::Read);
+        let err = call(&e, "explain", &json!({ "code": "RORS-DB-001", "extra": 1 })).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008");
+        assert!(err.message.contains("`extra`") && err.message.contains("code"), "{}", err.message);
+        let err = call(&e, "routes_list", &json!({ "x": 1 })).unwrap_err();
+        assert!(err.message.contains("nenhum"), "{}", err.message);
+    }
+
+    #[test]
+    fn annotations_do_not_claim_read_only_for_tools_that_run_code() {
+        for name in ["verify", "routes_list", "db_status", "db_migrate"] {
+            let j = find(name).unwrap().to_json();
+            assert_eq!(j["annotations"]["readOnlyHint"], false, "{name}");
+            assert_eq!(j["annotations"]["openWorldHint"], true, "{name}");
+        }
+        assert_eq!(find("docs_search").unwrap().to_json()["annotations"]["readOnlyHint"], true);
+    }
+
+    #[test]
+    fn conventions_hide_application_values() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("rors.toml"),
+            "[app]\nname = \"loja\"\n[settings]\nstripe_secret_key = \"sk_ficticio\"\n[database]\nurl = \"postgres://u:senha-ficticia@h/db\"\n",
+        )
+        .unwrap();
+        let e = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read };
+        let out = call(&e, "conventions_get", &json!({})).unwrap();
+        let text = out.to_string();
+        assert!(!text.contains("sk_ficticio") && !text.contains("senha-ficticia"), "{text}");
+        assert_eq!(out["config"]["values"]["app.name"], "loja");
+        assert_eq!(out["config"]["values"]["settings.stripe_secret_key"], HIDDEN);
+    }
+
+    #[test]
+    fn invalid_arguments_are_reported_with_the_field() {
+        let e = env(Profile::Read);
+        let err = call(&e, "explain", &json!({})).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008");
+        assert!(err.message.contains("`code`"));
+        assert_eq!(call(&e, "docs_search", &json!({ "query": 3 })).unwrap_err().code, "RORS-AI-008");
+        assert_eq!(call(&e, "explain", &json!([1])).unwrap_err().code, "RORS-AI-008");
+    }
+
+    #[test]
+    fn docs_tools_work_without_a_project() {
+        let e = env(Profile::Read);
+        let found = call(&e, "docs_search", &json!({ "query": "rors mcp perfis", "limit": 50 })).unwrap();
+        let results = found["results"].as_array().unwrap();
+        assert!(!results.is_empty() && results.len() <= 20);
+        let doc = call(&e, "docs_get", &json!({ "id": "14-ia-nativa", "section": "14.5" })).unwrap();
+        assert!(doc["text"].as_str().unwrap().starts_with("## 14.5"));
+        let missing = call(&e, "docs_get", &json!({ "id": "14-ia-nativa", "section": "99.9" })).unwrap_err();
+        assert!(missing.message.contains("14.5"), "lista as seções: {}", missing.message);
+    }
+
+    #[test]
+    fn project_tools_need_a_project() {
+        for tool in ["conventions_get", "schema_get", "verify", "routes_list", "db_status"] {
+            let err = call(&env(Profile::Develop), tool, &json!({})).unwrap_err();
+            assert_eq!(err.code, "RORS-AI-007", "{tool}");
+        }
+    }
+
+    #[test]
+    fn writing_tools_are_denied_in_the_read_profile() {
+        let e = Env { root: Some(PathBuf::from("/nao/existe")), profile: Profile::Read };
+        let err = call(&e, "db_migrate", &json!({})).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-002");
+        let err = call(&e, "generate", &json!({ "kind": "migration", "name": "CreateX", "apply": true })).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-002");
+        assert!(err.message.contains("develop"));
+    }
+
+    #[test]
+    fn generate_simulates_by_default_and_applies_in_develop() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("db/migrations")).unwrap();
+        std::fs::write(dir.path().join("db/migrations/mod.rs"), "").unwrap();
+        let args = json!({ "kind": "migration", "name": "CreateWidgets", "fields": ["name:string"] });
+
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read };
+        let sim = call(&read, "generate", &args).unwrap();
+        assert_eq!(sim["dry_run"], true);
+        let changes = sim["changes"].as_array().unwrap();
+        assert!(changes.iter().any(|c| c["content"].as_str().is_some_and(|t| t.contains("widgets"))), "{sim}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("db/migrations/mod.rs")).unwrap(), "", "nada gravado");
+
+        let dev = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Develop };
+        let mut apply = args.clone();
+        apply["apply"] = json!(true);
+        let done = call(&dev, "generate", &apply).unwrap();
+        assert_eq!(done["dry_run"], false);
+        assert!(std::fs::read_to_string(dir.path().join("db/migrations/mod.rs")).unwrap().contains("create_widgets"));
+        let err = call(&dev, "generate", &json!({ "kind": "page", "name": "X" })).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008");
+    }
+}

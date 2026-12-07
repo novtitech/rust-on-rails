@@ -6,6 +6,7 @@ pub mod config;
 mod ctx;
 pub mod duration;
 pub mod error_class;
+pub mod errors;
 
 pub use admin::{DatabaseAdmin, MigrationInfo, MigrationState};
 pub use config::{Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, LogFormat, PoolSection, Source};

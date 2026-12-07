@@ -1182,9 +1182,12 @@ dependencies = [
  "anyhow",
  "clap",
  "heck",
+ "rors-core",
  "serde",
  "serde_json",
  "tempfile",
+ "time",
+ "toml",
 ]
 
 [[package]]

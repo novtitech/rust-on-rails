@@ -2,6 +2,8 @@
 
 mod data;
 mod generate;
+mod mcp;
+mod process;
 mod templates;
 mod verify;
 
@@ -70,6 +72,20 @@ enum Cmd {
     },
     /// Verifica o ambiente de desenvolvimento
     Doctor,
+    /// Servidor MCP do projeto (stdio) para agentes de IA
+    Mcp {
+        /// Restringe o perfil configurado em `ai.permissions.default` (só restringe)
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["read", "develop"]))]
+        profile: Option<String>,
+    },
+    /// Explica um código de erro `RORS-<ÁREA>-<NNN>`
+    Explain {
+        /// Código, como RORS-DB-012
+        code: String,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Ajuda dos campos dos geradores de dados.
@@ -306,7 +322,41 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Verify { json } => verify::run(&project_root()?, json),
         Cmd::Doctor => Ok(doctor()),
+        Cmd::Mcp { profile } => mcp::run(profile.as_deref()),
+        Cmd::Explain { code, json } => cmd_explain(&code, json),
     }
+}
+
+fn cmd_explain(code: &str, json: bool) -> Result<ExitCode> {
+    match mcp::tools::explain(code) {
+        Ok(value) if json => println!("{}", serde_json::to_string_pretty(&value)?),
+        Ok(value) => {
+            let text = |k: &str| value.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+            if text("kind") == "error_code" {
+                println!(
+                    "{}\n\n  {}\n\n  Como corrigir: {}\n  Detalhes: {}",
+                    text("code"),
+                    text("summary"),
+                    text("fix"),
+                    text("doc")
+                );
+            } else {
+                println!(
+                    "{} ({})\n\n  {}\n\n  Veja também: rors config explain {}",
+                    text("key"),
+                    text("type"),
+                    text("description"),
+                    text("key")
+                );
+            }
+        }
+        Err(e) if json => {
+            println!("{}", serde_json::to_string_pretty(&e.to_json())?);
+            return Ok(ExitCode::FAILURE);
+        }
+        Err(e) => bail!("[{}] {}", e.code, e.message),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn push_opt(args: &mut Vec<String>, flag: &str, value: Option<String>) {
@@ -414,6 +464,9 @@ fn format_rust(root: &Path, changes: &[generate::Change], quiet: bool) {
     let ok = Command::new("rustfmt")
         .args(["--edition", &project_edition(root)])
         .args(&files)
+        // stdout do `rors mcp` é o canal do protocolo: nada do rustfmt pode sair nele.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if !ok && !quiet {

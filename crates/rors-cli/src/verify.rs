@@ -19,11 +19,14 @@ struct Step {
 }
 
 #[derive(Debug, Serialize)]
-struct Report {
+pub(crate) struct Report {
     tool: &'static str,
     status: &'static str,
     steps: Vec<Step>,
 }
+
+/// Prazo de cada etapa: um teste travado não pode prender o `verify` (nem o `rors mcp`).
+const STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 struct Spec {
     name: &'static str,
@@ -49,6 +52,21 @@ fn tail(text: &str, lines: usize) -> String {
 }
 
 pub fn run(root: &Path, json: bool) -> Result<ExitCode> {
+    let report = collect(root, !json)?;
+    let failed = report.status == "failed";
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if failed {
+        println!("\n  ✗ verify falhou");
+    } else {
+        println!("\n  ✔ verify passou");
+    }
+    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+/// Executa as etapas e devolve o relatório; com `progress`, mostra cada etapa no terminal.
+pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
+    let json = !progress;
     let mut steps = Vec::new();
     let mut failed = false;
 
@@ -75,7 +93,18 @@ pub fn run(root: &Path, json: bool) -> Result<ExitCode> {
             }
         }
         let start = Instant::now();
-        let out = Command::new("cargo").current_dir(root).args(spec.args).output()?;
+        let mut cmd = Command::new("cargo");
+        cmd.current_dir(root).args(spec.args);
+        let Some(out) = crate::process::output_with_timeout(cmd, STEP_TIMEOUT)? else {
+            failed = true;
+            let seconds = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+            let reason = format!("passou de {} min e foi interrompida", STEP_TIMEOUT.as_secs() / 60);
+            if !json {
+                println!("✗ {reason}");
+            }
+            steps.push(Step { name: spec.name, status: "failed", seconds, reason: Some(reason), output: None });
+            continue;
+        };
         let seconds = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         let ok = out.status.success();
         failed |= !ok;
@@ -97,12 +126,5 @@ pub fn run(root: &Path, json: bool) -> Result<ExitCode> {
     }
 
     let status = if failed { "failed" } else { "passed" };
-    if json {
-        println!("{}", serde_json::to_string_pretty(&Report { tool: "verify", status, steps })?);
-    } else if failed {
-        println!("\n  ✗ verify falhou");
-    } else {
-        println!("\n  ✔ verify passou");
-    }
-    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    Ok(Report { tool: "verify", status, steps })
 }

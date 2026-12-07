@@ -1,0 +1,200 @@
+//! Catálogo dos códigos de erro estáveis `RORS-<ÁREA>-<NNN>`: o que significam e como corrigir.
+//!
+//! Usado por `rors explain <código>` e pela ferramenta `explain` do `rors mcp`. Todo código
+//! emitido pelos crates do framework precisa estar aqui (há um teste que confere).
+
+/// Documentação de um código de erro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorDoc {
+    /// Código estável, ex.: `RORS-DB-012`.
+    pub code: &'static str,
+    /// O que aconteceu, em uma frase.
+    pub summary: &'static str,
+    /// Como corrigir.
+    pub fix: &'static str,
+    /// Documento de `docs/` com os detalhes.
+    pub doc: &'static str,
+}
+
+/// O código `code` (sem diferenciar maiúsculas), se existir.
+pub fn explain(code: &str) -> Option<&'static ErrorDoc> {
+    CATALOG.iter().find(|e| e.code.eq_ignore_ascii_case(code.trim()))
+}
+
+macro_rules! catalog {
+    ($($code:literal, $doc:literal, $summary:literal, $fix:literal;)*) => {
+        /// Todos os códigos emitidos por esta versão do framework, em ordem.
+        pub const CATALOG: &[ErrorDoc] = &[$(ErrorDoc { code: $code, summary: $summary, fix: $fix, doc: $doc }),*];
+    };
+}
+
+catalog! {
+    "RORS-AI-002", "docs/14-ia-nativa.md", "A ferramenta do `rors mcp` exige o perfil `develop` (o servidor está em `read`).",
+        "Peça a um humano para liberar com `[ai.permissions] default = \"develop\"` no `rors.toml`, ou use o modo sem efeito (`generate` sem `apply`).";
+    "RORS-AI-003", "docs/14-ia-nativa.md", "Valor inválido em `ai.permissions.default` ou `ai.mcp.audit`; o `rors mcp` usou o padrão seguro.",
+        "Use `read` ou `develop` em `ai.permissions.default` e `true`/`false` em `ai.mcp.audit`.";
+    "RORS-AI-004", "docs/14-ia-nativa.md", "`rors mcp --profile` pediu um perfil acima do configurado no projeto.",
+        "O `--profile` só restringe. Para ampliar, altere `ai.permissions.default` no `rors.toml` (decisão humana).";
+    "RORS-AI-005", "docs/14-ia-nativa.md", "`db_migrate` só roda no banco de desenvolvimento.",
+        "Remova `RORS_ENV` diferente de `development` e as variáveis `RORS__DATABASE__*` do processo do `rors mcp`; staging e produção migram fora do agente.";
+    "RORS-AI-006", "docs/14-ia-nativa.md", "Código de erro, documento ou recurso não encontrado.",
+        "Confira o nome; `docs_search` encontra documentos e `rors explain` lista os códigos parecidos.";
+    "RORS-AI-007", "docs/14-ia-nativa.md", "A ferramenta precisa de um projeto RoRs e o `rors mcp` não está em um.",
+        "Rode o `rors mcp` dentro do projeto (diretório com `rors.toml`), como no `.mcp.json` gerado.";
+    "RORS-AI-008", "docs/14-ia-nativa.md", "Argumentos inválidos para a ferramenta do `rors mcp`.",
+        "Confira o `inputSchema` da ferramenta em `tools/list`; a mensagem indica o campo.";
+    "RORS-AI-009", "docs/14-ia-nativa.md", "A auditoria do `rors mcp` está ligada e não pôde ser gravada; a ferramenta com efeito não rodou.",
+        "Libere a escrita em `.rors/ai/` (permissões, disco) ou, por decisão humana, desligue com `ai.mcp.audit = false`.";
+    "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
+        "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
+    "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",
+        "Ajuste o valor indicado; `rors config show <chave> --origin` mostra de qual arquivo ou variável ele veio.";
+    "RORS-CFG-003", "docs/17-configuracao-e-modularidade.md", "A seção `[settings]` não corresponde ao struct de `.settings::<T>()`.",
+        "Acrescente os campos obrigatórios ou remova os desconhecidos de `[settings]`.";
+    "RORS-CFG-004", "docs/17-configuracao-e-modularidade.md", "`web.request_id_header` não é um nome de cabeçalho HTTP válido.",
+        "Use um nome só com letras, dígitos e `-` (ex.: `x-request-id`).";
+    "RORS-CORE-001", "docs/03-arquitetura-interna.md", "Serviço pedido com `ctx.get` sem ter sido registrado.",
+        "Registre com `App::builder().provide::<dyn Porta>(Arc::new(Adaptador))` e declare `.require::<dyn Porta>()`.";
+    "RORS-CORE-002", "docs/03-arquitetura-interna.md", "Serviços exigidos com `.require` não foram registrados (o boot falha).",
+        "Registre cada serviço listado com `.provide(...)` em `app()`.";
+    "RORS-DB-001", "docs/04-camada-de-dados.md", "`database.url` ausente ou inválida.",
+        "Defina `RORS__DATABASE__URL` (ou `[database] url` no arquivo do ambiente).";
+    "RORS-DB-002", "docs/04-camada-de-dados.md", "Dialeto não suportado ou feature do banco desligada.",
+        "Ative a feature `sqlite` ou `postgres` do crate `rors`, conforme a URL.";
+    "RORS-DB-003", "docs/04-camada-de-dados.md", "Falha de conexão ou de consulta no banco.",
+        "Confira se o banco está acessível e se o tipo de cada campo corresponde ao da coluna (o contexto mostra `tabela.coluna`).";
+    "RORS-DB-004", "docs/04-camada-de-dados.md", "Duas migrations com a mesma versão.",
+        "Renomeie uma delas com um carimbo novo (`rors generate migration` gera um sempre crescente).";
+    "RORS-DB-005", "docs/04-camada-de-dados.md", "Identificador de migration fora do formato `AAAAMMDDhhmmss_nome`.",
+        "Use 14 dígitos de data e hora válidas e um nome em snake_case.";
+    "RORS-DB-006", "docs/04-camada-de-dados.md", "Rollback de migration irreversível (`drop_table`, `drop_column`, `irreversible_sql`).",
+        "Escreva uma migration nova que desfaça a mudança, em vez de `db rollback`.";
+    "RORS-DB-007", "docs/04-camada-de-dados.md", "Uma migration falhou e foi desfeita; as anteriores do lote ficaram aplicadas.",
+        "Corrija a migration indicada e rode `rors db migrate` de novo.";
+    "RORS-DB-008", "docs/04-camada-de-dados.md", "Migration aplicada no banco não existe mais no código.",
+        "Restaure o arquivo da migration (ou use o binário da versão que a criou).";
+    "RORS-DB-009", "docs/04-camada-de-dados.md", "Definição inválida na DSL de migrations.",
+        "Corrija o identificador ou a coluna indicados (snake_case, `NOT NULL` com `default` ao alterar tabela).";
+    "RORS-DB-010", "docs/04-camada-de-dados.md", "`ctx.db()` ou comando `db` numa aplicação sem `.database()`.",
+        "Chame `.database()` em `App::builder()` e ative a feature do banco no `rors`.";
+    "RORS-DB-011", "docs/04-camada-de-dados.md", "PostgreSQL remoto sem TLS verificado fora de `development`/`test`.",
+        "Use `sslmode=verify-full` (ou `verify-ca`) na URL.";
+    "RORS-DB-012", "docs/04-camada-de-dados.md", "Registro não encontrado (`404`).",
+        "Esperado quando o id não existe; se não deveria acontecer, confira o id ou o filtro usado.";
+    "RORS-DB-013", "docs/04-camada-de-dados.md", "Violação de unicidade sem coluna do changeset identificável (`409`).",
+        "Inclua a coluna no changeset (vira erro por campo) ou trate o conflito na action.";
+    "RORS-DB-014", "docs/04-camada-de-dados.md", "Chave estrangeira violada, ou exclusão de registro ainda referenciado (`409`).",
+        "Crie o registro referenciado antes, ou remova as referências (ou use `on_delete`).";
+    "RORS-DB-015", "docs/04-camada-de-dados.md", "Consulta com mais parâmetros do que o banco aceita.",
+        "Divida a lista de `eq_any` em partes menores.";
+    "RORS-DB-016", "docs/04-camada-de-dados.md", "`delete_all` numa consulta sem filtro.",
+        "Acrescente um `filter`, ou use `delete_all_rows` se apagar a tabela inteira é a intenção.";
+    "RORS-DB-017", "docs/04-camada-de-dados.md", "Condição com mais de 32 níveis de aninhamento.",
+        "Simplifique a condição; para uma lista de valores, use `eq_any`.";
+    "RORS-DB-018", "docs/04-camada-de-dados.md", "Não foi possível gravar `db/schema.rs`.",
+        "Confira as permissões da pasta `db/` e rode `rors db schema`.";
+    "RORS-DB-019", "docs/04-camada-de-dados.md", "`db/schema.rs` diverge do banco ou de um Record.",
+        "Rode `rors db migrate` (ou `rors db schema`) e versione o arquivo.";
+    "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
+        "Implemente o corpo da action e remova o erro gerado.";
+    "RORS-SQL-001", "docs/04-camada-de-dados.md", "`db/schema.rs` ausente, ilegível ou inválido (compilação do `sql!`).",
+        "Rode `rors db migrate` (ou `rors db schema`); não edite o arquivo à mão.";
+    "RORS-SQL-002", "docs/04-camada-de-dados.md", "SQL que o parser do `sql!` não entende.",
+        "Corrija a sintaxe na posição indicada, ou use `sql!(unchecked: \"…\")` para um recurso que o parser não cobre.";
+    "RORS-SQL-003", "docs/04-camada-de-dados.md", "Mais de uma instrução, ou instrução que não é `SELECT`/`INSERT`/`UPDATE`/`DELETE`.",
+        "Uma instrução por `sql!` (numa transação, se precisarem ser atômicas); mudanças de schema vão em migrations.";
+    "RORS-SQL-004", "docs/04-camada-de-dados.md", "Tabela ou apelido desconhecido no `sql!`.",
+        "Corrija o nome (a mensagem sugere o mais próximo); para uma tabela nova, rode `rors db migrate` antes.";
+    "RORS-SQL-005", "docs/04-camada-de-dados.md", "Coluna desconhecida no `sql!`.",
+        "Corrija o nome (a mensagem sugere o mais próximo) ou crie a coluna numa migration e rode `rors db migrate`.";
+    "RORS-SQL-006", "docs/04-camada-de-dados.md", "Parâmetro `{…}` inválido no `sql!` (vazio, sem par, dentro de string ou marcador `?`/`$n`).",
+        "Escreva o valor entre chaves fora de strings (`LIKE {padrao}`); `{{` e `}}` são chaves literais.";
+    "RORS-SQL-007", "docs/04-camada-de-dados.md", "Valor que não pode ser parâmetro, ou de tipo incompatível com a coluna.",
+        "Use o tipo de campo da coluna (Text → String/&str, Integer/BigInt → inteiros ou Id<T>, Timestamp…).";
+    "RORS-VAL-001", "docs/04-camada-de-dados.md", "Dados inválidos (`422`), com erros por campo.",
+        "Corrija os campos listados em `errors` do problem+json.";
+    "RORS-WEB-001", "docs/08-sistema-web.md", "Path de action que não começa com `/`.",
+        "Escreva o path a partir da raiz: `#[action(GET \"/products\")]`.";
+    "RORS-WEB-002", "docs/08-sistema-web.md", "Path de action com a sintaxe antiga `:param` ou `*resto`.",
+        "Use `{param}` ou `{*resto}`.";
+    "RORS-WEB-003", "docs/08-sistema-web.md", "Rota reservada pelo framework (ex.: o health check).",
+        "Escolha outro path ou mude `web.health_path`.";
+    "RORS-WEB-004", "docs/08-sistema-web.md", "Duas actions com o mesmo método e path.",
+        "Remova ou renomeie uma delas (a mensagem mostra os dois arquivos).";
+    "RORS-WEB-005", "docs/08-sistema-web.md", "Duas actions com o mesmo nome de rota.",
+        "Dê nomes únicos com `name = \"recurso.acao\"`.";
+    "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
+        "Confira o JSON, a query string e os parâmetros de path enviados.";
+    "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",
+        "Envie as credenciais exigidas pela action.";
+    "RORS-WEB-403", "docs/08-sistema-web.md", "Sem permissão (`403`).",
+        "A política de acesso da action negou a operação para este usuário.";
+    "RORS-WEB-404", "docs/08-sistema-web.md", "Rota ou recurso não encontrado (`404`).",
+        "Confira o path com `rors routes`.";
+    "RORS-WEB-409", "docs/08-sistema-web.md", "Conflito com o estado atual (`409`).",
+        "Recarregue o recurso e tente de novo.";
+    "RORS-WEB-415", "docs/08-sistema-web.md", "Tipo de conteúdo não suportado (`415`).",
+        "Envie `Content-Type: application/json` para corpos JSON.";
+    "RORS-WEB-422", "docs/08-sistema-web.md", "Corpo bem formado, mas com campos inválidos ou desconhecidos (`422`).",
+        "Envie só os campos aceitos, com os tipos esperados.";
+    "RORS-WEB-500", "docs/08-sistema-web.md", "Erro interno (`500`); o detalhe só aparece no log em produção.",
+        "Procure o `request_id` da resposta no log do servidor.";
+    "RORS-WEB-503", "docs/08-sistema-web.md", "Serviço indisponível ou tempo esgotado (`503`).",
+        "Tente de novo; se persistir, confira dependências (banco) e `server.request_timeout`.";
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::*;
+
+    fn codes_in(dir: &Path, found: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                codes_in(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let mut rest = text.as_str();
+                while let Some(at) = rest.find("RORS-") {
+                    let tail = &rest[at..];
+                    let code: String = tail
+                        .chars()
+                        .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '-')
+                        .collect();
+                    let parts: Vec<&str> = code.split('-').collect();
+                    if parts.len() == 3 && parts[2].len() == 3 && parts[2].chars().all(|c| c.is_ascii_digit()) {
+                        found.insert(code);
+                    }
+                    rest = &tail[5..];
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_code_emitted_by_the_crates_is_documented() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut found = BTreeSet::new();
+        codes_in(&crates, &mut found);
+        let missing: Vec<&String> = found.iter().filter(|c| explain(c).is_none()).collect();
+        assert!(missing.is_empty(), "códigos sem entrada em rors_core::errors::CATALOG: {missing:?}");
+        assert!(found.len() >= 40, "a varredura encontrou poucos códigos: {found:?}");
+    }
+
+    #[test]
+    fn catalog_is_sorted_unique_and_complete() {
+        let codes: Vec<&str> = CATALOG.iter().map(|e| e.code).collect();
+        let mut sorted = codes.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(codes, sorted, "ordem alfabética e sem repetição");
+        for e in CATALOG {
+            assert!(!e.summary.is_empty() && !e.fix.is_empty() && e.doc.starts_with("docs/"), "{e:?}");
+        }
+        assert_eq!(explain(" rors-db-012 ").map(|e| e.code), Some("RORS-DB-012"));
+        assert!(explain(concat!("RORS", "-XX-999")).is_none());
+    }
+}

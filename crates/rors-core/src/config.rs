@@ -452,6 +452,22 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         sensitive: false,
         since: "0.3",
     },
+    KeyDoc {
+        key: "ai.permissions.default",
+        description: "Perfil do `rors mcp`: `read` (padrão: consulta, verificação e geradores em simulação) ou `develop` (grava com geradores e migra o banco de desenvolvimento). Lida só do `rors.toml` (outras camadas são ignoradas com aviso). Valor inválido cai para `read` com aviso `RORS-AI-003`; `rors mcp --profile` só restringe.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.mcp.audit",
+        description: "Registra cada chamada de ferramenta do `rors mcp` em `.rors/ai/audit.jsonl` (ferramenta, argumentos sem segredos, resultado, cliente e horário). Lida só do `rors.toml`. Padrão `true`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------

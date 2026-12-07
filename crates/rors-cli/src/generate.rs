@@ -181,6 +181,7 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
         ("tests/smoke.rs", t::SMOKE_TEST_RS),
         ("AGENTS.md", t::AGENTS_MD),
         ("CLAUDE.md", t::CLAUDE_MD),
+        (".mcp.json", t::MCP_JSON),
         ("README.md", t::README_MD),
         (".gitignore", &gitignore),
     ];
@@ -338,7 +339,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 18);
+        assert_eq!(changes.len(), 19);
+        let mcp: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(".mcp.json")).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["rors"]["args"][0], "mcp");
+        assert!(fs::read_to_string(dir.join(".gitignore")).unwrap().contains(".rors/ai/audit.jsonl"));
         let schema = fs::read_to_string(dir.join("db/schema.rs")).unwrap();
         assert!(schema.contains("a partir do banco (sqlite)") && schema.ends_with("rors::schema! {}\n"), "{schema}");
         assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains("#[path = \"../db/schema.rs\"]"));

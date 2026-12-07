@@ -242,6 +242,17 @@ pub const GITIGNORE: &str = "/target\n.env\nconfig/credentials/*.key\n.rors/ai/a
 
 pub const CLAUDE_MD: &str = "@AGENTS.md\n";
 
+/// Registro do `rors mcp` para os clientes MCP que leem `.mcp.json` (ADR 0009).
+pub const MCP_JSON: &str = r#"{
+  "mcpServers": {
+    "rors": {
+      "command": "rors",
+      "args": ["mcp"]
+    }
+  }
+}
+"#;
+
 pub const README_MD: &str = r#"# __TITLE__
 
 Aplicação criada com [Rust on Rails](https://github.com/novtitech/rust-on-rails) (preset `__PRESET__`).
@@ -269,7 +280,17 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Nova fatia | `rors generate slice <nome>` |
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
 __DB_ROWS__
+| Explicar um erro `RORS-…` | `rors explain <código>` |
 | **Definição de pronto** | `rors verify` (`--json` para resultado estruturado) |
+
+## Servidor MCP
+
+`rors mcp` (registrado em `.mcp.json`) expõe ao agente a documentação **desta versão** do RoRs
+(`docs_search`, `docs_get`), `conventions_get`, `routes_list`, `schema_get`, `explain`, `generate`
+(simulação por padrão), `db_status`, `db_migrate` e `verify`. Consulte a documentação antes de supor
+uma API. O perfil padrão é `read`; gravar com geradores e migrar exige
+`[ai.permissions] default = "develop"` no `rors.toml`, decisão humana. Cada chamada fica em
+`.rors/ai/audit.jsonl`.
 
 ## Arquitetura
 
