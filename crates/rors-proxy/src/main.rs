@@ -167,6 +167,15 @@ mod cli {
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
         tracing_subscriber::fmt().with_env_filter(filter).init();
+        // Antes de tudo: sem tratador, o SIGHUP de um `systemctl reload` encerraria o proxy, e o
+        // systemd não reinicia uma saída por SIGHUP (ADR 0063).
+        let hangup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+            Ok(signal) => Some(signal),
+            Err(error) => {
+                tracing::warn!(%error, "sem o tratador de SIGHUP: a recarga dos certificados exige reiniciar o proxy");
+                None
+            }
+        };
         let config = match ProxyConfig::load(path) {
             Ok(cfg) => cfg,
             Err(e) => {
@@ -183,8 +192,8 @@ mod cli {
         };
         let addr = proxy.http_addr().map(|a| a.to_string()).unwrap_or_default();
         tracing::info!(%addr, control = %config.server.control.display(), apps = config.apps.len(), "rors-proxy iniciado");
-        if let Some(reloader) = proxy.cert_reloader() {
-            tokio::spawn(reload_on_sighup(reloader));
+        if let Some(hangup) = hangup {
+            tokio::spawn(reload_on_sighup(hangup, proxy.cert_reloader()));
         }
         proxy.run(shutdown_signal()).await;
         tracing::info!("rors-proxy encerrado");
@@ -192,16 +201,15 @@ mod cli {
     }
 
     /// `SIGHUP` (`systemctl reload rors-proxy`) recarrega os certificados dos mesmos arquivos.
-    /// Um erro mantém os certificados em uso e aparece no log.
-    async fn reload_on_sighup(reloader: rors_proxy::CertReloader) {
-        let Ok(mut hup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) else {
-            tracing::warn!("sem o sinal SIGHUP: a recarga dos certificados exige reiniciar o proxy");
-            return;
-        };
-        while hup.recv().await.is_some() {
-            match reloader.reload() {
-                Ok(()) => tracing::info!("certificados recarregados"),
-                Err(error) => tracing::error!(%error, "recarga recusada; os certificados em uso continuam"),
+    /// Um erro mantém os certificados em uso e aparece no log. Sem HTTPS, não há o que recarregar.
+    async fn reload_on_sighup(mut hangup: tokio::signal::unix::Signal, reloader: Option<rors_proxy::CertReloader>) {
+        while hangup.recv().await.is_some() {
+            match &reloader {
+                Some(reloader) => match reloader.reload() {
+                    Ok(()) => tracing::info!("certificados recarregados"),
+                    Err(error) => tracing::error!(%error, "recarga recusada; os certificados em uso continuam"),
+                },
+                None => tracing::info!("SIGHUP recebido: sem `server.https`, não há certificados a recarregar"),
             }
         }
     }
