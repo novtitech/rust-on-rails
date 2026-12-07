@@ -77,6 +77,7 @@ pub const LIB_RS: &str = r#"//! Composição da aplicação __TITLE__.
 
 pub mod features;
 
+use rors::i18n::I18nExt as _;
 use serde::Deserialize;
 
 /// Configuração da aplicação, lida de `[settings]` e validada no boot.
@@ -86,12 +87,13 @@ pub struct Settings {
     pub title: String,
 }
 
-/// As actions das fatias são descobertas automaticamente; serviços (ports → adapters)
-/// são registrados aqui com `.provide::<dyn Porta>(Arc::new(Adaptador))`.
+/// As actions das fatias são descobertas automaticamente, e as mensagens vêm de
+/// `config/locales/<idioma>/*.ftl` (`t!`). Serviços (ports → adapters) são registrados aqui com `.provide::<dyn Porta>(Arc::new(Adaptador))`.
 pub fn app() -> rors::AppBuilder {
     rors::App::builder()
         .root(rors::project_root!())
         .settings::<Settings>()
+        .i18n(rors::locales!())
 }
 "#;
 
@@ -107,6 +109,7 @@ pub mod schema;
 
 pub mod features;
 
+use rors::i18n::I18nExt as _;
 use rors::record::DatabaseExt as _;
 use serde::Deserialize;
 
@@ -118,13 +121,15 @@ pub struct Settings {
 }
 
 /// As actions das fatias são descobertas automaticamente, e o banco vem de `[database]`
-/// (`ctx.db()`, `rors db migrate`). Serviços (ports → adapters) são registrados aqui com
+/// (`ctx.db()`, `rors db migrate`), e as mensagens de `config/locales/<idioma>/*.ftl` (`t!`).
+/// Serviços (ports → adapters) são registrados aqui com
 /// `.provide::<dyn Porta>(Arc::new(Adaptador))`.
 pub fn app() -> rors::AppBuilder {
     rors::App::builder()
         .root(rors::project_root!())
         .settings::<Settings>()
         .database()
+        .i18n(rors::locales!())
 }
 "#;
 
@@ -171,6 +176,22 @@ pub const FEATURES_MOD_RS: &str = r#"//! Fatias verticais: uma pasta por funcion
 pub mod home;
 "#;
 
+/// Mensagens do projeto (ADR 0026); a chave segue `<fatia>-<contexto>-<mensagem>`.
+pub const LOCALE_PT_BR: &str =
+    "# Mensagens em português. Toda chave precisa existir em todos os idiomas de config/locales/.
+home-running = Rust on Rails está funcionando no ambiente { $env }.
+";
+
+pub const LOCALE_EN: &str = "# Messages in English. Every key must exist in every language in config/locales/.
+home-running = Rust on Rails is running in the { $env } environment.
+";
+
+/// Recompila quando um `.ftl` é criado ou apagado (`locales!()` e `t!` já acompanham os que existem).
+pub const BUILD_RS: &str = r#"fn main() {
+    println!("cargo::rerun-if-changed=config/locales");
+}
+"#;
+
 pub const SLICE_MOD_RS: &str = r#"//! Fatia `__SLICE__`.
 
 mod actions;
@@ -180,13 +201,16 @@ pub const HOME_ACTIONS_RS: &str = r#"use rors::prelude::*;
 
 use crate::Settings;
 
+/// Página inicial no idioma do `Accept-Language` (`config/locales/<idioma>/app.ftl`).
 #[action(GET "/", name = "home.index")]
-pub async fn index(ctx: Ctx) -> Html<String> {
+pub async fn index(ctx: Ctx, locale: Locale) -> Html<String> {
     let settings = ctx.get::<Settings>();
+    // `t!` devolve texto puro: escape tudo o que vai para o HTML.
+    let running = t!(locale, "home-running", env = ctx.env());
     Html(format!(
-        "<h1>{}</h1><p>Rust on Rails está funcionando no ambiente <code>{}</code>.</p>",
-        settings.title,
-        ctx.env()
+        "<h1>{}</h1><p>{}</p>",
+        rors::html::escape(&settings.title),
+        rors::html::escape(&running)
     ))
 }
 "#;
@@ -212,7 +236,8 @@ pub async fn __FN__(ctx: Ctx) -> Result<Json<()>> {
 }
 "#;
 
-pub const SMOKE_TEST_RS: &str = r#"use rors::axum::http::StatusCode;
+pub const SMOKE_TEST_RS: &str = r#"use rors::axum::body::Body;
+use rors::axum::http::{Request, StatusCode, header};
 use rors::testing::TestApp;
 
 #[tokio::test]
@@ -225,7 +250,21 @@ async fn health_check_responds() {
 async fn home_page_renders() {
     let app = TestApp::new(__NAME__::app());
     let res = app.get("/").await.assert_status(StatusCode::OK);
-    assert!(res.text().contains("__TITLE__"));
+    let html = res.text();
+    assert!(html.contains("__TITLE__"), "{html}");
+    assert!(html.contains("está funcionando"), "{html}");
+}
+
+#[tokio::test]
+async fn home_page_follows_the_accept_language_header() {
+    let app = TestApp::new(__NAME__::app());
+    let req = Request::builder()
+        .uri("/")
+        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+        .body(Body::empty())
+        .expect("requisição");
+    let html = app.request(req).await.assert_status(StatusCode::OK).text();
+    assert!(html.contains("is running"), "{html}");
 }
 "#;
 
@@ -283,6 +322,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |
+| Textos e idiomas | `t!(locale, "fatia-contexto-mensagem", nome = valor)` com `locale: Locale` na action; a chave em todos os `config/locales/<idioma>/*.ftl` (senão, erro de compilação). `t!` devolve texto puro: em HTML, `rors::html::escape` |
 | **Definição de pronto** | `rors verify` (`--json` para resultado estruturado) e, com actions de comando novas, `rors check authz` |
 
 ## Servidor MCP

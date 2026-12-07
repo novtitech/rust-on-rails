@@ -188,6 +188,9 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
         ("config/development.toml", &development),
         ("config/test.toml", &test),
         ("config/production.toml", t::CONFIG_PRODUCTION),
+        ("build.rs", t::BUILD_RS),
+        ("config/locales/pt-BR/app.ftl", t::LOCALE_PT_BR),
+        ("config/locales/en/app.ftl", t::LOCALE_EN),
         ("src/main.rs", t::MAIN_RS),
         ("src/lib.rs", lib),
         ("src/features/mod.rs", t::FEATURES_MOD_RS),
@@ -445,7 +448,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 33 + crate::skills::official().len());
+        assert_eq!(changes.len(), 36 + crate::skills::official().len());
+        assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".i18n(rors::locales!())"));
+        assert!(fs::read_to_string(dir.join("config/locales/en/app.ftl")).unwrap().contains("home-running ="));
+        assert!(fs::read_to_string(dir.join("build.rs")).unwrap().contains("rerun-if-changed=config/locales"));
         assert!(dir.join(crate::skills::LOCK_PATH).is_file());
         assert!(
             fs::read_to_string(dir.join(".claude/skills/rors-feature/SKILL.md"))
