@@ -1,7 +1,7 @@
 //! O `SIGHUP` do `systemctl reload rors-proxy` (o `ExecReload` da unidade) nunca encerra o
 //! proxy, nem sem HTTPS (ADR 0063).
 #![cfg(unix)]
-#![expect(clippy::expect_used, clippy::unwrap_used, reason = "testes: falhar cedo é o comportamento desejado")]
+#![expect(clippy::expect_used, reason = "testes: falhar cedo é o comportamento desejado")]
 
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
