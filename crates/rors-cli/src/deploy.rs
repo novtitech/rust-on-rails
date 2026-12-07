@@ -130,8 +130,18 @@ pub fn systemd(root: &Path, install_path: Option<&str>, proxy_ports: Option<&[u1
         None => format!("{DEFAULT_INSTALL_PATH}/{bin}"),
     };
     let ports = proxy_ports.map(validate_proxy_ports).transpose()?;
-    let (enable, sudoers, layout) = systemd_header(&bin, &path, ports);
     let mut plan = Plan::default();
+    for (unit, content) in systemd_units(&bin, &path, ports) {
+        plan.create(root, &format!("deploy/systemd/{unit}"), content)?;
+    }
+    Ok(plan)
+}
+
+/// As unidades de `rors generate systemd` (nome e conteúdo), sem gravar: o `--bootstrap` as
+/// compara com as de `deploy/systemd/` antes de instalá-las como root (ADR 0058).
+pub(crate) fn systemd_units(bin: &str, path: &str, ports: Option<[u16; 2]>) -> Vec<(String, String)> {
+    let (enable, sudoers, layout) = systemd_header(bin, path, ports);
+    let mut units = Vec::new();
     for role in SYSTEMD_ROLES {
         let slotted = ports.is_some() && role.command == "serve";
         let unit = if slotted { format!("{bin}@.service") } else { format!("{bin}{}.service", role.suffix) };
@@ -154,17 +164,17 @@ pub fn systemd(root: &Path, install_path: Option<&str>, proxy_ports: Option<&[u1
             .replace("__RESTART__", role.restart)
             .replace("__INSTALL__", role.install)
             .replace("__UNIT__", &unit)
-            .replace("__PATH__", &path)
+            .replace("__PATH__", path)
             .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
-            .replace("__BIN__", &bin);
-        plan.create(root, &format!("deploy/systemd/{unit}"), content)?;
+            .replace("__BIN__", bin);
+        units.push((unit, content));
     }
-    Ok(plan)
+    units
 }
 
 /// As linhas do cabeçalho que mudam com o blue/green: `systemctl enable`, o sudo do deploy e a
 /// organização das releases.
-fn systemd_header(bin: &str, path: &str, ports: Option<[u16; 2]>) -> (String, String, String) {
+pub(crate) fn systemd_header(bin: &str, path: &str, ports: Option<[u16; 2]>) -> (String, String, String) {
     let systemctl = "/usr/bin/systemctl";
     let mut sudo = vec![format!("{systemctl} start {bin}-migrate.service")];
     let Some(ports) = ports else {

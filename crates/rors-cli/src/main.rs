@@ -1,5 +1,6 @@
 //! `rors`: CLI do Rust on Rails.
 
+mod bootstrap;
 mod boundaries;
 mod data;
 mod deploy;
@@ -343,6 +344,18 @@ enum DeployCmd {
         /// Volta cada host para a release anterior à ativa
         #[arg(long)]
         rollback: bool,
+        /// Prepara os hosts para o primeiro deploy (usuário, pastas, /etc/<app>/env, unidades, sudoers), sem sobrescrever
+        #[arg(long, conflicts_with_all = ["rollback", "skip_build", "skip_verify"], requires = "admin")]
+        bootstrap: bool,
+        /// Usuário do ssh para o --bootstrap: root ou com sudo sem senha (`root`, `admin`…)
+        #[arg(long, requires = "bootstrap")]
+        admin: Option<String>,
+        /// Com --bootstrap: mostra o script de cada host sem conectar
+        #[arg(long, requires = "bootstrap")]
+        dry_run: bool,
+        /// Com --bootstrap: aceita unidades de deploy/systemd/ diferentes das geradas cujo SHA-256 é este (o do --dry-run)
+        #[arg(long, requires = "bootstrap", value_name = "SHA256")]
+        accept_units: Option<String>,
         /// Usa o pacote do último `rors build` em vez de compilar
         #[arg(long, conflicts_with = "rollback")]
         skip_build: bool,
@@ -638,7 +651,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json } => verify::run(&project_root()?, json),
-        Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, json }) => {
+        Cmd::Deploy(DeployCmd::Onprem { bootstrap: true, admin, dry_run, accept_units, json, .. }) => bootstrap::run(
+            &project_root()?,
+            &bootstrap::BootstrapOpts { admin: admin.unwrap_or_default(), dry_run, accept_units, json },
+        ),
+        Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, json, .. }) => {
             onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, json })
         }
         Cmd::Build { skip_verify, docker, json } => {

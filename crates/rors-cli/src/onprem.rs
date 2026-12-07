@@ -211,7 +211,7 @@ fn tls_configured(root: &Path) -> bool {
 
 /// `usuario@host` ou um nome do `ssh_config`: sem espaços, aspas nem `-` no começo (seria uma
 /// opção do `ssh`).
-fn validate_host(host: &str) -> Result<()> {
+pub(crate) fn validate_host(host: &str) -> Result<()> {
     let (user, name) = match host.split_once('@') {
         Some((u, n)) => (Some(u), n),
         None => (None, host),
@@ -231,7 +231,7 @@ fn validate_host(host: &str) -> Result<()> {
 }
 
 /// Aspas simples para o shell remoto. Os valores já foram validados; as aspas são defesa extra.
-fn q(value: &str) -> String {
+pub(crate) fn q(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
@@ -320,7 +320,7 @@ fn previous_release(ok: &[String], current: &str) -> Option<String> {
 
 /// Tira caracteres de controle (menos quebra de linha e tab) da saída remota antes de mostrá-la:
 /// um servidor comprometido não pode mandar sequências ANSI/OSC para o terminal.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { '?' } else { c }).collect()
 }
 
@@ -345,6 +345,10 @@ pub struct Ssh {
 }
 
 impl Ssh {
+    pub(crate) fn new(config: Option<PathBuf>) -> Self {
+        Self { config }
+    }
+
     fn command(&self, host: &str, script: &str) -> Command {
         let mut cmd = Command::new("ssh");
         if let Some(config) = &self.config {
@@ -430,6 +434,9 @@ pub struct HostReport {
     pub port: Option<u16>,
     pub steps: Vec<StepReport>,
     pub removed: Vec<String>,
+    /// `--bootstrap`: o que foi criado, ajustado ou mantido no host (ADR 0058).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
 }
 
 /// Saída do `rors deploy onprem`.
@@ -463,6 +470,7 @@ impl<'a, R: Remote> HostRun<'a, R> {
             port: None,
             steps: Vec::new(),
             removed: Vec::new(),
+            changes: Vec::new(),
         };
         Self { remote, host: host.to_owned(), report, progress }
     }
@@ -497,7 +505,7 @@ impl<'a, R: Remote> HostRun<'a, R> {
     }
 }
 
-fn tail(text: &str, lines: usize) -> String {
+pub(crate) fn tail(text: &str, lines: usize) -> String {
     let total = text.lines().count();
     text.lines().skip(total.saturating_sub(lines)).collect::<Vec<_>>().join("\n")
 }
