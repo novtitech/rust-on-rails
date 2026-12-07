@@ -76,6 +76,20 @@ impl TestApp {
         admin.run_due(self.ctx().clone(), 1000).await.unwrap_or_else(|e| panic!("falha ao executar os jobs: {e}"))
     }
 
+    /// Uma passada do agendador dos jobs com `cron` (ADR 0046) como se o relógio marcasse
+    /// `at`: enfileira os jobs cujo último horário até `at` ainda não foi enfileirado e devolve
+    /// quantos. Na primeira passada, cada job só é registrado e espera o horário seguinte.
+    ///
+    /// # Panics
+    ///
+    /// Sem `.jobs()`, ou se o agendador falhar (a tabela `rors_job_schedules` existe?).
+    pub async fn enqueue_scheduled_jobs_at(&self, at: std::time::SystemTime) -> usize {
+        let admin = self.ctx().try_get::<dyn JobsAdmin>().unwrap_or_else(|| panic!("{}", crate::jobs::MISSING));
+        let ms =
+            at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        admin.enqueue_scheduled_at(ms).await.unwrap_or_else(|e| panic!("falha do agendador: {e}"))
+    }
+
     pub async fn get(&self, uri: &str) -> TestResponse {
         self.request(Request::get(uri).body(Body::empty()).expect("requisição válida")).await
     }

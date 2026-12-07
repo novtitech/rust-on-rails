@@ -70,9 +70,10 @@ const PASSWORD_RESETS_MIGRATION: &str = r#"    m.create_table("password_resets",
     m.add_index("password_resets", &["user_id"]);
 "#;
 
-/// A fila já com as colunas da unicidade (`#[job(unique_for = "…")]`, ADR 0045): um job
-/// único escrito depois não precisa de outra migration.
-const JOBS_MIGRATION: &str = "    rors::jobs::create_jobs_table(m);\n    rors::jobs::add_job_uniqueness(m);\n";
+/// A fila já com as colunas da unicidade (`#[job(unique_for = "…")]`, ADR 0045) e a tabela do
+/// agendador (`#[job(cron = "…")]`, ADR 0046): um job único ou agendado escrito depois não
+/// precisa de outra migration.
+const JOBS_MIGRATION: &str = "    rors::jobs::create_jobs_table(m);\n    rors::jobs::add_job_uniqueness(m);\n    rors::jobs::create_job_schedules_table(m);\n";
 
 /// Chamadas que a autenticação precisa em `App::builder()`, com o `use` de cada uma.
 const BUILDER_CALLS: [(&str, Option<&str>); 4] = [

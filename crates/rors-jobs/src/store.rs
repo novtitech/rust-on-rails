@@ -12,6 +12,9 @@ use crate::EnqueueError;
 /// Tabela dos jobs.
 pub const JOBS_TABLE: &str = "rors_jobs";
 
+/// Tabela do agendador: o último horário enfileirado de cada job com `cron` (ADR 0046).
+pub const SCHEDULES_TABLE: &str = "rors_job_schedules";
+
 /// Maior mensagem de erro guardada em `last_error`.
 const MAX_ERROR_CHARS: usize = 2000;
 
@@ -66,6 +69,24 @@ pub fn add_job_uniqueness(m: &mut Migration) {
         "`rors_jobs` guarda só os jobs pendentes e os falhos, e a coluna nova está vazia",
     );
     m.add_unique_index(JOBS_TABLE, &["unique_key"]);
+}
+
+/// Cria a tabela `rors_job_schedules` do agendador (`#[job(cron = "…")]`, ADR 0046), numa
+/// migration da aplicação:
+///
+/// ```ignore
+/// #[migration("20261208100000_create_rors_job_schedules")]
+/// fn create_rors_job_schedules(m: &mut Migration) {
+///     rors::jobs::create_job_schedules_table(m);
+/// }
+/// ```
+pub fn create_job_schedules_table(m: &mut Migration) {
+    m.create_table(SCHEDULES_TABLE, |t| {
+        // O nome do job (`#[job(name = …)]` ou o nome do tipo).
+        t.string("name").unique();
+        // O último horário enfileirado, em milissegundos desde 1970.
+        t.big_integer("last_run_at");
+    });
 }
 
 /// Chave de unicidade: o mesmo job (nome) com os mesmos dados (payload).
@@ -184,6 +205,52 @@ pub(crate) async fn insert_unique<'e>(
         }
     }
     Ok(None)
+}
+
+/// Primeira passada do agendador por um job: registra `slot_ms` sem enfileirar (um job novo
+/// espera o próximo horário). Devolve se registrou agora.
+pub(crate) async fn register_schedule<'e>(exec: impl Executor<'e>, name: &str, slot_ms: i64) -> Result<bool, DbError> {
+    let inserted: Option<JobId> = query(
+        "INSERT INTO rors_job_schedules (name, last_run_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING RETURNING id",
+        "INSERT INTO rors_job_schedules (name, last_run_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING RETURNING id",
+        vec![param(name), param(&slot_ms)],
+    )
+    .fetch_optional(exec)
+    .await?;
+    Ok(inserted.is_some())
+}
+
+/// Avança o último horário de `name` para `slot_ms` se ele ainda não foi enfileirado. Só um
+/// processo consegue: os outros encontram o horário já gravado. Devolve se avançou.
+pub(crate) async fn advance_schedule<'e>(exec: impl Executor<'e>, name: &str, slot_ms: i64) -> Result<bool, DbError> {
+    let changed = query(
+        "UPDATE rors_job_schedules SET last_run_at = ? WHERE name = ? AND last_run_at < ?",
+        "UPDATE rors_job_schedules SET last_run_at = $1 WHERE name = $2 AND last_run_at < $3",
+        vec![param(&slot_ms), param(name), param(&slot_ms)],
+    )
+    .execute(exec)
+    .await?;
+    Ok(changed == 1)
+}
+
+struct ScheduleRow(String, i64);
+
+impl FromRow for ScheduleRow {
+    fn __from_row(row: &Row) -> Result<Self, DbError> {
+        Ok(Self(row.get(SCHEDULES_TABLE, "name")?, row.get(SCHEDULES_TABLE, "last_run_at")?))
+    }
+}
+
+/// O último horário enfileirado de cada job agendado.
+pub(crate) async fn schedule_runs(db: &Db) -> Result<Vec<(String, i64)>, DbError> {
+    let rows: Vec<ScheduleRow> = query(
+        "SELECT name, last_run_at FROM rors_job_schedules",
+        "SELECT name, last_run_at FROM rors_job_schedules",
+        vec![],
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.0, r.1)).collect())
 }
 
 /// Um job reservado por um worker.

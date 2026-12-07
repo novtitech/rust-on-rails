@@ -1,7 +1,7 @@
 //! `#[derive(Job)]`: implementa `rors::jobs::Job` e registra o job para o worker (ADR 0022).
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::{DeriveInput, LitInt, LitStr};
 
 struct Opts {
@@ -10,6 +10,8 @@ struct Opts {
     max_attempts: u32,
     /// `unique_for`, em segundos.
     unique_for: Option<u64>,
+    /// `cron`, já conferido.
+    cron: Option<LitStr>,
 }
 
 /// Maior `unique_for`: 30 dias.
@@ -33,7 +35,7 @@ fn parse_unique_for(text: &str) -> Option<u64> {
 }
 
 fn opts(input: &DeriveInput) -> syn::Result<Opts> {
-    let mut opts = Opts { name: None, queue: "default".into(), max_attempts: 5, unique_for: None };
+    let mut opts = Opts { name: None, queue: "default".into(), max_attempts: 5, unique_for: None, cron: None };
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("job")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -72,9 +74,15 @@ fn opts(input: &DeriveInput) -> syn::Result<Opts> {
                     ));
                 };
                 opts.unique_for = Some(secs);
+            } else if meta.path.is_ident("cron") {
+                let value: LitStr = meta.value()?.parse()?;
+                if let Err(e) = rors_cron::Schedule::parse(&value.value()) {
+                    return Err(syn::Error::new(value.span(), format!("[RORS-JOB-006] `cron`: {e}")));
+                }
+                opts.cron = Some(value);
             } else {
                 return Err(meta.error(
-                    "opção desconhecida em `#[job(..)]`; use `name`, `queue`, `max_attempts` ou `unique_for`",
+                    "opção desconhecida em `#[job(..)]`; use `name`, `queue`, `max_attempts`, `unique_for` ou `cron`",
                 ));
             }
             Ok(())
@@ -100,6 +108,24 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         ::core::option::Option::Some(::core::time::Duration::from_secs(#secs)); }
     });
     let registry = format_ident!("__RORS_JOB_{}", ident);
+    let (recurring, needs_default) = match &opts.cron {
+        Some(cron) => (
+            quote! {
+                ::core::option::Option::Some(::rors::__private::jobs::Recurring {
+                    cron: #cron,
+                    enqueue: ::rors::__private::jobs::__enqueue_default::<#ident>,
+                })
+            },
+            // O agendador enfileira `Default::default()`: o erro aponta para o `cron`.
+            quote_spanned! {cron.span()=>
+                const _: fn() = || {
+                    fn job_with_cron_needs_default<T: ::core::default::Default>() {}
+                    job_with_cron_needs_default::<#ident>();
+                };
+            },
+        ),
+        None => (quote! { ::core::option::Option::None }, quote! {}),
+    };
     Ok(quote! {
         impl ::rors::__private::jobs::Job for #ident {
             const NAME: &'static str = #name;
@@ -116,7 +142,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             name: #name,
             queue: #queue,
             perform: ::rors::__private::jobs::__perform::<#ident>,
+            recurring: #recurring,
         };
+
+        #needs_default
     })
 }
 
@@ -140,6 +169,15 @@ mod tests {
         assert!(out.contains("const MAX_ATTEMPTS : u32 = 5u32"), "{out}");
         assert!(out.contains("__RORS_JOB_SendWelcome"), "{out}");
         assert!(!out.contains("UNIQUE_FOR"), "{out}");
+        assert!(out.contains("recurring : :: core :: option :: Option :: None"), "{out}");
+    }
+
+    #[test]
+    fn cron_registers_the_schedule_and_requires_default() {
+        let out = expand_str(r#"#[job(cron = "30 3 * * *")] struct Nightly;"#).unwrap().to_string();
+        assert!(out.contains("cron : \"30 3 * * *\""), "{out}");
+        assert!(out.contains("__enqueue_default :: < Nightly >"), "{out}");
+        assert!(out.contains("job_with_cron_needs_default :: < Nightly >"), "{out}");
     }
 
     #[test]
@@ -173,7 +211,9 @@ mod tests {
         assert!(err("#[job(max_attempts = 0)] struct W;").contains("entre 1 e 100"));
         assert!(err("#[job(max_attempts = 101)] struct W;").contains("entre 1 e 100"));
         assert!(err("#[job(retries = 3)] struct W;").contains("opção desconhecida em `#[job(..)]`"));
-        assert!(err("#[job(unique = true)] struct W;").contains("`unique_for`"));
+        assert!(err("#[job(unique = true)] struct W;").contains("`cron`"));
+        assert!(err(r#"#[job(cron = "* * *")] struct W;"#).contains("[RORS-JOB-006] `cron`: `* * *` tem 3 campo(s)"));
+        assert!(err(r#"#[job(cron = "0 0 30 2 *")] struct W;"#).contains("nunca acontece"));
         assert!(err("struct W<T> { t: T }").contains("genéricos"));
     }
 }

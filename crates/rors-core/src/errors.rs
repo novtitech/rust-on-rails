@@ -151,6 +151,10 @@ catalog! {
         "Veja o erro em `jobs failed` ou no log. O job volta à fila com espera crescente até `max_attempts`; depois, corrija e use `jobs retry <id>`.";
     "RORS-JOB-005", "docs/16-mensageria.md", "Não foi possível enfileirar o job (dados que não viram JSON ou falha do banco).",
         "Confira se o tipo serializa para JSON (sem mapas com chave não textual) e se a tabela `rors_jobs` existe (`rors db migrate`).";
+    "RORS-JOB-006", "docs/16-mensageria.md", "Um job registrado tem uma expressão `cron` inválida; a aplicação não sobe.",
+        "Use cinco campos (`minuto hora dia mês dia-da-semana`, em UTC) ou `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. Com `#[job(cron = \"…\")]`, o erro aparece na compilação.";
+    "RORS-JOB-007", "docs/16-mensageria.md", "O agendador não conseguiu ler ou gravar a tabela `rors_job_schedules`; os jobs com `cron` não foram enfileirados.",
+        "Crie a tabela numa migration com `rors::jobs::create_job_schedules_table(m)` e rode `db migrate`. O agendador tenta de novo no minuto seguinte.";
     "RORS-MAIL-001", "docs/03-arquitetura-interna.md", "Configuração `[mailer]` inválida (sem `mailer.from`, entrega local ou SMTP sem TLS fora de `development`/`test`, SMTP sem servidor); a aplicação não sobe.",
         "Defina `mailer.from`. Em produção, use `mailer.delivery = \"smtp\"` com `mailer.smtp.host` e TLS (`starttls` ou `tls`), e a senha em `RORS__MAILER__SMTP__PASSWORD`. `rors config explain mailer.<chave>` detalha cada chave.";
     "RORS-MAIL-002", "docs/03-arquitetura-interna.md", "E-mail inválido: endereço malformado, quebra de linha em cabeçalho, assunto vazio ou longo, sem corpo em texto ou corpo acima do limite.",

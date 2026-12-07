@@ -19,6 +19,7 @@ use rors::jobs::{Job as _, JobsAdmin};
 use rors::record::{CtxDbExt as _, DatabaseAdmin};
 use rors::testing::TestApp;
 use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 async fn app() -> TestApp {
     migrated(TestApp::new(on_postgres(hello::app()).await.unwrap_or_else(hello::app))).await
@@ -467,4 +468,79 @@ async fn concurrent_enqueues_of_a_unique_job_create_one_row() {
     ids.dedup();
     assert_eq!(ids.len(), 1, "{ids:?}");
     assert_eq!(rows(&app).await, 1);
+}
+
+/// 2026-12-08T00:00:00Z.
+const DEC_8: u64 = 1_796_688_000;
+
+fn utc(hours: u64, minutes: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(DEC_8 + hours * 3600 + minutes * 60)
+}
+
+#[tokio::test]
+async fn a_cron_job_is_enqueued_once_per_slot() {
+    let app = app().await;
+    // primeira passada: registra o horário de hoje às 03:00 sem rodar (o job acabou de surgir)
+    assert_eq!(app.enqueue_scheduled_jobs_at(utc(10, 0)).await, 0);
+    assert_eq!(app.enqueue_scheduled_jobs_at(utc(26, 59)).await, 0, "antes das 03:00 do dia seguinte");
+    assert_eq!(app.enqueue_scheduled_jobs_at(utc(27, 0)).await, 1, "03:00 do dia 9");
+    assert_eq!(app.enqueue_scheduled_jobs_at(utc(27, 30)).await, 0, "o mesmo horário não se repete");
+    assert_eq!(app.perform_jobs().await.performed, 1);
+    assert_eq!(audit_messages(&app).await, ["fechamento diário"]);
+
+    // agendador parado por dois dias: volta com um job só, o do último horário
+    assert_eq!(app.enqueue_scheduled_jobs_at(utc(27 + 48, 10)).await, 1);
+    assert_eq!(app.enqueue_scheduled_jobs_at(utc(27 + 48, 20)).await, 0);
+
+    let schedules = jobs(&app).schedules().await.unwrap();
+    let nightly = schedules.iter().find(|s| s.name == "NightlyAudit").expect("listado");
+    assert_eq!((nightly.queue.as_str(), nightly.cron.as_str()), ("audit", "0 3 * * *"));
+    let last = i64::try_from((DEC_8 + (27 + 48) * 3600) * 1000).unwrap();
+    assert_eq!(nightly.last_run_at_ms, Some(last));
+    let next = nightly.next_run_at_ms.expect("próximo horário");
+    assert_eq!(next.rem_euclid(86_400_000), 3 * 3_600_000, "às 03:00 UTC");
+    assert!(next > i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap());
+}
+
+#[tokio::test]
+async fn competing_schedulers_enqueue_each_slot_once() {
+    // num arquivo, pelo mesmo motivo de `concurrent_enqueues_of_a_unique_job_create_one_row`
+    let dir = tempfile::tempdir().unwrap();
+    let file = format!("sqlite://{}", dir.path().join("jobs.sqlite3").display());
+    let builder = match on_postgres(hello::app()).await {
+        Some(builder) => builder,
+        None => hello::app().set("database.url", file),
+    };
+    let app = migrated(TestApp::new(builder)).await;
+    app.enqueue_scheduled_jobs_at(utc(10, 0)).await;
+    let admin = jobs(&app);
+    let at = i64::try_from((DEC_8 + 27 * 3600) * 1000).unwrap();
+    let tasks: Vec<_> = (0..6)
+        .map(|_| {
+            let admin = std::sync::Arc::clone(&admin);
+            tokio::spawn(async move { admin.enqueue_scheduled_at(at).await.map_err(|e| e.to_string()) })
+        })
+        .collect();
+    let mut total = 0;
+    for task in tasks {
+        total += task.await.unwrap().expect("nenhum agendador falha");
+    }
+    assert_eq!(total, 1);
+    assert_eq!(queue(&app, "audit").await.ready, 1);
+}
+
+#[tokio::test]
+async fn the_scheduler_without_its_table_says_which_migration_is_missing() {
+    let app = app().await;
+    let drop = rors::record::sqlx::AssertSqlSafe("DROP TABLE rors_job_schedules");
+    let db = app.ctx().db();
+    match db.as_postgres() {
+        Some(pool) => rors::record::sqlx::raw_sql(drop).execute(pool).await.map(|_| ()),
+        None => rors::record::sqlx::raw_sql(drop).execute(db.as_sqlite().unwrap()).await.map(|_| ()),
+    }
+    .unwrap();
+    let err = jobs(&app).enqueue_scheduled_at(0).await.map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("RORS-JOB-007") && err.contains("NightlyAudit"), "{err}");
+    let err = jobs(&app).schedules().await.map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("RORS-JOB-007") && err.contains("create_job_schedules_table"), "{err}");
 }

@@ -33,8 +33,12 @@ impl Perform for DeliverMail {
 }
 
 #[linkme::distributed_slice(rors_jobs::JOBS)]
-static DELIVER_MAIL: JobDef =
-    JobDef { name: DeliverMail::NAME, queue: DeliverMail::QUEUE, perform: rors_jobs::__perform::<DeliverMail> };
+static DELIVER_MAIL: JobDef = JobDef {
+    name: DeliverMail::NAME,
+    queue: DeliverMail::QUEUE,
+    perform: rors_jobs::__perform::<DeliverMail>,
+    recurring: None,
+};
 
 impl Mail {
     /// Valida e enfileira a entrega (`rors.DeliverMail`, fila `mailers`). Com `&mut tx`, o

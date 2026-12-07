@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 linkme.workspace = true
 rors-core.workspace = true
+rors-cron.workspace = true
 rors-record.workspace = true
 serde.workspace = true
 serde_json.workspace = true

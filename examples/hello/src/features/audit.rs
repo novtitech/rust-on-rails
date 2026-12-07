@@ -53,6 +53,18 @@ impl Perform for RecordAuditOnce {
     }
 }
 
+/// Fechamento diário da auditoria, enfileirado pelo agendador às 03:00 UTC (ADR 0046).
+#[derive(Debug, Default, Job, Serialize, Deserialize)]
+#[serde(crate = "rors::serde")]
+#[job(queue = "audit", cron = "0 3 * * *")]
+pub struct NightlyAudit;
+
+impl Perform for NightlyAudit {
+    async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+        RecordAudit { message: "fechamento diário".into() }.perform(ctx).await
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(crate = "rors::serde", deny_unknown_fields)]
 pub struct AuditForm {

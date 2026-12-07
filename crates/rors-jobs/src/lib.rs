@@ -19,6 +19,7 @@
 //! SendWelcome { user_id: 1 }.enqueue(&ctx.db()).await?;
 //! ```
 
+mod scheduler;
 mod store;
 mod worker;
 
@@ -35,7 +36,7 @@ use rors_record::{Db, DbError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use store::{JOBS_TABLE, add_job_uniqueness, create_jobs_table};
+pub use store::{JOBS_TABLE, SCHEDULES_TABLE, add_job_uniqueness, create_job_schedules_table, create_jobs_table};
 
 /// Maior payload de um job em JSON. Jobs carregam identificadores, não documentos inteiros.
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -179,6 +180,26 @@ pub struct JobDef {
     pub queue: &'static str,
     /// Desserializa o payload e chama [`Perform::perform`].
     pub perform: fn(Ctx, String) -> PerformFuture,
+    /// `#[job(cron = "…")]`: o agendador enfileira o job no horário (ADR 0046).
+    pub recurring: Option<Recurring>,
+}
+
+/// Future do enfileiramento de um job agendado.
+pub type EnqueueFuture<'e> = Pin<Box<dyn Future<Output = Result<i64, EnqueueError>> + Send + 'e>>;
+
+/// O agendamento de um job com `#[job(cron = "…")]`.
+#[derive(Debug, Clone, Copy)]
+pub struct Recurring {
+    /// A expressão cron, em UTC (conferida na compilação e de novo no boot).
+    pub cron: &'static str,
+    /// Enfileira `Default::default()` do job na conexão ou transação dada.
+    pub enqueue: for<'e> fn(rors_record::__private::Conn<'e>) -> EnqueueFuture<'e>,
+}
+
+/// Usado por `#[job(cron = "…")]`: enfileira o valor padrão do job.
+#[doc(hidden)]
+pub fn __enqueue_default<J: Job + Default>(conn: rors_record::__private::Conn<'_>) -> EnqueueFuture<'_> {
+    Box::pin(async move { J::default().enqueue(conn).await })
 }
 
 /// Todos os jobs declarados com `#[derive(Job)]` no binário (preenchido no link).
@@ -213,6 +234,9 @@ pub enum JobsConfigError {
     /// Dois jobs com o mesmo nome (`RORS-JOB-002`).
     #[error("[RORS-JOB-002] {0}")]
     DuplicateName(String),
+    /// Expressão `cron` inválida num job registrado à mão (`RORS-JOB-006`).
+    #[error("[RORS-JOB-006] {0}")]
+    InvalidCron(String),
     /// `.jobs()` sem `.database()` (`RORS-JOB-003`).
     #[error("[RORS-JOB-003] {0}")]
     MissingDatabase(String),
@@ -282,8 +306,9 @@ pub fn install(config: &Config, services: &mut Services) -> Result<(), JobsConfi
             "`.jobs()` precisa do banco: chame `.database()` antes, em `App::builder()`".into(),
         ));
     };
+    let plans = scheduler::plans(&JOBS)?;
     let pool_size = config.framework().database.pool.max_connections;
-    let admin = worker::Admin::new((*db).clone(), section, &JOBS, pool_size);
+    let admin = worker::Admin::new((*db).clone(), section, &JOBS, plans, pool_size);
     services.insert::<dyn JobsAdmin>(Arc::new(admin));
     Ok(())
 }
@@ -315,9 +340,9 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         let defs = [
-            JobDef { name: "A", queue: "default", perform: noop },
-            JobDef { name: "B", queue: "default", perform: noop },
-            JobDef { name: "A", queue: "other", perform: noop },
+            JobDef { name: "A", queue: "default", perform: noop, recurring: None },
+            JobDef { name: "B", queue: "default", perform: noop, recurring: None },
+            JobDef { name: "A", queue: "other", perform: noop, recurring: None },
         ];
         assert!(check_names(&defs).unwrap_err().to_string().contains("RORS-JOB-002"));
         assert!(check_names(defs.get(..2).unwrap()).is_ok());

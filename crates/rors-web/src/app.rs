@@ -647,9 +647,11 @@ Comandos:
   db status [--json]        estado de cada migration
   db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
   db lint [--json]          riscos das migrations para o deploy, sem consultar o banco
-  worker                    processa os jobs em segundo plano até Ctrl+C
+  worker                    processa os jobs em segundo plano até Ctrl+C (e roda o agendador)
+  scheduler                 só o agendador: enfileira os jobs com `cron` no horário, até Ctrl+C
   jobs status [--json]      jobs por fila e estado
   jobs failed [--json]      jobs que esgotaram as tentativas
+  jobs schedules [--json]   jobs com `cron`, o último e o próximo horário (UTC)
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
   contracts [--check]       grava contracts.ts e routes.ts em frontend.generated_dir (--check: só confere)
@@ -1065,6 +1067,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
         }
         ["db", action] => run_db(&app, action, &cli).await,
         ["worker"] => crate::jobs::run_worker(&app).await,
+        ["scheduler"] => crate::jobs::run_scheduler(&app).await,
         ["jobs", rest @ ..] => crate::jobs::run_jobs(&app, rest, &cli).await,
         ["contracts"] => crate::contracts::run_contracts(&app, &cli).await,
         ["config", "show", rest @ ..] => {

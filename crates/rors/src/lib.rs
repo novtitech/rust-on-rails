@@ -253,10 +253,10 @@ pub mod record {
 /// ```
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub mod jobs {
-    pub use rors_core::admin::{FailedJob, JobsAdmin, JobsRun, QueueStatus};
+    pub use rors_core::admin::{FailedJob, JobSchedule, JobsAdmin, JobsRun, QueueStatus};
     pub use rors_jobs::{
-        EnqueueError, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform, add_job_uniqueness,
-        create_jobs_table,
+        EnqueueError, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform, SCHEDULES_TABLE,
+        add_job_uniqueness, create_job_schedules_table, create_jobs_table,
     };
     pub use rors_macros::Job;
 
@@ -387,7 +387,7 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub mod jobs {
         pub use linkme;
-        pub use rors_jobs::{__perform, JOBS, Job, JobDef};
+        pub use rors_jobs::{__enqueue_default, __perform, JOBS, Job, JobDef, Recurring};
     }
     pub use rors_web::action::{ACTIONS, ActionDef, ActionRoute, HttpMethod};
     pub use rors_web::policy::{Authz, authorize};

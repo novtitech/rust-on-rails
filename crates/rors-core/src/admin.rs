@@ -202,6 +202,47 @@ pub trait JobsAdmin: Send + Sync {
 
     /// Apaga um job que falhou. `false` se não existe.
     fn discard(&self, id: i64) -> AdminFuture<'_, bool>;
+
+    /// Roda o agendador dos jobs com `cron` (ADR 0046) até `shutdown` terminar: a cada minuto,
+    /// enfileira os jobs cujo horário chegou. Volta na hora se nenhum job tem `cron`.
+    fn schedule(&self, shutdown: Shutdown) -> AdminFuture<'_, ()>;
+
+    /// Uma passada do agendador como se o relógio marcasse `now_ms` (milissegundos desde
+    /// 1970): enfileira os jobs cujo último horário até `now_ms` ainda não foi enfileirado.
+    /// Devolve quantos (para testes).
+    fn enqueue_scheduled_at(&self, now_ms: i64) -> AdminFuture<'_, usize>;
+
+    /// Os jobs com `cron`, com o último horário enfileirado e o próximo.
+    fn schedules(&self) -> AdminFuture<'_, Vec<JobSchedule>>;
+}
+
+/// Um job com `cron`, para `jobs schedules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct JobSchedule {
+    /// Nome do job.
+    pub name: String,
+    pub queue: String,
+    /// A expressão, em UTC.
+    pub cron: String,
+    /// O último horário enfileirado (ms desde 1970); `None` antes da primeira passada do
+    /// agendador.
+    pub last_run_at_ms: Option<i64>,
+    /// O próximo horário depois de agora (ms desde 1970).
+    pub next_run_at_ms: Option<i64>,
+}
+
+impl JobSchedule {
+    /// Um job agendado.
+    pub fn new(
+        name: impl Into<String>,
+        queue: impl Into<String>,
+        cron: impl Into<String>,
+        last_run_at_ms: Option<i64>,
+        next_run_at_ms: Option<i64>,
+    ) -> Self {
+        Self { name: name.into(), queue: queue.into(), cron: cron.into(), last_run_at_ms, next_run_at_ms }
+    }
 }
 
 impl fmt::Debug for dyn JobsAdmin {

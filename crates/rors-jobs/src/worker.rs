@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use rors_core::admin::{AdminError, AdminFuture, Shutdown};
 use rors_core::config::JobsSection;
-use rors_core::{Ctx, FailedJob, JobsAdmin, JobsRun, QueueStatus};
+use rors_core::{Ctx, FailedJob, JobSchedule, JobsAdmin, JobsRun, QueueStatus};
 use rors_record::Db;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::JobDef;
+use crate::scheduler::{self, Plan};
 use crate::store::{self, Claimed};
 
 /// Maior espera entre tentativas.
@@ -55,14 +56,16 @@ pub(crate) struct Admin {
     db: Db,
     section: JobsSection,
     defs: Arc<HashMap<&'static str, &'static JobDef>>,
+    /// Os jobs com `cron`.
+    plans: Vec<Plan>,
     /// `database.pool.max_connections`, para avisar de concorrência que esgota o pool.
     pool_size: u32,
 }
 
 impl Admin {
-    pub(crate) fn new(db: Db, section: JobsSection, defs: &'static [JobDef], pool_size: u32) -> Self {
+    pub(crate) fn new(db: Db, section: JobsSection, defs: &'static [JobDef], plans: Vec<Plan>, pool_size: u32) -> Self {
         let defs = defs.iter().map(|d| (d.name, d)).collect();
-        Self { db, section, defs: Arc::new(defs), pool_size }
+        Self { db, section, defs: Arc::new(defs), plans, pool_size }
     }
 
     /// Reserva o próximo job das filas configuradas, na ordem de prioridade.
@@ -195,6 +198,13 @@ impl JobsAdmin for Admin {
             let mut running = JoinSet::new();
             let mut shutdown = shutdown;
             tracing::info!(worker = %worker, queues = ?self.section.queues, concurrency, "worker de jobs iniciado");
+            // O agendador para junto com o worker: a tarefa é cancelada quando `work` volta, e
+            // uma transação aberta é desfeita.
+            let _scheduler = self.section.scheduler_in_worker.then(|| {
+                let task =
+                    tokio::spawn(scheduler::run(self.db.clone(), self.plans.clone(), Box::pin(std::future::pending())));
+                AbortOnDrop(task.abort_handle())
+            });
             let unserved = unserved(self.defs.values().copied(), &self.section.queues);
             if usize::try_from(self.pool_size).is_ok_and(|pool| concurrency >= pool) {
                 tracing::warn!(
@@ -305,6 +315,55 @@ impl JobsAdmin for Admin {
     fn discard(&self, id: i64) -> AdminFuture<'_, bool> {
         Box::pin(async move { Ok(store::discard(&self.db, id).await?) })
     }
+
+    fn schedule(&self, shutdown: Shutdown) -> AdminFuture<'_, ()> {
+        Box::pin(async move {
+            scheduler::run(self.db.clone(), self.plans.clone(), shutdown).await;
+            Ok(())
+        })
+    }
+
+    fn enqueue_scheduled_at(&self, now_ms: i64) -> AdminFuture<'_, usize> {
+        Box::pin(async move {
+            let (enqueued, failures) = scheduler::tick(&self.db, &self.plans, now_ms, &mut HashMap::new()).await;
+            if failures.is_empty() {
+                Ok(enqueued)
+            } else {
+                Err(format!("[RORS-JOB-007] o agendador falhou: {}", failures.join("; ")).into())
+            }
+        })
+    }
+
+    fn schedules(&self) -> AdminFuture<'_, Vec<JobSchedule>> {
+        Box::pin(async move {
+            if self.plans.is_empty() {
+                return Ok(Vec::new());
+            }
+            let runs: HashMap<String, i64> = store::schedule_runs(&self.db)
+                .await
+                .map_err(|e| {
+                    format!(
+                        "[RORS-JOB-007] não foi possível ler `rors_job_schedules` (crie-a com `rors::jobs::create_job_schedules_table`): {e}"
+                    )
+                })?
+                .into_iter()
+                .collect();
+            let now = store::now_ms();
+            Ok(self
+                .plans
+                .iter()
+                .map(|p| {
+                    JobSchedule::new(
+                        p.def.name,
+                        p.def.queue,
+                        p.recurring.cron,
+                        runs.get(p.def.name).copied(),
+                        scheduler::next(p, now),
+                    )
+                })
+                .collect())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -327,8 +386,8 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         let defs = [
-            JobDef { name: "A", queue: "default", perform: noop },
-            JobDef { name: "B", queue: "mailers", perform: noop },
+            JobDef { name: "A", queue: "default", perform: noop, recurring: None },
+            JobDef { name: "B", queue: "mailers", perform: noop, recurring: None },
         ];
         assert_eq!(unserved(defs.iter(), &["default".into()]), ["B (fila `mailers`)"]);
         assert!(unserved(defs.iter(), &["mailers".into(), "default".into()]).is_empty());

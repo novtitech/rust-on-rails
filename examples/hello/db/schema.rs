@@ -27,6 +27,12 @@ rors::schema! {
         updated_at -> Timestamp,
     }
 
+    rors_job_schedules {
+        id -> BigInt [primary_key],
+        name -> Text [unique],
+        last_run_at -> BigInt,
+    }
+
     rors_jobs {
         id -> BigInt [primary_key],
         queue -> Text,

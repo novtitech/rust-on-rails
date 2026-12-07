@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/rors",
     "crates/rors-core",
+    "crates/rors-cron",
     "crates/rors-web",
     "crates/rors-auth",
     "crates/rors-jobs",
@@ -28,6 +29,7 @@ rust-version = "1.94"
 # internos
 rors = { path = "crates/rors", version = "0.4.0" }
 rors-core = { path = "crates/rors-core", version = "0.4.0" }
+rors-cron = { path = "crates/rors-cron", version = "0.4.0" }
 rors-web = { path = "crates/rors-web", version = "0.4.0" }
 rors-auth = { path = "crates/rors-auth", version = "0.4.0" }
 rors-contract = { path = "crates/rors-contract", version = "0.4.0" }

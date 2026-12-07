@@ -225,6 +225,8 @@ pub struct JobsSection {
     pub lock_timeout: HumanDuration,
     /// O `serve` também roda um worker no mesmo processo.
     pub worker_in_server: bool,
+    /// O worker também roda o agendador dos jobs com `cron` (ADR 0046).
+    pub scheduler_in_worker: bool,
     /// No desligamento, quanto esperar os jobs em execução antes de interrompê-los e
     /// devolvê-los à fila.
     pub shutdown_timeout: HumanDuration,
@@ -239,6 +241,7 @@ impl Default for JobsSection {
             timeout: HumanDuration::from_secs(300),
             lock_timeout: HumanDuration::from_secs(1800),
             worker_in_server: false,
+            scheduler_in_worker: true,
             shutdown_timeout: HumanDuration::from_secs(20),
         }
     }
@@ -1075,6 +1078,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "jobs.worker_in_server",
         description: "O `serve` também roda um worker no mesmo processo (padrão `false`; use o comando `worker` em produção para escalar à parte). Exige `.jobs()`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.scheduler_in_worker",
+        description: "O worker (e o `serve` com `jobs.worker_in_server`) também roda o agendador, que enfileira os jobs com `#[job(cron = \"…\")]` no horário (padrão `true`). Vários processos podem rodá-lo juntos: cada horário é enfileirado uma vez só. Com `false`, rode o comando `scheduler` à parte.",
         kind: "boolean",
         reloadable: false,
         sensitive: false,

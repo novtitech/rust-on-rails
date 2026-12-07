@@ -45,6 +45,39 @@ pub(crate) async fn run_worker(app: &App) -> ExitCode {
     }
 }
 
+/// `scheduler`: só o agendador dos jobs com `cron`, até Ctrl+C / SIGTERM.
+pub(crate) async fn run_scheduler(app: &App) -> ExitCode {
+    let Some(admin) = admin(app) else {
+        eprintln!("✗ {MISSING}");
+        return ExitCode::FAILURE;
+    };
+    let fw = app.ctx().config().framework();
+    crate::app::init_tracing(&fw.log.level, fw.log.format);
+    println!("  RoRs {} · scheduler · {}", env!("CARGO_PKG_VERSION"), app.ctx().env());
+    let schedules = match admin.schedules().await {
+        Ok(schedules) => schedules,
+        Err(e) => return fail(&e),
+    };
+    if schedules.is_empty() {
+        println!("nenhum job com `cron` (`#[job(cron = \"…\")]`); nada a agendar");
+        return ExitCode::SUCCESS;
+    }
+    if fw.jobs.scheduler_in_worker {
+        println!(
+            "  aviso: `jobs.scheduler_in_worker = true`: os workers também agendam (cada horário é enfileirado uma vez só)"
+        );
+    }
+    match admin.schedule(Box::pin(crate::app::shutdown_signal())).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
+/// Instante em ms como `AAAA-MM-DDThh:mm:ssZ`, ou `-`.
+fn utc(ms: Option<i64>) -> String {
+    ms.map_or_else(|| "-".to_owned(), |ms| rors_cron::format_utc(ms.div_euclid(1000)))
+}
+
 fn parse_id(raw: &str) -> Option<i64> {
     raw.parse().ok().filter(|id| *id > 0)
 }
@@ -99,6 +132,32 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
             }
             Err(e) => fail(&e),
         },
+        ["schedules"] => match admin.schedules().await {
+            Ok(schedules) if cli.json => {
+                println!("{}", serde_json::to_string_pretty(&schedules).unwrap_or_default());
+                ExitCode::SUCCESS
+            }
+            Ok(schedules) if schedules.is_empty() => {
+                println!("nenhum job com `cron`");
+                ExitCode::SUCCESS
+            }
+            Ok(schedules) => {
+                let w = schedules.iter().map(|s| s.name.len()).max().unwrap_or(0).max("JOB".len());
+                let c = schedules.iter().map(|s| s.cron.len()).max().unwrap_or(0).max("CRON (UTC)".len());
+                println!("{:<w$}  {:<c$}  {:<20}  {:<20}", "JOB", "CRON (UTC)", "ÚLTIMO", "PRÓXIMO");
+                for s in schedules {
+                    println!(
+                        "{:<w$}  {:<c$}  {:<20}  {:<20}",
+                        printable(&s.name),
+                        printable(&s.cron),
+                        utc(s.last_run_at_ms),
+                        utc(s.next_run_at_ms)
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e),
+        },
         [action @ ("retry" | "discard"), raw] => {
             let Some(id) = parse_id(raw) else {
                 eprintln!("`jobs {action}` espera o id numérico de um job falho (veja `jobs failed`)");
@@ -122,7 +181,9 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
             }
         }
         _ => {
-            eprintln!("uso: jobs status [--json] | jobs failed [--json] | jobs retry <id> | jobs discard <id>");
+            eprintln!(
+                "uso: jobs status [--json] | jobs failed [--json] | jobs schedules [--json] | jobs retry <id> | jobs discard <id>"
+            );
             ExitCode::from(2)
         }
     }

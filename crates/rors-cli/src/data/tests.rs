@@ -744,9 +744,14 @@ fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
     for label in ["create_users", "create_rors_sessions", "create_password_resets", "create_rors_jobs"] {
         assert!(mods.contains(&format!("_{label};")), "{mods}");
     }
-    // a fila já nasce com as colunas da unicidade de jobs (ADR 0045)
+    // a fila já nasce com as colunas da unicidade (ADR 0045) e a tabela do agendador (ADR 0046)
     let queue = plan.content(expected[3]).unwrap();
-    assert!(queue.contains("rors::jobs::create_jobs_table(m);\n    rors::jobs::add_job_uniqueness(m);"), "{queue}");
+    assert!(
+        queue.contains(
+            "rors::jobs::create_jobs_table(m);\n    rors::jobs::add_job_uniqueness(m);\n    rors::jobs::create_job_schedules_table(m);"
+        ),
+        "{queue}"
+    );
     let resets = plan.content(expected[2]).unwrap();
     assert!(
         resets.contains("use rors::record::OnDelete;") && resets.contains("t.string(\"token_hash\").unique()"),

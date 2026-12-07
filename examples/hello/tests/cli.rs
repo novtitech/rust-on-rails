@@ -68,9 +68,11 @@ fn db_commands_migrate_report_and_roll_back() {
     assert_eq!(report["migrations"][4]["version"], 20261207130000_i64);
     assert_eq!(report["migrations"][5]["version"], 20261207140000_i64);
     assert_eq!(report["migrations"][6]["version"], 20261208090000_i64);
+    assert_eq!(report["migrations"][7]["version"], 20261208100000_i64);
 
-    let out = hello(&url, &["db", "rollback", "--steps", "7"]);
+    let out = hello(&url, &["db", "rollback", "--steps", "8"]);
     for id in [
+        "20261208100000_create_rors_job_schedules",
         "20261208090000_add_job_uniqueness",
         "20261207140000_create_audit_entries",
         "20261207130000_create_rors_jobs",
@@ -252,4 +254,46 @@ fn db_lint_reads_the_declared_migrations_without_the_database() {
     assert!(!stdout(&out).contains("s3nh4"));
     let text = stdout(&hello(SECRET_URL, &["db", "lint"]));
     assert!(text.contains("aceito:") && text.contains("✔ nenhum risco nas migrations"), "{text}");
+}
+
+#[test]
+fn jobs_schedules_lists_the_cron_jobs_and_the_scheduler_keeps_running() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = sqlite_url(dir.path());
+    assert!(hello(&url, &["db", "migrate"]).status.success());
+
+    let out = hello(&url, &["jobs", "schedules", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("schedules --json é JSON");
+    let nightly = report.as_array().expect("lista").iter().find(|s| s["name"] == "NightlyAudit").expect("listado");
+    assert_eq!(nightly["cron"], "0 3 * * *");
+    assert_eq!(nightly["queue"], "audit");
+    assert_eq!(nightly["last_run_at_ms"], Value::Null, "o agendador ainda não passou");
+    assert!(nightly["next_run_at_ms"].as_i64().expect("próximo") % 86_400_000 == 3 * 3_600_000);
+
+    let text = stdout(&hello(&url, &["jobs", "schedules"]));
+    assert!(text.contains("CRON (UTC)") && text.contains("NightlyAudit") && text.contains("T03:00:00Z"), "{text}");
+
+    // o `scheduler` sobe e fica rodando até ser parado
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    let mut child = cmd
+        .env("RORS__DATABASE__URL", &url)
+        .args(["--env", "test", "scheduler"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("scheduler sobe");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(child.try_wait().expect("estado").is_none(), "o scheduler não pode sair sozinho");
+    child.kill().expect("kill");
+    let out = child.wait_with_output().expect("saída");
+    assert!(stdout(&out).contains("· scheduler ·"), "{}", stdout(&out));
+    // a primeira passada registrou o horário
+    let report: Value =
+        serde_json::from_slice(&hello(&url, &["jobs", "schedules", "--json"]).stdout).expect("schedules --json");
+    assert!(report[0]["last_run_at_ms"].as_i64().is_some(), "{report}");
 }
