@@ -8,10 +8,32 @@ struct Opts {
     name: Option<String>,
     queue: String,
     max_attempts: u32,
+    /// `unique_for`, em segundos.
+    unique_for: Option<u64>,
+}
+
+/// Maior `unique_for`: 30 dias.
+const MAX_UNIQUE_FOR_SECS: u64 = 30 * 24 * 3600;
+
+/// `"30s"`, `"10m"`, `"2h"`, `"1d"` → segundos, de 1 s a 30 dias.
+fn parse_unique_for(text: &str) -> Option<u64> {
+    let unit = match text.chars().last()? {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        _ => return None,
+    };
+    let digits = text.get(..text.len().checked_sub(1)?)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs = digits.parse::<u64>().ok()?.checked_mul(unit)?;
+    (1..=MAX_UNIQUE_FOR_SECS).contains(&secs).then_some(secs)
 }
 
 fn opts(input: &DeriveInput) -> syn::Result<Opts> {
-    let mut opts = Opts { name: None, queue: "default".into(), max_attempts: 5 };
+    let mut opts = Opts { name: None, queue: "default".into(), max_attempts: 5, unique_for: None };
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("job")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -41,8 +63,19 @@ fn opts(input: &DeriveInput) -> syn::Result<Opts> {
                     return Err(syn::Error::new(value.span(), "`max_attempts` precisa estar entre 1 e 100"));
                 }
                 opts.max_attempts = n;
+            } else if meta.path.is_ident("unique_for") {
+                let value: LitStr = meta.value()?.parse()?;
+                let Some(secs) = parse_unique_for(&value.value()) else {
+                    return Err(syn::Error::new(
+                        value.span(),
+                        "`unique_for` é uma duração de 1 s a 30 dias, com número inteiro e unidade `s`, `m`, `h` ou `d` (ex.: \"10m\")",
+                    ));
+                };
+                opts.unique_for = Some(secs);
             } else {
-                return Err(meta.error("opção desconhecida em `#[job(..)]`; use `name`, `queue` ou `max_attempts`"));
+                return Err(meta.error(
+                    "opção desconhecida em `#[job(..)]`; use `name`, `queue`, `max_attempts` ou `unique_for`",
+                ));
             }
             Ok(())
         })?;
@@ -62,12 +95,17 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let name = opts.name.unwrap_or_else(|| syn::ext::IdentExt::unraw(ident).to_string());
     let queue = &opts.queue;
     let max_attempts = opts.max_attempts;
+    let unique_for = opts.unique_for.map(|secs| {
+        quote! { const UNIQUE_FOR: ::core::option::Option<::core::time::Duration> =
+        ::core::option::Option::Some(::core::time::Duration::from_secs(#secs)); }
+    });
     let registry = format_ident!("__RORS_JOB_{}", ident);
     Ok(quote! {
         impl ::rors::__private::jobs::Job for #ident {
             const NAME: &'static str = #name;
             const QUEUE: &'static str = #queue;
             const MAX_ATTEMPTS: u32 = #max_attempts;
+            #unique_for
         }
 
         #[::rors::__private::jobs::linkme::distributed_slice(::rors::__private::jobs::JOBS)]
@@ -101,6 +139,22 @@ mod tests {
         assert!(out.contains("const QUEUE : & 'static str = \"default\""), "{out}");
         assert!(out.contains("const MAX_ATTEMPTS : u32 = 5u32"), "{out}");
         assert!(out.contains("__RORS_JOB_SendWelcome"), "{out}");
+        assert!(!out.contains("UNIQUE_FOR"), "{out}");
+    }
+
+    #[test]
+    fn unique_for_becomes_a_duration_in_seconds() {
+        let out = expand_str(r#"#[job(unique_for = "10m")] struct W;"#).unwrap().to_string();
+        assert!(out.contains("const UNIQUE_FOR"), "{out}");
+        assert!(out.contains("from_secs (600u64)"), "{out}");
+        assert_eq!(parse_unique_for("30s"), Some(30));
+        assert_eq!(parse_unique_for("2h"), Some(7200));
+        assert_eq!(parse_unique_for("30d"), Some(MAX_UNIQUE_FOR_SECS));
+        for bad in ["", "m", "0s", "31d", "1.5h", "-1m", "10", "10 m", "1w", "+5s", "99999999999999999999d"] {
+            assert_eq!(parse_unique_for(bad), None, "{bad}");
+        }
+        assert!(err(r#"#[job(unique_for = "1w")] struct W;"#).contains("`unique_for` é uma duração"));
+        assert!(err("#[job(unique_for = 10)] struct W;").contains("expected string literal"));
     }
 
     #[test]
@@ -119,6 +173,7 @@ mod tests {
         assert!(err("#[job(max_attempts = 0)] struct W;").contains("entre 1 e 100"));
         assert!(err("#[job(max_attempts = 101)] struct W;").contains("entre 1 e 100"));
         assert!(err("#[job(retries = 3)] struct W;").contains("opção desconhecida em `#[job(..)]`"));
+        assert!(err("#[job(unique = true)] struct W;").contains("`unique_for`"));
         assert!(err("struct W<T> { t: T }").contains("genéricos"));
     }
 }

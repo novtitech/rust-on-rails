@@ -107,7 +107,23 @@ impl Traced {
     }
 }
 
+impl sealed::Sealed for Conn<'_> {}
+
+/// A conexão já emprestada de um executor, para várias consultas na mesma conexão ou
+/// transação (ex.: o enfileiramento de um job único em `rors-jobs`).
+impl<'e> Executor<'e> for Conn<'e> {
+    fn conn(self) -> Conn<'e> {
+        self
+    }
+}
+
 impl Conn<'_> {
+    /// Empresta a mesma conexão para mais uma consulta, fora deste crate.
+    #[doc(hidden)]
+    pub fn __reborrow(&mut self) -> Conn<'_> {
+        self.reborrow()
+    }
+
     /// Empresta a mesma conexão para mais uma consulta (ex.: total e página no `paginate`).
     pub(crate) fn reborrow(&mut self) -> Conn<'_> {
         match self {

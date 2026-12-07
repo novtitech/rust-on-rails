@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use hello::features::audit::RecordAudit;
+use hello::features::audit::{RecordAudit, RecordAuditOnce};
 use rors::axum::http::StatusCode;
 use rors::jobs::{Job as _, JobsAdmin};
 use rors::record::{CtxDbExt as _, DatabaseAdmin};
@@ -368,4 +368,103 @@ async fn worker_in_server_without_jobs_refuses_to_serve() {
         .expect("boot");
     let err = app.serve().await.expect_err("sem `.jobs()` não sobe");
     assert!(err.to_string().contains("RORS-JOB-003"), "{err}");
+}
+
+async fn enqueue_once(app: &TestApp, message: &str) -> i64 {
+    RecordAuditOnce { message: message.into() }.enqueue(&app.ctx().db()).await.expect("enfileira")
+}
+
+async fn rows(app: &TestApp) -> i64 {
+    rors::sql!("SELECT COUNT(*) FROM rors_jobs").fetch_scalar::<i64>(&app.ctx().db()).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_unique_job_already_in_the_queue_gets_no_copy() {
+    let app = app().await;
+    let first = enqueue_once(&app, "relatório de março").await;
+    assert_eq!(enqueue_once(&app, "relatório de março").await, first, "devolve o id do que já está na fila");
+    let other = enqueue_once(&app, "relatório de abril").await;
+    assert_ne!(other, first, "outros dados são outro job");
+    // sem `unique_for`, cada chamada cria um job
+    let plain = enqueue(&app, "relatório de março").await;
+    assert_ne!(enqueue(&app, "relatório de março").await, plain);
+    assert_eq!(rows(&app).await, 4);
+
+    assert_eq!(app.perform_jobs().await.performed, 4);
+    let again = enqueue_once(&app, "relatório de março").await;
+    assert_ne!(again, first, "depois de concluído, o job pode voltar à fila");
+}
+
+#[tokio::test]
+async fn a_unique_job_is_unique_only_for_its_window_and_while_not_failed() {
+    let app = app().await;
+    let first = enqueue_once(&app, "janela").await;
+    rors::sql!("UPDATE rors_jobs SET unique_until = 0").execute(&app.ctx().db()).await.unwrap();
+    let second = enqueue_once(&app, "janela").await;
+    assert_ne!(second, first, "depois de `unique_for`, uma cópia nova entra na fila");
+    assert_eq!(enqueue_once(&app, "janela").await, second, "e a cópia nova bloqueia as seguintes");
+
+    let failing = enqueue_once(&app, "falhar").await;
+    assert_eq!(app.perform_jobs().await.failed, 1, "max_attempts = 1");
+    assert_eq!(queue(&app, "audit").await.failed, 1);
+    let retried = enqueue_once(&app, "falhar").await;
+    assert_ne!(retried, failing, "um job falho não bloqueia uma cópia nova");
+    assert!(jobs(&app).failed(10).await.unwrap().iter().any(|j| j.id == failing), "e continua para inspeção");
+}
+
+#[tokio::test]
+async fn a_unique_job_in_a_rolled_back_transaction_does_not_block_the_next() {
+    let app = app().await;
+    let db = app.ctx().db();
+    let mut tx = db.begin().await.unwrap();
+    let inside = RecordAuditOnce { message: "transação".into() }.enqueue(&mut tx).await.unwrap();
+    assert_eq!(RecordAuditOnce { message: "transação".into() }.enqueue(&mut tx).await.unwrap(), inside);
+    tx.rollback().await.unwrap();
+    assert_eq!(rows(&app).await, 0);
+    enqueue_once(&app, "transação").await;
+    assert_eq!(rows(&app).await, 1);
+}
+
+#[tokio::test]
+async fn a_unique_job_without_the_uniqueness_columns_says_which_migration_is_missing() {
+    let app = app().await;
+    // a tabela como numa aplicação que ainda não rodou a migration da unicidade
+    let rename = rors::record::sqlx::AssertSqlSafe("ALTER TABLE rors_jobs RENAME COLUMN unique_key TO old_key");
+    let db = app.ctx().db();
+    match db.as_postgres() {
+        Some(pool) => rors::record::sqlx::raw_sql(rename).execute(pool).await.map(|_| ()),
+        None => rors::record::sqlx::raw_sql(rename).execute(db.as_sqlite().unwrap()).await.map(|_| ()),
+    }
+    .unwrap();
+    let err = RecordAuditOnce { message: "sem coluna".into() }.enqueue(&app.ctx().db()).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-JOB-005") && err.contains("rors::jobs::add_job_uniqueness(m)"), "{err}");
+    enqueue(&app, "jobs sem unicidade seguem funcionando").await;
+}
+
+#[tokio::test]
+async fn concurrent_enqueues_of_a_unique_job_create_one_row() {
+    // Num arquivo, e não no `sqlite::memory:` dos outros testes: o banco em memória
+    // compartilhado entre conexões recusa escritas simultâneas (`database table is locked`)
+    // em vez de esperar, com ou sem unicidade.
+    let dir = tempfile::tempdir().unwrap();
+    let file = format!("sqlite://{}", dir.path().join("jobs.sqlite3").display());
+    let builder = match on_postgres(hello::app()).await {
+        Some(builder) => builder,
+        None => hello::app().set("database.url", file),
+    };
+    let app = migrated(TestApp::new(builder)).await;
+    let db = app.ctx().db();
+    let tasks: Vec<_> = (0..8)
+        .map(|_| {
+            let db = db.clone();
+            tokio::spawn(async move { RecordAuditOnce { message: "concorrente".into() }.enqueue(&db).await })
+        })
+        .collect();
+    let mut ids = Vec::new();
+    for task in tasks {
+        ids.push(task.await.unwrap().expect("nenhuma cópia falha"));
+    }
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert_eq!(rows(&app).await, 1);
 }

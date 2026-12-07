@@ -35,6 +35,24 @@ impl Perform for RecordAudit {
     }
 }
 
+/// Como [`RecordAudit`], mas sem cópia: a mesma mensagem enfileirada de novo em até 10 minutos,
+/// com a anterior ainda na fila, reaproveita o job que já está lá (ADR 0045).
+#[derive(Debug, Job, Serialize, Deserialize)]
+#[serde(crate = "rors::serde", deny_unknown_fields)]
+#[job(queue = "audit", max_attempts = 1, unique_for = "10m")]
+pub struct RecordAuditOnce {
+    pub message: String,
+}
+
+impl Perform for RecordAuditOnce {
+    async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+        if self.message == "falhar" {
+            return Err(JobError::new("falha simulada"));
+        }
+        RecordAudit { message: self.message }.perform(ctx).await
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(crate = "rors::serde", deny_unknown_fields)]
 pub struct AuditForm {

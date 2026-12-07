@@ -46,7 +46,7 @@ use rors_core::{ErrorClass, FieldErrors};
 
 pub use assoc::{BelongsTo, HasMany, HasOne, Load, References, With, WithQuery};
 pub use datetime::{Date, ParseError, Timestamp};
-pub use exec::Executor;
+pub use exec::{Conn, Executor};
 pub use id::Id;
 pub use query::{Expr, Operand, Order, Paginated, QueryOf, TypedColumn};
 #[doc(hidden)]

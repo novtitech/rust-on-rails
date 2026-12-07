@@ -255,7 +255,8 @@ pub mod record {
 pub mod jobs {
     pub use rors_core::admin::{FailedJob, JobsAdmin, JobsRun, QueueStatus};
     pub use rors_jobs::{
-        EnqueueError, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform, create_jobs_table,
+        EnqueueError, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform, add_job_uniqueness,
+        create_jobs_table,
     };
     pub use rors_macros::Job;
 

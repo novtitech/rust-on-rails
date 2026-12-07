@@ -40,6 +40,8 @@ rors::schema! {
         last_error -> Text [null],
         failed_at -> BigInt [null],
         created_at -> BigInt,
+        unique_key -> Text [null, unique],
+        unique_until -> BigInt [null],
     }
 
     rors_sessions {

@@ -67,9 +67,11 @@ fn db_commands_migrate_report_and_roll_back() {
     assert_eq!(report["migrations"][3]["version"], 20261207120000_i64);
     assert_eq!(report["migrations"][4]["version"], 20261207130000_i64);
     assert_eq!(report["migrations"][5]["version"], 20261207140000_i64);
+    assert_eq!(report["migrations"][6]["version"], 20261208090000_i64);
 
-    let out = hello(&url, &["db", "rollback", "--steps", "6"]);
+    let out = hello(&url, &["db", "rollback", "--steps", "7"]);
     for id in [
+        "20261208090000_add_job_uniqueness",
         "20261207140000_create_audit_entries",
         "20261207130000_create_rors_jobs",
         "20261207120000_create_rors_sessions",
@@ -240,8 +242,14 @@ fn db_lint_reads_the_declared_migrations_without_the_database() {
     let report: Value = serde_json::from_slice(&out.stdout).expect("lint --json é JSON");
     assert_eq!(report["command"], "lint");
     assert_eq!(report["status"], "ok");
-    assert_eq!(report["errors"], 0);
-    assert_eq!(report["findings"], serde_json::json!([]));
+    assert_eq!((report["errors"].as_u64(), report["warnings"].as_u64()), (Some(0), Some(0)));
+    // o único achado é o índice da unicidade de jobs, aceito pelo próprio `add_job_uniqueness`
+    let findings = report["findings"].as_array().expect("lista");
+    assert_eq!(findings.len(), 1, "{report}");
+    assert_eq!(findings[0]["migration"], "20261208090000_add_job_uniqueness");
+    assert_eq!(findings[0]["rule"], "index_on_existing_table");
+    assert!(findings[0]["allowed"].as_str().is_some_and(|r| r.contains("rors_jobs")), "{report}");
     assert!(!stdout(&out).contains("s3nh4"));
-    assert!(stdout(&hello(SECRET_URL, &["db", "lint"])).contains("✔ nenhum risco nas migrations"));
+    let text = stdout(&hello(SECRET_URL, &["db", "lint"]));
+    assert!(text.contains("aceito:") && text.contains("✔ nenhum risco nas migrations"), "{text}");
 }

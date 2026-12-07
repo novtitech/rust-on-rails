@@ -35,7 +35,7 @@ use rors_record::{Db, DbError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use store::{JOBS_TABLE, create_jobs_table};
+pub use store::{JOBS_TABLE, add_job_uniqueness, create_jobs_table};
 
 /// Maior payload de um job em JSON. Jobs carregam identificadores, não documentos inteiros.
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -50,9 +50,17 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
     const QUEUE: &'static str;
     /// Tentativas antes de o job ser dado como falho (padrão `5`).
     const MAX_ATTEMPTS: u32;
+    /// Unicidade (`#[job(unique_for = "10m")]`, ADR 0045): por quanto tempo, a partir do
+    /// enfileiramento, um job com o mesmo nome e os mesmos dados não ganha cópia na fila.
+    /// `None` (padrão): toda chamada a `enqueue` cria um job.
+    const UNIQUE_FOR: Option<Duration> = None;
 
     /// Enfileira o job para rodar assim que um worker estiver livre. Com `&mut tx`, o job só
     /// fica visível se a transação fizer commit. Devolve o id do job.
+    ///
+    /// Com [`Job::UNIQUE_FOR`], um job igual (mesmo nome e mesmo JSON) ainda na fila, pendente
+    /// ou rodando, dentro do prazo, não ganha cópia: o id devolvido é o dele. A tabela precisa
+    /// das colunas de [`add_job_uniqueness`].
     ///
     /// # Errors
     ///
@@ -73,7 +81,16 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
         exec: impl Executor<'e>,
     ) -> impl Future<Output = Result<i64, EnqueueError>> + Send {
         let payload = encode(self);
-        async move { store::insert(exec, Self::QUEUE, Self::NAME, &payload?, Self::MAX_ATTEMPTS, delay).await }
+        async move {
+            let payload = payload?;
+            let Some(unique_for) = Self::UNIQUE_FOR else {
+                return store::insert(exec, Self::QUEUE, Self::NAME, &payload, Self::MAX_ATTEMPTS, delay).await;
+            };
+            store::insert_unique(exec, Self::QUEUE, Self::NAME, &payload, Self::MAX_ATTEMPTS, delay, unique_for)
+                .await
+                .map_err(EnqueueError::Unique)?
+                .ok_or(EnqueueError::Contended)
+        }
     }
 }
 
@@ -130,6 +147,15 @@ pub enum EnqueueError {
     /// Falha do banco (a tabela `rors_jobs` existe?).
     #[error("[RORS-JOB-005] não foi possível gravar o job: {0}")]
     Db(#[from] DbError),
+    /// Falha do banco ao gravar um job com `unique_for`.
+    #[error(
+        "[RORS-JOB-005] não foi possível gravar o job único: {0}. Se a tabela `rors_jobs` ainda não tem as \
+         colunas de unicidade, crie uma migration com `rors::jobs::add_job_uniqueness(m)` e rode `db migrate`"
+    )]
+    Unique(DbError),
+    /// Cópias iguais enfileiradas e concluídas ao mesmo tempo, sem uma decisão em três voltas.
+    #[error("[RORS-JOB-005] o job único disputou a fila com cópias iguais e não foi gravado; tente de novo")]
+    Contended,
 }
 
 fn encode<J: Serialize>(job: &J) -> Result<String, EnqueueError> {

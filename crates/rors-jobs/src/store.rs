@@ -42,6 +42,42 @@ pub fn create_jobs_table(m: &mut Migration) {
     m.add_index(JOBS_TABLE, &["failed_at"]);
 }
 
+/// Acrescenta à tabela `rors_jobs` as colunas da unicidade (`#[job(unique_for = "…")]`,
+/// ADR 0045), numa migration nova da aplicação:
+///
+/// ```ignore
+/// #[migration("20261208090000_add_job_uniqueness")]
+/// fn add_job_uniqueness(m: &mut Migration) {
+///     rors::jobs::add_job_uniqueness(m);
+/// }
+/// ```
+///
+/// Fica separado de [`create_jobs_table`] para que uma aplicação com a tabela já criada só
+/// precise de uma migration a mais; uma aplicação nova chama os dois na mesma migration.
+pub fn add_job_uniqueness(m: &mut Migration) {
+    m.alter_table(JOBS_TABLE, |t| {
+        // SHA-256 do nome e do payload, em hexadecimal; `NULL` nos jobs sem unicidade.
+        t.string("unique_key").nullable();
+        // Até quando (milissegundos desde 1970) a chave bloqueia uma cópia nova.
+        t.big_integer("unique_until").nullable();
+    });
+    m.allow(
+        rors_record::Lint::IndexOnExistingTable,
+        "`rors_jobs` guarda só os jobs pendentes e os falhos, e a coluna nova está vazia",
+    );
+    m.add_unique_index(JOBS_TABLE, &["unique_key"]);
+}
+
+/// Chave de unicidade: o mesmo job (nome) com os mesmos dados (payload).
+pub(crate) fn unique_key(name: &str, payload: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(name.as_bytes());
+    hasher.update([0]);
+    hasher.update(payload.as_bytes());
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn query(sqlite: &'static str, postgres: &'static str, params: Vec<Param>) -> Sql {
     Sql::__new(sqlite, postgres, params)
 }
@@ -81,6 +117,73 @@ pub(crate) async fn insert<'e>(
     .fetch_scalar::<i64>(exec)
     .await?;
     Ok(id)
+}
+
+struct JobId(i64);
+
+impl FromRow for JobId {
+    fn __from_row(row: &Row) -> Result<Self, DbError> {
+        Ok(Self(row.get(JOBS_TABLE, "id")?))
+    }
+}
+
+/// Como [`insert`], mas sem criar uma cópia de um job igual ainda na fila: devolve o id do job
+/// que já está lá (`None` se a disputa com outras cópias não acabou em três voltas). A chave vale por `unique_for` a partir do enfileiramento e é liberada antes
+/// disso quando o job termina (a linha sai da tabela) ou é dado como falho.
+pub(crate) async fn insert_unique<'e>(
+    exec: impl Executor<'e>,
+    queue: &str,
+    name: &str,
+    payload: &str,
+    max_attempts: u32,
+    delay: Duration,
+    unique_for: Duration,
+) -> Result<Option<i64>, DbError> {
+    let key = unique_key(name, payload);
+    let mut conn = exec.conn();
+    // Em algumas voltas: a cópia que bloqueou a inserção pode terminar (e sair da tabela)
+    // antes da consulta do id.
+    for _ in 0..3 {
+        let now = now_ms();
+        query(
+            "UPDATE rors_jobs SET unique_key = NULL WHERE unique_key = ? AND (unique_until <= ? OR failed_at IS NOT NULL)",
+            "UPDATE rors_jobs SET unique_key = NULL WHERE unique_key = $1 AND (unique_until <= $2 OR failed_at IS NOT NULL)",
+            vec![param(key.as_str()), param(&now)],
+        )
+        .execute(conn.__reborrow())
+        .await?;
+        let inserted: Option<JobId> = query(
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+            vec![
+                param(queue),
+                param(name),
+                param(payload),
+                param(&i64::from(max_attempts)),
+                param(&now.saturating_add(ms(delay))),
+                param(&(now / 1000)),
+                param(key.as_str()),
+                param(&now.saturating_add(ms(unique_for))),
+            ],
+        )
+        .fetch_optional(conn.__reborrow())
+        .await?;
+        if let Some(JobId(id)) = inserted {
+            return Ok(Some(id));
+        }
+        let existing: Option<JobId> = query(
+            "SELECT id FROM rors_jobs WHERE unique_key = ?",
+            "SELECT id FROM rors_jobs WHERE unique_key = $1",
+            vec![param(key.as_str())],
+        )
+        .fetch_optional(conn.__reborrow())
+        .await?;
+        if let Some(JobId(id)) = existing {
+            tracing::debug!(job = name, id, "job igual já na fila; nenhuma cópia criada");
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 /// Um job reservado por um worker.

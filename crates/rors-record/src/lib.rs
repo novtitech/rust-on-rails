@@ -99,7 +99,7 @@ impl CtxDbExt for Ctx {
 pub mod __private {
     pub use crate::record::ops::*;
     pub use crate::record::validate::{self, Length};
-    pub use crate::record::{Param, Row};
+    pub use crate::record::{Conn, Param, Row};
     /// Itens usados pelo código gerado por `sql!`.
     pub mod sql {
         pub use crate::record::Sql;
