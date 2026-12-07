@@ -559,23 +559,72 @@ Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador 
 
 ### `rors generate systemd`
 
-Cria as unidades systemd de `serve` e `worker` para um servidor Linux ([ADR 0032](decisoes/0032-unidades-systemd.md)). Se uma das duas existe, nada é gravado. `--path` muda a pasta de instalação (padrão `/srv/<app>`).
+Cria as unidades systemd de `serve`, `worker` e `db migrate` para um servidor Linux ([ADR 0032](decisoes/0032-unidades-systemd.md)). Se uma das três existe, nada é gravado. `--path` muda a pasta de instalação (padrão `/srv/<app>`).
 
 ```text
 $ rors generate systemd
   create  deploy/systemd/loja.service
   create  deploy/systemd/loja-worker.service
+  create  deploy/systemd/loja-migrate.service
 
   ✔ Próximo passo: copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)
 ```
 
 | Item | Valor |
 |------|-------|
-| Release ativa | `<path>/current`, link para `<path>/releases/<versão>` (o pacote do `rors build`) |
+| Releases | `<path>/releases/<id>` (o pacote do `rors build`); `<path>/current` aponta para a ativa e `<path>/next` para a que o deploy está migrando |
+| Migrations | `<app>-migrate.service` (`oneshot`, sem `[Install]`): `db migrate` da release em `next` |
+| `sudo` do deploy | só `systemctl start <app>-migrate.service` e `systemctl restart` de `<app>.service` e `<app>-worker.service` (linha de `sudoers` no topo da unidade) |
 | Usuário | de sistema, com o nome do app e sem shell |
 | Segredos | `/etc/<app>/env` (`0600`, dono root) por `EnvironmentFile`; sem o arquivo, o serviço não sobe |
 | Dados graváveis | `/var/lib/<app>` (`StateDirectory`), por exemplo `RORS__DATABASE__URL=sqlite:///var/lib/<app>/app.sqlite3?mode=rwc` |
 | Parada | `SIGTERM` com `TimeoutStopSec=30`, para o desligamento gracioso |
 | Hardening | `NoNewPrivileges`, sem capabilities (porta a partir de 1024), `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies`, `SystemCallFilter=@system-service` |
 
-O `rors deploy onprem`, que envia o pacote por SSH e troca a release, é planejado.
+### `rors deploy onprem`
+
+Publica em servidores Linux por SSH ([ADR 0033](decisoes/0033-deploy-onprem.md)). Lê `config/deploy.toml`, que fica fora do pacote:
+
+```toml
+[onprem]
+hosts = ["deploy@app1.exemplo.com", "deploy@app2.exemplo.com"]
+# path = "/srv/loja"          # o mesmo do `rors generate systemd --path`
+# keep_releases = 5
+# migrate = true              # migrations no primeiro host, antes da troca
+# worker = false              # reinicia também loja-worker.service
+# ready_timeout = "60s"
+# ssh_config = "deploy/ssh_config"   # ssh -F, útil no CI
+```
+
+O comando roda o `rors build` (`--skip-build` usa o último pacote, `--skip-verify` pula o `verify`). Depois, um host por vez: `preflight`, `upload` (`tar` sobre `ssh`), `verify` (SHA-256 de cada arquivo contra o `build-manifest.json`), `migrate` (só no primeiro), `switch` (troca atômica do link `current`), `restart`, `ready`, `mark` e `prune`. Se a release nova não responde no `/ready`, o host volta para a anterior, e o deploy para antes do host seguinte.
+
+```text
+  release 20261207T131340Z-0.1.0
+  ▸ rors-e2e
+    preflight ✔ 0.2s
+    upload    ✔ 0.2s
+    verify    ✔ 0.2s
+    migrate   ✔ 0.2s
+    switch    ✔ 0.2s
+    restart   ✔ 0.2s
+    ready     ✔ 0.2s
+    mark      ✔ 0.2s
+    prune     ✔ 0.2s
+
+  ✔ deploy concluído em 1 host(s)
+```
+
+Com uma release que não sobe:
+
+```text
+    ready     ✗ 5.2s
+o /ready não respondeu 200 em 5s; veja: journalctl -u loja.service
+    ↩ voltando para 20261207T130700Z-0.1.0
+    switch    ✔ 0.2s
+    restart   ✔ 0.2s
+    ready     ✔ 0.2s
+
+  ✗ rors-e2e: a release não ficou pronta (/ready); voltou para 20261207T130700Z-0.1.0
+```
+
+Só as releases que passaram no `/ready` ganham a marca `.rors-ok`. `rors deploy onprem --rollback` volta cada host para a release pronta anterior à ativa, sem migrations, e nunca para uma que falhou. Quem tem o SSH do deploy roda código como o app e, portanto, tem os segredos dele: use uma chave só para isso. `--json` devolve `tool`, `target`, `action`, `status`, `release` e, por host, `steps`, `previous`, `release`, `error` e `removed`. O `ssh` roda com `BatchMode=yes`: chave e `known_hosts` precisam estar prontos. O `rors-proxy` (troca sem indisponibilidade), o `--bootstrap` e os acessórios são planejados.

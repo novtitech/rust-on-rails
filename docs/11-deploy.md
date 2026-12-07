@@ -162,12 +162,21 @@ O suporte de primeira classe ao **SQL Server / Azure SQL** torna o RoRs uma opç
 
 Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 
-> **Estado (M6.5, [ADR 0032](decisoes/0032-unidades-systemd.md)):** existe o `rors generate systemd [--path /srv/<app>]`. Ele cria `deploy/systemd/<app>.service` (`serve`) e `deploy/systemd/<app>-worker.service` (`worker`) e nunca sobrescreve.
+> **Estado (M6.5, [ADR 0032](decisoes/0032-unidades-systemd.md)):** existe o `rors generate systemd [--path /srv/<app>]`. Ele cria `deploy/systemd/<app>.service` (`serve`), `<app>-worker.service` (`worker`) e `<app>-migrate.service` (`db migrate` da próxima release) e nunca sobrescreve.
 > - **Layout no servidor:** `<path>/releases/<versão>` com o pacote do `rors build` e `<path>/current` como link para a release ativa.
 > - **Execução:** usuário de sistema com o nome do app, segredos em `/etc/<app>/env` (`0600`, por `EnvironmentFile`), dados em `/var/lib/<app>` (`StateDirectory`) e `SIGTERM` com 30 s para o desligamento gracioso.
 > - **Hardening:** `NoNewPrivileges`, sem capabilities (portas a partir de 1024), `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies` e `SystemCallFilter=@system-service`.
 >
-> Os passos de instalação estão comentados no topo de cada unidade. O `rors deploy onprem` (envio, troca, rollback e `--bootstrap`) e o `rors-proxy` são planejados.
+> Os passos de instalação estão comentados no topo de cada unidade.
+>
+> **Estado (M6.6, [ADR 0033](decisoes/0033-deploy-onprem.md)):** existe o `rors deploy onprem [--rollback] [--skip-build] [--skip-verify] [--json]`, configurado em `config/deploy.toml` (`[onprem]`). Em cada host, em ordem, ele:
+> 1. confere as ferramentas e a pasta de releases;
+> 2. envia o pacote do `rors build` por `tar` sobre `ssh` para `<path>/releases/<data>-<versão>` e confere o SHA-256 de cada arquivo contra o `build-manifest.json`;
+> 3. no primeiro host, roda as migrations pela `<app>-migrate.service`. Se falharem, nada é trocado;
+> 4. troca o link `current` de forma atômica, reinicia o serviço e espera o `/ready`. Se o `/ready` não responde, volta para a release anterior;
+> 5. apaga as releases além de `keep_releases`.
+>
+> Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício. O `rors-proxy` (blue/green), o `--bootstrap`, os acessórios e o modo contêiner continuam planejados.
 
 ```bash
 rors deploy onprem              # build → envio → troca sem downtime em cada host

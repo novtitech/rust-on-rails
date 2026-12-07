@@ -200,10 +200,18 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - o `AGENTS.md` gerado ganhou a linha "Build de release".
 
 - Marco M6.5, unidades systemd ([ADR 0032](docs/decisoes/0032-unidades-systemd.md)):
-  - `rors generate systemd [--path /srv/<app>] [--dry-run] [--json]` cria `deploy/systemd/<app>.service` (`serve`) e `<app>-worker.service` (`worker`), sem sobrescrever;
+  - `rors generate systemd [--path /srv/<app>] [--dry-run] [--json]` cria `deploy/systemd/<app>.service` (`serve`), `<app>-worker.service` (`worker`) e `<app>-migrate.service` (`db migrate` da release em `<path>/next`, `oneshot`), sem sobrescrever;
   - usuário dedicado, `RORS_ENV=production`, segredos em `EnvironmentFile=/etc/<app>/env`, dados em `StateDirectory`, `SIGTERM` com 30 s para o desligamento gracioso;
   - hardening: `NoNewPrivileges`, sem capabilities, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies` e `SystemCallFilter=@system-service`;
   - o `AGENTS.md` gerado ganhou a linha "Servidor Linux (systemd)".
+
+- Marco M6.6, deploy por SSH ([ADR 0033](docs/decisoes/0033-deploy-onprem.md)):
+  - `rors deploy onprem [--rollback] [--skip-build] [--skip-verify] [--json]`, configurado em `config/deploy.toml` (`[onprem]`: `hosts`, `path`, `port`, `keep_releases`, `migrate`, `worker`, `ready_timeout`, `ssh_config`, `https`);
+  - um host por vez: o pacote do `rors build` vai por `tar` sobre `ssh` para `<path>/releases/<data>-<versão>`, o SHA-256 de cada arquivo é conferido, as migrations rodam no primeiro host pela `<app>-migrate.service`, o link `current` troca de forma atômica, o serviço reinicia e o `/ready` é esperado; se ele não responde, o host volta para a release anterior;
+  - releases além de `keep_releases` são apagadas, nunca a ativa nem a anterior; `--rollback` volta para a release anterior sem migrar;
+  - valores dos comandos remotos validados e entre aspas, host depois de `--` e `ssh` com `BatchMode=yes`;
+  - o `config/deploy.toml` fica fora do pacote do `rors build`;
+  - o `AGENTS.md` gerado ganhou a linha "Deploy por SSH".
 
 ### Corrigido
 
