@@ -281,7 +281,21 @@ impl AppBuilder {
         let web = config.framework().web.clone();
         let header = HeaderName::try_from(web.request_id_header.as_str())
             .map_err(|_| BootError::InvalidHeader(web.request_id_header.clone()))?;
-        let table = RouteTable::collect(&[("GET", web.health_path.as_str())]).map_err(BootError::Routes)?;
+        // Clonado: o `Config` vai para o `Ctx` antes de as rotas serem montadas.
+        let metrics_cfg = config.framework().metrics.clone();
+        let mut reserved = vec![("GET", web.health_path.as_str())];
+        if metrics_cfg.enabled {
+            reserved.push(("GET", metrics_cfg.path.as_str()));
+        }
+        let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
+        let metrics = if metrics_cfg.enabled {
+            let access = crate::metrics::MetricsAccess::from_config(&metrics_cfg).map_err(BootError::Security)?;
+            let info =
+                crate::metrics::BuildInfo { app: config.framework().app.name.clone(), env: config.env().to_owned() };
+            Some((Arc::new(crate::metrics::HttpMetrics::default()), Arc::new(access), info))
+        } else {
+            None
+        };
 
         let ctx = Ctx::new(config, services);
         let mut router = table.router();
@@ -290,6 +304,10 @@ impl AppBuilder {
         }
         if let Some(dir) = bridge.served_dir() {
             router = router.nest_service(ASSETS_PREFIX, crate::bridge::assets_service(&dir));
+        }
+        if let Some((registry, access, info)) = &metrics {
+            let endpoint = crate::metrics::endpoint(Arc::clone(registry), Arc::clone(access), info.clone());
+            router = router.route(&metrics_cfg.path, get(endpoint));
         }
         let router = router
             .route(&web.health_path, get(|| async { "ok" }))
@@ -304,6 +322,13 @@ impl AppBuilder {
             Arc::new(bridge),
             Arc::new(sessions),
         );
+        // Por fora de toda a pilha: mede também as respostas da segurança e do limite (403, 429).
+        let router = match metrics {
+            Some((registry, _, _)) => router.layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| registry.clone().track(req, next),
+            )),
+            None => router,
+        };
 
         Ok(App { ctx, router, table, tls })
     }

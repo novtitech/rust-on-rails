@@ -9,6 +9,7 @@ mod error;
 mod extract;
 pub mod html;
 mod jobs;
+mod metrics;
 mod middleware;
 pub mod policy;
 mod rate_limit;

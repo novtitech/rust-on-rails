@@ -24,7 +24,7 @@ use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
 pub const FRAMEWORK_SECTIONS: &[&str] =
-    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n"];
+    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -60,6 +60,42 @@ pub struct FrameworkConfig {
     pub jobs: JobsSection,
     pub mailer: MailerSection,
     pub i18n: I18nSection,
+    pub metrics: MetricsSection,
+}
+
+/// Endpoint de métricas Prometheus (ADR 0028).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MetricsSection {
+    pub enabled: bool,
+    pub path: String,
+    /// Token exigido em `Authorization: Bearer`; sensível, defina por `RORS__METRICS__TOKEN`.
+    pub token: String,
+    /// Redes que leem sem token, em conexões diretas (sem cabeçalho de proxy).
+    pub allow_networks: Vec<String>,
+}
+
+impl Default for MetricsSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            path: "/metrics".into(),
+            token: String::new(),
+            allow_networks: vec!["127.0.0.0/8".into(), "::1/128".into()],
+        }
+    }
+}
+
+impl fmt::Debug for MetricsSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MetricsSection")
+            .field("enabled", &self.enabled)
+            .field("path", &self.path)
+            .field("token", &if self.token.is_empty() { "" } else { "****" })
+            .field("allow_networks", &self.allow_networks)
+            .finish()
+    }
 }
 
 /// Idiomas das mensagens (ADR 0026).
@@ -1044,6 +1080,38 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "metrics.enabled",
+        description: "Liga o endpoint de métricas Prometheus (padrão `true`): duração e quantidade de requisições por rota e requisições em andamento.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "metrics.path",
+        description: "Caminho do endpoint de métricas (padrão `/metrics`). Fora do acesso permitido, responde `404`.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "metrics.token",
+        description: "Token que libera as métricas em `Authorization: Bearer <token>`, de qualquer origem (pelo menos 32 caracteres). Sensível: defina por `RORS__METRICS__TOKEN`. É o jeito de ler atrás de um proxy.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "metrics.allow_networks",
+        description: "Redes (IP ou CIDR) que leem as métricas sem token (padrão: só a própria máquina, `127.0.0.0/8` e `::1/128`). Só vale para conexões diretas: com `X-Forwarded-For`, `Forwarded` ou `X-Real-IP`, só o token libera.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "mailer.smtp.password",
         description: "Senha do SMTP. Sensível: defina por `RORS__MAILER__SMTP__PASSWORD`, não em arquivo versionado.",
         kind: "string",
@@ -1649,6 +1717,7 @@ impl ConfigLoader {
 fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), ConfigError> {
     validate_app_url(&framework.app.url, env)?;
     validate_tls(&framework.server.tls)?;
+    validate_metrics(&framework.metrics, &framework.web.health_path)?;
     let pool = &framework.database.pool;
     if pool.max_connections == 0 {
         return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
@@ -1659,6 +1728,29 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
              reduza o mínimo ou aumente o máximo",
             pool.min_connections, pool.max_connections
         )));
+    }
+    Ok(())
+}
+
+/// `[metrics]`: caminho próprio e token longo o bastante. As redes são conferidas pelo
+/// `rors-web`, que já interpreta CIDR.
+fn validate_metrics(metrics: &MetricsSection, health_path: &str) -> Result<(), ConfigError> {
+    if !metrics.enabled {
+        return Ok(());
+    }
+    let path = metrics.path.as_str();
+    if !path.starts_with('/') || path.len() < 2 || path.contains(['{', '}', '*', '?', '#', ' ']) {
+        return Err(ConfigError::Invalid(format!(
+            "`metrics.path` ({path:?}) precisa ser um caminho fixo como \"/metrics\""
+        )));
+    }
+    if path == health_path {
+        return Err(ConfigError::Invalid("`metrics.path` não pode ser o mesmo de `web.health_path`".into()));
+    }
+    if !metrics.token.is_empty() && metrics.token.len() < 32 {
+        return Err(ConfigError::Invalid(
+            "`metrics.token` precisa de pelo menos 32 caracteres; gere com `openssl rand -hex 32`".into(),
+        ));
     }
     Ok(())
 }
