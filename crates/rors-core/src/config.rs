@@ -23,7 +23,7 @@ use toml::{Table, Value};
 use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
-pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database", "security"];
+pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database", "security", "frontend"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -32,7 +32,7 @@ pub const SETTINGS_SECTION: &str = "settings";
 /// por esta versão do framework. São aceitas para que projetos possam declará-las já,
 /// e [`Config::reserved_sections`] permite avisar o usuário.
 pub const RESERVED_SECTIONS: &[&str] =
-    &["features", "conventions", "frontend", "architecture", "ai", "jobs", "messaging", "telemetry", "verify"];
+    &["features", "conventions", "architecture", "ai", "jobs", "messaging", "telemetry", "verify"];
 
 /// Variável de ambiente que escolhe o ambiente (`development`, `test`, `production`…).
 pub const ENV_VAR: &str = "RORS_ENV";
@@ -55,6 +55,46 @@ pub struct FrameworkConfig {
     pub log: LogSection,
     pub database: DatabaseSection,
     pub security: SecuritySection,
+    pub frontend: FrontendSection,
+}
+
+/// Frontend da aplicação (docs/05, ADR 0015): páginas `Page` com o Bridge e os assets do Vite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct FrontendSection {
+    /// `none` (sem frontend) ou `react` (Bridge + React + Vite).
+    pub kind: String,
+    /// Chave da entrada no manifest do Vite (relativa a `web/`).
+    pub entry: String,
+    /// Saída do `vite build`, relativa à raiz do projeto; `assets/` é servida em `/build/assets/`.
+    pub build_dir: String,
+    /// Servidor de desenvolvimento do Vite (`http://localhost:5173`); só em `development` e `test`.
+    pub dev_server: String,
+    /// `id` do elemento onde o React monta a página.
+    pub root_id: String,
+    /// Atributo `lang` do `<html>`.
+    pub lang: String,
+}
+
+impl Default for FrontendSection {
+    fn default() -> Self {
+        Self {
+            kind: "none".into(),
+            entry: "src/main.tsx".into(),
+            build_dir: "public/build".into(),
+            dev_server: String::new(),
+            root_id: "app".into(),
+            lang: "pt-BR".into(),
+        }
+    }
+}
+
+impl FrontendSection {
+    /// O Bridge com React está ligado?
+    pub fn is_react(&self) -> bool {
+        self.kind == "react"
+    }
 }
 
 /// Proteções HTTP padrão (docs/09, ADR 0012).
@@ -563,6 +603,54 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: true,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "frontend.kind",
+        description: "Frontend da aplicação: `none` (padrão, sem páginas) ou `react` (Bridge + React + Vite, `rors::Page`). `leptos` e `htmx` são planejados.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.entry",
+        description: "Entrada do Vite, como aparece no manifest (padrão `src/main.tsx`, relativa a `web/`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.build_dir",
+        description: "Pasta da saída do `vite build`, relativa à raiz do projeto e dentro dela (padrão `public/build`, sem `.` nem `..`, `RORS-VIEW-001`). Só a subpasta `assets/` é servida, em `/build/assets/`. Fora de `development` e `test`, o manifest `.vite/manifest.json` precisa existir no boot (`RORS-VIEW-002`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.dev_server",
+        description: "URL do servidor de desenvolvimento do Vite (ex.: `http://localhost:5173`); vazio = usa o manifest. Só é aceito em `development` e `test` (`RORS-VIEW-001`), e a CSP passa a permitir essa origem.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.root_id",
+        description: "`id` do elemento em que o React monta a página (padrão `app`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.lang",
+        description: "Atributo `lang` do `<html>` do shell das páginas (padrão `pt-BR`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "web.health_path",

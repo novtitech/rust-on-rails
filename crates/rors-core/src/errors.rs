@@ -137,6 +137,14 @@ catalog! {
         "Use o tipo de campo da coluna (Text → String/&str, Integer/BigInt → inteiros ou Id<T>, Timestamp…).";
     "RORS-VAL-001", "docs/04-camada-de-dados.md", "Dados inválidos (`422`), com erros por campo.",
         "Corrija os campos listados em `errors` do problem+json.";
+    "RORS-VIEW-001", "docs/05-frontend.md", "Seção `[frontend]` inválida; a aplicação não sobe.",
+        "Corrija a chave citada: `kind` é `none` ou `react`; `dev_server` (`http(s)://host[:porta]`) só vale em `development` e `test`; `entry` não pode ter `..`; `build_dir` é uma pasta relativa dentro da raiz do projeto, sem `.` nem `..`; `root_id` e `lang` aceitam letras, dígitos e `-`.";
+    "RORS-VIEW-002", "docs/05-frontend.md", "Manifest do Vite ausente, inválido ou sem a entrada `frontend.entry`.",
+        "Rode `npm run build` em `web/` (gera `<build_dir>/.vite/manifest.json`) ou, em desenvolvimento, inicie o Vite e defina `frontend.dev_server`. Confira se `frontend.entry` é a chave da entrada no manifest.";
+    "RORS-VIEW-003", "docs/05-frontend.md", "Uma action devolveu `Page` com `frontend.kind = \"none\"`.",
+        "Defina `[frontend] kind = \"react\"` (o `rors new` já faz isso) ou devolva `Json` numa aplicação só de API.";
+    "RORS-VIEW-004", "docs/05-frontend.md", "As props de uma `Page` não viram um objeto JSON.",
+        "Use uma struct com `#[derive(Serialize)]` (ou um mapa) como props: números, listas e textos soltos não são aceitos, e mapas precisam de chaves de texto.";
     "RORS-WEB-001", "docs/08-sistema-web.md", "Path de action que não começa com `/`.",
         "Escreva o path a partir da raiz: `#[action(GET \"/products\")]`.";
     "RORS-WEB-002", "docs/08-sistema-web.md", "Path de action com a sintaxe antiga `:param` ou `*resto`.",

@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use toml::Value;
 
 use crate::action::{RouteProblem, RouteTable, format_routes};
+use crate::bridge::{ASSETS_PREFIX, Bridge, csp_with_dev_server, dev_origin};
 use crate::error::AppError;
 use crate::middleware::apply_default_stack;
 use crate::rate_limit::{LimiterEnv, RateLimiter};
@@ -39,6 +40,8 @@ pub enum BootError {
     InvalidHeader(String),
     /// `[security]` inválido ou proteção desligada em produção sem motivo (`RORS-SEC-003`/`004`).
     Security(String),
+    /// `[frontend]` inválido ou manifest do Vite ausente (`RORS-VIEW-001`/`002`).
+    Frontend(String),
     /// Um gancho de [`AppBuilder::on_boot`] falhou; a mensagem traz o código do erro.
     Hook(BootHookError),
 }
@@ -62,7 +65,7 @@ impl fmt::Display for BootError {
                 Ok(())
             }
             BootError::InvalidHeader(h) => write!(f, "[RORS-CFG-004] web.request_id_header inválido: `{h}`"),
-            BootError::Security(e) => write!(f, "{e}"),
+            BootError::Security(e) | BootError::Frontend(e) => write!(f, "{e}"),
             BootError::Hook(e) => write!(f, "{e}"),
         }
     }
@@ -224,6 +227,16 @@ impl AppBuilder {
         let config = loader.load()?;
         // Proteções validadas antes dos ganchos: falha sem abrir conexões.
         let mut security_cfg = config.framework().security.clone();
+        let frontend = &config.framework().frontend;
+        let bridge = Bridge::from_config(frontend, config.root(), config.env(), &config.framework().app.name)
+            .map_err(|e| BootError::Frontend(e.to_string()))?;
+        if frontend.is_react()
+            && let Some(origin) = dev_origin(&frontend.dev_server)
+        {
+            // O servidor de desenvolvimento do Vite (só em ambientes locais) serve imagens,
+            // fontes e o WebSocket do HMR de outra origem.
+            security_cfg.headers.csp = csp_with_dev_server(&security_cfg.headers.csp, &origin);
+        }
         for warning in reasons_from_versioned_sources(&mut security_cfg, &config) {
             tracing::warn!(code = "RORS-SEC-003", "{warning}");
         }
@@ -261,6 +274,9 @@ impl AppBuilder {
         for hook in self.routes.drain(..) {
             router = hook(router);
         }
+        if let Some(dir) = bridge.served_dir() {
+            router = router.nest_service(ASSETS_PREFIX, crate::bridge::assets_service(&dir));
+        }
         let router = router
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
@@ -271,6 +287,7 @@ impl AppBuilder {
             header,
             Arc::new(security),
             rate_limiter.map(Arc::new),
+            Arc::new(bridge),
         );
 
         Ok(App { ctx, router, table })

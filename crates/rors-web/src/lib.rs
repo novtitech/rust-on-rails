@@ -3,6 +3,7 @@
 
 pub mod action;
 mod app;
+mod bridge;
 mod error;
 mod extract;
 mod middleware;
@@ -12,6 +13,7 @@ pub mod testing;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
+pub use bridge::Page;
 pub use error::{AppError, FieldErrors, Problem, Result, Validation};
 pub use extract::{Json, Path, Query, RequestId};
 pub use security::CspNonce;

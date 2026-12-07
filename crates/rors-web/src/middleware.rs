@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::bridge::Bridge;
 use crate::error::AppError;
 use crate::extract::RequestId;
 use crate::rate_limit::RateLimiter;
@@ -32,7 +33,10 @@ pub(crate) fn apply_default_stack(
     request_id_header: HeaderName,
     security: Arc<Security>,
     rate_limiter: Option<Arc<RateLimiter>>,
+    bridge: Arc<Bridge>,
 ) -> Router {
+    // A camada do Bridge fica junto da action: lê a `Page` da resposta e o nonce da requisição.
+    let router = router.layer(middleware::from_fn(move |req: Request, next: Next| bridge.clone().handle(req, next)));
     let router = router.layer(CatchPanicLayer::custom(panic_response)).layer(middleware::from_fn(
         move |req: Request, next: Next| async move {
             match tokio::time::timeout(timeout, next.run(req)).await {

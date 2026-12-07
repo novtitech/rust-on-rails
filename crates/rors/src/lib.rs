@@ -21,8 +21,8 @@ pub use rors_macros::action;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{migration, schema, sql};
 pub use rors_web::{
-    ActionKind, App, AppBuilder, AppError, BootError, BootHookError, CspNonce, FieldErrors, HttpMethod, Json, Path,
-    Query, RequestId, Result, RouteInfo, RouteTable, Validation, run, testing,
+    ActionKind, App, AppBuilder, AppError, BootError, BootHookError, CspNonce, FieldErrors, HttpMethod, Json, Page,
+    Path, Query, RequestId, Result, RouteInfo, RouteTable, Validation, run, testing,
 };
 
 pub use axum;
@@ -125,7 +125,7 @@ pub mod record {
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
-    pub use crate::{App, AppError, Ctx, Json, Path, Query, RequestId, Result, Validation, action};
+    pub use crate::{App, AppError, Ctx, Json, Page, Path, Query, RequestId, Result, Validation, action};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
         migration,
