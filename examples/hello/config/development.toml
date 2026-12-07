@@ -2,3 +2,8 @@
 # nenhum outro ambiente herde esta URL: em produção ela vem de RORS__DATABASE__URL.
 [database]
 url = "sqlite://db/development.sqlite3"
+
+# Métricas sem token só para conexões diretas desta máquina (curl localhost:3000/metrics).
+# Em produção, use RORS__METRICS__TOKEN.
+[metrics]
+allow_networks = ["127.0.0.1", "::1"]

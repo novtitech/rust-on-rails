@@ -38,6 +38,14 @@ async fn metrics_are_hidden_without_access() {
     // O `TestApp` não tem IP de conexão: sem token, nenhuma rede libera.
     scrape(&app, None).await.assert_status(StatusCode::NOT_FOUND);
     scrape(&app, Some("Bearer token-errado")).await.assert_status(StatusCode::NOT_FOUND);
+    // Outros métodos também recebem `404`, não `405`: nada revela que o endpoint existe.
+    let post = Request::builder()
+        .method("POST")
+        .uri("/metrics")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .expect("requisição");
+    app.request(post).await.assert_status(StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

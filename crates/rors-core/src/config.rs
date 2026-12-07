@@ -78,12 +78,7 @@ pub struct MetricsSection {
 
 impl Default for MetricsSection {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            path: "/metrics".into(),
-            token: String::new(),
-            allow_networks: vec!["127.0.0.0/8".into(), "::1/128".into()],
-        }
+        Self { enabled: true, path: "/metrics".into(), token: String::new(), allow_networks: Vec::new() }
     }
 }
 
@@ -1105,7 +1100,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "metrics.allow_networks",
-        description: "Redes (IP ou CIDR) que leem as métricas sem token (padrão: só a própria máquina, `127.0.0.0/8` e `::1/128`). Só vale para conexões diretas: com `X-Forwarded-For`, `Forwarded` ou `X-Real-IP`, só o token libera.",
+        description: "Redes (IP ou CIDR) que leem as métricas sem token (padrão: nenhuma, só o token libera). Só vale para conexões diretas: com um cabeçalho de proxy (`X-Forwarded-For`, `Forwarded`, `Via`…) ou vinda de `security.rate_limit.trusted_proxies`, só o token libera. Não use a própria máquina (`127.0.0.1`) se um proxy local repassa tráfego externo. Redes que cobrem tudo (`0.0.0.0/0`) são recusadas.",
         kind: "array de string",
         reloadable: false,
         sensitive: false,

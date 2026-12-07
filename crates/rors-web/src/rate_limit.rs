@@ -109,6 +109,11 @@ impl Cidr {
         }
     }
 
+    /// `0.0.0.0/0`, `::/0` ou equivalente: qualquer endereço.
+    pub(crate) fn covers_everything(&self) -> bool {
+        self.prefix == 0
+    }
+
     pub(crate) fn contains(&self, ip: IpAddr) -> bool {
         let (net, ip, bits) = match (self.addr, canonical(ip)) {
             (IpAddr::V4(n), IpAddr::V4(i)) => (u128::from(u32::from(n)), u128::from(u32::from(i)), 32),

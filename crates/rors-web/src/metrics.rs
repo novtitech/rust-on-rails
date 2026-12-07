@@ -163,44 +163,75 @@ pub(crate) struct BuildInfo {
 /// Quem pode ler o endpoint.
 #[derive(Debug)]
 pub(crate) struct MetricsAccess {
-    token: Option<String>,
+    /// SHA-256 do token: a comparação em tempo constante não revela o tamanho.
+    token_hash: Option<[u8; 32]>,
     networks: Vec<Cidr>,
+    /// `security.rate_limit.trusted_proxies`: uma conexão deles é de proxy, nunca do cliente.
+    proxies: Vec<Cidr>,
 }
 
 /// Cabeçalhos que indicam um proxy no caminho: a conexão não é mais o cliente.
-const PROXY_HEADERS: [&str; 3] = ["x-forwarded-for", "forwarded", "x-real-ip"];
+const PROXY_HEADERS: [&str; 10] = [
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+    "via",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "cf-connecting-ip",
+    "true-client-ip",
+    "x-client-ip",
+    "x-envoy-external-address",
+];
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).into()
+}
 
 impl MetricsAccess {
     /// # Errors
     ///
-    /// Rede que não é IP nem CIDR (`RORS-CFG-002`).
-    pub(crate) fn from_config(cfg: &MetricsSection) -> Result<Self, String> {
+    /// Rede que não é IP nem CIDR, ou que libera todos os endereços (`RORS-CFG-002`).
+    pub(crate) fn from_config(cfg: &MetricsSection, trusted_proxies: &[String]) -> Result<Self, String> {
         let networks = cfg
             .allow_networks
             .iter()
             .map(|n| {
-                Cidr::parse(n).ok_or_else(|| {
+                let cidr = Cidr::parse(n).ok_or_else(|| {
                     format!("[RORS-CFG-002] `metrics.allow_networks`: `{n}` não é um IP nem um CIDR (`10.0.0.0/8`)")
-                })
+                })?;
+                if cidr.covers_everything() {
+                    return Err(format!(
+                        "[RORS-CFG-002] `metrics.allow_networks`: `{n}` liberaria as métricas para qualquer endereço; \
+                         liste só a rede do Prometheus ou use `metrics.token`"
+                    ));
+                }
+                Ok(cidr)
             })
             .collect::<Result<_, _>>()?;
-        let token = (!cfg.token.is_empty()).then(|| cfg.token.clone());
-        Ok(Self { token, networks })
+        // Já validados pelo limite de requisições; um inválido aqui só deixa de contar.
+        let proxies = trusted_proxies.iter().filter_map(|p| Cidr::parse(p)).collect();
+        let token_hash = (!cfg.token.is_empty()).then(|| sha256(cfg.token.as_bytes()));
+        Ok(Self { token_hash, networks, proxies })
     }
 
     fn allows(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
-        if let Some(token) = &self.token {
+        if let Some(expected) = &self.token_hash {
             let given = headers
                 .get(header::AUTHORIZATION)
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "))
+                .and_then(|v| v.split_once(' '))
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                .map(|(_, token)| token.trim())
                 .unwrap_or_default();
-            if given.as_bytes().ct_eq(token.as_bytes()).into() {
+            if !given.is_empty() && bool::from(sha256(given.as_bytes()).ct_eq(expected)) {
                 return true;
             }
         }
         let proxied = PROXY_HEADERS.iter().any(|h| headers.contains_key(*h));
-        !proxied && peer.is_some_and(|ip| self.networks.iter().any(|n| n.contains(ip)))
+        let Some(ip) = peer else { return false };
+        !proxied && !self.proxies.iter().any(|p| p.contains(ip)) && self.networks.iter().any(|n| n.contains(ip))
     }
 }
 
@@ -212,7 +243,9 @@ pub(crate) fn endpoint(
 ) -> impl Fn(Request) -> std::future::Ready<Response> + Clone + Send + 'static {
     move |req: Request| {
         let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(addr)| addr.ip());
-        let response = if access.allows(req.headers(), peer) {
+        // Só GET e HEAD; os demais métodos também recebem `404`, não `405`.
+        let readable = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+        let response = if readable && access.allows(req.headers(), peer) {
             let mut response = (StatusCode::OK, metrics.render(&info)).into_response();
             response
                 .headers_mut()
@@ -233,7 +266,8 @@ mod tests {
     fn access(token: &str) -> MetricsAccess {
         let mut cfg = MetricsSection::default();
         cfg.token = token.into();
-        MetricsAccess::from_config(&cfg).unwrap()
+        cfg.allow_networks = vec!["127.0.0.0/8".into()];
+        MetricsAccess::from_config(&cfg, &["127.0.0.2".into()]).unwrap()
     }
 
     #[test]
@@ -282,13 +316,33 @@ mod tests {
         proxied.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
         assert!(!none.allows(&proxied, Some(local)), "proxy local repassando cliente externo");
 
+        let proxy: IpAddr = "127.0.0.2".parse().unwrap();
+        assert!(!none.allows(&HeaderMap::new(), Some(proxy)), "conexão de um proxy confiável");
+        let mut via = HeaderMap::new();
+        via.insert("via", HeaderValue::from_static("1.1 nginx"));
+        assert!(!none.allows(&via, Some(local)));
+
         let token = "t".repeat(32);
         let with = access(&token);
         let mut auth = HeaderMap::new();
         auth.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
         assert!(with.allows(&auth, Some(remote)));
+        auth.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("bearer {token}")).unwrap());
+        assert!(with.allows(&auth, Some(remote)), "esquema sem diferenciar maiúsculas");
         auth.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer errado"));
         assert!(!with.allows(&auth, Some(remote)));
+        auth.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
+        assert!(!with.allows(&auth, Some(remote)));
+    }
+
+    #[test]
+    fn networks_that_cover_everything_are_refused() {
+        for everything in ["0.0.0.0/0", "::/0", "::ffff:0:0/96"] {
+            let mut cfg = MetricsSection::default();
+            cfg.allow_networks = vec![everything.into()];
+            let err = MetricsAccess::from_config(&cfg, &[]).unwrap_err();
+            assert!(err.contains("RORS-CFG-002") && err.contains("qualquer endereço"), "{everything}: {err}");
+        }
     }
 
     #[test]

@@ -289,7 +289,9 @@ impl AppBuilder {
         }
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
         let metrics = if metrics_cfg.enabled {
-            let access = crate::metrics::MetricsAccess::from_config(&metrics_cfg).map_err(BootError::Security)?;
+            let access =
+                crate::metrics::MetricsAccess::from_config(&metrics_cfg, &security_cfg.rate_limit.trusted_proxies)
+                    .map_err(BootError::Security)?;
             let info =
                 crate::metrics::BuildInfo { app: config.framework().app.name.clone(), env: config.env().to_owned() };
             Some((Arc::new(crate::metrics::HttpMetrics::default()), Arc::new(access), info))
@@ -307,7 +309,7 @@ impl AppBuilder {
         }
         if let Some((registry, access, info)) = &metrics {
             let endpoint = crate::metrics::endpoint(Arc::clone(registry), Arc::clone(access), info.clone());
-            router = router.route(&metrics_cfg.path, get(endpoint));
+            router = router.route(&metrics_cfg.path, axum::routing::any(endpoint));
         }
         let router = router
             .route(&web.health_path, get(|| async { "ok" }))
