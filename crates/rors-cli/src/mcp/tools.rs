@@ -245,7 +245,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                 "properties": {
                     "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "api", "auth", "mailer", "job"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
-                    "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index]`, ex.: `price_cents:integer`" },
+                    "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
                     "version": { "type": "string", "description": "Só em `api`: versão no caminho, como `v1` (padrão)" },
                     "queue": { "type": "string", "description": "Só em `job`: a fila (padrão `default`)" },

@@ -223,10 +223,10 @@ fn migration_body(name: &str, args: &[String]) -> Result<(String, String)> {
         if fields.is_empty() {
             bail!("informe as colunas: `rors g migration {name} {}:string:null`", columns.to_snake_case());
         }
-        if let Some(field) = fields.iter().find(|f| !f.nullable) {
+        if let Some(field) = fields.iter().find(|f| !f.nullable && f.default.is_none()) {
             bail!(
-                "a coluna `{}` precisa de `:null` (`{}:…:null`): o SQLite recusa adicionar coluna NOT NULL sem valor \
-                 padrão, e `default=` ainda não está disponível. Preencha os valores e torne-a obrigatória depois",
+                "a coluna `{}` precisa de `:null` ou de um valor padrão (`{}:…:default=<valor>`): numa tabela com \
+                 linhas, o banco não tem o que gravar nas linhas existentes de uma coluna NOT NULL sem padrão",
                 field.column(),
                 field.name
             );

@@ -122,6 +122,77 @@ pub struct Field {
     pub nullable: bool,
     pub unique: bool,
     pub index: bool,
+    /// Valor padrão da coluna (`:default=0`), já conferido para o tipo.
+    pub default: Option<DefaultLit>,
+}
+
+/// Valor padrão de uma coluna, como literal Rust conferido para o tipo do campo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultLit {
+    /// `integer`: o literal cabe em `i32`.
+    Integer(i64),
+    /// `bigint`.
+    BigInt(i64),
+    /// `float`: o texto de um `f64` finito.
+    Float(String),
+    Boolean(bool),
+    /// `string` e `text`.
+    Text(String),
+}
+
+impl DefaultLit {
+    /// O literal na DSL: `.default(0)`, `.default(0_i64)`, `.default("rascunho")`.
+    fn rust(&self) -> String {
+        match self {
+            DefaultLit::Integer(v) => v.to_string(),
+            DefaultLit::BigInt(v) => format!("{v}_i64"),
+            DefaultLit::Float(v) => format!("{v}_f64"),
+            DefaultLit::Boolean(v) => v.to_string(),
+            // `{:?}` escapa aspas, barras e caracteres especiais: o resultado é um literal válido.
+            DefaultLit::Text(v) => format!("{v:?}"),
+        }
+    }
+}
+
+/// Mais caracteres num padrão de texto.
+const MAX_DEFAULT_TEXT: usize = 255;
+
+/// `default=<valor>` de um campo do tipo `kind`.
+fn parse_default(kind: &Kind, value: &str, arg: &str) -> Result<DefaultLit> {
+    if value.is_empty() {
+        bail!("`default=` sem valor em `{arg}`: use, por exemplo, `stock:integer:default=0`");
+    }
+    Ok(match kind {
+        Kind::Integer => match value.parse::<i32>() {
+            Ok(v) => DefaultLit::Integer(i64::from(v)),
+            Err(_) => {
+                bail!("o padrão `{value}` (em `{arg}`) não é um inteiro de 32 bits; use `bigint` para valores maiores")
+            }
+        },
+        Kind::BigInt => match value.parse::<i64>() {
+            Ok(v) => DefaultLit::BigInt(v),
+            Err(_) => bail!("o padrão `{value}` (em `{arg}`) não é um inteiro de 64 bits"),
+        },
+        Kind::Float => match value.parse::<f64>() {
+            Ok(v) if v.is_finite() => DefaultLit::Float(format!("{v:?}")),
+            _ => bail!("o padrão `{value}` (em `{arg}`) não é um número finito, como `0.5`"),
+        },
+        Kind::Boolean => match value {
+            "true" => DefaultLit::Boolean(true),
+            "false" => DefaultLit::Boolean(false),
+            _ => bail!("o padrão `{value}` (em `{arg}`) precisa ser `true` ou `false`"),
+        },
+        Kind::String | Kind::Text => {
+            if value.chars().count() > MAX_DEFAULT_TEXT || value.chars().any(char::is_control) {
+                bail!("o padrão de texto em `{arg}` tem até {MAX_DEFAULT_TEXT} caracteres, sem caracteres de controle");
+            }
+            DefaultLit::Text(value.to_owned())
+        }
+        Kind::Date | Kind::DateTime | Kind::Binary | Kind::References { .. } => bail!(
+            "`default=` (em `{arg}`) vale para string, text, integer, bigint, float e boolean; para os outros \
+             tipos, use `.nullable()` ou acrescente o padrão à mão na migration"
+        ),
+    })
 }
 
 impl Field {
@@ -161,6 +232,9 @@ impl Field {
             if matches!(self.kind, Kind::References { .. }) {
                 call.push_str(".on_delete(OnDelete::SetNull)");
             }
+        }
+        if let Some(default) = &self.default {
+            call.push_str(&format!(".default({})", default.rust()));
         }
         if self.unique {
             call.push_str(".unique()");
@@ -321,20 +395,26 @@ fn parse_field(arg: &str) -> Result<Field> {
         "references" => references(name)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
     };
-    let mut field = Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false };
+    let mut field = Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None };
     for modifier in parts {
         match modifier {
             "null" => field.nullable = true,
             "uniq" => field.unique = true,
             "index" => field.index = true,
+            m if m.starts_with("default=") => {
+                if field.default.is_some() {
+                    bail!("`default=` aparece mais de uma vez em `{arg}`");
+                }
+                field.default = Some(parse_default(&field.kind, m.trim_start_matches("default="), arg)?);
+            }
             m if m.starts_with("default") => {
-                bail!("`{m}` (em `{arg}`) ainda não está disponível; acrescente `.default(...)` na migration gerada")
+                bail!("use `default=<valor>` (em `{arg}`), como `stock:integer:default=0`")
             }
             m if m.chars().all(|c| c.is_ascii_digit()) && field.kind == Kind::String => bail!(
                 "o limite `{m}` (em `{arg}`) ainda não está disponível: a coluna é VARCHAR(255) e o changeset valida \
                  `length(max = 255)`; ajuste a validação no código gerado"
             ),
-            m => bail!("modificador `{m}` desconhecido em `{arg}`; use `null`, `uniq` ou `index`"),
+            m => bail!("modificador `{m}` desconhecido em `{arg}`; use `null`, `uniq`, `index` ou `default=<valor>`"),
         }
     }
     Ok(field)

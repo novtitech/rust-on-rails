@@ -163,7 +163,8 @@ enum Cmd {
 const FIELDS_HELP: &str = "Campos `nome:tipo[:modificador…]`.
 
 Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, references.
-Modificadores: null (aceita NULL; campo Option), uniq (único), index (índice).
+Modificadores: null (aceita NULL; campo Option), uniq (único), index (índice),
+default=<valor> (valor padrão da coluna, só no banco; string, text, integer, bigint, float e boolean).
 `categoria:references` cria `categoria_id`, a chave estrangeira, o índice e o `belongs_to(Categoria)`;
 o Record `Categoria` já precisa existir.
 
@@ -190,7 +191,7 @@ enum GenerateCmd {
         /// Nome em CamelCase, como CreateProducts ou AddSkuToProducts
         name: String,
         #[arg(long_help = FIELDS_HELP)]
-        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         fields: Vec<String>,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
@@ -203,7 +204,7 @@ enum GenerateCmd {
     Model {
         /// Nome do Record em CamelCase, como Product
         name: String,
-        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         #[arg(long_help = FIELDS_HELP)]
         fields: Vec<String>,
         /// Fatia de destino (padrão: a tabela, como `products`)
@@ -220,7 +221,7 @@ enum GenerateCmd {
     Resource {
         /// Nome do Record em CamelCase, como Product
         name: String,
-        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         #[arg(long_help = FIELDS_HELP)]
         fields: Vec<String>,
         /// Fatia de destino (padrão: a tabela, como `products`)
@@ -317,7 +318,7 @@ enum GenerateCmd {
     Scaffold {
         /// Nome do Record em CamelCase, como Product
         name: String,
-        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         #[arg(long_help = FIELDS_HELP)]
         fields: Vec<String>,
         /// Fatia de destino (padrão: a tabela, como `products`)

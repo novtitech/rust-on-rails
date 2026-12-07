@@ -41,6 +41,31 @@ fn err<T: std::fmt::Debug>(result: Result<T>) -> String {
 // -------------------------------------------------------------------------------------------
 
 #[test]
+fn defaults_become_typed_literals_in_the_migration() {
+    let fields = parse_fields(&args(&[
+        "stock:integer:default=-3",
+        "views:bigint:default=0",
+        "ratio:float:default=1",
+        "active:boolean:default=true",
+        "note:text:null:default=a\\b",
+    ]))
+    .unwrap();
+    let calls: Vec<String> = fields.iter().map(Field::column_call).collect();
+    assert_eq!(
+        calls,
+        [
+            "t.integer(\"stock\").default(-3)",
+            "t.big_integer(\"views\").default(0_i64)",
+            "t.float(\"ratio\").default(1.0_f64)",
+            "t.boolean(\"active\").default(true)",
+            "t.text(\"note\").nullable().default(\"a\\\\b\")",
+        ]
+    );
+    // O tipo Rust não muda: o padrão é do banco.
+    assert_eq!(fields.first().map(Field::rust_type).as_deref(), Some("i32"));
+}
+
+#[test]
 fn fields_map_to_columns_and_rust_types() {
     let fields = parse_fields(&args(&[
         "name:string:uniq",
@@ -91,7 +116,14 @@ fn field_mistakes_say_how_to_fix_them() {
         ("price:decimal{12,2}", "ainda não está disponível"),
         ("data:json", "use `text`"),
         ("name:string:120", "o limite `120`"),
-        ("stock:integer:default=0", "`default=0`"),
+        ("stock:integer:default=", "`default=` sem valor"),
+        ("stock:integer:default=x", "não é um inteiro de 32 bits"),
+        ("stock:integer:default=3000000000", "use `bigint`"),
+        ("ratio:float:default=inf", "número finito"),
+        ("active:boolean:default=sim", "`true` ou `false`"),
+        ("born:date:default=2026-01-01", "vale para string, text"),
+        ("stock:integer:default=1:default=2", "mais de uma vez"),
+        ("stock:integer:default", "use `default=<valor>`"),
         ("name:string:unique", "modificador `unique` desconhecido"),
         ("id:integer", "gerado automaticamente"),
         ("created_at:datetime", "gerado automaticamente"),
@@ -218,6 +250,14 @@ fn migration_names_choose_the_body() {
     let file = migration_file(&make("AddOwnerToItems", &["owner:references:null"]).unwrap(), "add_owner_to_items");
     assert!(file.contains("use rors::record::OnDelete;"), "{file}");
 
+    // Uma coluna NOT NULL nova numa tabela com linhas precisa de um padrão.
+    let file = migration_file(
+        &make("AddStockToProducts", &["stock:integer:default=0", "status:string:default=rascunho \"novo\""]).unwrap(),
+        "add_stock_to_products",
+    );
+    assert!(file.contains("        t.integer(\"stock\").default(0);\n"), "{file}");
+    assert!(file.contains("        t.string(\"status\").default(\"rascunho \\\"novo\\\"\");\n"), "{file}");
+
     let file = migration_file(&make("AddTopicToUsers", &["topic:string:null"]).unwrap(), "add_topic_to_users");
     assert!(file.contains("m.alter_table(\"users\""), "divide no último `To`: {file}");
 
@@ -238,7 +278,7 @@ fn migration_mistakes_are_refused_before_writing() {
     let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW);
     assert!(err(make("create_products", &[])).contains("CamelCase"));
     let message = err(make("AddSkuToProducts", &["sku:string"]));
-    assert!(message.contains("precisa de `:null`") && message.contains("SQLite"), "{message}");
+    assert!(message.contains("precisa de `:null` ou de um valor padrão"), "{message}");
     assert!(err(make("AddSkuToProducts", &[])).contains("informe as colunas"));
     assert!(err(make("AddIndexToProducts", &[])).contains("colunas do índice"));
     assert!(err(make("BackfillSlugs", &["slug:string"])).contains("não segue nenhum padrão"));

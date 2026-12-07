@@ -172,7 +172,7 @@ fn to_field(field: &RustField) -> Result<Field> {
         Kind::References { .. } => field.name.trim_end_matches("_id").to_owned(),
         _ => field.name.clone(),
     };
-    Ok(Field { name, kind, nullable, unique: false, index: false })
+    Ok(Field { name, kind, nullable, unique: false, index: false, default: None })
 }
 
 /// `use` do Resource: `Date` e os `<Outro>Id` de outras fatias (`pub use` no `mod.rs` delas).
