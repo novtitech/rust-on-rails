@@ -11,3 +11,4 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0005](0005-query-builder-e-colunas-tipadas.md) | Query builder e colunas tipadas (M2.3): colunas geradas pelo derive, `Expr<R>` com corpo apagado, `paginate` com total e `find_by` com `404` | Proposta |
 | [0006](0006-associacoes.md) | Associações (M2.4): `belongs_to`, `has_one` e `has_many` como métodos, `with` para carregamento antecipado, filtro por subconsulta e o resto do M2 em três incrementos | Proposta |
 | [0007](0007-geradores-de-dados.md) | Geradores da camada de dados (M2.5): banco no `rors new`, `generate migration`, `model` e `resource` com campos tipados, escrita conferida antes e `--dry-run` | Proposta |
+| [0008](0008-schema-e-sql-verificado.md) | `db/schema.rs` por introspecção e SQL verificado com `sql!` (M2.6): `schema!`, validação offline com `sqlparser`, parâmetros tipados e `#[derive(Row)]` | Proposta |

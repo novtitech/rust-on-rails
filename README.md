@@ -42,7 +42,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 | Marco | Escopo | Situação |
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
-| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações) e M2.5 (geradores `migration`, `model` e `resource`) concluídos |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, Records, query builder, `sql!`, geradores | ✅ concluído: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações), M2.5 (geradores `migration`, `model` e `resource`) e M2.6 (`db/schema.rs` e `sql!` verificado, ainda não lançado) |
 | M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
 | M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
 
@@ -180,7 +180,8 @@ Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dize
 | `rors server [--port] [--env]` | Servidor de desenvolvimento |
 | `rors routes [--json]` | Tabela de rotas |
 | `rors config show\|explain\|check` | Configuração efetiva, origem e documentação |
-| `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`) |
+| `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`); `migrate` e `rollback` regeneram `db/schema.rs` |
+| `rors db schema [--check] [--json]` | Regenera (ou confere) `db/schema.rs`, lido pelo `sql!` na compilação |
 | `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config |
 | `rors doctor` | Diagnóstico do ambiente |
 

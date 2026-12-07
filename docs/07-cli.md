@@ -307,9 +307,9 @@ rors build
 rors deploy production
 ```
 
-## 7.5 Disponível hoje (M2.5)
+## 7.5 Disponível hoje (M2.6)
 
-Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em geração de banco e de dados. As decisões estão na [ADR 0007](decisoes/0007-geradores-de-dados.md).
+Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em geração de banco e de dados. As decisões estão nas ADRs [0007](decisoes/0007-geradores-de-dados.md) (geradores) e [0008](decisoes/0008-schema-e-sql-verificado.md) (`db/schema.rs`).
 
 ### `rors new` com banco
 
@@ -374,6 +374,20 @@ $ rors g migration AddStockToProducts stock:integer
 ✗ a coluna `stock` precisa de `:null` (`stock:…:null`): o SQLite recusa adicionar coluna NOT NULL sem valor padrão, e `default=` ainda não está disponível. Preencha os valores e torne-a obrigatória depois
 ```
 
+### `db/schema.rs` e `rors db schema`
+
+`rors new` cria `db/schema.rs` vazio e o declara como módulo em `src/lib.rs`. Depois disso, `rors db migrate` e `rors db rollback` no ambiente `development` regeneram o arquivo a partir do banco (`▸ db/schema.rs atualizado`), e o `sql!` o lê na compilação ([docs/04](04-camada-de-dados.md#45-nível-3-sql-flexibilidade-do-sqlx)).
+
+| Comando | Faz |
+|---------|-----|
+| `rors db schema` | regenera `db/schema.rs` a partir do banco de desenvolvimento |
+| `rors db schema --check` | só confere: sai com `1` e `RORS-DB-019` se o arquivo divergir do banco (CI, depois de `db migrate`) |
+| `--json` | `{"command": "schema", "database": "…", "path": "db/schema.rs", "status": "written\|unchanged\|up_to_date\|error", "error": null}` |
+
+- `db migrate --json` e `db rollback --json` ganham o campo `schema`: `"db/schema.rs"` quando o arquivo foi regravado, `null` quando não.
+- A regeneração automática só acontece em `development`, com `db/migrations/` presente, e pode ser desligada com `database.dump_schema = false`. Em outro ambiente o arquivo versionado nunca é tocado. Se a gravação falhar, o comando avisa (`⚠ [RORS-DB-018]`) e termina com sucesso, porque as migrations já foram aplicadas.
+- Ordem ao criar uma tabela: gere a migration, rode `rors db migrate` e só então escreva o `sql!` que a consulta. O `rors db migrate` compila o projeto, então um `sql!` que já cite a tabela nova falha antes da migração (`RORS-SQL-004`).
+
 ### Banco em projeto existente
 
 Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro passos, que são o que o `rors new` faz:
@@ -386,6 +400,10 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
    #[path = "../db/migrations/mod.rs"]
    mod migrations;
 
+   /// Opcional: `SCHEMA` para testes; o `sql!` lê o arquivo mesmo sem o módulo.
+   #[path = "../db/schema.rs"]
+   pub mod schema;
+
    use rors::record::DatabaseExt as _;
 
    pub fn app() -> rors::AppBuilder {
@@ -396,4 +414,5 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
    }
    ```
 
-4. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.
+4. Rode `rors db schema` uma vez para criar `db/schema.rs` (antes de declarar o módulo `schema`).
+5. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.

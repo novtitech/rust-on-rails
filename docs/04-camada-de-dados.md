@@ -28,25 +28,32 @@ flowchart TB
 
 ### Fonte de verdade: o schema gerado
 
-Depois de cada migration, `rors db migrate` regenera `db/schema.rs`. Esse arquivo é a base da verificação em compilação **sem precisar de um banco ativo no CI** (diferente do modo online do SQLx).
+Disponível desde o M2.6 ([ADR 0008](decisoes/0008-schema-e-sql-verificado.md)). Depois de cada `rors db migrate` ou `rors db rollback`, o RoRs lê o schema do banco por introspecção e regenera `db/schema.rs`. Esse arquivo é a base da verificação do `sql!` na compilação **sem precisar de um banco ativo no CI** (diferente do modo online do SQLx). Este é o `db/schema.rs` do `examples/hello`:
 
 ```rust
-// db/schema.rs: GERADO, não editar
+// GERADO por `db migrate` a partir do banco (sqlite). Não edite: rode `rors db schema`.
+// Lido por `sql!` na compilação; incluído como módulo, define `SCHEMA` (ADR 0008).
 rors::schema! {
-    products (id: Uuid) {
-        name        -> Varchar(120),
-        slug        -> Varchar(140) [unique],
-        price       -> Decimal(12, 2),
-        stock       -> Integer [default = 0],
-        published   -> Bool [default = false],
-        category_id -> Uuid [references categories(id)],
-        created_at  -> Timestamptz,
-        updated_at  -> Timestamptz,
+    categories {
+        id -> BigInt [primary_key],
+        name -> Text [unique],
+        slug -> Text [unique],
+        description -> Text [null],
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+        parent_id -> BigInt [null, references categories(id)],
     }
+    // …
 }
 ```
 
-Design planejado para o M2.6, junto do `sql!`, que precisa do schema completo para validar SQL livre. No M2.3, as colunas tipadas do query builder vêm do `#[derive(Record)]` ([ADR 0005](decisoes/0005-query-builder-e-colunas-tipadas.md)). A chave primária é `Id<T>` sobre `i64`; UUIDv7 fica como opção futura ([ADR 0004](decisoes/0004-records-e-changesets.md)).
+- **Tipos lógicos**, os mesmos nos dois dialetos quando o banco permite distinguir: `SmallInt`, `Integer`, `BigInt`, `Float`, `Decimal(p, s)`, `Bool`, `Text`, `Varchar(n)`, `Date`, `Timestamp`, `Uuid`, `Json`, `Binary` e `Other("tipo")`. No SQLite, `INTEGER` vira `BigInt` e `Text`/`Json` não se distinguem.
+- **Modificadores:** `primary_key`, `null`, `unique` (índice único de uma coluna) e `references tabela(coluna)`.
+- **Determinístico:** tabelas em ordem alfabética, colunas na ordem do banco, sem data. A tabela `rors_schema_migrations` fica de fora.
+- **Quando é gravado:** só no ambiente `development`, com `db/migrations/` presente e `database.dump_schema` ligado (padrão). Migrar staging ou produção nunca sobrescreve o arquivo; uma falha ao gravá-lo vira aviso (`RORS-DB-018`), porque as migrations já foram aplicadas.
+- **Nomes seguros:** o arquivo é compilado como Rust, então tabelas, colunas e referências fora de `[a-z_][a-z0-9_]*` (criadas com `m.sql`, por exemplo) ficam de fora, com aviso no log. `rors db schema` regenera sob demanda, e `rors db schema --check` falha com `RORS-DB-019` se o arquivo divergir do banco (use no CI depois de `db migrate`).
+- **Como módulo:** `#[path = "../db/schema.rs"] pub mod schema;` (o `rors new` já inclui) define `schema::SCHEMA`. Em testes, `SCHEMA.check::<Category>()` confere que a tabela e as colunas do Record existem.
+- As colunas tipadas do query builder continuam vindo do `#[derive(Record)]` ([ADR 0005](decisoes/0005-query-builder-e-colunas-tipadas.md)); conferir os Records contra o schema na compilação está planejado. A chave primária é `Id<T>` sobre `i64`; UUIDv7 fica como opção futura ([ADR 0004](decisoes/0004-records-e-changesets.md)).
 
 ## 4.3 Nível 1: Record (ergonomia do Active Record)
 
@@ -154,7 +161,7 @@ let n = Product::count(&db).await?;
 
 ### Changesets (inspirados no Ecto)
 
-`prepare` é um método `fn prepare(&mut self)` do próprio changeset, e essa é a forma definitiva ([ADR 0004](decisoes/0004-records-e-changesets.md)): colunas derivadas são campos `#[serde(skip)]` preenchidos nele. O que depende do `db/schema.rs` (M2.6) são `Money` e as validações com banco.
+`prepare` é um método `fn prepare(&mut self)` do próprio changeset, e essa é a forma definitiva ([ADR 0004](decisoes/0004-records-e-changesets.md)): colunas derivadas são campos `#[serde(skip)]` preenchidos nele. `Money` e as validações que consultam o banco estão planejados para depois do M2.6.
 
 ```rust
 #[derive(Changeset, Deserialize, Contract)]
@@ -258,26 +265,47 @@ let rows = Product::query()
 
 ## 4.5 Nível 3: `sql!` (flexibilidade do SQLx)
 
-Para relatórios, CTEs, window functions e recursos específicos do banco:
+Disponível desde o M2.6 ([ADR 0008](decisoes/0008-schema-e-sql-verificado.md)). Para relatórios, CTEs, funções de janela e recursos específicos do banco. O exemplo é a action `categories.stats` de `examples/hello`:
 
 ```rust
-#[derive(Row, Serialize, Contract)]
-pub struct TopSeller { pub id: ProductId, pub name: String, pub sold: i64 }
+#[derive(Row, Debug, Serialize)]
+pub struct CategoryStats {
+    pub name: String,
+    pub slug: String,
+    pub children: i64,
+}
 
-let top: Vec<TopSeller> = sql!(
-    "SELECT p.id, p.name, SUM(oi.quantity) AS sold
-       FROM products p
-       JOIN order_items oi ON oi.product_id = p.id
-      WHERE oi.created_at > {since}
-      GROUP BY p.id, p.name
-      ORDER BY sold DESC
+let rows: Vec<CategoryStats> = sql!(
+    "SELECT c.name, c.slug, COUNT(s.id) AS children
+       FROM categories c
+       LEFT JOIN categories s ON s.parent_id = c.id
+      GROUP BY c.id, c.name, c.slug
+     HAVING COUNT(s.id) >= {min}
+      ORDER BY children DESC, c.name
       LIMIT {limit}"
-).fetch_all(&db).await?;
+)
+.fetch_all(&ctx.db())
+.await?;
 ```
 
-- `{since}` e `{limit}` viram **binds**, nunca interpolação de string.
-- A macro valida tabelas, colunas e tipos contra o `db/schema.rs`. Para recursos que o parser não cobre (funções exóticas), `sql!(unchecked: "...")` usa a validação online do banco durante `rors check sql`, com cache em `.rors/queries/` para o CI offline.
-- O resultado é mapeado para um struct `Row`, que pode ser exatamente o mesmo usado nos níveis 1 e 2.
+- `{min}` e `{limit}` viram **parâmetros** (`$n` no PostgreSQL, `?` no SQLite), nunca texto. O valor precisa ser de um tipo de campo (`String`, inteiros, `f64`, `bool`, `Timestamp`, `Date`, `Id<T>`, `Option<T>`), `&str` ou `&[u8]`: não existe valor que gere SQL. `{{` e `}}` são chaves literais. Dentro de uma string SQL, `{nome}` é erro (`LIKE '%{q}%'` buscaria o texto `{q}`): passe o valor inteiro, `LIKE {padrao}` com `padrao = format!("%{q}%")`. Marcadores `?` e `$1` escritos à mão são recusados.
+- A macro aceita **uma** instrução `SELECT` (com `WITH`), `INSERT`, `UPDATE` ou `DELETE`. DDL vai em migrations.
+- **Validação na compilação** contra `db/schema.rs`: tabelas, apelidos e colunas qualificadas (`c.name`) e não qualificadas, com sugestão do nome mais próximo. Quando um parâmetro é comparado a uma coluna (`=`, `<>`, `<`, `IN (…)`, `BETWEEN`), gravado (`SET col = {x}`) ou inserido (`INSERT INTO t (col) VALUES ({x})`), o tipo dele é conferido contra o da coluna: `name = {n}` com `n: i64` não compila (`RORS-SQL-007`). Colunas `Decimal`, `Uuid` e `Other` ainda não têm tipo de campo e aceitam o parâmetro sem conferência.
+- Com subconsultas derivadas ou CTEs, as colunas não qualificadas que não estão no schema são aceitas (podem vir da subconsulta); as qualificadas por tabela do schema continuam conferidas.
+- `sql!(unchecked: "…")` pula a validação contra o schema, mantendo os parâmetros e a regra de uma única instrução DML. A validação online com cache em `.rors/queries/` (`rors check sql`) está planejada.
+- **Execução:** `fetch_all::<T>`, `fetch_one::<T>` (sem linha, `RORS-DB-012` → `404`), `fetch_optional::<T>`, `fetch_scalar::<T>` (primeira coluna) e `execute` (linhas afetadas), com `&db` ou `&mut tx`, como os Records. Unicidade e chave estrangeira violadas viram `409` (`RORS-DB-013`/`RORS-DB-014`).
+- O resultado é lido por `FromRow`: todo Record implementa (`SELECT * FROM categories` → `Vec<Category>`), e `#[derive(Row)]` gera para structs de resultado, campo a campo pelo nome da coluna. A verificação do struct contra as colunas do resultado acontece na leitura (`RORS-DB-003`, com o struct e a coluna), como nos Records.
+- Uma tabela nova só pode ser consultada depois de `rors db migrate`: até lá ela não está em `db/schema.rs` (`RORS-SQL-004`, com a instrução de migrar).
+
+| Código | Situação (erro de compilação) |
+|--------|-------------------------------|
+| `RORS-SQL-001` | `db/schema.rs` ausente, ilegível ou inválido |
+| `RORS-SQL-002` | SQL que o parser não entende |
+| `RORS-SQL-003` | mais de uma instrução, ou instrução que não é `SELECT`/`INSERT`/`UPDATE`/`DELETE` |
+| `RORS-SQL-004` | tabela ou apelido desconhecido |
+| `RORS-SQL-005` | coluna desconhecida |
+| `RORS-SQL-006` | parâmetro `{}` vazio, chave sem par ou expressão Rust inválida |
+| `RORS-SQL-007` | valor que não pode ser parâmetro, ou de tipo incompatível com a coluna |
 
 ## 4.6 Query Builder: referência completa
 
@@ -523,7 +551,7 @@ pub fn app() -> rors::AppBuilder {
 - **Tipos:** `string`, `text`, `integer`, `big_integer`, `boolean`, `float`, `decimal(p, s)`, `date`, `timestamp`, `uuid`, `json`, `binary` e `references(coluna, tabela)`, traduzidos para cada dialeto (`JSONB`, `TIMESTAMPTZ` e `UUID` no PostgreSQL; `TEXT`, `TIMESTAMP` e `BLOB` no SQLite).
 - **Validação antes de executar:** identificadores precisam ser `snake_case` (até 63 caracteres) e são sempre citados; coluna `NOT NULL` adicionada sem `default` a uma tabela existente é recusada. Todo o SQL do lote é gerado antes da primeira instrução (`RORS-DB-009`).
 - **Execução:** uma transação por migration, registrada em `rors_schema_migrations`. Migrations concorrentes são serializadas (`BEGIN IMMEDIATE` no SQLite, *advisory lock* no PostgreSQL). Se uma falha, só ela é desfeita (`RORS-DB-007`); as anteriores do lote ficam aplicadas.
-- **Comandos:** `rors db migrate`, `rors db rollback [--steps N]` e `rors db status [--json]`, também disponíveis no binário da aplicação (`./app db migrate`). Migration aplicada no banco e ausente do código bloqueia `migrate` e `rollback` (`RORS-DB-008`).
+- **Comandos:** `rors db migrate`, `rors db rollback [--steps N]`, `rors db status [--json]` e `rors db schema [--check] [--json]`, também disponíveis no binário da aplicação (`./app db migrate`). Migration aplicada no banco e ausente do código bloqueia `migrate` e `rollback` (`RORS-DB-008`).
 
 | Código | Situação |
 |--------|----------|
@@ -544,13 +572,14 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-015` | consulta com mais parâmetros do que o banco aceita (lista grande em `eq_any`) |
 | `RORS-DB-016` | `delete_all` numa consulta sem filtro (use `delete_all_rows` para a tabela inteira) |
 | `RORS-DB-017` | condição com mais de 32 níveis de aninhamento |
+| `RORS-DB-018` | falha ao gravar `db/schema.rs` |
+| `RORS-DB-019` | `db/schema.rs` diverge do banco (`db schema --check`) ou de um Record (`SCHEMA.check`) |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
 
 - chave primária UUIDv7 configurável em `[conventions]`, `t.string(...).limit(n)` e índices declarados na coluna;
 - `m.sql_for(Dialect::Postgres, "...")` para trechos específicos de um dialeto;
-- `rors generate migration` (M2.5) e a regeneração de `db/schema.rs` depois de cada `db migrate` (M2.6).
 - **Lint de migrations** (`rors db lint`, executado também no `rors build`):
   - índice sem `CONCURRENTLY` em tabela grande no PostgreSQL;
   - `NOT NULL` sem default em tabela com dados;

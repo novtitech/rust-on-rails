@@ -49,7 +49,7 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 | Caminho | Proteção |
 |---------|----------|
 | Nível 1 e 2 (Record e query builder) | Todo valor vira bind. Identificadores vêm do schema tipado |
-| Nível 3 (`sql!`) | `{var}` vira bind, e a macro **não aceita** expressões que gerem SQL (só valores) |
+| Nível 3 (`sql!`) | O SQL é uma string literal; `{var}` vira bind, e a macro **não aceita** expressões que gerem SQL: o valor precisa ser de um tipo de campo, `&str` ou `&[u8]` (`RORS-SQL-007`). Marcadores `?`/`$n` escritos à mão e mais de uma instrução são recusados (M2.6) |
 | Identificadores dinâmicos (ordenar por coluna escolhida pelo usuário) | `SortBy::<Product>::parse(input)` só aceita colunas da whitelist declarada |
 | Escape hatch | `sql_unsafe!(reason = "...", ...)` existe, gera `RORS-SEC-010` em todo `rors check` e exige aprovação humana (ver [IA nativa](14-ia-nativa.md#zonas-protegidas-e-aprovação-humana)) |
 | Lint | `format!`/`concat!` passados para qualquer API de SQL geram erro de compilação via tipo `SqlFragment` (sem `From<String>`) |

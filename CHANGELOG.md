@@ -6,6 +6,24 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+### Adicionado
+
+- Marco M2.6, `db/schema.rs` e SQL verificado ([ADR 0008](docs/decisoes/0008-schema-e-sql-verificado.md)):
+  - `db migrate` e `db rollback` em `development` regeneram `db/schema.rs` por introspecção do banco (SQLite e PostgreSQL) quando o projeto tem `db/migrations/`; nomes vindos do banco que não sejam snake_case ficam de fora do arquivo, que é compilado como Rust; o arquivo é determinístico e usa tipos lógicos (`BigInt`, `Text`, `Varchar(n)`, `Timestamp`…) com `primary_key`, `null`, `unique` e `references`;
+  - nova chave `database.dump_schema` (padrão `true`) para desligar a regeneração automática;
+  - `db schema [--check] [--json]` no binário da aplicação e na CLI (`rors db schema`): regenera ou confere o arquivo (`RORS-DB-019` se divergir; `RORS-DB-018` se não der para gravar); `db migrate --json` e `db rollback --json` ganham o campo `schema`;
+  - `rors::schema! { … }` expande para `pub const SCHEMA: rors::record::Schema`, com `SCHEMA.check::<R>()` para conferir Records em testes;
+  - `sql!("…")`: SQL livre validado na compilação contra `db/schema.rs` (instrução única `SELECT`/`INSERT`/`UPDATE`/`DELETE`, tabelas, apelidos, colunas e o tipo dos parâmetros comparados ou gravados em colunas), com `{expressão}` sempre como parâmetro e códigos `RORS-SQL-001` a `RORS-SQL-007`; `sql!(unchecked: "…")` pula a validação;
+  - `rors::record::Sql` com `fetch_all`, `fetch_one` (`404` sem linha), `fetch_optional`, `fetch_scalar` e `execute` (unicidade e chave estrangeira como `409`), sobre `&db` ou `&mut tx`;
+  - `FromRow` (implementado por todo Record) e `#[derive(Row)]` para structs de resultado;
+  - `rors new` cria `db/schema.rs` e o módulo `schema`; o `AGENTS.md` gerado explica o `sql!`;
+  - `DatabaseAdmin` ganha o método `schema`, com implementação padrão;
+  - `examples/hello`: `GET /categories/stats` (relatório com `JOIN` e `GROUP BY` em `sql!`) e testes do nível 3.
+
+### Dependências
+
+- `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
+
 ## [0.4.0] - 2026-12-06
 
 ### Adicionado
