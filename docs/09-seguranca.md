@@ -115,7 +115,7 @@ As respostas usam 429 com `Retry-After` e os headers `RateLimit-Policy` / `RateL
 
 ## 9.7 Autenticação: sessões, JWT, OAuth2 e OpenID Connect
 
-> **Estado (M4.3, [ADR 0014](decisoes/0014-senhas-argon2id.md), e M4.7, [ADR 0018](decisoes/0018-sessoes-e-token-csrf.md)):** existem as senhas, em `rors::auth` (crate `rors-auth`), e as sessões de navegador (`rors::Session`, descritas abaixo). O armazenamento de sessões no banco, `Current<User>`, JWT, OAuth2/OIDC e `rors g auth` são planejados.
+> **Estado (M4.3, [ADR 0014](decisoes/0014-senhas-argon2id.md), e M4.7, [ADR 0018](decisoes/0018-sessoes-e-token-csrf.md)):** existem as senhas, em `rors::auth` (crate `rors-auth`), e as sessões de navegador (`rors::Session`, descritas abaixo). `Current<User>`, JWT, OAuth2/OIDC e `rors g auth` são planejados.
 > - **Hash:** Argon2id com os parâmetros de `[security.password]`, por padrão os da OWASP (`memory_kib = 19456`, `iterations = 2`, `parallelism = 1`). Fora de `development` e `test`, parâmetros abaixo do mínimo da OWASP impedem o boot (`RORS-SEC-006`).
 > - **Serviço:** `App::builder().passwords()` monta o `Passwords` uma vez no boot, e a action usa `ctx.passwords()` (`RORS-AUTH-004` sem o registro). As versões `*_async` calculam no máximo `max_concurrent` hashes ao mesmo tempo (padrão: número de CPUs).
 > - **Verificação:** em tempo constante, com `Verification::ValidNeedsRehash` quando o hash usa outros parâmetros ou formato, e `verify_unknown_user` para que o tempo de resposta não revele contas existentes. Um hash guardado com custo acima de 4 vezes o atual, ou `argon2d`, é recusado sem cálculo.
@@ -144,7 +144,7 @@ O token da sessão é opaco, aleatório (256 bits) e guardado em cookie `__Host-
 
 > **Estado (M4.7, [ADR 0018](decisoes/0018-sessoes-e-token-csrf.md)):**
 > - **Cookie:** guarda o token em texto, sem criptografia, porque o token não carrega dados. O armazenamento guarda só o SHA-256 dele.
-> - **Armazenamento:** o padrão é em memória (`MemoryStore`, até `security.session.max_memory_sessions`). Outro entra com `.provide::<dyn rors::session::SessionStore>(..)`. A tabela no banco é planejada.
+> - **Armazenamento:** o padrão é em memória (`MemoryStore`, até `security.session.max_memory_sessions`). Com `security.session.store = "database"` (M4.8, [ADR 0019](decisoes/0019-sessoes-no-banco.md)), `.database()` registra o `rors::auth::DbSessionStore`, na tabela `rors_sessions` criada por `rors::auth::create_sessions_table` numa migration da aplicação. Outro entra com `.provide::<dyn rors::session::SessionStore>(..)`.
 > - **Ciclo de vida:** a sessão nasce quando a action grava algo. `login` troca o token (fixação de sessão), e `revoke_subject` encerra todas as sessões de alguém. Expira por `security.session.idle_timeout` (padrão `12h`) e `max_age` (padrão `7d`).
 > - **Falhas:** um armazenamento com erro responde `503` (`RORS-AUTH-005`). Valores acima de 4 KiB são recusados (`RORS-AUTH-007`). Respostas que gravam a sessão ou o segredo do CSRF levam `Cache-Control: no-store`.
 >

@@ -104,6 +104,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - seção `[security.session]` (`cookie_name`, `secure`, `same_site`, `idle_timeout`, `max_age`, `max_memory_sessions`) e chaves `security.csrf.token`, `cookie_name` e `secret_cookie_name`;
   - códigos novos `RORS-SEC-007` e `RORS-AUTH-005` a `RORS-AUTH-007`; `TestResponse::cookie`; `examples/hello` ganha a fatia `account` e `tests/sessions.rs`.
 
+- Marco M4.8, sessões no banco ([ADR 0019](docs/decisoes/0019-sessoes-no-banco.md)):
+  - chave `security.session.store` (`memory`, padrão, ou `database`); com `database`, o `.database()` registra o armazenamento no banco, e sem `.database()` o boot falha (`RORS-SEC-004`);
+  - `rors::auth::DbSessionStore` (tabela `rors_sessions`, só o SHA-256 do token), com `purge_expired()` e limpeza das expiradas em segundo plano (na primeira sessão criada depois do boot e a cada 100); dados ilegíveis invalidam a sessão;
+  - `rors::auth::create_sessions_table(m)` para a migration da aplicação;
+  - `SessionData` implementa `Default`; `examples/hello` ganha a migration `create_rors_sessions` e testes do armazenamento no banco.
+
 ### Incompatível
 
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
