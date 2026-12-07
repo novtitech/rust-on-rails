@@ -525,22 +525,26 @@ fn judge(
             format!("acrescente `\"{other}\"` a `depends_on` em src/features/{own}/slice.toml, ou reaja a um evento de `{other}`"),
         ));
     }
+    let is_module = |item: &String| slices.get(other).is_some_and(|s| s.modules.contains(item));
     match path.get(2..) {
-        Some([_, _, ..]) => violations.push(violation(
+        // `features::catalog::records::Product`: um caminho para dentro de um submódulo da fatia.
+        // `features::catalog::Product::find` é um item associado de um tipo reexportado, que é
+        // API pública: vale a regra do próprio tipo, abaixo.
+        Some([item, _, ..]) if is_module(item) => violations.push(violation(
             "RORS-ARCH-001",
             file,
             line,
             format!("a fatia `{own}` usa `crate::{text}`, que não é API pública de `{other}`"),
             format!("reexporte o item em src/features/{other}/mod.rs (`pub use …;`) e use `crate::features::{other}::<Item>`"),
         )),
-        Some([item]) if slices.get(other).is_some_and(|s| s.modules.contains(item)) => violations.push(violation(
+        Some([item]) if is_module(item) => violations.push(violation(
             "RORS-ARCH-001",
             file,
             line,
             format!("a fatia `{own}` usa o módulo `crate::{text}`, que não é API pública de `{other}`"),
             format!("reexporte o que precisa em src/features/{other}/mod.rs (`pub use …;`) e use `crate::features::{other}::<Item>`"),
         )),
-        Some([item]) => {
+        Some([item, ..]) => {
             let public = slices.get(other).and_then(|s| s.manifest.as_ref()).and_then(|m| m.public.as_ref());
             if let Some(public) = public
                 && !public.contains(item)
@@ -651,6 +655,22 @@ mod tests {
         let report = check(tmp.path()).unwrap();
         let orders = report.slices.iter().find(|s| s.name == "orders").unwrap();
         assert_eq!(orders.uses, ["catalog"]);
+    }
+
+    /// `Product::find` é um item associado de um tipo reexportado, não um caminho para dentro da
+    /// fatia: o RoRs-Bench (ADR 0061) achou o falso positivo num `Category::find` gerado.
+    #[test]
+    fn associated_items_of_a_reexported_type_are_public_api() {
+        let tmp = project(&[
+            CATALOG,
+            ("src/features/catalog/records.rs", "pub struct Product;\nimpl Product { pub fn find() {} }\n"),
+            ("src/features/orders/mod.rs", "mod actions;\n"),
+            (
+                "src/features/orders/actions.rs",
+                "use crate::features::catalog::Product;\nfn f() {\n    Product::find();\n    crate::features::catalog::Product::find();\n    let _ = crate::features::catalog::records::Product::find;\n}\n",
+            ),
+        ]);
+        assert_eq!(codes(&tmp), ["RORS-ARCH-001 src/features/orders/actions.rs:5"]);
     }
 
     #[test]
