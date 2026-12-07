@@ -87,10 +87,28 @@ De cerca de 56 para 34 alocações por requisição acima do Axum puro, com o te
 
 Os bytes por requisição subiram de cerca de 13 para 20 KB. O futuro de cada camada agora guarda o serviço interno no próprio tipo, em vez de ponteiros para caixas. No `rors-bench` de tempo, o overhead da pilha padrão ficou entre 4,94 e 5,19 µs em três execuções. Antes da mudança, na mesma sessão, foram de 5,33 a 5,75 µs em duas execuções. A máquina estava carregada por outros processos (carga média de 4 a 9), e essa diferença fica perto do ruído.
 
+Depois, mais duas a menos, e o teto foi para 32:
+
+- **Request id:** o UUID é escrito num buffer na pilha. O texto não é mais copiado só para montar o cabeçalho, e um id recebido é devolvido com o mesmo `HeaderValue`;
+- **CSP:** o texto com o nonce, montado com o tamanho exato, vira o cabeçalho sem cópia.
+
+```text
+PILHA        ROTA    ALOCAÇÕES/REQ      BYTES/REQ
+axum         /ping           13.00           1283
+rors         /ping           45.00          19982
+rors-minimo  /ping           37.00          16403
+axum         /json           15.00           1436
+rors         /json           47.00          20135
+rors-minimo  /json           39.00          16556
+
+alocações da pilha padrão em /ping: +32.00 por requisição em relação ao Axum puro
+alocações da pilha padrão em /json: +32.00 por requisição em relação ao Axum puro
+```
+
 O que sobra, pelo perfil:
 
 - do Axum: o roteador de fora e o de cada rota (as caixas da `Route`), as extensões que ele insere (`MatchedPath`, `OriginalUri`, `UrlParams`) e a conversão dos corpos;
-- do RoRs: o request id (o UUID em `String`, o `RequestId` nas extensões e o cabeçalho), a sessão (`Session` e `Handle`), o nonce e a CSP, a chave do limitador e uma caixa por camada.
+- do RoRs: o request id (o texto do `RequestId`, a extensão e o cabeçalho), a sessão (`Session` e `Handle`), o nonce e a CSP, a chave do limitador e uma caixa por camada.
 
 ## Alternativas consideradas
 

@@ -383,7 +383,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
-- A pilha padrão aloca menos por requisição ([ADR 0062](docs/decisoes/0062-alocacoes-por-requisicao.md)): de cerca de 56 para 34 alocações acima do Axum puro. As camadas usam um adaptador próprio no lugar do `axum::middleware::from_fn`, com uma caixa por camada em vez de três. O limitador com uma regra só e as métricas deixam de alocar a chave e a rota.
+- A pilha padrão aloca menos por requisição ([ADR 0062](docs/decisoes/0062-alocacoes-por-requisicao.md)): de cerca de 56 para 32 alocações acima do Axum puro. As camadas usam um adaptador próprio no lugar do `axum::middleware::from_fn`, com uma caixa por camada em vez de três. O limitador com uma regra só e as métricas deixam de alocar a chave e a rota, e o request id e a CSP deixam de copiar o texto para montar o cabeçalho.
 
 ### Corrigido
 
