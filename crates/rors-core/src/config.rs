@@ -635,6 +635,10 @@ impl TlsSection {
 pub struct WebSection {
     pub timeout: HumanDuration,
     pub health_path: String,
+    /// Readiness (ADR 0029): banco acessível, migrations aplicadas e fora do desligamento.
+    pub ready_path: String,
+    /// Prazo de cada verificação do readiness.
+    pub ready_timeout: HumanDuration,
     pub request_id_header: String,
 }
 
@@ -643,6 +647,8 @@ impl Default for WebSection {
         Self {
             timeout: HumanDuration::from_secs(30),
             health_path: "/up".into(),
+            ready_path: "/ready".into(),
+            ready_timeout: HumanDuration::from_secs(3),
             request_id_header: "x-request-id".into(),
         }
     }
@@ -1187,6 +1193,22 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.1",
     },
     KeyDoc {
+        key: "web.ready_path",
+        description: "Caminho do readiness (padrão `/ready`): `200` com o banco acessível e as migrations aplicadas, `503` com uma verificação falhando ou durante o desligamento. Responde só o nome e o estado de cada verificação, sem detalhes do erro (que vão para o log).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.ready_timeout",
+        description: "Prazo de cada verificação do readiness (padrão `3s`, de `100ms` a `30s`); estourado, a verificação conta como falha.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "web.request_id_header",
         description: "Header usado para propagar o identificador da requisição.",
         kind: "string",
@@ -1713,6 +1735,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_app_url(&framework.app.url, env)?;
     validate_tls(&framework.server.tls)?;
     validate_metrics(&framework.metrics, &framework.web.health_path)?;
+    validate_ready(&framework.web, &framework.metrics)?;
     let pool = &framework.database.pool;
     if pool.max_connections == 0 {
         return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
@@ -1723,6 +1746,26 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
              reduza o mínimo ou aumente o máximo",
             pool.min_connections, pool.max_connections
         )));
+    }
+    Ok(())
+}
+
+/// `web.ready_path`: caminho fixo e próprio; `web.ready_timeout` numa faixa útil.
+fn validate_ready(web: &WebSection, metrics: &MetricsSection) -> Result<(), ConfigError> {
+    let path = web.ready_path.as_str();
+    if !path.starts_with('/') || path.len() < 2 || path.contains(['{', '}', '*', '?', '#', ' ']) {
+        return Err(ConfigError::Invalid(format!(
+            "`web.ready_path` ({path:?}) precisa ser um caminho fixo como \"/ready\""
+        )));
+    }
+    if path == web.health_path || (metrics.enabled && path == metrics.path) {
+        return Err(ConfigError::Invalid(
+            "`web.ready_path` precisa ser diferente de `web.health_path` e de `metrics.path`".into(),
+        ));
+    }
+    let timeout = web.ready_timeout.as_duration();
+    if timeout < std::time::Duration::from_millis(100) || timeout > std::time::Duration::from_secs(30) {
+        return Err(ConfigError::Invalid("`web.ready_timeout` precisa ficar entre 100ms e 30s".into()));
     }
     Ok(())
 }

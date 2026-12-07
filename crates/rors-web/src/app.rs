@@ -250,7 +250,10 @@ impl AppBuilder {
         let rate_limiter = RateLimiter::from_config(
             &security_cfg.rate_limit,
             LimiterEnv {
-                exempt_path: config.framework().web.health_path.clone(),
+                exempt_paths: vec![
+                    config.framework().web.health_path.clone(),
+                    config.framework().web.ready_path.clone(),
+                ],
                 warn_missing_peer: config.env() != "test",
             },
         )
@@ -283,7 +286,7 @@ impl AppBuilder {
             .map_err(|_| BootError::InvalidHeader(web.request_id_header.clone()))?;
         // Clonado: o `Config` vai para o `Ctx` antes de as rotas serem montadas.
         let metrics_cfg = config.framework().metrics.clone();
-        let mut reserved = vec![("GET", web.health_path.as_str())];
+        let mut reserved = vec![("GET", web.health_path.as_str()), ("GET", web.ready_path.as_str())];
         if metrics_cfg.enabled {
             reserved.push(("GET", metrics_cfg.path.as_str()));
         }
@@ -311,6 +314,17 @@ impl AppBuilder {
             let endpoint = crate::metrics::endpoint(Arc::clone(registry), Arc::clone(access), info.clone());
             router = router.route(&metrics_cfg.path, axum::routing::any(endpoint));
         }
+        let readiness = Arc::new(crate::ready::Readiness::new(web.ready_timeout.as_duration()));
+        {
+            let (readiness, ctx) = (Arc::clone(&readiness), ctx.clone());
+            router = router.route(
+                &web.ready_path,
+                get(move || {
+                    let (readiness, ctx) = (Arc::clone(&readiness), ctx.clone());
+                    async move { readiness.respond(&ctx).await }
+                }),
+            );
+        }
         let router = router
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
@@ -332,7 +346,7 @@ impl AppBuilder {
             None => router,
         };
 
-        Ok(App { ctx, router, table, tls })
+        Ok(App { ctx, router, table, tls, readiness })
     }
 }
 
@@ -344,6 +358,8 @@ pub struct App {
     table: RouteTable,
     /// `[server.tls]` carregado no boot.
     tls: Option<crate::tls::Tls>,
+    /// Readiness: passa a `503` quando o desligamento começa.
+    readiness: Arc<crate::ready::Readiness>,
 }
 
 impl App {
@@ -412,8 +428,11 @@ impl App {
                 }
             })
         });
+        let readiness = Arc::clone(&self.readiness);
         let shutdown = async move {
             shutdown_signal().await;
+            // Conexões mantidas abertas (keep-alive) passam a ver `503` no `/ready` até o fim.
+            readiness.begin_shutdown();
             // Sem receptores (sem worker), não há a quem avisar.
             let _ = stop_tx.send(true);
         };

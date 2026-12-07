@@ -32,7 +32,8 @@ const MISSING: &str = "-";
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LimiterEnv {
     /// Path isento (o health check: o balanceador não pode receber 429).
-    pub(crate) exempt_path: String,
+    /// Health check e readiness: sondas frequentes de um mesmo IP.
+    pub(crate) exempt_paths: Vec<String>,
     /// Avisar quando faltar o IP da conexão (fora de `test`).
     pub(crate) warn_missing_peer: bool,
 }
@@ -270,7 +271,7 @@ impl RateLimiter {
     /// ordem fixa, sem risco de impasse) e só grava os novos TATs se todas aceitarem. Uma
     /// recusa não consome cota das outras regras.
     fn check(&self, method: &Method, path: &str, ip: Option<IpAddr>, headers: &HeaderMap) -> Result<(), Denied> {
-        if path == self.env.exempt_path {
+        if self.env.exempt_paths.iter().any(|p| p == path) {
             return Ok(());
         }
         let ip = ip.map(|ip| ip_key(ip, self.ipv6_prefix));
@@ -491,7 +492,7 @@ mod tests {
         cfg.rules = rules;
         cfg.trusted_proxies = trusted.iter().map(|s| (*s).to_owned()).collect();
         cfg.max_keys = max_keys;
-        RateLimiter::from_config(&cfg, LimiterEnv { exempt_path: "/up".into(), warn_missing_peer: false })
+        RateLimiter::from_config(&cfg, LimiterEnv { exempt_paths: vec!["/up".into()], warn_missing_peer: false })
             .unwrap()
             .unwrap()
     }
