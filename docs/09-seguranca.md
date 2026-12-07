@@ -294,6 +294,14 @@ flowchart TB
 
 ### Onde a PQC é aplicada
 
+> **Estado (M4.12, [ADR 0027](decisoes/0027-https-hibrido.md)):** o HTTPS embutido existe, atrás da feature `tls` do `rors`.
+> - Com `server.tls.cert` e `server.tls.key`, o servidor só aceita HTTPS, com X25519MLKEM768 preferido e X25519, P-256 e P-384 para clientes antigos.
+> - `server.tls.key_exchange = "hybrid_only"` recusa quem não oferece X25519MLKEM768 e exige `server.tls.min_version = "1.3"`.
+> - O handshake tem prazo (`server.tls.handshake_timeout`, padrão `10s`) e corre fora do `accept`. Os limites `server.tls.max_handshakes` (1024) e `server.tls.max_handshakes_per_ip` (16) fecham as conexões excedentes na hora, e um host sozinho não ocupa todas as vagas.
+> - Clientes que negociam o TLS 1.2 ficam sem proteção pós-quântica; sem clientes antigos, use `server.tls.min_version = "1.3"`.
+> - Certificado ou chave inválidos impedem o boot (`RORS-TLS-001`), e um binário sem a feature recusa subir com `[server.tls]` (`RORS-TLS-002`).
+> - Planejados: HTTP/2, troca do certificado sem reiniciar, ACME, mTLS e os perfis de `crypto.profile`. As demais linhas da tabela seguem planejadas.
+
 | Superfície | Padrão RoRs | Observação |
 |------------|-------------|------------|
 | **TLS do servidor** (HTTPS embutido e proxy do `rors deploy`) | Troca de chaves híbrida **X25519MLKEM768** preferida, com fallback clássico | Suportada pelo `rustls` com `aws-lc-rs` e pelos navegadores atuais |
@@ -333,6 +341,6 @@ O `rors check crypto` falha o build se encontrar geração de **novas** chaves R
 
 - **Segredos:** `config/credentials/<env>.age` criptografados no repositório, ou referências a gerenciadores externos (`secret://aws-sm/prod/stripe`, `secret://azure-kv/...`, `secret://gcp-sm/...`, `secret://vault/...`), resolvidas no boot e nunca registradas em log.
 - **Auditoria:** `#[record(audited)]` + log de decisões de autorização + log de ações administrativas, em tabela append-only (com hash encadeado opcional para evidência de adulteração), exportável para SIEM via OpenTelemetry Logs.
-- **Headers e TLS:** HSTS com preload opcional, TLS 1.3 preferido, certificados ACME automáticos no proxy do `rors deploy`.
+- **Headers e TLS:** HSTS com preload opcional, TLS 1.3 preferido (no HTTPS embutido, desde o M4.12), certificados ACME automáticos no proxy do `rors deploy` (planejado).
 - **Varredura contínua:** `rors security scan` reúne `cargo-audit`, `cargo-deny`, `npm audit`/`pnpm audit`, `rors check security/authz/crypto` e, opcionalmente, um baseline DAST (OWASP ZAP) contra o ambiente de staging.
 - **Mapeamento:** cada regra `RORS-SEC-*` referencia o item correspondente do **OWASP ASVS** e do **OWASP Top 10**, facilitando auditorias e certificações.

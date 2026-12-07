@@ -168,12 +168,21 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M4.12, HTTPS embutido com troca de chaves híbrida ([ADR 0027](docs/decisoes/0027-https-hibrido.md)):
+  - feature `tls` do `rors` (`rustls` com `aws-lc-rs`, desligada por padrão) e a seção `[server.tls]` (`cert`, `key`, `min_version`, `key_exchange`, `handshake_timeout`);
+  - X25519MLKEM768 preferido, com X25519, P-256 e P-384 para clientes antigos (`hybrid`), ou exigido (`hybrid_only`, só TLS 1.3);
+  - handshake com prazo, fora do `accept`, com limites global (`max_handshakes`, 1024) e por IP (`max_handshakes_per_ip`, 16) que fecham as conexões excedentes na hora; o `ConnectInfo` e o desligamento gracioso continuam valendo;
+  - aviso `RORS-TLS-003` quando a chave pode ser lida por outros usuários (Unix); o `clippy.toml` proíbe os builders do `rustls` sem provider explícito;
+  - certificado ou chave inválidos impedem o boot (`RORS-TLS-001`), e `[server.tls]` num binário sem a feature também (`RORS-TLS-002`);
+  - `examples/hello` compila com `tls`.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
 
 ### Incompatível
 
+- `rors_core::config::ServerSection` ganhou o campo `tls`; quem montava a struct com a sintaxe literal precisa de `..Default::default()`.
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
 - `[jobs]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
 - `[frontend]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`), inclusive `ssr` e `islands`, que ainda não existem.
@@ -190,6 +199,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
 - `lettre` 0.11 (MIT, sem os recursos padrão: `builder`, `smtp-transport` e `tokio1-rustls-tls`, com o rustls + ring já usados pelo sqlx) no novo `rors-mailer`; traz `async-trait`, `base64` 0.23, `email-encoding`, `email_address`, `nom`, `quoted_printable` (0BSD, exceção só para ele no `deny.toml`) e `tokio-rustls`.
 - O novo `rors-jobs` usa só dependências que o workspace já tinha (`linkme`, `serde`, `serde_json`, `thiserror`, `tokio`, `tracing`, `uuid`).
+- `fluent-bundle` 0.16 e `unic-langid` 0.9 no novo `rors-i18n` e `fluent-syntax` 0.12 no `rors-macros` (projeto Fluent, Apache-2.0/MIT); trazem `fluent-langneg`, `intl-memoizer`, `intl_pluralrules`, `rustc-hash`, `self_cell` (Apache-2.0 ou GPL-2.0, usado sob Apache-2.0), `type-map` e `unic-langid-impl`.
+- Com a feature `tls`: `rustls` 0.23 com o provider `aws-lc-rs` (traz `aws-lc-sys`, código C compilado pelo `cc`, sem cmake) e `tokio-rustls` 0.26 no `rors-web`. Só nos testes: `rcgen` 0.14, que gera certificados efêmeros.
 
 ## [0.4.0] - 2026-12-06
 
