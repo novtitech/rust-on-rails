@@ -177,6 +177,15 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Autenticação: fatia `accounts` (cadastro, login, logout, troca de senha) com sessões no banco
+    Auth {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Ainda não disponível: use `generate resource`
     Scaffold {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -705,6 +714,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
             let plan = data::resource(&root, &opts, now_secs())?;
             return cmd_data(&root, plan, Output { dry_run, json }, &[PUBLIC_ROUTES_WARNING]);
+        }
+        GenerateCmd::Auth { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::auth(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json }, &warnings);
         }
         GenerateCmd::Scaffold { args } => bail!(
             "o `generate scaffold` (com páginas e policy) ainda não está disponível.\n  \

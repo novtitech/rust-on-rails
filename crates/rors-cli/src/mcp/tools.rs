@@ -206,20 +206,20 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`) e de autenticação (`auth`, sem `name`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "model", "resource"] },
-                    "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product`" },
+                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "auth"] },
+                    "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`)" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
                     "apply": { "type": "boolean", "default": false }
                 },
-                "required": ["kind", "name"],
+                "required": ["kind"],
                 "additionalProperties": false
             })
         },
@@ -562,7 +562,6 @@ fn docs_get(id: &str, section: Option<&str>) -> ToolResult {
 fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
     let root = env.root()?;
     let kind = args.required_str("kind")?;
-    let name = args.required_str("name")?;
     let fields = args.strings("fields")?;
     let slice = args.optional_str("slice")?;
     let apply = args.bool("apply")?;
@@ -570,21 +569,32 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         env.require(Profile::Develop, "`generate` com `apply: true`")?;
     }
     let now = crate::now_secs();
-    let mut warnings: Vec<&str> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let plan = match kind {
-        "migration" => data::migration(root, name, &fields, now)?,
+        "auth" => {
+            if args.optional_str("name")?.is_some() || !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`auth` não aceita `name`, `fields` nem `slice`"));
+            }
+            let auth = data::auth(root, &generate::crate_name(root)?, now)?;
+            warnings = auth.warnings;
+            auth.plan
+        }
+        "migration" => data::migration(root, args.required_str("name")?, &fields, now)?,
         "model" | "resource" => {
+            let name = args.required_str("name")?;
             let krate = generate::crate_name(root)?;
             let opts = data::DataOpts { record: name, fields: &fields, slice, crate_name: &krate };
             if kind == "model" {
                 data::model(root, &opts, now)?
             } else {
-                warnings.push(crate::PUBLIC_ROUTES_WARNING);
+                warnings.push(crate::PUBLIC_ROUTES_WARNING.to_owned());
                 data::resource(root, &opts, now)?
             }
         }
         other => {
-            return Err(ToolError::args(format!("`kind` desconhecido `{other}`; use migration, model ou resource")));
+            return Err(ToolError::args(format!(
+                "`kind` desconhecido `{other}`; use migration, model, resource ou auth"
+            )));
         }
     };
     let preview = plan.preview();
@@ -596,7 +606,11 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         .iter()
         .map(|c| {
             let path = c.path.display().to_string().replace('\\', "/");
-            let content = if apply { None } else { preview.iter().find(|(p, _)| *p == path).map(|(_, t)| t.clone()) };
+            // A configuração pode ter segredos (`[settings]`, `[database]`): a simulação só diz
+            // que o arquivo muda, sem devolver o conteúdo.
+            let secret = path.starts_with("config/") || path.ends_with(".toml");
+            let content =
+                if apply || secret { None } else { preview.iter().find(|(p, _)| *p == path).map(|(_, t)| t.clone()) };
             json!({ "action": c.action, "path": path, "content": content })
         })
         .collect();
@@ -883,5 +897,40 @@ mod tests {
         assert!(std::fs::read_to_string(dir.path().join("db/migrations/mod.rs")).unwrap().contains("create_widgets"));
         let err = call(&dev, "generate", &json!({ "kind": "page", "name": "X" })).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008");
+        let err = call(&dev, "generate", &json!({ "kind": "migration" })).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008", "`name` continua obrigatório fora do `auth`");
+    }
+
+    #[test]
+    fn generate_auth_simulates_the_accounts_slice() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = crate::generate::NewProject {
+            name: "loja",
+            preset: "api",
+            rors_dep: crate::generate::rors_dependency(None, crate::generate::Database::Sqlite),
+            rors_dev_dep: crate::generate::rors_dev_dependency(None, crate::generate::Database::Sqlite),
+            database: crate::generate::Database::Sqlite,
+        };
+        crate::generate::new_project(dir.path(), &opts).unwrap();
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let sim = call(&read, "generate", &json!({ "kind": "auth" })).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        assert!(changes.iter().any(|c| c["path"] == "src/features/accounts/actions.rs"), "{sim}");
+        assert!(!dir.path().join("src/features/accounts").exists(), "nada gravado");
+        let config = changes.iter().find(|c| c["path"] == "config/default.toml").expect("config muda");
+        assert!(config["content"].is_null(), "a simulação não devolve a configuração: {config}");
+        let err = call(&read, "generate", &json!({ "kind": "auth", "name": "User" })).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008");
+
+        // Um link simbólico na configuração não é seguido (leitura fora do projeto).
+        #[cfg(unix)]
+        {
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(outside.path(), "segredo-ficticio").unwrap();
+            std::fs::remove_file(dir.path().join("config/test.toml")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("config/test.toml")).unwrap();
+            let err = call(&read, "generate", &json!({ "kind": "auth" })).unwrap_err();
+            assert!(err.message.contains("link simbólico"), "{}", err.message);
+        }
     }
 }

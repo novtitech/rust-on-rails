@@ -702,3 +702,77 @@ fn invalid_slices_and_column_migrations_are_refused() {
     fs::write(root.join("db/migrations/m20260101120000Xfoo.rs"), "").unwrap();
     assert!(existing_migrations(root).unwrap().is_empty());
 }
+
+// -------------------------------------------------------------------------------------------
+// generate auth
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
+    let tmp = project(Database::Sqlite);
+    let AuthPlan { plan, warnings } = auth(tmp.path(), "loja", NOW).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    for expected in [
+        "src/features/accounts/mod.rs",
+        "src/features/accounts/records.rs",
+        "src/features/accounts/actions.rs",
+        "tests/accounts.rs",
+        "config/default.toml",
+        "config/test.toml",
+    ] {
+        assert!(paths.contains(&expected.to_owned()), "{expected} em {paths:?}");
+    }
+    // Duas migrations com carimbos diferentes, as duas registradas no `mod.rs`.
+    let migrations: Vec<&String> = paths
+        .iter()
+        .filter(|p| p.starts_with("db/migrations/m") && p.ends_with(".rs") && !p.ends_with("mod.rs"))
+        .collect();
+    assert_eq!(migrations.len(), 2, "{migrations:?}");
+    assert!(migrations[0].ends_with("_create_users.rs") && migrations[1].ends_with("_create_rors_sessions.rs"));
+    assert_eq!(migrations[0].as_str(), "db/migrations/m20261206120000_create_users.rs");
+    assert_eq!(migrations[1].as_str(), "db/migrations/m20261206120001_create_rors_sessions.rs", "carimbos distintos");
+    let mods = plan.content("db/migrations/mod.rs").unwrap();
+    assert!(mods.contains("_create_users;") && mods.contains("_create_rors_sessions;"), "{mods}");
+
+    let lib = plan.content("src/lib.rs").unwrap();
+    assert!(lib.contains("        .database()\n        .passwords()\n"), "{lib}");
+    let auth_use = lib.find("use rors::auth::PasswordsExt as _;").unwrap();
+    assert!(auth_use < lib.find("use rors::record::DatabaseExt as _;").unwrap(), "em ordem alfabética:\n{lib}");
+    assert!(plan.content("src/features/mod.rs").unwrap().contains("pub mod accounts;"));
+    assert!(plan.content("tests/accounts.rs").unwrap().contains("loja::app()"));
+    assert!(!plan.content("tests/accounts.rs").unwrap().contains("__"), "marcadores substituídos");
+    let config = plan.content("config/default.toml").unwrap();
+    assert!(config.contains("store = \"database\"") && config.contains("path = \"/session\""), "{config}");
+    assert!(config.contains("name = \"global\""), "a regra padrão continua valendo:\n{config}");
+    assert!(config.contains("path = \"/password\""), "a troca de senha também é limitada:\n{config}");
+    assert!(plan.content("config/test.toml").unwrap().contains("memory_kib = 64"));
+}
+
+#[test]
+fn auth_never_overwrites_and_keeps_existing_config() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    fs::write(root.join("config/default.toml"), "[security.session]\nstore = \"memory\"\n").unwrap();
+    let AuthPlan { plan, warnings } = auth(root, "loja", NOW).unwrap();
+    assert_eq!(plan.content("config/default.toml").unwrap().matches("[security.session]").count(), 1);
+    assert!(warnings.iter().any(|w| w.contains("store = \"database\"")), "{warnings:?}");
+    plan.apply(root, false).unwrap();
+
+    assert!(err(auth(root, "loja", NOW)).contains("já existe"));
+    let unchanged = read(root, "src/lib.rs");
+    assert_eq!(unchanged.matches(".passwords()").count(), 1);
+}
+
+#[test]
+fn auth_refuses_projects_without_database_or_with_a_user_record() {
+    let tmp = project(Database::None);
+    assert!(err(auth(tmp.path(), "loja", NOW)).contains("não tem banco"));
+
+    let tmp = project(Database::Sqlite);
+    model(tmp.path(), &opts("User", &args(&["email:string"]), Some("people")), NOW)
+        .unwrap()
+        .apply(tmp.path(), false)
+        .unwrap();
+    assert!(err(auth(tmp.path(), "loja", NOW)).contains("`User` já existe"));
+}

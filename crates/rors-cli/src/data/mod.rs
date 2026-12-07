@@ -3,6 +3,7 @@
 //! Cada gerador monta um [`Plan`] com todos os arquivos a criar e alterar, conferindo os
 //! conflitos antes; só então [`Plan::apply`] escreve. Um erro não deixa o projeto pela metade.
 
+mod auth;
 mod fields;
 mod render;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use heck::{ToKebabCase, ToSnakeCase};
 
+pub use auth::{AuthPlan, auth};
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,
 };
@@ -44,6 +46,7 @@ impl Plan {
         if let Some(planned) = self.files.get(rel) {
             return Ok(Some(planned.content.clone()));
         }
+        reject_symlinks(root, rel)?;
         let path = root.join(rel);
         if path.exists() {
             return fs::read_to_string(&path).map(Some).with_context(|| format!("lendo {}", path.display()));
@@ -77,6 +80,7 @@ impl Plan {
         let mut files = self.files;
         for rel in self.order {
             let Some(planned) = files.remove(&rel) else { continue };
+            reject_symlinks(root, &rel)?;
             if !dry_run {
                 let path = root.join(&rel);
                 if let Some(parent) = path.parent() {
@@ -98,6 +102,22 @@ impl Plan {
     fn content(&self, rel: &str) -> Option<&str> {
         self.files.get(rel).map(|p| p.content.as_str())
     }
+}
+
+/// Os geradores só leem e gravam dentro do projeto: nenhum componente de `rel` pode ser um
+/// link simbólico (que levaria para fora da raiz).
+fn reject_symlinks(root: &Path, rel: &str) -> Result<()> {
+    let mut path = root.to_path_buf();
+    for part in Path::new(rel).components() {
+        let std::path::Component::Normal(part) = part else {
+            bail!("caminho inválido: {rel}");
+        };
+        path.push(part);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!("{} é um link simbólico; os geradores não o seguem. Nada foi alterado", path.display());
+        }
+    }
+    Ok(())
 }
 
 /// O projeto tem banco (`db/migrations/mod.rs`)?
@@ -134,9 +154,18 @@ fn existing_migrations(root: &Path) -> Result<Vec<(u64, String)>> {
     Ok(found)
 }
 
+/// (segundos do carimbo, nome) de um caminho `db/migrations/m<carimbo>_<nome>.rs`.
+fn planned_migration(rel: &str) -> Option<(u64, String)> {
+    let rest = rel.strip_prefix(MIGRATIONS_DIR)?.strip_prefix("/m")?.strip_suffix(".rs")?;
+    let (stamp, label) = (rest.get(..14)?, rest.get(15..)?);
+    Some((parse_stamp(stamp)?, label.to_owned()))
+}
+
 /// Planeja o arquivo da migration e o registro no `mod.rs`. Devolve o nome do módulo.
 fn plan_migration(plan: &mut Plan, root: &Path, label: &str, body: &str, doc: &str, now: u64) -> Result<String> {
-    let existing = existing_migrations(root)?;
+    let mut existing = existing_migrations(root)?;
+    // As já planejadas neste mesmo gerador também contam: duas migrations nunca dividem o carimbo.
+    existing.extend(plan.order.iter().filter_map(|rel| planned_migration(rel)));
     if existing.iter().any(|(_, l)| l == label) {
         bail!("já existe uma migration `{label}` em {MIGRATIONS_DIR}; escolha outro nome");
     }
@@ -469,8 +498,13 @@ fn merge(current: Option<&str>, imports: &[String], code: &str) -> String {
         }
         return format!("{head}\n\n{code}");
     };
-    let missing: Vec<String> = imports.iter().filter_map(|i| missing_import(current, i)).collect();
-    let mut lines: Vec<String> = current.trim_end().lines().map(str::to_owned).collect();
+    format!("{}\n\n{code}", add_imports(current, imports).trim_end())
+}
+
+/// Acrescenta os `use` (e os nomes) que faltam em `content`, depois dos existentes.
+fn add_imports(content: &str, imports: &[String]) -> String {
+    let missing: Vec<String> = imports.iter().filter_map(|i| missing_import(content, i)).collect();
+    let mut lines: Vec<String> = content.trim_end().lines().map(str::to_owned).collect();
     if !missing.is_empty() {
         let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
         let at = statements(&borrowed, "use ").last().map_or_else(
@@ -481,7 +515,7 @@ fn merge(current: Option<&str>, imports: &[String], code: &str) -> String {
             lines.insert(at + offset, import);
         }
     }
-    format!("{}\n\n{code}", lines.join("\n"))
+    lines.join("\n") + "\n"
 }
 
 /// O que falta de `import` em `content`: nada, a instrução inteira ou só os nomes ausentes

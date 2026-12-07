@@ -21,7 +21,7 @@ Revise o diff da branch contra a base do PR (`git diff <base>...`) item por item
 ## Autorização
 
 - Toda action que altera estado ou lê dados de outra pessoa verifica o **dono** do recurso, não só se há login.
-- As actions geradas por `rors generate resource` são públicas: não vão para produção sem proteção.
+- As actions geradas por `rors generate resource` são públicas: não vão para produção sem proteção. Com `rors generate auth`, exija login com `accounts::current_user` e confira o dono do recurso, não só o login.
 
 ## Segredos e erros
 
