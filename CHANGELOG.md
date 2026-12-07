@@ -168,6 +168,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M3.4, `rors explain action` e `rors explain model` ([ADR 0054](docs/decisoes/0054-explain-action-e-model.md)):
+  - `rors explain action <nome>` (e `<app> explain action`): rota, acesso e a pilha de middleware registrada no boot, de fora para dentro, com o CSRF, as regras de limite e a sessão avaliados para a rota; aceita o nome da rota ou o caminho do handler;
+  - `rors explain model <Record>`: colunas e tipos Rust, associações, a tabela em `db/schema.rs` e o SQL de `find`, `all`, `count`, `create`, `update` e `delete` no dialeto do banco, sem abrir conexão;
+  - `#[derive(Record)]` registra o Record no slice `RECORDS`; `DatabaseAdmin::records()` e `rors::record::RecordInfo` (com `RecordColumn`, `RecordAssociation` e `RecordQuery`);
+  - ferramentas MCP `explain_action` e `explain_model`; alvo desconhecido é `RORS-AI-006`;
+  - o `AGENTS.md` gerado ensina os dois comandos.
+
 - Marco M2.8, ciclo de vida do banco ([ADR 0053](docs/decisoes/0053-ciclo-de-vida-do-banco.md)):
   - `db create`, `db drop`, `db seed`, `db setup` (create + migrate + seed), `db reset` (drop + setup) e `db redo [--steps N]` no binário da aplicação e no `rors db`, com `--json`;
   - SQLite: cria e apaga o arquivo da URL (e os `-wal`, `-shm` e `-journal`); PostgreSQL: `CREATE`/`DROP DATABASE` pelo banco de manutenção, com o nome entre aspas e os bancos do servidor recusados;

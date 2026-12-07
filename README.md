@@ -183,6 +183,7 @@ Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dize
 | `rors generate api <Record> [--version v1]` | API JSON `/api/v1/...` com Resource próprio, policy e teste, para um Record existente |
 | `rors server [--port] [--env]` | Servidor de desenvolvimento |
 | `rors routes [--json]` | Tabela de rotas |
+| `rors explain action <nome>\|model <Record> [--json]` | Rota, acesso e pilha de middleware efetiva de uma action; colunas, associações, schema e SQL de um Record |
 | `rors config show\|explain\|check` | Configuração efetiva, origem e documentação |
 | `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`); `migrate` e `rollback` regeneram `db/schema.rs` |
 | `rors db create\|drop\|seed\|setup\|reset\|redo [--json]` | Ciclo de vida do banco: `setup` = create + migrate + seed, `reset` = drop + setup; `drop` e `reset` só em `development` e `test` |

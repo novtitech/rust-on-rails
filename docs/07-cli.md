@@ -62,7 +62,7 @@ rors
 ├── verify [--json] [--all]        definição de pronto: fmt + lint + check + testes impactados + TS + migrations + IA
 ├── fix                            aplica correções automáticas dos diagnósticos
 ├── impact <arquivos|--diff>       fatias, rotas e testes afetados por uma mudança
-├── explain <alvo>                 mostra a expansão de convenções/macros
+├── explain <alvo>                 código de erro, chave, `action <nome>` e `model <Record>` (M3.4)
 ├── lint | fmt                     clippy + regras RoRs | rustfmt + prettier
 ├── build                          binário de release com assets embutidos
 ├── deploy                         publica a aplicação
@@ -397,8 +397,8 @@ app = "ecommerce-staging"
 ```bash
 rors routes -g products                  # filtra rotas
 rors contracts [--check]                 # contracts.ts, routes.ts e, com `.i18n(..)`, i18n.ts em web/src/generated (ADRs 0016 e 0047)
-rors explain action products.create      # rota, middlewares, policy, código expandido
-rors explain model Product               # colunas, associações, índices, SQL das queries comuns
+rors explain action products.create      # rota, acesso e pilha de middleware efetiva (M3.4; o código expandido é planejado)
+rors explain model Product               # colunas, associações, schema e SQL das operações (M3.4)
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
 rors check boundaries                    # verifica as regras de fronteira entre fatias (planejado)
 rors test --slice catalog --watch        # testes de uma fatia em modo watch
@@ -568,9 +568,57 @@ O `--json` traz os passos em ordem:
 | `rors mcp --profile read` | restringe o perfil configurado em `ai.permissions.default` (lida só do `rors.toml`); pedir mais do que o projeto permite falha com `RORS-AI-004` |
 | `rors explain <código>` | o que um código `RORS-<ÁREA>-<NNN>` significa e como corrigir; também explica chaves de configuração |
 | `rors explain <código> --json` | `{"status": "ok", "kind": "error_code", "code": "…", "summary": "…", "fix": "…", "doc": "docs/…"}`; código desconhecido sai com `1` e `RORS-AI-006` |
+| `rors explain action <nome> [--json] [--env]` | rota, acesso (`authorize!`, `skip_authz` ou o aviso `RORS-SEC-020`) e a pilha de middleware montada no boot, de fora para dentro, com o efeito de cada camada nesta rota: CSRF, regras de limite e sessão ([ADR 0054](decisoes/0054-explain-action-e-model.md)). Aceita o nome da rota (`products.create`) ou o caminho do handler (`products::actions::create_product`). Compila o projeto |
+| `rors explain model <Record> [--json] [--env]` | colunas e tipos Rust, associações, a tabela em `db/schema.rs` e o SQL de `find`, `all`, `count`, `create`, `update` e `delete` no dialeto do banco configurado, sem abrir conexão. Aceita o struct (`Product`) ou a tabela (`products`); alvo desconhecido sai com `1` e `RORS-AI-006` |
 | `rors ai sync [--force] [--json]` | instala as skills efetivas (oficiais e de `.rors/ai/skills/`) em `.claude/skills/` e registra o que instalou em `.rors/ai/skills.lock` (versione os dois). Cópias antigas são atualizadas; arquivo editado à mão fica `skipped` (`status: "partial"` no `--json`) sem `--force` ([ADR 0010](decisoes/0010-skills-essenciais.md)) |
 | `rors ai skills [--json]` | lista as skills efetivas, com a origem (`framework` ou `project`) |
 | `rors ai memory check [--json]` | confere as memórias de `.rors/ai/memory/`: obsoletas (`refs` que sumiram, `RORS-AI-012`) e inválidas (`RORS-AI-013`); sai com `1` se houver alguma ([ADR 0011](decisoes/0011-memoria-versionada.md)). O `rors verify` roda a mesma conferência como etapa `memory`, com status `warning`, que não bloqueia: o status geral do `verify --json` continua `passed` ou `failed` |
+
+Exemplo real, num projeto gerado com `rors g resource Product name:string price_cents:integer`:
+
+```text
+$ rors explain action products.create
+products.create · POST /products · command
+  handler  loja::features::products::actions::create_product
+  código   src/features/products/actions.rs:41
+  acesso   ⚠ command sem `authorize!(..)?` nem `skip_authz` (RORS-SEC-020; `check authz`)
+  pilha (de fora para dentro):
+     1. panel        registra a requisição no painel /_rors
+     2. queries      conta as consultas da requisição; N+1 = `warn` a partir de 5 repetições
+     3. metrics      mede a duração e o status em /metrics
+     4. request_id   lê `x-request-id` (ou gera um UUIDv7) e devolve na resposta
+     5. trace        span `request` com método, path e request id
+     6. security     CSRF conferido (`Sec-Fetch-Site`/`Origin`); cabeçalhos de segurança e CSP com nonce
+     7. rate_limit   regras: global (`429 RORS-SEC-005` acima do limite)
+     8. timeout      `503` depois de 30s (`web.timeout`)
+     9. session      sessão no cookie `__Host-rors_session` (`security.session.store = "memory"`); confere o token contra CSRF
+    10. catch_panic  um pânico vira `500 RORS-WEB-PANIC` sem derrubar o processo
+    11. bridge       responde a `Page` (Inertia) com o HTML ou o JSON da página
+    12. action       loja::features::products::actions::create_product
+$ rors explain model Product
+Product · tabela `products`
+  código   src/features/products/records.rs:5
+  timestamps  `created_at` e `updated_at` preenchidos pelo framework
+  colunas:
+    id           ProductId
+    name         String
+    price_cents  i32
+    created_at   Timestamp
+    updated_at   Timestamp
+  no banco (db/schema.rs):
+    id -> BigInt [primary_key],
+    name -> Text,
+    price_cents -> BigInt,
+    created_at -> Timestamp,
+    updated_at -> Timestamp,
+  SQL (create e update gravam as colunas do changeset; aqui, todas):
+    find    SELECT "id", "name", "price_cents", "created_at", "updated_at" FROM "products" WHERE "id" = ?
+    all     SELECT "id", "name", "price_cents", "created_at", "updated_at" FROM "products" ORDER BY "id"
+    count   SELECT COUNT(*) AS "count" FROM "products"
+    create  INSERT INTO "products" ("name", "price_cents", "created_at", "updated_at") VALUES (?, ?, ?, ?) RETURNING "id", "name", "price_cents", "created_at", "updated_at"
+    update  UPDATE "products" SET "name" = ?, "price_cents" = ?, "updated_at" = ? WHERE "id" = ? RETURNING "id", "name", "price_cents", "created_at", "updated_at"
+    delete  DELETE FROM "products" WHERE "id" = ?
+```
 
 Fora de um projeto, o `rors mcp` atende só a documentação, o `explain` e as skills oficiais. stdout é exclusivo do protocolo: avisos (como `RORS-AI-003`, perfil inválido) saem em stderr.
 

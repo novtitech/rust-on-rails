@@ -106,7 +106,7 @@ pub async fn require_verified_email(user: Current<User>, req: Request, next: Nex
 ```
 
 - **Aplicação:** global (`app.layer(...)`), por escopo (`r.layer(...)`), por fatia (`SliceBuilder::layer`) ou por action (`#[action(..., layer = require_verified_email)]`).
-- **Ordem explícita:** a ordem é exatamente a da declaração, e `rors explain action products.create` mostra a pilha efetiva. Não há `before_action` herdado de forma invisível.
+- **Ordem explícita:** a ordem é exatamente a da declaração, e `rors explain action products.create` mostra a pilha efetiva (M3.4). Não há `before_action` herdado de forma invisível.
 - **Dados entre camadas:** são passados por *extensions* tipadas (`req.extensions().get::<Tenant>()`) e expostos às actions como extractors (`Current<Tenant>`).
 
 ## 8.3 Controllers → Actions
