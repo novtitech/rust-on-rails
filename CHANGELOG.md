@@ -118,6 +118,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - o `AGENTS.md` gerado e a skill `rors-security-review` apresentam o gerador;
   - os geradores de dados recusam links simbólicos nos caminhos que leem e gravam, e a simulação da ferramenta MCP `generate` não devolve o conteúdo de arquivos de configuração.
 
+- Marco M4.10, `@rors/react` no projeto ([ADR 0021](docs/decisoes/0021-rors-react-no-projeto.md)):
+  - o preset `fullstack` do `rors new` grava `web/src/rors/` com `createBridgeApp` (nonce da CSP, layout persistente, barra de progresso), `useForm(route, inicial)` (JSON com o token contra CSRF, erros do `422` em `form.errors.<campo>` e `_form`, `processing`, `isDirty`, `reset`, `submit({ visit, onSuccess })`), `csrfToken()` e `Link`, `router`, `usePage` e `Head` reexportados;
+  - aliases `@rors/react` e `@/*` no `tsconfig.json` e no `vite.config.ts`; o `web/src/main.tsx` gerado usa `createBridgeApp`;
+  - o `AGENTS.md` gerado e a skill `rors-page` passam a importar de `@rors/react`.
+
 ### Incompatível
 
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
