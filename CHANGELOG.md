@@ -186,6 +186,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `GET /ready` (`web.ready_path`): `200` ou `503` com o estado de `database`, `migrations` (só `pending` tira do ar) e `shutting_down` depois do sinal de desligamento;
   - prazo por verificação (`web.ready_timeout`, padrão `3s`), resultado guardado por 1 s, isento do limite de requisições e sem detalhes de erro na resposta (vão para o log `rors.ready`).
 
+- Marco M6.3, imagem Docker ([ADR 0030](docs/decisoes/0030-dockerfile-gerado.md)):
+  - `rors generate dockerfile [--dry-run] [--json]` cria `Dockerfile` e `.dockerignore` sem sobrescrever nada;
+  - build multi-stage com `cargo-chef` (dependências numa camada própria), estágio do Node com `npm run build` só em projetos com `web/`, e imagem final `gcr.io/distroless/cc-debian12:nonroot` com usuário `65532`, `RORS_ENV=production`, `ENTRYPOINT` no binário e `CMD ["serve"]`;
+  - `.dockerignore` deixa de fora `.env*`, chaves, bancos locais, `target` e `node_modules`;
+  - avisos para dependências com `path` fora do projeto e para a falta do `Cargo.lock`;
+  - o `AGENTS.md` gerado ganhou a linha "Imagem Docker".
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.

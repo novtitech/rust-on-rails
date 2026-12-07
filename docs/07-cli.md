@@ -245,6 +245,8 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 
 ### `rors build`
 
+> Planejado. Hoje, a imagem Docker sai do `rors generate dockerfile` (seção 7.5).
+
 ```bash
 rors build                                  # release para a plataforma atual
 rors build --target x86_64-unknown-linux-musl --docker
@@ -500,3 +502,32 @@ $ ./hello jobs retry 2
 ```
 
 O `rors server` com worker embutido, o `--no-worker` e o painel em `/_rors` são planejados.
+
+### `rors generate dockerfile`
+
+Cria o `Dockerfile` e o `.dockerignore` do projeto ([ADR 0030](decisoes/0030-dockerfile-gerado.md)). Se um dos dois existe, nada é gravado. `--dry-run` mostra o que seria criado e `--json` devolve o mesmo formato dos geradores de dados.
+
+```text
+$ rors generate dockerfile
+  create  Dockerfile
+  create  .dockerignore
+
+  ✔ Próximo passo: docker build -t <nome> . (veja os comandos no topo do Dockerfile)
+```
+
+| Estágio | Imagem | Faz |
+|---------|--------|-----|
+| `web` (só com `web/package.json`) | `node:22-bookworm-slim` | `npm ci` e `npm run build` para `public/build` |
+| `chef`, `planner`, `builder` | `rust:1.94-slim-bookworm` | `cargo-chef`: as dependências ficam numa camada própria; mudar só o código não as recompila |
+| final | `gcr.io/distroless/cc-debian12:nonroot` | binário, `rors.toml`, `config/` e `public/build`; usuário `65532`, `RORS_ENV=production`, `CMD ["serve"]` |
+
+A mesma imagem roda todos os papéis:
+
+```bash
+docker build -t loja .
+docker run --rm -v loja-data:/data -e RORS__DATABASE__URL='sqlite:///data/app.sqlite3?mode=rwc' loja db migrate
+docker run -d --read-only -p 3000:3000 -v loja-data:/data -e RORS__DATABASE__URL='sqlite:///data/app.sqlite3?mode=rwc' loja
+docker run -d -e RORS__DATABASE__URL=… loja worker   # com .jobs() no App::builder()
+```
+
+Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` é planejado.

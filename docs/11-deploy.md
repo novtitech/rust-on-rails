@@ -62,6 +62,15 @@ Os segredos são referenciados, nunca copiados: `secret://aws-sm/…`, `secret:/
 
 ### Docker
 
+> **Estado (M6.3, [ADR 0030](decisoes/0030-dockerfile-gerado.md)):** existe o `rors generate dockerfile [--dry-run] [--json]`. Ele cria um `Dockerfile` e um `.dockerignore` e nunca sobrescreve os que já existem.
+> - **Build:** multi-stage com `cargo-chef` 0.1.78 sobre `rust:1.94-slim-bookworm`, mais um estágio `node:22-bookworm-slim` com `npm run build` quando há `web/package.json`.
+> - **Imagem final:** `gcr.io/distroless/cc-debian12:nonroot`, com usuário `65532`, `RORS_ENV=production`, `ENTRYPOINT` no binário e `CMD ["serve"]`. A mesma imagem roda `db migrate` e `worker`. `/data` pertence ao usuário da imagem, para um volume com o SQLite, e a imagem funciona com `--read-only`.
+> - **Sem `HEALTHCHECK`:** a imagem não tem shell nem `curl`. Aponte a sonda do orquestrador para `GET /ready`.
+> - **`.dockerignore`:** deixa de fora `.env*`, chaves, bancos locais, `target` e `node_modules`.
+> - **Avisos:** dependências com `path` fora do projeto, que o build não enxerga, e a falta do `Cargo.lock`.
+>
+> O `rors build --docker`, musl, multi-arch, SBOM, assinatura e o `deploy/docker-compose.yml` continuam planejados.
+
 `rors build --docker` (ou `rors g dockerfile` para personalizar):
 - multi-stage com `cargo-chef`, que cacheia dependências e reduz builds incrementais de minutos para segundos;
 - imagem final **distroless** (ou `scratch` com musl), usuário não-root e filesystem somente leitura. A imagem tem tipicamente dezenas de MB;
