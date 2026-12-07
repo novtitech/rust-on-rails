@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Ferramentas MCP `db_setup` e `db_seed` ([ADR 0053](docs/decisoes/0053-ciclo-de-vida-do-banco.md), [ADR 0009](docs/decisoes/0009-servidor-mcp-do-projeto.md)): `db setup` (criar o banco se faltar, migrar e rodar os seeds) e `db seed` no banco de desenvolvimento, com o relatório `--json` do app e as mesmas travas do `db_migrate` (perfil `develop`, só `development`, recusa com `RORS__DATABASE*` ou `RORS_ROOT` no ambiente, `RORS-AI-005`). `db drop` e `db reset` continuam fora do MCP.
+
 - Marco M6.17, `rors deploy onprem --bootstrap` ([ADR 0058](docs/decisoes/0058-bootstrap-do-host.md)):
   - `--bootstrap --admin <usuário> [--dry-run] [--json]` prepara cada host de `[onprem] hosts` antes do primeiro deploy, conectando como root ou com `sudo -n`;
   - script idempotente: usuário de sistema do app, `<path>/releases` (e `slots` com o proxy) do usuário do deploy, `/etc/<app>/env` vazio com `0600`, unidades de `deploy/systemd/` que faltam, regra do sudoers conferida por `visudo -cf` em `/etc/sudoers.d/rors-<app>` e `systemctl enable`;
