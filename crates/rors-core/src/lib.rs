@@ -9,7 +9,10 @@ pub mod error_class;
 pub mod errors;
 pub mod query_log;
 
-pub use admin::{DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MigrationInfo, MigrationState, PoolStats, QueueStatus};
+pub use admin::{
+    CapturedMail, DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MailOutbox, MigrationInfo, MigrationState, PoolStats,
+    QueueStatus,
+};
 pub use config::{
     Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,
     NPlusOneMode, PanelSection, PoolSection, SmtpSection, Source,

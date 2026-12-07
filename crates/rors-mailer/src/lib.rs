@@ -49,7 +49,10 @@ pub enum MailError {
 ///
 /// `RORS-MAIL-001`; o boot falha.
 pub fn install(config: &Config, services: &mut Services) -> Result<(), MailError> {
-    services.insert(Arc::new(Mailer::from_config(config)?));
+    let mailer = Arc::new(Mailer::from_config(config)?);
+    // O painel `/_rors/mail` lê os capturados por esta porta (ADR 0037).
+    services.insert::<dyn rors_core::MailOutbox>(Arc::clone(&mailer) as Arc<dyn rors_core::MailOutbox>);
+    services.insert(mailer);
     Ok(())
 }
 

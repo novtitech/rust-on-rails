@@ -8,7 +8,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Future devolvido pelos métodos de [`DatabaseAdmin`].
 pub type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AdminError>> + Send + 'a>>;
@@ -237,5 +237,65 @@ impl FailedJob {
         failed_at: i64,
     ) -> Self {
         Self { id, queue: queue.into(), name: name.into(), attempts, error: error.into(), failed_at }
+    }
+}
+
+/// E-mails capturados pela entrega local (`file` ou `memory`), para o painel `/_rors/mail`
+/// (ADR 0037). Registrado pelo `rors-mailer` em `.mailer()`.
+pub trait MailOutbox: Send + Sync {
+    /// O transporte em uso: `file`, `memory` ou `smtp`.
+    fn transport(&self) -> &'static str;
+
+    /// Os capturados, do mais novo ao mais antigo, no máximo `limit`. Vazio com `smtp`.
+    fn captured(&self, limit: usize) -> AdminFuture<'_, Vec<CapturedMail>>;
+
+    /// Um capturado pelo `id`; `None` se não existe ou se o id não tem o formato esperado.
+    fn captured_mail<'a>(&'a self, id: &'a str) -> AdminFuture<'a, Option<CapturedMail>>;
+}
+
+impl fmt::Debug for dyn MailOutbox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MailOutbox")
+    }
+}
+
+/// Um e-mail capturado pela entrega local.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CapturedMail {
+    /// UUID v7 em hexadecimal (32 caracteres): ordena pela data.
+    pub id: String,
+    /// Quando foi entregue, em ms desde a época Unix.
+    pub at_ms: i64,
+    pub from: String,
+    pub to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    pub subject: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+}
+
+impl CapturedMail {
+    /// Um e-mail capturado.
+    #[expect(clippy::too_many_arguments, reason = "struct de dados com campos públicos; construtor por campo")]
+    pub fn new(
+        id: impl Into<String>,
+        at_ms: i64,
+        from: impl Into<String>,
+        to: Vec<String>,
+        reply_to: Option<String>,
+        subject: impl Into<String>,
+        text: impl Into<String>,
+        html: Option<String>,
+    ) -> Self {
+        Self { id: id.into(), at_ms, from: from.into(), to, reply_to, subject: subject.into(), text: text.into(), html }
+    }
+
+    /// `true` se `id` tem o formato de um id de e-mail capturado (32 dígitos hexadecimais
+    /// minúsculos); vale como nome de arquivo sem risco de sair da pasta.
+    pub fn is_valid_id(id: &str) -> bool {
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }
 }

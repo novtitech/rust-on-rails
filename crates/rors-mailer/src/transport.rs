@@ -8,8 +8,9 @@ use std::time::Duration;
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport as _, Tokio1Executor};
-use rors_core::Config;
+use rors_core::admin::AdminFuture;
 use rors_core::config::MailerSection;
+use rors_core::{CapturedMail, Config, MailOutbox};
 
 use crate::message::mailbox;
 use crate::{Mail, MailError};
@@ -17,9 +18,33 @@ use crate::{Mail, MailError};
 /// Quantos e-mails a entrega em memória guarda (os mais antigos saem).
 const MEMORY_LIMIT: usize = 1000;
 
+/// Cópia em JSON maior que isto não é lida pelo painel.
+const MAX_CAPTURED_BYTES: u64 = 5 * 1024 * 1024;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// O e-mail como o painel o mostra.
+fn capture(id: String, mail: &Mail, from: &str) -> CapturedMail {
+    CapturedMail::new(
+        id,
+        now_ms(),
+        mail.from().unwrap_or(from),
+        mail.to().to_vec(),
+        mail.reply_to().map(str::to_owned),
+        mail.subject(),
+        mail.text(),
+        mail.html().map(str::to_owned),
+    )
+}
+
 enum Transport {
     File(PathBuf),
-    Memory(Mutex<Vec<Mail>>),
+    /// Os entregues, com o id e o instante, do mais antigo ao mais novo.
+    Memory(Mutex<Vec<(CapturedMail, Mail)>>),
     Smtp(AsyncSmtpTransport<Tokio1Executor>),
 }
 
@@ -121,17 +146,28 @@ impl Mailer {
                 if sent.len() >= MEMORY_LIMIT {
                     sent.remove(0);
                 }
-                sent.push(mail.clone().with_default_from(&self.from_raw));
+                sent.push((
+                    capture(uuid::Uuid::now_v7().simple().to_string(), mail, &self.from_raw),
+                    mail.clone().with_default_from(&self.from_raw),
+                ));
             }
             Transport::File(dir) => {
                 tokio::fs::create_dir_all(dir)
                     .await
                     .map_err(|e| MailError::Delivery(format!("não foi possível criar {}: {e}", dir.display())))?;
-                let name = format!("{}.eml", uuid::Uuid::now_v7().simple());
-                let path = dir.join(name);
+                let id = uuid::Uuid::now_v7().simple().to_string();
+                let path = dir.join(format!("{id}.eml"));
                 tokio::fs::write(&path, message.formatted())
                     .await
                     .map_err(|e| MailError::Delivery(format!("não foi possível gravar {}: {e}", path.display())))?;
+                // A cópia estruturada que o painel lê (`/_rors/mail`), mesmo vinda de outro
+                // processo (o worker); o `.eml` continua para abrir num cliente de e-mail.
+                let json = serde_json::to_vec(&capture(id.clone(), mail, &self.from_raw))
+                    .map_err(|e| MailError::Delivery(format!("não foi possível serializar o e-mail: {e}")))?;
+                let json_path = dir.join(format!("{id}.json"));
+                tokio::fs::write(&json_path, json).await.map_err(|e| {
+                    MailError::Delivery(format!("não foi possível gravar {}: {e}", json_path.display()))
+                })?;
                 tracing::info!(path = %path.display(), "e-mail gravado em arquivo (mailer.delivery = file)");
             }
             Transport::Smtp(smtp) => {
@@ -147,7 +183,9 @@ impl Mailer {
     /// antigo ao mais novo, com o remetente efetivo. Vazio nos outros transportes.
     pub fn deliveries(&self) -> Vec<Mail> {
         match &self.transport {
-            Transport::Memory(sent) => sent.lock().map(|s| s.clone()).unwrap_or_default(),
+            Transport::Memory(sent) => {
+                sent.lock().map(|s| s.iter().map(|(_, mail)| mail.clone()).collect()).unwrap_or_default()
+            }
             _ => Vec::new(),
         }
     }
@@ -159,6 +197,86 @@ impl Mailer {
         {
             sent.clear();
         }
+    }
+}
+
+/// Lê as cópias em JSON da entrega `file`, das mais novas às mais antigas (o id é um UUID v7,
+/// então a ordem do nome é a da data). Arquivos com outro nome, grandes demais ou ilegíveis
+/// ficam de fora.
+async fn read_captured(dir: &std::path::Path, limit: usize) -> Result<Vec<CapturedMail>, std::io::Error> {
+    let mut ids = Vec::new();
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        // Nenhum e-mail entregue ainda.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json"))
+            && CapturedMail::is_valid_id(id)
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    let mut mails = Vec::new();
+    for id in ids {
+        if mails.len() >= limit {
+            break;
+        }
+        if let Some(mail) = read_one(dir, &id).await {
+            mails.push(mail);
+        }
+    }
+    Ok(mails)
+}
+
+async fn read_one(dir: &std::path::Path, id: &str) -> Option<CapturedMail> {
+    if !CapturedMail::is_valid_id(id) {
+        return None;
+    }
+    let path = dir.join(format!("{id}.json"));
+    let meta = tokio::fs::symlink_metadata(&path).await.ok()?;
+    if !meta.is_file() || meta.len() > MAX_CAPTURED_BYTES {
+        return None;
+    }
+    let bytes = tokio::fs::read(&path).await.ok()?;
+    serde_json::from_slice::<CapturedMail>(&bytes).ok().filter(|m| m.id == id)
+}
+
+impl MailOutbox for Mailer {
+    fn transport(&self) -> &'static str {
+        match &self.transport {
+            Transport::File(_) => "file",
+            Transport::Memory(_) => "memory",
+            Transport::Smtp(_) => "smtp",
+        }
+    }
+
+    fn captured(&self, limit: usize) -> AdminFuture<'_, Vec<CapturedMail>> {
+        Box::pin(async move {
+            match &self.transport {
+                Transport::Memory(sent) => Ok(sent
+                    .lock()
+                    .map(|s| s.iter().rev().take(limit).map(|(c, _)| c.clone()).collect())
+                    .unwrap_or_default()),
+                Transport::File(dir) => Ok(read_captured(dir, limit).await?),
+                Transport::Smtp(_) => Ok(Vec::new()),
+            }
+        })
+    }
+
+    fn captured_mail<'a>(&'a self, id: &'a str) -> AdminFuture<'a, Option<CapturedMail>> {
+        Box::pin(async move {
+            match &self.transport {
+                Transport::Memory(sent) => {
+                    Ok(sent.lock().ok().and_then(|s| s.iter().find(|(c, _)| c.id == id).map(|(c, _)| c.clone())))
+                }
+                Transport::File(dir) => Ok(read_one(dir, id).await),
+                Transport::Smtp(_) => Ok(None),
+            }
+        })
     }
 }
 
@@ -314,13 +432,68 @@ mod tests {
         let mailer =
             Mailer::from_config(&config("development", dir.path(), &[("mailer.file_dir", "tmp/caixa")])).unwrap();
         mailer.deliver(&mail()).await.unwrap();
-        let files: Vec<_> =
+        let mut files: Vec<_> =
             std::fs::read_dir(dir.path().join("tmp/caixa")).unwrap().map(|e| e.unwrap().path()).collect();
-        assert_eq!(files.len(), 1);
+        files.sort();
+        assert_eq!(files.len(), 2, "o `.eml` e a cópia em JSON do painel");
         assert_eq!(files[0].extension().and_then(|e| e.to_str()), Some("eml"));
+        assert_eq!(files[1].extension().and_then(|e| e.to_str()), Some("json"));
+        assert_eq!(files[0].file_stem(), files[1].file_stem(), "mesmo id");
         let raw = std::fs::read_to_string(&files[0]).unwrap();
         assert!(raw.contains("To: ana@exemplo.com") && raw.contains("Subject: Bem-vinda"), "{raw}");
         assert!(mailer.deliveries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_outbox_lists_file_deliveries_newest_first_and_reads_one_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mailer = Mailer::from_config(&config("development", dir.path(), &[])).unwrap();
+        assert_eq!(MailOutbox::transport(&mailer), "file");
+        assert!(mailer.captured(10).await.unwrap().is_empty(), "pasta ainda não existe");
+
+        mailer.deliver(&mail()).await.unwrap();
+        mailer.deliver(&Mail::new("bia@exemplo.com", "Segundo").with_text("oi")).await.unwrap();
+        // Lixo na pasta não atrapalha.
+        let folder = dir.path().join("tmp/mails");
+        std::fs::write(folder.join("nao-e-id.json"), "{}").unwrap();
+        std::fs::write(folder.join(format!("{}.json", "f".repeat(32))), "não é json").unwrap();
+
+        let list = mailer.captured(10).await.unwrap();
+        let subjects: Vec<_> = list.iter().map(|m| m.subject.as_str()).collect();
+        assert_eq!(subjects, ["Segundo", "Bem-vinda"]);
+        assert_eq!(list[1].to, ["ana@exemplo.com"]);
+        assert_eq!(list[1].from, "Loja <loja@exemplo.com>", "o remetente efetivo");
+        assert_eq!(mailer.captured(1).await.unwrap().len(), 1);
+
+        let one = mailer.captured_mail(&list[1].id).await.unwrap().expect("pelo id");
+        assert_eq!(one, list[1]);
+        for bad in ["../../etc/passwd", "", &"F".repeat(32), &"f".repeat(32)] {
+            assert!(mailer.captured_mail(bad).await.unwrap().is_none(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_outbox_lists_memory_deliveries_and_nothing_for_smtp() {
+        let dir = tempfile::tempdir().unwrap();
+        let mailer = Mailer::from_config(&config("test", dir.path(), &[])).unwrap();
+        assert_eq!(MailOutbox::transport(&mailer), "memory");
+        mailer.deliver(&mail()).await.unwrap();
+        let list = mailer.captured(10).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].subject, "Bem-vinda");
+        assert!(CapturedMail::is_valid_id(&list[0].id));
+        assert_eq!(mailer.captured_mail(&list[0].id).await.unwrap().as_ref(), Some(&list[0]));
+        assert_eq!(mailer.deliveries().len(), 1, "o `Mail` original continua em `deliveries`");
+
+        let smtp = Mailer::from_config(&config(
+            "test",
+            dir.path(),
+            &[("mailer.delivery", "smtp"), ("mailer.smtp.host", "localhost")],
+        ))
+        .unwrap();
+        assert_eq!(MailOutbox::transport(&smtp), "smtp");
+        assert!(smtp.captured(10).await.unwrap().is_empty());
+        assert!(smtp.captured_mail(&list[0].id).await.unwrap().is_none());
     }
 
     /// Servidor SMTP mínimo: responde aos comandos e devolve tudo o que recebeu.

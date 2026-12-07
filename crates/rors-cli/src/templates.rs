@@ -316,7 +316,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 |----------|---------|
 | Subir o servidor | `rors server` |
 | Listar rotas | `rors routes` (`--json` para máquinas) |
-| Depurar o app rodando (dev) | Painel `http://localhost:3000/_rors` (só do loopback, só em `development` e `test`); em JSON: `/_rors/api/requests` (requisições recentes), `/_rors/api/routes`, `/_rors/api/jobs`, `/_rors/api/migrations` |
+| Depurar o app rodando (dev) | Painel `http://localhost:3000/_rors` (só do loopback, só em `development` e `test`); em JSON: `/_rors/api/requests` (requisições recentes), `/_rors/api/routes`, `/_rors/api/jobs`, `/_rors/api/migrations`; e-mails enviados em desenvolvimento: `/_rors/mail` (JSON em `/_rors/api/mail`) |
 | Ver configuração efetiva e origem | `rors config show [chave] --origin` |
 | Documentação de uma chave | `rors config explain <chave>` |
 | Nova fatia | `rors generate slice <nome>` |

@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderName, Method, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use rors_core::query_log::QuerySummary;
-use rors_core::{Ctx, DatabaseAdmin, FailedJob, JobsAdmin, MigrationInfo, QueueStatus};
+use rors_core::{CapturedMail, Ctx, DatabaseAdmin, FailedJob, JobsAdmin, MailOutbox, MigrationInfo, QueueStatus};
 use serde::Serialize;
 
 use crate::html::escape;
@@ -27,6 +27,14 @@ const MAX_PATH: usize = 256;
 
 /// Jobs que falharam mostrados no painel.
 const FAILED_SHOWN: u32 = 20;
+
+/// E-mails capturados listados no painel e na API.
+const MAILS_SHOWN: usize = 50;
+
+/// CSP do HTML de um e-mail: nada executa, estilos inline e imagens só de `data:` e `https:`,
+/// e só o próprio painel o mostra num `<iframe>`.
+const MAIL_HTML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; \
+     font-src data: https:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox";
 
 /// Uma requisição recente.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -144,10 +152,24 @@ pub(crate) enum View {
     Routes,
     Jobs,
     Migrations,
+    /// Lista de e-mails capturados, ou um deles com `?id=`.
+    Mail,
+    /// O HTML de um e-mail (`?id=`), isolado por CSP para o `<iframe>`.
+    MailHtml,
+    ApiMail,
 }
 
 impl View {
-    pub(crate) const ALL: [Self; 5] = [Self::Page, Self::Requests, Self::Routes, Self::Jobs, Self::Migrations];
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Page,
+        Self::Requests,
+        Self::Routes,
+        Self::Jobs,
+        Self::Migrations,
+        Self::Mail,
+        Self::MailHtml,
+        Self::ApiMail,
+    ];
 
     pub(crate) fn path(self, base: &str) -> String {
         match self {
@@ -156,6 +178,9 @@ impl View {
             Self::Routes => format!("{base}/api/routes"),
             Self::Jobs => format!("{base}/api/jobs"),
             Self::Migrations => format!("{base}/api/migrations"),
+            Self::Mail => format!("{base}/mail"),
+            Self::MailHtml => format!("{base}/mail/html"),
+            Self::ApiMail => format!("{base}/api/mail"),
         }
     }
 }
@@ -180,6 +205,24 @@ struct JobsView {
     failed: Vec<FailedJob>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct MailView {
+    /// `false` sem `.mailer()`.
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<&'static str>,
+    mails: Vec<CapturedMail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// O `id` da query string: `None` sem `id`, `Some(None)` com um `id` que não tem o formato de
+/// um id de e-mail.
+fn mail_id(req: &Request) -> Option<Option<String>> {
+    let id = req.uri().query()?.split('&').find_map(|pair| pair.strip_prefix("id="))?;
+    Some(CapturedMail::is_valid_id(id).then(|| id.to_owned()))
 }
 
 #[derive(Debug, Serialize)]
@@ -227,6 +270,28 @@ impl Panel {
         }
     }
 
+    async fn mails(&self) -> MailView {
+        let Some(outbox) = self.ctx.try_get::<dyn MailOutbox>() else {
+            return MailView { enabled: false, transport: None, mails: Vec::new(), error: None };
+        };
+        let transport = Some(outbox.transport());
+        match tokio::time::timeout(self.timeout, outbox.captured(MAILS_SHOWN)).await {
+            Ok(Ok(mails)) => MailView { enabled: true, transport, mails, error: None },
+            Ok(Err(e)) => MailView { enabled: true, transport, mails: Vec::new(), error: Some(e.to_string()) },
+            Err(_) => MailView {
+                enabled: true,
+                transport,
+                mails: Vec::new(),
+                error: Some(format!("a leitura passou de {}", rors_core::HumanDuration(self.timeout))),
+            },
+        }
+    }
+
+    async fn mail(&self, id: &str) -> Option<CapturedMail> {
+        let outbox = self.ctx.try_get::<dyn MailOutbox>()?;
+        tokio::time::timeout(self.timeout, outbox.captured_mail(id)).await.ok()?.ok()?
+    }
+
     async fn migrations(&self) -> MigrationsView {
         let Some(db) = self.ctx.try_get::<dyn DatabaseAdmin>() else {
             return MigrationsView { enabled: false, migrations: Vec::new(), error: None };
@@ -264,10 +329,122 @@ impl Panel {
             View::Routes => axum::Json(serde_json::json!({ "routes": self.routes })).into_response(),
             View::Jobs => axum::Json(self.jobs().await).into_response(),
             View::Migrations => axum::Json(self.migrations().await).into_response(),
+            View::ApiMail => axum::Json(self.mails().await).into_response(),
+            View::Mail => {
+                let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
+                match mail_id(&req) {
+                    None => Html(self.mail_list_page(nonce.as_deref(), &self.mails().await)).into_response(),
+                    Some(None) => AppError::not_found("E-mail não encontrado.").into_response(),
+                    Some(Some(id)) => match self.mail(&id).await {
+                        Some(mail) => Html(self.mail_page(nonce.as_deref(), &mail)).into_response(),
+                        None => AppError::not_found("E-mail não encontrado.").into_response(),
+                    },
+                }
+            }
+            View::MailHtml => match mail_id(&req).flatten() {
+                Some(id) => match self.mail(&id).await.and_then(|m| m.html) {
+                    Some(html) => {
+                        let mut response = Html(html).into_response();
+                        response.headers_mut().insert(
+                            header::CONTENT_SECURITY_POLICY,
+                            axum::http::HeaderValue::from_static(MAIL_HTML_CSP),
+                        );
+                        response
+                    }
+                    None => AppError::not_found("E-mail sem HTML.").into_response(),
+                },
+                None => AppError::not_found("E-mail não encontrado.").into_response(),
+            },
         };
         // Dados do app e do banco: nunca em cache.
         response.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
         response
+    }
+
+    /// Cabeçalho comum das páginas do painel.
+    fn head(&self, nonce: Option<&str>, title: &str) -> String {
+        let nonce_attr = nonce.map(|n| format!(" nonce=\"{}\"", escape(n))).unwrap_or_default();
+        format!(
+            "<!doctype html>\n<html lang=\"pt-BR\"><head><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+             <title>{title} · {app}</title><style{nonce_attr}>{STYLE}</style></head><body>\
+             <header><h1>{app} <small>{env} · rors {version}</small></h1><nav>\
+             <a href=\"{base}\">Painel</a> <a href=\"{mail}\">E-mails</a></nav></header><main>",
+            title = escape(title),
+            app = escape(&self.app),
+            env = escape(&self.env),
+            version = env!("CARGO_PKG_VERSION"),
+            base = escape(&self.base),
+            mail = escape(&View::Mail.path(&self.base)),
+        )
+    }
+
+    fn mail_list_page(&self, nonce: Option<&str>, view: &MailView) -> String {
+        let mut out = self.head(nonce, "E-mails");
+        let _ = write!(
+            out,
+            "<section><h2>E-mails capturados</h2><p class=\"hint\">Os {MAILS_SHOWN} mais recentes, entregues por \
+             <code>mailer.delivery</code> = <code>file</code> ou <code>memory</code>; nenhum foi enviado de verdade. \
+             JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
+            api = escape(&View::ApiMail.path(&self.base)),
+        );
+        if !view.enabled {
+            out.push_str("<p class=\"empty\">E-mail não configurado (<code>.mailer()</code>).</p>");
+        } else if let Some(error) = &view.error {
+            let _ = write!(out, "<p class=\"error\">Falha ao ler os e-mails: {}</p>", escape(error));
+        } else if view.transport == Some("smtp") {
+            out.push_str("<p class=\"empty\">Com <code>mailer.delivery = \"smtp\"</code> os e-mails são enviados, não capturados.</p>");
+        } else if view.mails.is_empty() {
+            out.push_str("<p class=\"empty\">Nenhum e-mail capturado ainda.</p>");
+        } else {
+            out.push_str("<table><thead><tr><th>Hora (UTC)</th><th>Para</th><th>Assunto</th><th>Formato</th></tr></thead><tbody>");
+            for m in &view.mails {
+                let _ = write!(
+                    out,
+                    "<tr><td>{at}</td><td>{to}</td><td><a href=\"{link}?id={id}\">{subject}</a></td><td>{format}</td></tr>",
+                    at = clock(m.at_ms),
+                    to = escape(&m.to.join(", ")),
+                    link = escape(&View::Mail.path(&self.base)),
+                    id = escape(&m.id),
+                    subject = escape(&m.subject),
+                    format = if m.html.is_some() { "HTML e texto" } else { "texto" },
+                );
+            }
+            out.push_str("</tbody></table>");
+        }
+        out.push_str("</section></main></body></html>\n");
+        out
+    }
+
+    fn mail_page(&self, nonce: Option<&str>, mail: &CapturedMail) -> String {
+        let mut out = self.head(nonce, &mail.subject);
+        let _ = write!(
+            out,
+            "<section><h2>{subject}</h2><table><tbody>\
+             <tr><th>De</th><td>{from}</td></tr><tr><th>Para</th><td>{to}</td></tr>{reply}\
+             <tr><th>Hora (UTC)</th><td>{at}</td></tr><tr><th>Id</th><td><code>{id}</code></td></tr></tbody></table>",
+            subject = escape(&mail.subject),
+            from = escape(&mail.from),
+            to = escape(&mail.to.join(", ")),
+            reply = mail
+                .reply_to
+                .as_deref()
+                .map(|r| format!("<tr><th>Responder a</th><td>{}</td></tr>", escape(r)))
+                .unwrap_or_default(),
+            at = clock(mail.at_ms),
+            id = escape(&mail.id),
+        );
+        if mail.html.is_some() {
+            let _ = write!(
+                out,
+                "<h3>HTML</h3><iframe class=\"mail\" sandbox title=\"HTML do e-mail\" src=\"{src}?id={id}\"></iframe>",
+                src = escape(&View::MailHtml.path(&self.base)),
+                id = escape(&mail.id),
+            );
+        }
+        let _ = write!(out, "<h3>Texto</h3><pre class=\"mail\">{}</pre>", escape(&mail.text));
+        out.push_str("</section></main></body></html>\n");
+        out
     }
 
     fn page(&self, nonce: Option<&str>, jobs: &JobsView, migrations: &MigrationsView) -> String {
@@ -281,12 +458,13 @@ impl Panel {
              <title>{app} · painel rors</title><style{nonce_attr}>{STYLE}</style></head><body>\
              <header><h1>{app} <small>{env} · rors {version}</small></h1><nav>\
              <a href=\"#requisicoes\">Requisições ({nreq})</a> <a href=\"#rotas\">Rotas ({nroutes})</a> \
-             <a href=\"#jobs\">Jobs</a> <a href=\"#migrations\">Migrations</a></nav></header><main>",
+             <a href=\"#jobs\">Jobs</a> <a href=\"#migrations\">Migrations</a> <a href=\"{mail}\">E-mails</a></nav></header><main>",
             app = escape(&self.app),
             env = escape(&self.env),
             version = env!("CARGO_PKG_VERSION"),
             nreq = requests.len(),
             nroutes = self.routes.len(),
+            mail = escape(&View::Mail.path(&self.base)),
         );
 
         let _ = write!(
@@ -472,7 +650,8 @@ main{padding:8px 24px}h2{font-size:16px;margin:24px 0 4px}h3{font-size:14px}\
 table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:4px 8px;border-bottom:1px solid #e5e5e5}\
 th{background:#f0f0f0;font-weight:600}code{font:12px ui-monospace,monospace}\
 .hint{color:#666;margin:0 0 8px}.empty{color:#666;font-style:italic}.error{color:#b00020}\
-details ul{margin:4px 0;padding-left:16px}.n1{color:#b00020}.s2{color:#137333}.s3{color:#1a73e8}.s4{color:#b06000}.s5{color:#b00020;font-weight:600}";
+details ul{margin:4px 0;padding-left:16px}.n1{color:#b00020}iframe.mail{width:100%;height:480px;border:1px solid #ddd;background:#fff}\
+pre.mail{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px}.s2{color:#137333}.s3{color:#1a73e8}.s4{color:#b06000}.s5{color:#b00020;font-weight:600}";
 
 #[cfg(test)]
 mod tests {

@@ -153,3 +153,61 @@ async fn the_path_is_configurable() {
     panel(&app, "/_dev/api/routes", Some(LOOPBACK), None).await.assert_status(StatusCode::OK);
     assert_eq!(panel(&app, "/_rors", Some(LOOPBACK), None).await.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn captured_mails_are_listed_and_shown_with_the_html_isolated() {
+    use rors::mailer::{CtxMailerExt as _, Mail};
+
+    let app = TestApp::new(hello::app());
+    let html = "<h1 style=\"color:red\">Oi</h1><script>alert(1)</script>";
+    let mail = Mail::new("ana@exemplo.com", "Pedido <b>42</b>").with_text("Olá <Ana>").with_html(html);
+    app.ctx().mailer().deliver(&mail).await.expect("entrega em memória");
+
+    let body: Value = panel(&app, "/_rors/api/mail", Some(LOOPBACK), None).await.assert_status(StatusCode::OK).json();
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["transport"], "memory");
+    let captured = &body["mails"][0];
+    assert_eq!(captured["subject"], "Pedido <b>42</b>");
+    assert_eq!(captured["to"], serde_json::json!(["ana@exemplo.com"]));
+    assert_eq!(captured["from"], "Loja Exemplo <nao-responda@loja.exemplo>");
+    let id = captured["id"].as_str().expect("id").to_owned();
+
+    let list = panel(&app, "/_rors/mail", Some(LOOPBACK), None).await.assert_status(StatusCode::OK).text();
+    assert!(list.contains(&format!("/_rors/mail?id={id}")), "{list}");
+    assert!(list.contains("Pedido &lt;b&gt;42&lt;/b&gt;"), "{list}");
+
+    let page = panel(&app, &format!("/_rors/mail?id={id}"), Some(LOOPBACK), None).await.assert_status(StatusCode::OK);
+    let text = page.text();
+    assert!(text.contains("Olá &lt;Ana&gt;"), "o texto escapado: {text}");
+    assert!(!text.contains("<script>"), "o HTML do e-mail não entra na página: {text}");
+    assert!(text.contains(&format!(
+        "<iframe class=\"mail\" sandbox title=\"HTML do e-mail\" src=\"/_rors/mail/html?id={id}\">"
+    )));
+
+    let res =
+        panel(&app, &format!("/_rors/mail/html?id={id}"), Some(LOOPBACK), None).await.assert_status(StatusCode::OK);
+    assert_eq!(res.text(), html, "o HTML original, isolado pela CSP");
+    let csp = res.header("content-security-policy").expect("CSP própria");
+    assert!(csp.starts_with("default-src 'none'"), "{csp}");
+    assert!(csp.contains("sandbox") && csp.contains("frame-ancestors 'self'"), "{csp}");
+    assert!(!csp.contains("script-src"), "nenhum script executa: {csp}");
+}
+
+#[tokio::test]
+async fn unknown_or_malformed_mail_ids_are_404() {
+    let app = TestApp::new(hello::app());
+    for uri in [
+        "/_rors/mail?id=../../etc/passwd",
+        "/_rors/mail?id=0123456789abcdef0123456789abcdef",
+        "/_rors/mail/html",
+        "/_rors/mail/html?id=0123456789abcdef0123456789abcdef",
+    ] {
+        let res = panel(&app, uri, Some(LOOPBACK), None).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    // Sem e-mails, a lista diz isso.
+    let list = panel(&app, "/_rors/mail", Some(LOOPBACK), None).await.assert_status(StatusCode::OK).text();
+    assert!(list.contains("Nenhum e-mail capturado ainda."), "{list}");
+    // E fora do loopback, nem a lista.
+    assert_eq!(panel(&app, "/_rors/api/mail", None, None).await.status, StatusCode::NOT_FOUND);
+}

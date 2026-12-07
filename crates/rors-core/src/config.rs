@@ -1098,7 +1098,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "mailer.delivery",
-        description: "Como os e-mails saem: `auto` (padrão: arquivos `.eml` em `development`, memória em `test` e recusa nos demais ambientes), `file`, `memory` ou `smtp`. Fora de `development` e `test`, só `smtp` é aceito.",
+        description: "Como os e-mails saem: `auto` (padrão: arquivos `.eml` em `development`, cada um com uma cópia `.json` lida pelo painel `/_rors/mail`; memória em `test`; recusa nos demais ambientes), `file`, `memory` ou `smtp`. Fora de `development` e `test`, só `smtp` é aceito.",
         kind: "string",
         reloadable: false,
         sensitive: false,
@@ -1194,7 +1194,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "panel.path",
-        description: "Caminho do painel (padrão `/_rors`). A API em JSON fica em `<path>/api/requests`, `<path>/api/routes` e `<path>/api/jobs`.",
+        description: "Caminho do painel (padrão `/_rors`). Os e-mails capturados ficam em `<path>/mail`. A API em JSON fica em `<path>/api/requests`, `<path>/api/routes`, `<path>/api/jobs`, `<path>/api/migrations` e `<path>/api/mail`.",
         kind: "string (caminho)",
         reloadable: false,
         sensitive: false,
