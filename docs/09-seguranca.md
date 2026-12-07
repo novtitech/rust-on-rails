@@ -32,6 +32,14 @@ Na cadeia de suprimentos: `cargo-audit` (RustSec), `cargo-deny` (licenças, font
 
 APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam credenciais ambientes. Uma action que aceita cookie **e** muda estado sem CSRF gera o erro `RORS-SEC-001`.
 
+> **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** as camadas 1 e 2 estão ligadas por padrão em toda requisição `POST`, `PUT`, `PATCH` e `DELETE`.
+> - Com `Sec-Fetch-Site`, passam só `same-origin` e `none`. Sem ele, `Origin` precisa coincidir com o `Host`. Sem nenhum dos dois, o cliente não é um navegador e a requisição passa.
+> - `Authorization: Bearer` só é isento quando a requisição não traz `Cookie`.
+> - Recusas são `403` com `RORS-SEC-002`.
+> - Exceções ficam em `security.csrf.trusted_origins` e em `[[security.csrf.skip]]`, com `path` e `reason` obrigatórios. Hoje a isenção é por configuração, não por `#[csrf(skip)]`.
+>
+> Planejados: as camadas 3 e 4 (token e cookies, com as sessões) e o `RORS-SEC-001`.
+
 ## 9.4 XSS
 
 | Camada | Mecanismo |
@@ -43,6 +51,13 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 | CSP | **CSP estrita com nonce** + `strict-dynamic`, sem `unsafe-inline`. Violações são reportadas em `/_rors/csp-report` (métricas e alerta) |
 | Trusted Types | `require-trusted-types-for 'script'` opcional (`security.trusted_types = true`) |
 | Uploads | `Content-Type` verificado por magic bytes. SVG servido com `Content-Disposition: attachment` ou sanitizado. Downloads de domínio separado opcional |
+
+> **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** toda resposta, inclusive as de erro, recebe estes cabeçalhos:
+> - `Content-Security-Policy` estrita (`script-src 'nonce-…' 'strict-dynamic'`, sem `unsafe-inline`), com um nonce de 128 bits por requisição, disponível no extrator `rors::CspNonce`;
+> - `X-Content-Type-Options: nosniff`, `Referrer-Policy` e `Cross-Origin-Opener-Policy: same-origin`;
+> - HSTS, fora de `development` e `test`.
+>
+> A política é configurável em `security.headers.csp`. Desligar os cabeçalhos ou a CSP fora de `development` e `test` exige um motivo em `[security.allow_insecure]`, num arquivo versionado (`RORS-SEC-003`). O relatório em `/_rors/csp-report`, Trusted Types, `Permissions-Policy` e COEP são planejados.
 
 ## 9.5 SQL Injection
 

@@ -234,6 +234,8 @@ O desenvolvedor tem a palavra final, inclusive sobre segurança. A regra é: **p
 
 Nenhuma proteção é removida sem que exista uma linha de texto, em um arquivo versionado, explicando por quê.
 
+> **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** fora de `development` e `test`, `security.csrf.enabled = false`, `security.headers.enabled = false` e `security.headers.csp = ""` impedem o boot (`RORS-SEC-003`), a menos que o motivo esteja em `[security.allow_insecure]` (`csrf`, `headers` ou `csp`). O motivo precisa estar num arquivo versionado: um que venha de variável de ambiente é ignorado, com aviso. Um ambiente que o framework não reconhece, como `staging` ou `prod`, segue as regras de produção. Com o motivo, a aplicação sobe e registra um aviso. As isenções de CSRF por path usam `[[security.csrf.skip]]` com `reason` obrigatório (`RORS-SEC-004`). O aviso no build, o log de auditoria e a aprovação por zonas protegidas são planejados.
+
 ## 17.7 Feature flags da aplicação (runtime)
 
 Além de ligar e desligar **módulos do framework**, os projetos precisam ligar e desligar **funcionalidades de negócio** sem deploy. O módulo `rors-flags` é compatível com o padrão **OpenFeature** (CNCF):

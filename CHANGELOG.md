@@ -46,9 +46,29 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
     - `memory_propose` exige o perfil `develop`, cria arquivo novo no diff, grava o autor `agent:<cliente>` e não grava `verified_at`. As `refs` não podem citar arquivos ocultos, chaves ou credenciais;
   - o `AGENTS.md` gerado apresenta a memória do projeto.
 
+- Marco M4.1, proteções HTTP padrão ([ADR 0012](docs/decisoes/0012-protecoes-http-padrao.md)):
+  - nova seção `[security]` (`csrf`, `headers`, `allow_insecure`), com as chaves em `rors config explain`;
+  - CSRF sem estado, ligado por padrão:
+    - `POST`, `PUT`, `PATCH` e `DELETE` de outra origem (`Sec-Fetch-Site` ou, na falta dele, `Origin` x `Host`) recebem `403` `RORS-SEC-002`;
+    - clientes que não são navegadores e `Authorization: Bearer` sem `Cookie` passam;
+    - exceções em `security.csrf.trusted_origins` e `[[security.csrf.skip]]` (com `reason` obrigatório);
+  - cabeçalhos de segurança em toda resposta:
+    - CSP estrita com nonce por requisição (extrator `rors::CspNonce`);
+    - `X-Content-Type-Options`, `Referrer-Policy`, `Cross-Origin-Opener-Policy` e, fora de `development` e `test`, HSTS;
+  - fora de `development` e `test`, desligar CSRF, os cabeçalhos ou a CSP sem motivo em `[security.allow_insecure]` impede o boot (`RORS-SEC-003`):
+    - o motivo precisa estar num arquivo versionado; um que venha de variável de ambiente é ignorado;
+    - uma configuração de `[security]` inválida, em qualquer ambiente, também impede o boot (`RORS-SEC-004`);
+  - `examples/hello`: a página inicial usa o nonce, e `tests/security.rs` cobre o contrato.
+
+### Incompatível
+
+- `[security]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
+- Requisições que mudam estado vindas de outra origem pelo navegador passam a receber `403` (`RORS-SEC-002`), e a CSP padrão bloqueia scripts e estilos inline sem o nonce da requisição.
+
 ### Dependências
 
 - `time` (já usado pelo `rors-record`) passa a ser dependência do `rors-cli`, para o horário da auditoria.
+- `getrandom` 0.4 (já presente pela `uuid`) passa a ser dependência direta do `rors-web`, para o nonce da CSP.
 - `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
 
 ## [0.4.0] - 2026-12-06

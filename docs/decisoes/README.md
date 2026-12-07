@@ -15,3 +15,4 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0009](0009-servidor-mcp-do-projeto.md) | Servidor MCP do projeto (M3.1): `rors mcp` por stdio, documentação embutida, geradores em simulação, perfis `read`/`develop`, auditoria e catálogo de erros | Proposta |
 | [0010](0010-skills-essenciais.md) | Skills essenciais nos projetos gerados (M3.2): cinco skills oficiais embutidas, personalização em `.rors/ai/skills/`, `rors ai sync` e prompts MCP | Proposta |
 | [0011](0011-memoria-versionada.md) | Memória versionada do projeto (M3.3): convenções e armadilhas em `.rors/ai/memory/`, `memory_search` (BM25), `memory_propose` revisado no PR e `rors ai memory check` | Proposta |
+| [0012](0012-protecoes-http-padrao.md) | Proteções HTTP padrão (M4.1): CSRF sem estado por `Sec-Fetch-Site` e `Origin`, cabeçalhos de segurança com CSP por nonce e motivo obrigatório para desligar em produção | Proposta |

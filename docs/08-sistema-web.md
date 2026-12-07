@@ -89,6 +89,8 @@ O middleware é composto por **camadas Tower**. Isso dá compatibilidade com tod
 | 14 | `RateLimit` | Token bucket por IP, usuário, token ou rota | `security.toml` |
 | 15 | `Locale` | Resolve o idioma (`?locale`, usuário, `Accept-Language`) | `i18n.toml` |
 
+> **Estado (M4.1):** a pilha atual, de fora para dentro, é `RequestId`, `Trace`, `Security`, `Timeout` e `Panic`. A camada `Security` reúne a verificação de CSRF por origem (`Csrf` sem estado, ver [ADR 0012](decisoes/0012-protecoes-http-padrao.md)) e os `SecureHeaders`, configurados em `[security]`. As demais camadas da tabela são planejadas.
+
 ### Middleware personalizado
 
 Para 90% dos casos, uma função assíncrona basta, sem implementar `tower::Service` manualmente:
