@@ -8,7 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
-- Marco M6.18, recarga dos certificados do `rors-proxy` sem reiniciar ([ADR 0063](docs/decisoes/0063-recarga-de-certificados-no-proxy.md)): `SIGHUP` (`systemctl reload rors-proxy`) relê o certificado e a chave de cada app com as conferências do início (`RORS-PROXY-001`) e troca todos de uma vez; com erro, os certificados em uso continuam e o log diz o app e o arquivo. A unidade do `rors-proxy unit` ganha `ExecReload`, e a API, `Proxy::cert_reloader()` e `CertReloader`.
+- Marco M6.18, recarga dos certificados do `rors-proxy` sem reiniciar ([ADR 0063](docs/decisoes/0063-recarga-de-certificados-no-proxy.md)): `SIGHUP` (`systemctl reload rors-proxy`) relê o certificado e a chave de cada app com as conferências do início (`RORS-PROXY-001`) e troca todos de uma vez; com erro, os certificados em uso continuam e o log diz o app e o arquivo. A unidade do `rors-proxy unit` ganha `ExecReload`, e a API, `Proxy::cert_reloader()` e `CertReloader`. O `SIGHUP` é tratado desde o início do processo, também sem HTTPS, e nunca encerra o proxy.
 
 - `rors-bench-allocs` ([ADR 0062](docs/decisoes/0062-alocacoes-por-requisicao.md)): alocações e bytes por requisição nas pilhas do `rors-bench` (`axum`, `rors`, `rors-minimo`), contados com o `dhat` como alocador global num binário separado, `--profile` com o perfil por ponto de alocação e teto de alocações acima do Axum puro no teste de fumaça. Linha de base: cerca de 56 alocações por requisição.
 

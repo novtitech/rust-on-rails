@@ -23,6 +23,7 @@ Ferramentas de renovação que já existem, como o `certbot` e o `lego`, gravam 
    - Com qualquer erro, nenhum certificado muda: o proxy continua com os que estavam em uso e registra o erro no log, com o app e o arquivo.
    - Um arquivo pela metade, gravado durante a renovação, não derruba o proxy.
 3. **Unidade systemd:** `ExecReload=/bin/kill -HUP $MAINPID`. `systemctl reload rors-proxy` recarrega, e um gancho de renovação (`certbot --deploy-hook "systemctl reload rors-proxy"`) basta.
+   - O tratador do `SIGHUP` é registrado antes de ler a configuração, e também sem `server.https`, quando só registra que não há o que recarregar. Sem tratador, a ação padrão do `SIGHUP` encerra o processo, e o `Restart=on-failure` do systemd conta esse encerramento como saída limpa: um `systemctl reload` derrubaria o proxy sem volta. A auditoria de segurança deste incremento achou esse caminho, e um teste com o binário de verdade o cobre.
 4. **Só por sinal, não pelo socket de controle.** O socket é do grupo do deploy (ADR 0039), e os certificados são de quem administra o host. O sinal exige ser o usuário do proxy ou o root.
 5. **API:** `Proxy::cert_reloader()` devolve um `CertReloader` (com `reload()`) quando há `server.https`. Os testes e o `main` usam a mesma recarga.
 
@@ -37,7 +38,7 @@ INFO rors_proxy::cli: rors-proxy encerrado
 
 ## Testes
 
-O teste de integração confere três coisas. Antes da recarga, um certificado novo nos arquivos não é servido. Depois da recarga, um cliente que confia só no certificado novo conecta, e o que confia só no antigo não. Uma chave trocada é recusada na recarga, e o proxy continua servindo o certificado em uso. Os clientes do teste desligam a retomada de sessão TLS, para cada conexão validar o certificado servido naquele momento.
+Um teste roda o binário sem HTTPS, manda `SIGHUP` e confere que o processo continua no ar. O teste de integração confere três coisas. Antes da recarga, um certificado novo nos arquivos não é servido. Depois da recarga, um cliente que confia só no certificado novo conecta, e o que confia só no antigo não. Uma chave trocada é recusada na recarga, e o proxy continua servindo o certificado em uso. Os clientes do teste desligam a retomada de sessão TLS, para cada conexão validar o certificado servido naquele momento.
 
 ## Alternativas consideradas
 
