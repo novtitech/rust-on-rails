@@ -53,7 +53,7 @@ rors
 │   ├── create | drop | migrate | rollback [--steps N] | redo | reset | status
 │   ├── seed | setup                   setup = create + migrate + seed (M2.8)
 │   ├── lint                           detecta migrations perigosas
-│   └── console                        psql/mysql/sqlite3/sqlcmd com a URL certa
+│   └── console [--write]              psql ou sqlite3 com a URL do app; só leitura fora de development/test (ADR 0069)
 ├── server (s)                     ambiente de desenvolvimento completo (recompila ao salvar sem fechar a porta: M6.15)
 ├── console (c)                    REPL com a app carregada (experimental)
 ├── routes                         lista as rotas (filtro: -g products)
@@ -756,6 +756,16 @@ $ hello check sql
 ```
 
 O `--json` traz `command` (`"check sql"`), `status` (`ok` ou `failed`), `code`, `database` (URL mascarada), `total`, `failed` e `queries`, com `file`, `line`, `sql` e `error` (`null` quando o banco aceitou) de cada consulta.
+
+### `rors db console`
+
+Disponível desde o [ADR 0069](decisoes/0069-db-console.md). `rors db console [--write] [--env <ambiente>]` (ou `<app> db console`) abre o `psql` ou o `sqlite3` com a conexão de `database.url`, no terminal do usuário. A senha vai em `PGPASSWORD`, nunca na linha de comando. Fora de `development` e `test`, o console abre somente leitura, salvo `--write`; a trava evita engano, não substitui permissões no banco. Sem o cliente no `PATH`, ou com SQLite em memória, a saída é `RORS-DB-025`.
+
+```text
+$ echo "CREATE TABLE x(i int);" | hello --env staging db console
+▸ psql · postgres://rors@127.0.0.1:54329/rors · somente leitura (`--write` para gravar)
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+```
 
 ### Jobs no binário da aplicação
 

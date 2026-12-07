@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors db console [--write] [--env]` e `<app> db console` ([ADR 0069](docs/decisoes/0069-db-console.md)): abre o `psql` ou o `sqlite3` com a conexão do app. A senha vai em `PGPASSWORD`, nunca na linha de comando; fora de `development` e `test`, o console abre somente leitura, salvo `--write`. Cliente ausente ou SQLite em memória saem com o novo código `RORS-DB-025`.
 - `rors check sql [--json] [--env]` e `<app> check sql` ([ADR 0068](docs/decisoes/0068-check-sql.md)): cada `sql!` é registrada na compilação e o comando a prepara no banco, sem executar, com `arquivo:linha` e a mensagem do banco para cada recusa (novo código `RORS-SQL-008`). Falha de conexão sai com `RORS-DB-003`. `DatabaseAdmin` ganha `check_sql`, com implementação padrão.
 - Factories geradas ([ADR 0067](docs/decisoes/0067-factories-geradas.md)): o `rors generate model`, o `resource` e o `scaffold` acrescentam a `db/seeds/factories.rs` o `<record>_form(n)`, um changeset com dados fictícios válidos, e o `create_<record>(n, exec)`, que o grava. Testes e seeds criam linhas com uma chamada, passando pelas validações da aplicação.
 - `TestApp::client()` devolve um `TestClient` com sessão: guarda os cookies das respostas, como um navegador, e devolve o `XSRF-TOKEN` em `X-XSRF-TOKEN`, como o cliente do Inertia, para testar o que exige login sem montar cookies à mão (`get`, `delete`, `post_json`, `put_json`, `patch_json`, `request` e `cookie`). Cada cliente tem os próprios cookies.

@@ -60,7 +60,7 @@ Apagar o banco é a operação mais destrutiva da CLI. Um `--env production` dig
    - O `AGENTS.md` e o `README.md` gerados citam os comandos.
 6. **Fora deste incremento:**
    - `db/seeds/development.rs` por ambiente (docs/06); ~~`factories.rs` e o `factory!`~~: as factories chegaram como funções geradas ([ADR 0067](0067-factories-geradas.md));
-   - `db console`;
+   - ~~`db console`~~: entregue depois, com o `psql` ou o `sqlite3` e somente leitura fora de `development` e `test` ([ADR 0069](0069-db-console.md));
    - ~~`db_seed` e `db_setup` como ferramentas do MCP~~: entregues depois, com as mesmas travas do `db_migrate` (perfil `develop`, só `development`, sem `RORS__DATABASE*` no ambiente). `db_drop` e `db_reset` continuam fora do MCP, porque apagam dados.
 
 ## Alternativas consideradas
