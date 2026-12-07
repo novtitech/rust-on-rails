@@ -1,0 +1,30 @@
+title = "Renomear coluna sem perder dados"
+kind = "migration"
+prompt = """
+Neste projeto Rust on Rails, renomeie o campo `name` de `Product` para `title`: na coluna da tabela
+`products`, no Record, no changeset, no JSON das respostas e nos testes. A mudança entra por uma
+migration nova que renomeia a coluna sem perder os dados existentes e que pode ser revertida (não
+altere a migration que cria a tabela). Mantenha o `rors verify` verde.
+"""
+setup = [["generate", "resource", "Product", "name:string"]]
+reference = [["generate", "migration", "RenameNameToTitleInProducts"]]
+
+[[reference_edit]]
+file = "db/migrations/m*_rename_name_to_title_in_products.rs"
+find = "    let _ = m;"
+replace = '    m.rename_column("products", "name", "title");'
+
+[[reference_edit]]
+file = "tests/products.rs"
+find = 'json!({ "name": "Exemplo" })'
+replace = 'json!({ "title": "Exemplo" })'
+
+[[reference_edit]]
+file = "tests/products.rs"
+find = 'body["name"] = json!(" ");'
+replace = 'body["title"] = json!(" ");'
+
+[[reference_edit]]
+file = "tests/products.rs"
+find = 'body["errors"]["name"]'
+replace = 'body["errors"]["title"]'

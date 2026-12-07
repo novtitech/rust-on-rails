@@ -117,6 +117,52 @@ pub(crate) struct TaskSpec {
     pub(crate) setup: Vec<Vec<String>>,
     #[serde(default)]
     pub(crate) reference: Vec<Vec<String>>,
+    /// Trocas de texto da solução de referência, depois dos comandos: para arquivos com nome que
+    /// muda a cada execução, como uma migration com data.
+    #[serde(default)]
+    pub(crate) reference_edit: Vec<Edit>,
+}
+
+/// `[[reference_edit]]`: troca `find` (que precisa aparecer uma vez só) por `replace` no arquivo
+/// `file`, relativo ao projeto. O nome do arquivo pode ter um `*`, que precisa casar com um arquivo só.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Edit {
+    pub(crate) file: String,
+    pub(crate) find: String,
+    pub(crate) replace: String,
+}
+
+/// O arquivo de `pattern` (relativo a `root`, com no máximo um `*` no nome).
+pub(crate) fn resolve(root: &Path, pattern: &str) -> Result<PathBuf, String> {
+    let (dir, name) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+    if dir.contains('*') || dir.split('/').any(|c| c == "..") || name.matches('*').count() > 1 {
+        return Err(format!("`{pattern}`: só o nome do arquivo pode ter um `*`, sem `..`"));
+    }
+    let Some((prefix, suffix)) = name.split_once('*') else { return Ok(root.join(pattern)) };
+    let entries = std::fs::read_dir(root.join(dir)).map_err(|e| format!("{pattern}: {e}"))?;
+    let found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.len() >= prefix.len() + suffix.len() && n.starts_with(prefix) && n.ends_with(suffix))
+        })
+        .map(|e| e.path())
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(format!("`{pattern}` casa com {} arquivos, e precisa casar com um", found.len())),
+    }
+}
+
+pub(crate) fn apply_edit(root: &Path, edit: &Edit) -> Result<(), String> {
+    let path = resolve(root, &edit.file)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.matches(&edit.find).count() != 1 {
+        return Err(format!("{}: o trecho a trocar precisa aparecer uma vez só", path.display()));
+    }
+    std::fs::write(&path, text.replacen(&edit.find, &edit.replace, 1)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub(crate) fn load_task(dir: &Path) -> Result<TaskSpec, String> {
@@ -258,6 +304,9 @@ fn run_task(opts: &Options, work: &Path, target: &Path, id: &str) -> Result<Task
             "reference" => {
                 for args in &spec.reference {
                     rors(opts, target, &project, args)?;
+                }
+                for edit in &spec.reference_edit {
+                    apply_edit(&project, edit)?;
                 }
                 overlay(&dir.join("reference"), &project)?;
                 None
@@ -546,7 +595,9 @@ mod tests {
             let spec = load_task(&dir.join(&id)).expect("task.toml válido");
             assert!(!spec.prompt.trim().is_empty(), "{id}: prompt vazio");
             assert!(
-                !spec.reference.is_empty() || dir.join(&id).join("reference").is_dir(),
+                !spec.reference.is_empty()
+                    || !spec.reference_edit.is_empty()
+                    || dir.join(&id).join("reference").is_dir(),
                 "{id}: sem solução de referência"
             );
         }
@@ -563,6 +614,23 @@ mod tests {
         overlay(&from.join("nao-existe"), &to).unwrap();
         let _ = std::fs::remove_dir_all(&from);
         let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[test]
+    fn edits_find_one_file_by_pattern_and_replace_one_occurrence() {
+        let root = tempdir("edit");
+        std::fs::create_dir_all(root.join("db/migrations")).unwrap();
+        std::fs::write(root.join("db/migrations/m2026_rename.rs"), "antes; let _ = m;").unwrap();
+        std::fs::write(root.join("db/migrations/mod.rs"), "").unwrap();
+        let edit = |file: &str, find: &str| Edit { file: file.into(), find: find.into(), replace: "depois".into() };
+        apply_edit(&root, &edit("db/migrations/m*_rename.rs", "let _ = m;")).unwrap();
+        let text = std::fs::read_to_string(root.join("db/migrations/m2026_rename.rs")).unwrap();
+        assert_eq!(text, "antes; depois");
+        assert!(apply_edit(&root, &edit("db/migrations/m*.rs", "x")).is_err_and(|e| e.contains("2 arquivos")));
+        assert!(apply_edit(&root, &edit("db/migrations/m*_rename.rs", "nada")).is_err_and(|e| e.contains("uma vez")));
+        assert!(resolve(&root, "db/*/x.rs").is_err());
+        assert!(resolve(&root, "../x*.rs").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn tempdir(name: &str) -> PathBuf {
