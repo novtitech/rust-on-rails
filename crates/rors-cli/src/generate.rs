@@ -198,6 +198,10 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     for (rel, template) in files {
         write_new(dir, rel, &render(template), &mut changes)?;
     }
+    // Skills oficiais e o registro do que foi instalado (para o `rors ai sync` atualizar depois).
+    let (synced, _) = crate::skills::sync(dir, false)?;
+    changes.extend(synced.into_iter().map(|s| Change { action: "create", path: PathBuf::from(s.path) }));
+    changes.push(Change { action: "create", path: PathBuf::from(crate::skills::LOCK_PATH) });
     Ok(changes)
 }
 
@@ -339,7 +343,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 19);
+        assert_eq!(changes.len(), 20 + crate::skills::official().len());
+        assert!(dir.join(crate::skills::LOCK_PATH).is_file());
+        assert!(
+            fs::read_to_string(dir.join(".claude/skills/rors-feature/SKILL.md"))
+                .unwrap()
+                .contains("name: rors-feature")
+        );
         let mcp: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"]["rors"]["args"][0], "mcp");
         assert!(fs::read_to_string(dir.join(".gitignore")).unwrap().contains(".rors/ai/audit.jsonl"));

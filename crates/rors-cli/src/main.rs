@@ -4,6 +4,7 @@ mod data;
 mod generate;
 mod mcp;
 mod process;
+mod skills;
 mod templates;
 mod verify;
 
@@ -78,6 +79,9 @@ enum Cmd {
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["read", "develop"]))]
         profile: Option<String>,
     },
+    /// Recursos para agentes de IA: skills
+    #[command(subcommand)]
+    Ai(AiCmd),
     /// Explica um código de erro `RORS-<ÁREA>-<NNN>`
     Explain {
         /// Código, como RORS-DB-012
@@ -192,6 +196,25 @@ enum ConfigCmd {
     Check {
         #[arg(long)]
         env: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AiCmd {
+    /// Instala as skills (oficiais e de .rors/ai/skills/) em .claude/skills/
+    Sync {
+        /// Substitui também arquivos alterados localmente
+        #[arg(long)]
+        force: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lista as skills efetivas e a origem de cada uma
+    Skills {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -324,7 +347,62 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Doctor => Ok(doctor()),
         Cmd::Mcp { profile } => mcp::run(profile.as_deref()),
         Cmd::Explain { code, json } => cmd_explain(&code, json),
+        Cmd::Ai(AiCmd::Sync { force, json }) => cmd_ai_sync(force, json),
+        Cmd::Ai(AiCmd::Skills { json }) => cmd_ai_skills(json),
     }
+}
+
+fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let (synced, warnings) = skills::sync(&root, force)?;
+    if json {
+        // `partial`: alguma skill instalada foi alterada à mão e ficou desatualizada.
+        let status = if synced.iter().any(|s| s.action == "skipped") { "partial" } else { "ok" };
+        let report = serde_json::json!({ "tool": "ai.sync", "status": status, "skills": synced, "warnings": warnings });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for w in &warnings {
+        eprintln!("⚠ {w}");
+    }
+    for s in &synced {
+        let label = match s.action {
+            "create" => "  create  ",
+            "update" => "  update  ",
+            "skipped" => "  ⚠ mantido",
+            _ => "  ok      ",
+        };
+        println!("{label} {}", s.path);
+    }
+    if synced.iter().any(|s| s.action == "skipped") {
+        println!(
+            "\n  ⚠ Arquivos marcados como mantidos foram editados à mão (diferem do que o sync instalou). Personalize em {}/<nome>/SKILL.md\n    \
+             e rode `rors ai sync --force` para substituí-los.",
+            skills::PROJECT_DIR
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_skills(json: bool) -> Result<ExitCode> {
+    let root = project_root().ok();
+    let (list, warnings) = skills::effective(root.as_deref());
+    if json {
+        let report = serde_json::json!({ "tool": "ai.skills", "status": "ok", "skills": list, "warnings": warnings });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for w in &warnings {
+        eprintln!("⚠ {w}");
+    }
+    for s in &list {
+        let origin = match s.origin {
+            skills::Origin::Framework => "framework",
+            skills::Origin::Project => "projeto",
+        };
+        println!("  {:<22} {:<9} {}", s.name, origin, s.description);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_explain(code: &str, json: bool) -> Result<ExitCode> {

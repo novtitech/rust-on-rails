@@ -21,6 +21,9 @@ use tools::{Env, Profile, ToolError};
 /// Versões do protocolo aceitas, da mais nova para a mais antiga.
 pub(crate) const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// Maior texto aceito em `task` de `prompts/get`.
+const MAX_TASK: usize = 4000;
+
 /// Versão oferecida quando o cliente pede uma desconhecida.
 const LATEST: &str = "2025-11-25";
 
@@ -220,7 +223,8 @@ impl Server {
                 { "uriTemplate": "rors://docs/{id}", "name": "doc", "title": "Documento do RoRs", "mimeType": "text/markdown" }
             ] })),
             "resources/read" => self.read_resource(params),
-            "prompts/list" => Ok(json!({ "prompts": [] })),
+            "prompts/list" => Ok(self.prompt_list()),
+            "prompts/get" => self.prompt_get(params),
             other => Err((METHOD_NOT_FOUND, format!("método `{other}` não suportado"))),
         }
     }
@@ -301,6 +305,47 @@ impl Server {
             "content": [{ "type": "text", "text": text }],
             "structuredContent": value,
             "isError": is_error
+        }))
+    }
+
+    /// Skills efetivas (oficiais e do projeto) como prompts.
+    fn prompt_list(&self) -> Value {
+        let (skills, _) = crate::skills::effective(self.env.root.as_deref());
+        let prompts: Vec<Value> = skills
+            .iter()
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "description": s.description,
+                    "arguments": [{ "name": "task", "description": "A tarefa a realizar (opcional)", "required": false }]
+                })
+            })
+            .collect();
+        json!({ "prompts": prompts })
+    }
+
+    fn prompt_get(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let name = params.get("name").and_then(Value::as_str).ok_or((INVALID_PARAMS, "falta `name`".to_owned()))?;
+        let (skills, _) = crate::skills::effective(self.env.root.as_deref());
+        let skill = skills.iter().find(|s| s.name == name).ok_or_else(|| {
+            let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+            (INVALID_PARAMS, format!("prompt `{name}` não existe; disponíveis: {}", names.join(", ")))
+        })?;
+        let mut text = skill.body().to_owned();
+        match params.pointer("/arguments/task") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(task)) if task.trim().is_empty() => {}
+            Some(Value::String(task)) if task.chars().count() <= MAX_TASK => {
+                text.push_str("\n\n## Tarefa\n\n");
+                text.push_str(task.trim());
+                text.push('\n');
+            }
+            Some(Value::String(_)) => return Err((INVALID_PARAMS, format!("`task` passa de {MAX_TASK} caracteres"))),
+            Some(_) => return Err((INVALID_PARAMS, "`task` precisa ser texto".to_owned())),
+        }
+        Ok(json!({
+            "description": skill.description,
+            "messages": [{ "role": "user", "content": { "type": "text", "text": text } }]
         }))
     }
 
@@ -529,6 +574,32 @@ mod tests {
         );
         assert_eq!(denied["result"]["isError"], true);
         assert_eq!(denied["result"]["structuredContent"]["code"], "RORS-AI-002");
+    }
+
+    #[test]
+    fn skills_are_offered_as_prompts() {
+        let mut s = Server::without_audit(None, Profile::Read);
+        let list = rpc(&mut s, json!({ "jsonrpc": "2.0", "id": 1, "method": "prompts/list" }));
+        let names: Vec<&str> =
+            list["result"]["prompts"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"rors-feature") && names.contains(&"rors-security-review"), "{names:?}");
+        let got = rpc(
+            &mut s,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "prompts/get",
+            "params": { "name": "rors-crud", "arguments": { "task": "cadastro de produtos" } } }),
+        );
+        let text = got["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.starts_with("# Cadastro") && text.ends_with("cadastro de produtos\n"), "{text}");
+        assert!(!text.contains("---\nname:"), "sem o cabeçalho YAML");
+        let missing =
+            rpc(&mut s, json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": { "name": "nada" } }));
+        assert_eq!(missing["error"]["code"], INVALID_PARAMS);
+        let big = rpc(
+            &mut s,
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "prompts/get",
+            "params": { "name": "rors-crud", "arguments": { "task": "x".repeat(MAX_TASK + 1) } } }),
+        );
+        assert_eq!(big["error"]["code"], INVALID_PARAMS);
     }
 
     #[test]

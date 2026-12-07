@@ -1,0 +1,44 @@
+---
+name: rors-crud
+description: Cria um cadastro com banco num projeto Rust on Rails (migration, Record, changeset, actions JSON e testes) com rors generate resource ou model. Use para CRUDs e tabelas novas sem regra de negócio complexa.
+---
+
+# Cadastro (CRUD) no RoRs
+
+## 1. Simule antes de gravar
+
+```bash
+rors generate resource Product name:string:uniq price_cents:integer category:references --dry-run
+```
+
+Pela ferramenta MCP `generate`, a simulação é o padrão (`{"kind": "resource", "name": "Product", "fields": [...]}`) e devolve o conteúdo de cada arquivo. Gravar exige `apply: true` e o perfil `develop`.
+
+- `resource`: migration, Record, changeset, as 5 actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP.
+- `model`: só migration, Record, changeset e teste de persistência (sem rotas).
+- `migration`: só a migration (veja a skill `rors-migration`).
+
+## 2. Campos
+
+`nome:tipo[:modificador…]`. Tipos: `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary`, `references`. Modificadores: `null` (aceita NULL e vira `Option`), `uniq` (único), `index`.
+
+`category:references` cria `category_id`, a chave estrangeira, o índice e o `belongs_to(Category)`. O Record `Category` já precisa existir.
+
+Não crie abstrações (repositórios, serviços) para um CRUD: o Record e o changeset bastam.
+
+## 3. Aplique e confira
+
+```bash
+rors generate resource Product name:string:uniq price_cents:integer
+rors db migrate        # MCP: db_migrate; regenera db/schema.rs
+rors verify
+```
+
+## 4. Ajustes comuns
+
+- **Validação:** no changeset gerado (`#[validate(not_blank, length(max = 255))]`). Valor duplicado em coluna única vira `422` com o erro no campo (`RORS-VAL-001`).
+- **Listagem:** a action `index` pagina com `?page=` e `?per_page=`. Filtros usam o query builder (`Product::query().filter(products::price_cents.gt(0))`).
+- **Rotas públicas:** as actions geradas não têm autorização. Não exponha em produção sem proteção na frente.
+
+## 5. Testes
+
+O teste gerado em `tests/<plural>.rs` cobre o ciclo completo e a validação. Acrescente casos para cada regra que você adicionar, com status e `code` do problem+json.

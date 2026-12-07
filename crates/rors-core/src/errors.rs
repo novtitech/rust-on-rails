@@ -45,6 +45,8 @@ catalog! {
         "Confira o `inputSchema` da ferramenta em `tools/list`; a mensagem indica o campo.";
     "RORS-AI-009", "docs/14-ia-nativa.md", "A auditoria do `rors mcp` está ligada e não pôde ser gravada; a ferramenta com efeito não rodou.",
         "Libere a escrita em `.rors/ai/` (permissões, disco) ou, por decisão humana, desligue com `ai.mcp.audit = false`.";
+    "RORS-AI-011", "docs/14-ia-nativa.md", "Skill do projeto em `.rors/ai/skills/` inválida; ela foi ignorada.",
+        "Use `.rors/ai/skills/<nome>/SKILL.md` com cabeçalho `---` contendo `name: <nome>` (igual à pasta; minúsculas, dígitos e hífens) e `description`, até 64 KiB.";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",

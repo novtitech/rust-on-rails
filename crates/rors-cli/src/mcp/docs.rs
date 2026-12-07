@@ -53,6 +53,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0007-geradores-de-dados",
     "decisoes/0008-schema-e-sql-verificado",
     "decisoes/0009-servidor-mcp-do-projeto",
+    "decisoes/0010-skills-essenciais",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

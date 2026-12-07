@@ -292,6 +292,22 @@ uma API. O perfil padrão é `read`; gravar com geradores e migrar exige
 `[ai.permissions] default = "develop"` no `rors.toml`, decisão humana. Cada chamada fica em
 `.rors/ai/audit.jsonl`.
 
+## Skills
+
+Roteiros para tarefas comuns, em `.claude/skills/<nome>/SKILL.md` e como prompts do `rors mcp`.
+Siga a skill da tarefa antes de começar:
+
+| Tarefa | Skill |
+|--------|-------|
+| Funcionalidade nova | `rors-feature` |
+| Cadastro com banco | `rors-crud` |
+| Mudança de schema | `rors-migration` |
+| Bug ou teste falhando | `rors-debug` |
+| Antes do PR | `rors-security-review` |
+
+Para personalizar, crie `.rors/ai/skills/<nome>/SKILL.md` (mesmo nome substitui a oficial) e rode
+`rors ai sync`.
+
 ## Arquitetura
 
 - **Fatias verticais** em `src/features/<fatia>/`: tudo de uma funcionalidade fica junto.
