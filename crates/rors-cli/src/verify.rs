@@ -116,18 +116,30 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
         let ok = out.status.success();
         failed |= !ok;
         let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let reason = if spec.name == "test" {
+            crate::testcmd::database_url_warning(std::env::var_os("RORS__DATABASE__URL").as_deref())
+        } else {
+            None
+        };
         if !json {
-            if ok {
-                println!("✔ {seconds}s");
-            } else {
-                println!("✗ {seconds}s\n{}\n", tail(&combined, 40));
+            match (ok, reason) {
+                (true, None) => println!("✔ {seconds}s"),
+                (true, Some(r)) => println!("⚠ {seconds}s: {r}"),
+                (false, _) => println!("✗ {seconds}s\n{}\n", tail(&combined, 40)),
+            }
+            if let (false, Some(r)) = (ok, reason) {
+                println!("  ⚠ {r}\n");
             }
         }
         steps.push(Step {
             name: spec.name,
-            status: if ok { "passed" } else { "failed" },
+            status: match (ok, reason) {
+                (false, _) => "failed",
+                (true, Some(_)) => "warning",
+                (true, None) => "passed",
+            },
             seconds,
-            reason: None,
+            reason: reason.map(str::to_owned),
             output: (!ok).then(|| tail(&combined, 60)),
         });
     }

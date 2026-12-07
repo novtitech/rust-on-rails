@@ -132,9 +132,25 @@ struct ReportJson {
 /// Pastas observadas além das do `rors server`.
 const WATCHED: [&str; 1] = ["tests"];
 
+/// Aviso para quando `RORS__DATABASE__URL` está no ambiente. Variável de ambiente vale em todos
+/// os ambientes, `test` inclusive: os testes deixam o banco isolado de `config/test.toml` e
+/// rodam no banco da variável, em geral o de desenvolvimento (ADR 0066, lacuna 5).
+pub(crate) fn database_url_warning(var: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    var.map(|_| {
+        "`RORS__DATABASE__URL` está definida e vale também nos testes, no lugar do banco de \
+         `config/test.toml`. Para a senha do PostgreSQL de desenvolvimento, use `PGPASSWORD` ou \
+         `~/.pgpass`, que só o PostgreSQL lê; para testar de propósito em outro banco, ignore o aviso"
+    })
+}
+
 /// Roda o plano uma vez; com `--watch`, de novo a cada mudança.
 pub(crate) fn run(root: &Path, opts: &Options) -> Result<ExitCode> {
     let runs = plan(root, opts)?;
+    if !opts.json
+        && let Some(warning) = database_url_warning(std::env::var_os("RORS__DATABASE__URL").as_deref())
+    {
+        println!("  ⚠ {warning}\n");
+    }
     if !opts.watch {
         return execute(root, &runs, opts.json);
     }
@@ -271,6 +287,14 @@ mod tests {
         std::fs::write(tmp.path().join("src/features/billing/mod.rs"), "").unwrap();
         let opts = Options { slice: Some("billing".into()), ..Options::default() };
         assert_eq!(args(&plan(tmp.path(), &opts).unwrap()), ["unit [.] test --lib features::billing::"]);
+    }
+
+    #[test]
+    fn a_database_url_in_the_environment_is_flagged_because_it_reaches_the_tests() {
+        assert_eq!(database_url_warning(None), None);
+        let warning = database_url_warning(Some(std::ffi::OsStr::new("postgres://x/y"))).expect("avisa");
+        assert!(warning.contains("RORS__DATABASE__URL") && warning.contains("PGPASSWORD"), "{warning}");
+        assert!(!warning.contains("postgres://x/y"), "o aviso não repete a URL, que pode ter senha");
     }
 
     #[test]

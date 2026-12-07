@@ -184,8 +184,9 @@ url = "sqlite://db/development.sqlite3"
 
 pub const DEVELOPMENT_POSTGRES: &str = r#"
 # PostgreSQL local de desenvolvimento. Fica aqui, e não em rors.toml, para que nenhum outro
-# ambiente herde esta URL: em produção ela vem de RORS__DATABASE__URL. Com senha, defina
-# RORS__DATABASE__URL em vez de escrevê-la aqui.
+# ambiente herde esta URL: em produção ela vem de RORS__DATABASE__URL. Com usuário ou senha,
+# não os escreva aqui: use PGUSER e PGPASSWORD ou o ~/.pgpass, que só o PostgreSQL lê.
+# Evite RORS__DATABASE__URL no shell: ela vale em todos os ambientes, inclusive nos testes.
 [database]
 url = "postgres://localhost/__NAME___development"
 "#;
