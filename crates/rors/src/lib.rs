@@ -22,7 +22,8 @@ pub use rors_macros::{Contract, action, locales, t};
 pub use rors_macros::{migration, schema, sql};
 pub use rors_web::{
     ActionKind, App, AppBuilder, AppError, BootError, BootHookError, CspNonce, FieldErrors, HttpMethod, Json, Page,
-    Path, Query, RequestId, Result, RouteInfo, RouteTable, Session, TypeScriptFile, Validation, run, testing,
+    Path, Query, RequestId, Result, RouteInfo, RouteTable, SeedError, Session, TypeScriptFile, Validation, run,
+    testing,
 };
 
 /// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];

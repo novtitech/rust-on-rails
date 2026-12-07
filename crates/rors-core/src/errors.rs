@@ -131,6 +131,12 @@ catalog! {
         "Carregue a associação para a lista inteira com `.with(tabela::associacao)` (docs/04 §4.9) ou busque os registros de uma vez com `eq_any`. Se a repetição é intencional, aumente `database.n_plus_one_threshold` ou use `database.n_plus_one = \"warn\"`.";
     "RORS-DB-021", "docs/04-camada-de-dados.md", "`db lint`: uma migration tem uma definição que o `db migrate` recusaria (como coluna `NOT NULL` sem valor padrão adicionada a uma tabela) ou um `m.allow(..)` sem motivo.",
         "Siga o \"como corrigir\" do relatório (por exemplo, `.nullable()` ou `.default(..)`) e dê o motivo em cada `m.allow(rors::record::Lint::<Regra>, \"motivo\")`. Os avisos (rename, drop, índice em tabela existente) não falham.";
+    "RORS-DB-022", "docs/04-camada-de-dados.md", "`db drop` ou `db reset` recusado: fora de `development`/`test`, build de release, banco remoto ou `database.allow_drop` gravado em arquivo.",
+        "Confira o `--env` e a `database.url`. Para apagar este banco de propósito, rode o comando uma vez com `RORS__DATABASE__ALLOW_DROP=true` (nunca grave a chave em arquivo).";
+    "RORS-DB-023", "docs/04-camada-de-dados.md", "Não foi possível criar ou apagar o banco (`db create`, `db drop`).",
+        "Confira se a URL aponta para um arquivo (SQLite) ou tem o nome do banco (PostgreSQL), se o usuário pode criar bancos (`CREATEDB`) e se nenhuma conexão está aberta no banco a apagar (pare o `rors server` e o worker).";
+    "RORS-DB-024", "docs/04-camada-de-dados.md", "A função de seeds registrada em `.seeds(..)` devolveu erro (`db seed`, `db setup`, `db reset`).",
+        "Corrija a função de seeds (a mensagem traz o erro dela). O que ela gravou antes do erro continua no banco: escreva seeds idempotentes, que podem rodar de novo.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma ou `i18n.default_locale` sem pasta; a aplicação não sobe.",

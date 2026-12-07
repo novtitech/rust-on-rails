@@ -96,6 +96,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0050-generate-job",
     "decisoes/0051-rors-server-com-reinicio",
     "decisoes/0052-rors-test",
+    "decisoes/0053-ciclo-de-vida-do-banco",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

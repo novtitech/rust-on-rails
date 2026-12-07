@@ -264,16 +264,36 @@ fn pg_transport_problem(url: &str) -> Option<String> {
     use std::str::FromStr as _;
     // URL inválida: o erro com código certo sai de `connect_lazy` logo depois.
     let options = PgConnectOptions::from_str(url).ok()?;
-    let host = options.get_host();
-    let local = options.get_socket().is_some()
-        || host.starts_with('/')
-        || matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    let local = pg_is_local(&options);
     match options.get_ssl_mode() {
         _ if local => None,
         PgSslMode::VerifyCa | PgSslMode::VerifyFull => None,
         mode => Some(format!(
             "conexão PostgreSQL remota com `sslmode={mode:?}` (TLS opcional ou sem verificar o certificado)"
         )),
+    }
+}
+
+/// Conexão por socket Unix ou pelo loopback (`localhost`, `127.0.0.1`, `::1`).
+#[cfg(feature = "postgres")]
+pub(crate) fn pg_is_local(options: &sqlx::postgres::PgConnectOptions) -> bool {
+    let host = options.get_host();
+    options.get_socket().is_some()
+        || host.starts_with('/')
+        || matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
+/// Se o banco da URL está nesta máquina: SQLite sempre; PostgreSQL por socket ou loopback.
+/// URL inválida conta como remota.
+pub(crate) fn is_local(url: &str) -> bool {
+    match Dialect::from_url(url) {
+        Ok(Dialect::Sqlite) => true,
+        #[cfg(feature = "postgres")]
+        Ok(Dialect::Postgres) => {
+            use std::str::FromStr as _;
+            sqlx::postgres::PgConnectOptions::from_str(url).is_ok_and(|o| pg_is_local(&o))
+        }
+        _ => false,
     }
 }
 

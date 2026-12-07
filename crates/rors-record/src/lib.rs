@@ -31,6 +31,7 @@ compile_error!("rors-record precisa de ao menos um dialeto: ative a feature `sql
 mod contract;
 mod db;
 mod error;
+mod lifecycle;
 pub mod migration;
 mod record;
 pub mod schema;
@@ -67,7 +68,8 @@ pub fn install(config: &Config, services: &mut Services) -> Result<(), DbError> 
     let migrator = Migrator::new(db.clone())?;
     tracing::debug!(dialect = %db.dialect(), url = db.masked_url(), "banco configurado");
     services.insert(Arc::new(db));
-    services.insert::<dyn DatabaseAdmin>(Arc::new(Admin { migrator }));
+    let admin = Admin { migrator, section: config.framework().database.clone(), root: config.root().to_path_buf() };
+    services.insert::<dyn DatabaseAdmin>(Arc::new(admin));
     Ok(())
 }
 
@@ -110,6 +112,9 @@ pub mod __private {
 
 struct Admin {
     migrator: Migrator,
+    /// `[database]`, para `db create` e `db drop` (ADR 0053).
+    section: rors_core::config::DatabaseSection,
+    root: std::path::PathBuf,
 }
 
 fn boxed(e: DbError) -> rors_core::admin::AdminError {
@@ -136,6 +141,18 @@ impl DatabaseAdmin for Admin {
 
     fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
         Box::pin(async move { self.migrator.status().await.map_err(boxed) })
+    }
+
+    fn create(&self) -> AdminFuture<'_, bool> {
+        Box::pin(async move { lifecycle::create(&self.section, &self.root).await.map_err(boxed) })
+    }
+
+    fn is_local(&self) -> bool {
+        db::is_local(&self.section.url)
+    }
+
+    fn drop_database(&self) -> AdminFuture<'_, bool> {
+        Box::pin(async move { lifecycle::drop(&self.section, &self.root).await.map_err(boxed) })
     }
 
     fn lint(&self) -> Option<Vec<rors_core::admin::MigrationLint>> {

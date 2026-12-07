@@ -33,6 +33,31 @@ pub trait DatabaseAdmin: Send + Sync {
     /// Estado de todas as migrations conhecidas pelo código ou pelo banco.
     fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>>;
 
+    /// Cria o banco da URL configurada, se ainda não existir (`db create`, ADR 0053).
+    ///
+    /// Devolve `true` se criou e `false` se o banco já existia. A implementação padrão
+    /// responde que a operação não é suportada.
+    fn create(&self) -> AdminFuture<'_, bool> {
+        Box::pin(async { Err("esta camada de dados não cria o banco".into()) })
+    }
+
+    /// Apaga o banco da URL configurada, com todos os dados (`db drop`, ADR 0053).
+    ///
+    /// Devolve `true` se apagou e `false` se o banco não existia. Quem chama confere o
+    /// ambiente antes (`database.allow_drop`). A implementação padrão responde que a operação
+    /// não é suportada.
+    fn drop_database(&self) -> AdminFuture<'_, bool> {
+        Box::pin(async { Err("esta camada de dados não apaga o banco".into()) })
+    }
+
+    /// Se o banco está nesta máquina (arquivo SQLite, PostgreSQL por socket ou loopback).
+    ///
+    /// Sem `database.allow_drop`, `db drop` e `db reset` só apagam banco local. A
+    /// implementação padrão responde `false` (falha fechada).
+    fn is_local(&self) -> bool {
+        false
+    }
+
     /// Conteúdo de `db/schema.rs` lido do banco atual (ADR 0008).
     ///
     /// A implementação padrão responde que a operação não é suportada.

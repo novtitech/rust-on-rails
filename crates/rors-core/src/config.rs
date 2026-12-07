@@ -725,6 +725,9 @@ pub struct DatabaseSection {
     /// Regenera `db/schema.rs` depois de `db migrate` e `db rollback` em `development`, quando
     /// o projeto tem `db/migrations/` (ADR 0008).
     pub dump_schema: bool,
+    /// Permite `db drop` e `db reset` em qualquer ambiente (ADR 0053). **Destrutivo:** só vale
+    /// por variável de ambiente.
+    pub allow_drop: bool,
     pub pool: PoolSection,
     /// Detector de N+1 nas requisições (ADR 0036).
     pub n_plus_one: NPlusOneMode,
@@ -767,6 +770,7 @@ impl Default for DatabaseSection {
             url: String::new(),
             allow_insecure_tls: false,
             dump_schema: true,
+            allow_drop: false,
             pool: PoolSection::default(),
             n_plus_one: NPlusOneMode::Auto,
             n_plus_one_threshold: 5,
@@ -791,6 +795,7 @@ impl fmt::Debug for DatabaseSection {
         f.debug_struct("DatabaseSection")
             .field("url", &self.masked_url())
             .field("allow_insecure_tls", &self.allow_insecure_tls)
+            .field("allow_drop", &self.allow_drop)
             .field("dump_schema", &self.dump_schema)
             .field("pool", &self.pool)
             .field("n_plus_one", &self.n_plus_one)
@@ -1359,6 +1364,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "database.dump_schema",
         description: "Regenera `db/schema.rs` a partir do banco depois de `db migrate` e `db rollback` no ambiente `development`, quando o projeto tem `db/migrations/` (código-fonte presente). O arquivo é lido por `sql!` na compilação. `false` desliga; `db schema` continua disponível.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.allow_drop",
+        description: "Permite `db drop` e `db reset`, que apagam o banco inteiro, em qualquer ambiente. Desligado (padrão), esses comandos só rodam em `development` e `test`, num build de depuração e com o banco nesta máquina (SQLite, ou PostgreSQL por socket ou loopback); nos demais casos falham com `RORS-DB-022`. **Destrutivo:** só vale por variável de ambiente, numa execução pontual (`RORS__DATABASE__ALLOW_DROP=true`); gravada em arquivo, é recusada.",
         kind: "boolean",
         reloadable: false,
         sensitive: false,
@@ -2538,6 +2551,14 @@ mod tests {
         assert!(!loader(&dir).load().unwrap().framework().database.dump_schema);
         let cfg = loader(&dir).env_vars([("RORS__DATABASE__DUMP_SCHEMA", "true")]).load().unwrap();
         assert!(cfg.framework().database.dump_schema);
+    }
+
+    #[test]
+    fn drop_outside_development_is_off_by_default_and_can_be_allowed() {
+        let dir = project(&[]);
+        assert!(!loader(&dir).load().unwrap().framework().database.allow_drop);
+        let cfg = loader(&dir).env_vars([("RORS__DATABASE__ALLOW_DROP", "true")]).load().unwrap();
+        assert!(cfg.framework().database.allow_drop);
     }
 
     #[test]

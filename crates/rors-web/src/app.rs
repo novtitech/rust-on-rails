@@ -198,6 +198,26 @@ impl AppBuilder {
         self
     }
 
+    /// Registra os seeds da aplicação: a função que grava os dados iniciais em `db seed`,
+    /// `db setup` e `db reset` (ADR 0053).
+    ///
+    /// A função recebe o [`Ctx`] já montado (`ctx.db()`) e deve ser idempotente: rodar duas
+    /// vezes não duplica dados. Registrar de novo substitui a anterior.
+    ///
+    /// ```ignore
+    /// pub async fn run(ctx: rors::Ctx) -> Result<(), rors::SeedError> { /* ... */ Ok(()) }
+    /// App::builder().database().seeds(run)
+    /// ```
+    pub fn seeds<F, Fut, E>(mut self, seed: F) -> Self
+    where
+        F: Fn(Ctx) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), E>> + Send + 'static,
+        E: Into<crate::seeds::SeedError>,
+    {
+        self.services.insert(Arc::new(crate::seeds::Seeds::new(seed)));
+        self
+    }
+
     /// Escape hatch: rotas Axum adicionais, fora da convenção `#[action]`.
     pub fn routes(mut self, f: impl FnOnce(Router<Ctx>) -> Router<Ctx> + Send + 'static) -> Self {
         self.routes.push(Box::new(f));
@@ -642,8 +662,14 @@ Comandos:
                             mostra a configuração efetiva e de onde veio cada valor
   config explain <chave>    documentação de uma chave
   config check              valida configuração, serviços, rotas e a conexão com o banco
+  db create                 cria o banco da URL, se não existir
+  db drop                   apaga o banco (development/test, build de depuração, banco local)
   db migrate                aplica as migrations pendentes
   db rollback [--steps N]   desfaz as N últimas migrations (padrão: 1)
+  db redo [--steps N]       desfaz e aplica de novo as N últimas migrations
+  db seed                   grava os dados iniciais (`.seeds(..)` em App::builder())
+  db setup                  create + migrate + seed
+  db reset                  drop + setup
   db status [--json]        estado de cada migration
   db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
   db lint [--json]          riscos das migrations para o deploy, sem consultar o banco
@@ -669,7 +695,7 @@ pub(crate) struct Cli {
     pub(crate) json: bool,
     origin: bool,
     pub(crate) check: bool,
-    steps: Option<u32>,
+    pub(crate) steps: Option<u32>,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
@@ -728,10 +754,13 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
         "rollback" => (admin.rollback(cli.steps.unwrap_or(1)).await, "desfeita"),
         "status" => (admin.status().await, ""),
         "schema" => return run_db_schema(app, admin.as_ref(), cli).await,
+        "create" | "drop" | "seed" | "setup" | "reset" | "redo" => {
+            return crate::db_lifecycle::run(app, admin.as_ref(), action, cli).await;
+        }
         "lint" => return run_db_lint(admin.as_ref(), cli.json),
         other => {
             eprintln!(
-                "subcomando desconhecido `db {other}`; use `db migrate`, `db rollback`, `db status`, `db schema` ou `db lint`
+                "subcomando desconhecido `db {other}`; use `db create`, `db drop`, `db migrate`, `db rollback`, `db redo`, `db seed`, `db setup`, `db reset`, `db status`, `db schema` ou `db lint`
 
 {HELP}"
             );
@@ -795,18 +824,18 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
 }
 
 /// Caminho de `db/schema.rs`, relativo à raiz do projeto.
-const SCHEMA_PATH: &str = "db/schema.rs";
+pub(crate) const SCHEMA_PATH: &str = "db/schema.rs";
 
 /// Resultado de gravar `db/schema.rs`.
 #[derive(Debug, PartialEq, Eq)]
-enum SchemaFile {
+pub(crate) enum SchemaFile {
     Written,
     Unchanged,
 }
 
 /// As migrations já foram aplicadas ou desfeitas: uma falha ao regravar `db/schema.rs` é
 /// aviso, não falha do comando (um pipeline de deploy não deve repetir nem desfazer a migração).
-fn schema_exit(result: Result<Option<SchemaFile>, String>) -> ExitCode {
+pub(crate) fn schema_exit(result: Result<Option<SchemaFile>, String>) -> ExitCode {
     if let Err(e) = result {
         eprintln!("⚠ {e} (as migrations foram aplicadas; rode `db schema` para tentar de novo)");
     }
@@ -816,7 +845,7 @@ fn schema_exit(result: Result<Option<SchemaFile>, String>) -> ExitCode {
 /// Regenera `db/schema.rs` depois de `migrate`/`rollback` só no ambiente `development`, com
 /// `database.dump_schema` ligado e o código-fonte presente (`db/migrations/`). Migrar staging
 /// ou produção, mesmo a partir de um checkout, nunca sobrescreve o arquivo versionado.
-async fn auto_dump_schema(app: &App, admin: &dyn DatabaseAdmin) -> Result<Option<SchemaFile>, String> {
+pub(crate) async fn auto_dump_schema(app: &App, admin: &dyn DatabaseAdmin) -> Result<Option<SchemaFile>, String> {
     let config = app.ctx().config();
     let root = config.root().to_path_buf();
     if config.env() != "development"

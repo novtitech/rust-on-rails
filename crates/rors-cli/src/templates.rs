@@ -107,6 +107,10 @@ mod migrations;
 #[path = "../db/schema.rs"]
 pub mod schema;
 
+/// Dados iniciais (`rors db seed`, `rors db setup`, `rors db reset`).
+#[path = "../db/seeds/mod.rs"]
+pub mod seeds;
+
 pub mod features;
 
 use rors::i18n::I18nExt as _;
@@ -129,6 +133,7 @@ pub fn app() -> rors::AppBuilder {
         .root(rors::project_root!())
         .settings::<Settings>()
         .database()
+        .seeds(seeds::run)
         .i18n(rors::locales!())
 }
 "#;
@@ -138,6 +143,24 @@ pub const MIGRATIONS_MOD_RS: &str = r#"//! Migrations de schema, embutidas no bi
 //! Cada arquivo é `m<AAAAMMDDhhmmss>_<nome>.rs` (o `m` torna o nome um módulo Rust válido),
 //! declarado abaixo, e registra uma função com `#[migration("AAAAMMDDhhmmss_nome")]`. Crie com
 //! `rors generate migration <Nome>`: um arquivo não declarado aqui não entra no binário.
+"#;
+
+/// `db/seeds/mod.rs`: a função de seeds registrada em `.seeds(seeds::run)` (ADR 0053).
+pub const SEEDS_MOD_RS: &str = r#"//! Seeds: dados iniciais gravados por `rors db seed`, `rors db setup` e `rors db reset`.
+//!
+//! Escreva seeds idempotentes: confira se o dado já existe antes de criar, porque `db setup`
+//! e `db seed` podem rodar de novo no mesmo banco. Dados de exemplo são fictícios.
+
+/// Grava os dados iniciais com `ctx.db()` e os Records das fatias.
+///
+/// # Errors
+///
+/// Um erro interrompe o `db seed` (`RORS-DB-024`); o que já foi gravado continua no banco.
+pub async fn run(ctx: rors::Ctx) -> Result<(), rors::SeedError> {
+    // Ex.: if !Category::query().filter(categories::slug.eq("livros")).exists(&ctx.db()).await? { ... }
+    let _ = ctx;
+    Ok(())
+}
 "#;
 
 /// `db/schema.rs` inicial (banco sem tabelas), igual ao que `db schema` gera.
@@ -388,7 +411,8 @@ __FRONTEND__
 "#;
 
 /// Linhas de banco da tabela de comandos do `AGENTS.md` gerado.
-pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`rors db status`, `rors db rollback`) |
+pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`rors db status`, `rors db rollback`, `rors db redo`) |
+| Preparar o banco do zero | `rors db setup` (create + migrate + seed); `rors db reset` apaga e refaz (só em development e test). Dados iniciais em `db/seeds/mod.rs`, idempotentes |
 | Nova migration | `rors generate migration CreateProducts name:string` (ou `AddSkuToProducts sku:string:null`) |
 | Novo Record (tabela, changeset e teste) | `rors generate model Product name:string price_cents:integer` |
 | Recurso JSON completo (Record, 5 actions e teste HTTP) | `rors generate resource Product name:string price_cents:integer` |
@@ -405,7 +429,8 @@ pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`ror
 ";
 
 /// Linhas de banco do `README.md` gerado.
-pub const README_DB_LINES: &str = "rors db migrate      # aplica as migrations de db/migrations
+pub const README_DB_LINES: &str = "rors db setup        # cria o banco, aplica as migrations e grava os seeds
+rors db migrate      # aplica as migrations de db/migrations
 rors g resource Product name:string price_cents:integer   # tabela, Record, actions e testes
 # produção: defina RORS_ENV=production e RORS__DATABASE__URL (sem RORS_ENV, roda em development)
 ";

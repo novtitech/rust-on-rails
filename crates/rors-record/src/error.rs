@@ -135,6 +135,10 @@ pub enum DbError {
     /// `db/schema.rs` diverge do banco ou de um Record.
     #[error("[RORS-DB-019] {0}")]
     SchemaMismatch(String),
+
+    /// `db create` ou `db drop` não conseguiu criar ou apagar o banco (ADR 0053).
+    #[error("[RORS-DB-023] {0}")]
+    Lifecycle(String),
 }
 
 impl DbError {

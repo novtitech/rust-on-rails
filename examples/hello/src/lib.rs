@@ -11,6 +11,10 @@ mod migrations;
 #[path = "../db/schema.rs"]
 pub mod schema;
 
+/// Dados iniciais (`hello db seed`, `db setup`, `db reset`).
+#[path = "../db/seeds/mod.rs"]
+pub mod seeds;
+
 pub mod features;
 pub mod infra;
 pub mod shared;
@@ -44,6 +48,7 @@ pub fn app() -> rors::AppBuilder {
         .root(rors::project_root!())
         .settings::<Settings>()
         .database()
+        .seeds(seeds::run)
         .passwords()
         .jobs()
         .mailer()

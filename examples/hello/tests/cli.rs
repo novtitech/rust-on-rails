@@ -1,7 +1,13 @@
 //! Contrato da linha de comando do binário da aplicação (`hello db ...`, `hello config ...`),
 //! executando o binário de verdade.
 
-#![expect(clippy::expect_used, reason = "auxiliares de teste: falhar cedo é a asserção")]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "auxiliares de teste: falhar cedo é a asserção"
+)]
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -296,4 +302,168 @@ fn jobs_schedules_lists_the_cron_jobs_and_the_scheduler_keeps_running() {
     let report: Value =
         serde_json::from_slice(&hello(&url, &["jobs", "schedules", "--json"]).stdout).expect("schedules --json");
     assert!(report[0]["last_run_at_ms"].as_i64().is_some(), "{report}");
+}
+
+/// Executa com variáveis extras (além das de [`hello`]).
+fn hello_with(url: &str, env: &[(&str, &str)], args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.env("RORS__DATABASE__URL", url)
+        .env("RORS__DATABASE__POOL__ACQUIRE_TIMEOUT", "2s")
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
+        // Fora de development/test, o mailer exige SMTP (nada é enviado aqui).
+        .env("RORS__MAILER__DELIVERY", "smtp")
+        .env("RORS__MAILER__SMTP__HOST", "smtp.example.com")
+        .envs(env.iter().copied())
+        .args(args)
+        .output()
+        .expect("o binário do exemplo executa")
+}
+
+fn json(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}{}", stdout(out), stderr(out)))
+}
+
+/// `step` de cada passo do relatório `--json`, com o valor que ele informa.
+fn steps(report: &Value) -> Vec<String> {
+    report["steps"]
+        .as_array()
+        .expect("steps é uma lista")
+        .iter()
+        .map(|s| {
+            let detail = match s["step"].as_str() {
+                Some("create") => s["created"].to_string(),
+                Some("drop") => s["dropped"].to_string(),
+                Some("seed") => s["seeded"].to_string(),
+                _ => s["migrations"].as_array().map_or(0, Vec::len).to_string(),
+            };
+            format!("{}={detail}", s["step"].as_str().unwrap_or_default())
+        })
+        .collect()
+}
+
+#[test]
+fn db_setup_creates_migrates_and_seeds_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("nested/app.sqlite3").display());
+    let file = dir.path().join("nested/app.sqlite3");
+
+    let out = hello(&url, &["db", "setup", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report = json(&out);
+    assert_eq!(report["command"], "setup");
+    assert_eq!(steps(&report), ["create=true", "migrate=8", "seed=true"], "{report}");
+    assert!(file.is_file(), "o arquivo do banco foi criado");
+
+    let out = hello(&url, &["db", "setup", "--json"]);
+    assert_eq!(steps(&json(&out)), ["create=false", "migrate=0", "seed=true"]);
+
+    let out = hello(&url, &["db", "seed"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("▸ seeds gravados"), "{}", stdout(&out));
+    assert_eq!(categories(&url), ["jogos", "livros", "musica"], "seeds idempotentes: nada duplicado");
+}
+
+/// Slugs das categorias gravadas no banco `url`, em ordem.
+fn categories(url: &str) -> Vec<String> {
+    let runtime = rors::tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let app = rors::testing::TestApp::new(hello::app().set("database.url", url));
+        let page: Value = app.get("/categories").await.json();
+        let mut slugs: Vec<String> = page["items"]
+            .as_array()
+            .expect("lista paginada")
+            .iter()
+            .map(|c| c["slug"].as_str().unwrap().to_owned())
+            .collect();
+        slugs.sort();
+        slugs
+    })
+}
+
+#[test]
+fn db_reset_drops_and_recreates_and_redo_reapplies_the_last_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    assert!(hello(&url, &["db", "setup"]).status.success());
+
+    let out = hello(&url, &["db", "reset"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    for line in
+        ["▸ banco apagado", "▸ banco criado", "▸ aplicada 20261205120000_create_products", "✔ db reset concluído"]
+    {
+        assert!(text.contains(line), "falta `{line}`: {text}");
+    }
+
+    let out = hello(&url, &["db", "redo", "--steps", "2", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(steps(&json(&out)), ["rollback=2", "migrate=2"]);
+
+    let out = hello(&url, &["db", "drop", "--json"]);
+    assert_eq!(steps(&json(&out)), ["drop=true"]);
+    assert!(!dir.path().join("cli.sqlite3").exists());
+    assert_eq!(steps(&json(&hello(&url, &["db", "drop", "--json"]))), ["drop=false"]);
+}
+
+#[test]
+fn db_drop_and_reset_are_refused_outside_development_and_test() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    assert!(hello(&url, &["db", "create"]).status.success());
+    let file = dir.path().join("cli.sqlite3");
+    assert!(file.is_file());
+
+    for action in ["drop", "reset"] {
+        let out = hello_with(&url, &[], &["--env", "staging", "db", action]);
+        assert_eq!(out.status.code(), Some(1), "{action}: {}", stdout(&out));
+        assert!(stderr(&out).contains("RORS-DB-022"), "{}", stderr(&out));
+        assert!(file.is_file(), "`db {action}` recusado não apaga nada");
+    }
+
+    let out = hello_with(&url, &[("RORS__DATABASE__ALLOW_DROP", "true")], &["--env", "staging", "db", "drop"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!file.exists(), "com `database.allow_drop`, apaga");
+}
+
+#[test]
+fn db_create_refuses_an_in_memory_database() {
+    let out = hello("sqlite::memory:", &["db", "create"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("RORS-DB-023"), "{}", stderr(&out));
+}
+
+/// Com `RORS_TEST_POSTGRES_URL`, cria e apaga um banco de verdade no PostgreSQL.
+#[test]
+fn db_lifecycle_on_postgres() {
+    let Some(base) = std::env::var("RORS_TEST_POSTGRES_URL").ok().filter(|u| !u.is_empty()) else {
+        return;
+    };
+    let (server, _) = base.rsplit_once('/').expect("URL com o nome do banco");
+    let url = format!("{server}/rors_lifecycle_{}", std::process::id());
+
+    let out = hello(&url, &["db", "setup", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(steps(&json(&out)), ["create=true", "migrate=8", "seed=true"]);
+    assert_eq!(steps(&json(&hello(&url, &["db", "create", "--json"]))), ["create=false"]);
+    assert_eq!(categories(&url), ["jogos", "livros", "musica"]);
+
+    let out = hello(&url, &["db", "reset", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(steps(&json(&out)), ["drop=true", "create=true", "migrate=8", "seed=true"]);
+    assert_eq!(steps(&json(&hello(&url, &["db", "drop", "--json"]))), ["drop=true"]);
+    assert_eq!(steps(&json(&hello(&url, &["db", "drop", "--json"]))), ["drop=false"]);
+}
+
+#[test]
+fn db_drop_refuses_a_remote_database_even_in_test() {
+    let out = hello("postgres://app:s3nh4@db.example.com/loja", &["db", "reset"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("RORS-DB-022") && err.contains("não está nesta máquina"), "{err}");
+    assert!(!err.contains("s3nh4") && !stdout(&out).contains("s3nh4"), "a senha nunca aparece");
 }

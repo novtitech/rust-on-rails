@@ -434,6 +434,51 @@ enum DbCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Cria o banco da URL, se não existir
+    Create {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Apaga o banco (development/test, build de depuração e banco local; ou RORS__DATABASE__ALLOW_DROP=true)
+    Drop {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Grava os dados iniciais (`.seeds(..)` em App::builder())
+    Seed {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// create + migrate + seed
+    Setup {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// drop + setup (mesmas condições do `db drop`)
+    Reset {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Desfaz e aplica de novo as últimas migrations
+    Redo {
+        /// Quantas migrations refazer
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        steps: u32,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Regenera db/schema.rs a partir do banco (lido por `sql!` na compilação)
     Schema {
         /// Só confere se o arquivo está em dia (falha com RORS-DB-019 se não estiver)
@@ -556,6 +601,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     }
                     a
                 }
+                DbCmd::Create { json, env } => lifecycle_args("create", None, json, env),
+                DbCmd::Drop { json, env } => lifecycle_args("drop", None, json, env),
+                DbCmd::Seed { json, env } => lifecycle_args("seed", None, json, env),
+                DbCmd::Setup { json, env } => lifecycle_args("setup", None, json, env),
+                DbCmd::Reset { json, env } => lifecycle_args("reset", None, json, env),
+                DbCmd::Redo { steps, json, env } => lifecycle_args("redo", Some(steps), json, env),
                 DbCmd::Schema { check, json, env } => {
                     let mut a = vec!["db".to_owned(), "schema".to_owned()];
                     if check {
@@ -697,6 +748,20 @@ fn cmd_explain(code: &str, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Argumentos de `db create | drop | seed | setup | reset | redo` para o binário (ADR 0053).
+fn lifecycle_args(action: &str, steps: Option<u32>, json: bool, env: Option<String>) -> Vec<String> {
+    let mut a = vec!["db".to_owned(), action.to_owned()];
+    if let Some(n) = steps {
+        a.push("--steps".into());
+        a.push(n.to_string());
+    }
+    if json {
+        a.push("--json".into());
+    }
+    push_opt(&mut a, "--env", env);
+    a
+}
+
 fn push_opt(args: &mut Vec<String>, flag: &str, value: Option<String>) {
     if let Some(v) = value {
         args.push(flag.to_owned());
@@ -768,9 +833,9 @@ fn cmd_new(
     let krate = heck::ToSnakeCase::to_snake_case(name);
     let migrate = match database {
         generate::Database::None => String::new(),
-        generate::Database::Sqlite => "\n      rors db migrate".to_owned(),
+        generate::Database::Sqlite => "\n      rors db setup".to_owned(),
         generate::Database::Postgres => {
-            format!("\n      createdb {krate}_development   # ou defina RORS__DATABASE__URL\n      rors db migrate")
+            format!("\n      rors db setup   # cria {krate}_development (ou defina RORS__DATABASE__URL)")
         }
     };
     let web =

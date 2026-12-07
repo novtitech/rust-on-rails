@@ -205,6 +205,7 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     ];
     if opts.database != Database::None {
         files.push(("db/migrations/mod.rs", t::MIGRATIONS_MOD_RS));
+        files.push(("db/seeds/mod.rs", t::SEEDS_MOD_RS));
     }
     let schema_rs =
         t::SCHEMA_RS.replace("__DIALECT__", if opts.database == Database::Postgres { "postgres" } else { "sqlite" });
@@ -461,8 +462,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 37 + crate::skills::official().len());
+        assert_eq!(changes.len(), 38 + crate::skills::official().len());
         assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".i18n(rors::locales!())"));
+        assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".seeds(seeds::run)"));
+        assert!(fs::read_to_string(dir.join("db/seeds/mod.rs")).unwrap().contains("pub async fn run(ctx: rors::Ctx)"));
         assert!(fs::read_to_string(dir.join("config/locales/en/app.ftl")).unwrap().contains("home-running ="));
         assert!(fs::read_to_string(dir.join("build.rs")).unwrap().contains("rerun-if-changed=config/locales"));
         assert!(dir.join(crate::skills::LOCK_PATH).is_file());
