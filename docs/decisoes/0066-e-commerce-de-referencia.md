@@ -82,7 +82,7 @@ Decisões conscientes:
 
 | # | Lacuna | Destino |
 |---|--------|---------|
-| 1 | `rors g migration AddAdminToUsers admin:boolean` cria a coluna, mas não acrescenta o campo ao Record `User`. O campo foi escrito à mão | A decidir: o gerador pode acrescentar o campo ao Record da tabela quando o encontrar |
+| 1 | `rors g migration AddAdminToUsers admin:boolean` cria a coluna, mas não acrescenta o campo ao Record `User`. O campo foi escrito à mão | Corrigido no framework: `AddXToY` acrescenta os campos ao Record da tabela, antes de `created_at`, e avisa sobre referências e o changeset |
 | 2 | O `TestApp` não guardava cookies. O `rors g auth` gera um `Browser` próprio em `tests/accounts.rs`, e cada arquivo de teste que exige login teria de copiá-lo | Corrigido no framework: `TestApp::client()`, e o `tests/accounts.rs` gerado pelo `rors g auth` passou a usá-lo |
 | 3 | Num projeto com `rors g auth`, o `scaffold` ainda gera a policy de desenvolvimento local (`manage_x(ctx)`) e testes que escrevem sem login. Foi preciso reescrever a policy para receber o `User` e fazer os testes logarem como administrador | Corrigido no framework: com a fatia `accounts`, o `scaffold` e o `api` geram as escritas com `current_user` (`401` sem login), a policy `manage_x(ctx, user)` (ainda pendente) e testes com cliente logado. O exemplo mantém o código de quando foi gerado |
 | 4 | O corpo JSON é lido pelo extrator antes do `authorize!`. Um cliente sem permissão que manda um corpo incompleto recebe `422`, com o nome do campo que falta, e não `403` | A decidir: autorizar antes de ler o corpo exige outra forma de declarar a policy na action |

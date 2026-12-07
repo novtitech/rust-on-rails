@@ -465,7 +465,7 @@ No `scaffold`, as leituras também são públicas, mas as escritas passam pela p
 | Nome | Corpo |
 |------|-------|
 | `CreateProducts campos…` | `create_table` com os campos e `timestamps` |
-| `AddSkuToProducts sku:string:null` | `alter_table`; todo campo precisa de `:null` ou de `default=<valor>` (as linhas que já existem precisam de um valor); `uniq` vira `add_unique_index` |
+| `AddSkuToProducts sku:string:null` | `alter_table`; todo campo precisa de `:null` ou de `default=<valor>` (as linhas que já existem precisam de um valor); `uniq` vira `add_unique_index`. O Record da tabela (`#[record(table = "products")]` em `src/features/*/records.rs`) ganha os campos novos antes de `created_at`; referências, campos que já existem e o changeset ficam para quem gerou, com aviso |
 | `RemoveSkuFromProducts sku` | `drop_column` (irreversível) |
 | `AddIndexToProducts name slug:uniq` | `add_index`, ou `add_unique_index` com algum `:uniq` |
 | outro | migration vazia, com um comentário que indica a DSL |

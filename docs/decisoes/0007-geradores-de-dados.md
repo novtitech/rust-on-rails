@@ -62,7 +62,7 @@ Dois fatos limitam o que dá para gerar agora:
    | Nome | Corpo |
    |------|-------|
    | `CreateProducts campos…` | `create_table("products")` com os campos e `timestamps` |
-   | `AddSkuToProducts campos…` | `alter_table` com os campos. Todos precisam de `:null` ou de `default=<valor>`: as linhas que já existem precisam de um valor. `uniq` vira `add_unique_index`, porque o SQLite não adiciona coluna `UNIQUE` |
+   | `AddSkuToProducts campos…` | `alter_table` com os campos. Todos precisam de `:null` ou de `default=<valor>`: as linhas que já existem precisam de um valor. `uniq` vira `add_unique_index`, porque o SQLite não adiciona coluna `UNIQUE`. O Record da tabela (`#[record(table = "products")]` em `src/features/*/records.rs`) ganha os campos novos antes de `created_at`; referências, campos que já existem e o changeset ficam para quem gerou, com aviso ([ADR 0066](0066-e-commerce-de-referencia.md), lacuna 1) |
    | `RemoveSkuFromProducts sku…` | `drop_column` de cada campo (irreversível, como na DSL) |
    | `AddIndexToProducts colunas…` | `add_index`, ou `add_unique_index` com `:uniq` |
    | outro | migration vazia, com um comentário que indica a DSL |
