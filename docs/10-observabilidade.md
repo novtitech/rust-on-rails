@@ -62,6 +62,14 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 | IA | `gen_ai.client.token.usage`, `gen_ai.client.operation.duration`, custo estimado por modelo | Custo |
 | Negócio | `#[metric]` em eventos de domínio: `orders_placed_total{payment_method}` | Personalizado |
 
+> **Estado (M6.1, [ADR 0028](decisoes/0028-metricas-prometheus.md)):**
+> - `GET /metrics` (`[metrics]`) publica no formato texto do Prometheus:
+>   - `http_server_request_duration_seconds` (histograma por método, rota modelo e status);
+>   - `http_server_active_requests`;
+>   - `rors_build_info`.
+> - O acesso é negado por padrão, com `404`. Libera o token de `metrics.token` (`Authorization: Bearer`), de qualquer origem, ou uma rede de `metrics.allow_networks` (padrão: só a própria máquina), mas só em conexões diretas, sem cabeçalho de proxy.
+> - As demais métricas da tabela, o OTLP, os exemplars e o painel `/_rors` são planejados.
+
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
 **Exemplars:** histogramas carregam `trace_id`, e no Grafana o clique em um pico de latência leva direto ao trace.

@@ -176,12 +176,19 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - certificado ou chave inválidos impedem o boot (`RORS-TLS-001`), e `[server.tls]` num binário sem a feature também (`RORS-TLS-002`);
   - `examples/hello` compila com `tls`.
 
+- Marco M6.1, métricas Prometheus ([ADR 0028](docs/decisoes/0028-metricas-prometheus.md)):
+  - `GET /metrics` (`metrics.path`, ligado por padrão) no formato texto do Prometheus: `http_server_request_duration_seconds` (histograma por `http_request_method`, `http_route` e `http_response_status_code`), `http_server_active_requests` e `rors_build_info`;
+  - rótulo pela rota modelo, nunca o caminho real; métodos fora do padrão como `_OTHER` e no máximo 10 000 séries;
+  - acesso negado por padrão (`404`): `metrics.token` (sensível, 32+ caracteres, `Authorization: Bearer`) de qualquer origem, ou `metrics.allow_networks` (padrão: só a própria máquina) em conexões diretas, sem cabeçalho de proxy;
+  - `examples/hello`: testes de rótulos, acesso e desligamento.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
 
 ### Incompatível
 
+- Nova rota reservada `GET /metrics`: uma action no mesmo caminho conflita no boot; mude `metrics.path` ou use `metrics.enabled = false`.
 - `rors_core::config::ServerSection` ganhou o campo `tls`; quem montava a struct com a sintaxe literal precisa de `..Default::default()`.
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
 - `[jobs]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
