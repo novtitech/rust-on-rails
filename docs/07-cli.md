@@ -307,9 +307,9 @@ rors build
 rors deploy production
 ```
 
-## 7.5 Disponível hoje (M2.6)
+## 7.5 Disponível hoje (M3.1)
 
-Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em geração de banco e de dados. As decisões estão nas ADRs [0007](decisoes/0007-geradores-de-dados.md) (geradores) e [0008](decisoes/0008-schema-e-sql-verificado.md) (`db/schema.rs`).
+Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em banco, dados e IA. As decisões estão nas ADRs [0007](decisoes/0007-geradores-de-dados.md) (geradores), [0008](decisoes/0008-schema-e-sql-verificado.md) (`db/schema.rs`) e [0009](decisoes/0009-servidor-mcp-do-projeto.md) (`rors mcp`).
 
 ### `rors new` com banco
 
@@ -387,6 +387,17 @@ $ rors g migration AddStockToProducts stock:integer
 - `db migrate --json` e `db rollback --json` ganham o campo `schema`: `"db/schema.rs"` quando o arquivo foi regravado, `null` quando não.
 - A regeneração automática só acontece em `development`, com `db/migrations/` presente, e pode ser desligada com `database.dump_schema = false`. Em outro ambiente o arquivo versionado nunca é tocado. Se a gravação falhar, o comando avisa (`⚠ [RORS-DB-018]`) e termina com sucesso, porque as migrations já foram aplicadas.
 - Ordem ao criar uma tabela: gere a migration, rode `rors db migrate` e só então escreva o `sql!` que a consulta. O `rors db migrate` compila o projeto, então um `sql!` que já cite a tabela nova falha antes da migração (`RORS-SQL-004`).
+
+### `rors mcp` e `rors explain`
+
+| Comando | Faz |
+|---------|-----|
+| `rors mcp` | servidor MCP do projeto por stdio ([docs/14](14-ia-nativa.md#145-servidor-mcp-do-projeto-rors-mcp)); `rors new` o registra em `.mcp.json` |
+| `rors mcp --profile read` | restringe o perfil configurado em `ai.permissions.default` (lida só do `rors.toml`); pedir mais do que o projeto permite falha com `RORS-AI-004` |
+| `rors explain <código>` | o que um código `RORS-<ÁREA>-<NNN>` significa e como corrigir; também explica chaves de configuração |
+| `rors explain <código> --json` | `{"status": "ok", "kind": "error_code", "code": "…", "summary": "…", "fix": "…", "doc": "docs/…"}`; código desconhecido sai com `1` e `RORS-AI-006` |
+
+Fora de um projeto, o `rors mcp` atende só a documentação e o `explain`. stdout é exclusivo do protocolo: avisos (como `RORS-AI-003`, perfil inválido) saem em stderr.
 
 ### Banco em projeto existente
 

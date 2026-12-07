@@ -43,7 +43,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
 | M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, Records, query builder, `sql!`, geradores | ✅ concluído: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações), M2.5 (geradores `migration`, `model` e `resource`) e M2.6 (`db/schema.rs` e `sql!` verificado, ainda não lançado) |
-| M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
+| M3: IA | `rors mcp` (M3.1, pronto e não lançado), skills essenciais, memória versionada do projeto | em andamento |
 | M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
 
 Detalhes e versões 1.0 a 3.0 no [roadmap](docs/13-roadmap.md).

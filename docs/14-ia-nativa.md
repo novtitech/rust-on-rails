@@ -85,6 +85,12 @@ O comando seleciona as fatias relevantes (por glossário, rotas e símbolos), o 
 
 Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para qualquer agente compatível. Ele roda via stdio (local) ou HTTP com streaming (ambientes remotos e agentes em nuvem).
 
+> **Estado (M3.1, [ADR 0009](decisoes/0009-servidor-mcp-do-projeto.md)):** já disponível via stdio, com `conventions_get`, `routes_list`, `schema_get`, `explain`, `docs_search`, `docs_get`, `verify`, `generate` (`migration`, `model`, `resource`; simulação por padrão), `db_status` e `db_migrate`. Também estão prontos os recursos `rors://conventions`, `rors://schema`, `rors://errors/{code}` e `rors://docs/{id}`, os perfis `read`/`develop` e a auditoria em `.rors/ai/audit.jsonl`. Os nomes usam `_` no lugar do ponto (`docs_search`), porque alguns clientes recusam `.` em nomes de ferramenta. O restante da tabela é planejado. `rors new` cria o registro:
+>
+> ```json
+> { "mcpServers": { "rors": { "command": "rors", "args": ["mcp"] } } }
+> ```
+
 ### Ferramentas
 
 | Categoria | Ferramenta | Efeito | Perfil mínimo |
@@ -229,6 +235,8 @@ patterns = ["sql_unsafe!", "#[csrf(skip", "#[public]", "drop_table", "remove_col
 
 ### Perfis de permissão
 
+Hoje o `rors mcp` lê `default` **só do `rors.toml`** (padrão `read`; `maintain` ainda equivale a `develop`). Um valor inválido cai para `read` com aviso `RORS-AI-003`, e o mesmo aviso sai quando `config/*.toml` ou uma variável `RORS__AI__…` tentam mudar a chave, que nesse caso é ignorada. Mesmo no perfil `read`, `verify`, `routes_list` e `db_status` compilam e executam código do projeto. `rors mcp --profile` só restringe. As demais chaves são planejadas.
+
 ```toml
 [ai.permissions]
 default = "develop"             # read | develop | maintain
@@ -238,7 +246,7 @@ never = ["production", "credentials", "deploy", "git.push"]
 
 ### Proveniência e auditoria
 
-- Toda chamada MCP vai para `.rors/ai/audit.jsonl` (ferramenta, argumentos sem segredos, resultado, agente, timestamp).
+- Toda chamada MCP vai para `.rors/ai/audit.jsonl` (ferramenta, argumentos sem segredos, resultado, agente, timestamp). Já implementado: uma linha JSON por `tools/call`, com `ts`, `client`, `profile`, `tool`, `args`, `status` (`ok`, `error`, `denied`) e `ms`. Argumentos com nomes como `token`, `password`, `key` ou `url` viram `[redacted]`. O arquivo é criado com `0600` e fica fora do Git. As ferramentas que gravam ou executam código são registradas antes de rodar e não rodam se o registro falhar (`RORS-AI-009`). `ai.mcp.audit = false` no `rors.toml` desliga.
 - Commits feitos por agentes carregam trailers (`Co-Authored-By`, `AI-Session`). `rors ai report` resume o que foi gerado por IA, revisado e aprovado por humanos, o que ajuda em compliance.
 - **Injeção de prompt:** saídas de ferramentas com conteúdo de dados (logs, linhas do banco, e-mails capturados) vêm marcadas como `untrusted_data`, e as skills oficiais instruem o agente a tratá-las como dados, nunca como instruções.
 

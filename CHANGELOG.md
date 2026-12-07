@@ -20,8 +20,19 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `DatabaseAdmin` ganha o método `schema`, com implementação padrão;
   - `examples/hello`: `GET /categories/stats` (relatório com `JOIN` e `GROUP BY` em `sql!`) e testes do nível 3.
 
+- Marco M3.1, servidor MCP do projeto ([ADR 0009](docs/decisoes/0009-servidor-mcp-do-projeto.md)):
+  - `rors mcp`: servidor MCP (JSON-RPC 2.0 por stdio, protocolo 2024-11-05 a 2025-11-25) com as ferramentas `conventions_get`, `routes_list`, `schema_get`, `explain`, `docs_search`, `docs_get` (documentação desta versão, embutida no binário), `verify`, `generate` (`migration`, `model`, `resource`; simulação com o conteúdo dos arquivos por padrão, `apply: true` no perfil `develop`), `db_status` e `db_migrate` (só em `development`);
+  - recursos `rors://conventions`, `rors://schema`, `rors://errors/{code}` e `rors://docs/{id}`;
+  - perfis de permissão `read` (padrão) e `develop` na chave `ai.permissions.default`, com `--profile` que só restringe; auditoria de cada chamada em `.rors/ai/audit.jsonl`, sem segredos (`ai.mcp.audit`, padrão `true`);
+  - `rors_core::errors::CATALOG`: todos os códigos `RORS-*` com resumo, correção e documento, conferidos por teste; `rors explain <código> [--json]`;
+  - perfil e auditoria lidos só do `rors.toml`; ferramentas que executam código do projeto não se anunciam como somente leitura e, como as que gravam, são auditadas antes de rodar (falha fechada); argumentos desconhecidos são recusados; `conventions_get` não mostra valores de `[settings]`; `db_migrate` recusa sobrescritas de banco por variável de ambiente; subprocessos com prazo e saída limitada; links simbólicos não são seguidos;
+  - códigos novos `RORS-AI-002` a `RORS-AI-009`;
+  - `rors verify` interrompe uma etapa que passe de 30 minutos;
+  - `rors new` cria `.mcp.json` e o `AGENTS.md` gerado apresenta o servidor.
+
 ### Dependências
 
+- `time` (já usado pelo `rors-record`) passa a ser dependência do `rors-cli`, para o horário da auditoria.
 - `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
 
 ## [0.4.0] - 2026-12-06

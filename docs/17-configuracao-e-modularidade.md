@@ -275,6 +275,8 @@ disable = ["rors-realtime"]            # o projeto não usa tempo real
 extend = { "rors-page" = ".rors/ai/skills/design-system" }
 ```
 
+Disponível hoje (M3.1): `ai.permissions.default` (`read` por padrão) e `ai.mcp.audit` (`true` por padrão), lidos pelo `rors mcp`. As demais chaves de `[ai]` são planejadas.
+
 Os agentes consultam `config.schema`, `config.show` e `config.explain` via MCP, então sabem **o que está ativo neste projeto** e não sugerem recursos desligados.
 
 ## 17.9 Resumo das garantias
