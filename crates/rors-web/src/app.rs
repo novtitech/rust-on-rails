@@ -21,6 +21,7 @@ use crate::error::AppError;
 use crate::middleware::apply_default_stack;
 use crate::rate_limit::{LimiterEnv, RateLimiter};
 use crate::security::{Security, reasons_from_versioned_sources};
+use crate::session::{SessionStore, Sessions};
 
 type BootHook = Box<dyn FnOnce(&Config, &mut Services) -> Result<(), BootError> + Send>;
 
@@ -263,6 +264,15 @@ impl AppBuilder {
         if !missing.is_empty() {
             return Err(BootError::MissingServices(missing));
         }
+        // Sessões: o armazenamento registrado (`dyn SessionStore`) ou o em memória.
+        let sessions = Sessions::from_config(
+            &security_cfg.session,
+            &security_cfg.csrf,
+            &security_cfg.allow_insecure.csrf,
+            config.env(),
+            services.get::<dyn SessionStore>(),
+        )
+        .map_err(|e| BootError::Security(e.to_string()))?;
 
         let web = config.framework().web.clone();
         let header = HeaderName::try_from(web.request_id_header.as_str())
@@ -288,6 +298,7 @@ impl AppBuilder {
             Arc::new(security),
             rate_limiter.map(Arc::new),
             Arc::new(bridge),
+            Arc::new(sessions),
         );
 
         Ok(App { ctx, router, table })

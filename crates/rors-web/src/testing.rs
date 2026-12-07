@@ -113,6 +113,18 @@ impl TestResponse {
         self.headers.get(name).and_then(|v| v.to_str().ok())
     }
 
+    /// Valor do cookie `name` definido pela resposta (`Set-Cookie`); o último, se houver mais
+    /// de um. Um cookie apagado (`Max-Age=0`) aparece com valor vazio.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.headers
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| v.split(';').next()?.split_once('='))
+            .rfind(|(k, _)| k.trim() == name)
+            .map(|(_, v)| v.trim().to_owned())
+    }
+
     /// Código estável de um corpo problem+json (`RORS-WEB-404`…).
     pub fn problem_code(&self) -> Option<String> {
         serde_json::from_slice::<serde_json::Value>(&self.body).ok()?.get("code")?.as_str().map(str::to_owned)

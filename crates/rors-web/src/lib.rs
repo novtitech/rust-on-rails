@@ -10,6 +10,7 @@ mod extract;
 mod middleware;
 mod rate_limit;
 mod security;
+mod session;
 pub mod testing;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
@@ -19,3 +20,4 @@ pub use contracts::TypeScriptFile;
 pub use error::{AppError, FieldErrors, Problem, Result, Validation};
 pub use extract::{Json, Path, Query, RequestId};
 pub use security::CspNonce;
+pub use session::{MemoryStore, Session, SessionData, SessionStore, SessionStoreError, StoreFuture};

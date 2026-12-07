@@ -25,6 +25,7 @@ use crate::error::AppError;
 use crate::extract::RequestId;
 use crate::rate_limit::RateLimiter;
 use crate::security::Security;
+use crate::session::Sessions;
 
 /// Aplica a pilha padrão a um roteador já com estado.
 pub(crate) fn apply_default_stack(
@@ -34,11 +35,16 @@ pub(crate) fn apply_default_stack(
     security: Arc<Security>,
     rate_limiter: Option<Arc<RateLimiter>>,
     bridge: Arc<Bridge>,
+    sessions: Arc<Sessions>,
 ) -> Router {
     // A camada do Bridge fica junto da action: lê a `Page` da resposta e o nonce da requisição.
     let router = router.layer(middleware::from_fn(move |req: Request, next: Next| bridge.clone().handle(req, next)));
-    let router = router.layer(CatchPanicLayer::custom(panic_response)).layer(middleware::from_fn(
-        move |req: Request, next: Next| async move {
+    // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
+    // por dentro do prazo (o armazenamento lento também é cortado).
+    let router = router
+        .layer(CatchPanicLayer::custom(panic_response))
+        .layer(middleware::from_fn(move |req: Request, next: Next| sessions.clone().handle(req, next)))
+        .layer(middleware::from_fn(move |req: Request, next: Next| async move {
             match tokio::time::timeout(timeout, next.run(req)).await {
                 Ok(response) => response,
                 Err(_) => AppError::service_unavailable(format!(
@@ -47,8 +53,7 @@ pub(crate) fn apply_default_stack(
                 ))
                 .into_response(),
             }
-        },
-    ));
+        }));
     let router = match rate_limiter {
         Some(limiter) => {
             router.layer(middleware::from_fn(move |req: Request, next: Next| limiter.clone().handle(req, next)))

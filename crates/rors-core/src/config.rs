@@ -109,6 +109,7 @@ pub struct SecuritySection {
     pub headers: HeadersSection,
     pub rate_limit: RateLimitSection,
     pub password: PasswordSection,
+    pub session: SessionSection,
     /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
     pub allow_insecure: AllowInsecureSection,
 }
@@ -123,11 +124,26 @@ pub struct CsrfSection {
     pub trusted_origins: Vec<String>,
     /// Paths isentos, cada um com o motivo (ex.: webhook assinado por HMAC).
     pub skip: Vec<CsrfSkip>,
+    /// Token sincronizado (camada 3): exigido em requisições que mudam estado e trazem os
+    /// cookies da aplicação.
+    pub token: bool,
+    /// Cookie legível pelo JavaScript com o token mascarado (o axios do Inertia o devolve em
+    /// `X-XSRF-TOKEN`).
+    pub cookie_name: String,
+    /// Cookie `HttpOnly` com o segredo do token.
+    pub secret_cookie_name: String,
 }
 
 impl Default for CsrfSection {
     fn default() -> Self {
-        Self { enabled: true, trusted_origins: Vec::new(), skip: Vec::new() }
+        Self {
+            enabled: true,
+            trusted_origins: Vec::new(),
+            skip: Vec::new(),
+            token: true,
+            cookie_name: "XSRF-TOKEN".into(),
+            secret_cookie_name: "__Host-rors_csrf".into(),
+        }
     }
 }
 
@@ -296,6 +312,38 @@ impl PasswordSection {
     /// iterações ≥ 35840 KiB)?
     pub fn meets_owasp_minimum(&self) -> bool {
         self.memory_kib >= 7_168 && u64::from(self.memory_kib) * u64::from(self.iterations) >= 35_840
+    }
+}
+
+/// Sessões de navegador com token opaco (`rors::Session`, ADR 0018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SessionSection {
+    /// Nome do cookie da sessão; o prefixo `__Host-` impede que um subdomínio o defina.
+    pub cookie_name: String,
+    /// Cookies com `Secure`; `false` só em `development` e `test`.
+    pub secure: bool,
+    /// `lax` ou `strict`.
+    pub same_site: String,
+    /// Sessão sem uso por mais que isto expira.
+    pub idle_timeout: HumanDuration,
+    /// Duração máxima de uma sessão, desde o login ou a criação.
+    pub max_age: HumanDuration,
+    /// Sessões guardadas pelo armazenamento em memória (o padrão sem outro registrado).
+    pub max_memory_sessions: u32,
+}
+
+impl Default for SessionSection {
+    fn default() -> Self {
+        Self {
+            cookie_name: "__Host-rors_session".into(),
+            secure: true,
+            same_site: "lax".into(),
+            idle_timeout: HumanDuration::from_secs(12 * 3600),
+            max_age: HumanDuration::from_secs(7 * 86_400),
+            max_memory_sessions: 50_000,
+        }
     }
 }
 
@@ -772,6 +820,78 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "security.csrf.skip",
         description: "Paths isentos da proteção contra CSRF, cada um com motivo obrigatório: `[[security.csrf.skip]] path = \"/webhooks\"`, `reason = \"assinado por HMAC\"`. Um path cobre os que estão abaixo dele; `/` é recusado (use `security.csrf.enabled`).",
         kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.token",
+        description: "Token sincronizado contra CSRF (padrão `true`): requisições `POST`, `PUT`, `PATCH` e `DELETE` que trazem o cookie da sessão ou o do segredo precisam enviar o token em `X-XSRF-TOKEN` ou `X-CSRF-Token` (`403 RORS-SEC-007`). O token vai mascarado no cookie `security.csrf.cookie_name`, que o axios do Inertia devolve sozinho. Isenções de `security.csrf.skip` e `Authorization: Bearer` sem cookie também valem aqui.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.cookie_name",
+        description: "Cookie legível pelo JavaScript com o token mascarado (padrão `XSRF-TOKEN`, o nome que o axios lê).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.secret_cookie_name",
+        description: "Cookie `HttpOnly` com o segredo do token (padrão `__Host-rors_csrf`). Com `security.session.secure = false`, use um nome sem `__Host-`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.cookie_name",
+        description: "Cookie da sessão (padrão `__Host-rors_session`), com `HttpOnly`, `Path=/` e sem `Domain`. Guarda um token aleatório de 256 bits; o armazenamento só conhece o SHA-256 dele.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.secure",
+        description: "`Secure` nos cookies de sessão e de CSRF (padrão `true`; navegadores aceitam em `http://localhost`). `false` só em `development` e `test`, e então os nomes não podem usar `__Host-` (`RORS-SEC-004`).",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.same_site",
+        description: "`SameSite` dos cookies: `lax` (padrão) ou `strict`. `none` é recusado (`RORS-SEC-004`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.idle_timeout",
+        description: "Sessão sem requisições por mais que isto expira (padrão `12h`).",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.max_age",
+        description: "Duração máxima de uma sessão, contada da criação ou do último `login` (padrão `7d`); também é o `Max-Age` do cookie.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.max_memory_sessions",
+        description: "Sessões no armazenamento em memória, usado quando nenhum `dyn SessionStore` foi registrado (padrão `50000`; até ~4 KiB de valores cada). Cheio, descarta as expiradas, depois as anônimas e as usadas há mais tempo, um décimo de cada vez. Em memória, as sessões somem ao reiniciar e não são compartilhadas entre instâncias.",
+        kind: "inteiro",
         reloadable: false,
         sensitive: false,
         since: "0.5",

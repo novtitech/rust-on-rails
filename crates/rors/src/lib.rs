@@ -22,8 +22,14 @@ pub use rors_macros::{Contract, action};
 pub use rors_macros::{migration, schema, sql};
 pub use rors_web::{
     ActionKind, App, AppBuilder, AppError, BootError, BootHookError, CspNonce, FieldErrors, HttpMethod, Json, Page,
-    Path, Query, RequestId, Result, RouteInfo, RouteTable, TypeScriptFile, Validation, run, testing,
+    Path, Query, RequestId, Result, RouteInfo, RouteTable, Session, TypeScriptFile, Validation, run, testing,
 };
+
+/// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];
+/// registre outro com `.provide::<dyn rors::session::SessionStore>(..)`.
+pub mod session {
+    pub use rors_web::{MemoryStore, SessionData, SessionStore, SessionStoreError, StoreFuture};
+}
 
 pub use axum;
 pub use serde;
@@ -141,7 +147,9 @@ pub mod record {
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
-    pub use crate::{App, AppError, Contract, Ctx, Json, Page, Path, Query, RequestId, Result, Validation, action};
+    pub use crate::{
+        App, AppError, Contract, Ctx, Json, Page, Path, Query, RequestId, Result, Session, Validation, action,
+    };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
         migration,

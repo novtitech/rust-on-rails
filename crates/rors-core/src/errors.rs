@@ -59,6 +59,12 @@ catalog! {
         "Confira a coluna que guarda o hash: ela precisa conter o texto de `PasswordHash::as_str()` sem alterações (`$argon2id$v=19$...`). Hashes de outros algoritmos precisam de migração. Um hash recusado sem cálculo (custo acima de 4 vezes o atual, ou `argon2d`) aparece no log com este código.";
     "RORS-AUTH-004", "docs/09-seguranca.md", "`ctx.passwords()` chamado sem o serviço de senhas registrado.",
         "Chame `.passwords()` em `App::builder()` (com `use rors::prelude::*`); ele monta o `Passwords` de `[security.password]` uma vez, no boot.";
+    "RORS-AUTH-005", "docs/09-seguranca.md", "Armazenamento de sessões indisponível ou com erro (`503`).",
+        "Confira o serviço registrado como `dyn SessionStore` (banco, Redis…) e os logs da requisição; sem armazenamento, a sessão não é lida nem gravada e a requisição falha fechada.";
+    "RORS-AUTH-006", "docs/09-seguranca.md", "`Session` usada numa rota fora da pilha padrão de middleware.",
+        "Declare a rota com `#[action]`, ou use `.routes(..)` do `AppBuilder`, que passa pela pilha padrão; a sessão é montada pelo middleware.";
+    "RORS-AUTH-007", "docs/09-seguranca.md", "Dados da sessão grandes demais (identificador acima de 256 bytes ou valores acima de 4 KiB).",
+        "Guarde na sessão só identificadores e preferências pequenas; dados maiores ficam no banco, referenciados pelo id.";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",
@@ -131,6 +137,8 @@ catalog! {
         "Espere os segundos de `Retry-After` antes de tentar de novo. Se o limite é baixo para o uso legítimo, ajuste `[[security.rate_limit.rules]]`; atrás de proxy, configure `security.rate_limit.trusted_proxies` para que o IP do cliente seja o real.";
     "RORS-SEC-006", "docs/09-seguranca.md", "Parâmetros de senha abaixo do mínimo da OWASP fora de `development` e `test`; a aplicação não sobe.",
         "Use pelo menos o padrão (`[security.password] memory_kib = 19456`, `iterations = 2`) ou outra combinação da OWASP (memória ≥ 7168 KiB e memória × iterações ≥ 35840). Parâmetros baixos só em `config/test.toml`, para testes rápidos.";
+    "RORS-SEC-007", "docs/09-seguranca.md", "Token contra CSRF ausente ou inválido numa requisição que muda estado e traz os cookies da aplicação (`403`).",
+        "Envie o valor do cookie `XSRF-TOKEN` no cabeçalho `X-XSRF-TOKEN` (o axios do Inertia faz isso sozinho) ou em `X-CSRF-Token`. O cookie é criado na primeira página HTML; recarregue a página se ele expirou. Webhooks entre servidores ficam em `[[security.csrf.skip]]`.";
     "RORS-SQL-001", "docs/04-camada-de-dados.md", "`db/schema.rs` ausente, ilegível ou inválido (compilação do `sql!`).",
         "Rode `rors db migrate` (ou `rors db schema`); não edite o arquivo à mão.";
     "RORS-SQL-002", "docs/04-camada-de-dados.md", "SQL que o parser do `sql!` não entende.",

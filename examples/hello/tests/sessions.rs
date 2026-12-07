@@ -1,0 +1,300 @@
+//! Sessões de navegador e token contra CSRF (docs/09 §9.3 e §9.7, ADR 0018).
+#![expect(clippy::expect_used, reason = "cookies e requisições montados no próprio teste")]
+
+use std::sync::Arc;
+
+use rors::axum::body::Body;
+use rors::axum::http::{Request, StatusCode, header};
+use rors::session::{MemoryStore, SessionData, SessionStore, SessionStoreError, StoreFuture};
+use rors::testing::{TestApp, TestResponse};
+use serde_json::{Value, json};
+
+const SESSION: &str = "__Host-rors_session";
+const SECRET: &str = "__Host-rors_csrf";
+const XSRF: &str = "XSRF-TOKEN";
+
+fn app() -> TestApp {
+    TestApp::new(hello::app())
+}
+
+/// Requisição com os cookies `cookies` e, se houver, o token em `X-XSRF-TOKEN`.
+fn req(method: &str, uri: &str, cookies: &[(&str, &str)], token: Option<&str>, body: Option<Value>) -> Request<Body> {
+    let mut r = Request::builder().method(method).uri(uri);
+    if !cookies.is_empty() {
+        let line: Vec<String> = cookies.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        r = r.header(header::COOKIE, line.join("; "));
+    }
+    if let Some(token) = token {
+        r = r.header("x-xsrf-token", token);
+    }
+    match body {
+        Some(body) => r.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())),
+        None => r.body(Body::empty()),
+    }
+    .expect("requisição válida")
+}
+
+fn set_cookie_line(res: &TestResponse, name: &str) -> String {
+    res.headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with(&format!("{name}=")))
+        .expect("Set-Cookie")
+        .to_owned()
+}
+
+/// Cookies de CSRF de uma página HTML: (segredo, token mascarado).
+async fn csrf(app: &TestApp) -> (String, String) {
+    let res = app.get("/").await.assert_status(StatusCode::OK);
+    (res.cookie(SECRET).expect("segredo do CSRF"), res.cookie(XSRF).expect("token mascarado"))
+}
+
+#[tokio::test]
+async fn login_sets_a_hardened_session_cookie_that_identifies_the_user() {
+    let app = app();
+    let res = app
+        .request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "ana" }))))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let line = set_cookie_line(&res, SESSION);
+    for attr in ["Path=/", "Max-Age=604800", "SameSite=Lax", "Secure", "HttpOnly"] {
+        assert!(line.contains(attr), "{attr} em {line}");
+    }
+    assert!(!line.contains("Domain"), "{line}");
+    let token = res.cookie(SESSION).expect("cookie da sessão");
+    assert_eq!(token.len(), 64, "256 bits em hexadecimal");
+
+    let me = app.request(req("GET", "/conta", &[(SESSION, &token)], None, None)).await;
+    assert_eq!(me.json::<Value>()["subject"], "ana");
+    // Um GET em JSON não ganha cookies: APIs continuam sem estado.
+    assert!(me.headers.get(header::SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn pages_carry_a_fresh_masked_token_for_the_same_secret() {
+    let app = app();
+    let first = app.get("/").await;
+    let secret = first.cookie(SECRET).expect("segredo");
+    assert!(set_cookie_line(&first, SECRET).contains("HttpOnly"));
+    assert!(!set_cookie_line(&first, XSRF).contains("HttpOnly"), "o JavaScript precisa ler o token");
+    let again = app.request(req("GET", "/", &[(SECRET, &secret)], None, None)).await;
+    assert!(again.cookie(SECRET).is_none(), "o segredo não muda entre páginas");
+    assert_ne!(again.cookie(XSRF), first.cookie(XSRF), "a máscara muda a cada página");
+}
+
+#[tokio::test]
+async fn state_changes_with_the_app_cookies_require_the_csrf_token() {
+    let app = app();
+    let (secret, token) = csrf(&app).await;
+    let body = || Some(json!({ "theme": "escuro" }));
+
+    let missing = app.request(req("POST", "/conta/tema", &[(SECRET, &secret)], None, body())).await;
+    assert_eq!(missing.status, StatusCode::FORBIDDEN);
+    assert_eq!(missing.problem_code().as_deref(), Some("RORS-SEC-007"));
+
+    let forged = "0".repeat(128);
+    let wrong = app.request(req("POST", "/conta/tema", &[(SECRET, &secret)], Some(&forged), body())).await;
+    assert_eq!(wrong.problem_code().as_deref(), Some("RORS-SEC-007"));
+
+    // Token de outro navegador (outro segredo) não vale.
+    let (_, other) = csrf(&app).await;
+    let foreign = app.request(req("POST", "/conta/tema", &[(SECRET, &secret)], Some(&other), body())).await;
+    assert_eq!(foreign.problem_code().as_deref(), Some("RORS-SEC-007"));
+
+    let ok = app
+        .request(req("POST", "/conta/tema", &[(SECRET, &secret)], Some(&token), body()))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let session = ok.cookie(SESSION).expect("sessão anônima criada");
+    let me = app.request(req("GET", "/conta", &[(SESSION, &session)], None, None)).await;
+    assert_eq!(me.json::<Value>()["theme"], "escuro");
+
+    // O cookie da sessão sozinho (sem o segredo) também exige o token.
+    let no_secret = app.request(req("POST", "/conta/logout", &[(SESSION, &session)], Some(&token), None)).await;
+    assert_eq!(no_secret.problem_code().as_deref(), Some("RORS-SEC-007"));
+}
+
+#[tokio::test]
+async fn login_rotates_the_session_and_the_csrf_secret() {
+    let app = app();
+    let (secret, token) = csrf(&app).await;
+    let jar = [(SECRET, secret.as_str())];
+    let anon = app.request(req("POST", "/conta/tema", &jar, Some(&token), Some(json!({ "theme": "claro" })))).await;
+    let before = anon.cookie(SESSION).expect("sessão anônima");
+
+    let cookies = [(SECRET, secret.as_str()), (SESSION, before.as_str())];
+    let res = app
+        .request(req("POST", "/conta/login", &cookies, Some(&token), Some(json!({ "user": "bia" }))))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let after = res.cookie(SESSION).expect("token novo");
+    assert_ne!(after, before, "fixação de sessão: o token troca no login");
+    let new_secret = res.cookie(SECRET).expect("segredo novo");
+    assert_ne!(new_secret, secret);
+    assert!(res.cookie(XSRF).is_some());
+
+    let old = app.request(req("GET", "/conta", &[(SESSION, &before)], None, None)).await;
+    assert_eq!(old.json::<Value>()["subject"], Value::Null, "o token antigo não vale mais");
+    let new = app.request(req("GET", "/conta", &[(SESSION, &after)], None, None)).await;
+    assert_eq!(new.json::<Value>(), json!({ "subject": "bia", "theme": "claro", "flash": null }), "os valores ficam");
+}
+
+#[tokio::test]
+async fn logout_discards_the_token_even_when_the_action_writes_afterwards() {
+    let app = app();
+    let login = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "caio" })))).await;
+    let session = login.cookie(SESSION).expect("sessão");
+    let secret = login.cookie(SECRET).expect("segredo novo no login");
+    let token = login.cookie(XSRF).expect("token");
+
+    // A action faz `logout()` e depois grava um aviso: sessão anônima nova, outro token.
+    let cookies = [(SESSION, session.as_str()), (SECRET, secret.as_str())];
+    let res = app
+        .request(req("POST", "/conta/logout", &cookies, Some(&token), None))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let fresh = res.cookie(SESSION).expect("sessão anônima nova");
+    assert!(!fresh.is_empty() && fresh != session, "o token antigo não é reaproveitado");
+    assert_ne!(res.cookie(SECRET).as_deref(), Some(secret.as_str()), "o segredo troca no logout");
+
+    let old = app.request(req("GET", "/conta", &[(SESSION, &session)], None, None)).await;
+    assert_eq!(old.json::<Value>()["subject"], Value::Null);
+    assert!(set_cookie_line(&old, SESSION).contains("Max-Age=0"), "o cookie antigo é apagado");
+    let new = app.request(req("GET", "/conta", &[(SESSION, &fresh)], None, None)).await;
+    assert_eq!(new.json::<Value>(), json!({ "subject": null, "theme": null, "flash": "Você saiu." }));
+}
+
+#[tokio::test]
+async fn revoking_a_subject_ends_all_of_its_sessions() {
+    let app = app();
+    let login = |user: &'static str| app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": user }))));
+    let first = login("davi").await;
+    let laptop = first.cookie(SESSION).expect("sessão 1");
+    let phone = login("davi").await.cookie(SESSION).expect("sessão 2");
+    let other = login("eva").await.cookie(SESSION).expect("outra pessoa");
+
+    let secret = first.cookie(SECRET).expect("segredo");
+    let token = first.cookie(XSRF).expect("token");
+    let cookies = [(SESSION, laptop.as_str()), (SECRET, secret.as_str())];
+    let res = app.request(req("POST", "/conta/sair-de-todas", &cookies, Some(&token), None)).await;
+    let res = res.assert_status(StatusCode::OK);
+    assert!(set_cookie_line(&res, SESSION).contains("Max-Age=0"), "a sessão atual também termina");
+    assert_eq!(res.json::<Value>()["revoked"], 2);
+
+    for (token, expected) in [(&laptop, Value::Null), (&phone, Value::Null), (&other, json!("eva"))] {
+        let me = app.request(req("GET", "/conta", &[(SESSION, token)], None, None)).await;
+        assert_eq!(me.json::<Value>()["subject"], expected);
+    }
+}
+
+#[tokio::test]
+async fn idle_sessions_expire_and_the_stale_cookie_is_cleared() {
+    let app = TestApp::new(hello::app().set("security.session.idle_timeout", "1s"));
+    let login = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "fabi" })))).await;
+    let session = login.cookie(SESSION).expect("sessão");
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    let me = app.request(req("GET", "/conta", &[(SESSION, &session)], None, None)).await;
+    assert_eq!(me.json::<Value>()["subject"], Value::Null);
+    assert!(set_cookie_line(&me, SESSION).contains("Max-Age=0"));
+}
+
+#[tokio::test]
+async fn session_values_are_validated_before_being_stored() {
+    let app = app();
+    let res = app.request(req("POST", "/conta/tema", &[], None, Some(json!({ "theme": "x".repeat(33) })))).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.cookie(SESSION).is_none(), "nada foi gravado");
+}
+
+#[tokio::test]
+async fn responses_that_set_secret_cookies_are_never_cached() {
+    let app = app();
+    let page = app.get("/").await;
+    assert_eq!(page.header("cache-control"), Some("no-store"), "a primeira página grava o segredo");
+    let login = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "hana" })))).await;
+    assert_eq!(login.header("cache-control"), Some("no-store"));
+    let session = login.cookie(SESSION).expect("sessão");
+    let me = app.request(req("GET", "/conta", &[(SESSION, &session)], None, None)).await;
+    assert!(me.headers.get_all(header::VARY).iter().any(|v| v == "Cookie"), "a resposta depende da sessão");
+}
+
+/// Simula a corrida: a sessão é revogada (por outra requisição) logo depois de carregada.
+#[derive(Debug)]
+struct RevokedWhileRunning(MemoryStore);
+
+impl SessionStore for RevokedWhileRunning {
+    fn load<'a>(&'a self, id: &'a str) -> StoreFuture<'a, Option<SessionData>> {
+        Box::pin(async move {
+            let found = self.0.load(id).await?;
+            self.0.delete(id).await?;
+            Ok(found)
+        })
+    }
+    fn create<'a>(&'a self, id: &'a str, data: &'a SessionData) -> StoreFuture<'a, ()> {
+        self.0.create(id, data)
+    }
+    fn update<'a>(&'a self, id: &'a str, data: &'a SessionData) -> StoreFuture<'a, bool> {
+        self.0.update(id, data)
+    }
+    fn delete<'a>(&'a self, id: &'a str) -> StoreFuture<'a, ()> {
+        self.0.delete(id)
+    }
+    fn delete_subject<'a>(&'a self, subject: &'a str) -> StoreFuture<'a, u64> {
+        self.0.delete_subject(subject)
+    }
+}
+
+#[tokio::test]
+async fn a_request_in_flight_cannot_resurrect_a_revoked_session() {
+    let store = Arc::new(RevokedWhileRunning(MemoryStore::new(100)));
+    let app = TestApp::new(hello::app().provide::<dyn SessionStore>(store.clone()));
+    let login = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "ivo" })))).await;
+    let session = login.cookie(SESSION).expect("sessão");
+    let (secret, token) = (login.cookie(SECRET).expect("segredo"), login.cookie(XSRF).expect("token"));
+
+    // A action grava (a sessão fica suja), mas a sessão já foi apagada: não volta.
+    let cookies = [(SESSION, session.as_str()), (SECRET, secret.as_str())];
+    let res = app.request(req("POST", "/conta/tema", &cookies, Some(&token), Some(json!({ "theme": "azul" })))).await;
+    assert!(set_cookie_line(&res, SESSION).contains("Max-Age=0"));
+    assert!(store.0.load(&sha256_hex(&session)).await.expect("load").is_none());
+}
+
+fn sha256_hex(token: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Armazenamento que sempre falha.
+#[derive(Debug)]
+struct Broken;
+
+impl SessionStore for Broken {
+    fn load<'a>(&'a self, _id: &'a str) -> StoreFuture<'a, Option<SessionData>> {
+        Box::pin(async { Err(SessionStoreError::new("fora do ar")) })
+    }
+    fn create<'a>(&'a self, _id: &'a str, _data: &'a SessionData) -> StoreFuture<'a, ()> {
+        Box::pin(async { Err(SessionStoreError::new("fora do ar")) })
+    }
+    fn update<'a>(&'a self, _id: &'a str, _data: &'a SessionData) -> StoreFuture<'a, bool> {
+        Box::pin(async { Err(SessionStoreError::new("fora do ar")) })
+    }
+    fn delete<'a>(&'a self, _id: &'a str) -> StoreFuture<'a, ()> {
+        Box::pin(async { Err(SessionStoreError::new("fora do ar")) })
+    }
+    fn delete_subject<'a>(&'a self, _subject: &'a str) -> StoreFuture<'a, u64> {
+        Box::pin(async { Err(SessionStoreError::new("fora do ar")) })
+    }
+}
+
+#[tokio::test]
+async fn a_failing_store_fails_closed_without_leaking_details() {
+    let app = TestApp::new(hello::app().provide::<dyn SessionStore>(Arc::new(Broken)));
+    let res = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "gil" })))).await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-AUTH-005"));
+    assert!(!res.text().contains("fora do ar"), "o erro interno fica no log");
+    assert!(res.cookie(SESSION).is_none());
+    // Sem cookie de sessão, o armazenamento nem é consultado.
+    app.get("/conta").await.assert_status(StatusCode::OK);
+}

@@ -229,6 +229,8 @@ impl Security {
         let mut notes = Vec::new();
         if !cfg.csrf.enabled {
             notes.push(format!("security.csrf desligado: {}", allow.csrf.trim()));
+        } else if !cfg.csrf.token {
+            notes.push(format!("security.csrf.token desligado: {}", allow.csrf.trim()));
         }
         if !cfg.headers.enabled {
             notes.push(format!("security.headers desligado: {}", allow.headers.trim()));
@@ -437,6 +439,13 @@ mod tests {
         cfg.allow_insecure.csrf = "API só com Bearer, atrás do gateway".into();
         assert!(Security::from_config(&cfg, "production").is_ok());
         assert_eq!(Security::insecure_notes(&cfg, "production").len(), 1);
+
+        // Só o token desligado (com motivo) também aparece no aviso do boot.
+        let mut cfg = section();
+        cfg.csrf.token = false;
+        cfg.allow_insecure.csrf = "formulários legados, migração em andamento".into();
+        let notes = Security::insecure_notes(&cfg, "production");
+        assert!(notes.iter().any(|n| n.starts_with("security.csrf.token desligado")), "{notes:?}");
 
         let mut cfg = section();
         cfg.headers.csp = String::new();

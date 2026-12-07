@@ -253,8 +253,14 @@ async fn pages_keep_the_action_vary_and_are_not_shared_by_caches() {
             }),
         )
     }));
-    let res = app.get("/com-vary").await.assert_status(StatusCode::OK);
+    // Com o segredo do CSRF já no navegador, a página não grava cookie secreto e mantém o
+    // `Cache-Control` do Bridge.
+    let secret = format!("__Host-rors_csrf={}", "ab".repeat(32));
+    let res = app.request(get("/com-vary", &[("cookie", &secret)])).await.assert_status(StatusCode::OK);
     let vary: Vec<_> = res.headers.get_all("vary").iter().map(|v| v.to_str().expect("ascii")).collect();
     assert_eq!(vary, ["Cookie", "X-Inertia"]);
     assert_eq!(res.header("cache-control"), Some("private, no-cache"));
+    // A primeira visita grava o segredo: nunca entra em cache.
+    let first = app.get("/com-vary").await;
+    assert_eq!(first.header("cache-control"), Some("no-store"));
 }
