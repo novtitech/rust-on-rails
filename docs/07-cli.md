@@ -139,7 +139,7 @@ Saída:
 
 ### `rors generate model Product`
 
-> Os tipos `string:120`, `decimal`, `money`, `uuid`, `json`, `enum` e `attachment`, `default=`, as factories e a pergunta sobre `rors db migrate` são planejados. O que existe hoje está na seção 7.5.
+> Os tipos `string:120`, `decimal`, `money`, `uuid`, `json`, `enum` e `attachment`, as factories e a pergunta sobre `rors db migrate` são planejados. O que existe hoje está na seção 7.5.
 
 ```bash
 rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
@@ -455,14 +455,16 @@ As actions do `resource` são **públicas**. A CLI avisa a cada `resource`: ante
 
 No `scaffold`, as leituras também são públicas, mas as escritas passam pela policy gerada. Ela libera só num build de depuração rodando em `development` ou `test`, para o CRUD funcionar no `rors server`. Em qualquer outro ambiente e em todo build `--release` ela responde `403` (`RORS-SEC-021`), mesmo sem `RORS_ENV`. Enquanto o motivo `<record>_policy_not_written` estiver no `policies.rs`, o `rors verify` avisa na etapa `authz`. Depois do scaffold, rode `rors db migrate` e `rors contracts`.
 
-**Campos:** `nome:tipo[:null|uniq|index]`, com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary` e `references`. `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
+**Campos:** `nome:tipo[:null|uniq|index|default=<valor>]`, com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary` e `references`. `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
+
+**Valor padrão:** `default=<valor>` vale para `string`, `text`, `integer`, `bigint`, `float` e `boolean` e vira `.default(<literal>)` na migration (`stock:integer:default=0`, `status:string:default=rascunho`). O valor é conferido contra o tipo: inteiro dentro da faixa, `float` finito, `boolean` só `true` ou `false`, texto com até 255 caracteres e sem caracteres de controle. O padrão vale só no banco: o Record e o changeset gerados continuam exigindo o campo nas requisições.
 
 **Nomes de migration:**
 
 | Nome | Corpo |
 |------|-------|
 | `CreateProducts campos…` | `create_table` com os campos e `timestamps` |
-| `AddSkuToProducts sku:string:null` | `alter_table`; todo campo precisa de `:null` (o SQLite recusa `NOT NULL` sem padrão); `uniq` vira `add_unique_index` |
+| `AddSkuToProducts sku:string:null` | `alter_table`; todo campo precisa de `:null` ou de `default=<valor>` (as linhas que já existem precisam de um valor); `uniq` vira `add_unique_index` |
 | `RemoveSkuFromProducts sku` | `drop_column` (irreversível) |
 | `AddIndexToProducts name slug:uniq` | `add_index`, ou `add_unique_index` com algum `:uniq` |
 | outro | migration vazia, com um comentário que indica a DSL |
@@ -491,8 +493,27 @@ $ rors g resource Review body:text rating:integer product:references:null
   ⚠ As rotas geradas são públicas, inclusive as que alteram dados: o RoRs ainda não tem autorização. Não as exponha em produção sem proteção na frente.
 
   ✔ Próximo passo: rors db migrate
-$ rors g migration AddStockToProducts stock:integer
-✗ a coluna `stock` precisa de `:null` (`stock:…:null`): o SQLite recusa adicionar coluna NOT NULL sem valor padrão, e `default=` ainda não está disponível. Preencha os valores e torne-a obrigatória depois
+$ rors g migration AddSkuToProducts sku:string
+✗ a coluna `sku` precisa de `:null` ou de um valor padrão (`sku:…:default=<valor>`): numa tabela com linhas, o banco não tem o que gravar nas linhas existentes de uma coluna NOT NULL sem padrão
+$ rors g migration AddStockToProducts stock:integer:default=0
+  create  db/migrations/m20261207203134_add_stock_to_products.rs
+  update  db/migrations/mod.rs
+
+  ✔ Próximo passo: rors db migrate
+```
+
+A migration gerada:
+
+```rust
+use rors::prelude::*;
+
+/// Colunas novas em `products`.
+#[migration("20261207203134_add_stock_to_products")]
+fn add_stock_to_products(m: &mut Migration) {
+    m.alter_table("products", |t| {
+        t.integer("stock").default(0);
+    });
+}
 ```
 
 ### Ciclo de vida do banco: `db create`, `drop`, `seed`, `setup`, `reset` e `redo`

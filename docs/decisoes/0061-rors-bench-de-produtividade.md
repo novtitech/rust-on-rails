@@ -77,7 +77,7 @@ renomear-coluna          migration  reference        ✔       ✔       0.0
 ✔ suíte válida
 ```
 
-A primeira validação já pegou uma tarefa inválida: a solução de referência de `bug-parcelas` não seguia a formatação padrão do `rustfmt` do projeto gerado, e o `rors verify` falhava. A tarefa de N+1 achou um defeito do `rors check boundaries`: `Category::find`, com o `Category` reexportado pela fatia `categories`, era acusado como `RORS-ARCH-001`, e o projeto sem solução nem passava no `rors verify`. A regra foi corrigida, com teste, antes desta validação. Também apareceu uma limitação do framework: o `rors generate migration` recusa uma coluna nova `NOT NULL` sem valor padrão, porque `default=` ainda não existe. Por isso o `stock` da tarefa é opcional.
+A primeira validação já pegou uma tarefa inválida: a solução de referência de `bug-parcelas` não seguia a formatação padrão do `rustfmt` do projeto gerado, e o `rors verify` falhava. A tarefa de N+1 achou um defeito do `rors check boundaries`: `Category::find`, com o `Category` reexportado pela fatia `categories`, era acusado como `RORS-ARCH-001`, e o projeto sem solução nem passava no `rors verify`. A regra foi corrigida, com teste, antes desta validação. Também apareceu uma limitação do framework: o `rors generate migration` recusa uma coluna nova `NOT NULL` sem valor padrão, porque `default=` ainda não existia. Por isso o `stock` da tarefa é opcional. O modificador `default=<valor>` foi acrescentado depois desta validação ([ADR 0007](0007-geradores-de-dados.md)).
 
 O modo `--agent` foi conferido com dois comandos de shell no papel de agente:
 

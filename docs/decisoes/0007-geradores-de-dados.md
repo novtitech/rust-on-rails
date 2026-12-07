@@ -45,8 +45,8 @@ Dois fatos limitam o que dá para gerar agora:
    | `binary` | `t.binary` | `Vec<u8>` |
    | `references` | `t.references("<nome>_id", "<tabela>")` + índice | `<Alvo>Id` e `belongs_to(<Alvo>)` |
 
-   - **Modificadores:** `null` (coluna `NULL`-ável, campo `Option<T>`), `uniq` (`.unique()`) e `index` (`m.add_index`).
-   - **Previstos no documento 07 e ainda não disponíveis**, com erro que diz isso: `decimal`, `money`, `uuid`, `json`, `enum`, `attachment`, o limite `string:120` e `default=`. Faltam o tipo Rust no Record ou o valor padrão na DSL, e gerar código que não compila seria pior que recusar.
+   - **Modificadores:** `null` (coluna `NULL`-ável, campo `Option<T>`), `uniq` (`.unique()`), `index` (`m.add_index`) e, desde a validação do RoRs-Bench ([ADR 0061](0061-rors-bench-de-produtividade.md)), `default=<valor>` (`.default(<literal>)` na coluna). O valor padrão vale para `string`, `text`, `integer`, `bigint`, `float` e `boolean`, é conferido contra o tipo (faixa do inteiro, `float` finito, `true`/`false`, texto com até 255 caracteres e sem caracteres de controle) e fica só no banco: o changeset continua exigindo o campo.
+   - **Previstos no documento 07 e ainda não disponíveis**, com erro que diz isso: `decimal`, `money`, `uuid`, `json`, `enum`, `attachment`, e o limite `string:120`. Falta o tipo Rust no Record, e gerar código que não compila seria pior que recusar.
    - `id`, `created_at` e `updated_at` são gerados sempre e não podem ser campos. Nomes repetidos, palavras reservadas do Rust e nomes fora de snake_case são recusados. O mesmo vale para o Record, a fatia de `--in` e o nome da migration: um nome que geraria código que não compila (`Type`, `--in type`) é recusado antes de escrever.
    - Nomes que parecem segredo (`password`, `password_digest`, `api_token`, `client_secret`, `*_api_key`…) são recusados: o Record gerado devolve todos os campos nas respostas JSON. Senhas chegam com o módulo de autenticação; outro segredo é acrescentado à mão com `#[serde(skip_serializing)]`.
 4. **`references` aponta para um Record que já existe.** O gerador procura `pub struct <Alvo>` em `src/features/*/records.rs` e importa `crate::features::<fatia>::{<Alvo>, <Alvo>Id}`. Se o alvo não existir, o erro manda gerá-lo antes. A migration do alvo já existe, então a ordem das migrations fica correta. Chave obrigatória usa `ON DELETE RESTRICT` (o padrão da DSL); chave com `null` usa `SET NULL`.
@@ -62,7 +62,7 @@ Dois fatos limitam o que dá para gerar agora:
    | Nome | Corpo |
    |------|-------|
    | `CreateProducts campos…` | `create_table("products")` com os campos e `timestamps` |
-   | `AddSkuToProducts campos…` | `alter_table` com os campos. Todos precisam de `:null`: o SQLite recusa `NOT NULL` sem padrão, e `default=` ainda não existe. `uniq` vira `add_unique_index`, porque o SQLite não adiciona coluna `UNIQUE` |
+   | `AddSkuToProducts campos…` | `alter_table` com os campos. Todos precisam de `:null` ou de `default=<valor>`: as linhas que já existem precisam de um valor. `uniq` vira `add_unique_index`, porque o SQLite não adiciona coluna `UNIQUE` |
    | `RemoveSkuFromProducts sku…` | `drop_column` de cada campo (irreversível, como na DSL) |
    | `AddIndexToProducts colunas…` | `add_index`, ou `add_unique_index` com `:uniq` |
    | outro | migration vazia, com um comentário que indica a DSL |

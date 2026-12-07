@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Modificador `default=<valor>` nos campos dos geradores ([ADR 0007](docs/decisoes/0007-geradores-de-dados.md)): `rors g migration AddStockToProducts stock:integer:default=0` gera `t.integer("stock").default(0)`, e a coluna nova `NOT NULL` com padrão deixa de exigir `:null`. Vale para `string`, `text`, `integer`, `bigint`, `float` e `boolean`, com o valor conferido contra o tipo.
+
 - Ferramentas MCP `db_setup` e `db_seed` ([ADR 0053](docs/decisoes/0053-ciclo-de-vida-do-banco.md), [ADR 0009](docs/decisoes/0009-servidor-mcp-do-projeto.md)): `db setup` (criar o banco se faltar, migrar e rodar os seeds) e `db seed` no banco de desenvolvimento, com o relatório `--json` do app e as mesmas travas do `db_migrate` (perfil `develop`, só `development`, recusa com `RORS__DATABASE*` ou `RORS_ROOT` no ambiente, `RORS-AI-005`). `db drop` e `db reset` continuam fora do MCP.
 
 - Marco M6.17, `rors deploy onprem --bootstrap` ([ADR 0058](docs/decisoes/0058-bootstrap-do-host.md)):
