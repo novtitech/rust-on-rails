@@ -180,6 +180,8 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     }
     let (home_actions, smoke) =
         if web { (t::HOME_ACTIONS_RS_PAGE, t::SMOKE_TEST_RS_PAGE) } else { (t::HOME_ACTIONS_RS, t::SMOKE_TEST_RS) };
+    // O `rors.toml` novo não muda `default_slice_level`: o nível é 1.
+    let home_slice = t::SLICE_TOML.replace("__SLICE__", "home").replace("__LEVEL__", "1");
     let home_mod = t::SLICE_MOD_RS.replace("__SLICE__", "home");
     let mut files: Vec<(&str, &str)> = vec![
         ("Cargo.toml", t::CARGO_TOML),
@@ -195,6 +197,7 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
         ("src/lib.rs", lib),
         ("src/features/mod.rs", t::FEATURES_MOD_RS),
         ("src/features/home/mod.rs", &home_mod),
+        ("src/features/home/slice.toml", &home_slice),
         ("src/features/home/actions.rs", home_actions),
         ("tests/smoke.rs", smoke),
         ("AGENTS.md", t::AGENTS_MD),
@@ -268,6 +271,13 @@ pub fn crate_name(root: &Path) -> Result<String> {
         .context("Cargo.toml sem [package] name")
 }
 
+/// O `slice.toml` de uma fatia nova, com o nível de `architecture.default_slice_level` (um
+/// valor inválido usa 1). Todo gerador que cria uma fatia o cria também (ADR 0057).
+pub(crate) fn slice_toml(root: &Path, name: &str) -> String {
+    let (arch, _) = crate::boundaries::architecture(root);
+    t::SLICE_TOML.replace("__SLICE__", name).replace("__LEVEL__", &arch.default_slice_level.to_string())
+}
+
 /// `rors generate slice <nome>`.
 pub fn slice(root: &Path, name: &str) -> Result<Vec<Change>> {
     validate_ident("nome de fatia", name)?;
@@ -278,14 +288,7 @@ pub fn slice(root: &Path, name: &str) -> Result<Vec<Change>> {
     let krate = crate_name(root)?;
     let mut changes = Vec::new();
     write_new(root, &format!("src/features/{name}/mod.rs"), &t::SLICE_MOD_RS.replace("__SLICE__", name), &mut changes)?;
-    // O nível vem de `architecture.default_slice_level`; um valor inválido usa 1 (ADR 0057).
-    let (arch, _) = crate::boundaries::architecture(root);
-    write_new(
-        root,
-        &format!("src/features/{name}/slice.toml"),
-        &t::SLICE_TOML.replace("__SLICE__", name).replace("__LEVEL__", &arch.default_slice_level.to_string()),
-        &mut changes,
-    )?;
+    write_new(root, &format!("src/features/{name}/slice.toml"), &slice_toml(root, name), &mut changes)?;
     write_new(
         root,
         &format!("src/features/{name}/actions.rs"),
@@ -470,7 +473,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 38 + crate::skills::official().len());
+        assert_eq!(changes.len(), 39 + crate::skills::official().len());
+        assert!(
+            fs::read_to_string(dir.join("src/features/home/slice.toml"))
+                .unwrap()
+                .contains("name = \"home\"\nlevel = 1\n")
+        );
         assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".i18n(rors::locales!())"));
         assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".seeds(seeds::run)"));
         assert!(fs::read_to_string(dir.join("db/seeds/mod.rs")).unwrap().contains("pub async fn run(ctx: rors::Ctx)"));

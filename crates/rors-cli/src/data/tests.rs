@@ -274,12 +274,16 @@ fn model_creates_the_migration_record_changeset_and_test() {
             "create db/migrations/m20261206120000_create_products.rs",
             "update db/migrations/mod.rs",
             "create src/features/products/records.rs",
+            "create src/features/products/slice.toml",
             "create src/features/products/mod.rs",
             "update src/features/mod.rs",
             "create tests/products.rs",
         ]
     );
 
+    // A fatia nova ganha o manifesto (ADR 0057), e ele é válido para o `rors check boundaries`.
+    assert!(read(root, "src/features/products/slice.toml").contains("[slice]\nname = \"products\"\nlevel = 1\n"));
+    assert!(crate::boundaries::check(root).unwrap().violations.is_empty());
     let records = read(root, "src/features/products/records.rs");
     assert!(
         records.starts_with("use rors::prelude::*;\nuse rors::record::Date;\nuse serde::{Deserialize, Serialize};\n\n")
@@ -378,7 +382,7 @@ fn a_refused_generation_writes_nothing_and_dry_run_never_writes() {
     fs::remove_file(root.join("tests/products.rs")).unwrap();
 
     let changes = model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, true).unwrap();
-    assert_eq!(changes.len(), 6);
+    assert_eq!(changes.len(), 7, "com o slice.toml da fatia nova");
     assert!(!root.join("src/features/products").exists() && !root.join("tests/products.rs").exists());
     assert_eq!(read(root, MIGRATIONS_MOD), before);
 
@@ -717,6 +721,7 @@ fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
     let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
     for expected in [
         "src/features/accounts/mod.rs",
+        "src/features/accounts/slice.toml",
         "src/features/accounts/records.rs",
         "src/features/accounts/actions.rs",
         "src/features/accounts/password_reset.rs",

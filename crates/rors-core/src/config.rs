@@ -1675,7 +1675,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "architecture.default_slice_level",
-        description: "`level` (1 a 5) do `slice.toml` criado por `rors generate slice`. Padrão 1. Lida só do `rors.toml`; valor inválido usa 1 com aviso `RORS-ARCH-007`.",
+        description: "`level` (1 a 5) do `slice.toml` criado pelos geradores de fatia (`rors new`, `generate slice`, `model`, `resource`, `scaffold`, `auth`). Padrão 1. Lida só do `rors.toml`; valor inválido usa 1 com aviso `RORS-ARCH-007`.",
         kind: "integer",
         reloadable: false,
         sensitive: false,

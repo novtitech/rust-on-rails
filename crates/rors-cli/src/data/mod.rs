@@ -434,7 +434,14 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     plan.put(root, &records_rel, merge(current.as_deref(), &needed, &render::record(&names, &fields, command)));
 
     let mod_rel = format!("src/features/{}/mod.rs", names.slice);
-    let mut module = plan.current(root, &mod_rel)?.unwrap_or_else(|| render::slice_mod(&names.slice, command));
+    let existing_module = plan.current(root, &mod_rel)?;
+    if existing_module.is_none() {
+        let manifest = format!("src/features/{}/slice.toml", names.slice);
+        if !root.join(&manifest).exists() {
+            plan.create(root, &manifest, crate::generate::slice_toml(root, &names.slice))?;
+        }
+    }
+    let mut module = existing_module.unwrap_or_else(|| render::slice_mod(&names.slice, command));
     if !module.lines().any(|l| matches!(l.trim(), "mod records;" | "pub mod records;")) {
         module = append_line(&module, "mod records;", "mod ");
     }
