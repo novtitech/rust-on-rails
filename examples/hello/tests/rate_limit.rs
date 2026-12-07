@@ -1,0 +1,103 @@
+//! Limite de requisições (docs/09 §9.6, ADR 0013), ponta a ponta.
+#![expect(clippy::expect_used, reason = "requisições montadas no próprio teste")]
+
+use std::net::SocketAddr;
+
+use rors::axum::body::Body;
+use rors::axum::extract::ConnectInfo;
+use rors::axum::http::{Request, StatusCode};
+use rors::testing::TestApp;
+use toml::Value;
+
+fn rule(name: &str, path: &str, limit: &str) -> Value {
+    let mut t = toml::Table::new();
+    t.insert("name".into(), name.into());
+    t.insert("path".into(), path.into());
+    t.insert("limit".into(), limit.into());
+    Value::Table(t)
+}
+
+fn get_from(path: &str, peer: &str, xff: Option<&str>) -> Request<Body> {
+    request("GET", path, peer, xff)
+}
+
+fn request(method: &str, path: &str, peer: &str, xff: Option<&str>) -> Request<Body> {
+    let mut req = Request::builder().method(method).uri(path);
+    if let Some(v) = xff {
+        req = req.header("x-forwarded-for", v);
+    }
+    let mut req = req.body(Body::empty()).expect("requisição válida");
+    let addr: SocketAddr = match peer.parse::<std::net::IpAddr>().expect("IP") {
+        std::net::IpAddr::V4(v4) => SocketAddr::from((v4, 4000)),
+        std::net::IpAddr::V6(v6) => SocketAddr::from((v6, 4000)),
+    };
+    req.extensions_mut().insert(ConnectInfo(addr));
+    req
+}
+
+#[tokio::test]
+async fn requests_above_the_limit_get_429_per_client_ip() {
+    let app = TestApp::new(hello::app().set("security.rate_limit.rules", vec![rule("produtos", "/products", "2/min")]));
+    for _ in 0..2 {
+        app.request(get_from("/products", "203.0.113.1", None)).await.assert_status(StatusCode::OK);
+    }
+    let res = app.request(get_from("/products", "203.0.113.1", None)).await;
+    let res = res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-005"));
+    assert_eq!(res.header("retry-after"), Some("30"));
+    assert_eq!(res.header("ratelimit-policy"), Some("\"produtos\";q=2;w=60"));
+    assert!(res.header("content-security-policy").is_some(), "a recusa leva os cabeçalhos de segurança");
+    // Outro cliente e outro path não são afetados.
+    app.request(get_from("/products", "203.0.113.2", None)).await.assert_status(StatusCode::OK);
+    app.request(get_from("/", "203.0.113.1", None)).await.assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn forwarded_for_counts_only_behind_trusted_proxies() {
+    let rules = vec![rule("tudo", "/", "1/min")];
+    let direct = TestApp::new(hello::app().set("security.rate_limit.rules", rules.clone()));
+    direct.request(get_from("/", "203.0.113.9", Some("198.51.100.1"))).await.assert_status(StatusCode::OK);
+    // Sem proxy confiável o XFF é ignorado: trocar o cabeçalho não escapa do limite.
+    let res = direct.request(get_from("/", "203.0.113.9", Some("198.51.100.2"))).await;
+    res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+
+    let proxied = TestApp::new(
+        hello::app()
+            .set("security.rate_limit.rules", rules)
+            .set("security.rate_limit.trusted_proxies", vec!["10.0.0.0/8"]),
+    );
+    proxied.request(get_from("/", "10.0.0.2", Some("198.51.100.1"))).await.assert_status(StatusCode::OK);
+    proxied.request(get_from("/", "10.0.0.2", Some("198.51.100.2"))).await.assert_status(StatusCode::OK);
+    let res = proxied.request(get_from("/", "10.0.0.2", Some("198.51.100.1"))).await;
+    res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[test]
+fn disabling_the_limit_outside_local_envs_needs_a_reason_and_bad_rules_fail_boot() {
+    let err = hello::app().env("production").set("security.rate_limit.enabled", false).build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-003"), "{err}");
+    let err = hello::app().set("security.rate_limit.rules", vec![rule("x", "/", "10/semana")]).build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-004"), "{err}");
+}
+
+#[tokio::test]
+async fn head_is_limited_with_get_and_ipv6_counts_by_64_prefix() {
+    let mut get_only = rule("leitura", "/products", "1/min");
+    if let Value::Table(t) = &mut get_only {
+        t.insert("methods".into(), vec!["GET"].into());
+    }
+    let app = TestApp::new(hello::app().set("security.rate_limit.rules", vec![get_only, rule("tudo", "/", "1/min")]));
+    app.request(get_from("/products", "203.0.113.1", None)).await.assert_status(StatusCode::OK);
+    let res = app.request(request("HEAD", "/products", "203.0.113.1", None)).await;
+    res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+
+    app.request(get_from("/", "2001:db8:1:2::1", None)).await.assert_status(StatusCode::OK);
+    // Outro endereço do mesmo /64: mesmo cliente.
+    let res = app.request(get_from("/", "2001:db8:1:2::99", None)).await;
+    res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    app.request(get_from("/", "2001:db8:1:3::1", None)).await.assert_status(StatusCode::OK);
+    // O health check não entra no limite.
+    for _ in 0..3 {
+        app.request(get_from("/up", "2001:db8:1:2::1", None)).await.assert_status(StatusCode::OK);
+    }
+}

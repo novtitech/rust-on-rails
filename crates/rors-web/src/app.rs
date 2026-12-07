@@ -18,6 +18,7 @@ use toml::Value;
 use crate::action::{RouteProblem, RouteTable, format_routes};
 use crate::error::AppError;
 use crate::middleware::apply_default_stack;
+use crate::rate_limit::{LimiterEnv, RateLimiter};
 use crate::security::{Security, reasons_from_versioned_sources};
 
 type BootHook = Box<dyn FnOnce(&Config, &mut Services) -> Result<(), BootError> + Send>;
@@ -228,6 +229,14 @@ impl AppBuilder {
         }
         let security =
             Security::from_config(&security_cfg, config.env()).map_err(|e| BootError::Security(e.to_string()))?;
+        let rate_limiter = RateLimiter::from_config(
+            &security_cfg.rate_limit,
+            LimiterEnv {
+                exempt_path: config.framework().web.health_path.clone(),
+                warn_missing_peer: config.env() != "test",
+            },
+        )
+        .map_err(|e| BootError::Security(e.to_string()))?;
         for note in Security::insecure_notes(&security_cfg, config.env()) {
             tracing::warn!(code = "RORS-SEC-003", "proteção desligada em produção ({note})");
         }
@@ -256,7 +265,13 @@ impl AppBuilder {
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
             .with_state(ctx.clone());
-        let router = apply_default_stack(router, web.timeout.as_duration(), header, Arc::new(security));
+        let router = apply_default_stack(
+            router,
+            web.timeout.as_duration(),
+            header,
+            Arc::new(security),
+            rate_limiter.map(Arc::new),
+        );
 
         Ok(App { ctx, router, table })
     }
@@ -284,6 +299,10 @@ impl App {
     }
 
     /// Roteador completo (com estado e middleware), útil para testes e embutir em outro servidor.
+    ///
+    /// Ao servir por conta própria, use
+    /// `router.into_make_service_with_connect_info::<std::net::SocketAddr>()`: sem o IP da
+    /// conexão, o limite de requisições (`security.rate_limit`) trata todos os clientes como um só.
     pub fn router(&self) -> Router {
         self.router.clone()
     }
@@ -303,7 +322,10 @@ impl App {
             fw.web.health_path,
         );
         tracing::info!(%addr, env = self.ctx.env(), "servidor iniciado");
-        axum::serve(listener, self.router).with_graceful_shutdown(shutdown_signal()).await?;
+        // O IP da conexão alimenta o limite de requisições (`security.rate_limit`).
+        axum::serve(listener, self.router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
         tracing::info!("servidor encerrado");
         Ok(())
     }

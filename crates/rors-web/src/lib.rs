@@ -6,6 +6,7 @@ mod app;
 mod error;
 mod extract;
 mod middleware;
+mod rate_limit;
 mod security;
 pub mod testing;
 

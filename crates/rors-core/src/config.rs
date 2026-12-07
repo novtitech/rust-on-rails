@@ -64,6 +64,7 @@ pub struct FrameworkConfig {
 pub struct SecuritySection {
     pub csrf: CsrfSection,
     pub headers: HeadersSection,
+    pub rate_limit: RateLimitSection,
     /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
     pub allow_insecure: AllowInsecureSection,
 }
@@ -131,6 +132,72 @@ impl Default for HeadersSection {
     }
 }
 
+/// Limite de requisições por GCRA, em memória local (docs/09 §9.6, ADR 0013).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RateLimitSection {
+    pub enabled: bool,
+    /// Proxies (IP ou CIDR) cujo `X-Forwarded-For` é aceito para descobrir o IP do cliente.
+    pub trusted_proxies: Vec<String>,
+    /// Mais chaves acompanhadas por regra (memória limitada).
+    pub max_keys: usize,
+    /// Prefixo que agrupa endereços IPv6 numa mesma chave (padrão `/64`).
+    pub ipv6_prefix: u8,
+    /// Regras; definir a lista substitui a padrão.
+    pub rules: Vec<RateLimitRule>,
+}
+
+impl Default for RateLimitSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trusted_proxies: Vec::new(),
+            max_keys: 100_000,
+            ipv6_prefix: 64,
+            rules: vec![RateLimitRule::new("global", "300/min")],
+        }
+    }
+}
+
+/// Regra de limite: quais requisições (`path`, `methods`), por qual chave e com qual taxa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RateLimitRule {
+    pub name: String,
+    /// Prefixo de path, por segmento (`/api` cobre `/api/x`). `/` cobre tudo.
+    pub path: String,
+    /// Métodos cobertos; vazio = todos.
+    pub methods: Vec<String>,
+    /// Partes da chave: `ip`, `path` ou `header:<nome>`.
+    pub key: Vec<String>,
+    /// Taxa: `N/s`, `N/min`, `N/h` ou `N/d`.
+    pub limit: String,
+    /// Requisições seguidas aceitas com a cota cheia; `0` = o próprio `N` do limite.
+    pub burst: u32,
+}
+
+impl RateLimitRule {
+    /// Regra por IP para todas as requisições, com a taxa `limit` (ex.: `"300/min"`).
+    pub fn new(name: impl Into<String>, limit: impl Into<String>) -> Self {
+        Self { name: name.into(), limit: limit.into(), ..Self::default() }
+    }
+}
+
+impl Default for RateLimitRule {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            path: "/".into(),
+            methods: Vec::new(),
+            key: vec!["ip".into()],
+            limit: String::new(),
+            burst: 0,
+        }
+    }
+}
+
 /// Motivos para desligar proteções em produção. Vazio = a proteção não pode ser desligada lá.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -139,6 +206,7 @@ pub struct AllowInsecureSection {
     pub csrf: String,
     pub headers: String,
     pub csp: String,
+    pub rate_limit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -602,6 +670,54 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "security.allow_insecure.csp",
         description: "Motivo para deixar `security.headers.csp` vazio fora de `development` e `test`. Vazio (padrão) impede o boot sem CSP (`RORS-SEC-003`). Lido só de arquivos e do código.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.enabled",
+        description: "Limita requisições por GCRA em memória local; acima do limite, `429 RORS-SEC-005` com `Retry-After`, `RateLimit-Policy` e `RateLimit`. Desligar fora de `development` e `test` exige `security.allow_insecure.rate_limit`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.trusted_proxies",
+        description: "Proxies (IP ou CIDR, ex.: `10.0.0.0/8`) cujo `X-Forwarded-For` é aceito para descobrir o IP do cliente. Vazio (padrão): vale o IP da conexão, e o cabeçalho é ignorado.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.max_keys",
+        description: "Mais chaves (IPs, tokens…) acompanhadas por regra. Cheia, a tabela descarta as chaves já liberadas (no máximo uma varredura por segundo) e, se ainda faltar espaço, uma chave qualquer, que recomeça com a cota cheia; toda chave nova é contada.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.ipv6_prefix",
+        description: "Endereços IPv6 contam pela rede deste tamanho (padrão `64`, de 32 a 128): quem tem um `/64` não escapa do limite trocando de endereço. IPv4 conta por endereço.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.rules",
+        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `header:<nome>`; padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`) e `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:`, a parte vale `-`; o valor do cabeçalho vem do cliente, então combine `header:` com `ip`.",
+        kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.rate_limit",
+        description: "Motivo para desligar `security.rate_limit` fora de `development` e `test` (ex.: limite aplicado no gateway). Vazio (padrão) impede o boot com o limite desligado (`RORS-SEC-003`). Lido só de arquivos e do código.",
         kind: "string",
         reloadable: false,
         sensitive: false,

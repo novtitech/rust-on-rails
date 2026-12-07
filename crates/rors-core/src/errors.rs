@@ -107,8 +107,10 @@ catalog! {
         "Se a origem é sua, acrescente-a em `security.csrf.trusted_origins` (`https://host[:porta]`). Webhooks e callbacks entre servidores podem ser isentos em `[[security.csrf.skip]]`, com `path` e `reason`.";
     "RORS-SEC-003", "docs/17-configuracao-e-modularidade.md", "Proteção de segurança desligada fora de `development` e `test` sem motivo registrado em arquivo; a aplicação não sobe.",
         "Religue a proteção (`security.csrf.enabled`, `security.headers.enabled` ou `security.headers.csp`) ou, por decisão revisada, escreva o motivo em `[security.allow_insecure]` (`csrf`, `headers` ou `csp`).";
-    "RORS-SEC-004", "docs/09-seguranca.md", "Configuração de `[security]` inválida (isenção sem motivo, origem confiável malformada ou cabeçalho inválido); a aplicação não sobe.",
-        "Cada `[[security.csrf.skip]]` precisa de `path` iniciado por `/` e `reason` preenchido; origens confiáveis são `https://host[:porta]`, sem path; CSP, HSTS e `referrer_policy` precisam ser valores de cabeçalho válidos (sem quebras de linha).";
+    "RORS-SEC-004", "docs/09-seguranca.md", "Configuração de `[security]` inválida (isenção sem motivo, origem confiável malformada, cabeçalho inválido ou regra de limite inválida); a aplicação não sobe.",
+        "Cada `[[security.csrf.skip]]` precisa de `path` iniciado por `/` e `reason` preenchido; origens confiáveis são `https://host[:porta]`, sem path; CSP, HSTS e `referrer_policy` precisam ser valores de cabeçalho válidos (sem quebras de linha); regras de limite precisam de `name` único, `limit` como `N/s|min|h|d` (N > 0), `key` com `ip`, `path` ou `header:<nome>`, e proxies como IP ou CIDR.";
+    "RORS-SEC-005", "docs/09-seguranca.md", "Limite de requisições excedido (`429`).",
+        "Espere os segundos de `Retry-After` antes de tentar de novo. Se o limite é baixo para o uso legítimo, ajuste `[[security.rate_limit.rules]]`; atrás de proxy, configure `security.rate_limit.trusted_proxies` para que o IP do cliente seja o real.";
     "RORS-SQL-001", "docs/04-camada-de-dados.md", "`db/schema.rs` ausente, ilegível ou inválido (compilação do `sql!`).",
         "Rode `rors db migrate` (ou `rors db schema`); não edite o arquivo à mão.";
     "RORS-SQL-002", "docs/04-camada-de-dados.md", "SQL que o parser do `sql!` não entende.",

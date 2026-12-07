@@ -4,8 +4,9 @@
 //! 2. `trace`: span por requisição com método, path e request id
 //! 3. `security`: recusa CSRF (`RORS-SEC-002`), gera o nonce da CSP e aplica os cabeçalhos de
 //!    segurança a toda resposta, inclusive às de erro
-//! 4. `timeout`: responde 503 em problem+json quando `web.timeout` estoura
-//! 5. `catch_panic`: converte panic em 500 sem derrubar o processo
+//! 4. `rate_limit`: `429 RORS-SEC-005` acima do limite (GCRA), antes de qualquer trabalho
+//! 5. `timeout`: responde 503 em problem+json quando `web.timeout` estoura
+//! 6. `catch_panic`: converte panic em 500 sem derrubar o processo
 
 use std::any::Any;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
 use crate::extract::RequestId;
+use crate::rate_limit::RateLimiter;
 use crate::security::Security;
 
 /// Aplica a pilha padrão a um roteador já com estado.
@@ -29,10 +31,10 @@ pub(crate) fn apply_default_stack(
     timeout: Duration,
     request_id_header: HeaderName,
     security: Arc<Security>,
+    rate_limiter: Option<Arc<RateLimiter>>,
 ) -> Router {
-    router
-        .layer(CatchPanicLayer::custom(panic_response))
-        .layer(middleware::from_fn(move |req: Request, next: Next| async move {
+    let router = router.layer(CatchPanicLayer::custom(panic_response)).layer(middleware::from_fn(
+        move |req: Request, next: Next| async move {
             match tokio::time::timeout(timeout, next.run(req)).await {
                 Ok(response) => response,
                 Err(_) => AppError::service_unavailable(format!(
@@ -41,7 +43,15 @@ pub(crate) fn apply_default_stack(
                 ))
                 .into_response(),
             }
-        }))
+        },
+    ));
+    let router = match rate_limiter {
+        Some(limiter) => {
+            router.layer(middleware::from_fn(move |req: Request, next: Next| limiter.clone().handle(req, next)))
+        }
+        None => router,
+    };
+    router
         .layer(middleware::from_fn(move |req: Request, next: Next| security.clone().handle(req, next)))
         .layer(TraceLayer::new_for_http().make_span_with(|req: &Request| {
             let request_id = req.extensions().get::<RequestId>().map(|r| r.0.as_str()).unwrap_or("-");

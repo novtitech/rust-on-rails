@@ -1,0 +1,658 @@
+//! Limite de requisições por GCRA em memória local (docs/09 §9.6, ADR 0013).
+//!
+//! GCRA (*generic cell rate algorithm*) guarda um único instante por chave, o TAT (*theoretical
+//! arrival time*): cada requisição empurra o TAT em `T = período / N`, e a requisição é recusada
+//! quando o TAT passaria de `agora + (rajada − 1) × T`. Memória O(1) por chave, sem temporizadores.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, Request};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use rors_core::config::{RateLimitRule, RateLimitSection};
+
+use crate::error::AppError;
+use crate::security::{SecurityConfigError, invalid};
+
+/// Maior trecho de cada parte da chave (cabeçalhos e paths longos não inflam a memória).
+const MAX_KEY_PART: usize = 256;
+/// Intervalo mínimo entre varreduras de uma tabela cheia: a varredura é O(n) sob o lock.
+const SWEEP_INTERVAL: u64 = 1_000_000_000;
+/// Intervalo entre avisos repetidos no log (proxy não declarado).
+const WARN_INTERVAL: u64 = 600 * 1_000_000_000;
+/// Marcador de cabeçalho ausente numa chave `header:`.
+const MISSING: &str = "-";
+
+/// Onde o limitador roda (dados da aplicação, não de `[security.rate_limit]`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LimiterEnv {
+    /// Path isento (o health check: o balanceador não pode receber 429).
+    pub(crate) exempt_path: String,
+    /// Avisar quando faltar o IP da conexão (fora de `test`).
+    pub(crate) warn_missing_peer: bool,
+}
+
+/// Limitador validado, com uma tabela de TATs por regra.
+#[derive(Debug)]
+pub(crate) struct RateLimiter {
+    rules: Vec<Rule>,
+    trusted: Vec<Cidr>,
+    max_keys: usize,
+    ipv6_prefix: u8,
+    env: LimiterEnv,
+    start: Instant,
+    warned_full: AtomicBool,
+    warned_missing_peer: AtomicBool,
+    next_xff_warning: AtomicU64,
+}
+
+#[derive(Debug)]
+struct Rule {
+    name: String,
+    path: String,
+    methods: Vec<Method>,
+    key: Vec<KeyPart>,
+    /// Intervalo entre requisições (`T`), em nanossegundos.
+    emission: u64,
+    /// Tolerância da rajada (`(burst − 1) × T`), em nanossegundos.
+    tolerance: u64,
+    /// `N` e a janela, para `RateLimit-Policy`.
+    quota: u64,
+    window: u64,
+    table: Mutex<Table>,
+}
+
+#[derive(Debug, Default)]
+struct Table {
+    tats: HashMap<String, u64>,
+    /// Antes deste instante a tabela cheia não é varrida de novo.
+    next_sweep: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyPart {
+    Ip,
+    Path,
+    Header(HeaderName),
+}
+
+/// Rede `endereço/prefixo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cidr {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl Cidr {
+    fn parse(s: &str) -> Option<Self> {
+        let (addr, prefix) = match s.trim().split_once('/') {
+            Some((a, p)) => (a.parse::<IpAddr>().ok()?, Some(p.parse::<u8>().ok()?)),
+            None => (s.trim().parse::<IpAddr>().ok()?, None),
+        };
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(max);
+        if prefix > max {
+            return None;
+        }
+        // `::ffff:10.0.0.0/104` é a rede IPv4 `10.0.0.0/8`: os peers são canonicalizados para v4.
+        match addr {
+            IpAddr::V6(v6) if prefix >= 96 => match v6.to_ipv4_mapped() {
+                Some(v4) => Some(Self { addr: IpAddr::V4(v4), prefix: prefix - 96 }),
+                None => Some(Self { addr, prefix }),
+            },
+            _ => Some(Self { addr, prefix }),
+        }
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        let (net, ip, bits) = match (self.addr, canonical(ip)) {
+            (IpAddr::V4(n), IpAddr::V4(i)) => (u128::from(u32::from(n)), u128::from(u32::from(i)), 32),
+            (IpAddr::V6(n), IpAddr::V6(i)) => (u128::from(n), u128::from(i), 128),
+            _ => return false,
+        };
+        let shift = bits - u32::from(self.prefix);
+        let mask = if shift >= 128 { 0 } else { u128::MAX << shift };
+        // Em IPv4, os bits acima de 32 são zero nos dois lados.
+        (net & mask) == (ip & mask)
+    }
+}
+
+/// IPv4 mapeado em IPv6 (`::ffff:1.2.3.4`) vira IPv4, para casar com regras e chaves IPv4.
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+/// Chave de um IP: IPv4 inteiro; IPv6 pela rede de `prefix` bits (um cliente com um `/64`
+/// não escapa do limite trocando de endereço).
+fn ip_key(ip: IpAddr, prefix: u8) -> String {
+    match canonical(ip) {
+        IpAddr::V6(v6) => {
+            let shift = 128 - u32::from(prefix.min(128));
+            let mask = if shift >= 128 { 0 } else { u128::MAX << shift };
+            format!("{}/{prefix}", Ipv6Addr::from(u128::from(v6) & mask))
+        }
+        v4 => v4.to_string(),
+    }
+}
+
+/// `N/s`, `N/min`, `N/h` ou `N/d` → (N, janela em nanossegundos).
+fn parse_limit(limit: &str) -> Option<(u64, u64)> {
+    let (n, unit) = limit.trim().split_once('/')?;
+    let n: u64 = n.trim().parse().ok().filter(|n| *n > 0)?;
+    let secs: u64 = match unit.trim() {
+        "s" | "sec" | "seg" => 1,
+        "min" | "m" => 60,
+        "h" | "hour" | "hora" => 3_600,
+        "d" | "day" | "dia" => 86_400,
+        _ => return None,
+    };
+    Some((n, secs.checked_mul(1_000_000_000)?))
+}
+
+fn lock(table: &Mutex<Table>) -> MutexGuard<'_, Table> {
+    // Um envenenamento do mutex (pânico em outra thread) não pode desligar o limite.
+    table.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl RateLimiter {
+    /// Valida `[security.rate_limit]`; `None` se o limite estiver desligado.
+    pub(crate) fn from_config(cfg: &RateLimitSection, env: LimiterEnv) -> Result<Option<Self>, SecurityConfigError> {
+        let mut trusted = Vec::new();
+        for p in &cfg.trusted_proxies {
+            let cidr = Cidr::parse(p).ok_or_else(|| {
+                invalid(format!("`security.rate_limit.trusted_proxies`: `{p}` não é um IP nem um CIDR (`10.0.0.0/8`)"))
+            })?;
+            if cidr.prefix == 0 {
+                return Err(invalid(format!(
+                    "`security.rate_limit.trusted_proxies`: `{p}` confiaria em qualquer endereço, e todo cliente poderia escolher o próprio IP pelo `X-Forwarded-For`; liste só as redes dos seus proxies"
+                )));
+            }
+            trusted.push(cidr);
+        }
+        if cfg.max_keys == 0 {
+            return Err(invalid("`security.rate_limit.max_keys` precisa ser maior que zero"));
+        }
+        if !(32..=128).contains(&cfg.ipv6_prefix) {
+            return Err(invalid(format!(
+                "`security.rate_limit.ipv6_prefix = {}` precisa estar entre 32 e 128",
+                cfg.ipv6_prefix
+            )));
+        }
+        let mut rules = Vec::new();
+        for r in &cfg.rules {
+            let valid_name = !r.name.is_empty()
+                && r.name.len() <= 64
+                && r.name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+            if !valid_name || rules.iter().any(|x: &Rule| x.name == r.name) {
+                return Err(invalid(format!(
+                    "`security.rate_limit.rules`: toda regra precisa de `name` único, com letras ASCII, dígitos, `_`, `.` ou `-` (`{}`)",
+                    r.name
+                )));
+            }
+            rules.push(Rule::from_config(r)?);
+        }
+        if !cfg.enabled {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            rules,
+            trusted,
+            max_keys: cfg.max_keys,
+            ipv6_prefix: cfg.ipv6_prefix,
+            env,
+            start: Instant::now(),
+            warned_full: AtomicBool::new(false),
+            warned_missing_peer: AtomicBool::new(false),
+            next_xff_warning: AtomicU64::new(0),
+        }))
+    }
+
+    fn now(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// IP do cliente: o da conexão ou, se ela vier de um proxy confiável, o primeiro endereço
+    /// não confiável do `X-Forwarded-For`, lido da direita para a esquerda.
+    fn client_ip(&self, peer: Option<IpAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+        let Some(peer) = peer.map(canonical) else {
+            if self.env.warn_missing_peer && !self.warned_missing_peer.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    code = "RORS-SEC-005",
+                    "requisição sem o IP da conexão: todos os clientes dividem o mesmo limite. Sirva com `App::serve` ou com `into_make_service_with_connect_info::<SocketAddr>()`"
+                );
+            }
+            return None;
+        };
+        if !self.trusted.iter().any(|c| c.contains(peer)) {
+            // Atrás de um proxy não declarado, todos os clientes dividiriam o IP do proxy.
+            let now = self.now();
+            if headers.contains_key("x-forwarded-for") && self.next_xff_warning.load(Ordering::Relaxed) <= now {
+                self.next_xff_warning.store(now.saturating_add(WARN_INTERVAL), Ordering::Relaxed);
+                tracing::warn!(
+                    code = "RORS-SEC-005",
+                    %peer,
+                    "X-Forwarded-For recebido de uma conexão fora de `security.rate_limit.trusted_proxies`; o limite usa o IP da conexão. Atrás de proxy, declare-o"
+                );
+            }
+            return Some(peer);
+        }
+        let hops: Vec<&str> = headers
+            .get_all(HeaderName::from_static("x-forwarded-for"))
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .collect();
+        let mut client = peer;
+        for hop in hops.iter().rev() {
+            let Some(ip) = parse_hop(hop) else { break };
+            client = ip;
+            if !self.trusted.iter().any(|c| c.contains(ip)) {
+                break;
+            }
+        }
+        Some(client)
+    }
+
+    /// Confere todas as regras que casam em duas fases: decide com todas as tabelas travadas (em
+    /// ordem fixa, sem risco de impasse) e só grava os novos TATs se todas aceitarem. Uma
+    /// recusa não consome cota das outras regras.
+    fn check(&self, method: &Method, path: &str, ip: Option<IpAddr>, headers: &HeaderMap) -> Result<(), Denied> {
+        if path == self.env.exempt_path {
+            return Ok(());
+        }
+        let ip = ip.map(|ip| ip_key(ip, self.ipv6_prefix));
+        let matched: Vec<(&Rule, String)> = self
+            .rules
+            .iter()
+            .filter(|r| r.matches(method, path))
+            .map(|r| (r, r.key_for(ip.as_deref(), path, headers)))
+            .collect();
+        let now = self.now();
+        let mut tables: Vec<MutexGuard<'_, Table>> = matched.iter().map(|(r, _)| lock(&r.table)).collect();
+        let mut decided = Vec::with_capacity(matched.len());
+        for ((rule, key), table) in matched.iter().zip(tables.iter()) {
+            decided.push(rule.decide(table, key, now)?);
+        }
+        for (((rule, key), table), new_tat) in matched.iter().zip(tables.iter_mut()).zip(decided) {
+            rule.store(table, key, new_tat, now, self.max_keys, &self.warned_full);
+        }
+        Ok(())
+    }
+
+    /// Middleware: `429 RORS-SEC-005` acima do limite.
+    pub(crate) async fn handle(self: Arc<Self>, req: Request, next: Next) -> Response {
+        let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+        let ip = self.client_ip(peer, req.headers());
+        match self.check(req.method(), req.uri().path(), ip, req.headers()) {
+            Ok(()) => next.run(req).await,
+            Err(denied) => denied.into_response(),
+        }
+    }
+}
+
+fn parse_hop(hop: &str) -> Option<IpAddr> {
+    let hop = hop.trim();
+    // `[2001:db8::1]:443` e `1.2.3.4:443` também aparecem em alguns proxies.
+    let bare = hop.strip_prefix('[').and_then(|h| h.split_once(']')).map_or(hop, |(h, _)| h);
+    bare.parse::<IpAddr>().ok().or_else(|| bare.rsplit_once(':').and_then(|(h, _)| h.parse().ok())).map(canonical)
+}
+
+impl Rule {
+    fn from_config(r: &RateLimitRule) -> Result<Self, SecurityConfigError> {
+        let field = |what: String| invalid(format!("`security.rate_limit.rules` `{}`: {what}", r.name));
+        let (quota, window) = parse_limit(&r.limit)
+            .ok_or_else(|| field(format!("`limit = \"{}\"` inválido; use `N/s`, `N/min`, `N/h` ou `N/d`", r.limit)))?;
+        // O path da requisição chega codificado (`%C3%A9`): uma regra com `%` ou não ASCII
+        // nunca casaria, em silêncio.
+        if !r.path.starts_with('/')
+            || !r.path.is_ascii()
+            || r.path.contains('%')
+            || r.path.chars().any(char::is_control)
+        {
+            return Err(field(format!(
+                "`path = \"{}\"` precisa começar com `/` e ter só caracteres ASCII, sem `%`",
+                r.path
+            )));
+        }
+        let mut methods = Vec::new();
+        for m in &r.methods {
+            let method = Method::from_bytes(m.trim().to_ascii_uppercase().as_bytes())
+                .map_err(|_| field(format!("método `{m}` inválido")))?;
+            // O axum responde HEAD com a action de GET: limitar um sem o outro seria um atalho.
+            if method == Method::GET && !methods.contains(&Method::HEAD) {
+                methods.push(Method::HEAD);
+            }
+            if !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+        if r.key.is_empty() {
+            return Err(field("`key` vazio; use `[\"ip\"]`".into()));
+        }
+        let mut key = Vec::new();
+        for k in &r.key {
+            key.push(match k.trim() {
+                "ip" => KeyPart::Ip,
+                "path" => KeyPart::Path,
+                other => match other.strip_prefix("header:") {
+                    Some(h) => KeyPart::Header(
+                        HeaderName::from_bytes(h.trim().to_ascii_lowercase().as_bytes())
+                            .map_err(|_| field(format!("cabeçalho `{h}` inválido em `key`")))?,
+                    ),
+                    None => {
+                        return Err(field(format!(
+                            "`key` desconhecida `{other}`; use `ip`, `path` ou `header:<nome>`"
+                        )));
+                    }
+                },
+            });
+        }
+        let burst = if r.burst == 0 { quota } else { u64::from(r.burst) };
+        let emission = (window / quota).max(1);
+        Ok(Self {
+            name: r.name.clone(),
+            path: r.path.trim_end_matches('/').to_owned(),
+            methods,
+            key,
+            emission,
+            // A primeira requisição consome uma célula; `burst` requisições seguidas cabem.
+            tolerance: emission.saturating_mul(burst.saturating_sub(1)),
+            quota,
+            window,
+            table: Mutex::new(Table::default()),
+        })
+    }
+
+    fn matches(&self, method: &Method, path: &str) -> bool {
+        let path_ok = self.path.is_empty()
+            || path == self.path
+            || path.strip_prefix(self.path.as_str()).is_some_and(|r| r.starts_with('/'));
+        path_ok && (self.methods.is_empty() || self.methods.contains(method))
+    }
+
+    /// Chave da requisição nesta regra. Cabeçalho ausente vira `-`: a regra continua valendo
+    /// (omitir o cabeçalho não escapa das outras partes da chave).
+    fn key_for(&self, ip: Option<&str>, path: &str, headers: &HeaderMap) -> String {
+        let parts: Vec<String> = self
+            .key
+            .iter()
+            .map(|part| {
+                let value = match part {
+                    KeyPart::Ip => ip.unwrap_or("desconhecido").to_owned(),
+                    KeyPart::Path => path.to_owned(),
+                    KeyPart::Header(name) => headers
+                        .get(name)
+                        .map_or_else(|| MISSING.to_owned(), |v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
+                };
+                value.chars().take(MAX_KEY_PART).collect()
+            })
+            .collect();
+        parts.join("\u{1f}")
+    }
+
+    /// GCRA, sem gravar: o novo TAT se a requisição couber, ou a recusa com o tempo de espera.
+    fn decide(&self, table: &Table, key: &str, now: u64) -> Result<u64, Denied> {
+        let tat = table.tats.get(key).copied().unwrap_or(now).max(now);
+        let new_tat = tat.saturating_add(self.emission);
+        let allow_at = new_tat.saturating_sub(self.tolerance).saturating_sub(self.emission);
+        if allow_at > now {
+            return Err(Denied {
+                rule: self.name.clone(),
+                retry_after: Duration::from_nanos(allow_at - now),
+                quota: self.quota,
+                window: Duration::from_nanos(self.window),
+            });
+        }
+        Ok(new_tat)
+    }
+
+    /// Grava o TAT. Com a tabela cheia, descarta as chaves já liberadas (no máximo uma
+    /// varredura por segundo) e, se ainda faltar espaço, uma chave qualquer: toda chave nova
+    /// é contada, e a chave descartada só recomeça com a cota cheia.
+    fn store(&self, table: &mut Table, key: &str, new_tat: u64, now: u64, max_keys: usize, warned: &AtomicBool) {
+        if !table.tats.contains_key(key) && table.tats.len() >= max_keys {
+            if now >= table.next_sweep {
+                // Chaves cujo TAT já passou estão com a cota cheia: descartá-las não muda nada.
+                table.tats.retain(|_, t| *t > now);
+                table.next_sweep = now.saturating_add(SWEEP_INTERVAL);
+            }
+            if table.tats.len() >= max_keys {
+                if !warned.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        code = "RORS-SEC-005",
+                        rule = %self.name,
+                        max_keys,
+                        "tabela do limite de requisições cheia; chaves antigas são descartadas para abrir espaço"
+                    );
+                }
+                if let Some(evicted) = table.tats.keys().next().cloned() {
+                    table.tats.remove(&evicted);
+                }
+            }
+        }
+        table.tats.insert(key.to_owned(), new_tat);
+    }
+}
+
+/// Recusa do limite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Denied {
+    rule: String,
+    retry_after: Duration,
+    quota: u64,
+    window: Duration,
+}
+
+impl IntoResponse for Denied {
+    fn into_response(self) -> Response {
+        let secs = self.retry_after.as_secs() + u64::from(self.retry_after.subsec_nanos() > 0);
+        let mut response = AppError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RORS-SEC-005",
+            format!("Limite de requisições excedido. Tente de novo em {secs} s."),
+        )
+        .into_response();
+        let headers = response.headers_mut();
+        let mut set = |name: HeaderName, value: String| {
+            if let Ok(v) = HeaderValue::from_str(&value) {
+                headers.insert(name, v);
+            }
+        };
+        set(header::RETRY_AFTER, secs.to_string());
+        // draft-ietf-httpapi-ratelimit-headers: política e estado restante.
+        set(
+            HeaderName::from_static("ratelimit-policy"),
+            format!("\"{}\";q={};w={}", self.rule, self.quota, self.window.as_secs()),
+        );
+        set(HeaderName::from_static("ratelimit"), format!("\"{}\";r=0;t={secs}", self.rule));
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limiter(rules: Vec<RateLimitRule>, trusted: &[&str], max_keys: usize) -> RateLimiter {
+        let mut cfg = RateLimitSection::default();
+        cfg.rules = rules;
+        cfg.trusted_proxies = trusted.iter().map(|s| (*s).to_owned()).collect();
+        cfg.max_keys = max_keys;
+        RateLimiter::from_config(&cfg, LimiterEnv { exempt_path: "/up".into(), warn_missing_peer: false })
+            .unwrap()
+            .unwrap()
+    }
+
+    const SEC: u64 = 1_000_000_000;
+
+    /// Decide e grava, como uma requisição com uma só regra.
+    fn admit(l: &RateLimiter, key: &str, now: u64) -> Result<(), Denied> {
+        let rule = &l.rules[0];
+        let mut table = lock(&rule.table);
+        let tat = rule.decide(&table, key, now)?;
+        rule.store(&mut table, key, tat, now, l.max_keys, &l.warned_full);
+        Ok(())
+    }
+
+    #[test]
+    fn gcra_allows_the_burst_then_one_cell_per_interval() {
+        let l = limiter(vec![RateLimitRule::new("r", "2/s")], &[], 10);
+        assert!(admit(&l, "k", 0).is_ok());
+        assert!(admit(&l, "k", 0).is_ok(), "rajada de 2");
+        let denied = admit(&l, "k", 0).unwrap_err();
+        assert_eq!(denied.retry_after, Duration::from_millis(500));
+        assert!(admit(&l, "k", SEC / 2).is_ok(), "uma célula a cada 500 ms");
+        assert!(admit(&l, "k", SEC / 2).is_err());
+        assert!(admit(&l, "outra", 0).is_ok(), "chaves independentes");
+        assert!(admit(&l, "k", 10 * SEC).is_ok() && admit(&l, "k", 10 * SEC).is_ok(), "recupera");
+    }
+
+    #[test]
+    fn burst_one_means_no_burst() {
+        let mut r = RateLimitRule::new("r", "60/min");
+        r.burst = 1;
+        let l = limiter(vec![r], &[], 10);
+        assert!(admit(&l, "k", 0).is_ok());
+        assert!(admit(&l, "k", 0).is_err(), "sem rajada");
+        assert!(admit(&l, "k", SEC).is_ok());
+    }
+
+    #[test]
+    fn full_table_counts_every_new_key_and_sweeps_at_most_once_per_second() {
+        let l = limiter(vec![RateLimitRule::new("r", "1/h")], &[], 2);
+        assert!(admit(&l, "a", 0).is_ok() && admit(&l, "b", 0).is_ok());
+        assert!(admit(&l, "c", 0).is_ok(), "chave nova entra no lugar de outra");
+        assert!(l.warned_full.load(Ordering::Relaxed));
+        assert!(admit(&l, "c", 0).is_err(), "e passa a ser limitada (não falha aberto)");
+        assert_eq!(lock(&l.rules[0].table).tats.len(), 2, "a memória fica no limite");
+        let next = lock(&l.rules[0].table).next_sweep;
+        assert_eq!(next, SWEEP_INTERVAL, "a varredura fica para depois de 1 s");
+        // Muitas chaves novas no mesmo segundo: nenhuma varredura extra, todas contadas.
+        for i in 0..50 {
+            assert!(admit(&l, &format!("n{i}"), 10).is_ok());
+            assert!(admit(&l, &format!("n{i}"), 10).is_err(), "n{i}");
+        }
+        assert_eq!(lock(&l.rules[0].table).next_sweep, next);
+    }
+
+    #[test]
+    fn a_denial_does_not_consume_the_other_rules() {
+        let mut login = RateLimitRule::new("login", "1/h");
+        login.path = "/session".into();
+        let l = limiter(vec![RateLimitRule::new("global", "3/h"), login], &[], 10);
+        let h = HeaderMap::new();
+        assert!(l.check(&Method::POST, "/session", None, &h).is_ok());
+        for _ in 0..5 {
+            assert_eq!(l.check(&Method::POST, "/session", None, &h).unwrap_err().rule, "login");
+        }
+        assert!(l.check(&Method::GET, "/", None, &h).is_ok(), "a global ainda tem cota");
+        assert!(l.check(&Method::GET, "/", None, &h).is_ok());
+        assert_eq!(l.check(&Method::GET, "/", None, &h).unwrap_err().rule, "global");
+        assert!(l.check(&Method::GET, "/up", None, &h).is_ok(), "o health check é isento");
+    }
+
+    #[test]
+    fn ipv6_counts_by_prefix_and_ipv4_by_address() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(ip_key(ip("2001:db8:1:2::1"), 64), ip_key(ip("2001:db8:1:2:ffff::9"), 64));
+        assert_ne!(ip_key(ip("2001:db8:1:2::1"), 64), ip_key(ip("2001:db8:1:3::1"), 64));
+        assert_eq!(ip_key(ip("2001:db8:1:2::1"), 64), "2001:db8:1:2::/64");
+        assert_eq!(ip_key(ip("::ffff:203.0.113.9"), 64), "203.0.113.9");
+        assert_ne!(ip_key(ip("203.0.113.9"), 64), ip_key(ip("203.0.113.10"), 64));
+    }
+
+    #[test]
+    fn client_ip_trusts_forwarded_for_only_from_trusted_proxies() {
+        let l = limiter(vec![], &["10.0.0.0/8", "::1", "::ffff:192.168.0.0/112"], 10);
+        let xff = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", HeaderValue::from_str(v).unwrap());
+            h
+        };
+        let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        assert_eq!(l.client_ip(ip("203.0.113.9"), &xff("1.1.1.1")), ip("203.0.113.9"), "conexão direta ignora XFF");
+        assert!(l.next_xff_warning.load(Ordering::Relaxed) > 0, "e avisa (de novo após 10 min)");
+        assert_eq!(l.client_ip(ip("10.0.0.5"), &xff("1.1.1.1, 198.51.100.7, 10.0.0.2")), ip("198.51.100.7"));
+        assert_eq!(l.client_ip(ip("::1"), &xff("[2001:db8::1]:443")), ip("2001:db8::1"));
+        assert_eq!(l.client_ip(ip("10.0.0.5"), &xff("lixo, 10.0.0.3")), ip("10.0.0.3"), "para no salto inválido");
+        assert_eq!(l.client_ip(ip("::ffff:10.0.0.5"), &xff("198.51.100.7")), ip("198.51.100.7"), "IPv4 mapeado");
+        assert_eq!(l.client_ip(ip("192.168.3.4"), &xff("198.51.100.8")), ip("198.51.100.8"), "CIDR mapeado vira v4");
+        assert_eq!(l.client_ip(None, &xff("1.1.1.1")), None);
+    }
+
+    #[test]
+    fn rules_match_by_path_segment_method_and_key() {
+        let mut r = RateLimitRule::new("login", "5/min");
+        r.path = "/session".into();
+        r.methods = vec!["post".into()];
+        r.key = vec!["ip".into(), "header:X-Api-Key".into()];
+        let l = limiter(vec![r], &[], 10);
+        let rule = &l.rules[0];
+        assert!(rule.matches(&Method::POST, "/session") && rule.matches(&Method::POST, "/session/new"));
+        assert!(!rule.matches(&Method::GET, "/session") && !rule.matches(&Method::POST, "/sessions"));
+        let mut h = HeaderMap::new();
+        assert_eq!(rule.key_for(Some("1.2.3.4"), "/session", &h), "1.2.3.4\u{1f}-", "sem o cabeçalho a regra vale");
+        h.insert("x-api-key", HeaderValue::from_static("abc"));
+        assert_eq!(rule.key_for(None, "/session", &h), "desconhecido\u{1f}abc");
+
+        let mut get = RateLimitRule::new("leitura", "1/min");
+        get.methods = vec!["GET".into()];
+        let l = limiter(vec![get], &[], 10);
+        assert!(l.rules[0].matches(&Method::HEAD, "/x"), "GET cobre HEAD");
+    }
+
+    #[test]
+    fn invalid_rules_are_refused() {
+        let bad = |f: fn(&mut RateLimitRule)| {
+            let mut r = RateLimitRule::new("r", "10/min");
+            f(&mut r);
+            let mut cfg = RateLimitSection::default();
+            cfg.rules = vec![r];
+            RateLimiter::from_config(&cfg, LimiterEnv::default()).unwrap_err().code
+        };
+        assert_eq!(bad(|r| r.limit = "10/semana".into()), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.limit = "0/s".into()), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.path = "api".into()), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.path = "/caf%C3%A9".into()), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.path = "/café".into()), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.key = vec!["cookie".into()]), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.key = vec![]), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.methods = vec!["GE T".into()]), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.name = String::new()), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.name = "com \"aspas\"".into()), "RORS-SEC-004");
+        let section = |f: fn(&mut RateLimitSection)| {
+            let mut cfg = RateLimitSection::default();
+            f(&mut cfg);
+            RateLimiter::from_config(&cfg, LimiterEnv::default())
+        };
+        assert!(section(|c| c.rules = vec![RateLimitRule::new("a", "1/s"), RateLimitRule::new("a", "2/s")]).is_err());
+        assert!(section(|c| c.trusted_proxies = vec!["10.0.0.0/33".into()]).is_err());
+        assert!(section(|c| c.trusted_proxies = vec!["0.0.0.0/0".into()]).is_err(), "confiar em todos");
+        assert!(section(|c| c.trusted_proxies = vec!["::/0".into()]).is_err());
+        assert!(section(|c| c.ipv6_prefix = 16).is_err());
+        assert!(section(|c| c.enabled = false).unwrap().is_none());
+    }
+
+    #[test]
+    fn denial_carries_retry_after_and_ratelimit_headers() {
+        let d = Denied {
+            rule: "login".into(),
+            retry_after: Duration::from_millis(1500),
+            quota: 5,
+            window: Duration::from_secs(60),
+        };
+        let res = d.into_response();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()["retry-after"], "2");
+        assert_eq!(res.headers()["ratelimit-policy"], "\"login\";q=5;w=60");
+        assert_eq!(res.headers()["ratelimit"], "\"login\";r=0;t=2");
+    }
+}

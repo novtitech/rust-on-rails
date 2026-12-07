@@ -60,7 +60,7 @@ impl std::fmt::Display for SecurityConfigError {
     }
 }
 
-fn invalid(message: impl Into<String>) -> SecurityConfigError {
+pub(crate) fn invalid(message: impl Into<String>) -> SecurityConfigError {
     SecurityConfigError { code: "RORS-SEC-004", message: message.into() }
 }
 
@@ -99,7 +99,12 @@ pub(crate) fn is_local_env(env: &str) -> bool {
 pub(crate) fn reasons_from_versioned_sources(cfg: &mut SecuritySection, config: &Config) -> Vec<String> {
     let allow = &mut cfg.allow_insecure;
     let mut ignored = Vec::new();
-    for (name, field) in [("csrf", &mut allow.csrf), ("headers", &mut allow.headers), ("csp", &mut allow.csp)] {
+    for (name, field) in [
+        ("csrf", &mut allow.csrf),
+        ("headers", &mut allow.headers),
+        ("csp", &mut allow.csp),
+        ("rate_limit", &mut allow.rate_limit),
+    ] {
         let key = format!("security.allow_insecure.{name}");
         if let Some(layer) = config.origins(&key).last()
             && let Source::Env(var) = &layer.source
@@ -136,6 +141,11 @@ impl Security {
             }
             if cfg.headers.enabled && cfg.headers.csp.trim().is_empty() && allow.csp.trim().is_empty() {
                 return Err(refuse("a CSP (`security.headers.csp` vazio)", "csp"));
+            }
+            // Sem regras, o limite está ligado só no nome.
+            let rate_limit_off = !cfg.rate_limit.enabled || cfg.rate_limit.rules.is_empty();
+            if rate_limit_off && allow.rate_limit.trim().is_empty() {
+                return Err(refuse("`security.rate_limit`", "rate_limit"));
             }
         }
 
@@ -212,6 +222,9 @@ impl Security {
             notes.push(format!("security.headers desligado: {}", allow.headers.trim()));
         } else if cfg.headers.csp.trim().is_empty() {
             notes.push(format!("CSP desligada: {}", allow.csp.trim()));
+        }
+        if !cfg.rate_limit.enabled || cfg.rate_limit.rules.is_empty() {
+            notes.push(format!("security.rate_limit desligado: {}", allow.rate_limit.trim()));
         }
         notes
     }
