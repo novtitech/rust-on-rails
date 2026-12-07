@@ -475,6 +475,14 @@ enum DbCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Abre o psql ou o sqlite3 no banco do app; fora de development e test, só leitura (RORS-DB-025)
+    Console {
+        /// Permite gravar fora de development e test
+        #[arg(long)]
+        write: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Cria o banco da URL, se não existir
     Create {
         #[arg(long)]
@@ -650,6 +658,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if json {
                         a.push("--json".into());
                     }
+                    a
+                }
+                DbCmd::Console { write, env } => {
+                    let mut a = vec!["db".to_owned(), "console".to_owned()];
+                    if write {
+                        a.push("--write".into());
+                    }
+                    push_opt(&mut a, "--env", env);
                     a
                 }
                 DbCmd::Create { json, env } => lifecycle_args("create", None, json, env),

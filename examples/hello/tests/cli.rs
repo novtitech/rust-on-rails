@@ -661,3 +661,51 @@ fn check_sql_reports_an_unreachable_database_as_such_not_as_rejected_queries() {
     assert!(!text.contains("RORS-SQL-008"), "{text}");
     assert!(!text.contains("s3nh4"), "a senha não aparece: {text}");
 }
+
+/// `psql` falso: imprime os argumentos e as variáveis que o console passa.
+#[cfg(unix)]
+fn fake_psql(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = dir.join("psql");
+    std::fs::write(&bin, "#!/bin/sh\necho \"args=$*\"\necho \"pass=$PGPASSWORD\"\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:/bin:/usr/bin", dir.display())
+}
+
+#[cfg(unix)]
+#[test]
+fn db_console_opens_psql_with_the_password_in_the_environment_and_read_only_outside_development() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = fake_psql(dir.path());
+
+    let out = hello_with(SECRET_URL, &[("PATH", &path)], &["--env", "test", "db", "console"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("args=postgres://app@127.0.0.1:1/loja\n"), "{text}");
+    assert!(text.contains("pass=s3nh4\n"), "a senha vai pelo ambiente: {text}");
+    assert!(!text.contains("read_only"), "em test o console grava: {text}");
+    assert!(!stderr(&out).contains("s3nh4"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("leitura e escrita"), "{}", stderr(&out));
+
+    let out = hello_with(SECRET_URL, &[("PATH", &path)], &["--env", "staging", "db", "console"]);
+    assert!(
+        stdout(&out).contains("args=postgres://app@127.0.0.1:1/loja?options=-c%20default_transaction_read_only%3Don\n"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(stderr(&out).contains("somente leitura"), "{}", stderr(&out));
+
+    let out = hello_with(SECRET_URL, &[("PATH", &path)], &["--env", "staging", "db", "console", "--write"]);
+    assert!(!stdout(&out).contains("read_only"), "{}", stdout(&out));
+}
+
+#[test]
+fn db_console_explains_a_missing_client() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let empty = dir.path().join("vazio");
+    std::fs::create_dir(&empty).unwrap();
+    let path = empty.display().to_string();
+    let out = hello_with(&sqlite_url(dir.path()), &[("PATH", &path)], &["--env", "test", "db", "console"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("[RORS-DB-025] `sqlite3` não está no PATH"), "{}", stderr(&out));
+}

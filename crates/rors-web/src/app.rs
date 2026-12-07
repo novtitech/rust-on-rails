@@ -730,6 +730,7 @@ Comandos:
   db status [--json]        estado de cada migration
   db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
   db lint [--json]          riscos das migrations para o deploy, sem consultar o banco
+  db console [--write]      abre o psql ou o sqlite3 no banco do app (fora de development/test: só leitura, salvo --write)
   worker                    processa os jobs em segundo plano até Ctrl+C (e roda o agendador)
   scheduler                 só o agendador: enfileira os jobs com `cron` no horário, até Ctrl+C
   jobs status [--json]      jobs por fila e estado
@@ -758,17 +759,19 @@ pub(crate) struct Cli {
     origin: bool,
     pub(crate) check: bool,
     pub(crate) steps: Option<u32>,
+    write: bool,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
     let mut positional = Vec::new();
-    let (mut json, mut origin, mut check, mut steps) = (false, false, false, None);
+    let (mut json, mut origin, mut check, mut steps, mut write) = (false, false, false, None, false);
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => json = true,
             "--origin" => origin = true,
             "--check" => check = true,
+            "--write" => write = true,
             "--steps" => {
                 let n: u32 = it
                     .next()
@@ -791,7 +794,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             other => positional.push(other.to_owned()),
         }
     }
-    Ok((builder, Cli { positional, json, origin, check, steps }))
+    Ok((builder, Cli { positional, json, origin, check, steps, write }))
 }
 
 /// Valor de configuração pronto para exibir, com segredos mascarados.
@@ -820,9 +823,21 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
             return crate::db_lifecycle::run(app, admin.as_ref(), action, cli).await;
         }
         "lint" => return run_db_lint(admin.as_ref(), cli.json),
+        "console" => {
+            let config = app.ctx().config();
+            let access = crate::db_console::Access::for_env(config.env(), cli.write);
+            let database = &config.framework().database;
+            return match crate::db_console::program(&database.url, config.root(), access) {
+                Ok(program) => crate::db_console::run(program, &database.masked_url(), access).await,
+                Err(reason) => {
+                    eprintln!("✗ [RORS-DB-025] {reason}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         other => {
             eprintln!(
-                "subcomando desconhecido `db {other}`; use `db create`, `db drop`, `db migrate`, `db rollback`, `db redo`, `db seed`, `db setup`, `db reset`, `db status`, `db schema` ou `db lint`
+                "subcomando desconhecido `db {other}`; use `db create`, `db drop`, `db migrate`, `db rollback`, `db redo`, `db seed`, `db setup`, `db reset`, `db status`, `db schema`, `db lint` ou `db console`
 
 {HELP}"
             );

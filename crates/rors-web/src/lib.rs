@@ -5,6 +5,7 @@ pub mod action;
 mod app;
 mod bridge;
 mod contracts;
+mod db_console;
 mod db_lifecycle;
 mod error;
 mod explain;
