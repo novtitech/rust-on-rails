@@ -12,6 +12,7 @@ members = [
     "crates/rors-macros",
     "crates/rors-record",
     "crates/rors-cli",
+    "crates/rors-proxy",
     "examples/hello",
 ]
 
@@ -41,6 +42,8 @@ anyhow = "1"
 # Senhas (rors-auth, ADR 0014): Argon2id da RustCrypto, com sal do CSPRNG do sistema.
 argon2 = { version = "0.6", features = ["zeroize"] }
 axum = "0.8"
+# Corpos do `rors-proxy` (ADR 0038); já vinha pelo `hyper`.
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
 # I18n (rors-i18n, ADR 0026): o runtime do Project Fluent (Mozilla) e o parser do `.ftl`, que o
 # `t!` usa na compilação para conferir chaves e argumentos.
@@ -50,6 +53,10 @@ fluent-syntax = "0.12"
 getrandom = "0.4"
 heck = "0.5"
 http-body-util = "0.1"
+# Proxy reverso `rors-proxy` (ADR 0038): servidor e cliente HTTP/1.1 do `hyper`, que o `axum` já
+# usa por baixo; o cliente com pool de conexões vem do `hyper-util`.
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1", "server", "server-graceful", "service"] }
 linkme = "0.3"
 # SMTP e montagem de mensagens; TLS com o rustls + ring já usados pelo sqlx (sem native-tls).
 lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }

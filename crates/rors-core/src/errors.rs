@@ -157,6 +157,16 @@ catalog! {
         "Confira `[mailer.smtp]` (host, porta, TLS e credenciais) e a resposta do servidor no erro. Com `deliver_later`, o job tenta de novo com espera crescente.";
     "RORS-MAIL-004", "docs/03-arquitetura-interna.md", "`ctx.mailer()` ou o job `rors.DeliverMail` sem o serviço de e-mail.",
         "Chame `.mailer()` em `App::builder()` e defina `mailer.from`.";
+    "RORS-PROXY-001", "docs/11-deploy.md", "`proxy.toml` inválido, porta em uso ou caminho do socket de controle ocupado; o `rors-proxy` não sobe.",
+        "Rode `rors-proxy check --config <arquivo>` e corrija a chave indicada; libere a porta de `server.http` ou apague o arquivo que ocupa `server.control`.";
+    "RORS-PROXY-002", "docs/11-deploy.md", "`rors-proxy switch` recusado: o readiness do upstream novo não respondeu `200` no prazo; o tráfego continua no anterior.",
+        "Confira se a release nova subiu na porta indicada (`curl http://<upstream>/ready`) e veja o motivo no log do app; aumente `--timeout` se o boot é lento.";
+    "RORS-PROXY-003", "docs/11-deploy.md", "Pedido inválido ao socket de controle: app que não existe no `proxy.toml`, upstream que não é `IP:porta` ou JSON ilegível.",
+        "Use o `name` de um `[[apps]]` do `proxy.toml` e um upstream como `127.0.0.1:3001`.";
+    "RORS-PROXY-004", "docs/11-deploy.md", "`rors-proxy switch` recusado: não foi possível gravar `server.state`; nada foi trocado.",
+        "Confira se a pasta de `server.state` existe e se o usuário do proxy pode gravar nela.";
+    "RORS-PROXY-005", "docs/11-deploy.md", "Não foi possível falar com o `rors-proxy` pelo socket de controle.",
+        "Confira se o `rors-proxy run` está rodando, se `--socket` aponta para `server.control` e se o seu usuário está no grupo dono do socket.";
     "RORS-SEC-002", "docs/09-seguranca.md", "Requisição que muda estado vinda de outra origem foi recusada pela proteção contra CSRF (`403`).",
         "Se a origem é sua, acrescente-a em `security.csrf.trusted_origins` (`https://host[:porta]`). Webhooks e callbacks entre servidores podem ser isentos em `[[security.csrf.skip]]`, com `path` e `reason`.";
     "RORS-SEC-003", "docs/17-configuracao-e-modularidade.md", "Proteção de segurança desligada fora de `development` e `test` sem motivo registrado em arquivo; a aplicação não sobe.",

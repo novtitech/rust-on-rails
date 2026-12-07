@@ -1,0 +1,198 @@
+//! Binário `rors-proxy`: `run`, `check`, `status` e `switch` (ADR 0038).
+
+#[cfg(unix)]
+mod cli {
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+    use std::time::Duration;
+
+    use clap::{Parser, Subcommand};
+    use rors_core::HumanDuration;
+    use rors_proxy::config::{DEFAULT_CONFIG, DEFAULT_CONTROL};
+    use rors_proxy::control::{self, ControlRequest, ControlResponse};
+    use rors_proxy::{Proxy, ProxyConfig};
+
+    /// Proxy reverso do Rust on Rails: roteia por host e troca o upstream depois do /ready.
+    #[derive(Debug, Parser)]
+    #[command(name = "rors-proxy", version)]
+    struct Cli {
+        #[command(subcommand)]
+        cmd: Cmd,
+    }
+
+    #[derive(Debug, Subcommand)]
+    enum Cmd {
+        /// Sobe o proxy e atende até SIGTERM ou Ctrl+C.
+        Run {
+            #[arg(long, default_value = DEFAULT_CONFIG)]
+            config: PathBuf,
+        },
+        /// Confere o proxy.toml sem subir nada.
+        Check {
+            #[arg(long, default_value = DEFAULT_CONFIG)]
+            config: PathBuf,
+        },
+        /// Mostra os apps, o upstream ativo e as requisições em andamento.
+        Status {
+            #[arg(long, default_value = DEFAULT_CONTROL)]
+            socket: PathBuf,
+            #[arg(long)]
+            json: bool,
+        },
+        /// Troca o upstream de um app quando o /ready do novo responder 200.
+        Switch {
+            /// Nome do app no proxy.toml.
+            app: String,
+            /// Novo upstream (`127.0.0.1:3001`).
+            upstream: String,
+            #[arg(long, default_value = DEFAULT_CONTROL)]
+            socket: PathBuf,
+            /// Espera pelo /ready do novo upstream (até 10 min).
+            #[arg(long, default_value = "60s")]
+            timeout: HumanDuration,
+            #[arg(long)]
+            json: bool,
+        },
+    }
+
+    pub(crate) fn main() -> ExitCode {
+        let cli = Cli::parse();
+        let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("✗ não foi possível iniciar o runtime: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        runtime.block_on(async move {
+            match cli.cmd {
+                Cmd::Run { config } => run(&config).await,
+                Cmd::Check { config } => check(&config),
+                Cmd::Status { socket, json } => {
+                    let reply = control::request(&socket, &ControlRequest::Status, Duration::from_secs(10)).await;
+                    report(reply, json, |r| {
+                        println!("{:<20} {:<22} {:>9} {:>10}  HOSTS", "APP", "UPSTREAM", "ANDAMENTO", "ATENDIDAS");
+                        for a in &r.apps {
+                            println!(
+                                "{:<20} {:<22} {:>9} {:>10}  {}",
+                                a.name,
+                                a.upstream.to_string(),
+                                a.in_flight,
+                                a.requests,
+                                a.hosts.join(", ")
+                            );
+                        }
+                    })
+                }
+                Cmd::Switch { app, upstream, socket, timeout, json } => {
+                    let wait = timeout.as_duration();
+                    let timeout_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+                    let request = ControlRequest::Switch { app: app.clone(), upstream, timeout_ms: Some(timeout_ms) };
+                    // O proxy espera o /ready; o cliente espera um pouco mais que ele.
+                    let reply = control::request(&socket, &request, wait + Duration::from_secs(10)).await;
+                    report(reply, json, |r| {
+                        let previous = r.previous.map(|p| p.to_string()).unwrap_or_default();
+                        let new = r.upstream.map(|p| p.to_string()).unwrap_or_default();
+                        println!("✔ {app}: {previous} → {new}");
+                    })
+                }
+            }
+        })
+    }
+
+    fn report(
+        reply: Result<ControlResponse, control::ClientError>,
+        json: bool,
+        human: impl FnOnce(&ControlResponse),
+    ) -> ExitCode {
+        match reply {
+            Ok(r) if json => {
+                println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+                if r.ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Ok(r) if r.ok => {
+                human(&r);
+                ExitCode::SUCCESS
+            }
+            Ok(r) => {
+                eprintln!("✗ [{}] {}", r.code.unwrap_or_default(), r.error.unwrap_or_default());
+                ExitCode::FAILURE
+            }
+            Err(e) => {
+                eprintln!("✗ {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    fn check(path: &std::path::Path) -> ExitCode {
+        match ProxyConfig::load(path) {
+            Ok(cfg) => {
+                println!("✔ {} válido: {} app(s), HTTP em {}", path.display(), cfg.apps.len(), cfg.http);
+                for app in &cfg.apps {
+                    println!("  {} → {} ({})", app.name, app.upstream, app.hosts.join(", "));
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("✗ {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    async fn run(path: &std::path::Path) -> ExitCode {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+        let config = match ProxyConfig::load(path) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!("✗ {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let proxy = match Proxy::bind(&config).await {
+            Ok(proxy) => proxy,
+            Err(e) => {
+                eprintln!("✗ {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let addr = proxy.http_addr().map(|a| a.to_string()).unwrap_or_default();
+        tracing::info!(%addr, control = %config.server.control.display(), apps = config.apps.len(), "rors-proxy iniciado");
+        proxy.run(shutdown_signal()).await;
+        tracing::info!("rors-proxy encerrado");
+        ExitCode::SUCCESS
+    }
+
+    async fn shutdown_signal() {
+        let ctrl_c = async {
+            // Sem o sinal, o SIGTERM abaixo continua valendo.
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        let term = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut s) => {
+                    s.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            () = ctrl_c => {},
+            () = term => {},
+        }
+    }
+}
+
+#[cfg(unix)]
+fn main() -> std::process::ExitCode {
+    cli::main()
+}
+
+#[cfg(not(unix))]
+fn main() -> std::process::ExitCode {
+    eprintln!("✗ o rors-proxy roda em Linux (socket de controle Unix); veja docs/11-deploy.md");
+    std::process::ExitCode::FAILURE
+}
