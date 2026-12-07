@@ -55,3 +55,13 @@ fn invalid_arguments_exit_with_2_and_explain_the_usage() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("--iterations"), "{args:?}");
     }
 }
+
+/// `rors-bench dx` (ADR 0059) confere os argumentos antes de criar qualquer projeto.
+#[test]
+fn dx_without_the_rors_binary_exits_with_2_and_explains_the_usage() {
+    for args in [&["dx"][..], &["dx", "--rors-path", "crates/rors"], &["dx", "--records", "0"], &["dx", "--nada"]] {
+        let out = bench(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("uso: rors-bench dx"), "{args:?}");
+    }
+}

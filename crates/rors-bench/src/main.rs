@@ -15,6 +15,11 @@
 //! ```text
 //! cargo run --release -p rors-bench -- [--iterations N] [--json]
 //! ```
+//!
+//! `rors-bench dx` mede outra coisa: os tempos do fluxo de desenvolvimento (CRUD e reinício) com o
+//! binário `rors` de verdade (ADR 0059, módulo [`dx`]).
+
+mod dx;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -190,7 +195,9 @@ fn parse_args() -> Result<(u32, bool), String> {
                     .filter(|n| (100..=MAX_ITERATIONS).contains(n))
                     .ok_or(format!("--iterations exige um número entre 100 e {MAX_ITERATIONS}"))?;
             }
-            "-h" | "--help" => return Err("uso: rors-bench [--iterations N] [--json]".to_owned()),
+            "-h" | "--help" => {
+                return Err("uso: rors-bench [--iterations N] [--json] | rors-bench dx --help".to_owned());
+            }
             other => return Err(format!("opção desconhecida `{other}`; uso: rors-bench [--iterations N] [--json]")),
         }
     }
@@ -226,7 +233,35 @@ async fn run(iterations: u32) -> Result<Report, String> {
     })
 }
 
+fn dx_main(args: impl Iterator<Item = String>) -> ExitCode {
+    let opts = match dx::parse_args(args) {
+        Ok(opts) => opts,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match dx::run(&opts) {
+        Ok(report) if opts.json => {
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Ok(report) => {
+            dx::print(&report);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("✗ {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().is_some_and(|a| a == "dx") {
+        return dx_main(args.skip(1));
+    }
     let (iterations, json) = match parse_args() {
         Ok(v) => v,
         Err(e) => {
