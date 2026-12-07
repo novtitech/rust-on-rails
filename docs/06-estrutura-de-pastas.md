@@ -20,7 +20,7 @@ ecommerce/
 │
 ├── app/                            # crate principal da aplicação
 │   ├── Cargo.toml
-│   ├── build.rs                    # verifica chaves I18n e gera contratos TS
+│   ├── build.rs                    # recompila quando config/locales muda; gera contratos TS
 │   └── src/
 │       ├── main.rs                 # CLI do binário: serve | worker | scheduler | migrate | all
 │       ├── lib.rs

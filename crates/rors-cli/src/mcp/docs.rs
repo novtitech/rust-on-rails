@@ -69,6 +69,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0023-mailer",
     "decisoes/0024-redefinicao-de-senha",
     "decisoes/0025-policies-e-check-authz",
+    "decisoes/0026-i18n-fluent",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

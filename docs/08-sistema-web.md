@@ -89,7 +89,7 @@ O middleware é composto por **camadas Tower**. Isso dá compatibilidade com tod
 | 14 | `RateLimit` | Token bucket por IP, usuário, token ou rota | `security.toml` |
 | 15 | `Locale` | Resolve o idioma (`?locale`, usuário, `Accept-Language`) | `i18n.toml` |
 
-> **Estado (M4.2):** a pilha atual, de fora para dentro, é `RequestId`, `Trace`, `Security`, `RateLimit` ([ADR 0013](decisoes/0013-limite-de-requisicoes.md)), `Timeout` e `Panic`. A camada `Security` reúne a verificação de CSRF por origem (`Csrf` sem estado, ver [ADR 0012](decisoes/0012-protecoes-http-padrao.md)) e os `SecureHeaders`, configurados em `[security]`. As demais camadas da tabela são planejadas.
+> **Estado (M4.2):** a pilha atual, de fora para dentro, é `RequestId`, `Trace`, `Security`, `RateLimit` ([ADR 0013](decisoes/0013-limite-de-requisicoes.md)), `Timeout` e `Panic`. A camada `Security` reúne a verificação de CSRF por origem (`Csrf` sem estado, ver [ADR 0012](decisoes/0012-protecoes-http-padrao.md)) e os `SecureHeaders`, configurados em `[security]`. As demais camadas da tabela são planejadas. O idioma (linha 15) já existe como o extrator `Locale`, que negocia o `Accept-Language` por action ([ADR 0026](decisoes/0026-i18n-fluent.md)); `?locale` e a preferência do usuário são planejados.
 
 ### Middleware personalizado
 

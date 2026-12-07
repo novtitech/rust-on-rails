@@ -157,6 +157,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `RouteInfo` passa a ser `#[non_exhaustive]`;
   - `examples/hello`: `DELETE /products/{id}` exige login e a policy `catalog::policy::delete`.
 
+- Marco M5.5, I18n com Fluent ([ADR 0026](docs/decisoes/0026-i18n-fluent.md)):
+  - crate `rors-i18n`, reexportado em `rors::i18n`: `I18n`, `Locale`, `Arg`, `.i18n(..)` no `AppBuilder` e `ctx.i18n()`;
+  - `rors::locales!()` embute `config/locales/<idioma>/*.ftl` no binário e confere a sintaxe Fluent e as mensagens repetidas na compilação;
+  - `t!(locale, "chave", arg = valor)`, no prelúdio: a chave precisa existir em todos os idiomas e os argumentos precisam ser as variáveis usadas pelas traduções, ou a compilação falha (`RORS-I18N-004`); plural e ordinais (`NUMBER`) pelas regras CLDR;
+  - extrator `Locale`, que negocia o `Accept-Language` com limites de tamanho, e `ctx.i18n().locale(..)` para jobs e e-mails;
+  - argumentos de texto sem controles bidirecionais (contra inversão da frase traduzida); links simbólicos em `config/locales` e funções Fluent além de `NUMBER` são erro de compilação;
+  - `rors::html::escape`, para HTML montado à mão (a mesma função do Bridge);
+  - chave `i18n.default_locale` (padrão `pt-BR`); códigos `RORS-I18N-001` a `RORS-I18N-004`;
+  - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
