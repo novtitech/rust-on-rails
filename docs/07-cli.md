@@ -28,7 +28,7 @@ rors
 │   ├── migration  <NomeEmCamel> [campos…]
 │   ├── auth                           autenticação completa (código no projeto)
 │   ├── policy     <Record>
-│   ├── job        <Nome>
+│   ├── job        <fatia> <Nome>      job com teste, `.jobs()` e a fila, se faltarem (M5.13)
 │   ├── mailer     <fatia> <email>…    e-mails com templates de texto e HTML (M5.12)
 │   ├── channel    <Nome>
 │   ├── event      <fatia> <Nome>
@@ -246,6 +246,22 @@ rors g mailer accounts boas_vindas pedido_enviado
 ```rust
 // numa action ou job da aplicação
 BoasVindasMail { name: user.name.clone() }.to_mail(&user.email)?.deliver_later(&mut tx).await?;
+```
+
+### `rors generate job orders SendInvoice`
+
+> **Estado (M5.13, [ADR 0050](decisoes/0050-generate-job.md)):** `rors g job <fatia> <Nome> [--queue fila] [--cron "expr"] [--dry-run] [--json]` gera, numa fatia que já existe de um projeto com banco:
+> - em `src/features/<fatia>/jobs.rs` (criado ou acrescentado), o struct com `#[derive(Job)]`, `Serialize` e `Deserialize` e um `Perform` vazio para escrever o trabalho. O job comum tem um campo `id: i64` de exemplo. Com `--cron`, ele não tem campos, deriva `Default` e é agendado (`#[job(cron = "…")]`, em UTC);
+> - `tests/job_<nome>.rs`, que enfileira o job e exige que o `perform_jobs` o execute sem erro;
+> - `pub mod jobs;` no `mod.rs` da fatia;
+> - se faltarem, a migration `create_rors_jobs` (fila, unicidade e agendador) e `.jobs()` no `src/lib.rs`.
+>
+> O nome, a fila e o cron são conferidos antes de gravar. Um job ou teste com o mesmo nome faz o gerador recusar tudo. Também pela ferramenta MCP `generate` (`kind: "job"`, com `slice`, `name`, `queue` e `cron`).
+
+```bash
+rors g job orders SendInvoice
+rors g job reports Nightly --cron "30 3 * * *" --queue reports
+rors db migrate
 ```
 
 ### `rors server`

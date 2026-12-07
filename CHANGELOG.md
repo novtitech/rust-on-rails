@@ -168,6 +168,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M5.13, `rors generate job` ([ADR 0050](docs/decisoes/0050-generate-job.md)):
+  - `rors generate job <fatia> <Nome> [--queue fila] [--cron "expr"] [--dry-run] [--json]`, numa fatia existente de projeto com banco: o job com `#[derive(Job)]` e `Perform` em `jobs.rs` (criado ou acrescentado), agendado e sem campos com `--cron`, o teste `tests/job_<nome>.rs` que o executa pelo `perform_jobs` e `pub mod jobs;` na fatia;
+  - sem a fila, o gerador cria a migration `create_rors_jobs` e acrescenta `.jobs()` ao `src/lib.rs`, pela mesma lógica do `rors generate auth`;
+  - nome, fila e cron conferidos antes de gravar; nada é sobrescrito;
+  - ferramenta MCP `generate` com `kind: "job"` (`slice`, `name`, `queue`, `cron`); o `AGENTS.md` gerado ensina o comando.
+
 - Marco M5.12, `rors generate mailer` ([ADR 0049](docs/decisoes/0049-generate-mailer.md)):
   - `rors generate mailer <fatia> <email>… [--dry-run] [--json]`, numa fatia existente: o struct `<Email>Mail` com `#[derive(MailTemplate)]`, `SUBJECT` e `to_mail(to)` em `mailers.rs` (criado ou acrescentado, com os `use` que faltam), os templates `templates/<email>.txt` e `.html`, um teste que renderiza os dois e confere o escape do HTML e `pub mod mailers;` no `mod.rs` da fatia;
   - nada é sobrescrito: e-mail ou template repetido recusa tudo; aviso quando o `src/lib.rs` não tem `.mailer()`;

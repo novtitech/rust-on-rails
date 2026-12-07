@@ -68,7 +68,7 @@ O framework já tem o que a fila precisa: `Db`/`Tx` para SQLite e PostgreSQL, mi
    - unicidade (`unique_for`), entregue no M5.8 ([ADR 0045](0045-unicidade-de-jobs.md)), prioridades numéricas e lotes;
    - métricas e spans;
    - painel em `/_rors`;
-   - `rors g job`;
+   - `rors g job`, entregue no M5.13 ([ADR 0050](0050-generate-job.md));
    - ferramenta `jobs_status` no MCP;
    - adaptador Redis;
    - limpeza automática dos jobs falhos.
