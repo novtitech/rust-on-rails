@@ -22,6 +22,8 @@ pub mod unit;
 pub use config::{ConfigError, ProxyConfig};
 #[cfg(unix)]
 pub use proxy::{Proxy, ProxyError};
+#[cfg(unix)]
+pub use tls::CertReloader;
 
 /// Carrega os certificados de cada app como o `run` faria, sem abrir portas.
 ///

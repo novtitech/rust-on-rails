@@ -183,9 +183,27 @@ mod cli {
         };
         let addr = proxy.http_addr().map(|a| a.to_string()).unwrap_or_default();
         tracing::info!(%addr, control = %config.server.control.display(), apps = config.apps.len(), "rors-proxy iniciado");
+        if let Some(reloader) = proxy.cert_reloader() {
+            tokio::spawn(reload_on_sighup(reloader));
+        }
         proxy.run(shutdown_signal()).await;
         tracing::info!("rors-proxy encerrado");
         ExitCode::SUCCESS
+    }
+
+    /// `SIGHUP` (`systemctl reload rors-proxy`) recarrega os certificados dos mesmos arquivos.
+    /// Um erro mantém os certificados em uso e aparece no log.
+    async fn reload_on_sighup(reloader: rors_proxy::CertReloader) {
+        let Ok(mut hup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) else {
+            tracing::warn!("sem o sinal SIGHUP: a recarga dos certificados exige reiniciar o proxy");
+            return;
+        };
+        while hup.recv().await.is_some() {
+            match reloader.reload() {
+                Ok(()) => tracing::info!("certificados recarregados"),
+                Err(error) => tracing::error!(%error, "recarga recusada; os certificados em uso continuam"),
+            }
+        }
     }
 
     async fn shutdown_signal() {

@@ -106,6 +106,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0060-actions-com-tipo-apagado",
     "decisoes/0061-rors-bench-de-produtividade",
     "decisoes/0062-alocacoes-por-requisicao",
+    "decisoes/0063-recarga-de-certificados-no-proxy",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

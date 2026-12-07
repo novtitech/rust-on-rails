@@ -2,25 +2,25 @@
 //! como troca de chaves preferida.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::ResolvesServerCertUsingSni;
+use rustls::server::{ClientHello, ResolvesServerCert, ResolvesServerCertUsingSni};
 use rustls::sign::CertifiedKey;
 use tokio_rustls::TlsAcceptor;
 
 use crate::config::ProxyConfig;
 
-/// O aceitador TLS, se `server.https` está definido.
+/// O aceitador TLS, se `server.https` está definido, e a recarga dos certificados.
 ///
 /// # Errors
 ///
 /// A mensagem diz qual app e qual arquivo corrigir: certificado ou chave ilegível, chave que não
 /// é a do certificado, ou certificado que não cobre um dos `hosts` do app.
-pub(crate) fn acceptor(config: &ProxyConfig) -> Result<Option<TlsAcceptor>, String> {
+pub(crate) fn acceptor(config: &ProxyConfig) -> Result<Option<(TlsAcceptor, CertReloader)>, String> {
     if config.https.is_none() {
         return Ok(None);
     }
@@ -31,31 +31,78 @@ pub(crate) fn acceptor(config: &ProxyConfig) -> Result<Option<TlsAcceptor>, Stri
         vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1]
     };
     let provider = Arc::new(provider);
+    let resolver = Arc::new(Reloadable { current: RwLock::new(Arc::new(sni_resolver(config, &provider)?)) });
+    let versions: &[&rustls::SupportedProtocolVersion] = if config.server.min_tls == "1.3" {
+        &[&rustls::version::TLS13]
+    } else {
+        &[&rustls::version::TLS13, &rustls::version::TLS12]
+    };
+    let mut server = ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(versions)
+        .map_err(|e| format!("combinação de versões e algoritmos recusada ({e})"))?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
+    server.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let reloader = CertReloader { resolver, provider, config: config.clone() };
+    Ok(Some((TlsAcceptor::from(Arc::new(server)), reloader)))
+}
+
+/// Os certificados de todos os apps, um por host, conferidos.
+fn sni_resolver(
+    config: &ProxyConfig,
+    provider: &rustls::crypto::CryptoProvider,
+) -> Result<ResolvesServerCertUsingSni, String> {
     let mut resolver = ResolvesServerCertUsingSni::new();
     for app in &config.apps {
         let Some(tls) = &app.tls else {
             return Err(format!("app `{}` sem certificado", app.name));
         };
         check_key_access(&tls.key, config.server.control.parent()).map_err(|e| format!("app `{}`: {e}", app.name))?;
-        let key = certified_key(&tls.cert, &tls.key, &provider).map_err(|e| format!("app `{}`: {e}", app.name))?;
+        let key = certified_key(&tls.cert, &tls.key, provider).map_err(|e| format!("app `{}`: {e}", app.name))?;
         for host in &app.hosts {
             resolver.add(host, key.clone()).map_err(|e| {
                 format!("app `{}`: o certificado {} não cobre o host `{host}` ({e})", app.name, tls.cert.display())
             })?;
         }
     }
-    let versions: &[&rustls::SupportedProtocolVersion] = if config.server.min_tls == "1.3" {
-        &[&rustls::version::TLS13]
-    } else {
-        &[&rustls::version::TLS13, &rustls::version::TLS12]
-    };
-    let mut server = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(versions)
-        .map_err(|e| format!("combinação de versões e algoritmos recusada ({e})"))?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(resolver));
-    server.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Some(TlsAcceptor::from(Arc::new(server))))
+    Ok(resolver)
+}
+
+/// O conjunto de certificados em uso, trocado inteiro na recarga.
+#[derive(Debug)]
+struct Reloadable {
+    current: RwLock<Arc<ResolvesServerCertUsingSni>>,
+}
+
+impl ResolvesServerCert for Reloadable {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let current = Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner));
+        current.resolve(client_hello)
+    }
+}
+
+/// Recarrega os certificados dos mesmos arquivos, sem reiniciar o proxy (`SIGHUP`).
+///
+/// As conexões abertas continuam com o certificado do handshake; as novas recebem o recarregado.
+#[derive(Debug, Clone)]
+pub struct CertReloader {
+    resolver: Arc<Reloadable>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    config: ProxyConfig,
+}
+
+impl CertReloader {
+    /// Lê e confere de novo o certificado e a chave de cada app e troca todos de uma vez.
+    ///
+    /// # Errors
+    ///
+    /// As mesmas conferências do início (`RORS-PROXY-001`). Com erro, nenhum certificado muda:
+    /// o proxy continua com os que já estavam em uso.
+    pub fn reload(&self) -> Result<(), crate::ProxyError> {
+        let fresh = Arc::new(sni_resolver(&self.config, &self.provider).map_err(crate::ProxyError::Tls)?);
+        *self.resolver.current.write().unwrap_or_else(PoisonError::into_inner) = fresh;
+        Ok(())
+    }
 }
 
 fn certified_key(cert: &Path, key: &Path, provider: &rustls::crypto::CryptoProvider) -> Result<CertifiedKey, String> {

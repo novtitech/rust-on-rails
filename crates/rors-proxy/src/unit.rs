@@ -39,6 +39,8 @@ Group=rors-proxy
 SupplementaryGroups=rors-proxy-tls
 ExecStartPre=__BINARY__ check --config __CONFIG__
 ExecStart=__BINARY__ run --config __CONFIG__
+# `systemctl reload rors-proxy` recarrega os certificados dos mesmos arquivos (um erro mantém os em uso).
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 # SIGTERM para de aceitar conexões e espera as requisições por até server.drain_timeout (30 s).

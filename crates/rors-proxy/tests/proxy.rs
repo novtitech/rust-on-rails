@@ -470,11 +470,14 @@ mod https {
         if let Some(groups) = groups {
             provider.kx_groups = groups;
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(store)
             .with_no_client_auth();
+        // Cada conexão faz o handshake completo e valida o certificado servido agora: uma sessão
+        // retomada não mostra um certificado recarregado.
+        config.resumption = rustls::client::Resumption::disabled();
         tokio_rustls::TlsConnector::from(Arc::new(config))
     }
 
@@ -524,6 +527,62 @@ mod https {
         let res = raw(http, "GET / HTTP/1.1\r\nHost: outro.test\r\nConnection: close\r\n\r\n").await;
         assert!(res.starts_with("HTTP/1.1 404"), "sem redirecionamento aberto: {res}");
         proxy.stop().await;
+    }
+
+    /// Um certificado novo para a loja, nos mesmos arquivos.
+    fn renew_loja(dir: &Path) -> CertificateDer<'static> {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let hosts = vec!["loja.test".to_owned(), "www.loja.test".to_owned()];
+        let cert = rcgen::CertificateParams::new(hosts).unwrap().self_signed(&key).unwrap();
+        std::fs::write(dir.join("loja.pem"), cert.pem()).unwrap();
+        std::fs::write(dir.join("loja.key"), key.serialize_pem()).unwrap();
+        cert.der().clone()
+    }
+
+    #[tokio::test]
+    async fn certificates_reload_without_a_restart_and_a_bad_reload_keeps_the_current_ones() {
+        let dir = private_dir();
+        let c = certs(dir.path());
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        let cfg = ProxyConfig::parse(&tls_config(dir.path(), blue, "", "loja")).unwrap();
+        let proxy = Proxy::bind(&cfg).await.expect("bind");
+        let reloader = proxy.cert_reloader().expect("com HTTPS há recarga");
+        let https = proxy.https_addr().unwrap().expect("https");
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(proxy.run(async {
+            let _ = rx.await;
+        }));
+        let old = client(std::slice::from_ref(&c.loja), None);
+        assert!(request(&old, https, "loja.test", "loja.test", "/who").await.is_ok());
+
+        let renewed = renew_loja(dir.path());
+        let new = client(&[renewed], None);
+        assert!(
+            request(&new, https, "loja.test", "loja.test", "/who").await.is_err(),
+            "sem recarga, o certificado antigo continua"
+        );
+        reloader.reload().expect("recarga");
+        let (res, _) = request(&new, https, "loja.test", "loja.test", "/who").await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+        assert!(request(&old, https, "loja.test", "loja.test", "/who").await.is_err(), "o antigo saiu");
+
+        // Uma chave que não é a do certificado: a recarga é recusada e nada muda.
+        let other = rcgen::KeyPair::generate().unwrap();
+        std::fs::write(dir.path().join("loja.key"), other.serialize_pem()).unwrap();
+        let err = reloader.reload().unwrap_err();
+        assert!(err.to_string().contains("RORS-PROXY-001") && err.to_string().contains("loja"), "{err}");
+        let (res, _) = request(&new, https, "loja.test", "loja.test", "/who").await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 200"), "continua com o certificado em uso: {res}");
+        let _ = tx.send(());
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plain_http_has_no_certificates_to_reload() {
+        let dir = private_dir();
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        let proxy = Proxy::bind(&config(dir.path(), blue)).await.expect("bind");
+        assert!(proxy.cert_reloader().is_none());
     }
 
     #[tokio::test]

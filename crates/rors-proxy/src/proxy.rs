@@ -568,6 +568,7 @@ pub struct Proxy {
     shared: Arc<Shared>,
     http: TcpListener,
     https: Option<Https>,
+    cert_reloader: Option<crate::tls::CertReloader>,
     redirect_http: bool,
     handshake_timeout: Duration,
     control: UnixListener,
@@ -591,7 +592,8 @@ impl Proxy {
         let http = TcpListener::bind(config.http)
             .await
             .map_err(|source| ProxyError::Listen { addr: config.http.to_string(), source })?;
-        let acceptor = crate::tls::acceptor(config).map_err(ProxyError::Tls)?;
+        let tls = crate::tls::acceptor(config).map_err(ProxyError::Tls)?;
+        let (acceptor, cert_reloader) = tls.map_or((None, None), |(a, r)| (Some(a), Some(r)));
         let https = match (config.https, acceptor) {
             (Some(addr), Some(acceptor)) => Some(Https {
                 listener: TcpListener::bind(addr)
@@ -609,6 +611,7 @@ impl Proxy {
             shared: Arc::new(Shared::new(config, &state)),
             http,
             https,
+            cert_reloader,
             redirect_http: config.server.redirect_http,
             handshake_timeout: config.server.handshake_timeout.as_duration(),
             control,
@@ -638,6 +641,11 @@ impl Proxy {
     /// Se o sistema não informa o endereço do socket.
     pub fn https_addr(&self) -> std::io::Result<Option<SocketAddr>> {
         self.https.as_ref().map(|h| h.listener.local_addr()).transpose()
+    }
+
+    /// A recarga dos certificados sem reiniciar, se `server.https` está definido.
+    pub fn cert_reloader(&self) -> Option<crate::tls::CertReloader> {
+        self.cert_reloader.clone()
     }
 
     /// Os apps com o upstream ativo.
