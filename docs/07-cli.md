@@ -307,6 +307,7 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 > - Com `--slice`, roda os testes unitários de `features::<fatia>::` e os arquivos `tests/<fatia>.rs` e `tests/<fatia>_*.rs`.
 > - `--watch` roda de novo a cada mudança em `src/`, `tests/` e `config/`.
 > - `--json` devolve as etapas com status, tempo e o fim da saída das que falharam. O código de saída é `1` se alguma falhar.
+> - Com `RORS__DATABASE__URL` no ambiente, o `rors test` avisa antes de rodar, e a etapa `test` do `rors verify` vira `warning` (ou `failed`, com o aviso). A variável vale em todos os ambientes, então os testes trocam o banco isolado de `config/test.toml` pelo dela ([ADR 0066](decisoes/0066-e-commerce-de-referencia.md), lacuna 5).
 >
 > Testes impactados, policies, boundaries e `--mem-profile` são planejados.
 
@@ -434,7 +435,7 @@ Os comandos acima são o plano. Esta seção registra o que a CLI faz hoje em ba
 | Opção | Banco de desenvolvimento | Testes |
 |-------|-------------------------|--------|
 | (padrão) `--db sqlite` | `sqlite://db/development.sqlite3` (fora do git) | `sqlite::memory:`, um banco isolado por `TestApp` |
-| `--db postgres` | `postgres://localhost/<app>_development` (crie com `createdb` ou defina `RORS__DATABASE__URL`) | SQLite em memória; a feature `sqlite` entra só em `[dev-dependencies]` |
+| `--db postgres` | `postgres://localhost/<app>_development` (crie com `createdb`; usuário e senha por `PGUSER` e `PGPASSWORD` ou `~/.pgpass`, que não chegam aos testes) | SQLite em memória; a feature `sqlite` entra só em `[dev-dependencies]` |
 | `--db none` | sem banco, como antes do M2.5 | sem banco |
 
 Em produção, a URL vem de `RORS__DATABASE__URL`, e sem ela o boot falha (`RORS-DB-001`). Defina também `RORS_ENV=production`: sem ele, o app roda em `development`.

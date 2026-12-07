@@ -43,7 +43,8 @@ Construir o e-commerce com o `rors new` e os geradores mostra onde as ferramenta
 | Carrinho (`rors g model CartItem --in cart`): ver, incluir (soma a quantidade, de 1 a 99, até 50 produtos), alterar e remover, com policy de dono | Feito |
 | Pedidos (`rors g model Order` e `OrderItem --in orders`, `rors g mailer orders order_confirmation`): checkout numa transação, lista paginada e detalhe com policy de dono | Feito. Regras puras em `orders/domain.rs`, fluxo em `tests/checkout.rs` e corridas em `tests/checkout_postgres.rs` (só com `RORS_TEST_POSTGRES_URL`) |
 | Unidades systemd (`rors g systemd`) e Dockerfile (`rors g dockerfile`) | Gerados. O Dockerfile não constrói dentro do repositório (lacuna 6) |
-| `rors verify` verde e deploy | Pendente: o `verify` depende de um banco local sem senha (lacuna 5), e o deploy fica para quem mantém o projeto (item 5 da decisão) |
+| `rors verify` verde | Feito: todas as etapas passam com o banco de desenvolvimento por `PGUSER` e `PGPASSWORD` (lacuna 5) |
+| Deploy | Fica para quem mantém o projeto (item 5 da decisão) |
 
 ### Checkout
 
@@ -85,7 +86,7 @@ Decisões conscientes:
 | 2 | O `TestApp` não guardava cookies. O `rors g auth` gera um `Browser` próprio em `tests/accounts.rs`, e cada arquivo de teste que exige login teria de copiá-lo | Corrigido no framework: `TestApp::client()`, e o `tests/accounts.rs` gerado pelo `rors g auth` passou a usá-lo |
 | 3 | Num projeto com `rors g auth`, o `scaffold` ainda gera a policy de desenvolvimento local (`manage_x(ctx)`) e testes que escrevem sem login. Foi preciso reescrever a policy para receber o `User` e fazer os testes logarem como administrador | A decidir: o `scaffold` pode detectar a fatia `accounts` e gerar a policy com `current_user` |
 | 4 | O corpo JSON é lido pelo extrator antes do `authorize!`. Um cliente sem permissão que manda um corpo incompleto recebe `422`, com o nome do campo que falta, e não `403` | A decidir: autorizar antes de ler o corpo exige outra forma de declarar a policy na action |
-| 5 | O `config/development.toml` gerado recomenda `RORS__DATABASE__URL` para um banco com senha. A variável também vale nos testes: com ela no shell, o `rors verify` rodou os testes contra o banco de desenvolvimento, sem isolamento, e eles falharam por e-mails repetidos | A decidir: uma variável só do ambiente (`development`), ou o `rors test` e o `rors verify` avisarem |
+| 5 | O `config/development.toml` gerado recomenda `RORS__DATABASE__URL` para um banco com senha. A variável também vale nos testes: com ela no shell, o `rors verify` rodou os testes contra o banco de desenvolvimento, sem isolamento, e eles falharam por e-mails repetidos | Corrigido no framework: o `config/development.toml` gerado indica `PGUSER` e `PGPASSWORD` ou o `~/.pgpass`, que só o PostgreSQL lê, e o `rors test` e o `rors verify` avisam quando a variável está definida. Com isso, o `rors verify` do e-commerce passou inteiro, contra um PostgreSQL com senha |
 | 6 | O `rors g dockerfile` avisa, com razão, que o projeto depende de `path = "../../crates/rors"` e que o `Cargo.lock` está na raiz do workspace. O `docker build` só enxerga a pasta do projeto, então a imagem não constrói enquanto o exemplo estiver no repositório | A decidir: construir a partir da raiz do repositório com um Dockerfile próprio, ou esperar a versão publicada do `rors` |
 | 7 | O `rors g model` gera o changeset com todos os campos, inclusive `user_id`, e com `Deserialize`. Para o carrinho, o corpo da requisição precisou de structs próprias (`AddToCart`, `ChangeQuantity`), e o dono vem da sessão | A decidir: um gerador que já saiba o que é "do usuário logado" |
 
