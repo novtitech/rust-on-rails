@@ -320,6 +320,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Documentação de uma chave | `rors config explain <chave>` |
 | Nova fatia | `rors generate slice <nome>` |
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
+| Imagem Docker | `rors generate dockerfile`: `Dockerfile` (distroless, sem root, `serve` por padrão; `db migrate` uma vez por release) e `.dockerignore`, sem sobrescrever |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |
 | Textos e idiomas | `t!(locale, "fatia-contexto-mensagem", nome = valor)` com `locale: Locale` na action; a chave em todos os `config/locales/<idioma>/*.ftl` (senão, erro de compilação). `t!` devolve texto puro: em HTML, `rors::html::escape` |
@@ -511,4 +512,87 @@ pub const AGENTS_FRONTEND: &str = r#"
 pub const README_FRONTEND_LINES: &str =
     "cd web && npm install && npm run dev   # Vite (React + Tailwind), ao lado do rors server
 rors contracts       # regenera web/src/generated (tipos das props e rotas)
+";
+
+// --- `rors generate dockerfile` (ADR 0030). ---
+
+/// Versão do Rust na imagem de build: o MSRV do RoRs.
+pub const DOCKER_RUST_VERSION: &str = "1.94";
+
+/// `Dockerfile` multi-stage com cargo-chef e imagem final distroless, sem root.
+pub const DOCKERFILE: &str = r#"# syntax=docker/dockerfile:1
+# Gerado por `rors generate dockerfile` (RoRs __VERSION__). O arquivo é do projeto: edite à vontade.
+#
+#   docker build -t __BIN__ .
+#   docker run --rm -e RORS__DATABASE__URL=... __BIN__ db migrate   # uma vez por release
+#   docker run --rm -p __PORT__:__PORT__ --read-only -e RORS__DATABASE__URL=... __BIN__
+#
+# Builds reproduzíveis: versione o Cargo.lock e fixe as imagens pelo digest (`imagem@sha256:…`).
+
+ARG RUST_VERSION=__RUST_VERSION__
+__WEB_STAGE__
+# Dependências numa camada própria (cargo-chef): mudar só o código não recompila as crates.
+FROM rust:${RUST_VERSION}-slim-bookworm AS chef
+RUN cargo install cargo-chef --locked --version 0.1.78
+WORKDIR /app
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+COPY --from=planner /app/recipe.json recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json
+COPY . .
+RUN cargo build --release --bin __BIN__ \
+    && mkdir -p /out/data \
+    && cp target/release/__BIN__ /out/__BIN__
+
+# Imagem final: sem shell nem gerenciador de pacotes, usuário sem privilégios (65532).
+FROM gcr.io/distroless/cc-debian12:nonroot
+WORKDIR /app
+COPY --from=builder /out/__BIN__ /app/__BIN__
+COPY rors.toml /app/rors.toml
+COPY config /app/config
+__WEB_COPY__# Volume para dados locais, como um banco SQLite (RORS__DATABASE__URL=sqlite:///data/app.sqlite3?mode=rwc).
+COPY --from=builder --chown=65532:65532 /out/data /data
+ENV RORS_ENV=production RORS_ROOT=/app
+USER 65532:65532
+EXPOSE __PORT__
+# Sem HEALTHCHECK: a imagem não tem curl. Aponte a sonda do orquestrador para GET /ready.
+ENTRYPOINT ["/app/__BIN__"]
+CMD ["serve"]
+"#;
+
+/// Estágio do Node no `Dockerfile` de projetos com `web/`.
+pub const DOCKERFILE_WEB_STAGE: &str = r#"
+# Frontend (web/): `npm run build` grava os assets e o manifest em public/build.
+FROM node:22-bookworm-slim AS web
+WORKDIR /app/web
+COPY web/package.json web/package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+COPY web/ ./
+RUN npm run build
+"#;
+
+/// Cópia dos assets do frontend para a imagem final.
+pub const DOCKERFILE_WEB_COPY: &str = "COPY --from=web /app/public/build /app/public/build\n";
+
+/// `.dockerignore`: segredos, bancos locais e artefatos ficam fora do contexto do build.
+pub const DOCKERIGNORE: &str =
+    "# Gerado por `rors generate dockerfile`: nada daqui entra no contexto do `docker build`.
+.git
+target
+.env
+.env.*
+**/*.key
+**/*.pem
+config/credentials/*.key
+db/*.sqlite3*
+web/node_modules
+public/build
+.rors
+.claude
+Dockerfile
+.dockerignore
 ";

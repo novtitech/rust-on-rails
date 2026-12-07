@@ -54,7 +54,7 @@ impl Plan {
         Ok(None)
     }
 
-    fn create(&mut self, root: &Path, rel: &str, content: String) -> Result<()> {
+    pub(crate) fn create(&mut self, root: &Path, rel: &str, content: String) -> Result<()> {
         if self.files.contains_key(rel) || root.join(rel).exists() {
             bail!("{rel} já existe; nada foi alterado");
         }

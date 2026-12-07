@@ -1,6 +1,7 @@
 //! `rors`: CLI do Rust on Rails.
 
 mod data;
+mod deploy;
 mod generate;
 mod mcp;
 mod memory;
@@ -183,6 +184,15 @@ enum GenerateCmd {
     /// Autenticação: fatia `accounts` (cadastro, login, logout, troca de senha) com sessões no banco
     Auth {
         /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dockerfile multi-stage (cargo-chef, distroless, sem root) e .dockerignore
+    Dockerfile {
+        /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
         /// Resultado estruturado para agentes e CI
@@ -684,7 +694,11 @@ const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive 
 struct Output {
     dry_run: bool,
     json: bool,
+    /// Próximo passo sugerido depois de gravar.
+    next: &'static str,
 }
+
+const NEXT_MIGRATE: &str = "rors db migrate";
 
 fn cmd_data(root: &Path, plan: data::Plan, out: Output, warnings: &[&str]) -> Result<ExitCode> {
     let changes = plan.apply(root, out.dry_run)?;
@@ -713,7 +727,7 @@ fn cmd_data(root: &Path, plan: data::Plan, out: Output, warnings: &[&str]) -> Re
     if out.dry_run {
         println!("\n  (simulação: nada foi escrito)");
     } else {
-        println!("\n  ✔ Próximo passo: rors db migrate");
+        println!("\n  ✔ Próximo passo: {}", out.next);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -723,24 +737,35 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
     let changes = match g {
         GenerateCmd::Migration { name, fields, dry_run, json } => {
             let plan = data::migration(&root, &name, &fields, now_secs())?;
-            return cmd_data(&root, plan, Output { dry_run, json }, &[]);
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[]);
         }
         GenerateCmd::Model { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
-            return cmd_data(&root, data::model(&root, &opts, now_secs())?, Output { dry_run, json }, &[]);
+            return cmd_data(
+                &root,
+                data::model(&root, &opts, now_secs())?,
+                Output { dry_run, json, next: NEXT_MIGRATE },
+                &[],
+            );
         }
         GenerateCmd::Resource { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
             let plan = data::resource(&root, &opts, now_secs())?;
-            return cmd_data(&root, plan, Output { dry_run, json }, &[PUBLIC_ROUTES_WARNING]);
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[PUBLIC_ROUTES_WARNING]);
         }
         GenerateCmd::Auth { dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let data::AuthPlan { plan, warnings } = data::auth(&root, &krate, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
-            return cmd_data(&root, plan, Output { dry_run, json }, &warnings);
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Dockerfile { dry_run, json } => {
+            let deploy::DockerPlan { plan, warnings } = deploy::dockerfile(&root)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "docker build -t <nome> . (veja os comandos no topo do Dockerfile)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Scaffold { args } => bail!(
             "o `generate scaffold` (com páginas e policy) ainda não está disponível.\n  \

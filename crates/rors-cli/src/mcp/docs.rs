@@ -73,6 +73,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0027-https-hibrido",
     "decisoes/0028-metricas-prometheus",
     "decisoes/0029-readiness",
+    "decisoes/0030-dockerfile-gerado",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
