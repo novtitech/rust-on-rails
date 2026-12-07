@@ -187,18 +187,21 @@ impl Middleware for RequestIdLayer {
     fn call<S: Inner>(&self, mut req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
         let header = self.header.clone();
         async move {
-            let id = req
-                .headers()
-                .get(&header)
-                .and_then(|v| v.to_str().ok())
-                .filter(|v| !v.is_empty() && v.len() <= 128)
-                .map(str::to_owned)
-                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-            req.extensions_mut().insert(RequestId(id.clone()));
+            let incoming = req.headers().get(&header).and_then(|value| {
+                let id = value.to_str().ok().filter(|v| !v.is_empty() && v.len() <= 128)?;
+                Some((id.to_owned(), value.clone()))
+            });
+            // O UUID é escrito num buffer na pilha: uma alocação para o texto e outra para o
+            // cabeçalho, sem a cópia intermediária (ADR 0062).
+            let (id, value) = incoming.unwrap_or_else(|| {
+                let mut buf = uuid::Uuid::encode_buffer();
+                let id = uuid::Uuid::now_v7().hyphenated().encode_lower(&mut buf);
+                let value = HeaderValue::from_str(id).unwrap_or_else(|_| HeaderValue::from_static("-"));
+                (id.to_owned(), value)
+            });
+            req.extensions_mut().insert(RequestId(id));
             let mut response = next.run(req).await;
-            if let Ok(value) = HeaderValue::from_str(&id) {
-                response.headers_mut().insert(header, value);
-            }
+            response.headers_mut().insert(header, value);
             response
         }
     }

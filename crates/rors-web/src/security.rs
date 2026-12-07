@@ -360,8 +360,9 @@ impl Headers {
             // O que a action definiu prevalece.
             headers.entry(name).or_insert(value);
         };
+        // O `join` reserva o tamanho exato, e o `Bytes` assume o texto sem copiar (ADR 0062).
         if let Some(parts) = &self.csp
-            && let Ok(v) = HeaderValue::from_str(&parts.join(nonce))
+            && let Ok(v) = HeaderValue::from_maybe_shared(axum::body::Bytes::from(parts.join(nonce)))
         {
             set(header::CONTENT_SECURITY_POLICY, v);
         }
