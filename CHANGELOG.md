@@ -168,6 +168,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M5.6, `rors generate scaffold` ([ADR 0042](docs/decisoes/0042-generate-scaffold.md)):
+  - `rors generate scaffold <Record> campos… [--in fatia] [--dry-run] [--json]` no preset `fullstack`: migration, Record e changeset com `Contract`, as 7 actions REST (`index`, `new`, `show` e `edit` como páginas pelo Bridge; `create`, `update` por `PATCH` e `delete` em JSON), as páginas `web/src/pages/<tabela>/{Index,Show,New,Edit}.tsx`, o formulário `web/src/components/<tabela>/<Record>Form.tsx` com `useForm` e o teste HTTP;
+  - a policy gerada `manage_<record>` em `policies.rs` libera escrita só num build de depuração em `development` ou `test`; em outro ambiente ou num build `--release`, mesmo sem `RORS_ENV`, responde `403` (`RORS-SEC-021`);
+  - o `rors verify` avisa na etapa `authz` enquanto uma policy gerada tiver o motivo `_policy_not_written`;
+  - `TestApp::in_env(builder, env)` faz o boot em outro ambiente; o teste gerado o usa para provar a negação em `staging`;
+  - a ferramenta MCP `generate` aceita `kind: "scaffold"`; o `AGENTS.md` gerado e a skill `rors-crud` apresentam o comando;
+  - campos `binary` e os nomes `Route`, `Props` e `Errors` são recusados no scaffold.
+
 - Marco M4.12, HTTPS embutido com troca de chaves híbrida ([ADR 0027](docs/decisoes/0027-https-hibrido.md)):
   - feature `tls` do `rors` (`rustls` com `aws-lc-rs`, desligada por padrão) e a seção `[server.tls]` (`cert`, `key`, `min_version`, `key_exchange`, `handshake_timeout`);
   - X25519MLKEM768 preferido, com X25519, P-256 e P-384 para clientes antigos (`hybrid`), ou exigido (`hybrid_only`, só TLS 1.3);

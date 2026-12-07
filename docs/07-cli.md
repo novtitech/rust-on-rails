@@ -370,11 +370,13 @@ Em produção, a URL vem de `RORS__DATABASE__URL`, e sem ela o boot falha (`RORS
 | `rors g migration <NomeEmCamel> [campos…]` | uma migration em `db/migrations/`, registrada no `mod.rs` |
 | `rors g model <Record> [campos…] [--in <fatia>]` | migration `create_<tabela>`, Record, changeset `<Record>Form` e teste de persistência em `tests/<tabela>.rs` |
 | `rors g resource <Record> [campos…] [--in <fatia>]` | o mesmo do `model`, mais as cinco actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP |
-| `rors g scaffold …` | ainda não disponível: responde com o comando `resource` equivalente |
+| `rors g scaffold <Record> [campos…] [--in <fatia>]` | só no preset `fullstack`: o mesmo do `resource`, mas com as 7 actions REST (as páginas `index`, `new`, `show` e `edit` pelo Bridge; `create`, `update` por `PATCH` e `delete` em JSON), as páginas em `web/src/pages/<tabela>/`, o formulário `web/src/components/<tabela>/<Record>Form.tsx`, a policy `manage_<record>` em `policies.rs` e o teste HTTP ([ADR 0042](decisoes/0042-generate-scaffold.md)) |
 
 Todos aceitam `--dry-run` (lista os arquivos sem escrever) e `--json`. Sem `--in`, a fatia é a tabela (`OrderItem` → `order_items`). Um conflito (arquivo, Record, rota, função ou migration que já existe) é recusado antes de escrever o primeiro arquivo.
 
-As actions do `resource` são **públicas**: o RoRs ainda não tem autorização. A CLI avisa a cada `resource`; não as exponha em produção sem proteção na frente.
+As actions do `resource` são **públicas**. A CLI avisa a cada `resource`: antes de expô-las, exija login e chame `authorize!` nas que alteram dados (`rors check authz` lista as que faltam).
+
+No `scaffold`, as leituras também são públicas, mas as escritas passam pela policy gerada. Ela libera só num build de depuração rodando em `development` ou `test`, para o CRUD funcionar no `rors server`. Em qualquer outro ambiente e em todo build `--release` ela responde `403` (`RORS-SEC-021`), mesmo sem `RORS_ENV`. Enquanto o motivo `<record>_policy_not_written` estiver no `policies.rs`, o `rors verify` avisa na etapa `authz`. Depois do scaffold, rode `rors db migrate` e `rors contracts`.
 
 **Campos:** `nome:tipo[:null|uniq|index]`, com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary` e `references`. `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
 
