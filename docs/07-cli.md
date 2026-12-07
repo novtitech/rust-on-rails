@@ -245,7 +245,32 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 
 ### `rors build`
 
-> Planejado. Hoje, a imagem Docker sai do `rors generate dockerfile` (seção 7.5).
+> **Estado (M6.4, [ADR 0031](decisoes/0031-rors-build.md)):** existe `rors build [--skip-verify] [--docker] [--json]`. As etapas param na primeira falha:
+> 1. `rors verify`, pulado com `--skip-verify`;
+> 2. `npm run build` em `web/`, se o projeto tem frontend (exige `node_modules`);
+> 3. `cargo build --release --bin <app>`, com `--locked` quando há `Cargo.lock`;
+> 4. o pacote em `<target>/rors/<app>/`: o binário, `rors.toml`, os `config/*.toml`, `public/build` e o `build-manifest.json` (app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo). O pacote anterior é trocado inteiro, sem sobras;
+> 5. com `--docker`, `docker build -t <app>:<versão> .` a partir do `Dockerfile` (seção 7.5).
+>
+> Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. `--target`, musl, `rors check` e `db lint` no pipeline e assets embutidos no binário são planejados.
+>
+> ```text
+> $ rors build
+>   ▸ fmt       ✔ 0.1s
+>   ▸ clippy    ✔ 24.9s
+>   ▸ test      ✔ 25.1s
+>   ▸ config    ✔ 0.2s
+>   ▸ authz     ✔ 0.2s
+>   ▸ contracts ✔ 0.2s
+>   ▸ web       ✔ 0.3s
+>   ▸ memory    ✔
+>   ▸ frontend  ✔ 0.7s
+>   ▸ cargo     ✔ 89.7s
+>   ▸ bundle    ✔ 0.6s 10 arquivo(s) em target/rors/vitrine
+>
+>   ✔ build pronto: target/rors/vitrine
+>     Rodar: cd target/rors/vitrine && RORS_ENV=production RORS__DATABASE__URL=… ./vitrine
+> ```
 
 ```bash
 rors build                                  # release para a plataforma atual

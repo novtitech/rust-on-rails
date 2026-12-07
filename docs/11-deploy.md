@@ -4,6 +4,8 @@
 
 O `rors build` produz um **binário estático** (Linux musl ou glibc, amd64 e arm64) contendo código, assets fingerprintados e pré-comprimidos, migrations, locales e templates. Toda estratégia de deploy é uma forma diferente de executar esse mesmo artefato:
 
+> **Estado (M6.4, [ADR 0031](decisoes/0031-rors-build.md)):** o `rors build` roda o `rors verify`, o `npm run build` (com `web/`) e o `cargo build --release`. Ele monta `target/rors/<app>/` com o binário, `rors.toml`, `config/*.toml`, `public/build` e um `build-manifest.json` com o SHA-256 de cada arquivo, o commit e as versões. Para rodar, entre na pasta (ou defina `RORS_ROOT`) com `RORS_ENV=production`. Migrations e locales já vão no binário; os assets e a configuração ficam ao lado dele. O binário estático (musl), o multi-arch e os papéis `scheduler` e `all` são planejados. Hoje os papéis são `serve`, `worker` e `db migrate`.
+
 | Papel | Comando | Escala | Observação |
 |-------|---------|--------|------------|
 | `web` | `./ecommerce serve` | Horizontal (stateless) | HTTP, Bridge, API, GraphQL, Cable, SSE, MCP |

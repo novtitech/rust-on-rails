@@ -193,6 +193,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - avisos para dependências com `path` fora do projeto e para a falta do `Cargo.lock`;
   - o `AGENTS.md` gerado ganhou a linha "Imagem Docker".
 
+- Marco M6.4, `rors build` ([ADR 0031](docs/decisoes/0031-rors-build.md)):
+  - `rors build [--skip-verify] [--docker] [--json]`: `rors verify`, `npm run build` (com `web/`), `cargo build --release` (`--locked` com `Cargo.lock`) e, com `--docker`, `docker build -t <app>:<versão>`; para na primeira falha;
+  - pacote em `<target>/rors/<app>/` com o binário, `rors.toml`, `config/*.toml` e `public/build`, montado numa pasta temporária e trocado inteiro; chaves, locales e links simbólicos ficam de fora;
+  - `build-manifest.json` com app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo;
+  - o `AGENTS.md` gerado ganhou a linha "Build de release".
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
