@@ -23,6 +23,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - as duas chaves são lidas só do `rors.toml`; valor inválido falha fechado com o código novo `RORS-ARCH-007`;
   - o `rors new` grava `[architecture] enforce_boundaries = true`.
 
+- RoRs-Bench, critério de saída do MVP ([ADR 0061](docs/decisoes/0061-rors-bench-de-produtividade.md)):
+  - `rors-bench ai --rors <binário> --rors-path <crates/rors> (--validate | --agent "<comando>") [--task <id>]… [--timeout <segundos>] [--target-dir DIR] [--keep] [--json]`;
+  - tarefas em `crates/rors-bench/tasks/<id>/` com `task.toml` (pedido, comandos de preparação e da solução de referência), arquivos de `setup/` e `reference/` e testes ocultos em `hidden.rs`; sucesso é `rors verify` verde e testes ocultos aprovados;
+  - `--validate` confere a suíte (sem solução os testes ocultos falham, com a referência a tarefa passa); `--agent` roda o comando com o pedido na entrada padrão e em `RORS_BENCH_PROMPT` e informa a taxa de sucesso, o tempo e as zonas protegidas alteradas;
+  - três tarefas válidas: `endpoint-mais-barato`, `bug-parcelas` e `campo-estoque`. A linha de base com agentes de verdade ainda não foi publicada.
 - Tempos do fluxo de desenvolvimento, critérios de saída do MVP ([ADR 0059](docs/decisoes/0059-medicao-do-fluxo-de-desenvolvimento.md)):
   - `rors-bench dx --rors <binário> --rors-path <crates/rors> [--records N] [--restarts N] [--target-dir DIR] [--keep] [--json]` roda o `rors` de verdade num projeto temporário: `new`, `scaffold` de N Records, `db setup`, `contracts` e `server` até o primeiro `200`, depois `g action` com o servidor no ar até a rota nova responder;
   - o relatório traz cada etapa, a soma do CRUD, os reinícios e a mediana, se a compilação começou do zero e as linhas de Rust do projeto;

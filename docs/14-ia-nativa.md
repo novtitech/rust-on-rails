@@ -367,6 +367,8 @@ Para garantir que o RoRs continue "fácil para agentes", o projeto mantém o **R
 
 Uma mudança no framework que piora o RoRs-Bench é tratada como **regressão**, do mesmo jeito que uma queda de performance.
 
+**Estado:** o executor e as primeiras tarefas existem ([ADR 0061](decisoes/0061-rors-bench-de-produtividade.md)). `rors-bench ai --validate` confere a suíte: sem solução, os testes ocultos falham; com a de referência, a tarefa passa. `rors-bench ai --agent "<comando>"` roda um agente em cada tarefa e informa a taxa de sucesso, o tempo e as zonas protegidas alteradas. Há três tarefas (endpoint, bug e campo com migration). A migração com renomeação, o N+1, as métricas de verify na primeira tentativa e de tokens e a linha de base com agentes de verdade estão planejados.
+
 ## 14.12 Configuração (`rors.toml`)
 
 ```toml
