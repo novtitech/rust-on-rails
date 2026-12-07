@@ -143,6 +143,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - valores sensíveis que não são URL passam a ser mascarados por inteiro em `config show`;
   - `examples/hello`: `POST /contato` enfileira um e-mail para a loja com o visitante em `Reply-To`.
 
+- Marco M5.3, redefinição de senha por e-mail no `rors generate auth` ([ADR 0024](docs/decisoes/0024-redefinicao-de-senha.md)):
+  - chave `app.url` (endereço público, base dos links enviados por e-mail), validada no boot (`https` fora de `development` e `test`; nome de servidor e porta válidos; sem consulta, fragmento, credenciais nem `\`), e `AppSection::public_url()`;
+  - `rors::auth::OneTimeToken`: token de uso único com 256 bits, `hash()` (SHA-256) para guardar no banco e `hash_of()` que recusa formatos inválidos; código `RORS-AUTH-008` para falha do gerador aleatório;
+  - o `rors g auth` gera `POST /password/reset` (sempre `202`, com a consulta e o envio no job `accounts.SendPasswordReset`) e `PUT /password/reset` (token de uso único por 30 minutos, encerra todas as sessões; até 3 links válidos por conta, sem que um pedido novo derrube os anteriores), a migration `create_password_resets` (e `create_rors_jobs`, se faltar), `.jobs()`, `.mailer()` e a checagem de boot de `app.url` no `lib.rs`, limites de tentativas, `app.url` e `mailer.from` em development e test, o worker no `serve` em development, sete testes e, com o `@rors/react`, as páginas `accounts/ForgotPassword` e `accounts/ResetPassword`;
+  - o `AGENTS.md` gerado cita o reset e o que ele exige em produção.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.

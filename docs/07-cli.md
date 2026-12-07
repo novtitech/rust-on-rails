@@ -200,17 +200,18 @@ rors g api Product --version v1 --auth token
 
 ### `rors generate auth`
 
-> **Estado (M4.9, [ADR 0020](decisoes/0020-gerador-de-autenticacao.md)):** `rors g auth [--dry-run] [--json]` gera, num projeto com banco:
+> **Estado (M4.9, [ADR 0020](decisoes/0020-gerador-de-autenticacao.md); reset de senha no M5.3, [ADR 0024](decisoes/0024-redefinicao-de-senha.md)):** `rors g auth [--dry-run] [--json]` gera, num projeto com banco:
 > - a fatia `src/features/accounts` com o Record `User` (e-mail único e hash Argon2id, que nunca sai nas respostas) e as actions `POST /registration` (cadastro, já com login), `POST /session` (login), `DELETE /session` (logout), `GET /me` e `PUT /password` (confere a senha atual, encerra todas as sessões da conta e abre outra);
+> - a redefinição de senha por e-mail em `password_reset.rs`: `POST /password/reset` responde `202` para qualquer e-mail válido e enfileira o job `accounts.SendPasswordReset`, que envia o link `{app.url}/password/reset/edit#token=…` (válido uma vez, por 30 minutos; no máximo 3 links válidos por conta, e um pedido novo não invalida os anteriores); `PUT /password/reset` troca a senha com o token e encerra todas as sessões da conta;
 > - `current_user(&ctx, &session)`, que devolve o `User` ou `401`;
-> - as migrations `create_users` e `create_rors_sessions`;
-> - `.passwords()` no `src/lib.rs`;
-> - `security.session.store = "database"` e limites de `10/min` por IP no login, no cadastro e na troca de senha, em `config/default.toml`;
-> - Argon2id rápido em `config/test.toml`;
+> - as migrations `create_users`, `create_rors_sessions`, `create_password_resets` e, se faltar, `create_rors_jobs`;
+> - `.passwords()`, `.jobs()`, `.mailer()` e `.on_boot(features::accounts::require_app_url)` no `src/lib.rs` (sem `app.url`, o boot falha);
+> - `security.session.store = "database"` e limites por IP em `config/default.toml`: `10/min` no login, no cadastro, na troca de senha e na redefinição, e `5/min` no pedido de redefinição;
+> - Argon2id rápido em `config/test.toml`; `app.url` e `mailer.from` em `config/development.toml` e `config/test.toml`; o worker no `serve` em development (`jobs.worker_in_server`);
 > - `tests/accounts.rs`;
-> - em projetos com o `@rors/react` (M4.11), as páginas `accounts/SignIn` (`GET /session/new`) e `accounts/SignUp` (`GET /registration/new`), com formulários pelo `useForm`. Depois, rode `rors contracts`.
+> - em projetos com o `@rors/react` (M4.11), as páginas `accounts/SignIn` (`GET /session/new`), `accounts/SignUp` (`GET /registration/new`), `accounts/ForgotPassword` (`GET /password/reset/new`) e `accounts/ResetPassword` (`GET /password/reset/edit`), com formulários pelo `useForm`. Depois, rode `rors contracts`.
 >
-> Configuração já declarada nunca é trocada: vira aviso. Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. Confirmação de e-mail, reset de senha (dependem de e-mail), passkeys, MFA, OAuth, `Current<User>`, `require_login()` e a página de troca de senha são planejados.
+> Configuração já declarada nunca é trocada: vira aviso. Em produção, defina `RORS__APP__URL` (https), `RORS__MAILER__FROM` e o SMTP, e rode o worker (`<app> worker`). Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. Confirmação de e-mail, passkeys, MFA, OAuth, `Current<User>`, `require_login()` e a página de troca de senha são planejados.
 
 ```bash
 rors g auth                                   # e-mail + senha + confirmação + reset + sessões
