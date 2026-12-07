@@ -663,8 +663,9 @@ Disponível desde o M3.5 ([ADR 0055](decisoes/0055-check-boundaries.md)). `rors 
 | `RORS-ARCH-004` | `crate::infra` só na composição (`src/lib.rs`), nunca numa fatia |
 | `RORS-ARCH-005` | `slice.toml` inválido |
 | `RORS-ARCH-006` | Sem ciclos entre fatias |
+| `RORS-ARCH-007` | `[architecture]` inválido no `rors.toml` (vale como `enforce_boundaries = true`) |
 
-O `slice.toml` é opcional:
+O `slice.toml` é opcional. O `rors generate slice` o cria com `name` e `level` (de `architecture.default_slice_level`), deixando `depends_on` e `public` comentados ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)):
 
 ```toml
 # src/features/orders/slice.toml
@@ -675,7 +676,13 @@ depends_on = ["catalog"]
 public = ["OrderId", "OrderSummary"]
 ```
 
-No `rors verify`, a etapa `boundaries` é aviso, e falha no CI (`CI` definida), como a `authz`. Exemplo real, num projeto gerado com `rors g resource Product name:string` e `rors g slice orders`:
+No `rors verify`, a etapa `boundaries` segue `architecture.enforce_boundaries`, lida só do `rors.toml` ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)):
+
+- `true` (gravado pelo `rors new`): a violação falha sempre;
+- `false`: a violação é só aviso, inclusive no CI;
+- sem a chave: aviso localmente e falha no CI (`CI` definida), como a `authz`.
+
+Exemplo real, num projeto gerado com `rors g resource Product name:string` e `rors g slice orders`:
 
 ```text
 $ rors check boundaries

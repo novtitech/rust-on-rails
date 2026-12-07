@@ -8,6 +8,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Marco M3.6, `[architecture]` e `slice.toml` gerado ([ADR 0057](docs/decisoes/0057-architecture-e-slice-toml-gerado.md)):
+  - `architecture.enforce_boundaries` no `rors.toml`: `true` faz a violação de fronteira falhar o `rors verify` sempre, `false` a deixa como aviso mesmo no CI e, sem a chave, vale o comportamento do M3.5;
+  - `architecture.default_slice_level` (1 a 5) dá o `level` do `slice.toml` criado por `rors generate slice`, que passa a gerá-lo com `depends_on` e `public` comentados;
+  - as duas chaves são lidas só do `rors.toml`; valor inválido falha fechado com o código novo `RORS-ARCH-007`;
+  - o `rors new` grava `[architecture] enforce_boundaries = true`.
+
 - Benchmark de overhead, critério de saída do MVP ([ADR 0056](docs/decisoes/0056-benchmark-de-overhead.md)):
   - crate `rors-bench` (não publicada): `cargo run --release -p rors-bench -- [--iterations N] [--json]` mede `GET /ping` e `GET /json` no Axum puro, na pilha padrão do RoRs em `production` e na pilha sem limite de requisições e cabeçalhos de segurança, em processo e numa thread, com média, p50, p99, requisições por segundo e o overhead por rota;
   - toda resposta é conferida (`200`), e 4 096 clientes simulados mantêm o limite padrão ativo sem recusas;

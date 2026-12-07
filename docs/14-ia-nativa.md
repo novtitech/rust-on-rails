@@ -215,7 +215,7 @@ Um único comando, usado por humanos, agentes e CI, com saída `--json`:
 | Contexto | Deriva entre `slice.toml` e `AGENTS.md` | Aviso |
 | Zonas protegidas | Alteração sem aprovação humana registrada | Sim |
 
-> **Estado:** hoje as etapas são `fmt`, `clippy`, `test`, `config`, `contracts` e `web` (com `web/package.json`), `authz`, `boundaries` (M3.5, [ADR 0055](decisoes/0055-check-boundaries.md)), `migrations` e `memory`. Nas etapas `authz` e `boundaries`, o problema é aviso localmente e falha no CI (`CI` definida). As demais etapas da tabela são planejadas.
+> **Estado:** hoje as etapas são `fmt`, `clippy`, `test`, `config`, `contracts` e `web` (com `web/package.json`), `authz`, `boundaries` (M3.5, [ADR 0055](decisoes/0055-check-boundaries.md)), `migrations` e `memory`. Na etapa `authz`, o problema é aviso localmente e falha no CI (`CI` definida); a `boundaries` segue `architecture.enforce_boundaries` ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)), e o `rors new` a deixa como falha sempre. As demais etapas da tabela são planejadas.
 
 **Velocidade é requisito.** `rors verify` usa o grafo de impacto para rodar só o necessário e cacheia resultados por hash de conteúdo. O alvo é um ciclo de poucos segundos em fatias pequenas, porque agentes iteram dezenas de vezes por tarefa.
 
