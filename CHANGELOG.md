@@ -8,6 +8,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Marco M6.17, `rors deploy onprem --bootstrap` ([ADR 0058](docs/decisoes/0058-bootstrap-do-host.md)):
+  - `--bootstrap --admin <usuário> [--dry-run] [--json]` prepara cada host de `[onprem] hosts` antes do primeiro deploy, conectando como root ou com `sudo -n`;
+  - script idempotente: usuário de sistema do app, `<path>/releases` (e `slots` com o proxy) do usuário do deploy, `/etc/<app>/env` vazio com `0600`, unidades de `deploy/systemd/` que faltam, regra do sudoers conferida por `visudo -cf` em `/etc/sudoers.d/rors-<app>` e `systemctl enable`;
+  - nunca sobrescreve nem troca o dono do que existe, e recusa links no lugar de pastas: o que difere do gerado é mantido e aparece como `aviso`;
+  - só envia as unidades com os nomes gerados, embutidas no script, e só com as diretivas geradas, sem contar comentários (`--accept-units <sha256>` aceita só o conteúdo revisado no `--dry-run`); recusa unidades com caracteres de controle; recusa nomes de conta de sistema como app e `path` em pastas de sistema;
+  - o `--json` traz `changes` por host e o `--dry-run` mostra as unidades e o script sem conectar.
+
 - Marco M3.6, `[architecture]` e `slice.toml` gerado ([ADR 0057](docs/decisoes/0057-architecture-e-slice-toml-gerado.md)):
   - `architecture.enforce_boundaries` no `rors.toml`: `true` faz a violação de fronteira falhar o `rors verify` sempre, `false` a deixa como aviso mesmo no CI e, sem a chave, vale o comportamento do M3.5;
   - `architecture.default_slice_level` (1 a 5) dá o `level` do `slice.toml` criado por `rors generate slice`, que passa a gerá-lo com `depends_on` e `public` comentados;

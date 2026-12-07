@@ -846,4 +846,20 @@ o /ready não respondeu 200 em 5s; veja: journalctl -u loja.service
   ✗ rors-e2e: a release não ficou pronta (/ready); voltou para 20261207T130700Z-0.1.0
 ```
 
+Antes do primeiro deploy, `rors deploy onprem --bootstrap --admin <usuário> [--dry-run] [--accept-units <sha256>] [--json]` prepara cada host ([ADR 0058](decisoes/0058-bootstrap-do-host.md)). Ele conecta como o `--admin` (root ou com `sudo -n`) e roda, como root, um script idempotente que cria o usuário do app, as pastas de releases, `/etc/<app>/env` vazio (`0600`), as unidades de `deploy/systemd/` que faltam e a regra do sudoers do deploy, conferida por `visudo -cf`, e habilita o serviço. Nada é sobrescrito nem tem dono trocado: o que difere do gerado é mantido, com `aviso`, e um link no lugar de uma pasta é recusado. Só vão as unidades com os nomes gerados, e só com as diretivas geradas (comentários podem mudar). Uma unidade alterada exige revisão com `--dry-run` e `--accept-units <sha256>`, com o hash que o `--dry-run` mostra, válido só para o conteúdo revisado. Unidades com caracteres de controle são recusadas. Nomes de conta de sistema (`root`, `postgres`…) como nome do app e `[onprem] path` em pasta de sistema (`/etc`, `/usr`, `/var`…) são recusados. O `--dry-run` mostra as unidades e o script sem conectar. Exemplo real do script num contêiner Debian 13, na segunda execução (sem as linhas dos substitutos de `systemctl` usados no teste):
+
+```text
+manter   usuário loja
+manter   /srv/loja
+manter   /srv/loja/releases
+manter   /etc/loja
+manter   /etc/loja/env
+manter   /etc/systemd/system/loja.service
+manter   /etc/systemd/system/loja-worker.service
+manter   /etc/systemd/system/loja-migrate.service
+manter   /etc/sudoers.d/rors-loja
+habilitar loja.service
+habilitar loja-worker.service
+```
+
 Só as releases que passaram no `/ready` ganham a marca `.rors-ok`. `rors deploy onprem --rollback` volta cada host para a release pronta anterior à ativa, sem migrations, e nunca para uma que falhou. Quem tem o SSH do deploy roda código como o app e, portanto, tem os segredos dele: use uma chave só para isso. `--json` devolve `tool`, `target`, `action`, `status`, `release` e, por host, `steps`, `previous`, `release`, `error` e `removed`. O `ssh` roda com `BatchMode=yes`: chave e `known_hosts` precisam estar prontos. O `rors-proxy` (troca sem indisponibilidade), o `--bootstrap` e os acessórios são planejados.

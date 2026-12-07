@@ -176,7 +176,15 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > 4. troca o link `current` de forma atômica, reinicia o serviço e espera o `/ready`. Se o `/ready` não responde, volta para a release anterior;
 > 5. apaga as releases além de `keep_releases`.
 >
-> Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício; sem essa janela, use o `rors-proxy` (M6.12, abaixo). O `--bootstrap`, os acessórios e o modo contêiner continuam planejados.
+> Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício; sem essa janela, use o `rors-proxy` (M6.12, abaixo). Os acessórios e o modo contêiner continuam planejados.
+>
+> **Estado (M6.17, [ADR 0058](decisoes/0058-bootstrap-do-host.md)):** `rors deploy onprem --bootstrap --admin <usuário> [--dry-run] [--json]` prepara cada host antes do primeiro deploy. Conecta como `--admin` (root ou com `sudo -n`), envia `deploy/systemd/` e roda como root um script idempotente que:
+> - cria o usuário de sistema do app;
+> - cria `<path>/releases` (e `slots`, com o proxy) para o usuário do deploy, e `/etc/<app>/env` vazio com `0600`;
+> - instala as unidades que faltam e a regra do sudoers, conferida por `visudo -cf`, em `/etc/sudoers.d/rors-<app>`;
+> - habilita o serviço.
+>
+> Nada é sobrescrito nem tem dono trocado, e um link no lugar de uma pasta é recusado: o que difere do gerado é mantido e aparece como `aviso`. Só vão as unidades geradas (outra exige `--accept-units <sha256>` com o hash mostrado pelo `--dry-run`), e nomes e caminhos de sistema são recusados. O usuário do deploy (a parte `usuario@` de cada host) precisa existir com a chave SSH. Firewall e node exporter continuam planejados; os logs vão para o journald, sem logrotate.
 >
 > **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). ACME, HTTP/2 e WebSocket são planejados.
 > - **Encaminhamento:** o app é escolhido pelo `Host`. O proxy escreve `X-Forwarded-For`, `-Proto` e `-Host` e descarta os que vieram do cliente; no app, use `security.rate_limit.trusted_proxies = ["127.0.0.1"]`. Um upstream que não responde dá `502`; um que passa do prazo, `504`. Exige um único `Host`, coerente com a URI (senão `400`), e recusa `CONNECT` (`405`).
@@ -334,7 +342,7 @@ rors deploy onprem accessory up postgres   # serviços auxiliares em containers
 |---------|---------|
 | Execução | Container Docker/Podman **ou** binário puro com unidades **systemd** geradas (com hardening: `ProtectSystem`, `NoNewPrivileges`, usuário dedicado) |
 | Proxy | `rors-proxy` (Rust): TLS automático via ACME, HTTP/2, troca blue/green por host após `/ready` e TLS híbrido pós-quântico |
-| Bootstrap | `rors deploy onprem --bootstrap` prepara o host (usuário, firewall, diretórios, logrotate, node exporter opcional) |
+| Bootstrap | `rors deploy onprem --bootstrap --admin root` prepara o host: usuário, diretórios, `/etc/<app>/env`, unidades, sudoers conferido e `enable` (M6.17). Firewall e node exporter opcional: planejados |
 | Ambientes isolados | Suporte a deploy **air-gapped**: `rors build --bundle` gera um pacote assinado para transferir sem acesso à internet |
 
 ## 11.5 Infraestrutura como código
