@@ -69,6 +69,8 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
             attr.push_str(&format!(", belongs_to({target})"));
         }
     }
+    // O scaffold usa o Record e o changeset nas props das páginas e no formulário (ADR 0042).
+    let contract = if command == "scaffold" { ", Contract" } else { "" };
     let attr_line = format!("#[record({attr})]");
     let attr_block = if attr_line.len() <= 100 {
         attr_line
@@ -79,7 +81,7 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
 
     let mut out = format!(
         "/// `{record}` gravado na tabela `{table}` (gerado por `rors generate {command}`).\n\
-         #[derive(Record, Debug, Clone, PartialEq, Serialize)]\n{attr_block}\npub struct {record} {{\n    pub id: {record}Id,\n"
+         #[derive(Record, Debug, Clone, PartialEq, Serialize{contract})]\n{attr_block}\npub struct {record} {{\n    pub id: {record}Id,\n"
     );
     for field in fields {
         out.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
@@ -87,7 +89,7 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
     out.push_str("    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}\n\n");
     out.push_str(&format!(
         "/// Dados aceitos para criar ou alterar um `{record}`: só estes campos são gravados.\n\
-         #[derive(Changeset, Debug, Deserialize)]\n#[changeset(for = {record})]\n#[serde(deny_unknown_fields)]\n\
+         #[derive(Changeset, Debug, Deserialize{contract})]\n#[changeset(for = {record})]\n#[serde(deny_unknown_fields)]\n\
          pub struct {record}Form {{\n"
     ));
     for field in fields {
@@ -247,7 +249,7 @@ fn one_line_or_split(line: &str, params: &[&str], open: &str, close: &str) -> St
 }
 
 /// Corpo JSON de exemplo com todos os campos.
-fn sample_body(fields: &[Field]) -> String {
+pub(super) fn sample_body(fields: &[Field]) -> String {
     let pairs: Vec<String> = fields.iter().map(|f| format!("\"{}\": {}", f.column(), f.sample_json())).collect();
     format!("json!({{ {} }})", pairs.join(", "))
 }

@@ -206,14 +206,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`) e de autenticação (`auth`, sem `name`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack) e de autenticação (`auth`, sem `name`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "auth"] },
+                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "auth"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`)" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -580,20 +580,25 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             auth.plan
         }
         "migration" => data::migration(root, args.required_str("name")?, &fields, now)?,
-        "model" | "resource" => {
+        "model" | "resource" | "scaffold" => {
             let name = args.required_str("name")?;
             let krate = generate::crate_name(root)?;
             let opts = data::DataOpts { record: name, fields: &fields, slice, crate_name: &krate };
-            if kind == "model" {
-                data::model(root, &opts, now)?
-            } else {
-                warnings.push(crate::PUBLIC_ROUTES_WARNING.to_owned());
-                data::resource(root, &opts, now)?
+            match kind {
+                "model" => data::model(root, &opts, now)?,
+                "scaffold" => {
+                    warnings.push(data::SCAFFOLD_WARNING.to_owned());
+                    data::scaffold(root, &opts, now)?
+                }
+                _ => {
+                    warnings.push(crate::PUBLIC_ROUTES_WARNING.to_owned());
+                    data::resource(root, &opts, now)?
+                }
             }
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource ou auth"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold ou auth"
             )));
         }
     };
@@ -899,6 +904,28 @@ mod tests {
         assert_eq!(err.code, "RORS-AI-008");
         let err = call(&dev, "generate", &json!({ "kind": "migration" })).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008", "`name` continua obrigatório fora do `auth`");
+    }
+
+    #[test]
+    fn generate_scaffold_simulates_pages_and_warns_about_the_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = crate::generate::NewProject {
+            name: "loja",
+            preset: "fullstack",
+            rors_dep: crate::generate::rors_dependency(None, crate::generate::Database::Sqlite),
+            rors_dev_dep: crate::generate::rors_dev_dependency(None, crate::generate::Database::Sqlite),
+            database: crate::generate::Database::Sqlite,
+        };
+        crate::generate::new_project(dir.path(), &opts).unwrap();
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let args = json!({ "kind": "scaffold", "name": "Product", "fields": ["name:string"] });
+        let sim = call(&read, "generate", &args).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        let page = changes.iter().find(|c| c["path"] == "web/src/pages/products/Index.tsx").expect("página");
+        assert!(page["content"].as_str().is_some_and(|t| t.contains("ProductsIndexProps")), "{page}");
+        assert!(changes.iter().any(|c| c["path"] == "src/features/products/policies.rs"), "{sim}");
+        assert!(sim["warnings"][0].as_str().unwrap().contains("policy"), "{sim}");
+        assert!(!dir.path().join("src/features/products").exists(), "nada gravado");
     }
 
     #[test]

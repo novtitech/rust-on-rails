@@ -866,3 +866,169 @@ fn auth_adds_pages_only_to_projects_with_rors_react() {
     assert!(plan.content("web/src/pages/accounts/SignIn.tsx").is_none());
     assert!(warnings.iter().any(|w| w.contains("@rors/react")), "{warnings:?}");
 }
+
+// -------------------------------------------------------------------------------------------
+// generate scaffold
+// -------------------------------------------------------------------------------------------
+
+fn fullstack() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = NewProject {
+        name: "loja",
+        preset: "fullstack",
+        rors_dep: rors_dependency(None, Database::Sqlite),
+        rors_dev_dep: crate::generate::rors_dev_dependency(None, Database::Sqlite),
+        database: Database::Sqlite,
+    };
+    new_project(tmp.path(), &opts).unwrap();
+    tmp
+}
+
+const SCAFFOLD_FILES: [&str; 6] = [
+    "src/features/products/actions.rs",
+    "src/features/products/policies.rs",
+    "web/src/pages/products/Index.tsx",
+    "web/src/pages/products/Show.tsx",
+    "web/src/pages/products/New.tsx",
+    "web/src/components/products/ProductForm.tsx",
+];
+
+#[test]
+fn scaffold_adds_pages_form_policy_and_contracts() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["name:string", "notes:text:null", "price:integer", "active:boolean", "seen_at:datetime:null"]);
+    let changes = scaffold(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    for rel in SCAFFOLD_FILES.iter().chain(&["web/src/pages/products/Edit.tsx", "tests/products.rs"]) {
+        assert!(changes.iter().any(|c| c.path == Path::new(rel)), "falta {rel}");
+    }
+
+    let records = read(root, "src/features/products/records.rs");
+    assert!(records.contains("#[derive(Record, Debug, Clone, PartialEq, Serialize, Contract)]"), "{records}");
+    assert!(records.contains("#[derive(Changeset, Debug, Deserialize, Contract)]"), "{records}");
+    let module = read(root, "src/features/products/mod.rs");
+    assert!(module.contains("mod actions;\nmod policies;\nmod records;"), "{module}");
+
+    let actions = read(root, "src/features/products/actions.rs");
+    assert!(actions.contains("use super::policies::manage_product;"), "{actions}");
+    for (route, page) in [
+        ("GET \"/products\", name = \"products.index\"", Some("products/Index")),
+        ("GET \"/products/new\", name = \"products.new\"", Some("products/New")),
+        ("GET \"/products/{id}\", name = \"products.show\"", Some("products/Show")),
+        ("GET \"/products/{id}/edit\", name = \"products.edit\"", Some("products/Edit")),
+        ("POST \"/products\", name = \"products.create\"", None),
+        ("PATCH \"/products/{id}\", name = \"products.update\"", None),
+        ("DELETE \"/products/{id}\", name = \"products.delete\"", None),
+    ] {
+        let start = actions.find(route).unwrap_or_else(|| panic!("falta {route}:\n{actions}"));
+        let body = actions.get(start..).unwrap().split("\n}\n").next().unwrap();
+        // só as que alteram dados passam pela policy; as páginas renderizam o componente certo
+        assert_eq!(body.contains("authorize!(manage_product(&ctx))?;"), page.is_none(), "{body}");
+        if let Some(page) = page {
+            assert!(body.contains(&format!("Page::new(\"{page}\"")), "{body}");
+        }
+    }
+
+    let policies = read(root, "src/features/products/policies.rs");
+    assert!(policies.contains("pub fn manage_product(ctx: &Ctx) -> Decision {"), "{policies}");
+    // build de depuração E ambiente local: um binário `--release` sem `RORS_ENV` continua negando
+    assert!(
+        policies.contains("let local = cfg!(debug_assertions) && matches!(ctx.env(), \"development\" | \"test\");"),
+        "{policies}"
+    );
+    assert!(policies.contains("Decision::from(local).with_reason(\"product_policy_not_written\")"), "{policies}");
+
+    let form = read(root, "web/src/components/products/ProductForm.tsx");
+    for expected in [
+        "import type { Product, ProductForm as ProductFormData } from \"@/generated/contracts\";",
+        "  notes: null,\n  price: 0,\n  active: false,\n  seen_at: null,\n",
+        "<textarea",
+        "onChange={(e) => form.setData(\"price\", Number(e.target.value))}",
+        "type=\"checkbox\"",
+        "type=\"datetime-local\"",
+        "form.setData(\"seen_at\", e.target.value === \"\" ? null : `${e.target.value}:00Z`)",
+        "onSuccess: (body) => router.visit(routes.products.show({ id: (body as Product).id })),",
+    ] {
+        assert!(form.contains(expected), "falta {expected}:\n{form}");
+    }
+    let show = read(root, "web/src/pages/products/Show.tsx");
+    assert!(show.contains("useForm(routes.products.delete({ id: product.id }), {})"), "{show}");
+    assert!(show.contains("window.confirm("), "{show}");
+    let index = read(root, "web/src/pages/products/Index.tsx");
+    assert!(index.contains("routes.products.index({ page: page.page + 1 })"), "{index}");
+
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("async fn products_are_created_shown_edited_and_deleted()"), "{test}");
+    assert!(test.contains("header(\"X-Inertia\", \"true\")"), "{test}");
+    assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"), "{test}");
+    assert!(test.contains("TestApp::in_env(loja::app().env_vars(vars), \"staging\")"), "{test}");
+    assert!(test.contains("assert_eq!(res.problem_code().as_deref(), Some(\"RORS-SEC-021\"));"), "{test}");
+}
+
+#[test]
+fn scaffold_needs_a_frontend_and_form_friendly_fields() {
+    let tmp = project(Database::Sqlite);
+    let message = err(scaffold(tmp.path(), &opts("Product", &args(&["name:string"]), None), NOW));
+    assert!(message.contains("não tem frontend") && message.contains("rors generate resource"), "{message}");
+
+    let tmp = fullstack();
+    let root = tmp.path();
+    let message = err(scaffold(root, &opts("Product", &args(&["name:string", "photo:binary:null"]), None), NOW));
+    assert!(message.contains("`photo:binary:null` é `binary`"), "{message}");
+    for name in ["Route", "Props", "Errors"] {
+        let message = err(scaffold(root, &opts(name, &args(&["name:string"]), None), NOW));
+        assert!(message.contains("já usa em TypeScript"), "{name}: {message}");
+    }
+    assert!(!root.join("src/features/products").exists());
+}
+
+#[test]
+fn scaffold_never_overwrites_pages_or_policies() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("web/src/pages/products")).unwrap();
+    fs::write(root.join("web/src/pages/products/Show.tsx"), "// do usuário\n").unwrap();
+    let message = err(scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW));
+    assert!(message.contains("web/src/pages/products/Show.tsx"), "{message}");
+    assert!(!root.join("src/features/products").exists(), "nada foi escrito");
+    assert_eq!(read(root, "web/src/pages/products/Show.tsx"), "// do usuário\n");
+    fs::remove_dir_all(root.join("web/src/pages/products")).unwrap();
+
+    // uma fatia com policies.rs: a policy nova entra no fim, a do usuário fica
+    fs::create_dir_all(root.join("src/features/shop")).unwrap();
+    fs::write(root.join("src/features/shop/mod.rs"), "mod policies;\n").unwrap();
+    fs::write(
+        root.join("src/features/shop/policies.rs"),
+        "use rors::prelude::*;\n\npub fn open(_: &Ctx) -> bool {\n    true\n}\n",
+    )
+    .unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), Some("shop")), NOW).unwrap().apply(root, false).unwrap();
+    let policies = read(root, "src/features/shop/policies.rs");
+    assert!(policies.starts_with("use rors::prelude::*;\n\npub fn open(") && policies.contains("fn manage_product("));
+    let module = read(root, "src/features/shop/mod.rs");
+    assert_eq!(module.matches("mod policies;").count(), 1, "{module}");
+
+    // um segundo scaffold na mesma fatia soma a sua policy e as suas rotas
+    scaffold(root, &opts("Tag", &args(&["name:string"]), Some("shop")), NOW + 1).unwrap().apply(root, false).unwrap();
+    let policies = read(root, "src/features/shop/policies.rs");
+    assert!(policies.contains("fn manage_product(") && policies.contains("fn manage_tag("), "{policies}");
+    assert_eq!(policies.matches("use rors::prelude::*;").count(), 1, "{policies}");
+    let actions = read(root, "src/features/shop/actions.rs");
+    assert!(actions.contains("use super::policies::manage_tag;") && actions.contains("fn list_products("));
+}
+
+#[test]
+fn scaffold_with_a_required_reference_tests_the_refusal() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string", "category:references"]), None), NOW + 1)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("async fn products_need_an_existing_category()"), "{test}");
+    assert!(!test.contains("are_created_shown_edited_and_deleted"), "{test}");
+    let form = read(root, "web/src/components/products/ProductForm.tsx");
+    assert!(form.contains("category_id: 0,") && form.contains("step=\"1\""), "{form}");
+}

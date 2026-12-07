@@ -244,7 +244,52 @@ fn authz_step(root: &Path) -> Step {
         Ran::TimedOut(reason) | Ran::NotStarted(reason) => ("failed", Some(reason), None),
         Ran::Done(ok, stdout, stderr) => classify_authz(ok, &stdout, &stderr, in_ci()),
     };
+    let (status, reason) = with_pending_policies(status, reason, &pending_policies(root));
     Step { name: "authz", status, seconds: rounded(start), reason, output }
+}
+
+/// Marcador da policy que o `generate scaffold` deixa para você escrever (ADR 0042).
+const PENDING_POLICY: &str = "_policy_not_written\"";
+
+/// `<fatia>/policies.rs: <motivo>` de cada policy gerada que ainda tem o marcador.
+fn pending_policies(root: &Path) -> Vec<String> {
+    let Ok(slices) = std::fs::read_dir(root.join("src/features")) else {
+        return Vec::new();
+    };
+    let mut pending = Vec::new();
+    for slice in slices.flatten() {
+        let file = slice.path().join("policies.rs");
+        // um link pode apontar para fora do projeto: só arquivos comuns
+        if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&file) else { continue };
+        for (i, _) in content.match_indices(PENDING_POLICY) {
+            let before = content.get(..i).unwrap_or_default();
+            let name = before.rfind('"').and_then(|q| before.get(q + 1..)).unwrap_or_default();
+            pending.push(format!("{}/policies.rs: {name}_policy_not_written", slice.file_name().to_string_lossy()));
+        }
+    }
+    pending.sort();
+    pending
+}
+
+/// Policy gerada e não escrita: aviso (nunca falha, porque fora do `development` e do `test`, e
+/// em qualquer build `--release`, ela já nega).
+fn with_pending_policies(
+    status: &'static str,
+    reason: Option<String>,
+    pending: &[String],
+) -> (&'static str, Option<String>) {
+    if pending.is_empty() || status == "failed" {
+        return (status, reason);
+    }
+    let note = format!(
+        "{} policy(ies) gerada(s) ainda sem regra, que só liberam em development e test ({}): escreva-as antes de publicar",
+        pending.len(),
+        pending.join(", ")
+    );
+    ("warning", Some(reason.map_or(note.clone(), |r| format!("{r}; {note}"))))
 }
 
 /// Interpreta a saída de `check authz --json`; uma saída que não se entende nunca vira `passed`.
@@ -354,6 +399,34 @@ mod tests {
         assert_eq!(classify_contracts(true, "", "").0, "warning");
         assert_eq!(classify_contracts(true, "{\"status\": \"written\"}", "").0, "warning");
         assert_eq!(classify_contracts(false, "", "error[E0308]").0, "failed");
+    }
+
+    #[test]
+    fn generated_policies_without_a_rule_are_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(pending_policies(root).is_empty(), "sem src/features");
+        for (slice, body) in [
+            (
+                "shop",
+                "Decision::from(x).with_reason(\"product_policy_not_written\")\n.with_reason(\"tag_policy_not_written\")",
+            ),
+            ("blog", "Decision::from(owner).with_reason(\"owner_only\")"),
+        ] {
+            std::fs::create_dir_all(root.join("src/features").join(slice)).unwrap();
+            std::fs::write(root.join("src/features").join(slice).join("policies.rs"), body).unwrap();
+        }
+        let pending = pending_policies(root);
+        assert_eq!(
+            pending,
+            ["shop/policies.rs: product_policy_not_written", "shop/policies.rs: tag_policy_not_written"]
+        );
+
+        let (status, reason) = with_pending_policies("passed", None, &pending);
+        assert_eq!(status, "warning");
+        assert!(reason.unwrap().starts_with("2 policy(ies) gerada(s) ainda sem regra"));
+        assert_eq!(with_pending_policies("failed", Some("x".into()), &pending), ("failed", Some("x".into())));
+        assert_eq!(with_pending_policies("passed", None, &[]), ("passed", None));
     }
 
     #[test]

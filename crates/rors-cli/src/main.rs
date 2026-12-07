@@ -231,10 +231,22 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Ainda não disponível: use `generate resource`
+    /// CRUD com páginas: o mesmo do resource, mais 4 páginas React, formulário e policy (projeto fullstack)
     Scaffold {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
+        /// Nome do Record em CamelCase, como Product
+        name: String,
+        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        #[arg(long_help = FIELDS_HELP)]
+        fields: Vec<String>,
+        /// Fatia de destino (padrão: a tabela, como `products`)
+        #[arg(long = "in")]
+        slice: Option<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
     },
     /// Alias de compatibilidade com o Rails: no RoRs não há controllers
     Controller {
@@ -829,11 +841,13 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let next = "copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
-        GenerateCmd::Scaffold { args } => bail!(
-            "o `generate scaffold` (com páginas e policy) ainda não está disponível.\n  \
-             Para a fatia com banco e as actions JSON, use os mesmos argumentos em:\n    rors generate resource {}",
-            args.join(" ")
-        ),
+        GenerateCmd::Scaffold { name, fields, slice, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let plan = data::scaffold(&root, &opts, now_secs())?;
+            let next = "rors db migrate && rors contracts (e escreva a policy em policies.rs antes de publicar)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_WARNING]);
+        }
         GenerateCmd::Slice { name } => generate::slice(&root, &name)?,
         GenerateCmd::Action { slice, function, method, path, name } => generate::action(
             &root,
