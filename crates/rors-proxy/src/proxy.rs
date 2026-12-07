@@ -25,6 +25,7 @@ use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream, UnixListener};
 use tokio::sync::Semaphore;
+use tokio_rustls::TlsAcceptor;
 
 use crate::config::{App, ProxyConfig, normalize_host};
 use crate::state::{self, State};
@@ -62,6 +63,8 @@ pub enum ProxyError {
     Listen { addr: String, source: std::io::Error },
     #[error("[RORS-PROXY-001] socket de controle {path}: {reason}")]
     Control { path: String, reason: String },
+    #[error("[RORS-PROXY-001] HTTPS: {0}")]
+    Tls(String),
 }
 
 /// Um app em execução.
@@ -238,7 +241,7 @@ impl Shared {
     }
 
     /// Atende uma requisição de cliente.
-    async fn handle(&self, peer: SocketAddr, req: Request<Incoming>) -> Response<Body> {
+    async fn handle(&self, peer: SocketAddr, proto: Proto, req: Request<Incoming>) -> Response<Body> {
         if req.method() == hyper::Method::CONNECT {
             return text(StatusCode::METHOD_NOT_ALLOWED, "rors-proxy: CONNECT não é aceito\n");
         }
@@ -246,9 +249,18 @@ impl Shared {
             Ok(pair) => pair,
             Err(reason) => return text(StatusCode::BAD_REQUEST, reason),
         };
-        let Some(app) = self.by_host.get(&host).and_then(|i| self.apps.get(*i)) else {
+        let Some((index, app)) = self.by_host.get(&host).and_then(|i| Some((*i, self.apps.get(*i)?))) else {
             return text(StatusCode::NOT_FOUND, "rors-proxy: host desconhecido\n");
         };
+        match proto {
+            Proto::Http { redirect_to: Some(port) } => return redirect_to_https(&host, port, req.uri()),
+            // O certificado foi escolhido pelo SNI: um `Host` de outro app na mesma conexão
+            // (domain fronting) não passa.
+            Proto::Https { sni_app } if sni_app != Some(index) => {
+                return text(StatusCode::MISDIRECTED_REQUEST, "rors-proxy: o Host não é o do certificado da conexão\n");
+            }
+            _ => {}
+        }
         let upstream = app.active();
         let (mut parts, body) = req.into_parts();
         let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
@@ -257,7 +269,7 @@ impl Shared {
         };
         parts.uri = uri;
         parts.version = hyper::Version::HTTP_11;
-        forwarding_headers(&mut parts.headers, peer, &host);
+        forwarding_headers(&mut parts.headers, peer, &host, proto.scheme());
         // `Connection: host` tiraria o `Host` acima; o app recebe sempre o do cliente.
         parts.headers.insert(header::HOST, host_header);
         let req = Request::from_parts(parts, body.map_err(|e| Box::new(e) as BoxError).boxed());
@@ -281,6 +293,36 @@ impl Shared {
             }
         }
     }
+}
+
+/// Por onde a requisição chegou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proto {
+    /// HTTP; com `redirect_to`, tudo vira `308` para o HTTPS nessa porta.
+    Http { redirect_to: Option<u16> },
+    /// HTTPS; `sni_app` é o app do certificado escolhido no handshake.
+    Https { sni_app: Option<usize> },
+}
+
+impl Proto {
+    fn scheme(self) -> &'static str {
+        match self {
+            Self::Http { .. } => "http",
+            Self::Https { .. } => "https",
+        }
+    }
+}
+
+/// `308` para o mesmo caminho em `https://`, só para hosts conhecidos (o `host` já foi
+/// validado e normalizado, então não vira um redirecionamento aberto).
+fn redirect_to_https(host: &str, port: u16, uri: &Uri) -> Response<Body> {
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let authority = if port == 443 { host.to_owned() } else { format!("{host}:{port}") };
+    let mut res = text(StatusCode::PERMANENT_REDIRECT, "rors-proxy: use HTTPS\n");
+    if let Ok(location) = HeaderValue::from_str(&format!("https://{authority}{path}")) {
+        res.headers_mut().insert(header::LOCATION, location);
+    }
+    res
 }
 
 /// O host da requisição, normalizado, e o cabeçalho `Host` original.
@@ -494,7 +536,7 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 
 /// Tira os cabeçalhos de conexão e os de encaminhamento do cliente, e escreve os do proxy:
 /// `X-Forwarded-For` com o IP da conexão (nunca o que o cliente mandou), `-Proto` e `-Host`.
-fn forwarding_headers(headers: &mut HeaderMap, peer: SocketAddr, host: &str) {
+fn forwarding_headers(headers: &mut HeaderMap, peer: SocketAddr, host: &str, scheme: &'static str) {
     strip_hop_by_hop(headers);
     for name in CLIENT_FORWARDING {
         headers.remove(name);
@@ -502,9 +544,21 @@ fn forwarding_headers(headers: &mut HeaderMap, peer: SocketAddr, host: &str) {
     if let Ok(v) = HeaderValue::from_str(&peer.ip().to_canonical().to_string()) {
         headers.insert("x-forwarded-for", v);
     }
-    headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    headers.insert("x-forwarded-proto", HeaderValue::from_static(scheme));
     if let Ok(v) = HeaderValue::from_str(host) {
         headers.insert("x-forwarded-host", v);
+    }
+}
+
+/// O socket HTTPS e o aceitador TLS.
+struct Https {
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+}
+
+impl std::fmt::Debug for Https {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Https").field("listener", &self.listener).finish_non_exhaustive()
     }
 }
 
@@ -513,6 +567,9 @@ fn forwarding_headers(headers: &mut HeaderMap, peer: SocketAddr, host: &str) {
 pub struct Proxy {
     shared: Arc<Shared>,
     http: TcpListener,
+    https: Option<Https>,
+    redirect_http: bool,
+    handshake_timeout: Duration,
     control: UnixListener,
     control_path: PathBuf,
     control_id: crate::control::SocketId,
@@ -534,6 +591,16 @@ impl Proxy {
         let http = TcpListener::bind(config.http)
             .await
             .map_err(|source| ProxyError::Listen { addr: config.http.to_string(), source })?;
+        let acceptor = crate::tls::acceptor(config).map_err(ProxyError::Tls)?;
+        let https = match (config.https, acceptor) {
+            (Some(addr), Some(acceptor)) => Some(Https {
+                listener: TcpListener::bind(addr)
+                    .await
+                    .map_err(|source| ProxyError::Listen { addr: addr.to_string(), source })?,
+                acceptor,
+            }),
+            _ => None,
+        };
         let control_path = config.server.control.clone();
         let (control, control_id) = crate::control::bind(&control_path)
             .map_err(|reason| ProxyError::Control { path: control_path.display().to_string(), reason })?;
@@ -541,6 +608,9 @@ impl Proxy {
         Ok(Self {
             shared: Arc::new(Shared::new(config, &state)),
             http,
+            https,
+            redirect_http: config.server.redirect_http,
+            handshake_timeout: config.server.handshake_timeout.as_duration(),
             control,
             control_path,
             control_id,
@@ -561,6 +631,15 @@ impl Proxy {
         self.http.local_addr()
     }
 
+    /// O endereço HTTPS de fato, se `server.https` está definido.
+    ///
+    /// # Errors
+    ///
+    /// Se o sistema não informa o endereço do socket.
+    pub fn https_addr(&self) -> std::io::Result<Option<SocketAddr>> {
+        self.https.as_ref().map(|h| h.listener.local_addr()).transpose()
+    }
+
     /// Os apps com o upstream ativo.
     pub fn status(&self) -> Vec<AppStatus> {
         self.shared.status()
@@ -570,76 +649,164 @@ impl Proxy {
     /// em andamento por até `server.drain_timeout` e apaga o socket de controle.
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
         let graceful = hyper_util::server::graceful::GracefulShutdown::new();
-        let permits = Arc::new(Semaphore::new(self.max_connections));
-        let per_ip = Arc::new(PerIp::default());
-        let idle_check = (self.idle_timeout / 4).min(Duration::from_secs(1));
+        let redirect_to = match (&self.https, self.redirect_http) {
+            (Some(h), true) => h.listener.local_addr().ok().map(|a| a.port()),
+            _ => None,
+        };
+        let conns = Arc::new(Connections {
+            shared: Arc::clone(&self.shared),
+            permits: Arc::new(Semaphore::new(self.max_connections)),
+            per_ip: Arc::new(PerIp::default()),
+            max_per_ip: self.max_connections_per_ip,
+            header_timeout: self.header_timeout,
+            handshake_timeout: self.handshake_timeout,
+            idle_timeout: self.idle_timeout,
+            idle_check: (self.idle_timeout / 4).min(Duration::from_secs(1)),
+            redirect_to,
+        });
         warn_if_fd_limit_is_low(self.max_connections).await;
         let control = tokio::spawn(crate::control::serve(self.control, Arc::clone(&self.shared)));
+        let (https, acceptor) = match self.https {
+            Some(Https { listener, acceptor }) => (Some(listener), Some(acceptor)),
+            None => (None, None),
+        };
         tokio::pin!(shutdown);
         loop {
-            tokio::select! {
+            let (accepted, tls) = tokio::select! {
                 () = &mut shutdown => break,
-                accepted = self.http.accept() => {
-                    let (stream, peer) = match accepted {
-                        Ok(pair) => pair,
-                        Err(error) => {
-                            tracing::warn!(%error, "falha ao aceitar conexão");
-                            tokio::time::sleep(Duration::from_millis(50)).await;
-                            continue;
-                        }
-                    };
-                    let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                        tracing::warn!(%peer, "limite de conexões (`server.max_connections`) atingido; conexão fechada");
-                        continue;
-                    };
-                    let Some(slot) = per_ip.acquire(peer.ip().to_canonical(), self.max_connections_per_ip) else {
-                        tracing::debug!(%peer, "limite por IP (`server.max_connections_per_ip`) atingido; conexão fechada");
-                        continue;
-                    };
-                    let activity = Arc::new(Activity::new());
-                    let shared = Arc::clone(&self.shared);
-                    let service_activity = Arc::clone(&activity);
-                    let service = hyper::service::service_fn(move |req| {
-                        let shared = Arc::clone(&shared);
-                        let activity = Arc::clone(&service_activity);
-                        async move {
-                            let _waiting = Waiting::new(&activity.waiting);
-                            Ok::<_, Infallible>(shared.handle(peer, req).await)
-                        }
-                    });
-                    let mut builder = hyper::server::conn::http1::Builder::new();
-                    builder.timer(TokioTimer::new()).header_read_timeout(self.header_timeout);
-                    let io = TokioIo::new(Tracked { inner: stream, activity: Arc::clone(&activity) });
-                    let conn = graceful.watch(builder.serve_connection(io, service));
-                    let idle_timeout = self.idle_timeout;
-                    tokio::spawn(async move {
-                        let _slots = (permit, slot);
-                        tokio::pin!(conn);
-                        let mut check = tokio::time::interval(idle_check);
-                        loop {
-                            tokio::select! {
-                                done = &mut conn => {
-                                    if let Err(error) = done {
-                                        tracing::debug!(%peer, %error, "conexão encerrada com erro");
-                                    }
-                                    break;
-                                }
-                                _ = check.tick() => if activity.idle_longer_than(idle_timeout) {
-                                    tracing::debug!(%peer, "conexão parada além de `server.idle_timeout`; fechada");
-                                    break;
-                                },
-                            }
-                        }
-                    });
+                accepted = self.http.accept() => (accepted, None),
+                accepted = accept_optional(https.as_ref()) => (accepted, acceptor.clone()),
+            };
+            match accepted {
+                Ok((stream, peer)) => conns.start(stream, peer, tls, graceful.watcher()),
+                Err(error) => {
+                    tracing::warn!(%error, "falha ao aceitar conexão");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
         }
         drop(self.http);
+        drop(https);
         if tokio::time::timeout(self.drain_timeout, graceful.shutdown()).await.is_err() {
             tracing::warn!("requisições ainda em andamento depois de `server.drain_timeout`");
         }
         control.abort();
         self.control_id.remove_if_ours(&self.control_path);
+    }
+}
+
+async fn accept_optional(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// O que cada conexão aceita precisa, HTTP ou HTTPS.
+struct Connections {
+    shared: Arc<Shared>,
+    permits: Arc<Semaphore>,
+    per_ip: Arc<PerIp>,
+    max_per_ip: usize,
+    header_timeout: Duration,
+    handshake_timeout: Duration,
+    idle_timeout: Duration,
+    idle_check: Duration,
+    redirect_to: Option<u16>,
+}
+
+impl Connections {
+    /// Aplica os limites de conexões e atende a conexão numa tarefa própria. O handshake TLS
+    /// acontece na tarefa, com prazo, e conta nos mesmos limites: um cliente lento não segura o
+    /// `accept`.
+    fn start(
+        self: &Arc<Self>,
+        stream: TcpStream,
+        peer: SocketAddr,
+        tls: Option<TlsAcceptor>,
+        watcher: hyper_util::server::graceful::Watcher,
+    ) {
+        let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
+            tracing::warn!(%peer, "limite de conexões (`server.max_connections`) atingido; conexão fechada");
+            return;
+        };
+        let Some(slot) = self.per_ip.acquire(peer.ip().to_canonical(), self.max_per_ip) else {
+            tracing::debug!(%peer, "limite por IP (`server.max_connections_per_ip`) atingido; conexão fechada");
+            return;
+        };
+        let conns = Arc::clone(self);
+        tokio::spawn(async move {
+            let _slots = (permit, slot);
+            let activity = Arc::new(Activity::new());
+            let io = Tracked { inner: stream, activity: Arc::clone(&activity) };
+            match tls {
+                None => {
+                    let proto = Proto::Http { redirect_to: conns.redirect_to };
+                    conns.serve(TokioIo::new(io), peer, proto, activity, watcher).await;
+                }
+                Some(acceptor) => {
+                    let stream = match tokio::time::timeout(conns.handshake_timeout, acceptor.accept(io)).await {
+                        Ok(Ok(stream)) => stream,
+                        Ok(Err(error)) => {
+                            tracing::debug!(%peer, %error, "handshake TLS recusado");
+                            return;
+                        }
+                        Err(_) => {
+                            tracing::debug!(%peer, "handshake TLS passou de `server.handshake_timeout`");
+                            return;
+                        }
+                    };
+                    let sni_app = stream
+                        .get_ref()
+                        .1
+                        .server_name()
+                        .and_then(normalize_host)
+                        .and_then(|h| conns.shared.by_host.get(&h).copied());
+                    conns.serve(TokioIo::new(stream), peer, Proto::Https { sni_app }, activity, watcher).await;
+                }
+            }
+        });
+    }
+
+    async fn serve<I>(
+        &self,
+        io: TokioIo<I>,
+        peer: SocketAddr,
+        proto: Proto,
+        activity: Arc<Activity>,
+        watcher: hyper_util::server::graceful::Watcher,
+    ) where
+        I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let shared = Arc::clone(&self.shared);
+        let service_activity = Arc::clone(&activity);
+        let service = hyper::service::service_fn(move |req| {
+            let shared = Arc::clone(&shared);
+            let activity = Arc::clone(&service_activity);
+            async move {
+                let _waiting = Waiting::new(&activity.waiting);
+                Ok::<_, Infallible>(shared.handle(peer, proto, req).await)
+            }
+        });
+        let mut builder = hyper::server::conn::http1::Builder::new();
+        builder.timer(TokioTimer::new()).header_read_timeout(self.header_timeout);
+        let conn = watcher.watch(builder.serve_connection(io, service));
+        tokio::pin!(conn);
+        let mut check = tokio::time::interval(self.idle_check);
+        loop {
+            tokio::select! {
+                done = &mut conn => {
+                    if let Err(error) = done {
+                        tracing::debug!(%peer, %error, "conexão encerrada com erro");
+                    }
+                    break;
+                }
+                _ = check.tick() => if activity.idle_longer_than(self.idle_timeout) {
+                    tracing::debug!(%peer, "conexão parada além de `server.idle_timeout`; fechada");
+                    break;
+                },
+            }
+        }
     }
 }
 
@@ -657,7 +824,7 @@ mod tests {
         h.insert("forwarded", HeaderValue::from_static("for=1.2.3.4"));
         h.insert("x-real-ip", HeaderValue::from_static("1.2.3.4"));
         h.insert("cookie", HeaderValue::from_static("a=1"));
-        forwarding_headers(&mut h, "[::ffff:203.0.113.9]:5000".parse().unwrap(), "loja.exemplo.com");
+        forwarding_headers(&mut h, "[::ffff:203.0.113.9]:5000".parse().unwrap(), "loja.exemplo.com", "http");
         for gone in ["connection", "x-secreto", "upgrade", "forwarded", "x-real-ip"] {
             assert!(!h.contains_key(gone), "{gone}");
         }

@@ -15,8 +15,20 @@ pub mod control;
 mod proxy;
 #[cfg(unix)]
 mod state;
+#[cfg(unix)]
+mod tls;
 pub mod unit;
 
 pub use config::{ConfigError, ProxyConfig};
 #[cfg(unix)]
 pub use proxy::{Proxy, ProxyError};
+
+/// Carrega os certificados de cada app como o `run` faria, sem abrir portas.
+///
+/// # Errors
+///
+/// `RORS-PROXY-001` com o app e o arquivo a corrigir.
+#[cfg(unix)]
+pub fn check_tls(config: &ProxyConfig) -> Result<(), ProxyError> {
+    tls::acceptor(config).map(drop).map_err(ProxyError::Tls)
+}

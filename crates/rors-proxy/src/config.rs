@@ -48,6 +48,17 @@ pub struct ServerSection {
     /// Conexão sem nenhum byte lido ou escrito por este prazo, sem esperar o upstream, é
     /// fechada (cliente que parou de ler a resposta, por exemplo).
     pub idle_timeout: HumanDuration,
+    /// Endereço HTTPS (`0.0.0.0:443`). Vazio: sem TLS. Com ele, todo app precisa de
+    /// `tls_cert` e `tls_key` (ADR 0041).
+    pub https: String,
+    /// Com HTTPS, o HTTP responde `308` para o mesmo caminho em `https://`.
+    pub redirect_http: bool,
+    /// `hybrid` (X25519MLKEM768 primeiro, clássicos como alternativa) ou `hybrid_only`.
+    pub key_exchange: String,
+    /// Versão mínima do TLS: `1.2` ou `1.3`.
+    pub min_tls: String,
+    /// Prazo do handshake TLS.
+    pub handshake_timeout: HumanDuration,
 }
 
 impl Default for ServerSection {
@@ -63,6 +74,11 @@ impl Default for ServerSection {
             max_connections: 10_000,
             max_connections_per_ip: 256,
             idle_timeout: HumanDuration::from_secs(60),
+            https: String::new(),
+            redirect_http: true,
+            key_exchange: "hybrid".into(),
+            min_tls: "1.2".into(),
+            handshake_timeout: HumanDuration::from_secs(10),
         }
     }
 }
@@ -80,6 +96,12 @@ pub struct AppSection {
     /// Caminho do readiness do app.
     #[serde(default = "default_ready_path")]
     pub ready_path: String,
+    /// Cadeia de certificados PEM que cobre todos os `hosts` (caminho absoluto).
+    #[serde(default)]
+    pub tls_cert: Option<PathBuf>,
+    /// Chave privada PEM do certificado (caminho absoluto).
+    #[serde(default)]
+    pub tls_key: Option<PathBuf>,
 }
 
 fn default_ready_path() -> String {
@@ -100,7 +122,16 @@ struct RawConfig {
 pub struct ProxyConfig {
     pub server: ServerSection,
     pub http: SocketAddr,
+    /// Endereço HTTPS, se `server.https` foi definido.
+    pub https: Option<SocketAddr>,
     pub apps: Vec<App>,
+}
+
+/// Certificado e chave de um app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppTls {
+    pub cert: PathBuf,
+    pub key: PathBuf,
 }
 
 /// Um app validado.
@@ -110,6 +141,7 @@ pub struct App {
     pub hosts: Vec<String>,
     pub upstream: SocketAddr,
     pub ready_path: String,
+    pub tls: Option<AppTls>,
 }
 
 impl ProxyConfig {
@@ -147,6 +179,19 @@ impl ProxyConfig {
         if !(1..=server.max_connections).contains(&server.max_connections_per_ip) {
             return Err(invalid("`server.max_connections_per_ip` precisa ficar entre 1 e `server.max_connections`"));
         }
+        let https = match server.https.trim() {
+            "" => None,
+            addr => Some(addr.parse::<SocketAddr>().map_err(|_| {
+                invalid(format!("`server.https = {addr:?}` precisa ser `IP:porta` (ex.: \"0.0.0.0:443\")"))
+            })?),
+        };
+        if !matches!(server.key_exchange.as_str(), "hybrid" | "hybrid_only") {
+            return Err(invalid("`server.key_exchange` precisa ser \"hybrid\" ou \"hybrid_only\""));
+        }
+        if !matches!(server.min_tls.as_str(), "1.2" | "1.3") {
+            return Err(invalid("`server.min_tls` precisa ser \"1.2\" ou \"1.3\""));
+        }
+        check_range("server.handshake_timeout", &server.handshake_timeout, 1, 60)?;
         if raw.apps.is_empty() {
             return Err(invalid("nenhum app: declare pelo menos um `[[apps]]` com `name`, `hosts` e `upstream`"));
         }
@@ -189,9 +234,28 @@ impl ProxyConfig {
                 }
                 normalized.push(h);
             }
-            apps.push(App { name: app.name, hosts: normalized, upstream, ready_path: app.ready_path });
+            let tls = app_tls(&app.name, app.tls_cert, app.tls_key, https.is_some())?;
+            apps.push(App { name: app.name, hosts: normalized, upstream, ready_path: app.ready_path, tls });
         }
-        Ok(Self { server, http, apps })
+        Ok(Self { server, http, https, apps })
+    }
+}
+
+/// Certificado e chave de um app: os dois ou nenhum, absolutos, e obrigatórios com HTTPS.
+fn app_tls(app: &str, cert: Option<PathBuf>, key: Option<PathBuf>, https: bool) -> Result<Option<AppTls>, ConfigError> {
+    match (cert, key) {
+        (None, None) if https => Err(invalid(format!(
+            "app `{app}` sem `tls_cert` e `tls_key`: com `server.https`, todo app precisa de certificado"
+        ))),
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) if !https => Err(invalid(format!(
+            "app `{app}` tem `tls_cert`, mas `server.https` não está definido: defina o endereço HTTPS"
+        ))),
+        (Some(cert), Some(key)) if cert.is_absolute() && key.is_absolute() => Ok(Some(AppTls { cert, key })),
+        (Some(_), Some(_)) => {
+            Err(invalid(format!("app `{app}`: `tls_cert` e `tls_key` precisam ser caminhos absolutos")))
+        }
+        _ => Err(invalid(format!("app `{app}`: `tls_cert` e `tls_key` vão juntos"))),
     }
 }
 
@@ -296,6 +360,40 @@ mod tests {
         for (text, needle) in cases {
             let err = ProxyConfig::parse(text).expect_err(text).to_string();
             assert!(err.starts_with("[RORS-PROXY-001]"), "{err}");
+            assert!(err.contains(needle), "{text}: {err}");
+        }
+    }
+
+    const APP: &str = "[[apps]]\nname=\"a\"\nhosts=[\"a.b\"]\nupstream=\"127.0.0.1:1\"\n";
+
+    #[test]
+    fn https_needs_a_certificate_for_every_app() {
+        let cfg = ProxyConfig::parse(MINIMAL).unwrap();
+        assert_eq!(cfg.https, None, "sem TLS por padrão");
+        assert!(cfg.server.redirect_http);
+        assert_eq!((cfg.server.key_exchange.as_str(), cfg.server.min_tls.as_str()), ("hybrid", "1.2"));
+        assert_eq!(cfg.server.handshake_timeout, HumanDuration::from_secs(10));
+
+        let ok =
+            format!("[server]\nhttps = \"0.0.0.0:443\"\n{APP}tls_cert = \"/etc/c.pem\"\ntls_key = \"/etc/k.pem\"\n");
+        let cfg = ProxyConfig::parse(&ok).unwrap();
+        assert_eq!(cfg.https, Some("0.0.0.0:443".parse().unwrap()));
+        assert_eq!(
+            cfg.apps[0].tls,
+            Some(AppTls { cert: PathBuf::from("/etc/c.pem"), key: PathBuf::from("/etc/k.pem") })
+        );
+
+        for (text, needle) in [
+            (format!("[server]\nhttps = \"0.0.0.0:443\"\n{APP}"), "sem `tls_cert`"),
+            (format!("[server]\nhttps = \"443\"\n{APP}"), "server.https"),
+            (format!("{APP}tls_cert = \"/c\"\ntls_key = \"/k\"\n"), "não está definido"),
+            (format!("[server]\nhttps = \"0.0.0.0:443\"\n{APP}tls_cert = \"/c\"\n"), "vão juntos"),
+            (format!("[server]\nhttps = \"0.0.0.0:443\"\n{APP}tls_cert = \"c.pem\"\ntls_key = \"/k\"\n"), "absolutos"),
+            (format!("[server]\nkey_exchange = \"classic\"\n{APP}"), "key_exchange"),
+            (format!("[server]\nmin_tls = \"1.1\"\n{APP}"), "min_tls"),
+            (format!("[server]\nhandshake_timeout = \"5m\"\n{APP}"), "handshake_timeout"),
+        ] {
+            let err = ProxyConfig::parse(&text).expect_err(&text).to_string();
             assert!(err.contains(needle), "{text}: {err}");
         }
     }

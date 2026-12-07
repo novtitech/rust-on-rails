@@ -144,9 +144,13 @@ mod cli {
     }
 
     fn check(path: &std::path::Path) -> ExitCode {
-        match ProxyConfig::load(path) {
+        match ProxyConfig::load(path).map_err(|e| e.to_string()).and_then(|cfg| {
+            rors_proxy::check_tls(&cfg).map_err(|e| e.to_string())?;
+            Ok(cfg)
+        }) {
             Ok(cfg) => {
-                println!("✔ {} válido: {} app(s), HTTP em {}", path.display(), cfg.apps.len(), cfg.http);
+                let https = cfg.https.map(|a| format!(", HTTPS em {a}")).unwrap_or_default();
+                println!("✔ {} válido: {} app(s), HTTP em {}{https}", path.display(), cfg.apps.len(), cfg.http);
                 for app in &cfg.apps {
                     println!("  {} → {} ({})", app.name, app.upstream, app.hosts.join(", "));
                 }

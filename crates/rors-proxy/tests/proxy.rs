@@ -404,3 +404,156 @@ async fn a_control_directory_open_to_others_is_refused() {
     let err = Proxy::bind(&config(dir.path(), blue)).await.expect_err("pasta aberta a todos");
     assert!(err.to_string().contains("RORS-PROXY-001"), "{err}");
 }
+
+mod https {
+    use super::*;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    struct Certs {
+        loja: CertificateDer<'static>,
+        admin: CertificateDer<'static>,
+    }
+
+    /// Certificados autoassinados: `loja` cobre loja.test e www.loja.test; `admin`, admin.test.
+    fn certs(dir: &Path) -> Certs {
+        let mut der = Vec::new();
+        for (name, hosts) in [("loja", vec!["loja.test", "www.loja.test"]), ("admin", vec!["admin.test"])] {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let hosts: Vec<String> = hosts.into_iter().map(str::to_owned).collect();
+            let cert = rcgen::CertificateParams::new(hosts).unwrap().self_signed(&key).unwrap();
+            std::fs::write(dir.join(format!("{name}.pem")), cert.pem()).unwrap();
+            std::fs::write(dir.join(format!("{name}.key")), key.serialize_pem()).unwrap();
+            der.push(cert.der().clone());
+        }
+        let admin = der.pop().unwrap();
+        Certs { loja: der.pop().unwrap(), admin }
+    }
+
+    fn tls_config(dir: &Path, upstream: SocketAddr, server: &str, loja_cert: &str) -> String {
+        let d = dir.display();
+        format!(
+            "[server]\nhttp = \"127.0.0.1:0\"\nhttps = \"127.0.0.1:0\"\ncontrol = \"{d}/control.sock\"\nstate = \"{d}/state.json\"\n{server}\n\
+             [[apps]]\nname = \"loja\"\nhosts = [\"loja.test\", \"www.loja.test\"]\nupstream = \"{upstream}\"\n\
+             tls_cert = \"{d}/{loja_cert}.pem\"\ntls_key = \"{d}/{loja_cert}.key\"\n\
+             [[apps]]\nname = \"admin\"\nhosts = [\"admin.test\"]\nupstream = \"{upstream}\"\n\
+             tls_cert = \"{d}/admin.pem\"\ntls_key = \"{d}/admin.key\"\n"
+        )
+    }
+
+    async fn start_tls(cfg: &ProxyConfig) -> (SocketAddr, SocketAddr, Running) {
+        let proxy = Proxy::bind(cfg).await.expect("bind");
+        let http = proxy.http_addr().unwrap();
+        let https = proxy.https_addr().unwrap().expect("https");
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(proxy.run(async {
+            let _ = rx.await;
+        }));
+        (http, https, Running { http, socket: cfg.server.control.clone(), stop: Some(tx), task })
+    }
+
+    fn client(
+        roots: &[CertificateDer<'static>],
+        groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>,
+    ) -> tokio_rustls::TlsConnector {
+        let mut store = rustls::RootCertStore::empty();
+        for root in roots {
+            store.add(root.clone()).unwrap();
+        }
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        if let Some(groups) = groups {
+            provider.kx_groups = groups;
+        }
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(store)
+            .with_no_client_auth();
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+    }
+
+    /// Faz uma requisição por TLS com `sni` e o cabeçalho `host`; devolve a resposta crua e o
+    /// grupo de troca de chaves negociado.
+    async fn request(
+        connector: &tokio_rustls::TlsConnector,
+        addr: SocketAddr,
+        sni: &str,
+        host: &str,
+        path: &str,
+    ) -> std::io::Result<(String, String)> {
+        let tcp = tokio::net::TcpStream::connect(addr).await?;
+        let mut tls = connector.connect(ServerName::try_from(sni.to_owned()).unwrap(), tcp).await?;
+        let group =
+            tls.get_ref().1.negotiated_key_exchange_group().map(|g| format!("{:?}", g.name())).unwrap_or_default();
+        tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+        let mut out = Vec::new();
+        let _ = tls.read_to_end(&mut out).await;
+        Ok((String::from_utf8_lossy(&out).into_owned(), group))
+    }
+
+    #[tokio::test]
+    async fn serves_each_app_with_its_certificate_over_the_hybrid_key_exchange() {
+        let dir = private_dir();
+        let c = certs(dir.path());
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        let cfg = ProxyConfig::parse(&tls_config(dir.path(), blue, "", "loja")).unwrap();
+        let (http, https, proxy) = start_tls(&cfg).await;
+        let connector = client(&[c.loja.clone(), c.admin.clone()], None);
+
+        let (res, group) = request(&connector, https, "loja.test", "loja.test", "/headers").await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+        assert!(res.contains("proto=https"), "o app sabe que veio por HTTPS: {res}");
+        assert_eq!(group, "X25519MLKEM768");
+        let (res, _) = request(&connector, https, "admin.test", "admin.test", "/who").await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 200"), "o certificado do admin: {res}");
+
+        // Domain fronting: SNI da loja, Host do admin.
+        let (res, _) = request(&connector, https, "loja.test", "admin.test", "/who").await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 421"), "{res}");
+
+        // HTTP vira 308 para o HTTPS, só para hosts conhecidos.
+        let res = raw(http, "GET /a/b?c=1 HTTP/1.1\r\nHost: loja.test\r\nConnection: close\r\n\r\n").await;
+        assert!(res.starts_with("HTTP/1.1 308"), "{res}");
+        assert!(res.contains(&format!("location: https://loja.test:{}/a/b?c=1\r\n", https.port())), "{res}");
+        let res = raw(http, "GET / HTTP/1.1\r\nHost: outro.test\r\nConnection: close\r\n\r\n").await;
+        assert!(res.starts_with("HTTP/1.1 404"), "sem redirecionamento aberto: {res}");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hybrid_only_refuses_classic_clients_and_http_can_stay_plain() {
+        let dir = private_dir();
+        let c = certs(dir.path());
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        let server = "key_exchange = \"hybrid_only\"\nmin_tls = \"1.3\"\nredirect_http = false";
+        let cfg = ProxyConfig::parse(&tls_config(dir.path(), blue, server, "loja")).unwrap();
+        let (http, https, proxy) = start_tls(&cfg).await;
+
+        let classic = client(std::slice::from_ref(&c.loja), Some(vec![rustls::crypto::aws_lc_rs::kx_group::X25519]));
+        assert!(request(&classic, https, "loja.test", "loja.test", "/who").await.is_err(), "só X25519 é recusado");
+        let hybrid = client(std::slice::from_ref(&c.loja), None);
+        let (res, group) = request(&hybrid, https, "loja.test", "loja.test", "/who").await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 200") && group == "X25519MLKEM768", "{res} {group}");
+
+        let res = raw(http, "GET /who HTTP/1.1\r\nHost: loja.test\r\nConnection: close\r\n\r\n").await;
+        assert!(res.starts_with("HTTP/1.1 200") && res.ends_with("blue"), "{res}");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_certificate_that_does_not_cover_the_hosts_or_a_wrong_key_stops_the_boot() {
+        let dir = private_dir();
+        certs(dir.path());
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        // O certificado do admin no lugar do da loja: não cobre loja.test.
+        let cfg = ProxyConfig::parse(&tls_config(dir.path(), blue, "", "admin")).unwrap();
+        let err = Proxy::bind(&cfg).await.expect_err("certificado de outro host").to_string();
+        assert!(err.contains("RORS-PROXY-001") && err.contains("não cobre o host `loja.test`"), "{err}");
+
+        // A chave do admin com o certificado da loja.
+        std::fs::copy(dir.path().join("admin.key"), dir.path().join("loja.key")).unwrap();
+        let cfg = ProxyConfig::parse(&tls_config(dir.path(), blue, "", "loja")).unwrap();
+        let err = Proxy::bind(&cfg).await.expect_err("chave trocada").to_string();
+        assert!(err.contains("não é a do certificado"), "{err}");
+    }
+}

@@ -17,6 +17,8 @@ const UNIT: &str = r"# Gerado por `rors-proxy unit` (rors-proxy __VERSION__).
 #   __BINARY__ unit > /etc/systemd/system/rors-proxy.service
 #   systemctl daemon-reload && systemctl enable --now rors-proxy.service
 #   usermod -aG rors-proxy deploy      # o usuário do `rors deploy onprem` usa o socket de controle
+#   # Com server.https, os certificados de cada app (chaves só para root e o grupo do proxy):
+#   install -d -o root -g rors-proxy -m 0750 /etc/rors-proxy/certs   # chaves com modo 0640
 #
 # O socket de controle fica em /run/rors-proxy (RuntimeDirectory, 0750): só o proxy e o grupo
 # rors-proxy chegam nele, e quem está no grupo troca o tráfego dos apps. O estado das trocas fica

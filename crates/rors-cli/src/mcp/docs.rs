@@ -84,6 +84,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0038-rors-proxy",
     "decisoes/0039-deploy-sem-janela-pelo-proxy",
     "decisoes/0040-unidade-systemd-do-proxy",
+    "decisoes/0041-https-no-proxy",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
