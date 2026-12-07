@@ -59,7 +59,7 @@ Apagar o banco é a operação mais destrutiva da CLI. Um `--env production` dig
    - O `rors new` passa a sugerir `rors db setup`. No PostgreSQL, o `createdb` manual deixa de ser necessário.
    - O `AGENTS.md` e o `README.md` gerados citam os comandos.
 6. **Fora deste incremento:**
-   - `db/seeds/development.rs` e `factories.rs` por ambiente (docs/06), e o `factory!`;
+   - `db/seeds/development.rs` por ambiente (docs/06); ~~`factories.rs` e o `factory!`~~: as factories chegaram como funções geradas ([ADR 0067](0067-factories-geradas.md));
    - `db console`;
    - ~~`db_seed` e `db_setup` como ferramentas do MCP~~: entregues depois, com as mesmas travas do `db_migrate` (perfil `develop`, só `development`, sem `RORS__DATABASE*` no ambiente). `db_drop` e `db_reset` continuam fora do MCP, porque apagam dados.
 

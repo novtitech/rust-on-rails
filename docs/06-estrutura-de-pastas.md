@@ -112,7 +112,7 @@ ecommerce/
 │   └── seeds/
 │       ├── mod.rs                  # `run(ctx)`, registrada com `.seeds(seeds::run)` (db seed/setup/reset)
 │       ├── development.rs          # planejado
-│       └── factories.rs            # planejado: factories compartilhadas por seeds e testes
+│       └── factories.rs            # factories geradas, compartilhadas por seeds e testes (ADR 0067)
 │
 ├── config/
 │   ├── default.toml                # valores base

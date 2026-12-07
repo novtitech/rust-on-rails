@@ -139,7 +139,7 @@ Saída:
 
 ### `rors generate model Product`
 
-> Os tipos `string:120`, `decimal`, `money`, `uuid`, `json`, `enum` e `attachment`, as factories e a pergunta sobre `rors db migrate` são planejados. O que existe hoje está na seção 7.5.
+> Os tipos `string:120`, `decimal`, `money`, `uuid`, `json`, `enum` e `attachment` e a pergunta sobre `rors db migrate` são planejados. As factories existem como funções geradas, não como `factory!` ([ADR 0067](decisoes/0067-factories-geradas.md)). O que existe hoje está na seção 7.5.
 
 ```bash
 rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
@@ -150,7 +150,7 @@ rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
 |---------|----------|
 | `db/migrations/m<ts>_create_products.rs` | `create_table` com colunas, índices e FKs |
 | `app/src/features/catalog/records.rs` | `#[derive(Record)] struct Product` (+ `ProductId`), associação `belongs_to(Category)` |
-| `db/seeds/factories.rs` | `factory!(Product { name: fake::Name, ... })` |
+| `db/seeds/factories.rs` | `product_form(n)` e `create_product(n, exec)` com dados fictícios válidos ([ADR 0067](decisoes/0067-factories-geradas.md)) |
 | `app/src/features/catalog/tests/product_test.rs` | Teste de persistência e validações |
 
 **Convenções:** sem `--in`, a fatia se chama `products` (plural do record). `references` cria `category_id` + FK + índice + associação. A CLI pergunta se deve rodar `rors db migrate`.
