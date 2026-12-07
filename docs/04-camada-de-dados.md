@@ -292,7 +292,7 @@ let rows: Vec<CategoryStats> = sql!(
 - A macro aceita **uma** instrução `SELECT` (com `WITH`), `INSERT`, `UPDATE` ou `DELETE`. DDL vai em migrations.
 - **Validação na compilação** contra `db/schema.rs`: tabelas, apelidos e colunas qualificadas (`c.name`) e não qualificadas, com sugestão do nome mais próximo. Quando um parâmetro é comparado a uma coluna (`=`, `<>`, `<`, `IN (…)`, `BETWEEN`), gravado (`SET col = {x}`) ou inserido (`INSERT INTO t (col) VALUES ({x})`), o tipo dele é conferido contra o da coluna: `name = {n}` com `n: i64` não compila (`RORS-SQL-007`). Colunas `Decimal`, `Uuid` e `Other` ainda não têm tipo de campo e aceitam o parâmetro sem conferência.
 - Com subconsultas derivadas ou CTEs, as colunas não qualificadas que não estão no schema são aceitas (podem vir da subconsulta); as qualificadas por tabela do schema continuam conferidas.
-- `sql!(unchecked: "…")` pula a validação contra o schema, mantendo os parâmetros e a regra de uma única instrução DML. A validação online com cache em `.rors/queries/` (`rors check sql`) está planejada.
+- `sql!(unchecked: "…")` pula a validação contra o schema, mantendo os parâmetros e a regra de uma única instrução DML. `rors check sql` prepara no banco, sem executar, cada consulta `sql!` do app (também as `unchecked`) e falha com `RORS-SQL-008` se o banco recusar alguma ([ADR 0068](decisoes/0068-check-sql.md)): pega o que só o banco sabe, como funções do dialeto e um `db/schema.rs` atrás do banco. Rode no CI depois do `db migrate`.
 - **Execução:** `fetch_all::<T>`, `fetch_one::<T>` (sem linha, `RORS-DB-012` → `404`), `fetch_optional::<T>`, `fetch_scalar::<T>` (primeira coluna) e `execute` (linhas afetadas), com `&db` ou `&mut tx`, como os Records. Unicidade e chave estrangeira violadas viram `409` (`RORS-DB-013`/`RORS-DB-014`).
 - O resultado é lido por `FromRow`: todo Record implementa (`SELECT * FROM categories` → `Vec<Category>`), e `#[derive(Row)]` gera para structs de resultado, campo a campo pelo nome da coluna. A verificação do struct contra as colunas do resultado acontece na leitura (`RORS-DB-003`, com o struct e a coluna), como nos Records.
 - Uma tabela nova só pode ser consultada depois de `rors db migrate`: até lá ela não está em `db/schema.rs` (`RORS-SQL-004`, com a instrução de migrar).
@@ -306,6 +306,7 @@ let rows: Vec<CategoryStats> = sql!(
 | `RORS-SQL-005` | coluna desconhecida |
 | `RORS-SQL-006` | parâmetro `{}` vazio, chave sem par ou expressão Rust inválida |
 | `RORS-SQL-007` | valor que não pode ser parâmetro, ou de tipo incompatível com a coluna |
+| `RORS-SQL-008` | o banco recusou preparar uma consulta `sql!` no `rors check sql` (tabela ou coluna que não existe nele, função ou tipo que ele não conhece) |
 
 ## 4.6 Query Builder: referência completa
 

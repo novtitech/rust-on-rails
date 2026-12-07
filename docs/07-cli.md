@@ -402,6 +402,7 @@ rors explain action products.create      # rota, acesso e pilha de middleware ef
 rors explain model Product               # colunas, associações, schema e SQL das operações (M3.4)
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
 rors check boundaries [--json]           # regras de fronteira entre fatias (M3.5; ADR 0055)
+rors check sql [--json] [--env <amb>]    # prepara cada `sql!` no banco, sem executar (RORS-SQL-008; ADR 0068)
 rors test --slice catalog --watch        # testes de uma fatia em modo watch
 rors jobs status                         # filas, latência, falhas
 rors credentials edit --env production   # abre o editor com os segredos descriptografados
@@ -741,6 +742,20 @@ O `--json` traz:
 | `scope` | o que o check não confere (leituras e rotas de `.routes(..)`) |
 
 No `routes --json`, cada rota ganha `authz` (`"authorized"`, `"skipped"` ou `"unchecked"`) e, com `skip_authz`, o motivo. O conjunto de valores de `authz` pode crescer: trate um valor desconhecido como `"unchecked"`.
+
+### `rors check sql`
+
+Disponível desde o [ADR 0068](decisoes/0068-check-sql.md). `rors check sql [--json] [--env <ambiente>]` (ou `<app> check sql`) pede ao banco da configuração que prepare, sem executar, cada consulta `sql!` do app, também as `unchecked`. Sai com `1` e `RORS-SQL-008` se o banco recusar alguma: o `sql!` confere o SQL contra o `db/schema.rs` na compilação, e o `check sql` pega o que só o banco sabe (funções do dialeto, um schema atrás do banco). Se o banco não responde, a saída é `RORS-DB-003`, sem acusar as consultas. Rode no CI depois do `db migrate`, contra o banco de teste.
+
+```text
+$ hello check sql
+  ✗ examples/hello/src/features/audit.rs:33
+      INSERT INTO audit_entries (message) VALUES (?)
+      banco: no such table: audit_entries
+✗ [RORS-SQL-008] o banco (sqlite · sqlite://db/development.sqlite3) recusou 1 de 2 consulta(s) `sql!`; confira se as migrations foram aplicadas (`db migrate`) e se o SQL vale neste banco
+```
+
+O `--json` traz `command` (`"check sql"`), `status` (`ok` ou `failed`), `code`, `database` (URL mascarada), `total`, `failed` e `queries`, com `file`, `line`, `sql` e `error` (`null` quando o banco aceitou) de cada consulta.
 
 ### Jobs no binário da aplicação
 
