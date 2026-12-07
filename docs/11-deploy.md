@@ -184,8 +184,8 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > - **Troca:** `rors-proxy switch <app> <IP:porta>` só troca quando o `/ready` do upstream novo responde `200` (senão, `RORS-PROXY-002`, e o tráfego fica onde estava). Grava `server.state` antes de trocar e deixa as requisições em andamento terminarem no upstream anterior.
 > - **Controle:** socket Unix `server.control` com permissão `0660`, para o dono e o grupo do deploy, numa pasta sem acesso para outros (`install -d -m 0750 -g deploy /run/rors-proxy`). Não substitui o socket de outro proxy em execução. `rors-proxy status [--json]` mostra o upstream ativo e as requisições em andamento.
 > - **Desligamento:** no `SIGTERM`, espera as requisições em andamento por até `server.drain_timeout`.
-> - **HTTPS (M6.14, [ADR 0041](decisoes/0041-https-no-proxy.md)):** com `server.https`, cada app precisa de `tls_cert` e `tls_key` (absolutos; o certificado cobre todos os `hosts`, conferido no início e pelo `rors-proxy check`). O certificado é escolhido pelo SNI; um `Host` de outro app na mesma conexão recebe `421`. A troca de chaves prefere X25519MLKEM768 (`server.key_exchange = "hybrid_only"` exige). O HTTP responde `308` para o HTTPS (`server.redirect_http = false` desliga). Guarde as chaves com dono `root`, grupo `rors-proxy` e modo `0640`.
-> - **Serviço (M6.13, [ADR 0040](decisoes/0040-unidade-systemd-do-proxy.md)):** `rors-proxy unit > /etc/systemd/system/rors-proxy.service` imprime a unidade, com os passos de instalação no topo: usuário `rors-proxy`, só `CAP_NET_BIND_SERVICE`, socket em `/run/rors-proxy` (`RuntimeDirectory`, `0750`), estado em `/var/lib/rors-proxy`, `rors-proxy check` antes de subir e `TimeoutStopSec=45`. Ponha o usuário do deploy no grupo `rors-proxy`.
+> - **HTTPS (M6.14, [ADR 0041](decisoes/0041-https-no-proxy.md)):** com `server.https`, cada app precisa de `tls_cert` e `tls_key` (absolutos; o certificado cobre todos os `hosts`, conferido no início e pelo `rors-proxy check`). O certificado é escolhido pelo SNI; um `Host` de outro app na mesma conexão recebe `421`. A troca de chaves prefere X25519MLKEM768 (`server.key_exchange = "hybrid_only"` exige). O HTTP responde `308` para o HTTPS (`server.redirect_http = false` desliga). Guarde as chaves com dono `root`, grupo `rors-proxy-tls` e modo `0640` (a unidade dá esse grupo ao proxy por `SupplementaryGroups`). O proxy não sobe se a chave pode ser lida por outros usuários ou pelo grupo do socket de controle, onde está o usuário do deploy.
+> - **Serviço (M6.13, [ADR 0040](decisoes/0040-unidade-systemd-do-proxy.md)):** `rors-proxy unit > /etc/systemd/system/rors-proxy.service` imprime a unidade, com os passos de instalação no topo: usuário `rors-proxy`, só `CAP_NET_BIND_SERVICE`, socket em `/run/rors-proxy` (`RuntimeDirectory`, `0750`), estado em `/var/lib/rors-proxy`, `rors-proxy check` antes de subir e `TimeoutStopSec=45`. Ponha o usuário do deploy no grupo `rors-proxy` (socket), nunca no `rors-proxy-tls` (chaves).
 
 ```toml
 # /etc/rors-proxy/proxy.toml
@@ -247,8 +247,13 @@ $ curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" -H "Host: loja.test" 
 $ openssl s_client -connect 127.0.0.1:8443 -servername loja.test -CAfile loja.pem </dev/null 2>/dev/null | grep -E "Negotiated TLS1.3 group|Verify return code"
 Negotiated TLS1.3 group: X25519MLKEM768
 Verify return code: 0 (ok)
-    Verify return code: 0 (ok)
-    Verify return code: 0 (ok)
+```
+
+Com a chave em `0640` e do mesmo grupo da pasta do socket de controle, o proxy não sobe:
+
+```text
+$ rors-proxy check --config proxy.toml
+✗ [RORS-PROXY-001] HTTPS: app `loja`: a chave /tmp/claude-1000/s/134839847195/scratchpad/tlscheck/loja.key pode ser lida pelo grupo do socket de controle, onde fica o usuário do deploy; ponha as chaves num grupo só do proxy (`chgrp rors-proxy-tls`, `SupplementaryGroups=rors-proxy-tls`) ou use `chmod 600`
 ```
 
 Com um certificado só para `loja.test`, o proxy não sobe:

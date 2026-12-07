@@ -22,12 +22,12 @@ O `rors-proxy` (ADR 0038) só falava HTTP. O ADR desaconselha um balanceador na 
    | `server.handshake_timeout` | `10s` | Prazo do handshake (de 1 s a 60 s) |
    | `[[apps]] tls_cert`, `tls_key` | — | Cadeia PEM e chave do app, em caminhos absolutos. Com `server.https`, todo app precisa dos dois |
 
-2. **Certificados validados no início:** cada certificado precisa cobrir todos os `hosts` do app, e a chave precisa ser a do certificado. Senão o proxy não sobe, e `rors-proxy check`, que a unidade systemd roda antes de subir, aponta o app e o arquivo (`RORS-PROXY-001`). Uma chave que outros usuários podem ler gera um aviso; a leitura pelo grupo (`0640`, grupo `rors-proxy`) é esperada.
+2. **Certificados validados no início:** cada certificado precisa cobrir todos os `hosts` do app, e a chave precisa ser a do certificado. Senão o proxy não sobe, e `rors-proxy check`, que a unidade systemd roda antes de subir, aponta o app e o arquivo (`RORS-PROXY-001`). A chave também não pode ser lida por outros usuários nem pelo grupo da pasta do socket de controle: o usuário do deploy está nesse grupo (ADR 0039), e a chave SSH do deploy de um app valeria as chaves privadas de todos os apps do proxy. As chaves ficam num grupo só do proxy, `rors-proxy-tls` (`root:rors-proxy-tls`, `0640`), que a unidade dá ao processo por `SupplementaryGroups` (ADR 0040), ou em `0600`. A regra veio da auditoria de segurança deste incremento.
 3. **SNI e `Host`:**
    - o certificado é escolhido pelo SNI. Uma conexão sem SNI, ou com um nome que nenhum app tem, falha no handshake;
    - uma requisição cujo `Host` é de outro app que não o do SNI recebe `421 Misdirected Request` (*domain fronting*: o certificado de um app não serve para chegar a outro);
    - por HTTPS, o proxy escreve `X-Forwarded-Proto: https`.
-4. **Limites:** o handshake acontece na tarefa da conexão, com `handshake_timeout`, e conta nos limites de conexões totais e por IP do ADR 0038. Um cliente lento não segura o `accept`.
+4. **Limites:** o handshake acontece na tarefa da conexão, com `handshake_timeout`, e conta nos limites de conexões totais e por IP do ADR 0038. Um cliente que nunca manda o ClientHello não segura o `accept` e cai no prazo (teste de integração).
 5. **Fora deste incremento:**
    - ACME (Let's Encrypt), com renovação automática;
    - recarregar certificados sem reiniciar;

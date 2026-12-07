@@ -18,6 +18,7 @@ O proxy é um só por servidor e atende vários apps, então a unidade não pert
    - roda como o usuário `rors-proxy`, com `NoNewPrivileges` e só `CAP_NET_BIND_SERVICE`, para as portas 80 e 443;
    - `RuntimeDirectory=rors-proxy` com modo `0750`: o socket `/run/rors-proxy/control.sock` (`0660`) só é alcançado pelo proxy e pelo grupo `rors-proxy`, onde entra o usuário do deploy. Isso atende à checagem da pasta do ADR 0038;
    - `StateDirectory=rors-proxy` (`0700`) para o `state.json`;
+   - `SupplementaryGroups=rors-proxy-tls`: as chaves TLS ficam nesse grupo, separado do grupo do socket, para que o usuário do deploy nunca as leia (ADR 0041);
    - `ExecStartPre` com `rors-proxy check`: um `proxy.toml` inválido falha no início, com a mensagem no journal;
    - `TimeoutStopSec=45`, acima do `server.drain_timeout` padrão (30 s), e `LimitNOFILE=65536`, que comporta o `server.max_connections` padrão;
    - o mesmo hardening das unidades do app (ADR 0032).
