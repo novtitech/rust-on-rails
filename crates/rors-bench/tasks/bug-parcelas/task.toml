@@ -1,0 +1,10 @@
+title = "Parcelas que não somam o total"
+kind = "bug"
+prompt = """
+Bug relatado: ao parcelar R$ 10,00 em 3 vezes, `installments(1000, 3)` (em
+`src/features/products/pricing.rs`) devolve `[333, 333, 333]`, que soma R$ 9,99. A soma das
+parcelas precisa ser sempre igual ao total. Os centavos que sobram vão para as primeiras parcelas,
+um centavo em cada: `installments(1000, 3)` deve ser `[334, 333, 333]`. Zero parcelas continua
+devolvendo uma lista vazia. Corrija, cubra com teste e mantenha o `rors verify` verde.
+"""
+setup = [["generate", "resource", "Product", "name:string", "price_cents:integer"]]

@@ -65,3 +65,14 @@ fn dx_without_the_rors_binary_exits_with_2_and_explains_the_usage() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("uso: rors-bench dx"), "{args:?}");
     }
 }
+
+/// `rors-bench ai` (ADR 0061) exige o modo e confere os argumentos antes de criar qualquer projeto.
+#[test]
+fn ai_without_a_mode_exits_with_2_and_explains_the_usage() {
+    let base = ["ai", "--rors", "target/debug/rors", "--rors-path", "crates/rors"];
+    for args in [&base[..], &["ai", "--validate"], &[&base[..], &["--validate", "--timeout", "1"]].concat()[..]] {
+        let out = bench(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("uso: rors-bench ai"), "{args:?}");
+    }
+}

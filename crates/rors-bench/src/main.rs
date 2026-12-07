@@ -17,8 +17,10 @@
 //! ```
 //!
 //! `rors-bench dx` mede outra coisa: os tempos do fluxo de desenvolvimento (CRUD e reinício) com o
-//! binário `rors` de verdade (ADR 0059, módulo [`dx`]).
+//! binário `rors` de verdade (ADR 0059, módulo [`dx`]). `rors-bench ai` é o RoRs-Bench de
+//! produtividade com agentes (ADR 0061, módulo [`ai`]).
 
+mod ai;
 mod dx;
 
 use std::net::SocketAddr;
@@ -196,7 +198,8 @@ fn parse_args() -> Result<(u32, bool), String> {
                     .ok_or(format!("--iterations exige um número entre 100 e {MAX_ITERATIONS}"))?;
             }
             "-h" | "--help" => {
-                return Err("uso: rors-bench [--iterations N] [--json] | rors-bench dx --help".to_owned());
+                return Err("uso: rors-bench [--iterations N] [--json] | rors-bench dx --help | rors-bench ai --help"
+                    .to_owned());
             }
             other => return Err(format!("opção desconhecida `{other}`; uso: rors-bench [--iterations N] [--json]")),
         }
@@ -257,10 +260,36 @@ fn dx_main(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+fn ai_main(args: impl Iterator<Item = String>) -> ExitCode {
+    let opts = match ai::parse_args(args) {
+        Ok(opts) => opts,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match ai::run(&opts) {
+        Ok(report) => {
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+            } else {
+                ai::print(&report);
+            }
+            if report.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+        Err(e) => {
+            eprintln!("✗ {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
-    if args.peek().is_some_and(|a| a == "dx") {
-        return dx_main(args.skip(1));
+    match args.peek().map(String::as_str) {
+        Some("dx") => return dx_main(args.skip(1)),
+        Some("ai") => return ai_main(args.skip(1)),
+        _ => {}
     }
     let (iterations, json) = match parse_args() {
         Ok(v) => v,

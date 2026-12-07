@@ -194,7 +194,7 @@ fn measure(opts: &Options, work: &Path) -> Result<Report, String> {
 }
 
 /// `rors` com a pasta de compilação escolhida e sem as variáveis `RORS*` de quem mede.
-fn rors_command(rors: &Path, target: &Path) -> Command {
+pub(crate) fn rors_command(rors: &Path, target: &Path) -> Command {
     let mut cmd = Command::new(rors);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("RORS") {
@@ -320,7 +320,7 @@ fn rust_lines(dir: &Path) -> usize {
         .sum()
 }
 
-fn tail(text: &str) -> String {
+pub(crate) fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(20);
     lines.get(start..).map(|l| l.join("\n")).unwrap_or_default() + "\n"
