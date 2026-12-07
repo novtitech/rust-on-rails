@@ -13,6 +13,7 @@ Documentação, mensagens de erro, comentários e textos de CLI são escritos em
 - `crates/rors-mailer`: e-mail (`Mail`, `Mailer` com transportes `file`/`memory`/`smtp`, `deliver_later` pelo job `rors.DeliverMail`), ligado ao app por `.mailer()` (ADR 0023).
 - `crates/rors-i18n`: I18n com Fluent (`I18n`, extrator `Locale`), ligado ao app por `.i18n(rors::locales!())`; `locales!` e `t!` (chave e argumentos conferidos na compilação) ficam no `rors-macros` (ADR 0026).
 - `crates/rors`: fachada pública; `__private` é detalhe de implementação das macros.
+- `crates/rors-proxy`: binário `rors-proxy`, proxy reverso por host com troca blue/green depois do `/ready` e socket de controle Unix (ADR 0038); só Linux.
 - `crates/rors-cli`: binário `rors`; templates do projeto gerado em `src/templates.rs`; geradores de dados (`generate migration/model/resource`) em `src/data/`.
 - `examples/hello`: app de referência; seus testes de integração são o contrato de comportamento.
 

@@ -176,7 +176,63 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > 4. troca o link `current` de forma atômica, reinicia o serviço e espera o `/ready`. Se o `/ready` não responde, volta para a release anterior;
 > 5. apaga as releases além de `keep_releases`.
 >
-> Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício. O `rors-proxy` (blue/green), o `--bootstrap`, os acessórios e o modo contêiner continuam planejados.
+> Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício. O deploy pelo `rors-proxy`, o `--bootstrap`, os acessórios e o modo contêiner continuam planejados.
+>
+> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. TLS, ACME, HTTP/2, WebSocket e o uso pelo `rors deploy onprem` são planejados.
+> - **Encaminhamento:** o app é escolhido pelo `Host`. O proxy escreve `X-Forwarded-For`, `-Proto` e `-Host` e descarta os que vieram do cliente; no app, use `security.rate_limit.trusted_proxies = ["127.0.0.1"]`. Um upstream que não responde dá `502`; um que passa do prazo, `504`. Exige um único `Host`, coerente com a URI (senão `400`), e recusa `CONNECT` (`405`).
+> - **Limites:** `server.max_connections` (10000), `server.max_connections_per_ip` (256), `server.header_timeout` (10 s) e `server.idle_timeout` (60 s, fecha também o cliente que para de ler). Avisa no início se o `LimitNOFILE` não comporta `max_connections`.
+> - **Troca:** `rors-proxy switch <app> <IP:porta>` só troca quando o `/ready` do upstream novo responde `200` (senão, `RORS-PROXY-002`, e o tráfego fica onde estava). Grava `server.state` antes de trocar e deixa as requisições em andamento terminarem no upstream anterior.
+> - **Controle:** socket Unix `server.control` com permissão `0660`, para o dono e o grupo do deploy, numa pasta sem acesso para outros (`install -d -m 0750 -g deploy /run/rors-proxy`). Não substitui o socket de outro proxy em execução. `rors-proxy status [--json]` mostra o upstream ativo e as requisições em andamento.
+> - **Desligamento:** no `SIGTERM`, espera as requisições em andamento por até `server.drain_timeout`.
+
+```toml
+# /etc/rors-proxy/proxy.toml
+[server]
+http = "0.0.0.0:80"
+
+[[apps]]
+name = "loja"
+hosts = ["loja.exemplo.com", "www.loja.exemplo.com"]
+upstream = "127.0.0.1:3000"
+```
+
+Saída real, com o `examples/hello` em duas portas (3917 e 3918) atrás do proxy em `127.0.0.1:8088` (os comandos usaram `--socket` com o `server.control` do teste):
+
+```text
+$ rors-proxy check --config proxy.toml
+✔ proxy.toml válido: 1 app(s), HTTP em 127.0.0.1:8088
+  hello → 127.0.0.1:3917 (hello.test)
+$ curl -s -H "Host: hello.test" localhost:8088/up
+ok
+$ rors-proxy status
+APP                  UPSTREAM               ANDAMENTO  ATENDIDAS  HOSTS
+hello                127.0.0.1:3917                 0          1  hello.test
+$ rors-proxy switch hello 127.0.0.1:3918
+✔ hello: 127.0.0.1:3917 → 127.0.0.1:3918
+$ rors-proxy switch hello 127.0.0.1:3999 --timeout 2s
+✗ [RORS-PROXY-002] o upstream 127.0.0.1:3999 não respondeu 200 no readiness em 2s; nada foi trocado
+$ rors-proxy status --json
+{
+  "ok": true,
+  "apps": [
+    {
+      "name": "hello",
+      "hosts": [
+        "hello.test"
+      ],
+      "upstream": "127.0.0.1:3918",
+      "in_flight": 0,
+      "requests": 1
+    }
+  ]
+}
+$ curl -s -o /dev/null -w "%{http_code}\n" -H "Host: outro.test" localhost:8088/
+404
+$ curl -s -o /dev/null -w "%{http_code}\n" -H "Host: hello.test" --request-target http://outro.test/ http://localhost:8088/
+400
+```
+
+Numa tentativa anterior, o mesmo `switch` para a porta 3918 foi recusado com `RORS-PROXY-002`. O banco daquela instância tinha migrations pendentes, e o `/ready` respondia `503`: é o caso que a troca protege.
 
 ```bash
 rors deploy onprem              # build → envio → troca sem downtime em cada host

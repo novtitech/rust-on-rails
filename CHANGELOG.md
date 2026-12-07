@@ -234,6 +234,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - o HTML do e-mail só é servido com CSP `sandbox` (sem scripts nem formulários) e mostrado num `<iframe sandbox>`;
   - porta `MailOutbox` e tipo `CapturedMail` no `rors-core`.
 
+- Marco M6.11, `rors-proxy` ([ADR 0038](docs/decisoes/0038-rors-proxy.md)):
+  - crate e binário novos: proxy reverso HTTP/1.1 que escolhe o app pelo `Host` e repassa ao upstream ativo, com `X-Forwarded-*` escritos pelo proxy (os do cliente são descartados), sem cabeçalhos de conexão, `502`/`504` sem detalhes e limites de conexões e prazos;
+  - `rors-proxy switch <app> <IP:porta>`: troca só depois que o `/ready` do upstream novo responde `200`, grava o estado antes de trocar e deixa as requisições em andamento terminarem no anterior;
+  - `rors-proxy run`, `check`, `status [--json]`; socket de controle Unix `0660`; drain no `SIGTERM`;
+  - códigos `RORS-PROXY-001` a `RORS-PROXY-005`.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
