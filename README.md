@@ -205,6 +205,7 @@ rust-on-rails/
 │   ├── rors-web/      # actions, rotas, erros, extratores, middleware, servidor, TestApp
 │   ├── rors-macros/   # #[action], #[migration], #[derive(Record)], #[derive(Changeset)]
 │   ├── rors-record/   # camada de dados: Db, Tx, migrations, Records e changesets (SQLite e PostgreSQL)
+│   ├── rors-bench/    # overhead do framework contra o Axum puro (cargo run --release -p rors-bench)
 │   └── rors-cli/      # binário `rors` e templates de projeto
 ├── examples/hello/    # app de referência (contrato de comportamento)
 ├── docs/              # arquitetura e decisões (17 documentos)
