@@ -162,7 +162,7 @@ O suporte de primeira classe ao **SQL Server / Azure SQL** torna o RoRs uma opç
 
 Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 
-> **Estado (M6.5, [ADR 0032](decisoes/0032-unidades-systemd.md)):** existe o `rors generate systemd [--path /srv/<app>]`. Ele cria `deploy/systemd/<app>.service` (`serve`), `<app>-worker.service` (`worker`) e `<app>-migrate.service` (`db migrate` da próxima release) e nunca sobrescreve.
+> **Estado (M6.5, [ADR 0032](decisoes/0032-unidades-systemd.md)):** existe o `rors generate systemd [--path /srv/<app>] [--proxy-ports 3001,3002]`. Ele cria `deploy/systemd/<app>.service` (`serve`), `<app>-worker.service` (`worker`) e `<app>-migrate.service` (`db migrate` da próxima release) e nunca sobrescreve.
 > - **Layout no servidor:** `<path>/releases/<versão>` com o pacote do `rors build` e `<path>/current` como link para a release ativa.
 > - **Execução:** usuário de sistema com o nome do app, segredos em `/etc/<app>/env` (`0600`, por `EnvironmentFile`), dados em `/var/lib/<app>` (`StateDirectory`) e `SIGTERM` com 30 s para o desligamento gracioso.
 > - **Hardening:** `NoNewPrivileges`, sem capabilities (portas a partir de 1024), `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies` e `SystemCallFilter=@system-service`.
@@ -176,9 +176,9 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > 4. troca o link `current` de forma atômica, reinicia o serviço e espera o `/ready`. Se o `/ready` não responde, volta para a release anterior;
 > 5. apaga as releases além de `keep_releases`.
 >
-> Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício. O deploy pelo `rors-proxy`, o `--bootstrap`, os acessórios e o modo contêiner continuam planejados.
+> Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício; sem essa janela, use o `rors-proxy` (M6.12, abaixo). O `--bootstrap`, os acessórios e o modo contêiner continuam planejados.
 >
-> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. TLS, ACME, HTTP/2, WebSocket e o uso pelo `rors deploy onprem` são planejados.
+> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). TLS, ACME, HTTP/2 e WebSocket são planejados.
 > - **Encaminhamento:** o app é escolhido pelo `Host`. O proxy escreve `X-Forwarded-For`, `-Proto` e `-Host` e descarta os que vieram do cliente; no app, use `security.rate_limit.trusted_proxies = ["127.0.0.1"]`. Um upstream que não responde dá `502`; um que passa do prazo, `504`. Exige um único `Host`, coerente com a URI (senão `400`), e recusa `CONNECT` (`405`).
 > - **Limites:** `server.max_connections` (10000), `server.max_connections_per_ip` (256), `server.header_timeout` (10 s) e `server.idle_timeout` (60 s, fecha também o cliente que para de ler). Avisa no início se o `LimitNOFILE` não comporta `max_connections`.
 > - **Troca:** `rors-proxy switch <app> <IP:porta>` só troca quando o `/ready` do upstream novo responde `200` (senão, `RORS-PROXY-002`, e o tráfego fica onde estava). Grava `server.state` antes de trocar e deixa as requisições em andamento terminarem no upstream anterior.
@@ -234,8 +234,67 @@ $ curl -s -o /dev/null -w "%{http_code}\n" -H "Host: hello.test" --request-targe
 
 Numa tentativa anterior, o mesmo `switch` para a porta 3918 foi recusado com `RORS-PROXY-002`. O banco daquela instância tinha migrations pendentes, e o `/ready` respondia `503`: é o caso que a troca protege.
 
+> **Estado (M6.12, [ADR 0039](decisoes/0039-deploy-sem-janela-pelo-proxy.md)):** existe o deploy sem janela de indisponibilidade pelo `rors-proxy`.
+> - **Unidades:** `rors generate systemd --proxy-ports 3001,3002` gera `<app>@.service` no lugar de `<app>.service`. Cada instância (`<app>@3001.service`) escuta em `127.0.0.1:<porta>` e roda a release de `<path>/slots/<porta>`. O sudo do deploy, no topo da unidade, lista as duas instâncias sem curingas.
+> - **Configuração:** `[onprem.proxy]` com `ports` (obrigatória), `app` (o nome no `proxy.toml`, padrão: o do pacote) e `socket` (padrão `/run/rors-proxy/control.sock`). O usuário do SSH precisa de acesso ao socket.
+> - **Etapas:** depois do envio, da conferência e das migrations, a release sobe na porta livre (`slot`, `start`), o `/ready` é conferido (`ready`), o `rors-proxy` troca (`proxy`), `current` passa a apontar para ela (`switch`) e a porta antiga é desligada (`stop`). Se algo falha antes da troca, a instância nova é desligada (`cleanup`) e o tráfego fica onde estava. `--rollback` faz o mesmo com a release pronta anterior.
+
+```toml
+# config/deploy.toml
+[onprem]
+hosts = ["deploy@app1.exemplo.com"]
+
+[onprem.proxy]
+ports = [3001, 3002]
+```
+
+Saída real de um projeto do `rors new --preset api`. O `ssh` e o `sudo systemctl` foram substituídos por scripts que rodam os comandos na própria máquina e sobem o binário como o systemd faria; os scripts de cada etapa, o `rors-proxy`, o `curl` e o app são os de verdade. Durante o segundo deploy, um laço de `curl` pelo proxy fez 406 requisições, todas com `200`:
+
+```text
+$ rors deploy onprem --skip-build
+
+  release 20261207T143240Z-0.1.0
+  ▸ deploy@servidor
+    preflight ✔ 0.1s
+    upload    ✔ 0.1s
+    verify    ✔ 0.1s
+    migrate   ✔ 0.1s
+    slot      ✔ 0.1s
+    start     ✔ 0.1s
+    ready     ✔ 0.1s
+    proxy     ✔ 0.1s
+    switch    ✔ 0.1s
+    stop      ✔ 0.1s
+    mark      ✔ 0.1s
+
+  ✔ deploy concluído em 1 host(s)
+```
+
+Com uma release que não fica pronta (`ready_timeout = "3s"`), o proxy não é tocado:
+
+```text
+$ rors deploy onprem --skip-build
+
+  release 20261207T143250Z-0.1.0
+  ▸ deploy@servidor
+    preflight ✔ 0.1s
+    upload    ✔ 0.1s
+    verify    ✔ 0.1s
+    migrate   ✔ 0.1s
+    slot      ✔ 0.1s
+    start     ✔ 0.1s
+    ready     ✗ 3.1s
+o /ready não respondeu 200 em 3s; veja: journalctl -u loja@3002.service
+curl: (7) Failed to connect to 127.0.0.1 port 3002 after 0 ms: Could not connect to server
+curl: (7) Failed to connect to 127.0.0.1 port 3002 after 0 ms: Could not connect to server
+curl: (7) Failed to connect to 127.0.0.1 port 3002 after 0 ms: Could not connect to server
+    cleanup   ✔ 0.1s
+
+  ✗ deploy@servidor: a release não ficou pronta (/ready); o tráfego continua em 127.0.0.1:3001
+```
+
 ```bash
-rors deploy onprem              # build → envio → troca sem downtime em cada host
+rors deploy onprem              # build → envio → troca (sem downtime com [onprem.proxy])
 rors deploy onprem --rollback
 rors deploy onprem accessory up postgres   # serviços auxiliares em containers
 ```

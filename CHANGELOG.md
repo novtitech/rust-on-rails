@@ -240,6 +240,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `rors-proxy run`, `check`, `status [--json]`; socket de controle Unix `0660`; drain no `SIGTERM`;
   - códigos `RORS-PROXY-001` a `RORS-PROXY-005`.
 
+- Marco M6.12, deploy sem janela pelo `rors-proxy` ([ADR 0039](docs/decisoes/0039-deploy-sem-janela-pelo-proxy.md)):
+  - `rors generate systemd --proxy-ports 3001,3002` gera `<app>@.service`: uma instância por porta, no loopback, com a própria release em `slots/<porta>`, e o sudo do deploy sem curingas;
+  - `[onprem.proxy]` (`ports`, `app`, `socket`) no `config/deploy.toml`: a release nova sobe na porta livre, o `rors-proxy` troca depois do `/ready` e a porta antiga é desligada em seguida; uma release que não fica pronta nunca recebe tráfego;
+  - `--rollback` pelo mesmo caminho; o `--json` ganha `port` em cada host.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
