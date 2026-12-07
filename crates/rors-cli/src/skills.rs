@@ -58,7 +58,7 @@ impl Skill {
 }
 
 /// Separa o cabeçalho (entre linhas que são exatamente `---`) do corpo. Aceita BOM e CRLF.
-fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     if lines.next()?.trim_end_matches(['\r', '\n']) != "---" {
@@ -77,7 +77,7 @@ fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
 
 /// Valor de uma linha `chave: valor` do cabeçalho: uma linha só, aspas opcionais (um par),
 /// comentário `#` só fora de aspas.
-fn header_value(raw: &str) -> Result<String, String> {
+pub(crate) fn header_value(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if raw.starts_with(['>', '|', '[', '{']) {
         return Err("use um valor de uma linha só (sem `>`, `|`, listas ou mapas)".into());

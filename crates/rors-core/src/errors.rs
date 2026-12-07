@@ -47,6 +47,10 @@ catalog! {
         "Libere a escrita em `.rors/ai/` (permissões, disco) ou, por decisão humana, desligue com `ai.mcp.audit = false`.";
     "RORS-AI-011", "docs/14-ia-nativa.md", "Skill do projeto em `.rors/ai/skills/` inválida; ela foi ignorada.",
         "Use `.rors/ai/skills/<nome>/SKILL.md` com cabeçalho `---` contendo `name: <nome>` (igual à pasta; minúsculas, dígitos e hífens) e `description`, até 64 KiB.";
+    "RORS-AI-012", "docs/14-ia-nativa.md", "Memória do projeto obsoleta: um arquivo ou símbolo citado em `refs` (ou a fatia do `scope`) não existe mais.",
+        "Revise a memória em `.rors/ai/memory/`: atualize `refs` e `verified_at`, ou apague-a, via PR. Até lá ela fica fora de `memory_search`.";
+    "RORS-AI-013", "docs/14-ia-nativa.md", "Arquivo de memória em `.rors/ai/memory/` inválido.",
+        "Corrija o cabeçalho (`id`, `type: convention|gotcha` igual à pasta, `scope`, `refs: [caminho, \"caminho#símbolo\"]`, `verified_at: AAAA-MM-DD`) ou o `id` repetido.";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",

@@ -154,18 +154,17 @@ pub(crate) fn confined(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
 pub(crate) struct Server {
     env: Env,
     audit: Audit,
-    client: String,
 }
 
 impl Server {
     pub(crate) fn new(root: Option<PathBuf>, profile: Profile, audit_enabled: bool) -> Self {
         let audit = Audit::new(root.as_deref(), audit_enabled);
-        Self { env: Env { root, profile }, audit, client: "desconhecido".into() }
+        Self { env: Env { root, profile, client: "desconhecido".into() }, audit }
     }
 
     #[cfg(test)]
     fn without_audit(root: Option<PathBuf>, profile: Profile) -> Self {
-        Self { env: Env { root, profile }, audit: Audit::disabled(), client: "teste".into() }
+        Self { env: Env { root, profile, client: "teste".into() }, audit: Audit::disabled() }
     }
 
     /// Processa uma linha recebida; devolve a resposta, se houver (notificações não têm).
@@ -233,7 +232,7 @@ impl Server {
         let asked = params.get("protocolVersion").and_then(Value::as_str);
         let version = asked.filter(|v| PROTOCOL_VERSIONS.contains(v)).unwrap_or(LATEST);
         if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
-            self.client = name.chars().filter(|c| !c.is_control()).take(64).collect();
+            self.env.client = name.chars().filter(|c| !c.is_control()).take(64).collect();
         }
         json!({
             "protocolVersion": version,
@@ -261,7 +260,7 @@ impl Server {
             Ok(())
         } else {
             self.audit.record(&Entry {
-                client: &self.client,
+                client: &self.env.client,
                 profile: self.env.profile.as_str(),
                 tool: tool.name,
                 args: &args,
@@ -286,7 +285,7 @@ impl Server {
             Err(_) => "error",
         };
         if let Err(e) = self.audit.record(&Entry {
-            client: &self.client,
+            client: &self.env.client,
             profile: self.env.profile.as_str(),
             tool: tool.name,
             args: &args,
@@ -487,7 +486,7 @@ mod tests {
         );
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r["result"]["serverInfo"]["name"], "rors");
-        assert_eq!(s.client, "client", "caracteres de controle saem do nome do cliente");
+        assert_eq!(s.env.client, "client", "caracteres de controle saem do nome do cliente");
         let r = rpc(
             &mut s,
             json!({ "jsonrpc": "2.0", "id": "a", "method": "initialize", "params": { "protocolVersion": "1999-01-01" } }),

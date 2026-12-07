@@ -3,6 +3,7 @@
 mod data;
 mod generate;
 mod mcp;
+mod memory;
 mod process;
 mod skills;
 mod templates;
@@ -216,6 +217,19 @@ enum AiCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Memória versionada do projeto (.rors/ai/memory/)
+    #[command(subcommand)]
+    Memory(MemoryCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum MemoryCmd {
+    /// Confere as memórias: inválidas (RORS-AI-013) e obsoletas, com refs que sumiram (RORS-AI-012)
+    Check {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -349,6 +363,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Explain { code, json } => cmd_explain(&code, json),
         Cmd::Ai(AiCmd::Sync { force, json }) => cmd_ai_sync(force, json),
         Cmd::Ai(AiCmd::Skills { json }) => cmd_ai_skills(json),
+        Cmd::Ai(AiCmd::Memory(MemoryCmd::Check { json })) => cmd_memory_check(json),
     }
 }
 
@@ -382,6 +397,32 @@ fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_memory_check(json: bool) -> Result<ExitCode> {
+    let report = memory::check(&project_root()?);
+    let code = if report.status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(code);
+    }
+    for issue in &report.invalid {
+        println!("  ✗ [{}] {}: {}", issue.code, issue.path, issue.message);
+    }
+    for m in &report.memories {
+        if m.status == "ok" {
+            println!("  ✔ {:<18} {}", m.id, m.path);
+        } else {
+            println!("  ⚠ [RORS-AI-012] {} obsoleta: {} não existe(m) mais ({})", m.id, m.missing.join(", "), m.path);
+        }
+    }
+    if report.memories.is_empty() && report.invalid.is_empty() {
+        println!("  nenhuma memória em {}", memory::MEMORY_DIR);
+    }
+    if report.status != "ok" {
+        println!("\n  Revise as memórias marcadas: atualize refs e `verified_at`, ou apague a memória (via PR).");
+    }
+    Ok(code)
 }
 
 fn cmd_ai_skills(json: bool) -> Result<ExitCode> {

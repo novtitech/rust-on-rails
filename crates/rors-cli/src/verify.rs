@@ -125,6 +125,27 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
         });
     }
 
+    // Memória do projeto: obsoleta ou inválida é aviso, não bloqueia (docs/14 §14.7).
+    let memory = crate::memory::check(root);
+    let stale = memory.memories.iter().filter(|m| m.status != "ok").count();
+    let warned = stale > 0 || !memory.invalid.is_empty();
+    let reason = warned.then(|| {
+        format!("{stale} memória(s) obsoleta(s) e {} inválida(s); rode `rors ai memory check`", memory.invalid.len())
+    });
+    if !json {
+        match &reason {
+            Some(r) => println!("  ▸ {:<8}⚠ {r}", "memory"),
+            None => println!("  ▸ {:<8}✔", "memory"),
+        }
+    }
+    steps.push(Step {
+        name: "memory",
+        status: if warned { "warning" } else { "passed" },
+        seconds: 0.0,
+        reason,
+        output: None,
+    });
+
     let status = if failed { "failed" } else { "passed" };
     Ok(Report { tool: "verify", status, steps })
 }

@@ -42,3 +42,29 @@ fn sync_requires_a_project() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("rors.toml"));
 }
+
+#[test]
+fn memory_check_fails_on_stale_memories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("rors.toml"), "[app]\nname = \"loja\"\n").unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"loja\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(root.join("pay.rs"), "fn capture() {}\n").unwrap();
+    let memory = root.join(".rors/ai/memory/gotchas/gotcha-0001-captura.md");
+    std::fs::create_dir_all(memory.parent().unwrap()).unwrap();
+    std::fs::write(
+        &memory,
+        "---\nid: gotcha-0001\ntype: gotcha\nrefs: [\"pay.rs#fn capture\"]\n---\n# Captura\n\nTexto.\n",
+    )
+    .unwrap();
+
+    let (report, ok) = rors(root, &["ai", "memory", "check", "--json"]);
+    assert!(ok, "{report}");
+    assert_eq!(report["memories"][0]["status"], "ok");
+
+    std::fs::write(root.join("pay.rs"), "fn charge() {}\n").unwrap();
+    let (report, ok) = rors(root, &["ai", "memory", "check", "--json"]);
+    assert!(!ok, "memória obsoleta falha o comando");
+    assert_eq!(report["status"], "warning");
+    assert_eq!(report["memories"][0]["missing"][0], "pay.rs#fn capture");
+}
