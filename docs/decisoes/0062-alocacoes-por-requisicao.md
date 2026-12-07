@@ -1,0 +1,80 @@
+# 0062. `rors-bench-allocs`: alocações por requisição medidas, com teto no teste
+
+- **Status:** Proposta
+- **Data:** 2026-12-07
+- **Autores:** @edinaldo-novti
+- **Relacionados:** [docs/01 (O4)](../01-visao-geral.md), [ADR 0056](0056-benchmark-de-overhead.md), [docs/13 §13.3](../13-roadmap.md#133-mvp-versão-0x-8-meses)
+
+## Contexto
+
+O objetivo O4 do docs/01 pede o overhead do framework próximo ao do Axum puro, "sem alocação por requisição nos caminhos internos do framework". O ADR 0056 mede o tempo, mas não as alocações. Ele deixou a contagem para depois porque um `GlobalAlloc` próprio exige `unsafe`, que é proibido no workspace.
+
+Sem número, não há como saber a distância até a meta nem perceber uma mudança que passe a alocar mais em toda requisição.
+
+## Decisão
+
+1. **Binário `rors-bench-allocs`** no crate `rors-bench`:
+
+   ```text
+   cargo run --release -p rors-bench --bin rors-bench-allocs -- [--requests N] [--profile ARQUIVO] [--json]
+   ```
+
+   Ele mede as mesmas pilhas (`axum`, `rors`, `rors-minimo`) e rotas (`/ping`, `/json`) do ADR 0056. As pilhas e as requisições passam a ficar em `src/lib.rs`, usado pelos dois binários.
+2. **O contador é o `dhat`** como alocador global (`#[global_allocator] static ALLOC: dhat::Alloc`), sem `unsafe` neste crate. O `dhat` trava um mutex a cada alocação. Por isso ele fica num binário separado, e o `rors-bench` de tempo continua com o alocador do sistema.
+3. **Regime estável:**
+   - 64 clientes em rodízio passam todos pelo limitador num aquecimento antes da contagem, e o limitador só atualiza chaves que já existem;
+   - as requisições são montadas antes da contagem;
+   - o corpo da resposta é lido inteiro, nas três pilhas;
+   - toda resposta precisa ser `200`.
+4. **Relatório:**
+   - alocações e bytes por requisição, por pilha e rota;
+   - `overhead_allocs`: as alocações da pilha padrão menos as do Axum puro, por rota. É o número da meta O4.
+   - `--profile ARQUIVO` grava o perfil do `dhat` (cada ponto de alocação com a pilha de chamadas), que abre no `dh_view.html` do Valgrind. `--requests` vai de 100 a 10 000 (padrão 1 000).
+5. **Teto no teste.** O teste de fumaça do `rors-bench` roda o binário em depuração, porque a contagem é a mesma da `release`. Ele falha se `overhead_allocs` passar de `MAX_OVERHEAD_ALLOCS`. Uma mudança que reduz alocações baixa o teto no mesmo PR.
+
+## Linha de base
+
+Intel Core i5-9400F, Linux, `rustc 1.100.1`, `release`:
+
+```text
+rors-bench-allocs 0.4.0 · release · 1000 requisições por caso, regime estável
+
+PILHA        ROTA    ALOCAÇÕES/REQ      BYTES/REQ
+axum         /ping           13.00           1283
+rors         /ping           68.84          13464
+rors-minimo  /ping           53.00          10405
+axum         /json           15.00           1436
+rors         /json           70.84          13608
+rors-minimo  /json           55.00          10549
+
+alocações da pilha padrão em /ping: +55.84 por requisição em relação ao Axum puro
+alocações da pilha padrão em /json: +55.84 por requisição em relação ao Axum puro
+```
+
+O perfil (`--profile`) mostra de onde vêm as cerca de 56 alocações:
+
+- cada camada feita com `axum::middleware::from_fn` põe o futuro numa caixa e o próximo serviço noutra. Em `production`, a pilha padrão tem sete dessas camadas: métricas, request id, segurança, limite, prazo, sessão e Bridge;
+- a rota com o tipo apagado (ADR 0060) e o `Router::layer` põem a requisição em caixas de `BoxCloneSyncService`;
+- o request id (o UUID em `String` e o `RequestId` nas extensões), a sessão (`Session` e `Handle` em `Arc`) e o nonce da CSP alocam o próprio estado. O span do `TraceLayer` não aloca nesta medição, porque não há assinante do `tracing`.
+
+A meta O4 continua longe. Este ADR só a torna mensurável. Reduzir as alocações fica para os próximos incrementos, cada um com o teto mais baixo.
+
+## Alternativas consideradas
+
+| Alternativa | Por que não |
+|-------------|-------------|
+| `GlobalAlloc` próprio com contadores atômicos | Exige `unsafe` (`unsafe impl GlobalAlloc`), proibido no workspace |
+| `stats_alloc` | Sem manutenção desde 2021 e sem perfil por ponto de alocação, que é o que mostra onde reduzir |
+| Contar com `valgrind --tool=dhat` ou `heaptrack` fora do Rust | Ferramenta externa, só Linux e sem teste automático: a contagem não viraria teto no CI |
+| O `dhat` como alocador do `rors-bench` de tempo | O mutex a cada alocação mudaria os tempos do ADR 0056 |
+
+## Consequências
+
+- **Positivas:**
+  - a meta O4 tem número, e o teste falha se a pilha padrão passar a alocar mais em toda requisição;
+  - o perfil por ponto de alocação aponta o que reduzir primeiro.
+- **Negativas e riscos:**
+  - dependência nova, o `dhat` (MIT ou Apache-2.0, de Nicholas Nethercote), só no crate sem publicação. Ela traz cerca de 30 crates, quase todos já no grafo, entre eles `backtrace` e `parking_lot`. Nenhum crate publicado do RoRs depende dele;
+  - a contagem inclui o que o Axum e o `http` alocam dentro da pilha do RoRs, por exemplo as extensões da requisição. O `overhead_allocs` mede a pilha inteira, não só o código do RoRs.
+- **Fora deste incremento:** reduzir as alocações (camadas próprias no lugar de `from_fn`, request id sem `String`, sessão preguiçosa).
+- **Migração e compatibilidade:** binário novo num crate sem publicação. O `rors-bench` não muda.

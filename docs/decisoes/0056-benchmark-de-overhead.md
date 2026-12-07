@@ -124,7 +124,7 @@ A pilha padrão passou de cerca de 8 µs para cerca de 5 µs sobre o Axum puro, 
 |-------------|-------------|
 | Medir por rede, com `wrk` ou `oha` | Mede também o kernel, o cliente e a placa de rede, e exige ferramenta externa. Fica como complemento futuro: o número em processo isola o framework e roda com `cargo` só |
 | `criterion` | Dependência pesada a mais para uma comparação entre pilhas; a média, o p50 e o p99 com aquecimento bastam. Pode entrar quando houver regressão automática no CI |
-| Contar alocações com um `GlobalAlloc` próprio | Exige `unsafe`, proibido no workspace. Contar alocações fica para quando houver um alocador auditado que o permita sem `unsafe` próprio |
+| Contar alocações com um `GlobalAlloc` próprio | Exige `unsafe`, proibido no workspace. A contagem chegou no [ADR 0062](0062-alocacoes-por-requisicao.md), com o `dhat` num binário separado |
 | Medir com um único cliente | O limite padrão recusaria a maior parte das requisições: o número seria o da resposta `429` |
 | Desligar o limite no `rors` | Esconderia o custo de uma proteção que vem ligada por padrão. O `rors-minimo` mostra o custo dela separado |
 
