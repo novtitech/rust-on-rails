@@ -211,12 +211,13 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     if opts.database != Database::None {
         files.push(("db/schema.rs", &schema_rs));
     }
-    let (contracts_ts, routes_ts) = initial_typescript()?;
+    let (contracts_ts, routes_ts, i18n_ts) = initial_typescript()?;
     if web {
         files.extend_from_slice(t::WEB_FILES);
         files.push((".gitattributes", t::GITATTRIBUTES_WEB));
         files.push(("web/src/generated/contracts.ts", &contracts_ts));
         files.push(("web/src/generated/routes.ts", &routes_ts));
+        files.push(("web/src/generated/i18n.ts", &i18n_ts));
     }
 
     let mut changes = Vec::new();
@@ -230,9 +231,10 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     Ok(changes)
 }
 
-/// `contracts.ts` e `routes.ts` do projeto novo, iguais aos que `rors contracts` grava a partir
-/// do binário: assim o projeto passa em `rors contracts --check` sem compilar antes.
-fn initial_typescript() -> Result<(String, String)> {
+/// `contracts.ts`, `routes.ts` e `i18n.ts` do projeto novo, iguais aos que `rors contracts`
+/// grava a partir do binário: assim o projeto passa em `rors contracts --check` sem compilar
+/// antes.
+fn initial_typescript() -> Result<(String, String, String)> {
     let contracts = rors_contract::contracts_ts(&[rors_contract::ContractDef {
         name: t::HOME_PROPS,
         rust_path: "features::home::actions::HomeProps",
@@ -240,7 +242,13 @@ fn initial_typescript() -> Result<(String, String)> {
     }])?;
     let routes =
         rors_contract::routes_ts(&[rors_contract::RouteSpec { name: "home.index", method: "GET", path: "/" }])?;
-    Ok((contracts, routes))
+    // Os mesmos `.ftl` que o `rors new` grava, com o `i18n.default_locale` padrão.
+    let locales = [
+        rors_contract::FtlSource { locale: "en", path: "config/locales/en/app.ftl", source: t::LOCALE_EN },
+        rors_contract::FtlSource { locale: "pt-BR", path: "config/locales/pt-BR/app.ftl", source: t::LOCALE_PT_BR },
+    ];
+    let i18n = rors_contract::i18n_ts(&locales, "pt-BR").map_err(|e| anyhow::anyhow!("[RORS-I18N-002] {e}"))?;
+    Ok((contracts, routes, i18n))
 }
 
 /// Lê o nome do crate do `Cargo.toml` do projeto.
@@ -412,6 +420,11 @@ mod tests {
             read("web/src/generated/routes.ts")
                 .contains("index: (query?: Query): Route => ({ url: url(`/`, query), method: \"get\" })")
         );
+        let i18n = read("web/src/generated/i18n.ts");
+        assert!(
+            i18n.contains("export const defaultLocale: Locale = \"pt-BR\";") && i18n.contains("\"home-running\""),
+            "{i18n}"
+        );
         assert!(read("src/features/home/actions.rs").contains("Page::new(\n        \"Home\","));
         assert!(read(".gitignore").contains("/web/node_modules\n/public/build\n"));
         assert!(read(".gitattributes").contains("web/src/generated/*.ts text eol=lf"));
@@ -448,7 +461,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 36 + crate::skills::official().len());
+        assert_eq!(changes.len(), 37 + crate::skills::official().len());
         assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".i18n(rors::locales!())"));
         assert!(fs::read_to_string(dir.join("config/locales/en/app.ftl")).unwrap().contains("home-running ="));
         assert!(fs::read_to_string(dir.join("build.rs")).unwrap().contains("rerun-if-changed=config/locales"));

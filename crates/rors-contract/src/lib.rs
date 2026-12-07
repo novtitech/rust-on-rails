@@ -11,6 +11,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[doc(hidden)]
+mod i18n;
+
+pub use i18n::{FtlSource, i18n_ts};
 pub use linkme;
 
 /// Cabeçalho dos arquivos gerados.
@@ -67,6 +70,9 @@ pub enum ContractError {
     /// Nomes de rotas incompatíveis entre si (`RORS-CONTRACT-002`).
     #[error("[RORS-CONTRACT-002] {0}")]
     RouteName(String),
+    /// Os `.ftl` não viraram `i18n.ts` (`RORS-I18N-002`).
+    #[error("[RORS-I18N-002] i18n.ts: {0}")]
+    I18n(String),
 }
 
 macro_rules! ts_primitive {

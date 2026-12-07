@@ -503,6 +503,10 @@ pub const AGENTS_FRONTEND: &str = r#"
   `web/src/generated/contracts.ts` e as rotas tipadas em `web/src/generated/routes.ts`
   (`routes.home.index()`); não edite esses arquivos. O `rors verify` avisa quando estão
   desatualizados e roda o `typecheck` do TypeScript.
+- Textos das páginas vêm dos mesmos `config/locales/<idioma>/*.ftl` do servidor:
+  `t("home-running", { env })` de `web/src/generated/i18n.ts`, com a chave e os argumentos
+  conferidos pelo TypeScript. Depois de mudar um `.ftl`, rode `rors contracts`. O idioma segue o
+  navegador; `setLocale("en")` troca.
 - Desenvolvimento: `npm install` e `npm run dev` em `web/`, com `rors server` ao lado.
   Versione `web/package-lock.json`; no CI e no build de produção use `npm ci` (versões travadas).
   Produção: `npm ci && npm run build` em `web/` antes do binário (assets em `public/build`).

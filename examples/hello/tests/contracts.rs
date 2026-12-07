@@ -116,3 +116,18 @@ fn the_cli_check_reports_missing_generated_files() {
     assert_eq!(report["status"], "error");
     assert!(report["error"].as_str().expect("erro").contains("RORS-CONTRACT-003"), "{report}");
 }
+
+/// Com `.i18n(..)`, o `rors contracts` também gera o `i18n.ts` (ADR 0047).
+#[tokio::test]
+async fn i18n_ts_types_the_keys_and_arguments_of_the_ftl_files() {
+    let app = TestApp::new(hello::app());
+    let files = app.app().typescript().expect("tipos gerados");
+    let names: Vec<&str> = files.iter().map(|f| f.name).collect();
+    assert_eq!(names, ["contracts.ts", "routes.ts", "i18n.ts"]);
+    let i18n = &files.iter().find(|f| f.name == "i18n.ts").expect("i18n.ts").content;
+    assert!(i18n.contains("export const locales = [\"en\", \"pt-BR\"] as const;"), "{i18n}");
+    assert!(i18n.contains("export const defaultLocale: Locale = \"pt-BR\";"), "{i18n}");
+    assert!(i18n.contains("  \"home-greeting\": { readonly \"name\": Value };"), "{i18n}");
+    assert!(i18n.contains("  \"home-products\": { readonly \"count\": Value };"), "{i18n}");
+    assert!(i18n.contains("export function t<K extends MessageKey>("), "{i18n}");
+}

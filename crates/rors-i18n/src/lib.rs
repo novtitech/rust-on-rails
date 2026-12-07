@@ -332,6 +332,23 @@ impl axum::extract::FromRequestParts<Ctx> for Locale {
     }
 }
 
+/// O `i18n.ts` dos arquivos embutidos, para o `rors contracts` (porta [`rors_core::I18nTypeScript`]).
+struct TypeScriptExport {
+    files: &'static [LocaleFile],
+    default_locale: String,
+}
+
+impl rors_core::I18nTypeScript for TypeScriptExport {
+    fn i18n_ts(&self) -> Result<String, String> {
+        let files: Vec<rors_contract::FtlSource<'_>> = self
+            .files
+            .iter()
+            .map(|f| rors_contract::FtlSource { locale: f.locale, path: f.path, source: f.source })
+            .collect();
+        rors_contract::i18n_ts(&files, &self.default_locale)
+    }
+}
+
 pub(crate) const MISSING: &str =
     "[RORS-I18N-003] o I18n não foi registrado: chame `.i18n(rors::locales!())` em `App::builder()`";
 
@@ -343,6 +360,8 @@ pub(crate) const MISSING: &str =
 pub fn install(files: &'static [LocaleFile]) -> impl FnOnce(&Config, &mut Services) -> Result<(), I18nError> {
     move |config, services| {
         services.insert(Arc::new(I18n::from_config(config, files)?));
+        let default_locale = config.framework().i18n.default_locale.clone();
+        services.insert::<dyn rors_core::I18nTypeScript>(Arc::new(TypeScriptExport { files, default_locale }));
         Ok(())
     }
 }

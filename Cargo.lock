@@ -1624,9 +1624,11 @@ dependencies = [
 name = "rors-contract"
 version = "0.4.0"
 dependencies = [
+ "fluent-syntax",
  "linkme",
  "serde_json",
  "thiserror",
+ "unic-langid",
 ]
 
 [[package]]
@@ -1652,8 +1654,11 @@ version = "0.4.0"
 dependencies = [
  "axum",
  "fluent-bundle",
+ "rors-contract",
  "rors-core",
  "rors-web",
+ "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

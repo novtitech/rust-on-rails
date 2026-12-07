@@ -654,7 +654,7 @@ Comandos:
   jobs schedules [--json]   jobs com `cron`, o último e o próximo horário (UTC)
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
-  contracts [--check]       grava contracts.ts e routes.ts em frontend.generated_dir (--check: só confere)
+  contracts [--check]       grava contracts.ts, routes.ts e i18n.ts em frontend.generated_dir (--check: só confere)
   check authz [--json]      lista as actions de comando sem `authorize!(..)?` nem `skip_authz` (falha se houver)
   help                      esta ajuda
 

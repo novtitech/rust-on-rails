@@ -216,6 +216,23 @@ pub trait JobsAdmin: Send + Sync {
     fn schedules(&self) -> AdminFuture<'_, Vec<JobSchedule>>;
 }
 
+/// O `i18n.ts` do frontend (ADR 0047): as mensagens dos `.ftl` compiladas para TypeScript.
+/// Registrado pelo `rors-i18n` em `.i18n(..)` e lido pelo `rors contracts`.
+pub trait I18nTypeScript: Send + Sync {
+    /// O conteúdo do `i18n.ts`.
+    ///
+    /// # Errors
+    ///
+    /// Um `.ftl` que não pôde ser lido (o boot já o teria recusado).
+    fn i18n_ts(&self) -> Result<String, String>;
+}
+
+impl fmt::Debug for dyn I18nTypeScript {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("I18nTypeScript")
+    }
+}
+
 /// Um job com `cron`, para `jobs schedules`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]

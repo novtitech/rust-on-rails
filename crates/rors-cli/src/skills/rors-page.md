@@ -42,10 +42,14 @@ pub async fn index(ctx: Ctx) -> Result<Page> {
 ## 2. Tipos e rotas
 
 ```bash
-rors contracts      # grava web/src/generated/contracts.ts e routes.ts
+rors contracts      # grava web/src/generated/contracts.ts, routes.ts e i18n.ts
 ```
 
-Não edite `web/src/generated/`. Versione os dois arquivos.
+Não edite `web/src/generated/`. Versione os arquivos.
+
+Textos da página: `import { t } from "@/generated/i18n"` e `t("chave", { arg })`, com as chaves de
+`config/locales/<idioma>/*.ftl` (as mesmas do `t!` do servidor). Chave nova vai em todos os
+idiomas; depois, `rors contracts`.
 
 ## 3. Componente
 

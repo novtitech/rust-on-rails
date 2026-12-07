@@ -1,4 +1,5 @@
-//! `contracts`: grava os tipos TypeScript gerados (`contracts.ts` e `routes.ts`, ADR 0016).
+//! `contracts`: grava os tipos TypeScript gerados (`contracts.ts` e `routes.ts`, ADR 0016, e o
+//! `i18n.ts` com `.i18n(..)`, ADR 0047).
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -18,20 +19,25 @@ pub struct TypeScriptFile {
 
 impl App {
     /// Os tipos TypeScript da aplicação: `contracts.ts` (todo `#[derive(Contract)]` do
-    /// binário) e `routes.ts` (toda action, pelo nome).
+    /// binário), `routes.ts` (toda action, pelo nome) e, com `.i18n(..)`, `i18n.ts` (as
+    /// mensagens dos `.ftl`).
     ///
     /// # Errors
     ///
-    /// `RORS-CONTRACT-001` (nomes TypeScript repetidos) ou `RORS-CONTRACT-002` (nomes de
-    /// rotas incompatíveis).
+    /// `RORS-CONTRACT-001` (nomes TypeScript repetidos), `RORS-CONTRACT-002` (nomes de
+    /// rotas incompatíveis) ou `RORS-I18N-002` (`.ftl` ilegível).
     pub fn typescript(&self) -> Result<Vec<TypeScriptFile>, ContractError> {
         let infos = self.routes().infos();
         let routes: Vec<RouteSpec<'_>> =
             infos.iter().map(|r| RouteSpec { name: r.name, method: r.method.as_str(), path: r.path }).collect();
-        Ok(vec![
+        let mut files = vec![
             TypeScriptFile { name: "contracts.ts", content: contracts_ts(&CONTRACTS)? },
             TypeScriptFile { name: "routes.ts", content: routes_ts(&routes)? },
-        ])
+        ];
+        if let Some(i18n) = self.ctx().try_get::<dyn rors_core::I18nTypeScript>() {
+            files.push(TypeScriptFile { name: "i18n.ts", content: i18n.i18n_ts().map_err(ContractError::I18n)? });
+        }
+        Ok(files)
     }
 }
 
@@ -66,10 +72,12 @@ fn read_normalized(path: &Path) -> Option<String> {
 pub(crate) async fn run_contracts(app: &App, cli: &Cli) -> ExitCode {
     let config = app.ctx().config();
     let dir_setting = config.framework().frontend.generated_dir.clone();
+    let mut names: Vec<&'static str> = Vec::new();
     let outcome = match (app.typescript(), generated_dir(config.root(), &dir_setting)) {
         (Err(e), _) => Err(e.to_string()),
         (_, Err(e)) => Err(e),
         (Ok(files), Ok(dir)) => {
+            names = files.iter().map(|f| f.name).collect();
             let check = cli.check;
             tokio::task::spawn_blocking(move || sync_files(&dir, &files, check))
                 .await
@@ -81,6 +89,7 @@ pub(crate) async fn run_contracts(app: &App, cli: &Cli) -> ExitCode {
             "command": "contracts",
             "dir": dir_setting,
             "status": outcome.as_ref().map_or("error", |s| s.as_str()),
+            "files": names,
             "error": outcome.as_ref().err(),
         });
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
@@ -93,13 +102,22 @@ pub(crate) async fn run_contracts(app: &App, cli: &Cli) -> ExitCode {
                 "unchanged" => "já estavam em dia",
                 _ => "em dia com o código",
             };
-            println!("✔ contracts.ts e routes.ts em {dir_setting} {msg}");
+            println!("✔ {} em {dir_setting} {msg}", list(&names));
             ExitCode::SUCCESS
         }
         Err(e) => {
             eprintln!("✗ {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `a.ts`, `a.ts e b.ts`, `a.ts, b.ts e c.ts`.
+fn list(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} e {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_owned(),
+        None => String::new(),
     }
 }
 
@@ -145,6 +163,14 @@ fn sync_files(dir: &Path, files: &[TypeScriptFile], check: bool) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_files_are_listed_in_portuguese() {
+        assert_eq!(list(&["contracts.ts", "routes.ts"]), "contracts.ts e routes.ts");
+        assert_eq!(list(&["contracts.ts", "routes.ts", "i18n.ts"]), "contracts.ts, routes.ts e i18n.ts");
+        assert_eq!(list(&["a.ts"]), "a.ts");
+        assert_eq!(list(&[]), "");
+    }
 
     #[test]
     fn generated_dir_stays_inside_the_project() {
