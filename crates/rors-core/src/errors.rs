@@ -163,6 +163,8 @@ catalog! {
         "Confira `[mailer.smtp]` (host, porta, TLS e credenciais) e a resposta do servidor no erro. Com `deliver_later`, o job tenta de novo com espera crescente.";
     "RORS-MAIL-004", "docs/03-arquitetura-interna.md", "`ctx.mailer()` ou o job `rors.DeliverMail` sem o serviço de e-mail.",
         "Chame `.mailer()` em `App::builder()` e defina `mailer.from`.";
+    "RORS-MAIL-005", "docs/03-arquitetura-interna.md", "O template do e-mail (`#[derive(MailTemplate)]`) não renderizou: o `Display` de um valor falhou ou um filtro recusou o valor.",
+        "Veja a causa na mensagem; confira os valores passados ao template e os filtros usados nele.";
     "RORS-PROXY-001", "docs/11-deploy.md", "`proxy.toml` inválido, porta em uso ou caminho do socket de controle ocupado; o `rors-proxy` não sobe.",
         "Rode `rors-proxy check --config <arquivo>` e corrija a chave indicada; libere a porta de `server.http` ou apague o arquivo que ocupa `server.control`.";
     "RORS-PROXY-002", "docs/11-deploy.md", "`rors-proxy switch` recusado: o readiness do upstream novo não respondeu `200` no prazo; o tráfego continua no anterior.",

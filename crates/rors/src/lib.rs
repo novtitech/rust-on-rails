@@ -287,10 +287,23 @@ pub mod jobs {
 /// let mail = Mail::new("ana@exemplo.com", "Bem-vinda").with_text("Olá, Ana!");
 /// mail.deliver_later(&mut tx).await?; // com `.jobs()`: sai depois do commit
 /// ```
+///
+/// Corpos em templates Askama conferidos na compilação (ADR 0048), ao lado do arquivo `.rs`:
+///
+/// ```ignore
+/// #[derive(MailTemplate)]
+/// #[mail(text = "templates/welcome.txt", html = "templates/welcome.html")]
+/// pub struct Welcome<'a> {
+///     pub name: &'a str,
+/// }
+///
+/// let mail = Mail::new("ana@exemplo.com", "Bem-vinda").with_template(&Welcome { name: "Ana" })?;
+/// ```
 pub mod mailer {
+    pub use rors_macros::MailTemplate;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_mailer::DeliverMail;
-    pub use rors_mailer::{CtxMailerExt, MAX_BODY_BYTES, MAX_RECIPIENTS, Mail, MailError, Mailer};
+    pub use rors_mailer::{CtxMailerExt, MAX_BODY_BYTES, MAX_RECIPIENTS, Mail, MailError, MailTemplate, Mailer};
 
     /// `.mailer()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de e-mail.
     pub trait MailerExt: Sized {
@@ -352,7 +365,7 @@ pub mod prelude {
     pub use crate::i18n::{CtxI18nExt as _, I18nExt as _, Locale};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform};
-    pub use crate::mailer::{CtxMailerExt as _, Mail, MailerExt as _};
+    pub use crate::mailer::{CtxMailerExt as _, Mail, MailTemplate, MailerExt as _};
     pub use crate::policy::Decision;
     pub use crate::t;
     pub use crate::{
@@ -374,6 +387,8 @@ pub mod prelude {
 
 #[doc(hidden)]
 pub mod __private {
+    /// Runtime do Askama, usado pelo código de `#[derive(MailTemplate)]`.
+    pub use askama;
     pub use axum;
     pub use linkme;
     /// Itens usados por `#[derive(Contract)]`.

@@ -5,11 +5,13 @@
 //! let mail = Mail::new("ana@exemplo.com", "Bem-vinda")
 //!     .with_text("Olá, Ana!")
 //!     .with_html("<p>Olá, Ana!</p>");
+//! let mail = Mail::new("ana@exemplo.com", "Bem-vinda").with_template(&Welcome { name })?; // ADR 0048
 //! mail.deliver_later(&mut tx).await?; // um job envia depois do commit
 //! ctx.mailer().deliver(&mail).await?; // ou agora, dentro de um job
 //! ```
 
 mod message;
+mod template;
 mod transport;
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -22,6 +24,7 @@ use rors_core::{Config, Ctx, Services};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use job::DeliverMail;
 pub use message::{MAX_BODY_BYTES, MAX_RECIPIENTS, Mail};
+pub use template::MailTemplate;
 pub use transport::Mailer;
 
 /// Erro do mailer.
@@ -37,6 +40,10 @@ pub enum MailError {
     /// O transporte não entregou (`RORS-MAIL-003`).
     #[error("[RORS-MAIL-003] não foi possível entregar o e-mail: {0}")]
     Delivery(String),
+    /// O template do e-mail não renderizou (`RORS-MAIL-005`): um valor cujo `Display` falhou ou um
+    /// filtro que recusou o valor.
+    #[error("[RORS-MAIL-005] o template do e-mail não renderizou: {0}")]
+    Render(String),
     /// Não foi possível enfileirar o envio (`RORS-JOB-005`).
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     #[error(transparent)]

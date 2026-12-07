@@ -720,6 +720,8 @@ fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
         "src/features/accounts/records.rs",
         "src/features/accounts/actions.rs",
         "src/features/accounts/password_reset.rs",
+        "src/features/accounts/templates/password_reset.txt",
+        "src/features/accounts/templates/password_reset.html",
         "tests/accounts.rs",
         "config/default.toml",
         "config/test.toml",

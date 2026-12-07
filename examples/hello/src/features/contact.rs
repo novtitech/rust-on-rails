@@ -2,6 +2,9 @@
 //! entrega depois. O destinatário é fixo; o endereço do visitante vai só em `Reply-To`, para
 //! que a rota não sirva para mandar e-mail a terceiros. Formulário público que manda e-mail
 //! precisa de limite próprio de requisições (`contact` em `rors.toml`).
+//!
+//! Os corpos vêm de templates Askama (ADR 0048) em `templates/contact_message.{txt,html}`: o HTML
+//! escapa a mensagem do visitante.
 
 use rors::prelude::*;
 use rors::serde::Deserialize;
@@ -16,14 +19,22 @@ pub struct ContactForm {
     pub message: String,
 }
 
+/// O e-mail que a equipe recebe.
+#[derive(Debug, MailTemplate)]
+#[mail(text = "templates/contact_message.txt", html = "templates/contact_message.html")]
+pub struct ContactMessage<'a> {
+    pub email: &'a str,
+    pub message: &'a str,
+}
+
 /// Recebe a mensagem e enfileira o e-mail na mesma transação.
 #[action(POST "/contato", name = "contact.create", skip_authz = "formulário de contato")]
 pub async fn create(ctx: Ctx, Json(form): Json<ContactForm>) -> Result<StatusCode> {
-    let mail = Mail::new(STORE_INBOX, "Contato pelo site").with_reply_to(form.email.trim()).with_text(format!(
-        "Mensagem de {}:\n\n{}",
-        form.email.trim(),
-        form.message
-    ));
+    let email = form.email.trim();
+    let mail = Mail::new(STORE_INBOX, "Contato pelo site")
+        .with_reply_to(email)
+        .with_template(&ContactMessage { email, message: &form.message })
+        .map_err(|e| AppError::internal(e.to_string()))?;
     Validation::new()
         .check(
             "message",

@@ -33,7 +33,40 @@ async fn the_contact_form_mails_the_store_through_a_job() {
     assert_eq!(mail.reply_to(), Some("ana@exemplo.com"));
     assert_eq!(mail.from(), Some("Loja Exemplo <nao-responda@loja.exemplo>"), "o `mailer.from` do rors.toml");
     assert_eq!(mail.subject(), "Contato pelo site");
-    assert!(mail.text().contains("O pedido 42 chegou?"));
+    assert_eq!(mail.text(), "Mensagem de ana@exemplo.com:\n\nO pedido 42 chegou?");
+    let html = mail.html().expect("o template de HTML");
+    assert!(html.contains("<strong>ana@exemplo.com</strong>"), "{html}");
+}
+
+#[tokio::test]
+async fn the_html_template_escapes_the_visitor_message_and_the_text_keeps_it_verbatim() {
+    let app = app().await;
+    let message = "<script>alert(1)</script> & \"aspas\"";
+    let res = app.post_json("/contato", &json!({ "email": "ana@exemplo.com", "message": message })).await;
+    res.assert_status(StatusCode::ACCEPTED);
+    app.perform_jobs().await;
+    let sent = app.ctx().mailer().deliveries();
+    let mail = &sent[0];
+    let html = mail.html().expect("o template de HTML");
+    assert!(!html.contains("<script>"), "{html}");
+    assert!(html.contains("&#60;script&#62;alert(1)&#60;/script&#62; &#38; &#34;aspas&#34;"), "{html}");
+    assert!(mail.text().ends_with(message), "o texto puro não escapa: {}", mail.text());
+}
+
+#[test]
+fn templates_render_without_html_too() {
+    use rors::mailer::MailTemplate;
+
+    #[derive(MailTemplate)]
+    #[mail(text = "templates/plain.txt")]
+    struct Plain<T: std::fmt::Display> {
+        value: T,
+    }
+
+    let mail = Mail::new("bia@exemplo.com", "Só texto").with_html("<p>antes</p>").with_template(&Plain { value: 42 });
+    let mail = mail.expect("renderiza");
+    assert_eq!(mail.text(), "Valor: 42");
+    assert_eq!(mail.html(), None, "o template sem HTML tira o HTML anterior");
 }
 
 #[tokio::test]
@@ -88,4 +121,20 @@ async fn the_public_contact_form_has_its_own_rate_limit() {
     }
     let res = app.post_json("/contato", &json!({ "email": "ana@exemplo.com", "message": "oi" })).await;
     assert_eq!(res.assert_status(StatusCode::TOO_MANY_REQUESTS).problem_code().as_deref(), Some("RORS-SEC-005"));
+}
+
+#[test]
+fn an_html_template_extends_a_layout_next_to_it() {
+    use rors::mailer::MailTemplate;
+
+    #[derive(MailTemplate)]
+    #[mail(text = "templates/with_layout.txt", html = "templates/with_layout.html")]
+    struct WithLayout<'a> {
+        name: &'a str,
+    }
+
+    let mail =
+        Mail::new("bia@exemplo.com", "Layout").with_template(&WithLayout { name: "Bia & Cia" }).expect("renderiza");
+    assert_eq!(mail.text(), "Olá, Bia & Cia");
+    assert_eq!(mail.html(), Some("<html><body><p>Bia &#38; Cia</p></body></html>"));
 }

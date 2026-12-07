@@ -18,6 +18,8 @@ const MOD_RS: &str = include_str!("../templates/auth/mod.rs");
 const RECORDS_RS: &str = include_str!("../templates/auth/records.rs");
 const ACTIONS_RS: &str = include_str!("../templates/auth/actions.rs");
 const PASSWORD_RESET_RS: &str = include_str!("../templates/auth/password_reset.rs");
+const PASSWORD_RESET_TXT: &str = include_str!("../templates/auth/templates/password_reset.txt");
+const PASSWORD_RESET_HTML: &str = include_str!("../templates/auth/templates/password_reset.html");
 const ACCOUNTS_TEST_RS: &str = include_str!("../templates/auth/accounts_test.rs");
 const PAGES_RS: &str = include_str!("../templates/auth/pages.rs");
 const SIGN_IN_TSX: &str = include_str!("../templates/auth/SignIn.tsx");
@@ -211,6 +213,8 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     plan.create(root, &format!("{SLICE}/records.rs"), RECORDS_RS.to_owned())?;
     plan.create(root, &format!("{SLICE}/actions.rs"), ACTIONS_RS.to_owned())?;
     plan.create(root, &format!("{SLICE}/password_reset.rs"), PASSWORD_RESET_RS.to_owned())?;
+    plan.create(root, &format!("{SLICE}/templates/password_reset.txt"), PASSWORD_RESET_TXT.to_owned())?;
+    plan.create(root, &format!("{SLICE}/templates/password_reset.html"), PASSWORD_RESET_HTML.to_owned())?;
     let features = plan.current(root, FEATURES_MOD)?.unwrap_or_default();
     plan.put(root, FEATURES_MOD, append_line(&features, "pub mod accounts;", "pub mod "));
     let mut test = ACCOUNTS_TEST_RS.replace("__CRATE__", crate_name);

@@ -11,6 +11,7 @@
 //!   `MAX_ACTIVE_RESETS` links válidos: pedidos repetidos não enchem a caixa da pessoa nem
 //!   derrubam o link que ela está usando.
 //! - [`require_app_url`] (em `src/lib.rs`) impede o boot sem `app.url`.
+//! - O texto do e-mail fica em `templates/password_reset.txt` e `.html`.
 //! - `config/default.toml` limita as tentativas nas duas rotas.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -175,6 +176,10 @@ impl Perform for SendPasswordReset {
             return Ok(());
         }
         let token = OneTimeToken::generate()?;
+        // A mensagem é montada antes de guardar o token: se o template falhar, nada fica salvo.
+        let link = format!("{base}/password/reset/edit#token={}", token.as_str());
+        let mail = Mail::new(user.email, "Redefinição de senha")
+            .with_template(&PasswordResetMail { link: &link, minutes: RESET_TTL_SECS / 60 })?;
         let reset = PasswordReset::create(
             NewPasswordReset {
                 user_id: user.id,
@@ -184,15 +189,6 @@ impl Perform for SendPasswordReset {
             &db,
         )
         .await?;
-
-        let link = format!("{base}/password/reset/edit#token={}", token.as_str());
-        let mail = Mail::new(user.email, "Redefinição de senha").with_text(format!(
-            "Olá,\n\n\
-             Recebemos um pedido para redefinir a senha da sua conta. Para escolher uma senha \
-             nova, abra o link abaixo em até {} minutos:\n\n{link}\n\n\
-             Se você não pediu, ignore este e-mail: a sua senha continua a mesma.\n",
-            RESET_TTL_SECS / 60
-        ));
         if let Err(err) = ctx.mailer().deliver(&mail).await {
             // Ninguém recebeu este token: ele não conta no limite da próxima tentativa.
             reset.delete(&db).await?;
@@ -200,6 +196,15 @@ impl Perform for SendPasswordReset {
         }
         Ok(())
     }
+}
+
+/// O e-mail com o link, em `templates/password_reset.txt` e `.html` (Askama, conferidos na
+/// compilação; o HTML escapa os valores). Sem `Debug`: o link leva o token.
+#[derive(MailTemplate)]
+#[mail(text = "templates/password_reset.txt", html = "templates/password_reset.html")]
+struct PasswordResetMail<'a> {
+    link: &'a str,
+    minutes: i64,
 }
 
 /// Mesma resposta para token inexistente, vencido ou já usado.

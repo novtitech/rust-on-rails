@@ -11,12 +11,16 @@ rust-version.workspace = true
 proc-macro = true
 
 [dependencies]
+askama_derive.workspace = true
 fluent-syntax.workspace = true
 proc-macro2.workspace = true
 rors-cron.workspace = true
 quote.workspace = true
 sqlparser.workspace = true
 syn.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

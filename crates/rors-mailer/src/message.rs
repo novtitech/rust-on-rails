@@ -79,6 +79,13 @@ impl Mail {
         self
     }
 
+    /// Sem a versão em HTML.
+    #[must_use]
+    pub(crate) fn without_html(mut self) -> Self {
+        self.html = None;
+        self
+    }
+
     /// Outro remetente, em vez de `mailer.from`.
     #[must_use]
     pub fn with_from(mut self, from: impl Into<String>) -> Self {

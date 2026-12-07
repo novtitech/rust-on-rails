@@ -41,6 +41,11 @@ rors-record = { path = "crates/rors-record", version = "0.4.0", default-features
 
 # externos
 anyhow = "1"
+# Templates de e-mail (`#[derive(MailTemplate)]`, ADR 0048): o runtime do Askama, sem o derive
+# dele (o `rors-macros` gera o código pelo `askama_derive`, com o caminho `::rors::__private`).
+# Versões travadas juntas: o código gerado pelo derive depende do runtime da mesma versão.
+askama = { version = "=0.16.1", default-features = false, features = ["std", "urlencode"] }
+askama_derive = { version = "=0.16.1", default-features = false, features = ["std", "urlencode", "external-sources", "proc-macro"] }
 # Senhas (rors-auth, ADR 0014): Argon2id da RustCrypto, com sal do CSPRNG do sistema.
 argon2 = { version = "0.6", features = ["zeroize"] }
 axum = "0.8"

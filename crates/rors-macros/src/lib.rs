@@ -6,6 +6,7 @@
 mod contract;
 mod i18n;
 mod job;
+mod mail;
 mod record;
 mod schema;
 mod sql;
@@ -469,6 +470,37 @@ pub fn derive_contract(input: TokenStream) -> TokenStream {
 pub fn derive_job(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     job::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Corpos de e-mail em templates Askama conferidos na compilação (ADR 0048).
+///
+/// Implementa `rors::mailer::MailTemplate`. Os caminhos são relativos ao arquivo `.rs` do struct;
+/// o texto (`.txt`) é obrigatório e o HTML (`.html`, com escape) é opcional. Os campos do struct
+/// são as variáveis dos templates.
+///
+/// ```ignore
+/// use rors::mailer::{Mail, MailTemplate};
+///
+/// #[derive(MailTemplate)]
+/// #[mail(text = "templates/welcome.txt", html = "templates/welcome.html")]
+/// pub struct Welcome<'a> {
+///     pub name: &'a str,
+/// }
+///
+/// let mail = Mail::new("ana@exemplo.com", "Bem-vinda").with_template(&Welcome { name: "Ana" })?;
+/// ```
+#[proc_macro_derive(MailTemplate, attributes(mail))]
+pub fn derive_mail_template(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    mail::expand(&input, source_dir().as_deref()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// A pasta do arquivo que chamou a macro, absoluta (o `rustc` recebe caminhos relativos à raiz do
+/// workspace, que é a pasta em que roda).
+fn source_dir() -> Option<std::path::PathBuf> {
+    let file = proc_macro::Span::call_site().local_file()?;
+    let dir = file.parent()?.to_path_buf();
+    if dir.is_absolute() { Some(dir) } else { std::env::current_dir().ok().map(|cwd| cwd.join(dir)) }
 }
 
 /// Schema do banco, como gerado em `db/schema.rs` por `db migrate` (ADR 0008).

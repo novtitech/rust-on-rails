@@ -290,7 +290,11 @@ fn reset_token(app: &TestApp, to: &str) -> String {
         .find(|m| m.to() == [to])
         .expect("um e-mail para a conta");
     let (_, token) = mail.text().split_once("#token=").expect("o link com o token");
-    token.split_whitespace().next().expect("token").to_owned()
+    let token = token.split_whitespace().next().expect("token").to_owned();
+    // A versão em HTML (`templates/password_reset.html`) leva o mesmo link.
+    let html = mail.html().expect("o e-mail tem HTML");
+    assert!(html.contains(&format!("#token={token}\"")), "{html}");
+    token
 }
 
 #[tokio::test]
