@@ -31,7 +31,7 @@ ecommerce/
 │       ├── features/               # ← VERTICAL SLICES: o coração da aplicação
 │       │   ├── accounts/           # gerada por `rors generate auth` (zona protegida)
 │       │   │   ├── mod.rs          # API pública da fatia
-│       │   │   ├── slice.toml      # opcional (criado por `rors g slice`): nível, depends_on e public (`rors check boundaries`)
+│       │   │   ├── slice.toml      # opcional (criado pelos geradores de fatia): nível, depends_on e public (`rors check boundaries`)
 │       │   │   ├── AGENTS.md       # propósito, invariantes, glossário (gerado + humano)
 │       │   │   ├── records.rs      # User, Session, Passkey, Identity
 │       │   │   ├── actions/

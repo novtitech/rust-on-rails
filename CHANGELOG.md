@@ -17,7 +17,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - Marco M3.6, `[architecture]` e `slice.toml` gerado ([ADR 0057](docs/decisoes/0057-architecture-e-slice-toml-gerado.md)):
   - `architecture.enforce_boundaries` no `rors.toml`: `true` faz a violação de fronteira falhar o `rors verify` sempre, `false` a deixa como aviso mesmo no CI e, sem a chave, vale o comportamento do M3.5;
-  - `architecture.default_slice_level` (1 a 5) dá o `level` do `slice.toml` criado por `rors generate slice`, que passa a gerá-lo com `depends_on` e `public` comentados;
+  - `architecture.default_slice_level` (1 a 5) dá o `level` do `slice.toml` que os geradores de fatia (`rors new`, `generate slice`, `model`, `resource`, `scaffold` e `auth`) passam a criar, com `depends_on` e `public` comentados;
   - as duas chaves são lidas só do `rors.toml`; valor inválido falha fechado com o código novo `RORS-ARCH-007`;
   - o `rors new` grava `[architecture] enforce_boundaries = true`.
 

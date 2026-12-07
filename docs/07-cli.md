@@ -665,7 +665,7 @@ Disponível desde o M3.5 ([ADR 0055](decisoes/0055-check-boundaries.md)). `rors 
 | `RORS-ARCH-006` | Sem ciclos entre fatias |
 | `RORS-ARCH-007` | `[architecture]` inválido no `rors.toml` (vale como `enforce_boundaries = true`) |
 
-O `slice.toml` é opcional. O `rors generate slice` o cria com `name` e `level` (de `architecture.default_slice_level`), deixando `depends_on` e `public` comentados ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)):
+O `slice.toml` é opcional. Os geradores que criam uma fatia (`rors new`, `generate slice`, `model`, `resource`, `scaffold` e `auth`) o criam com `name` e `level` (de `architecture.default_slice_level`), deixando `depends_on` e `public` comentados ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)):
 
 ```toml
 # src/features/orders/slice.toml
