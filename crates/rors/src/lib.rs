@@ -17,12 +17,12 @@
 //! ```
 
 pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
-pub use rors_macros::action;
+pub use rors_macros::{Contract, action};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{migration, schema, sql};
 pub use rors_web::{
     ActionKind, App, AppBuilder, AppError, BootError, BootHookError, CspNonce, FieldErrors, HttpMethod, Json, Page,
-    Path, Query, RequestId, Result, RouteInfo, RouteTable, Validation, run, testing,
+    Path, Query, RequestId, Result, RouteInfo, RouteTable, TypeScriptFile, Validation, run, testing,
 };
 
 pub use axum;
@@ -68,6 +68,22 @@ pub mod auth {
             self.on_boot(rors_auth::install)
         }
     }
+}
+
+/// Contratos TypeScript (ADR 0016): `#[derive(Contract)]` (em [`crate::Contract`]) declara o
+/// tipo em `contracts.ts`; `rors contracts` grava esse arquivo e o `routes.ts`.
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// #[derive(serde::Serialize, Contract)]
+/// pub struct ProductCard {
+///     pub id: rors::record::Id<Product>,
+///     pub name: String,
+/// }
+/// ```
+pub mod contract {
+    pub use rors_contract::{Contract, ContractDef, ContractError, TsType};
 }
 
 /// Raiz do crate que chama a macro (onde fica o `rors.toml` em desenvolvimento).
@@ -125,7 +141,7 @@ pub mod record {
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
-    pub use crate::{App, AppError, Ctx, Json, Page, Path, Query, RequestId, Result, Validation, action};
+    pub use crate::{App, AppError, Contract, Ctx, Json, Page, Path, Query, RequestId, Result, Validation, action};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
         migration,
@@ -143,6 +159,8 @@ pub mod prelude {
 pub mod __private {
     pub use axum;
     pub use linkme;
+    /// Itens usados por `#[derive(Contract)]`.
+    pub use rors_contract as contract;
     /// Itens usados por `#[derive(Record)]` e `#[derive(Changeset)]`.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::__private as record;

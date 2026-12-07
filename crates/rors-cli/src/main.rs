@@ -60,6 +60,16 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Grava os tipos TypeScript gerados (`contracts.ts` e `routes.ts`) em `frontend.generated_dir`
+    Contracts {
+        /// Só confere se os arquivos estão em dia (falha com RORS-CONTRACT-003)
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Configuração efetiva, origem dos valores e documentação das chaves
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -289,6 +299,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             push_opt(&mut args, "--port", port.map(|p| p.to_string()));
             push_opt(&mut args, "--env", env);
             cargo_run(&root, &args, false)
+        }
+        Cmd::Contracts { check, json, env } => {
+            let root = project_root()?;
+            let mut args = vec!["contracts".to_owned()];
+            if check {
+                args.push("--check".into());
+            }
+            if json {
+                args.push("--json".into());
+            }
+            push_opt(&mut args, "--env", env);
+            cargo_run(&root, &args, true)
         }
         Cmd::Routes { json } => {
             let root = project_root()?;

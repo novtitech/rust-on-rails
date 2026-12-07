@@ -17,6 +17,7 @@ postgres = ["sqlx/postgres"]
 # usam o crate; quem compila e embute o SQLite continua sendo o sqlx (`sqlite-bundled`).
 libsqlite3-sys = { version = "0.40", default-features = false, optional = true }
 linkme.workspace = true
+rors-contract.workspace = true
 rors-core.workspace = true
 serde.workspace = true
 sqlx = { workspace = true, features = ["time"] }

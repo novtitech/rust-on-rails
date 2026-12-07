@@ -1,0 +1,16 @@
+[package]
+name = "rors-contract"
+description = "Contratos do Rust on Rails: tipos TypeScript gerados a partir dos tipos Rust e rotas tipadas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+linkme.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

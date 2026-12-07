@@ -395,6 +395,7 @@ Comandos:
   db rollback [--steps N]   desfaz as N últimas migrations (padrão: 1)
   db status [--json]        estado de cada migration
   db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
+  contracts [--check]       grava contracts.ts e routes.ts em frontend.generated_dir (--check: só confere)
   help                      esta ajuda
 
 Opções globais:
@@ -403,11 +404,11 @@ Opções globais:
   --host <endereço>         sobrescreve server.host
 ";
 
-struct Cli {
+pub(crate) struct Cli {
     positional: Vec<String>,
-    json: bool,
+    pub(crate) json: bool,
     origin: bool,
-    check: bool,
+    pub(crate) check: bool,
     steps: Option<u32>,
 }
 
@@ -726,6 +727,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             ExitCode::SUCCESS
         }
         ["db", action] => run_db(&app, action, &cli).await,
+        ["contracts"] => crate::contracts::run_contracts(&app, &cli).await,
         ["config", "show", rest @ ..] => {
             let cfg = app.ctx().config();
             match rest {

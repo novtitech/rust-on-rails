@@ -5,6 +5,7 @@ members = [
     "crates/rors-core",
     "crates/rors-web",
     "crates/rors-auth",
+    "crates/rors-contract",
     "crates/rors-macros",
     "crates/rors-record",
     "crates/rors-cli",
@@ -25,6 +26,7 @@ rors = { path = "crates/rors", version = "0.4.0" }
 rors-core = { path = "crates/rors-core", version = "0.4.0" }
 rors-web = { path = "crates/rors-web", version = "0.4.0" }
 rors-auth = { path = "crates/rors-auth", version = "0.4.0" }
+rors-contract = { path = "crates/rors-contract", version = "0.4.0" }
 rors-macros = { path = "crates/rors-macros", version = "0.4.0" }
 rors-record = { path = "crates/rors-record", version = "0.4.0", default-features = false }
 

@@ -67,6 +67,16 @@ catalog! {
         "Acrescente os campos obrigatórios ou remova os desconhecidos de `[settings]`.";
     "RORS-CFG-004", "docs/17-configuracao-e-modularidade.md", "`web.request_id_header` não é um nome de cabeçalho HTTP válido.",
         "Use um nome só com letras, dígitos e `-` (ex.: `x-request-id`).";
+    "RORS-CONTRACT-001", "docs/05-frontend.md", "Dois tipos com `#[derive(Contract)]` têm o mesmo nome em TypeScript.",
+        "Renomeie um dos tipos Rust ou dê outro nome TypeScript com `#[contract(rename = \"OutroNome\")]`.";
+    "RORS-CONTRACT-002", "docs/05-frontend.md", "Nomes de rotas incompatíveis para o `routes.ts`.",
+        "Um nome de rota não pode ser prefixo de outro (`products` e `products.show`) nem ter segmento vazio: renomeie a rota em `#[action(..., name = \"products.index\")]`.";
+    "RORS-CONTRACT-003", "docs/05-frontend.md", "Os tipos TypeScript gerados estão desatualizados ou ausentes.",
+        "Rode `rors contracts` (ou `cargo run -- contracts`) e versione os arquivos de `frontend.generated_dir`.";
+    "RORS-CONTRACT-004", "docs/05-frontend.md", "Não foi possível gravar os tipos TypeScript gerados.",
+        "Confira `frontend.generated_dir` (relativo à raiz, sem `.` nem `..`) e a permissão de escrita na pasta.";
+    "RORS-CONTRACT-005", "docs/05-frontend.md", "Tipo não suportado por `#[derive(Contract)]` (genéricos, `flatten`, enums com dados ou `tag`).",
+        "Use uma struct concreta, um newtype ou um enum sem dados; o suporte aos demais casos é planejado.";
     "RORS-CORE-001", "docs/03-arquitetura-interna.md", "Serviço pedido com `ctx.get` sem ter sido registrado.",
         "Registre com `App::builder().provide::<dyn Porta>(Arc::new(Adaptador))` e declare `.require::<dyn Porta>()`.";
     "RORS-CORE-002", "docs/03-arquitetura-interna.md", "Serviços exigidos com `.require` não foram registrados (o boot falha).",

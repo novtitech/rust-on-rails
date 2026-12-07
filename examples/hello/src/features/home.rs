@@ -17,7 +17,7 @@ pub async fn index(ctx: Ctx, nonce: CspNonce) -> Html<String> {
 }
 
 /// Props da página `Dashboard` (Bridge): viram o JSON que o React recebe.
-#[derive(Debug, rors::serde::Serialize)]
+#[derive(Debug, rors::serde::Serialize, Contract)]
 #[serde(crate = "rors::serde")]
 pub struct DashboardProps {
     pub store_name: String,

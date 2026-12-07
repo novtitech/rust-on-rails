@@ -12,6 +12,7 @@ axum.workspace = true
 linkme.workspace = true
 rors-core.workspace = true
 rors-auth.workspace = true
+rors-contract.workspace = true
 rors-macros.workspace = true
 rors-record = { workspace = true, optional = true }
 rors-web.workspace = true

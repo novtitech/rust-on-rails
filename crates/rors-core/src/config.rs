@@ -71,6 +71,8 @@ pub struct FrontendSection {
     pub build_dir: String,
     /// Servidor de desenvolvimento do Vite (`http://localhost:5173`); só em `development` e `test`.
     pub dev_server: String,
+    /// Pasta dos tipos TypeScript gerados por `contracts` (`contracts.ts`, `routes.ts`).
+    pub generated_dir: String,
     /// `id` do elemento onde o React monta a página.
     pub root_id: String,
     /// Atributo `lang` do `<html>`.
@@ -84,6 +86,7 @@ impl Default for FrontendSection {
             entry: "src/main.tsx".into(),
             build_dir: "public/build".into(),
             dev_server: String::new(),
+            generated_dir: "web/src/generated".into(),
             root_id: "app".into(),
             lang: "pt-BR".into(),
         }
@@ -631,6 +634,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "frontend.dev_server",
         description: "URL do servidor de desenvolvimento do Vite (ex.: `http://localhost:5173`); vazio = usa o manifest. Só é aceito em `development` e `test` (`RORS-VIEW-001`), e a CSP passa a permitir essa origem.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.generated_dir",
+        description: "Pasta, relativa à raiz do projeto, em que `rors contracts` grava `contracts.ts` (tipos de `#[derive(Contract)]`) e `routes.ts` (rotas tipadas). Padrão `web/src/generated`; sem `.` nem `..`.",
         kind: "string",
         reloadable: false,
         sensitive: false,

@@ -1,0 +1,190 @@
+//! `contracts`: grava os tipos TypeScript gerados (`contracts.ts` e `routes.ts`, ADR 0016).
+
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+use rors_contract::{CONTRACTS, ContractError, RouteSpec, contracts_ts, routes_ts};
+
+use crate::app::{App, Cli};
+
+/// Os arquivos gerados para o frontend: nome do arquivo e conteúdo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeScriptFile {
+    /// Nome do arquivo dentro de `frontend.generated_dir` (`contracts.ts`, `routes.ts`).
+    pub name: &'static str,
+    /// Conteúdo gerado.
+    pub content: String,
+}
+
+impl App {
+    /// Os tipos TypeScript da aplicação: `contracts.ts` (todo `#[derive(Contract)]` do
+    /// binário) e `routes.ts` (toda action, pelo nome).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-CONTRACT-001` (nomes TypeScript repetidos) ou `RORS-CONTRACT-002` (nomes de
+    /// rotas incompatíveis).
+    pub fn typescript(&self) -> Result<Vec<TypeScriptFile>, ContractError> {
+        let infos = self.routes().infos();
+        let routes: Vec<RouteSpec<'_>> =
+            infos.iter().map(|r| RouteSpec { name: r.name, method: r.method.as_str(), path: r.path }).collect();
+        Ok(vec![
+            TypeScriptFile { name: "contracts.ts", content: contracts_ts(&CONTRACTS)? },
+            TypeScriptFile { name: "routes.ts", content: routes_ts(&routes)? },
+        ])
+    }
+}
+
+/// `frontend.generated_dir` dentro da raiz do projeto.
+fn generated_dir(root: &Path, dir: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(dir);
+    if dir.trim().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!(
+            "[RORS-CONTRACT-004] `frontend.generated_dir = \"{dir}\"` precisa ser uma pasta relativa à raiz do projeto, sem `.` nem `..`"
+        ));
+    }
+    let dir = root.join(rel);
+    // Um link simbólico (na pasta ou num ancestral dentro da raiz) não pode levar a gravação
+    // para fora do projeto.
+    if let (Ok(real_root), Some(existing)) = (root.canonicalize(), dir.ancestors().find(|p| p.exists()))
+        && existing.canonicalize().map_or(true, |real| !real.starts_with(&real_root))
+    {
+        return Err(format!(
+            "[RORS-CONTRACT-004] `frontend.generated_dir = \"{dir_setting}\"` aponta para fora da raiz do projeto (link simbólico)",
+            dir_setting = rel.display()
+        ));
+    }
+    Ok(dir)
+}
+
+/// O conteúdo de um arquivo, com `\r\n` como `\n`: um checkout no Windows com `autocrlf` não
+/// deixa os arquivos "desatualizados".
+fn read_normalized(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(|s| s.replace("\r\n", "\n"))
+}
+
+pub(crate) async fn run_contracts(app: &App, cli: &Cli) -> ExitCode {
+    let config = app.ctx().config();
+    let dir_setting = config.framework().frontend.generated_dir.clone();
+    let outcome = match (app.typescript(), generated_dir(config.root(), &dir_setting)) {
+        (Err(e), _) => Err(e.to_string()),
+        (_, Err(e)) => Err(e),
+        (Ok(files), Ok(dir)) => {
+            let check = cli.check;
+            tokio::task::spawn_blocking(move || sync_files(&dir, &files, check))
+                .await
+                .unwrap_or_else(|_| Err("[RORS-CONTRACT-004] gravação interrompida".into()))
+        }
+    };
+    if cli.json {
+        let report = serde_json::json!({
+            "command": "contracts",
+            "dir": dir_setting,
+            "status": outcome.as_ref().map_or("error", |s| s.as_str()),
+            "error": outcome.as_ref().err(),
+        });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        return if outcome.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    match outcome {
+        Ok(status) => {
+            let msg = match status.as_str() {
+                "written" => "gravados",
+                "unchanged" => "já estavam em dia",
+                _ => "em dia com o código",
+            };
+            println!("✔ contracts.ts e routes.ts em {dir_setting} {msg}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("✗ {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Grava (ou, com `check`, só confere) os arquivos; devolve `written`, `unchanged` ou `up_to_date`.
+fn sync_files(dir: &Path, files: &[TypeScriptFile], check: bool) -> Result<String, String> {
+    let stale: Vec<&TypeScriptFile> =
+        files.iter().filter(|f| read_normalized(&dir.join(f.name)).as_deref() != Some(f.content.as_str())).collect();
+    if check {
+        if stale.is_empty() {
+            return Ok("up_to_date".into());
+        }
+        let names: Vec<_> = stale.iter().map(|f| f.name).collect();
+        return Err(format!(
+            "[RORS-CONTRACT-003] {} desatualizado(s) ou ausente(s) em `{}`; rode `rors contracts` e versione os arquivos",
+            names.join(" e "),
+            dir.display()
+        ));
+    }
+    if stale.is_empty() {
+        return Ok("unchanged".into());
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("[RORS-CONTRACT-004] não foi possível criar `{}`: {e}", dir.display()))?;
+    for file in stale {
+        let path = dir.join(file.name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "[RORS-CONTRACT-004] `{}` é um link simbólico; apague-o para que o arquivo seja gerado",
+                path.display()
+            ));
+        }
+        // Arquivo temporário + `rename`: o Vite nunca lê um arquivo pela metade.
+        let tmp = dir.join(format!(".{}.tmp", file.name));
+        std::fs::write(&tmp, &file.content).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
+            // Limpeza de melhor esforço: o erro que importa é o da gravação.
+            let _ = std::fs::remove_file(&tmp);
+            format!("[RORS-CONTRACT-004] não foi possível gravar `{}`: {e}", path.display())
+        })?;
+    }
+    Ok("written".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_dir_stays_inside_the_project() {
+        let root = Path::new("/projeto");
+        assert_eq!(generated_dir(root, "web/src/generated").unwrap(), Path::new("/projeto/web/src/generated"));
+        for bad in ["", "/tmp", "../fora", "./web", "a/../../b"] {
+            assert!(generated_dir(root, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn files_are_written_then_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("gen");
+        let files = [TypeScriptFile { name: "routes.ts", content: "x".into() }];
+        assert!(sync_files(&out, &files, true).unwrap_err().contains("RORS-CONTRACT-003"));
+        assert_eq!(sync_files(&out, &files, false).unwrap(), "written");
+        assert_eq!(sync_files(&out, &files, false).unwrap(), "unchanged");
+        assert_eq!(sync_files(&out, &files, true).unwrap(), "up_to_date");
+        assert!(!out.join(".routes.ts.tmp").exists());
+        // CRLF de um checkout no Windows não conta como diferença.
+        std::fs::write(out.join("routes.ts"), "a\r\nb\r\n").unwrap();
+        let crlf = [TypeScriptFile { name: "routes.ts", content: "a\nb\n".into() }];
+        assert_eq!(sync_files(&out, &crlf, true).unwrap(), "up_to_date");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_cannot_send_the_files_outside_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("web/src")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("web/src/generated")).unwrap();
+        assert!(generated_dir(root.path(), "web/src/generated").unwrap_err().contains("fora da raiz"));
+
+        let dir = root.path().join("gen");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("alvo.ts"), dir.join("routes.ts")).unwrap();
+        let files = [TypeScriptFile { name: "routes.ts", content: "x".into() }];
+        assert!(sync_files(&dir, &files, false).unwrap_err().contains("link simbólico"));
+        assert!(!outside.path().join("alvo.ts").exists());
+    }
+}

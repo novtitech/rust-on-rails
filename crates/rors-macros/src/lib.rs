@@ -3,6 +3,7 @@
 //! O código gerado referencia apenas `::rors::__private`, nunca crates internos diretamente,
 //! para que o usuário dependa só da crate fachada `rors`.
 
+mod contract;
 mod record;
 mod schema;
 mod sql;
@@ -303,6 +304,27 @@ pub fn derive_changeset(input: TokenStream) -> TokenStream {
 pub fn derive_row(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     record::expand_row(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Tipo com declaração TypeScript em `contracts.ts` (ADR 0016), como o serde o escreve em JSON.
+///
+/// Respeita `#[serde(rename, rename_all, skip, skip_serializing, skip_serializing_if)]`;
+/// `#[contract(rename = "Nome")]` muda o nome em TypeScript. Structs, newtypes, tuplas e enums
+/// sem dados (união de textos) são aceitos; genéricos, `flatten` e enums com dados ainda não
+/// (`RORS-CONTRACT-005`). Os `///` viram JSDoc.
+///
+/// ```ignore
+/// #[derive(Serialize, Contract)]
+/// pub struct ProductCard {
+///     pub id: Id<Product>,
+///     pub name: String,
+///     pub price_cents: i64,
+/// }
+/// ```
+#[proc_macro_derive(Contract, attributes(contract))]
+pub fn derive_contract(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    contract::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Schema do banco, como gerado em `db/schema.rs` por `db migrate` (ADR 0008).

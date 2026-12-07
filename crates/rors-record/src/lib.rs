@@ -28,6 +28,7 @@
 #[cfg(not(any(feature = "sqlite", feature = "postgres")))]
 compile_error!("rors-record precisa de ao menos um dialeto: ative a feature `sqlite` ou `postgres`");
 
+mod contract;
 mod db;
 mod error;
 pub mod migration;
