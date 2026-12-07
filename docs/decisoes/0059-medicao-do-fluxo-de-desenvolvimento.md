@@ -99,6 +99,17 @@ Como ler esses números:
   - Mudar o perfil gerado tira informação do depurador e fica para uma decisão própria.
 - **Situação do critério.** Ele está cumprido para um projeto de cerca de 1 800 linhas e não para um de cerca de 5 000. O "projeto médio" do docs/13 continua sem definição numérica, e esta medição não o declara cumprido.
 
+### Depois do ADR 0060
+
+A causa do reinício lento com 30 Records era o maquinário genérico do Axum instanciado uma vez por action. O ADR 0060 o instancia uma vez só. Com a pasta de compilação reaproveitada:
+
+- 10 Records: reinício com mediana de 2,26 s (antes 3,07 s) e CRUD em 11,60 s;
+- 30 Records: reinício com mediana de 3,72 s (antes 6,17 s) e `db setup` em 10,67 s (antes 22,79 s).
+
+Com a compilação do zero e 10 Records, o CRUD levou de 49 a 59 s em duas execuções. Elas rodaram com a máquina carregada por outros processos (carga média de 7 a 9 em 6 núcleos), e o tempo é quase todo a compilação das dependências, que o ADR 0060 não muda.
+
+O critério de reinício passa a valer até 30 Records (cerca de 5 100 linhas). O "projeto médio" continua sem definição numérica no docs/13.
+
 ## Alternativas consideradas
 
 | Alternativa | Por que não |
@@ -118,7 +129,7 @@ Como ler esses números:
   - os números variam com a máquina, o disco e a carga;
   - a compilação "do zero" não inclui o download dos crates.
 - **Fora deste incremento:**
-  - reduzir o reinício em projetos maiores (perfil de depuração gerado, varredura mais curta, hot-patch do docs/03 §3.7);
+  - reduzir mais o reinício em projetos maiores (perfil de depuração gerado, varredura mais curta, hot-patch do docs/03 §3.7). O ADR 0060 já tirou o maior custo;
   - definir o "projeto médio" em números no docs/13;
   - medir o fluxo com o `npm install` e o Vite.
 - **Migração e compatibilidade:** subcomando novo num crate sem publicação; nenhuma API muda.
