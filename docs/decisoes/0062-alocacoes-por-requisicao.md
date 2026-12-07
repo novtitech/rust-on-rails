@@ -57,7 +57,40 @@ O perfil (`--profile`) mostra de onde vêm as cerca de 56 alocações:
 - a rota com o tipo apagado (ADR 0060) e o `Router::layer` põem a requisição em caixas de `BoxCloneSyncService`;
 - o request id (o UUID em `String` e o `RequestId` nas extensões), a sessão (`Session` e `Handle` em `Arc`) e o nonce da CSP alocam o próprio estado. O span do `TraceLayer` não aloca nesta medição, porque não há assinante do `tracing`.
 
-A meta O4 continua longe. Este ADR só a torna mensurável. Reduzir as alocações fica para os próximos incrementos, cada um com o teto mais baixo.
+A meta O4 continua longe. Este ADR a torna mensurável, e cada redução baixa o teto no mesmo PR.
+
+### Primeira redução
+
+Mesma máquina, `release`:
+
+```text
+rors-bench-allocs 0.4.0 · release · 1000 requisições por caso, regime estável
+
+PILHA        ROTA    ALOCAÇÕES/REQ      BYTES/REQ
+axum         /ping           13.00           1283
+rors         /ping           47.00          20213
+rors-minimo  /ping           38.00          16407
+axum         /json           15.00           1436
+rors         /json           49.00          20366
+rors-minimo  /json           40.00          16560
+
+alocações da pilha padrão em /ping: +34.00 por requisição em relação ao Axum puro
+alocações da pilha padrão em /json: +34.00 por requisição em relação ao Axum puro
+```
+
+De cerca de 56 para 34 alocações por requisição acima do Axum puro, com o teto do teste em 34:
+
+- **Camadas sem `from_fn`** (14 a menos). A pilha padrão usa um adaptador próprio, `MiddlewareLayer`, em `rors_web::middleware`. A camada recebe um `Next<S>` com o serviço interno no tipo concreto, sem caixa, e o `Next::run` confere a prontidão do serviço e o chama sem pôr o futuro numa caixa. Sobra uma alocação por camada: a do futuro da própria camada. O `from_fn` do Axum fazia três.
+- **Limitador com uma regra só,** o caso padrão: a chave do IP é escrita num buffer na pilha, e as listas do caso com várias regras não são montadas.
+- **Métricas:** a rota vem do `MatchedPath`, que é clonado sem copiar o texto, e a série existente é achada por uma rota já guardada, sem montar um `Arc<str>` novo a cada requisição.
+- **Sessão:** reconhecer uma página pelo `Content-Type` não copia mais o cabeçalho para minúsculas.
+
+Os bytes por requisição subiram de cerca de 13 para 20 KB. O futuro de cada camada agora guarda o serviço interno no próprio tipo, em vez de ponteiros para caixas. No `rors-bench` de tempo, o overhead da pilha padrão ficou entre 4,94 e 5,19 µs em três execuções. Antes da mudança, na mesma sessão, foram de 5,33 a 5,75 µs em duas execuções. A máquina estava carregada por outros processos (carga média de 4 a 9), e essa diferença fica perto do ruído.
+
+O que sobra, pelo perfil:
+
+- do Axum: o roteador de fora e o de cada rota (as caixas da `Route`), as extensões que ele insere (`MatchedPath`, `OriginalUri`, `UrlParams`) e a conversão dos corpos;
+- do RoRs: o request id (o UUID em `String`, o `RequestId` nas extensões e o cabeçalho), a sessão (`Session` e `Handle`), o nonce e a CSP, a chave do limitador e uma caixa por camada.
 
 ## Alternativas consideradas
 
@@ -76,5 +109,5 @@ A meta O4 continua longe. Este ADR só a torna mensurável. Reduzir as alocaçõ
 - **Negativas e riscos:**
   - dependência nova, o `dhat` (MIT ou Apache-2.0, de Nicholas Nethercote), só no crate sem publicação. Ela traz cerca de 30 crates, quase todos já no grafo, entre eles `backtrace` e `parking_lot`. Nenhum crate publicado do RoRs depende dele;
   - a contagem inclui o que o Axum e o `http` alocam dentro da pilha do RoRs, por exemplo as extensões da requisição. O `overhead_allocs` mede a pilha inteira, não só o código do RoRs.
-- **Fora deste incremento:** reduzir as alocações (camadas próprias no lugar de `from_fn`, request id sem `String`, sessão preguiçosa).
+- **Fora deste incremento:** o que sobra pelo perfil (request id sem `String`, sessão preguiçosa, menos caixas no roteamento). Zerar as alocações da pilha padrão exigiria trocar o roteador e as extensões do Axum, e a meta O4 precisa dizer até onde ir.
 - **Migração e compatibilidade:** binário novo num crate sem publicação. O `rors-bench` não muda.
