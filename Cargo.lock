@@ -1651,6 +1651,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rors-bench"
+version = "0.4.0"
+dependencies = [
+ "rors",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "rors-cli"
 version = "0.4.0"
 dependencies = [

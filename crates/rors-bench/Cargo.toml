@@ -1,0 +1,21 @@
+[package]
+name = "rors-bench"
+description = "Benchmark do overhead do Rust on Rails em relação ao Axum puro (ADR 0056)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "rors-bench"
+path = "src/main.rs"
+
+[dependencies]
+rors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true
