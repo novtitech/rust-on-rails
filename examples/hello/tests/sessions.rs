@@ -401,7 +401,11 @@ async fn the_first_session_after_boot_purges_in_the_background() {
     fresh.created_at = now();
     fresh.last_seen_at = now();
     store.create("nova", &fresh).await.expect("grava");
-    for _ in 0..200 {
+    // Prazo folgado: a limpeza roda numa task, e com a suíte inteira em paralelo ela pode
+    // demorar mais que 2 s para ganhar a vez. O caminho de sucesso volta na primeira leitura
+    // que vê a linha apagada.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         if stored(&app, "velha").await == 0 {
             return;
         }
