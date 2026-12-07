@@ -578,6 +578,45 @@ mod https {
     }
 
     #[tokio::test]
+    async fn an_acme_app_without_a_certificate_yet_does_not_stop_the_others() {
+        let dir = private_dir();
+        let c = certs(dir.path());
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        let d = dir.path().display();
+        let text = format!(
+            "{}\n[acme]\ncontact = \"mailto:ops@exemplo.com\"\nterms_of_service_agreed = true\ndir = \"{d}/acme\"\n\
+             [[apps]]\nname = \"blog\"\nhosts = [\"blog.test\"]\nupstream = \"{blue}\"\nacme = true\n",
+            tls_config(dir.path(), blue, "", "loja")
+        );
+        let cfg = ProxyConfig::parse(&text).unwrap();
+        rors_proxy::check_tls(&cfg).expect("o `check` aceita o app ACME sem certificado");
+        let (_, https, proxy) = start_tls(&cfg).await;
+        let connector = client(&[c.loja.clone(), c.admin.clone()], None);
+        let (res, _) = request(&connector, https, "loja.test", "loja.test", "/who").await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+        assert!(
+            request(&connector, https, "blog.test", "blog.test", "/who").await.is_err(),
+            "sem certificado emitido, o handshake do blog falha"
+        );
+        proxy.stop().await;
+
+        // Arquivos ACME que não servem (um host acrescentado ao app, ou uma queda entre a gravação
+        // da chave e a do certificado) também não impedem o início: o emissor os refaz.
+        let blog = dir.path().join("acme/blog");
+        std::fs::create_dir_all(&blog).unwrap();
+        for (cert, key) in [("loja.pem", "loja.key"), ("admin.pem", "loja.key")] {
+            std::fs::copy(dir.path().join(cert), blog.join("cert.pem")).unwrap();
+            std::fs::copy(dir.path().join(key), blog.join("key.pem")).unwrap();
+            rors_proxy::check_tls(&cfg).unwrap_or_else(|e| panic!("{cert} + {key}: {e}"));
+            let (_, https, proxy) = start_tls(&cfg).await;
+            let (res, _) = request(&connector, https, "loja.test", "loja.test", "/who").await.unwrap();
+            assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+            assert!(request(&connector, https, "blog.test", "blog.test", "/who").await.is_err());
+            proxy.stop().await;
+        }
+    }
+
+    #[tokio::test]
     async fn plain_http_has_no_certificates_to_reload() {
         let dir = private_dir();
         let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;

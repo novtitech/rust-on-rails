@@ -8,6 +8,8 @@
 //!
 //! O socket de controle é Unix: o proxy roda em Linux.
 
+#[cfg(unix)]
+mod acme;
 pub mod config;
 #[cfg(unix)]
 pub mod control;

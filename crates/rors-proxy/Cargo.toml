@@ -17,6 +17,7 @@ clap.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+instant-acme.workspace = true
 rors-core.workspace = true
 # HTTPS no proxy (ADR 0041): aws-lc-rs tem o X25519MLKEM768.
 rustls.workspace = true
@@ -28,9 +29,13 @@ tokio-rustls.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
 
 [dev-dependencies]
-rcgen.workspace = true
+base64.workspace = true
+# A autoridade falsa dos testes lê o CSR (`x509-parser`).
+rcgen = { workspace = true, features = ["x509-parser"] }
 tempfile.workspace = true
 
 [lints]

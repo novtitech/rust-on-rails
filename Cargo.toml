@@ -95,6 +95,14 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal
 toml = "0.9"
 # Contagem de alocações do `rors-bench-allocs` (ADR 0062); só no crate sem publicação.
 dhat = "0.3"
+# ACME no rors-proxy (ADR 0064): cliente do autor do rustls, com aws-lc-rs e CSR pelo rcgen; o HTTP é o do proxy.
+instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-rs", "rcgen"] }
+# Vencimento e nomes do certificado emitido por ACME (ADR 0064).
+x509-parser = { version = "0.18", default-features = false }
+# Raízes públicas para falar com a autoridade ACME (já no grafo pelo lettre).
+webpki-roots = "1"
+# Testes do ACME do rors-proxy: lê o payload JWS na autoridade falsa (já no grafo pelo instant-acme).
+base64 = "0.22"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "catch-panic", "fs"] }
 tracing = "0.1"

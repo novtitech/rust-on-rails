@@ -57,15 +57,48 @@ fn sni_resolver(
         let Some(tls) = &app.tls else {
             return Err(format!("app `{}` sem certificado", app.name));
         };
-        check_key_access(&tls.key, config.server.control.parent()).map_err(|e| format!("app `{}`: {e}", app.name))?;
-        let key = certified_key(&tls.cert, &tls.key, provider).map_err(|e| format!("app `{}`: {e}", app.name))?;
-        for host in &app.hosts {
-            resolver.add(host, key.clone()).map_err(|e| {
-                format!("app `{}`: o certificado {} não cobre o host `{host}` ({e})", app.name, tls.cert.display())
-            })?;
+        // Um app ACME ainda sem certificado emitido fica fora até a emissão: o handshake dos
+        // hosts dele falha, e os demais apps sobem normalmente (ADR 0064).
+        if app.acme && !tls.cert.exists() && !tls.key.exists() {
+            tracing::info!(app = %app.name, "certificado ACME ainda não emitido");
+            continue;
+        }
+        let loaded = app_hosts(app, tls, config, provider);
+        let hosts = match loaded {
+            Ok(hosts) => hosts,
+            // Arquivos ACME que não servem (um host acrescentado ao app, uma queda entre a
+            // gravação da chave e a do certificado) deixam o app fora até o emissor refazê-los.
+            // Recusar o início pararia também o emissor, e nada os consertaria.
+            Err(error) if app.acme => {
+                tracing::warn!(app = %app.name, %error, "certificado ACME inutilizável; o app fica sem HTTPS até a nova emissão");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        for (host, key) in hosts {
+            resolver.add(&host, key).map_err(|e| format!("app `{}`: host `{host}`: {e}", app.name))?;
         }
     }
     Ok(resolver)
+}
+
+/// O certificado de um app para cada um dos seus hosts, conferido antes de entrar no conjunto:
+/// um app que falha não deixa hosts pela metade.
+fn app_hosts(
+    app: &crate::config::App,
+    tls: &crate::config::AppTls,
+    config: &ProxyConfig,
+    provider: &rustls::crypto::CryptoProvider,
+) -> Result<Vec<(String, CertifiedKey)>, String> {
+    check_key_access(&tls.key, config.server.control.parent()).map_err(|e| format!("app `{}`: {e}", app.name))?;
+    let key = certified_key(&tls.cert, &tls.key, provider).map_err(|e| format!("app `{}`: {e}", app.name))?;
+    let mut scratch = ResolvesServerCertUsingSni::new();
+    for host in &app.hosts {
+        scratch.add(host, key.clone()).map_err(|e| {
+            format!("app `{}`: o certificado {} não cobre o host `{host}` ({e})", app.name, tls.cert.display())
+        })?;
+    }
+    Ok(app.hosts.iter().map(|host| (host.clone(), key.clone())).collect())
 }
 
 /// O conjunto de certificados em uso, trocado inteiro na recarga.
@@ -105,7 +138,11 @@ impl CertReloader {
     }
 }
 
-fn certified_key(cert: &Path, key: &Path, provider: &rustls::crypto::CryptoProvider) -> Result<CertifiedKey, String> {
+pub(crate) fn certified_key(
+    cert: &Path,
+    key: &Path,
+    provider: &rustls::crypto::CryptoProvider,
+) -> Result<CertifiedKey, String> {
     let chain = CertificateDer::pem_file_iter(cert)
         .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
         .map_err(|_| format!("não foi possível ler a cadeia PEM de {}", cert.display()))?;

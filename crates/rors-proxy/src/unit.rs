@@ -24,7 +24,8 @@ const UNIT: &str = r"# Gerado por `rors-proxy unit` (rors-proxy __VERSION__).
 #
 # O socket de controle fica em /run/rors-proxy (RuntimeDirectory, 0750): só o proxy e o grupo
 # rors-proxy chegam nele, e quem está no grupo troca o tráfego dos apps. O estado das trocas fica
-# em /var/lib/rors-proxy (StateDirectory).
+# em /var/lib/rors-proxy (StateDirectory); com [acme], a conta e os certificados emitidos ficam em
+# /var/lib/rors-proxy/acme, só do proxy.
 
 [Unit]
 Description=rors-proxy (proxy reverso do Rust on Rails)

@@ -195,6 +195,8 @@ catalog! {
         "Confira se a pasta de `server.state` existe e se o usuário do proxy pode gravar nela.";
     "RORS-PROXY-005", "docs/11-deploy.md", "Não foi possível falar com o `rors-proxy` pelo socket de controle.",
         "Confira se o `rors-proxy run` está rodando, se `--socket` aponta para `server.control` e se o seu usuário está no grupo dono do socket.";
+    "RORS-PROXY-006", "docs/11-deploy.md", "A emissão ou a renovação ACME de um app falhou; o certificado em uso continua, e a nova tentativa espera `acme.check_interval`, o dobro a cada falha seguida (até 24 h).",
+        "Veja o motivo no log (`journalctl -u rors-proxy`): o DNS de cada host precisa apontar para este servidor, a porta 80 precisa chegar ao proxy e o `acme.directory` precisa responder. `systemctl restart rors-proxy` tenta de novo na hora.";
     "RORS-SEC-002", "docs/09-seguranca.md", "Requisição que muda estado vinda de outra origem foi recusada pela proteção contra CSRF (`403`).",
         "Se a origem é sua, acrescente-a em `security.csrf.trusted_origins` (`https://host[:porta]`). Webhooks e callbacks entre servidores podem ser isentos em `[[security.csrf.skip]]`, com `path` e `reason`.";
     "RORS-SEC-003", "docs/17-configuracao-e-modularidade.md", "Proteção de segurança desligada fora de `development` e `test` sem motivo registrado em arquivo; a aplicação não sobe.",

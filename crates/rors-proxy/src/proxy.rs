@@ -73,6 +73,8 @@ pub(crate) struct AppRuntime {
     pub name: String,
     pub hosts: Vec<String>,
     pub ready_path: String,
+    /// Certificado por ACME: o HTTP responde os desafios dos hosts deste app.
+    acme: bool,
     active: RwLock<SocketAddr>,
     in_flight: AtomicU64,
     requests: AtomicU64,
@@ -106,6 +108,8 @@ pub(crate) struct Shared {
     state_path: PathBuf,
     /// Uma troca por vez: o estado gravado é sempre o de uma troca inteira.
     switching: tokio::sync::Mutex<()>,
+    /// Desafios ACME HTTP-01 pendentes (ADR 0064).
+    pub(crate) challenges: Arc<crate::acme::Challenges>,
 }
 
 /// Recusa de um `switch`.
@@ -161,6 +165,7 @@ impl Shared {
                     name: app.name.clone(),
                     hosts: app.hosts.clone(),
                     ready_path: app.ready_path.clone(),
+                    acme: app.acme,
                     active: RwLock::new(active),
                     in_flight: AtomicU64::new(0),
                     requests: AtomicU64::new(0),
@@ -174,6 +179,7 @@ impl Shared {
             upstream_timeout: config.server.upstream_timeout.as_duration(),
             state_path: config.server.state.clone(),
             switching: tokio::sync::Mutex::new(()),
+            challenges: Arc::default(),
         }
     }
 
@@ -252,6 +258,21 @@ impl Shared {
         let Some((index, app)) = self.by_host.get(&host).and_then(|i| Some((*i, self.apps.get(*i)?))) else {
             return text(StatusCode::NOT_FOUND, "rors-proxy: host desconhecido\n");
         };
+        // O desafio HTTP-01 chega pelo HTTP, antes do redirecionamento, e só para os hosts de um
+        // app ACME. O token não pendente recebe `404`, sem passar para a aplicação.
+        if let (true, Proto::Http { .. }, Some(token)) =
+            (app.acme, proto, req.uri().path().strip_prefix(crate::acme::CHALLENGE_PREFIX))
+        {
+            return match self.challenges.answer(&host, token).filter(|_| crate::acme::valid_token(token)) {
+                Some(answer) => {
+                    let mut res = Response::new(Full::new(Bytes::from(answer)).map_err(|never| match never {}).boxed());
+                    res.headers_mut()
+                        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+                    res
+                }
+                None => text(StatusCode::NOT_FOUND, "rors-proxy: desafio ACME desconhecido\n"),
+            };
+        }
         match proto {
             Proto::Http { redirect_to: Some(port) } => return redirect_to_https(&host, port, req.uri()),
             // O certificado foi escolhido pelo SNI: um `Host` de outro app na mesma conexão
@@ -569,6 +590,8 @@ pub struct Proxy {
     http: TcpListener,
     https: Option<Https>,
     cert_reloader: Option<crate::tls::CertReloader>,
+    /// Emissão e renovação ACME, se algum app tem `acme = true`.
+    issuer: Option<crate::acme::Issuer>,
     redirect_http: bool,
     handshake_timeout: Duration,
     control: UnixListener,
@@ -607,8 +630,11 @@ impl Proxy {
         let (control, control_id) = crate::control::bind(&control_path)
             .map_err(|reason| ProxyError::Control { path: control_path.display().to_string(), reason })?;
         let state = state::load(&config.server.state);
+        let shared = Arc::new(Shared::new(config, &state));
+        let issuer = crate::acme::Issuer::new(config, Arc::clone(&shared.challenges), cert_reloader.clone());
         Ok(Self {
-            shared: Arc::new(Shared::new(config, &state)),
+            shared,
+            issuer,
             http,
             https,
             cert_reloader,
@@ -674,6 +700,7 @@ impl Proxy {
         });
         warn_if_fd_limit_is_low(self.max_connections).await;
         let control = tokio::spawn(crate::control::serve(self.control, Arc::clone(&self.shared)));
+        let issuer = self.issuer.map(|issuer| tokio::spawn(issuer.run()));
         let (https, acceptor) = match self.https {
             Some(Https { listener, acceptor }) => (Some(listener), Some(acceptor)),
             None => (None, None),
@@ -699,6 +726,9 @@ impl Proxy {
             tracing::warn!("requisições ainda em andamento depois de `server.drain_timeout`");
         }
         control.abort();
+        if let Some(issuer) = issuer {
+            issuer.abort();
+        }
         self.control_id.remove_if_ours(&self.control_path);
     }
 }

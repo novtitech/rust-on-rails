@@ -102,6 +102,48 @@ pub struct AppSection {
     /// Chave privada PEM do certificado (caminho absoluto).
     #[serde(default)]
     pub tls_key: Option<PathBuf>,
+    /// Certificado emitido e renovado pelo proxy por ACME (`[acme]`), no lugar de `tls_cert` e
+    /// `tls_key` (ADR 0064).
+    #[serde(default)]
+    pub acme: bool,
+}
+
+/// Diretório ACME padrão (Let's Encrypt, produção).
+pub const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
+
+/// `[acme]` do `proxy.toml`: emissão e renovação dos certificados dos apps com `acme = true`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AcmeSection {
+    /// URL HTTPS do diretório ACME da autoridade certificadora.
+    pub directory: String,
+    /// Contato da conta na autoridade (`mailto:ops@exemplo.com`).
+    pub contact: String,
+    /// Os termos de uso da autoridade foram lidos e aceitos. Obrigatório: `true`.
+    pub terms_of_service_agreed: bool,
+    /// Pasta da conta e dos certificados emitidos (absoluta, só do proxy).
+    pub dir: PathBuf,
+    /// Renova quando falta menos que isto para o certificado vencer.
+    pub renew_before: HumanDuration,
+    /// Intervalo entre as conferências de vencimento (e as novas tentativas depois de um erro).
+    pub check_interval: HumanDuration,
+    /// Raízes PEM de uma autoridade privada (step-ca, por exemplo). Sem elas, valem as raízes
+    /// públicas embutidas (`webpki-roots`).
+    pub ca_roots: Option<PathBuf>,
+}
+
+impl Default for AcmeSection {
+    fn default() -> Self {
+        Self {
+            directory: LETS_ENCRYPT.into(),
+            contact: String::new(),
+            terms_of_service_agreed: false,
+            dir: PathBuf::from("/var/lib/rors-proxy/acme"),
+            renew_before: HumanDuration::from_secs(30 * 86_400),
+            check_interval: HumanDuration::from_secs(12 * 3_600),
+            ca_roots: None,
+        }
+    }
 }
 
 fn default_ready_path() -> String {
@@ -115,6 +157,8 @@ struct RawConfig {
     server: ServerSection,
     #[serde(default)]
     apps: Vec<AppSection>,
+    #[serde(default)]
+    acme: Option<AcmeSection>,
 }
 
 /// Configuração validada.
@@ -125,6 +169,8 @@ pub struct ProxyConfig {
     /// Endereço HTTPS, se `server.https` foi definido.
     pub https: Option<SocketAddr>,
     pub apps: Vec<App>,
+    /// `[acme]` validado, se declarado.
+    pub acme: Option<AcmeSection>,
 }
 
 /// Certificado e chave de um app.
@@ -141,7 +187,10 @@ pub struct App {
     pub hosts: Vec<String>,
     pub upstream: SocketAddr,
     pub ready_path: String,
+    /// Com `acme`, os arquivos ficam em `<acme.dir>/<app>/` e podem ainda não existir.
     pub tls: Option<AppTls>,
+    /// Certificado emitido pelo proxy por ACME.
+    pub acme: bool,
 }
 
 impl ProxyConfig {
@@ -195,6 +244,7 @@ impl ProxyConfig {
         if raw.apps.is_empty() {
             return Err(invalid("nenhum app: declare pelo menos um `[[apps]]` com `name`, `hosts` e `upstream`"));
         }
+        let acme = raw.acme.map(|a| check_acme(a, https.is_some())).transpose()?;
         let mut names = HashMap::new();
         let mut hosts: HashMap<String, String> = HashMap::new();
         let mut apps = Vec::with_capacity(raw.apps.len());
@@ -234,10 +284,41 @@ impl ProxyConfig {
                 }
                 normalized.push(h);
             }
-            let tls = app_tls(&app.name, app.tls_cert, app.tls_key, https.is_some())?;
-            apps.push(App { name: app.name, hosts: normalized, upstream, ready_path: app.ready_path, tls });
+            let tls = if app.acme {
+                let dir = acme.as_ref().map(|a| a.dir.join(&app.name)).ok_or_else(|| {
+                    invalid(format!("app `{}` com `acme = true`, mas sem a seção `[acme]`", app.name))
+                })?;
+                if app.tls_cert.is_some() || app.tls_key.is_some() {
+                    return Err(invalid(format!(
+                        "app `{}`: use `acme = true` ou `tls_cert` e `tls_key`, não os dois",
+                        app.name
+                    )));
+                }
+                // Uma autoridade ACME só emite para nomes de domínio: um rótulo só (`intranet`)
+                // ou um IP escrito como nome falhariam em toda conferência.
+                if let Some(h) = normalized.iter().find(|h| {
+                    h.rsplit('.').next().is_none_or(|tld| tld.is_empty() || tld.bytes().all(|b| b.is_ascii_digit()))
+                        || !h.contains('.')
+                }) {
+                    return Err(invalid(format!(
+                        "app `{}`: com `acme = true`, o host `{h}` precisa ser um nome de domínio público (ex.: loja.exemplo.com)",
+                        app.name
+                    )));
+                }
+                Some(AppTls { cert: dir.join("cert.pem"), key: dir.join("key.pem") })
+            } else {
+                app_tls(&app.name, app.tls_cert, app.tls_key, https.is_some())?
+            };
+            apps.push(App {
+                name: app.name,
+                hosts: normalized,
+                upstream,
+                ready_path: app.ready_path,
+                tls,
+                acme: app.acme,
+            });
         }
-        Ok(Self { server, http, https, apps })
+        Ok(Self { server, http, https, apps, acme })
     }
 }
 
@@ -257,6 +338,44 @@ fn app_tls(app: &str, cert: Option<PathBuf>, key: Option<PathBuf>, https: bool) 
         }
         _ => Err(invalid(format!("app `{app}`: `tls_cert` e `tls_key` vão juntos"))),
     }
+}
+
+/// `[acme]` só com HTTPS, com os termos aceitos, contato `mailto:` e diretório em HTTPS.
+fn check_acme(acme: AcmeSection, https: bool) -> Result<AcmeSection, ConfigError> {
+    if !https {
+        return Err(invalid("`[acme]` exige `server.https`: o certificado emitido é servido no HTTPS"));
+    }
+    if !acme.terms_of_service_agreed {
+        return Err(invalid(
+            "`acme.terms_of_service_agreed` precisa ser `true`: leia os termos de uso da autoridade certificadora antes de pedir certificados",
+        ));
+    }
+    let email = acme.contact.strip_prefix("mailto:").unwrap_or_default();
+    let valid_email = email.len() <= 254
+        && email.split_once('@').is_some_and(|(user, domain)| !user.is_empty() && valid_host(domain))
+        && !email.chars().any(|c| c.is_control() || c.is_whitespace() || c == ',');
+    if !valid_email {
+        return Err(invalid(format!(
+            "`acme.contact = {:?}` precisa ser `mailto:` e um e-mail (ex.: \"mailto:ops@exemplo.com\")",
+            acme.contact
+        )));
+    }
+    let directory: hyper::Uri = acme
+        .directory
+        .parse()
+        .map_err(|_| invalid(format!("`acme.directory = {:?}` não é uma URL", acme.directory)))?;
+    if directory.scheme_str() != Some("https") || directory.host().is_none() {
+        return Err(invalid(format!("`acme.directory = {:?}` precisa ser uma URL `https://`", acme.directory)));
+    }
+    if !acme.dir.is_absolute() {
+        return Err(invalid("`acme.dir` precisa ser um caminho absoluto"));
+    }
+    if acme.ca_roots.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return Err(invalid("`acme.ca_roots` precisa ser um caminho absoluto"));
+    }
+    check_range("acme.renew_before", &acme.renew_before, 86_400, 60 * 86_400)?;
+    check_range("acme.check_interval", &acme.check_interval, 60, 86_400)?;
+    Ok(acme)
 }
 
 fn check_range(key: &str, value: &HumanDuration, min_secs: u64, max_secs: u64) -> Result<(), ConfigError> {
@@ -319,6 +438,59 @@ mod tests {
         assert_eq!(app.hosts, ["loja.exemplo.com"]);
         assert_eq!(app.upstream, "127.0.0.1:3000".parse().unwrap());
         assert_eq!(app.ready_path, "/ready");
+    }
+
+    const ACME_SERVER: &str = "[server]\nhttps = \"0.0.0.0:443\"\n";
+    const ACME_SECTION: &str = "[acme]\ncontact = \"mailto:ops@exemplo.com\"\nterms_of_service_agreed = true\n";
+    const ACME_APP: &str =
+        "[[apps]]\nname = \"loja\"\nhosts = [\"loja.exemplo.com\"]\nupstream = \"127.0.0.1:3000\"\nacme = true\n";
+
+    #[test]
+    fn an_acme_app_gets_its_files_under_the_acme_dir_and_safe_defaults() {
+        let cfg = ProxyConfig::parse(&format!("{ACME_SERVER}{ACME_SECTION}{ACME_APP}")).unwrap();
+        let acme = cfg.acme.as_ref().unwrap();
+        assert_eq!(acme.directory, LETS_ENCRYPT);
+        assert_eq!(acme.renew_before, HumanDuration::from_secs(30 * 86_400));
+        assert_eq!(acme.check_interval, HumanDuration::from_secs(12 * 3_600));
+        assert!(acme.ca_roots.is_none());
+        let app = &cfg.apps[0];
+        assert!(app.acme);
+        assert_eq!(
+            app.tls,
+            Some(AppTls {
+                cert: PathBuf::from("/var/lib/rors-proxy/acme/loja/cert.pem"),
+                key: PathBuf::from("/var/lib/rors-proxy/acme/loja/key.pem"),
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_acme_configs_are_refused_with_the_reason() {
+        let with = |section: &str| format!("{ACME_SERVER}[acme]\n{section}\n{ACME_APP}");
+        let ok = "contact = \"mailto:ops@exemplo.com\"\nterms_of_service_agreed = true\n";
+        let cases = [
+            (format!("{ACME_SECTION}{ACME_APP}"), "exige `server.https`"),
+            (with("contact = \"mailto:ops@exemplo.com\""), "terms_of_service_agreed"),
+            (with("contact = \"ops@exemplo.com\"\nterms_of_service_agreed = true"), "mailto:"),
+            (with("contact = \"mailto:ops@\"\nterms_of_service_agreed = true"), "mailto:"),
+            (with(&format!("{ok}directory = \"http://ca.test/dir\"")), "https://"),
+            (with(&format!("{ok}dir = \"acme\"")), "acme.dir"),
+            (with(&format!("{ok}ca_roots = \"roots.pem\"")), "acme.ca_roots"),
+            (with(&format!("{ok}renew_before = \"12h\"")), "acme.renew_before"),
+            (with(&format!("{ok}check_interval = \"2d\"")), "acme.check_interval"),
+            (with(&format!("{ok}extra = 1")), "extra"),
+            (format!("{ACME_SERVER}{ACME_APP}"), "sem a seção `[acme]`"),
+            (
+                format!("{ACME_SERVER}{ACME_SECTION}{ACME_APP}tls_cert = \"/c.pem\"\ntls_key = \"/k.pem\"\n"),
+                "não os dois",
+            ),
+            (format!("{ACME_SERVER}{ACME_SECTION}{}", ACME_APP.replace("loja.exemplo.com", "intranet")), "intranet"),
+            (format!("{ACME_SERVER}{ACME_SECTION}{}", ACME_APP.replace("loja.exemplo.com", "10.0.0.1")), "10.0.0.1"),
+        ];
+        for (text, reason) in cases {
+            let err = ProxyConfig::parse(&text).unwrap_err().to_string();
+            assert!(err.contains("RORS-PROXY-001") && err.contains(reason), "{reason}: {err}");
+        }
     }
 
     #[test]
