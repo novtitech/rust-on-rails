@@ -88,6 +88,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `rors contracts [--check] [--json]` (e `contracts` no binário da aplicação) grava ou confere os arquivos em `frontend.generated_dir` (padrão `web/src/generated`); `App::typescript()` devolve os arquivos sem gravar;
   - códigos novos `RORS-CONTRACT-001` a `RORS-CONTRACT-005`.
 
+- Marco M4.6, frontend no `rors new` ([ADR 0017](docs/decisoes/0017-frontend-no-rors-new.md)):
+  - o preset `fullstack` (padrão) cria `web/` com React 19, Vite 8, Tailwind 4, TypeScript estrito e `@inertiajs/react` 3 (`main.tsx` com o nonce da CSP, `pages/Home.tsx`, `contracts.ts` e `routes.ts` já gerados); a página inicial é uma `Page` com `HomeProps` (`Contract`);
+  - `rors.toml` com `[frontend] kind = "react"`; `frontend.dev_server` em `development` e `test`; `.gitignore` com `web/node_modules` e `public/build`; `.gitattributes` com `eol=lf` para os arquivos gerados; seção de frontend no `AGENTS.md`;
+  - `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; arquivos desatualizados são aviso) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é aviso, e falha com a variável `CI` definida) em projetos com `web/package.json`;
+  - skill `rors-page` embutida.
+  - `rors new` sem `--preset` passa a criar `web/`; para um projeto sem frontend, use `--preset api`.
+
 ### Incompatível
 
 - `[frontend]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`), inclusive `ssr` e `islands`, que ainda não existem.

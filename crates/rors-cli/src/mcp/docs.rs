@@ -60,6 +60,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0014-senhas-argon2id",
     "decisoes/0015-bridge-servidor",
     "decisoes/0016-contratos-typescript",
+    "decisoes/0017-frontend-no-rors-new",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

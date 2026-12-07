@@ -107,7 +107,7 @@ rors
 
 ### `rors new ecommerce`
 
-> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5).
+> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5). O preset `fullstack` (padrão) cria `web/` com React, Vite, Tailwind e `@inertiajs/react`; `--preset api` e `--preset minimal` não criam ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)). Com `web/package.json`, o `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; `web/src/generated` desatualizado é `warning`) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é `warning`, e `failed` com a variável `CI` definida). No CI, use também `rors contracts --check`, que falha.
 
 ```bash
 rors new ecommerce                                  # PostgreSQL + React + Bridge (padrão)
