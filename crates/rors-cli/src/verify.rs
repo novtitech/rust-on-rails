@@ -143,7 +143,7 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
 
     // Fronteiras entre fatias (ADR 0055): aviso aqui e falha no CI, como a autorização.
     if root.join("src/features").is_dir() {
-        let step = boundaries_step(root, in_ci());
+        let step = boundaries_step(root, in_ci(), &crate::boundaries::architecture(root));
         failed |= step.status == "failed";
         if !json {
             print_step(&step);
@@ -270,9 +270,18 @@ fn authz_step(root: &Path) -> Step {
 
 /// `boundaries`: `rors check boundaries` sem compilar. Violação é aviso, com a dica de rodar o
 /// comando; no CI, é falha.
-fn boundaries_step(root: &Path, ci: bool) -> Step {
+/// Fronteiras entre fatias: com violação, falha conforme `architecture.enforce_boundaries`
+/// (ADR 0057). Um `[architecture]` inválido conta como `true` e aparece no motivo.
+fn boundaries_step(root: &Path, ci: bool, arch: &(crate::boundaries::Architecture, Vec<String>)) -> Step {
+    use crate::boundaries::Enforce;
     let start = Instant::now();
-    let (status, reason) = match crate::boundaries::check(root) {
+    let (arch, warnings) = arch;
+    let fail = match arch.enforce {
+        Enforce::Always => true,
+        Enforce::InCi => ci,
+        Enforce::Never => false,
+    };
+    let (status, mut reason) = match crate::boundaries::check(root) {
         Ok(report) if report.violations.is_empty() => ("passed", None),
         Ok(report) => {
             let first = report
@@ -281,7 +290,7 @@ fn boundaries_step(root: &Path, ci: bool) -> Step {
                 .map(|v| format!(" (primeira: [{}] {}:{})", v.code, v.file, v.line))
                 .unwrap_or_default();
             (
-                if ci { "failed" } else { "warning" },
+                if fail { "failed" } else { "warning" },
                 Some(format!(
                     "{} violação(ões) das fronteiras entre fatias{first}: rode `rors check boundaries`",
                     report.violations.len()
@@ -290,6 +299,11 @@ fn boundaries_step(root: &Path, ci: bool) -> Step {
         }
         Err(e) => ("failed", Some(format!("{e:#}"))),
     };
+    if !warnings.is_empty() {
+        let joined = warnings.join("; ");
+        reason = Some(reason.map_or(joined.clone(), |r| format!("{r}; {joined}")));
+    }
+    let status = if status == "passed" && !warnings.is_empty() { "warning" } else { status };
     Step { name: "boundaries", status, seconds: rounded(start), reason, output: None }
 }
 
@@ -469,13 +483,28 @@ mod tests {
             std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
             std::fs::write(root.join(path), text).unwrap();
         }
-        let local = boundaries_step(root, false);
+        let step = |ci| boundaries_step(root, ci, &crate::boundaries::architecture(root));
+        let local = step(false);
         assert_eq!(local.status, "warning");
         let reason = local.reason.unwrap();
         assert!(reason.contains("RORS-ARCH-001") && reason.contains("rors check boundaries"), "{reason}");
-        assert_eq!(boundaries_step(root, true).status, "failed");
+        assert_eq!(step(true).status, "failed");
+
+        // `enforce_boundaries = true` falha também localmente; `false` só avisa, mesmo no CI.
+        std::fs::write(root.join("rors.toml"), "[architecture]\nenforce_boundaries = true\n").unwrap();
+        assert_eq!(step(false).status, "failed");
+        std::fs::write(root.join("rors.toml"), "[architecture]\nenforce_boundaries = false\n").unwrap();
+        assert_eq!(step(true).status, "warning");
+        // Valor inválido falha fechado e explica no motivo.
+        std::fs::write(root.join("rors.toml"), "[architecture]\nenforce_boundaries = \"sim\"\n").unwrap();
+        let invalid = step(false);
+        assert_eq!(invalid.status, "failed");
+        assert!(invalid.reason.unwrap().contains("RORS-ARCH-007"));
+
         std::fs::write(root.join("src/features/b/mod.rs"), "").unwrap();
-        assert_eq!(boundaries_step(root, true).status, "passed");
+        assert_eq!(step(true).status, "warning", "sem violações, a configuração inválida ainda é aviso");
+        std::fs::write(root.join("rors.toml"), "[architecture]\nenforce_boundaries = true\n").unwrap();
+        assert_eq!(step(true).status, "passed");
     }
 
     #[test]

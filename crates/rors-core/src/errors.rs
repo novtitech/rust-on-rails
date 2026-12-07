@@ -63,6 +63,8 @@ catalog! {
         "Use `[slice]` com `name`, `level`, `depends_on` e `public` (docs/02 §2.4).";
     "RORS-ARCH-006", "docs/02-analise-arquitetural.md", "Dependência cíclica entre fatias.",
         "Uma das fatias deve reagir a um evento da outra em vez de chamá-la, ou o código comum vai para `src/shared/`.";
+    "RORS-ARCH-007", "docs/06-estrutura-de-pastas.md", "`[architecture]` inválido no `rors.toml`: seção malformada, chave desconhecida, `enforce_boundaries` que não é booleano ou `default_slice_level` fora de 1 a 5.",
+        "Use `[architecture]` com `enforce_boundaries = true | false` e `default_slice_level = 1..5`. Enquanto o valor for inválido, as fronteiras são exigidas e o nível padrão é 1.";
     "RORS-AUTH-001", "docs/09-seguranca.md", "Parâmetros do Argon2id inválidos em `rors::auth::Passwords`.",
         "Ajuste `[security.password]` (`memory_kib`, `iterations`, `parallelism`, `max_concurrent`) para a faixa da mensagem; `rors config explain security.password.memory_kib` mostra o padrão.";
     "RORS-AUTH-002", "docs/09-seguranca.md", "Senha vazia ou longa demais (`422`).",

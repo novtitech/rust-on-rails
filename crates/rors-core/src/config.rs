@@ -1666,6 +1666,22 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "architecture.enforce_boundaries",
+        description: "Quando uma violação das fronteiras entre fatias (`rors check boundaries`, `RORS-ARCH-*`) falha o `rors verify`: `true` sempre, `false` nunca (só aviso, inclusive no CI). Sem a chave, aviso localmente e falha no CI. O `rors new` grava `true`. Lida só do `rors.toml`; valor inválido conta como `true` com aviso `RORS-ARCH-007`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "architecture.default_slice_level",
+        description: "`level` (1 a 5) do `slice.toml` criado por `rors generate slice`. Padrão 1. Lida só do `rors.toml`; valor inválido usa 1 com aviso `RORS-ARCH-007`.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "ai.permissions.default",
         description: "Perfil do `rors mcp`: `read` (padrão: consulta, verificação e geradores em simulação) ou `develop` (grava com geradores e migra o banco de desenvolvimento). Lida só do `rors.toml` (outras camadas são ignoradas com aviso). Valor inválido cai para `read` com aviso `RORS-AI-003`; `rors mcp --profile` só restringe.",
         kind: "string",

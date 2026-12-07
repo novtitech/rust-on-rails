@@ -278,6 +278,14 @@ pub fn slice(root: &Path, name: &str) -> Result<Vec<Change>> {
     let krate = crate_name(root)?;
     let mut changes = Vec::new();
     write_new(root, &format!("src/features/{name}/mod.rs"), &t::SLICE_MOD_RS.replace("__SLICE__", name), &mut changes)?;
+    // O nível vem de `architecture.default_slice_level`; um valor inválido usa 1 (ADR 0057).
+    let (arch, _) = crate::boundaries::architecture(root);
+    write_new(
+        root,
+        &format!("src/features/{name}/slice.toml"),
+        &t::SLICE_TOML.replace("__SLICE__", name).replace("__LEVEL__", &arch.default_slice_level.to_string()),
+        &mut changes,
+    )?;
     write_new(
         root,
         &format!("src/features/{name}/actions.rs"),
@@ -546,8 +554,19 @@ mod tests {
         let dir = tmp.path().join("loja");
         new_in(&dir);
 
+        // O nível do slice.toml vem de `architecture.default_slice_level`.
+        let rors_toml = fs::read_to_string(dir.join("rors.toml")).unwrap();
+        assert!(rors_toml.contains("[architecture]\nenforce_boundaries = true\n"), "{rors_toml}");
+        fs::write(
+            dir.join("rors.toml"),
+            rors_toml.replace("[architecture]\n", "[architecture]\ndefault_slice_level = 2\n"),
+        )
+        .unwrap();
         let changes = slice(&dir, "orders").unwrap();
-        assert_eq!(changes.len(), 4);
+        assert_eq!(changes.len(), 5);
+        let manifest = fs::read_to_string(dir.join("src/features/orders/slice.toml")).unwrap();
+        assert!(manifest.contains("[slice]\nname = \"orders\"\nlevel = 2\n"), "{manifest}");
+        assert!(crate::boundaries::check(&dir).unwrap().violations.is_empty(), "o slice.toml gerado é válido");
         let features = fs::read_to_string(dir.join("src/features/mod.rs")).unwrap();
         assert!(features.contains("pub mod home;") && features.contains("pub mod orders;"));
         let test = fs::read_to_string(dir.join("tests/orders.rs")).unwrap();

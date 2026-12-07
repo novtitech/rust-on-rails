@@ -100,6 +100,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0054-explain-action-e-model",
     "decisoes/0055-check-boundaries",
     "decisoes/0056-benchmark-de-overhead",
+    "decisoes/0057-architecture-e-slice-toml-gerado",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

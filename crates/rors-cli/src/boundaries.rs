@@ -9,7 +9,8 @@
 //! - `RORS-ARCH-003`: `domain.rs` (ou `domain/`) usa banco, web ou I/O;
 //! - `RORS-ARCH-004`: uma fatia usa `crate::infra` (adaptadores só na composição);
 //! - `RORS-ARCH-005`: `slice.toml` inválido;
-//! - `RORS-ARCH-006`: dependência cíclica entre fatias.
+//! - `RORS-ARCH-006`: dependência cíclica entre fatias;
+//! - `RORS-ARCH-007`: `[architecture]` inválido no `rors.toml` (ADR 0057).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -48,6 +49,82 @@ const DOMAIN_FORBIDDEN: &[&[&str]] = &[
     &["std", "process"],
     &["std", "env"],
 ];
+
+/// Quando uma violação falha o `rors verify` (`architecture.enforce_boundaries`, ADR 0057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Enforce {
+    /// Chave ausente: aviso localmente, falha no CI (ADR 0055).
+    InCi,
+    /// `true`: falha sempre.
+    Always,
+    /// `false`: só aviso, inclusive no CI.
+    Never,
+}
+
+/// `[architecture]` do `rors.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Architecture {
+    pub(crate) enforce: Enforce,
+    /// `level` do `slice.toml` criado por `rors generate slice` (1 a 5).
+    pub(crate) default_slice_level: u8,
+}
+
+/// Lê `[architecture]` **só do `rors.toml`**, o arquivo revisado: afrouxar as fronteiras é
+/// decisão humana, não de uma variável de ambiente nem de `config/*.toml`. Valor inválido
+/// falha fechado (`enforce_boundaries` vira `true`; o nível vira 1) com aviso `RORS-ARCH-007`.
+pub(crate) fn architecture(root: &Path) -> (Architecture, Vec<String>) {
+    let mut out = Architecture { enforce: Enforce::InCi, default_slice_level: 1 };
+    let mut warnings = Vec::new();
+    let table = match std::fs::read_to_string(root.join("rors.toml")) {
+        Ok(text) => match text.parse::<toml::Table>() {
+            Ok(t) => t,
+            Err(e) => {
+                out.enforce = Enforce::Always;
+                warnings
+                    .push(format!("[RORS-ARCH-007] rors.toml inválido ({}); as fronteiras são exigidas", e.message()));
+                return (out, warnings);
+            }
+        },
+        Err(_) => return (out, warnings),
+    };
+    let Some(section) = table.get("architecture") else { return (out, warnings) };
+    let Some(section) = section.as_table() else {
+        out.enforce = Enforce::Always;
+        warnings.push(
+            "[RORS-ARCH-007] `architecture` precisa ser uma seção `[architecture]`; as fronteiras são exigidas"
+                .to_owned(),
+        );
+        return (out, warnings);
+    };
+    for key in section.keys() {
+        if key != "enforce_boundaries" && key != "default_slice_level" {
+            warnings.push(format!(
+                "[RORS-ARCH-007] chave desconhecida `architecture.{key}`; use `enforce_boundaries` ou `default_slice_level`"
+            ));
+        }
+    }
+    match section.get("enforce_boundaries").map(toml::Value::as_bool) {
+        None => {}
+        Some(Some(true)) => out.enforce = Enforce::Always,
+        Some(Some(false)) => out.enforce = Enforce::Never,
+        Some(None) => {
+            out.enforce = Enforce::Always;
+            warnings.push(
+                "[RORS-ARCH-007] `architecture.enforce_boundaries` precisa ser true ou false; as fronteiras são exigidas"
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(level) = section.get("default_slice_level") {
+        match level.as_integer().and_then(|l| u8::try_from(l).ok()).filter(|l| (1..=5).contains(l)) {
+            Some(l) => out.default_slice_level = l,
+            None => warnings.push(format!(
+                "[RORS-ARCH-007] `architecture.default_slice_level = {level}` inválido; use um nível de 1 a 5. Usando 1"
+            )),
+        }
+    }
+    (out, warnings)
+}
 
 /// `slice.toml` de uma fatia (docs/02 §2.4). Todos os campos são opcionais.
 #[derive(Debug, Default, Deserialize)]
@@ -673,5 +750,33 @@ mod tests {
         let report = check(tmp.path()).unwrap();
         assert_eq!(report.skipped, ["src/features/a/mod.rs"]);
         assert_eq!(report.status, "passed");
+    }
+
+    #[test]
+    fn architecture_is_read_from_rors_toml_and_fails_closed_when_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = |text: &str| {
+            std::fs::write(tmp.path().join("rors.toml"), text).unwrap();
+            architecture(tmp.path())
+        };
+        let (arch, warnings) = architecture(tmp.path());
+        assert_eq!((arch.enforce, arch.default_slice_level), (Enforce::InCi, 1), "sem rors.toml");
+        assert!(warnings.is_empty());
+
+        let (arch, warnings) = read("[architecture]\nenforce_boundaries = false\ndefault_slice_level = 3\n");
+        assert_eq!((arch.enforce, arch.default_slice_level), (Enforce::Never, 3));
+        assert!(warnings.is_empty());
+
+        let (arch, warnings) = read("[architecture]\nenforce_boundaries = 1\ndefault_slice_level = 9\nstrict = true\n");
+        assert_eq!((arch.enforce, arch.default_slice_level), (Enforce::Always, 1));
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.starts_with("[RORS-ARCH-007]")));
+
+        let (arch, warnings) = read("architecture = 1\n");
+        assert_eq!(arch.enforce, Enforce::Always);
+        assert_eq!(warnings.len(), 1);
+        let (arch, warnings) = read("[architecture\n");
+        assert_eq!(arch.enforce, Enforce::Always, "rors.toml ilegível exige as fronteiras");
+        assert_eq!(warnings.len(), 1);
     }
 }

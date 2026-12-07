@@ -42,6 +42,11 @@ preset = "__PRESET__"
 [server]
 port = 3000
 
+# Fronteiras entre fatias (`rors check boundaries`): com `true`, uma violação falha o
+# `rors verify` também na sua máquina. Lido só deste arquivo.
+[architecture]
+enforce_boundaries = true
+
 # Configuração da própria aplicação: lida e validada no boot com `.settings::<Settings>()`.
 [settings]
 title = "__TITLE__"
@@ -215,6 +220,16 @@ pub const BUILD_RS: &str = r#"fn main() {
 }
 "#;
 
+pub const SLICE_TOML: &str = r#"# Fronteiras da fatia `__SLICE__` (docs/02 §2.4), conferidas por `rors check boundaries`.
+[slice]
+name = "__SLICE__"
+level = __LEVEL__
+# Fatias que esta pode usar. Sem a chave, qualquer uma (sempre pela API pública delas).
+# depends_on = ["catalog"]
+# Nomes do `mod.rs` que outras fatias podem usar. Sem a chave, tudo o que o `mod.rs` expõe.
+# public = ["Product"]
+"#;
+
 pub const SLICE_MOD_RS: &str = r#"//! Fatia `__SLICE__`.
 
 mod actions;
@@ -344,7 +359,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Ver configuração efetiva e origem | `rors config show [chave] --origin` |
 | Documentação de uma chave | `rors config explain <chave>` |
 | Nova fatia | `rors generate slice <nome>` |
-| Fronteiras entre fatias | `rors check boundaries` (`--json`): outra fatia só pelo que o `mod.rs` dela reexporta (`crate::features::<fatia>::<Item>`, nunca `::records::`), `domain.rs` sem banco, web nem I/O, `crate::infra` só em `src/lib.rs` e sem ciclos; `slice.toml` opcional restringe `depends_on` e `public`. O `rors verify` avisa (falha no CI) |
+| Fronteiras entre fatias | `rors check boundaries` (`--json`): outra fatia só pelo que o `mod.rs` dela reexporta (`crate::features::<fatia>::<Item>`, nunca `::records::`), `domain.rs` sem banco, web nem I/O, `crate::infra` só em `src/lib.rs` e sem ciclos; `slice.toml` (criado por `rors g slice`) restringe `depends_on` e `public`. Com `[architecture] enforce_boundaries = true` no `rors.toml`, o `rors verify` falha |
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
 | Build de release | `rors build`: `verify`, `npm run build` (com `web/`), `cargo build --release` e o pacote em `target/rors/<app>/` com `build-manifest.json` (SHA-256 de cada arquivo); `--docker` também gera a imagem |
 | Servidor Linux (systemd) | `rors generate systemd [--path /srv/<app>] [--proxy-ports 3001,3002]`: unidades de `serve`, `worker` e `db migrate` com hardening em `deploy/systemd/`; segredos em `/etc/<app>/env` (`0600`), nunca na unidade. Com `--proxy-ports`, `serve` vira `<app>@.service`, uma instância por porta, para o deploy sem janela pelo `rors-proxy` |
