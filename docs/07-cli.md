@@ -200,6 +200,17 @@ rors g api Product --version v1 --auth token
 
 ### `rors generate auth`
 
+> **Estado (M4.9, [ADR 0020](decisoes/0020-gerador-de-autenticacao.md)):** `rors g auth [--dry-run] [--json]` gera, num projeto com banco:
+> - a fatia `src/features/accounts` com o Record `User` (e-mail único e hash Argon2id, que nunca sai nas respostas) e as actions `POST /registration` (cadastro, já com login), `POST /session` (login), `DELETE /session` (logout), `GET /me` e `PUT /password` (confere a senha atual, encerra todas as sessões da conta e abre outra);
+> - `current_user(&ctx, &session)`, que devolve o `User` ou `401`;
+> - as migrations `create_users` e `create_rors_sessions`;
+> - `.passwords()` no `src/lib.rs`;
+> - `security.session.store = "database"` e limites de `10/min` por IP no login, no cadastro e na troca de senha, em `config/default.toml`;
+> - Argon2id rápido em `config/test.toml`;
+> - `tests/accounts.rs`.
+>
+> Configuração já declarada nunca é trocada: vira aviso. Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. Confirmação de e-mail, reset de senha (dependem de e-mail), passkeys, MFA, OAuth, `Current<User>`, `require_login()` e as páginas são planejados.
+
 ```bash
 rors g auth                                   # e-mail + senha + confirmação + reset + sessões
 rors g auth --passkeys --mfa totp --oauth google,github,microsoft --magic-link

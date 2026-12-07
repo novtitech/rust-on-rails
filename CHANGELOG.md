@@ -110,6 +110,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `rors::auth::create_sessions_table(m)` para a migration da aplicação;
   - `SessionData` implementa `Default`; `examples/hello` ganha a migration `create_rors_sessions` e testes do armazenamento no banco.
 
+- Marco M4.9, `rors generate auth` ([ADR 0020](docs/decisoes/0020-gerador-de-autenticacao.md)):
+  - gera a fatia `accounts` no projeto: Record `User` (o hash da senha não sai no JSON nem no `Debug`), `POST /registration`, `POST /session`, `DELETE /session`, `GET /me`, `PUT /password` (encerra todas as sessões da conta) e `current_user(&ctx, &session)`;
+  - login sem revelar quais e-mails têm conta (mesma resposta e mesmo custo), rehash transparente que não desfaz uma troca concorrente e senha de 15 caracteres no mínimo; a sessão guarda a `password_version` do login, e uma sessão anterior à troca de senha é recusada;
+  - migrations `create_users` e `create_rors_sessions`, `.passwords()` no `src/lib.rs`, `security.session.store = "database"` e limites de `10/min` por IP no login, no cadastro e na troca de senha; configuração já declarada não é trocada (vira aviso);
+  - `tests/accounts.rs` com os fluxos; `--dry-run` e `--json`; ferramenta MCP `generate` com `kind: "auth"` (`name` deixa de ser obrigatório no esquema);
+  - o `AGENTS.md` gerado e a skill `rors-security-review` apresentam o gerador;
+  - os geradores de dados recusam links simbólicos nos caminhos que leem e gravam, e a simulação da ferramenta MCP `generate` não devolve o conteúdo de arquivos de configuração.
+
 ### Incompatível
 
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
