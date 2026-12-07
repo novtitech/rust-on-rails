@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use features::catalog::ProductRepo;
 use rors::auth::PasswordsExt as _;
+use rors::i18n::I18nExt as _;
 use rors::jobs::JobsExt as _;
 use rors::mailer::MailerExt as _;
 use rors::record::DatabaseExt as _;
@@ -46,6 +47,7 @@ pub fn app() -> rors::AppBuilder {
         .passwords()
         .jobs()
         .mailer()
+        .i18n(rors::locales!())
         .provide::<dyn ProductRepo>(Arc::new(infra::InMemoryProducts::seeded()))
         .require::<dyn ProductRepo>()
 }

@@ -17,7 +17,7 @@
 //! ```
 
 pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
-pub use rors_macros::{Contract, action};
+pub use rors_macros::{Contract, action, locales, t};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{migration, schema, sql};
 pub use rors_web::{
@@ -305,13 +305,55 @@ pub mod mailer {
     }
 }
 
+/// I18n com [Project Fluent](https://projectfluent.org) (ADR 0026): mensagens em
+/// `config/locales/<idioma>/*.ftl`, embutidas no binário e conferidas na compilação.
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// // config/locales/pt-BR/app.ftl: greeting = Olá, { $name }!
+/// // config/locales/en/app.ftl:    greeting = Hello, { $name }!
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).i18n(rors::locales!())
+/// }
+///
+/// #[action(GET "/hello/{name}")]
+/// pub async fn hello(locale: Locale, Path(name): Path<String>) -> Result<String> {
+///     Ok(t!(locale, "greeting", name = name)) // pelo `Accept-Language`
+/// }
+/// ```
+pub mod i18n {
+    pub use rors_i18n::{Arg, CtxI18nExt, I18n, I18nError, LOCALES_DIR, Locale, LocaleFile};
+
+    /// `.i18n(..)` em [`AppBuilder`](crate::AppBuilder): registra as mensagens.
+    pub trait I18nExt: Sized {
+        /// Monta os idiomas de `rors::locales!()` no boot e registra o [`I18n`] para o extrator
+        /// [`Locale`] e `ctx.i18n()`. Sem o idioma `i18n.default_locale`, o boot falha
+        /// (`RORS-I18N-001`).
+        fn i18n(self, files: &'static [LocaleFile]) -> Self;
+    }
+
+    impl I18nExt for crate::AppBuilder {
+        fn i18n(self, files: &'static [LocaleFile]) -> Self {
+            self.on_boot(rors_i18n::install(files))
+        }
+    }
+}
+
+/// Escape de HTML para `Html(format!(..))`: `rors::html::escape(&valor)`.
+pub mod html {
+    pub use rors_web::html::escape;
+}
+
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
+    pub use crate::i18n::{CtxI18nExt as _, I18nExt as _, Locale};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform};
     pub use crate::mailer::{CtxMailerExt as _, Mail, MailerExt as _};
     pub use crate::policy::Decision;
+    pub use crate::t;
     pub use crate::{
         App, AppError, Contract, Ctx, Json, Page, Path, Query, RequestId, Result, Session, Validation, action,
         authorize,
@@ -348,4 +390,8 @@ pub mod __private {
     }
     pub use rors_web::action::{ACTIONS, ActionDef, ActionRoute, HttpMethod};
     pub use rors_web::policy::{Authz, authorize};
+    /// Itens usados por `locales!()` e `t!`.
+    pub mod i18n {
+        pub use rors_i18n::{Arg, Locale, LocaleFile};
+    }
 }

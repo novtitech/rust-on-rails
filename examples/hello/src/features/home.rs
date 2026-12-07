@@ -3,6 +3,7 @@ use rors::prelude::*;
 use rors::CspNonce;
 
 use crate::Settings;
+use crate::features::catalog::ProductRepo;
 
 #[action(GET "/", name = "home.index")]
 pub async fn index(ctx: Ctx, nonce: CspNonce) -> Html<String> {
@@ -10,7 +11,7 @@ pub async fn index(ctx: Ctx, nonce: CspNonce) -> Html<String> {
     // A CSP padrão só executa scripts com o nonce desta requisição.
     Html(format!(
         "<h1>{}</h1><p>Rust on Rails está funcionando no ambiente <code>{}</code>.</p>\n<script nonce=\"{}\">document.documentElement.dataset.rors = \"ok\";</script>",
-        settings.store_name,
+        rors::html::escape(&settings.store_name),
         ctx.env(),
         nonce.as_str()
     ))
@@ -37,4 +38,18 @@ pub async fn db_health(ctx: Ctx) -> Result<Json<rors::serde_json::Value>> {
     let db = ctx.db();
     db.ping().await?;
     Ok(Json(rors::serde_json::json!({ "database": db.dialect().as_str(), "status": "ok" })))
+}
+
+/// Saudação no idioma do `Accept-Language` (I18n, ADR 0026).
+#[action(GET "/ola/{name}", name = "home.greeting")]
+pub async fn greeting(ctx: Ctx, locale: Locale, Path(name): Path<String>) -> Result<Json<rors::serde_json::Value>> {
+    if name.chars().count() > 50 {
+        return Err(AppError::bad_request("o nome pode ter até 50 caracteres"));
+    }
+    let products = ctx.get::<dyn ProductRepo>().list(None, 1000).len();
+    Ok(Json(rors::serde_json::json!({
+        "locale": locale.as_str(),
+        "greeting": t!(locale, "home-greeting", name = name),
+        "products": t!(locale, "home-products", count = products),
+    })))
 }

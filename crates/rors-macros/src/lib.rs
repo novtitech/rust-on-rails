@@ -4,6 +4,7 @@
 //! para que o usuário dependa só da crate fachada `rors`.
 
 mod contract;
+mod i18n;
 mod job;
 mod record;
 mod schema;
@@ -511,6 +512,33 @@ pub fn schema(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn sql(input: TokenStream) -> TokenStream {
     sql::expand_sql(input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Os arquivos `config/locales/<idioma>/*.ftl` do projeto, conferidos e embutidos no binário
+/// (ADR 0026): `App::builder().i18n(rors::locales!())`.
+///
+/// Erro de compilação (`RORS-I18N-004`) sem arquivos, com sintaxe Fluent inválida ou com uma
+/// mensagem repetida no mesmo idioma.
+#[proc_macro]
+pub fn locales(input: TokenStream) -> TokenStream {
+    i18n::expand_locales(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Mensagem traduzida, conferida na compilação: `t!(locale, "chave", nome = valor)`.
+///
+/// - `locale` é um `rors::i18n::Locale` (extrator da action ou `ctx.i18n().locale("en")`).
+/// - A chave precisa existir em todos os idiomas de `config/locales/` e os argumentos precisam
+///   ser exatamente as variáveis que as traduções usam (`RORS-I18N-004`).
+/// - Valores: texto (`&str`, `String`) ou número (o número escolhe a forma do plural).
+/// - Devolve `String` em texto puro, sem escape: em HTML montado à mão, use
+///   `rors::html::escape`. Os argumentos de texto chegam sem controles bidirecionais.
+///
+/// ```ignore
+/// let text = t!(locale, "catalog-product-created", name = &product.name);
+/// ```
+#[proc_macro]
+pub fn t(input: TokenStream) -> TokenStream {
+    i18n::expand_t(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Mesmas regras de `rors_record::migration::parse_id`, aplicadas na compilação.

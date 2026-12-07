@@ -7,6 +7,7 @@ members = [
     "crates/rors-auth",
     "crates/rors-jobs",
     "crates/rors-mailer",
+    "crates/rors-i18n",
     "crates/rors-contract",
     "crates/rors-macros",
     "crates/rors-record",
@@ -31,6 +32,7 @@ rors-auth = { path = "crates/rors-auth", version = "0.4.0" }
 rors-contract = { path = "crates/rors-contract", version = "0.4.0" }
 rors-jobs = { path = "crates/rors-jobs", version = "0.4.0" }
 rors-mailer = { path = "crates/rors-mailer", version = "0.4.0" }
+rors-i18n = { path = "crates/rors-i18n", version = "0.4.0" }
 rors-macros = { path = "crates/rors-macros", version = "0.4.0" }
 rors-record = { path = "crates/rors-record", version = "0.4.0", default-features = false }
 
@@ -40,6 +42,10 @@ anyhow = "1"
 argon2 = { version = "0.6", features = ["zeroize"] }
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
+# I18n (rors-i18n, ADR 0026): o runtime do Project Fluent (Mozilla) e o parser do `.ftl`, que o
+# `t!` usa na compilação para conferir chaves e argumentos.
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
 # CSPRNG do sistema operacional (nonce da CSP); já vinha pelo `uuid`.
 getrandom = "0.4"
 heck = "0.5"
@@ -70,6 +76,8 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "catch-panic", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+# Identificadores de idioma (`pt-BR`) exigidos pelo `fluent-bundle`.
+unic-langid = "0.9"
 uuid = { version = "1", features = ["v7"] }
 zeroize = "1"
 

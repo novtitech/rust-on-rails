@@ -543,18 +543,7 @@ fn script_json(json: &str) -> String {
 
 /// Escapa para atributo HTML entre aspas duplas (e para texto).
 fn attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
+    crate::html::escape(s)
 }
 
 /// Lê o manifest e resolve a entrada.

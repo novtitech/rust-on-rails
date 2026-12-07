@@ -7,6 +7,7 @@ mod bridge;
 mod contracts;
 mod error;
 mod extract;
+pub mod html;
 mod jobs;
 mod middleware;
 pub mod policy;

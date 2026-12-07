@@ -24,7 +24,7 @@ use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
 pub const FRAMEWORK_SECTIONS: &[&str] =
-    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer"];
+    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -59,6 +59,23 @@ pub struct FrameworkConfig {
     pub frontend: FrontendSection,
     pub jobs: JobsSection,
     pub mailer: MailerSection,
+    pub i18n: I18nSection,
+}
+
+/// Idiomas das mensagens (ADR 0026).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct I18nSection {
+    /// Idioma usado quando a requisição não pede nenhum disponível; precisa existir em
+    /// `config/locales/`.
+    pub default_locale: String,
+}
+
+impl Default for I18nSection {
+    fn default() -> Self {
+        Self { default_locale: "pt-BR".into() }
+    }
 }
 
 /// Envio de e-mail (ADR 0023).
@@ -853,6 +870,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "jobs.shutdown_timeout",
         description: "No desligamento (Ctrl+C, SIGTERM), quanto o worker espera os jobs em execução (padrão `20s`, até `1h`; use menos que o prazo do orquestrador antes do SIGKILL). Depois disso, interrompe os jobs e os devolve à fila sem gastar a tentativa.",
         kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "i18n.default_locale",
+        description: "Idioma padrão das mensagens (padrão `pt-BR`): usado quando o `Accept-Language` não pede nenhum idioma disponível e quando falta uma chave. Com `.i18n(..)`, precisa existir em `config/locales/<idioma>/`, ou o boot falha (`RORS-I18N-001`).",
+        kind: "string (idioma)",
         reloadable: false,
         sensitive: false,
         since: "0.5",
