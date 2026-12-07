@@ -7,7 +7,9 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use super::fields::{Field, Kind, table_name};
-use super::scaffold::{ExistingPolicy, declare_modules, plan_policy, policy_fn};
+use super::scaffold::{
+    Access, ExistingPolicy, TestAccess, access, declare_modules, plan_policy, policy_fn, test_access,
+};
 use super::{Names, Plan, append_line, find_record, require_database};
 
 /// Opções de `generate api`.
@@ -66,6 +68,7 @@ pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
     let imports = resource_imports(root, &names, &record_fields)?;
 
     let mut plan = Plan::default();
+    let access = access(&plan, root, &names)?;
     let dir = format!("src/features/{slice}/api");
     add_module(
         &mut plan,
@@ -76,13 +79,13 @@ pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
     )?;
     let version_doc = format!("//! Versão `{}` da API.\n", opts.version);
     add_module(&mut plan, root, &format!("{dir}/{}/mod.rs", opts.version), &version_doc, &names.table)?;
-    let code = module(&names, opts.version, &record_fields, &imports, &slice);
+    let code = module(&names, opts.version, &record_fields, &imports, &slice, access);
     plan.create(root, &format!("{dir}/{}/{}.rs", opts.version, names.table), code)?;
     declare_modules(&mut plan, root, &slice, &["mod api;"])?;
-    plan_policy(&mut plan, root, &names, ExistingPolicy::Reuse)?;
+    plan_policy(&mut plan, root, &names, ExistingPolicy::Reuse, access)?;
 
     let test_rel = format!("tests/api_{}_{}.rs", opts.version, names.table);
-    plan.create(root, &test_rel, test(&names, opts, &body_fields, &form_fields))?;
+    plan.create(root, &test_rel, test(&names, opts, &body_fields, &form_fields, access))?;
     Ok(plan)
 }
 
@@ -219,10 +222,21 @@ fn resource_name(names: &Names, version: &str) -> String {
 }
 
 /// `api/<versão>/<tabela>.rs`.
-fn module(names: &Names, version: &str, fields: &[RustField], imports: &[String], slice: &str) -> String {
+fn module(
+    names: &Names,
+    version: &str,
+    fields: &[RustField],
+    imports: &[String],
+    slice: &str,
+    access: Access,
+) -> String {
     let Names { record, var, table, path, .. } = names;
     let resource = resource_name(names, version);
     let policy = policy_fn(names);
+    let guard = access.guard(&policy);
+    let session = access.session_param();
+    let mut imports = imports.to_vec();
+    imports.extend(access.action_imports());
     let struct_fields: String = fields.iter().map(|f| format!("    pub {}: {},\n", f.name, f.ty)).collect();
     let moves: String = fields.iter().map(|f| format!("            {0}: {var}.{0},\n", f.name)).collect();
     let (external, internal): (Vec<&String>, Vec<&String>) =
@@ -276,15 +290,22 @@ pub async fn show_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Resul
 }}
 
 #[action(POST "/api/{version}/{path}", name = "api.{version}.{table}.create")]
-pub async fn create_{var}_{version}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{resource}>)> {{
-    authorize!({policy}(&ctx))?;
+pub async fn create_{var}_{version}(
+    ctx: Ctx,
+    {session}Json(form): Json<{record}Form>,
+) -> Result<(StatusCode, Json<{resource}>)> {{
+    {guard}
     let {var} = {record}::create(form, &ctx.db()).await?;
     Ok((StatusCode::CREATED, Json({var}.into())))
 }}
 
 #[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
-pub async fn update_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>, Json(form): Json<{record}Form>) -> Result<Json<{resource}>> {{
-    authorize!({policy}(&ctx))?;
+pub async fn update_{var}_{version}(
+    ctx: Ctx,
+    {session}Path(id): Path<{record}Id>,
+    Json(form): Json<{record}Form>,
+) -> Result<Json<{resource}>> {{
+    {guard}
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
     {var}.update(form, &db).await?;
@@ -292,8 +313,8 @@ pub async fn update_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>, Json(f
 }}
 
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
-pub async fn delete_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
-    authorize!({policy}(&ctx))?;
+pub async fn delete_{var}_{version}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+    {guard}
     let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -303,17 +324,19 @@ pub async fn delete_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Res
 }
 
 /// `tests/api_<versão>_<tabela>.rs`.
-fn test(names: &Names, opts: &ApiOpts<'_>, fields: &[Field], form: &[RustField]) -> String {
+fn test(names: &Names, opts: &ApiOpts<'_>, fields: &[Field], form: &[RustField], access: Access) -> String {
     let Names { record, table, path, .. } = names;
     let (version, crate_name) = (opts.version, opts.crate_name);
     let base = format!("/api/{version}/{path}");
+    let TestAccess { testing, helper, setup, writer, login_test } =
+        test_access(access, &base, &format!("{table}_through_the_{version}_api"));
     let body = super::render::sample_body(fields);
     let mut out = format!(
         r#"//! Contrato HTTP de `{base}` (gerado por `rors generate api {record} --version {version}`).
 
 use rors::axum::http::StatusCode;
 use rors::record::DatabaseAdmin;
-use rors::testing::TestApp;
+{testing}
 use serde_json::{{Value, json}};
 
 /// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
@@ -328,7 +351,7 @@ async fn app() -> TestApp {{
 fn valid() -> Value {{
     {body}
 }}
-
+{helper}
 #[tokio::test]
 async fn the_{version}_api_lists_{table}_and_answers_404_for_unknown_ids() {{
     let app = app().await;
@@ -337,7 +360,7 @@ async fn the_{version}_api_lists_{table}_and_answers_404_for_unknown_ids() {{
     assert_eq!(page["items"], json!([]));
     app.get("{base}/999").await.assert_status(StatusCode::NOT_FOUND);
 }}
-"#
+{login_test}"#
     );
     if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
         let column = reference.column();
@@ -345,7 +368,8 @@ async fn the_{version}_api_lists_{table}_and_answers_404_for_unknown_ids() {{
             r#"
 #[tokio::test]
 async fn the_{version}_api_needs_an_existing_{name}() {{
-    let res = app().await.post_json("{base}", &valid()).await;
+    let app = app().await;{setup}
+    let res = {writer}.post_json("{base}", &valid()).await;
     // 409 no SQLite; 422 no campo `{column}` no PostgreSQL, que informa a coluna
     assert!(
         matches!(res.status, StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY),
@@ -361,8 +385,8 @@ async fn the_{version}_api_needs_an_existing_{name}() {{
             r#"
 #[tokio::test]
 async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api() {{
-    let app = app().await;
-    let created: Value = app.post_json("{base}", &valid()).await.assert_status(StatusCode::CREATED).json();
+    let app = app().await;{setup}
+    let created: Value = {writer}.post_json("{base}", &valid()).await.assert_status(StatusCode::CREATED).json();
     let id = created["id"].as_i64().expect("id numérico");
 
     let shown: Value = app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
@@ -371,8 +395,8 @@ async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api(
     assert_eq!(page["total"], 1);
     assert_eq!(page["items"][0], created);
 
-    app.patch_json(&format!("{base}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
-    app.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    {writer}.patch_json(&format!("{base}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
+    {writer}.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
     app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
 }}
 "#
@@ -386,7 +410,8 @@ async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api(
 async fn blank_{name}_is_a_422_with_the_field_error() {{
     let mut body = valid();
     body["{name}"] = json!(" ");
-    let res = app().await.post_json("{base}", &body).await;
+    let app = app().await;{setup}
+    let res = {writer}.post_json("{base}", &body).await;
     let res = res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"));
     let body: Value = res.json();

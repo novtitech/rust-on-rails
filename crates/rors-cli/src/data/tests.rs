@@ -1395,3 +1395,43 @@ fn job_validates_the_project_the_slice_and_the_options() {
     assert!(err(job(root, &job_opts("SendInvoice", None, Some("61 * * * *")), NOW)).contains("cron inválido"));
     assert!(err(job(root, &job_opts("SendInvoice", None, Some("\" ; x")), NOW)).contains("cron inválido"));
 }
+
+#[test]
+fn with_accounts_the_scaffold_and_the_api_require_a_login_and_pass_the_user_to_the_policy() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+
+    let policies = read(root, "src/features/products/policies.rs");
+    assert!(policies.contains("use crate::features::accounts::User;"), "{policies}");
+    assert!(policies.contains("pub fn manage_product(ctx: &Ctx, _user: &User) -> Decision {"), "{policies}");
+    assert!(policies.contains("with_reason(\"product_policy_not_written\")"), "continua negando fora do local");
+    let actions = read(root, "src/features/products/actions.rs");
+    assert!(actions.contains("use crate::features::accounts::current_user;"), "{actions}");
+    let guard = "let user = current_user(&ctx, &session).await?;\n    authorize!(manage_product(&ctx, &user))?;";
+    assert_eq!(actions.matches(guard).count(), 3, "as três escritas exigem login:\n{actions}");
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("async fn signed_in(app: &TestApp) -> TestClient<'_> {"), "{test}");
+    assert!(test.contains("async fn writing_products_needs_a_login()"), "{test}");
+    assert!(test.contains("let created: Value = client.post_json(\"/products\""), "{test}");
+
+    api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    let v1 = read(root, "src/features/products/api/v1/products.rs");
+    assert!(v1.contains("use crate::features::accounts::current_user;"), "{v1}");
+    assert_eq!(v1.matches("authorize!(manage_product(&ctx, &user))?;").count(), 3, "{v1}");
+    let test = read(root, "tests/api_v1_products.rs");
+    assert!(test.contains("async fn writing_products_through_the_v1_api_needs_a_login()"), "{test}");
+}
+
+#[test]
+fn the_api_follows_a_policy_written_before_the_login_existed() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    let v1 = read(root, "src/features/products/api/v1/products.rs");
+    assert!(v1.contains("authorize!(manage_product(&ctx))?;"), "a assinatura da policy decide:\n{v1}");
+    assert!(!v1.contains("current_user"), "{v1}");
+}

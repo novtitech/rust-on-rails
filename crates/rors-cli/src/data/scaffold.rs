@@ -46,19 +46,20 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
         );
     }
     let (mut plan, names, fields) = plan_record(root, opts, now, "scaffold")?;
+    let access = access(&plan, root, &names)?;
 
     let actions_rel = format!("src/features/{}/actions.rs", names.slice);
     let current = plan.current(root, &actions_rel)?;
     if let Some(existing) = &current {
         check_conflicts(existing, &names, &actions_rel)?;
     }
-    let mut content = merge(current.as_deref(), &action_imports(&names), &actions(&names));
+    let mut content = merge(current.as_deref(), &action_imports(&names, access), &actions(&names, access));
     if current.is_none() {
         content = format!("{ACTIONS_NOTE}\n{content}");
     }
     plan.put(root, &actions_rel, content);
 
-    plan_policy(&mut plan, root, &names, ExistingPolicy::Refuse)?;
+    plan_policy(&mut plan, root, &names, ExistingPolicy::Refuse, access)?;
     declare_modules(&mut plan, root, &names.slice, &["mod actions;"])?;
 
     let dir = format!("web/src/pages/{}", names.table);
@@ -68,7 +69,7 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     plan.create(root, &format!("{dir}/Edit.tsx"), edit_page(&names))?;
     plan.create(root, &form_rel(&names), form_component(&names, &fields))?;
 
-    plan_test(&mut plan, root, &names, test(&names, &fields, opts.crate_name))?;
+    plan_test(&mut plan, root, &names, test(&names, &fields, opts.crate_name, access))?;
     Ok(plan)
 }
 
@@ -81,8 +82,70 @@ pub(super) enum ExistingPolicy {
     Reuse,
 }
 
+/// Quem pode chamar as actions de escrita geradas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    /// Projeto sem `rors generate auth`: a policy recebe só o `Ctx`.
+    Anyone,
+    /// Projeto com a fatia `accounts`: a action exige login (`current_user`, `401` sem ele) e a
+    /// policy recebe o `User` (ADR 0066, lacuna 3).
+    SignedIn,
+}
+
+impl Access {
+    /// `session: Session, ` nas actions de escrita.
+    pub(super) fn session_param(self) -> &'static str {
+        match self {
+            Self::Anyone => "",
+            Self::SignedIn => "session: Session, ",
+        }
+    }
+
+    /// As linhas que abrem cada action de escrita: login, se houver, e a policy.
+    pub(super) fn guard(self, policy: &str) -> String {
+        match self {
+            Self::Anyone => format!("authorize!({policy}(&ctx))?;"),
+            Self::SignedIn => {
+                format!("let user = current_user(&ctx, &session).await?;\n    authorize!({policy}(&ctx, &user))?;")
+            }
+        }
+    }
+
+    /// Os `use` extras das actions.
+    pub(super) fn action_imports(self) -> Vec<String> {
+        match self {
+            Self::Anyone => Vec::new(),
+            Self::SignedIn => vec![ACCOUNTS_CURRENT_USER.to_owned()],
+        }
+    }
+}
+
+const ACCOUNTS_CURRENT_USER: &str = "use crate::features::accounts::current_user;";
+const ACCOUNTS_USER: &str = "use crate::features::accounts::User;";
+
+/// O modo das actions geradas. Uma policy `manage_<record>` que já existe decide pela assinatura
+/// dela (a API a reaproveita); senão, decide a fatia `accounts` do `rors generate auth`.
+pub(super) fn access(plan: &Plan, root: &Path, names: &Names) -> Result<Access> {
+    let policies_rel = format!("src/features/{}/policies.rs", names.slice);
+    let head = format!("fn {}(", policy_fn(names));
+    if let Some(current) = plan.current(root, &policies_rel)?
+        && let Some(at) = current.find(&head)
+    {
+        let signature = current.get(at..).and_then(|rest| rest.split(')').next()).unwrap_or_default();
+        return Ok(if signature.contains("User") { Access::SignedIn } else { Access::Anyone });
+    }
+    let accounts = plan.current(root, "src/features/accounts/mod.rs")?;
+    Ok(if accounts.is_some_and(|m| m.contains("current_user")) { Access::SignedIn } else { Access::Anyone })
+}
+
 /// Cria ou estende `policies.rs` com `manage_<record>` e declara `mod policies;` na fatia.
-pub(super) fn plan_policy(plan: &mut Plan, root: &Path, names: &Names, existing: ExistingPolicy) -> Result<()> {
+pub(super) fn plan_policy(
+    plan: &mut Plan,
+    root: &Path,
+    names: &Names,
+    existing: ExistingPolicy,
+    access: Access,
+) -> Result<()> {
     let policies_rel = format!("src/features/{}/policies.rs", names.slice);
     let current = plan.current(root, &policies_rel)?;
     if current.as_deref().is_some_and(|c| c.contains(&format!("fn {}(", policy_fn(names)))) {
@@ -90,7 +153,7 @@ pub(super) fn plan_policy(plan: &mut Plan, root: &Path, names: &Names, existing:
             bail!("a função `{}` já existe em {policies_rel}", policy_fn(names));
         }
     } else {
-        plan.put(root, &policies_rel, add_policy(current.as_deref(), &policy(names)));
+        plan.put(root, &policies_rel, add_policy(current.as_deref(), &policy(names, access), access));
     }
     declare_modules(plan, root, &names.slice, &["mod policies;"])
 }
@@ -120,8 +183,11 @@ mod generated_policy_tests {
 
 /// `policies.rs` com a policy nova: antes do primeiro módulo de teste (o clippy recusa itens
 /// depois dele) e, na primeira vez, com `local_development` e o teste dela.
-fn add_policy(current: Option<&str>, policy: &str) -> String {
-    let imports = ["use rors::prelude::*;".to_owned()];
+fn add_policy(current: Option<&str>, policy: &str, access: Access) -> String {
+    let mut imports = vec!["use rors::prelude::*;".to_owned()];
+    if access == Access::SignedIn {
+        imports.push(ACCOUNTS_USER.to_owned());
+    }
     let Some(current) = current else {
         return format!(
             "{POLICIES_NOTE}\n{}\n{LOCAL_DEVELOPMENT}\n{LOCAL_DEVELOPMENT_TEST}",
@@ -222,22 +288,25 @@ const POLICIES_NOTE: &str = "//! Quem pode fazer o quê nesta fatia (ADR 0025). 
 //! `Decision`; as actions a aplicam com `authorize!(..)?;`.
 ";
 
-fn action_imports(names: &Names) -> Vec<String> {
-    vec![
+fn action_imports(names: &Names, access: Access) -> Vec<String> {
+    let mut imports = vec![
         "use rors::prelude::*;".to_owned(),
         "use serde::{Deserialize, Serialize};".to_owned(),
         format!("use super::policies::{};", policy_fn(names)),
         format!("use super::records::{{{0}, {0}Form, {0}Id, {1}}};", names.record, names.table),
-    ]
+    ];
+    imports.extend(access.action_imports());
+    imports
 }
 
-fn actions(names: &Names) -> String {
+fn actions(names: &Names, access: Access) -> String {
     let Names { record, var, table, path, .. } = names;
     let page = super::render::page_struct(names);
     let index = index_props(names);
     let props = record_props(names);
     let new = new_props(names);
-    let policy = policy_fn(names);
+    let guard = access.guard(&policy_fn(names));
+    let session = access.session_param();
     let [list, new_fn, create, show, edit, update, delete] = functions(names);
     format!(
         r#"/// `?page=` (a partir de 1) e `?per_page=` (padrão 20) da lista.
@@ -281,8 +350,8 @@ pub async fn {new_fn}() -> Page {{
 }}
 
 #[action(POST "/{path}", name = "{table}.create")]
-pub async fn {create}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{
-    authorize!({policy}(&ctx))?;
+pub async fn {create}(ctx: Ctx, {session}Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{
+    {guard}
     let {var} = {record}::create(form, &ctx.db()).await?;
     Ok((StatusCode::CREATED, Json({var})))
 }}
@@ -302,8 +371,12 @@ pub async fn {edit}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Page> {{
 }}
 
 #[action(PATCH "/{path}/{{id}}", name = "{table}.update")]
-pub async fn {update}(ctx: Ctx, Path(id): Path<{record}Id>, Json(form): Json<{record}Form>) -> Result<Json<{record}>> {{
-    authorize!({policy}(&ctx))?;
+pub async fn {update}(
+    ctx: Ctx,
+    {session}Path(id): Path<{record}Id>,
+    Json(form): Json<{record}Form>,
+) -> Result<Json<{record}>> {{
+    {guard}
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
     {var}.update(form, &db).await?;
@@ -311,8 +384,8 @@ pub async fn {update}(ctx: Ctx, Path(id): Path<{record}Id>, Json(form): Json<{re
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
-    authorize!({policy}(&ctx))?;
+pub async fn {delete}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+    {guard}
     let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -321,23 +394,36 @@ pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<StatusCode
     )
 }
 
-fn policy(names: &Names) -> String {
+fn policy(names: &Names, access: Access) -> String {
     let Names { record, var, .. } = names;
     let function = policy_fn(names);
-    format!(
+    let common = format!(
         r#"/// Quem pode criar, alterar e apagar `{record}`.
 ///
 /// Padrão gerado: liberado só num build de depuração (`cargo run`, `cargo test`) rodando em
 /// `development` ou `test`, para o CRUD funcionar logo. Em qualquer outro ambiente e em todo
 /// build `--release`, mesmo sem `RORS_ENV`, é negado (`403`, `RORS-SEC-021`) até você escrever a
-/// regra; o `rors verify` avisa enquanto o motivo `{var}_policy_not_written` estiver aqui. Com
+/// regra; o `rors verify` avisa enquanto o motivo `{var}_policy_not_written` estiver aqui."#
+    );
+    match access {
+        Access::Anyone => format!(
+            r#"{common} Com
 /// `rors generate auth`, receba o usuário de `current_user(&ctx, &session).await?` e decida pelo
 /// dono ou pelo papel.
 pub fn {function}(ctx: &Ctx) -> Decision {{
     Decision::from(local_development(ctx.env())).with_reason("{var}_policy_not_written")
 }}
 "#
-    )
+        ),
+        Access::SignedIn => format!(
+            r#"{common} As
+/// actions já exigem login (`401` sem ele): decida pelo dono ou pelo papel de `user`.
+pub fn {function}(ctx: &Ctx, _user: &User) -> Decision {{
+    Decision::from(local_development(ctx.env())).with_reason("{var}_policy_not_written")
+}}
+"#
+        ),
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -671,16 +757,17 @@ export function Errors({{ messages }}: {{ messages: string[] | undefined }}) {{
 // Teste
 // -------------------------------------------------------------------------------------------
 
-fn test(names: &Names, fields: &[Field], crate_name: &str) -> String {
+fn test(names: &Names, fields: &[Field], crate_name: &str, access: Access) -> String {
     let Names { record, var, table, path, .. } = names;
     let body = super::render::sample_body(fields);
+    let TestAccess { testing, helper, setup, writer, login_test } = test_access(access, &format!("/{path}"), table);
     let mut out = format!(
         r#"//! Páginas e contrato HTTP de `/{path}` (gerado por `rors generate scaffold {record}`).
 
 use rors::axum::body::Body;
 use rors::axum::http::{{Request, StatusCode}};
 use rors::record::DatabaseAdmin;
-use rors::testing::TestApp;
+{testing}
 use serde_json::{{Value, json}};
 
 /// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
@@ -703,7 +790,7 @@ async fn page(app: &TestApp, uri: &str) -> (StatusCode, Value) {{
 fn valid() -> Value {{
     {body}
 }}
-
+{helper}
 #[tokio::test]
 async fn the_{table}_pages_render_through_the_bridge() {{
     let app = app().await;
@@ -716,15 +803,15 @@ async fn the_{table}_pages_render_through_the_bridge() {{
     let (status, _) = page(&app, "/{path}/999").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }}
-"#
+{login_test}"#
     );
     if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
         out.push_str(&format!(
             r#"
 #[tokio::test]
 async fn {table}_need_an_existing_{name}() {{
-    let app = app().await;
-    let res = app.post_json("/{path}", &valid()).await;
+    let app = app().await;{setup}
+    let res = {writer}.post_json("/{path}", &valid()).await;
     // 409 no SQLite; 422 no campo `{column}` no PostgreSQL, que informa a coluna
     assert!(
         matches!(res.status, StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY),
@@ -741,8 +828,8 @@ async fn {table}_need_an_existing_{name}() {{
             r#"
 #[tokio::test]
 async fn {table}_are_created_shown_edited_and_deleted() {{
-    let app = app().await;
-    let created: Value = app.post_json("/{path}", &valid()).await.assert_status(StatusCode::CREATED).json();
+    let app = app().await;{setup}
+    let created: Value = {writer}.post_json("/{path}", &valid()).await.assert_status(StatusCode::CREATED).json();
     let id = created["id"].as_i64().expect("id numérico");
 
     let (_, show) = page(&app, &format!("/{path}/{{id}}")).await;
@@ -753,8 +840,8 @@ async fn {table}_are_created_shown_edited_and_deleted() {{
     let (_, index) = page(&app, "/{path}").await;
     assert_eq!(index["props"]["page"]["total"], 1);
 
-    app.patch_json(&format!("/{path}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
-    app.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    {writer}.patch_json(&format!("/{path}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
+    {writer}.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
     let (status, _) = page(&app, &format!("/{path}/{{id}}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }}
@@ -769,7 +856,8 @@ async fn {table}_are_created_shown_edited_and_deleted() {{
 async fn blank_{name}_is_a_422_with_the_field_error() {{
     let mut body = valid();
     body["{name}"] = json!(" ");
-    let res = app().await.post_json("/{path}", &body).await;
+    let app = app().await;{setup}
+    let res = {writer}.post_json("/{path}", &body).await;
     let res = res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"));
     let body: Value = res.json();
@@ -780,3 +868,56 @@ async fn blank_{name}_is_a_422_with_the_field_error() {{
     }
     out
 }
+
+/// O que muda nos testes gerados quando as escritas exigem login.
+pub(super) struct TestAccess {
+    /// O `use rors::testing::…`.
+    pub testing: &'static str,
+    /// A função `signed_in`, ou nada.
+    pub helper: &'static str,
+    /// A linha que cria o cliente logado, ou nada.
+    pub setup: &'static str,
+    /// Quem faz as escritas: `app` ou `client`.
+    pub writer: &'static str,
+    /// O teste do `401` sem login, ou nada.
+    pub login_test: String,
+}
+
+pub(super) fn test_access(access: Access, base: &str, table: &str) -> TestAccess {
+    match access {
+        Access::Anyone => TestAccess {
+            testing: "use rors::testing::TestApp;",
+            helper: "",
+            setup: "",
+            writer: "app",
+            login_test: String::new(),
+        },
+        Access::SignedIn => TestAccess {
+            testing: "use rors::testing::{TestApp, TestClient};",
+            helper: SIGNED_IN_HELPER,
+            setup: "\n    let client = signed_in(&app).await;",
+            writer: "client",
+            login_test: format!(
+                r#"
+#[tokio::test]
+async fn writing_{table}_needs_a_login() {{
+    let app = app().await;
+    let res = app.post_json("{base}", &valid()).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{{}}", res.text());
+}}
+"#
+            ),
+        },
+    }
+}
+
+/// Cliente logado dos testes gerados num projeto com `rors generate auth`.
+const SIGNED_IN_HELPER: &str = r#"
+/// Um cliente logado numa conta nova (fictícia): as escritas exigem login.
+async fn signed_in(app: &TestApp) -> TestClient<'_> {
+    let client = app.client();
+    let account = json!({ "email": "ana@example.com", "password": "cavalo correto bateria grampo" });
+    client.post_json("/registration", &account).await.assert_status(StatusCode::CREATED);
+    client
+}
+"#;
