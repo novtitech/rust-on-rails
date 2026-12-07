@@ -148,6 +148,8 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 
 ## 8.4 APIs REST
 
+> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** o `rors g api Product` já gera o prefixo `/api/v1`, o `ProductResource` separado do Record, os erros em problem+json, a paginação por `?page=`/`?per_page=` e o cliente tipado pelo `rors contracts`. O restante da tabela abaixo é planejado.
+
 `rors g api Product` gera uma API com as seguintes convenções, todas configuráveis:
 
 | Aspecto | Convenção RoRs |

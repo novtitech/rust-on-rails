@@ -198,6 +198,8 @@ rors g api Product --version v1 --auth token
 - Atualiza o `openapi.json` e o `web/src/generated/api-client.ts`.
 - Rate limit padrão por token e testes de contrato (snapshot do OpenAPI).
 
+> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** `rors g api <Record> [--version v1] [--dry-run] [--json]` gera, para um Record que já existe (com o changeset `<Record>Form`), `src/features/<fatia>/api/<versão>/<tabela>.rs` com o `<Record>Resource` (`Contract`, `From<Record>`) e as cinco actions em `/api/<versão>/<tabela>` (`api.<versão>.<tabela>.*`). As escritas usam a policy `manage_<record>` da fatia, reaproveitada do `scaffold` ou criada. Também gera o teste `tests/api_<versão>_<tabela>.rs`. Paginação por `?page=`/`?per_page=`. O cliente sai do `rors contracts` (`routes.api.v1.products.show({ id })`). Token de API, JWT, OpenAPI, cursor, filtros e o resto do docs/08 §8.4 são planejados.
+
 ### `rors generate auth`
 
 > **Estado (M4.9, [ADR 0020](decisoes/0020-gerador-de-autenticacao.md); reset de senha no M5.3, [ADR 0024](decisoes/0024-redefinicao-de-senha.md)):** `rors g auth [--dry-run] [--json]` gera, num projeto com banco:
@@ -370,6 +372,7 @@ Em produção, a URL vem de `RORS__DATABASE__URL`, e sem ela o boot falha (`RORS
 | `rors g migration <NomeEmCamel> [campos…]` | uma migration em `db/migrations/`, registrada no `mod.rs` |
 | `rors g model <Record> [campos…] [--in <fatia>]` | migration `create_<tabela>`, Record, changeset `<Record>Form` e teste de persistência em `tests/<tabela>.rs` |
 | `rors g resource <Record> [campos…] [--in <fatia>]` | o mesmo do `model`, mais as cinco actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP |
+| `rors g api <Record> [--version v1]` | para um Record existente: `api/<versão>/<tabela>.rs` na fatia dele, com o `<Record>Resource` e as cinco actions em `/api/<versão>/<tabela>`, a policy da fatia e o teste HTTP ([ADR 0044](decisoes/0044-generate-api.md)) |
 | `rors g scaffold <Record> [campos…] [--in <fatia>]` | só no preset `fullstack`: o mesmo do `resource`, mas com as 7 actions REST (as páginas `index`, `new`, `show` e `edit` pelo Bridge; `create`, `update` por `PATCH` e `delete` em JSON), as páginas em `web/src/pages/<tabela>/`, o formulário `web/src/components/<tabela>/<Record>Form.tsx`, a policy `manage_<record>` em `policies.rs` e o teste HTTP ([ADR 0042](decisoes/0042-generate-scaffold.md)) |
 
 Todos aceitam `--dry-run` (lista os arquivos sem escrever) e `--json`. Sem `--in`, a fatia é a tabela (`OrderItem` → `order_items`). Um conflito (arquivo, Record, rota, função ou migration que já existe) é recusado antes de escrever o primeiro arquivo.
