@@ -186,7 +186,7 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 >
 > Nada é sobrescrito nem tem dono trocado, e um link no lugar de uma pasta é recusado: o que difere do gerado é mantido e aparece como `aviso`. Só vão as unidades geradas (outra exige `--accept-units <sha256>` com o hash mostrado pelo `--dry-run`), e nomes e caminhos de sistema são recusados. O usuário do deploy (a parte `usuario@` de cada host) precisa existir com a chave SSH. Firewall e node exporter continuam planejados; os logs vão para o journald, sem logrotate.
 >
-> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). ACME, HTTP/2 e WebSocket são planejados.
+> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). HTTP/2 e WebSocket são planejados.
 > - **Encaminhamento:** o app é escolhido pelo `Host`. O proxy escreve `X-Forwarded-For`, `-Proto` e `-Host` e descarta os que vieram do cliente; no app, use `security.rate_limit.trusted_proxies = ["127.0.0.1"]`. Um upstream que não responde dá `502`; um que passa do prazo, `504`. Exige um único `Host`, coerente com a URI (senão `400`), e recusa `CONNECT` (`405`).
 > - **Limites:** `server.max_connections` (10000), `server.max_connections_per_ip` (256), `server.header_timeout` (10 s) e `server.idle_timeout` (60 s, fecha também o cliente que para de ler). Avisa no início se o `LimitNOFILE` não comporta `max_connections`.
 > - **Troca:** `rors-proxy switch <app> <IP:porta>` só troca quando o `/ready` do upstream novo responde `200` (senão, `RORS-PROXY-002`, e o tráfego fica onde estava). Grava `server.state` antes de trocar e deixa as requisições em andamento terminarem no upstream anterior.
@@ -194,7 +194,30 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > - **Desligamento:** no `SIGTERM`, espera as requisições em andamento por até `server.drain_timeout`.
 > - **HTTPS (M6.14, [ADR 0041](decisoes/0041-https-no-proxy.md)):** com `server.https`, cada app precisa de `tls_cert` e `tls_key` (absolutos; o certificado cobre todos os `hosts`, conferido no início e pelo `rors-proxy check`). O certificado é escolhido pelo SNI; um `Host` de outro app na mesma conexão recebe `421`. A troca de chaves prefere X25519MLKEM768 (`server.key_exchange = "hybrid_only"` exige). O HTTP responde `308` para o HTTPS (`server.redirect_http = false` desliga). Guarde as chaves com dono `root`, grupo `rors-proxy-tls` e modo `0640` (a unidade dá esse grupo ao proxy por `SupplementaryGroups`). O proxy não sobe se a chave pode ser lida por outros usuários ou pelo grupo do socket de controle, onde está o usuário do deploy.
 > - **Renovação sem reinício (M6.18, [ADR 0063](decisoes/0063-recarga-de-certificados-no-proxy.md)):** `systemctl reload rors-proxy` (`SIGHUP`) relê o certificado e a chave de cada app, com as mesmas conferências do início, e troca todos de uma vez; as conexões abertas continuam com o certificado do handshake. Com erro, os certificados em uso continuam e o log diz o app e o arquivo. Num `certbot`, use `--deploy-hook "systemctl reload rors-proxy"`.
+> - **ACME (M6.19, [ADR 0064](decisoes/0064-acme-no-proxy.md)):** com `acme = true` no app (no lugar de `tls_cert` e `tls_key`) e a seção `[acme]`, o proxy pede o certificado por HTTP-01 e o renova sozinho. Ele responde o desafio em `/.well-known/acme-challenge/` na própria porta 80, antes do `308`.
+>   - `[acme]` exige `server.https`, `contact = "mailto:…"` e `terms_of_service_agreed = true`. O `directory` padrão é o da Let's Encrypt em produção; para testar, use o de *staging*.
+>   - A conta e os certificados ficam em `acme.dir` (`/var/lib/rors-proxy/acme`, dentro do `StateDirectory` da unidade), em pastas `0700` e arquivos `0600`.
+>   - O proxy confere os certificados no início e a cada `acme.check_interval` (12 h). Pede um certificado novo quando falta, quando vence dentro de `acme.renew_before` (30 dias) ou quando não cobre os `hosts`, e troca sem reiniciar.
+>   - Uma falha (`RORS-PROXY-006` no log) mantém o certificado em uso. A nova tentativa espera `check_interval` e dobra a cada falha seguida, até 24 h; um `systemctl restart` tenta na hora. Sem certificado utilizável, só aquele app fica sem HTTPS.
+>   - Os hosts de um app ACME precisam ser nomes de domínio públicos. Um `acme.dir` fora de `/var/lib/rors-proxy` precisa de `ReadWritePaths=` na unidade.
 > - **Serviço (M6.13, [ADR 0040](decisoes/0040-unidade-systemd-do-proxy.md)):** `rors-proxy unit > /etc/systemd/system/rors-proxy.service` imprime a unidade, com os passos de instalação no topo: usuário `rors-proxy`, só `CAP_NET_BIND_SERVICE`, socket em `/run/rors-proxy` (`RuntimeDirectory`, `0750`), estado em `/var/lib/rors-proxy`, `rors-proxy check` antes de subir, `ExecReload` com `SIGHUP` para os certificados e `TimeoutStopSec=45`. Ponha o usuário do deploy no grupo `rors-proxy` (socket), nunca no `rors-proxy-tls` (chaves).
+
+```toml
+# /etc/rors-proxy/proxy.toml, com HTTPS por ACME
+[server]
+http = "0.0.0.0:80"
+https = "0.0.0.0:443"
+
+[acme]
+contact = "mailto:ops@exemplo.com"
+terms_of_service_agreed = true
+
+[[apps]]
+name = "loja"
+hosts = ["loja.exemplo.com", "www.loja.exemplo.com"]
+upstream = "127.0.0.1:3000"
+acme = true
+```
 
 ```toml
 # /etc/rors-proxy/proxy.toml

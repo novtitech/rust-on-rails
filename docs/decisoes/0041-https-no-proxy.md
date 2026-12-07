@@ -29,7 +29,7 @@ O `rors-proxy` (ADR 0038) só falava HTTP. O ADR desaconselha um balanceador na 
    - por HTTPS, o proxy escreve `X-Forwarded-Proto: https`.
 4. **Limites:** o handshake acontece na tarefa da conexão, com `handshake_timeout`, e conta nos limites de conexões totais e por IP do ADR 0038. Um cliente que nunca manda o ClientHello não segura o `accept` e cai no prazo (teste de integração).
 5. **Fora deste incremento:**
-   - ACME (Let's Encrypt), com renovação automática;
+   - ACME (Let's Encrypt), com renovação automática (chegou no [ADR 0064](0064-acme-no-proxy.md));
    - recarregar certificados sem reiniciar (chegou no [ADR 0063](0063-recarga-de-certificados-no-proxy.md));
    - HTTP/2, WebSocket e certificados por cliente (mTLS).
 
@@ -49,5 +49,5 @@ O `rors-proxy` (ADR 0038) só falava HTTP. O ADR desaconselha um balanceador na 
   - quem usa o proxy deixa de precisar de TLS em cada app.
 - **Negativas e riscos:**
   - trocar um certificado exigia reiniciar o proxy até a recarga do [ADR 0063](0063-recarga-de-certificados-no-proxy.md). As conexões em andamento são drenadas, mas novas conexões esperam o reinício;
-  - a renovação é manual até o ACME.
+  - a renovação é manual até o ACME ([ADR 0064](0064-acme-no-proxy.md)).
 - **Migração e compatibilidade:** sem `server.https`, nada muda. `ProxyConfig` ganhou `https`, e `App` ganhou `tls`.

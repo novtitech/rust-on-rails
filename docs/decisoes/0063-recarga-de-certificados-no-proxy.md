@@ -53,9 +53,9 @@ Um teste roda o binário sem HTTPS, manda `SIGHUP` e confere que o processo cont
 
 - **Positivas:**
   - renovar um certificado deixa de tirar os apps do ar;
-  - o ACME (planejado) passa a só gravar os arquivos e recarregar.
+  - o ACME passa a só gravar os arquivos e recarregar (assim fez o [ADR 0064](0064-acme-no-proxy.md)).
 - **Negativas e riscos:**
   - uma sessão TLS retomada do cache do proxy continua com a identidade do handshake original, como nos demais servidores TLS. Uma chave comprometida pede reinício, que esvazia o cache de sessões da memória;
   - uma recarga recusada só aparece no log. O `systemctl reload` não falha, porque o sinal foi entregue.
-- **Fora deste incremento:** ACME, recarga do `proxy.toml` e um aviso de certificado perto de vencer.
+- **Fora deste incremento:** ACME (chegou no [ADR 0064](0064-acme-no-proxy.md)), recarga do `proxy.toml` e um aviso de certificado perto de vencer.
 - **Migração e compatibilidade:** quem já gerou a unidade com `rors-proxy unit` precisa gerá-la de novo para ter o `ExecReload`, ou mandar `kill -HUP` ao processo.
