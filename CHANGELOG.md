@@ -179,7 +179,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Marco M6.1, métricas Prometheus ([ADR 0028](docs/decisoes/0028-metricas-prometheus.md)):
   - `GET /metrics` (`metrics.path`, ligado por padrão) no formato texto do Prometheus: `http_server_request_duration_seconds` (histograma por `http_request_method`, `http_route` e `http_response_status_code`), `http_server_active_requests` e `rors_build_info`;
   - rótulo pela rota modelo, nunca o caminho real; métodos fora do padrão como `_OTHER` e no máximo 10 000 séries;
-  - acesso negado por padrão (`404`): `metrics.token` (sensível, 32+ caracteres, `Authorization: Bearer`) de qualquer origem, ou `metrics.allow_networks` (padrão: só a própria máquina) em conexões diretas, sem cabeçalho de proxy;
+  - acesso negado por padrão (`404` para qualquer método): `metrics.token` (sensível, 32+ caracteres, `Authorization: Bearer`, comparado pelo SHA-256) de qualquer origem, ou `metrics.allow_networks` (vazia por padrão; redes que cobrem tudo são recusadas) em conexões diretas, sem cabeçalho de proxy e fora de `trusted_proxies`;
   - `examples/hello`: testes de rótulos, acesso e desligamento.
 
 ### Corrigido

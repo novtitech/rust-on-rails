@@ -30,10 +30,12 @@ Métricas abertas revelam rotas, volume de tráfego e taxa de erros, então não
    - `http_route` é o modelo da rota (`/products/{id}`). Uma requisição sem rota (`404`) fica sem o rótulo, e o caminho real nunca aparece.
    - Um método fora do padrão HTTP vira `_OTHER`. Acima de 10 000 séries, as novas vão para `http_route="__other__"`.
    - A medição fica por fora de toda a pilha, então conta também as respostas da segurança e do limite de requisições (`403`, `429`).
-2. **Acesso, negado por padrão.** Quem não tem acesso recebe `404`, como uma rota que não existe. Há dois jeitos de ter acesso:
-   - **Token:** `metrics.token` (sensível, pelo menos 32 caracteres, comparado em tempo constante) em `Authorization: Bearer`. Vale de qualquer origem e é o jeito de ler atrás de um proxy.
-   - **Rede:** `metrics.allow_networks`, por padrão só a própria máquina (`127.0.0.0/8` e `::1/128`). Só vale para conexões diretas: com `X-Forwarded-For`, `Forwarded` ou `X-Real-IP`, a conexão é do proxy e não diz quem é o cliente.
+2. **Acesso, negado por padrão.** Quem não tem acesso recebe `404`, como uma rota que não existe, inclusive em métodos que não são GET nem HEAD (nada de `405`). Há dois jeitos de ter acesso:
+   - **Token:** `metrics.token` (sensível, pelo menos 32 caracteres) em `Authorization: Bearer`, sem diferenciar maiúsculas no esquema. Vale de qualquer origem e é o jeito de ler atrás de um proxy. A comparação é feita entre os SHA-256, em tempo constante, e não revela o tamanho do token.
+   - **Rede:** `metrics.allow_networks`, vazia por padrão. Só vale para conexões diretas. Com um cabeçalho de proxy (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `Via`, `CF-Connecting-IP` e afins) ou numa conexão vinda de `security.rate_limit.trusted_proxies`, a conexão é de um proxy e não diz quem é o cliente.
+   - Uma rede que cobre qualquer endereço (`0.0.0.0/0`, `::/0`, `::ffff:0:0/96`) impede o boot (`RORS-CFG-002`).
    - Sem o IP da conexão, como no `TestApp`, nenhuma rede libera.
+   - O loopback não é liberado por padrão. Um proxy na mesma máquina que não manda cabeçalho (`proxy_pass` sem `proxy_set_header`, proxy TCP, túnel) ou um SSRF em outro serviço fariam um cliente externo parecer local. O `examples/hello` libera `127.0.0.1` só em `config/development.toml`.
 3. **Sem dependência nova.** O registro, um histograma por série atrás de um `Mutex`, e a saída em texto ficam no `rors-web`.
    - O formato de exposição do Prometheus é simples e estável.
    - O SDK do OpenTelemetry com o exportador Prometheus traria dezenas de crates para três métricas.
@@ -53,6 +55,7 @@ Métricas abertas revelam rotas, volume de tráfego e taxa de erros, então não
 | `metrics` + `metrics-exporter-prometheus` | Mais uma API global de métricas e um exportador com servidor HTTP próprio. O registro interno cabe em um arquivo |
 | Endpoint aberto por padrão | Revela rotas, volume e taxa de erros a qualquer um |
 | Liberar a rede também atrás de proxy | Um proxy na mesma máquina faria todo cliente externo parecer local |
+| Loopback liberado por padrão | Seguro só se nenhum proxy local repassa tráfego externo sem cabeçalho, e nenhum SSRF alcança a máquina; o padrão não pode depender disso |
 | `401`/`403` para quem não tem acesso | Confirma que o endpoint existe; `404` não diferencia |
 
 ## Consequências

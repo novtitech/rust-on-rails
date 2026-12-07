@@ -67,7 +67,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 >   - `http_server_request_duration_seconds` (histograma por método, rota modelo e status);
 >   - `http_server_active_requests`;
 >   - `rors_build_info`.
-> - O acesso é negado por padrão, com `404`. Libera o token de `metrics.token` (`Authorization: Bearer`), de qualquer origem, ou uma rede de `metrics.allow_networks` (padrão: só a própria máquina), mas só em conexões diretas, sem cabeçalho de proxy.
+> - O acesso é negado por padrão, com `404` para qualquer método. Libera o token de `metrics.token` (`Authorization: Bearer`), de qualquer origem, ou uma rede de `metrics.allow_networks` (vazia por padrão), mas só em conexões diretas: sem cabeçalho de proxy e fora de `security.rate_limit.trusted_proxies`.
 > - As demais métricas da tabela, o OTLP, os exemplars e o painel `/_rors` são planejados.
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
