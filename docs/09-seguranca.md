@@ -99,6 +99,12 @@ burst = 100
 
 As respostas usam 429 com `Retry-After` e os headers `RateLimit-Policy` / `RateLimit`. Para uso pesado por tenant, as **quotas** (por dia ou mês) ficam em `rors-billing`.
 
+> **Estado (M4.2, [ADR 0013](decisoes/0013-limite-de-requisicoes.md)):** o limite está ligado por padrão, com GCRA em memória local e a regra `global` de `300/min` por IP.
+> - **Configuração:** fica em `[security.rate_limit]`, e não em `config/security.toml`. As regras `[[security.rate_limit.rules]]` têm `name`, `path` (prefixo), `methods`, `key` (`ip`, `path`, `header:<nome>`), `limit` e `burst`.
+> - **Recusa:** `429` com `RORS-SEC-005`, `Retry-After`, `RateLimit-Policy` e `RateLimit`.
+> - **IP do cliente:** o `X-Forwarded-For` só conta quando a conexão vem de `trusted_proxies`. O IPv6 conta por `/64` (`ipv6_prefix`), e o health check é isento.
+> - **Planejados:** Redis ou banco como armazenamento, chaves por usuário, tenant e parâmetro, regra por action e penalidade exponencial.
+
 ## 9.7 Autenticação: sessões, JWT, OAuth2 e OpenID Connect
 
 ### Sessões (padrão para aplicações web)

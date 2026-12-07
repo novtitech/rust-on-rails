@@ -60,8 +60,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
     - uma configuração de `[security]` inválida, em qualquer ambiente, também impede o boot (`RORS-SEC-004`);
   - `examples/hello`: a página inicial usa o nonce, e `tests/security.rs` cobre o contrato.
 
+- Marco M4.2, limite de requisições ([ADR 0013](docs/decisoes/0013-limite-de-requisicoes.md)):
+  - GCRA em memória local, ligado por padrão com a regra `global` de `300/min` por IP;
+  - `[security.rate_limit]` com `trusted_proxies` (IP ou CIDR), `max_keys` e `[[rules]]` (`name`, `path`, `methods`, `key` com `ip`, `path` ou `header:<nome>`, `limit` e `burst`);
+  - acima do limite: `429` com `RORS-SEC-005`, `Retry-After`, `RateLimit-Policy` e `RateLimit`;
+  - `X-Forwarded-For` só conta quando a conexão vem de um proxy confiável, e o `serve` passa a fornecer o IP da conexão;
+  - desligar fora de `development` e `test` exige `security.allow_insecure.rate_limit` (`RORS-SEC-003`), e regras inválidas impedem o boot (`RORS-SEC-004`).
+
 ### Incompatível
 
+- Toda aplicação passa a ter um limite de `300/min` por IP. Rotas com mais tráfego legítimo precisam de regras próprias em `[[security.rate_limit.rules]]`, e atrás de proxy é preciso declarar `security.rate_limit.trusted_proxies`.
 - `[security]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
 - Requisições que mudam estado vindas de outra origem pelo navegador passam a receber `403` (`RORS-SEC-002`), e a CSP padrão bloqueia scripts e estilos inline sem o nonce da requisição.
 
