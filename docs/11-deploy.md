@@ -178,12 +178,13 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 >
 > Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício; sem essa janela, use o `rors-proxy` (M6.12, abaixo). O `--bootstrap`, os acessórios e o modo contêiner continuam planejados.
 >
-> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). TLS, ACME, HTTP/2 e WebSocket são planejados.
+> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). ACME, HTTP/2 e WebSocket são planejados.
 > - **Encaminhamento:** o app é escolhido pelo `Host`. O proxy escreve `X-Forwarded-For`, `-Proto` e `-Host` e descarta os que vieram do cliente; no app, use `security.rate_limit.trusted_proxies = ["127.0.0.1"]`. Um upstream que não responde dá `502`; um que passa do prazo, `504`. Exige um único `Host`, coerente com a URI (senão `400`), e recusa `CONNECT` (`405`).
 > - **Limites:** `server.max_connections` (10000), `server.max_connections_per_ip` (256), `server.header_timeout` (10 s) e `server.idle_timeout` (60 s, fecha também o cliente que para de ler). Avisa no início se o `LimitNOFILE` não comporta `max_connections`.
 > - **Troca:** `rors-proxy switch <app> <IP:porta>` só troca quando o `/ready` do upstream novo responde `200` (senão, `RORS-PROXY-002`, e o tráfego fica onde estava). Grava `server.state` antes de trocar e deixa as requisições em andamento terminarem no upstream anterior.
 > - **Controle:** socket Unix `server.control` com permissão `0660`, para o dono e o grupo do deploy, numa pasta sem acesso para outros (`install -d -m 0750 -g deploy /run/rors-proxy`). Não substitui o socket de outro proxy em execução. `rors-proxy status [--json]` mostra o upstream ativo e as requisições em andamento.
 > - **Desligamento:** no `SIGTERM`, espera as requisições em andamento por até `server.drain_timeout`.
+> - **HTTPS (M6.14, [ADR 0041](decisoes/0041-https-no-proxy.md)):** com `server.https`, cada app precisa de `tls_cert` e `tls_key` (absolutos; o certificado cobre todos os `hosts`, conferido no início e pelo `rors-proxy check`). O certificado é escolhido pelo SNI; um `Host` de outro app na mesma conexão recebe `421`. A troca de chaves prefere X25519MLKEM768 (`server.key_exchange = "hybrid_only"` exige). O HTTP responde `308` para o HTTPS (`server.redirect_http = false` desliga). Guarde as chaves com dono `root`, grupo `rors-proxy` e modo `0640`.
 > - **Serviço (M6.13, [ADR 0040](decisoes/0040-unidade-systemd-do-proxy.md)):** `rors-proxy unit > /etc/systemd/system/rors-proxy.service` imprime a unidade, com os passos de instalação no topo: usuário `rors-proxy`, só `CAP_NET_BIND_SERVICE`, socket em `/run/rors-proxy` (`RuntimeDirectory`, `0750`), estado em `/var/lib/rors-proxy`, `rors-proxy check` antes de subir e `TimeoutStopSec=45`. Ponha o usuário do deploy no grupo `rors-proxy`.
 
 ```toml
@@ -231,6 +232,30 @@ $ curl -s -o /dev/null -w "%{http_code}\n" -H "Host: outro.test" localhost:8088/
 404
 $ curl -s -o /dev/null -w "%{http_code}\n" -H "Host: hello.test" --request-target http://outro.test/ http://localhost:8088/
 400
+```
+
+Com HTTPS (`server.https = "127.0.0.1:8443"`, certificado do `openssl req -x509` para `loja.test` e `www.loja.test`), saída real:
+
+```text
+$ rors-proxy check --config proxy.toml
+✔ proxy.toml válido: 1 app(s), HTTP em 127.0.0.1:8090, HTTPS em 127.0.0.1:8443
+  loja → 127.0.0.1:3917 (loja.test, www.loja.test)
+$ curl -s --cacert loja.pem --resolve loja.test:8443:127.0.0.1 https://loja.test:8443/up
+ok
+$ curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" -H "Host: loja.test" http://127.0.0.1:8090/up
+308 https://loja.test:8443/up
+$ openssl s_client -connect 127.0.0.1:8443 -servername loja.test -CAfile loja.pem </dev/null 2>/dev/null | grep -E "Negotiated TLS1.3 group|Verify return code"
+Negotiated TLS1.3 group: X25519MLKEM768
+Verify return code: 0 (ok)
+    Verify return code: 0 (ok)
+    Verify return code: 0 (ok)
+```
+
+Com um certificado só para `loja.test`, o proxy não sobe:
+
+```text
+$ rors-proxy check --config proxy.toml
+✗ [RORS-PROXY-001] HTTPS: app `loja`: o certificado /tmp/claude-1000/s/134839847195/scratchpad/tlscheck/loja.pem não cobre o host `www.loja.test` (invalid peer certificate: certificate not valid for name "www.loja.test"; certificate is only valid for DnsName("loja.test"))
 ```
 
 Numa tentativa anterior, o mesmo `switch` para a porta 3918 foi recusado com `RORS-PROXY-002`. O banco daquela instância tinha migrations pendentes, e o `/ready` respondia `503`: é o caso que a troca protege.

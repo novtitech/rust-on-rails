@@ -247,6 +247,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - Marco M6.13, unidade systemd do proxy ([ADR 0040](docs/decisoes/0040-unidade-systemd-do-proxy.md)): `rors-proxy unit` imprime a unidade com hardening, usuário `rors-proxy`, só `CAP_NET_BIND_SERVICE`, socket de controle em `/run/rors-proxy` (`0750`, grupo do deploy), estado em `/var/lib/rors-proxy`, `rors-proxy check` antes de subir e parada acima do drain.
 
+- Marco M6.14, HTTPS no `rors-proxy` ([ADR 0041](docs/decisoes/0041-https-no-proxy.md)):
+  - `server.https`, `server.key_exchange` (`hybrid`, `hybrid_only`), `server.min_tls`, `server.handshake_timeout` e `server.redirect_http`; `tls_cert` e `tls_key` em cada app;
+  - certificado por app escolhido pelo SNI, conferido no início (cobre os hosts, chave certa), também pelo `rors-proxy check`;
+  - X25519MLKEM768 preferido; `421` quando o `Host` é de outro app que não o do SNI; HTTP com `308` para o HTTPS; `X-Forwarded-Proto: https`.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
