@@ -165,6 +165,12 @@ A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas jane
 
 ## 10.9 Saúde, erros e profiling
 
+> **Estado (M6.2, [ADR 0029](decisoes/0029-readiness.md)):**
+> - `/up` (liveness) e `/ready` (readiness, `web.ready_path`) existem.
+> - O `/ready` responde `200` ou `503` com o estado de `database` (consulta trivial) e `migrations` (nenhuma `pending`), e `shutting_down` depois do sinal de desligamento.
+> - Cada verificação tem o prazo `web.ready_timeout`. O resultado vale por 1 s, e a resposta não traz detalhes do erro, que vão para o log.
+> - Cache e broker, rastreamento de erros, profiling e o painel `/_rors` são planejados.
+
 | Recurso | Detalhe |
 |---------|---------|
 | `/up` (liveness) | Processo vivo. Não depende do banco |

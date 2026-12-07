@@ -182,12 +182,17 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - acesso negado por padrão (`404` para qualquer método): `metrics.token` (sensível, 32+ caracteres, `Authorization: Bearer`, comparado pelo SHA-256) de qualquer origem, ou `metrics.allow_networks` (vazia por padrão; redes que cobrem tudo são recusadas) em conexões diretas, sem cabeçalho de proxy e fora de `trusted_proxies`;
   - `examples/hello`: testes de rótulos, acesso e desligamento.
 
+- Marco M6.2, readiness ([ADR 0029](docs/decisoes/0029-readiness.md)):
+  - `GET /ready` (`web.ready_path`): `200` ou `503` com o estado de `database`, `migrations` (só `pending` tira do ar) e `shutting_down` depois do sinal de desligamento;
+  - prazo por verificação (`web.ready_timeout`, padrão `3s`), resultado guardado por 1 s, isento do limite de requisições e sem detalhes de erro na resposta (vão para o log `rors.ready`).
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
 
 ### Incompatível
 
+- Nova rota reservada `GET /ready`: uma action no mesmo caminho conflita no boot; mude `web.ready_path`. `WebSection` ganhou `ready_path` e `ready_timeout`.
 - Nova rota reservada `GET /metrics`: uma action no mesmo caminho conflita no boot; mude `metrics.path` ou use `metrics.enabled = false`.
 - `rors_core::config::ServerSection` ganhou o campo `tls`; quem montava a struct com a sintaxe literal precisa de `..Default::default()`.
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).
