@@ -184,6 +184,7 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > - **Troca:** `rors-proxy switch <app> <IP:porta>` só troca quando o `/ready` do upstream novo responde `200` (senão, `RORS-PROXY-002`, e o tráfego fica onde estava). Grava `server.state` antes de trocar e deixa as requisições em andamento terminarem no upstream anterior.
 > - **Controle:** socket Unix `server.control` com permissão `0660`, para o dono e o grupo do deploy, numa pasta sem acesso para outros (`install -d -m 0750 -g deploy /run/rors-proxy`). Não substitui o socket de outro proxy em execução. `rors-proxy status [--json]` mostra o upstream ativo e as requisições em andamento.
 > - **Desligamento:** no `SIGTERM`, espera as requisições em andamento por até `server.drain_timeout`.
+> - **Serviço (M6.13, [ADR 0040](decisoes/0040-unidade-systemd-do-proxy.md)):** `rors-proxy unit > /etc/systemd/system/rors-proxy.service` imprime a unidade, com os passos de instalação no topo: usuário `rors-proxy`, só `CAP_NET_BIND_SERVICE`, socket em `/run/rors-proxy` (`RuntimeDirectory`, `0750`), estado em `/var/lib/rors-proxy`, `rors-proxy check` antes de subir e `TimeoutStopSec=45`. Ponha o usuário do deploy no grupo `rors-proxy`.
 
 ```toml
 # /etc/rors-proxy/proxy.toml
