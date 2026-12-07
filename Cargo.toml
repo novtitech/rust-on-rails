@@ -16,6 +16,7 @@ members = [
     "crates/rors-proxy",
     "crates/rors-bench",
     "examples/hello",
+    "examples/ecommerce",
 ]
 
 [workspace.package]

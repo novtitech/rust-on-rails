@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rors": {
+      "command": "rors",
+      "args": ["mcp"]
+    }
+  }
+}

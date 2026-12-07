@@ -1,0 +1,24 @@
+[log]
+level = "warn"
+
+# Cada TestApp ganha um banco SQLite em memória isolado.
+[database]
+url = "sqlite::memory:"
+
+[frontend]
+dev_server = "http://localhost:5173"
+
+# Gerado por `rors generate auth`: Argon2id rápido nos testes. Fora de development e test,
+# parâmetros abaixo da OWASP impedem o boot.
+[security.password]
+memory_kib = 64
+iterations = 1
+
+# Gerado por `rors generate auth`: base dos links enviados por e-mail (reset de senha).
+[app]
+url = "http://localhost:3000"
+
+# Gerado por `rors generate auth`: remetente dos e-mails. Em development, cada e-mail vira um
+# arquivo `.eml` em tmp/mails; nos testes, fica na memória (`ctx.mailer().deliveries()`).
+[mailer]
+from = "nao-responda@example.com"
