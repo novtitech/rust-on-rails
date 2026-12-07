@@ -30,7 +30,7 @@ O Bridge completo envolve várias peças: o protocolo no servidor, os tipos Type
 
    - As props precisam serializar para um objeto JSON. Fora disso, a resposta é `500` com `RORS-VIEW-004`.
    - A `Page` só guarda o componente e as props na resposta. Quem decide o formato é a camada `bridge`, porque o formato depende dos cabeçalhos da requisição.
-3. **A camada `bridge`** fica na pilha padrão, mais perto da action que as outras camadas, e implementa o protocolo do Inertia (v2):
+3. **A camada `bridge`** fica na pilha padrão, mais perto da action que as outras camadas, e implementa o protocolo do Inertia (v2 e v3):
    - **Primeira visita**, sem `X-Inertia`: a resposta é o shell HTML (descrito no item 4).
    - **Navegação**, com `X-Inertia: true`: a resposta é o objeto da página em JSON (`component`, `props`, `url`, `version`), com `X-Inertia: true`.
    - As duas respostas acrescentam `X-Inertia` ao `Vary` (sem apagar o `Vary` da action), para que um cache não troque uma pela outra. Sem `Cache-Control` da action, levam `private, no-cache`, porque as props podem ter dados do usuário.
@@ -40,7 +40,7 @@ O Bridge completo envolve várias peças: o protocolo no servidor, os tipos Type
    - **Redirecionamento:** depois de `PUT`, `PATCH` ou `DELETE` com `X-Inertia`, um `302` vira `303`, para que o navegador siga com `GET`.
    - **Erros:** continuam em problem+json, como no resto do framework. Mapear o `422` para os erros do formulário é trabalho do cliente (`@rors/react`, M4.6). O Inertia guarda os erros na sessão e redireciona; isso só será possível quando existirem sessões.
 4. **Shell HTML.**
-   - Contém `<div id="app" data-page="…">`, com o JSON da página escapado para atributo HTML (`&`, `<`, `>`, `"` e `'`), e os scripts do Vite.
+   - Contém a página como o Inertia 3 a lê: um elemento `script` com `data-page="app"` e `type="application/json"`, seguido de `<div id="app"></div>`, e os scripts do Vite. Dentro do `script`, `/` vira `\/` e `<` vira `\u003c`, como no SSR do Inertia: o texto das props não fecha o elemento nem abre um comentário, e o conteúdo continua sendo JSON válido. Esse elemento não é executado, então dispensa o nonce da CSP.
    - Todo `<script>` e todo `<link rel="stylesheet">` leva o nonce da CSP (ADR 0012). A `<meta property="csp-nonce">` entrega o nonce ao Vite (`html.cspNonce`) para os estilos que ele injeta.
    - **Com servidor de desenvolvimento (`frontend.dev_server`):** o shell inclui `@vite/client`, o preâmbulo do React Refresh e a entrada. A CSP ganha a origem do servidor de desenvolvimento, em HTTP e em WebSocket, na diretiva `default-src`, para imagens, fontes e o HMR. Os scripts já passam pelo nonce com `'strict-dynamic'`.
    - **Sem servidor de desenvolvimento:** o shell lê `<build_dir>/.vite/manifest.json`. A entrada vira `<script type="module">`, os CSS da entrada e dos imports viram `<link rel="stylesheet">`, e os imports viram `<link rel="modulepreload">`. Só `<build_dir>/assets/` é servida, em `/build/assets/`, com `Cache-Control: public, max-age=31536000, immutable`, porque os arquivos têm hash no nome. O manifest e arquivos ou pastas ocultos (`.algo`) não são servidos.

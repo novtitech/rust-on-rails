@@ -384,11 +384,12 @@ impl Bridge {
         format!(
             "<!DOCTYPE html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
              <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-             <title>{title}</title>\n{head}</head>\n<body>\n<div id=\"{root}\" data-page=\"{page}\"></div>\n</body>\n</html>\n",
+             <title>{title}</title>\n{head}</head>\n<body>\n\
+             <script data-page=\"{root}\" type=\"application/json\">{page}</script>\n<div id=\"{root}\"></div>\n</body>\n</html>\n",
             lang = attr(&self.lang),
             title = attr(&self.title),
             root = attr(&self.root_id),
-            page = attr(page_json),
+            page = script_json(page_json),
         )
     }
 }
@@ -535,6 +536,11 @@ fn asset_url(file: &str) -> String {
     format!("/build/{}", file.trim_start_matches('/'))
 }
 
+/// Escapa o JSON da página para dentro do elemento script do shell (barra e sinal de menor).
+fn script_json(json: &str) -> String {
+    json.replace('/', "\\/").replace('<', "\\u003c")
+}
+
 /// Escapa para atributo HTML entre aspas duplas (e para texto).
 fn attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -665,6 +671,14 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), root.path().join("build")).unwrap();
         assert!(confined_build_dir(root.path(), "build").is_err());
+    }
+
+    #[test]
+    fn page_json_cannot_close_the_script_element() {
+        let json = serde_json::json!({"x": "</script><script>alert(1)</script><!--"}).to_string();
+        let safe = script_json(&json);
+        assert!(!safe.contains('<'), "{safe}");
+        assert_eq!(serde_json::from_str::<Value>(&safe).unwrap()["x"], "</script><script>alert(1)</script><!--");
     }
 
     #[test]

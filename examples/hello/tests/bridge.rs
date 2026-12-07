@@ -21,17 +21,12 @@ fn get(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
     req.body(Body::empty()).expect("requisição válida")
 }
 
-/// Extrai e desfaz o escape do `data-page` do shell.
+/// Lê a página do `<script data-page>` do shell, como o Inertia 3 faz.
 fn data_page(html: &str) -> Value {
-    let start = html.find("data-page=\"").expect("data-page no shell") + "data-page=\"".len();
-    let end = start + html[start..].find('"').expect("fim do atributo");
-    let raw = html[start..end]
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&");
-    serde_json::from_str(&raw).expect("JSON da página")
+    const OPEN: &str = "<script data-page=\"app\" type=\"application/json\">";
+    let start = html.find(OPEN).expect("script data-page no shell") + OPEN.len();
+    let end = start + html[start..].find("</script>").expect("fim do script");
+    serde_json::from_str(&html[start..end]).expect("JSON da página")
 }
 
 #[tokio::test]
@@ -46,13 +41,15 @@ async fn first_visit_renders_the_html_shell_with_the_page_and_nonced_dev_scripts
     assert_eq!(page["version"], "dev");
     assert_eq!(page["props"]["env"], "test");
     assert_eq!(page["props"]["errors"], serde_json::json!({}), "o useForm procura os erros aqui");
-    assert!(html.contains("<div id=\"app\" data-page="), "{html}");
+    assert!(html.contains("</script>\n<div id=\"app\"></div>"), "{html}");
     assert!(html.contains("<html lang=\"pt-BR\">"));
 
     // Todo script leva o nonce desta requisição, que a CSP exige.
     let csp = res.header("content-security-policy").expect("CSP");
     let nonce = csp.split("'nonce-").nth(1).and_then(|r| r.split('\'').next()).expect("nonce na CSP");
-    assert_eq!(html.matches("<script").count(), html.matches(&format!("nonce=\"{nonce}\"")).count() - 1);
+    // O script da página é JSON (não executa) e fica fora da conta.
+    let executable = html.matches("<script").count() - html.matches("<script data-page=").count();
+    assert_eq!(executable, html.matches(&format!("nonce=\"{nonce}\"")).count() - 1);
     assert!(html.contains(&format!("src=\"{DEV}/@vite/client\" nonce=\"{nonce}\"")), "{html}");
     assert!(html.contains(&format!("src=\"{DEV}/src/main.tsx\"")));
     assert!(html.contains(&format!("<meta property=\"csp-nonce\" nonce=\"{nonce}\">")));

@@ -75,7 +75,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - a senha não aparece em `Debug`, é apagada da memória e tem limite de 1024 bytes; códigos novos `RORS-AUTH-001` a `RORS-AUTH-004`.
 
 - Marco M4.4, Bridge no servidor ([ADR 0015](docs/decisoes/0015-bridge-servidor.md)):
-  - `rors::Page::new(componente, props)`: a primeira visita recebe o shell HTML com a página em `data-page`, e as navegações com `X-Inertia` recebem o JSON da página (compatível com o `@inertiajs/react`);
+  - `rors::Page::new(componente, props)`: a primeira visita recebe o shell HTML com a página num `<script data-page type="application/json">` (formato do Inertia 3), e as navegações com `X-Inertia` recebem o JSON da página (compatível com o `@inertiajs/react`);
   - versão dos assets com `409` e `X-Inertia-Location`, recargas parciais (`X-Inertia-Partial-Data` e `-Except`), prop `errors` sempre presente e `302` → `303` depois de `PUT`, `PATCH` e `DELETE`;
   - seção `[frontend]` (`kind`, `entry`, `build_dir`, `dev_server`, `root_id`, `lang`): scripts do servidor de desenvolvimento do Vite (só em `development` e `test`, com a origem dele na CSP) ou do manifest do `vite build`; só `<build_dir>/assets/` é servida, em `/build/assets/`, com cache imutável e sem arquivos ocultos, e `build_dir` precisa ficar dentro da raiz do projeto; todo script leva o nonce da CSP;
   - as páginas acrescentam `X-Inertia` ao `Vary` e, sem `Cache-Control` da action, levam `private, no-cache`;
