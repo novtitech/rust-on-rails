@@ -15,6 +15,7 @@ pub mod control;
 mod proxy;
 #[cfg(unix)]
 mod state;
+pub mod unit;
 
 pub use config::{ConfigError, ProxyConfig};
 #[cfg(unix)]

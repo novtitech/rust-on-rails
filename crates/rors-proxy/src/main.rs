@@ -1,4 +1,4 @@
-//! Binário `rors-proxy`: `run`, `check`, `status` e `switch` (ADR 0038).
+//! Binário `rors-proxy`: `run`, `check`, `status`, `switch` (ADR 0038) e `unit` (ADR 0040).
 
 #[cfg(unix)]
 mod cli {
@@ -39,6 +39,14 @@ mod cli {
             #[arg(long)]
             json: bool,
         },
+        /// Imprime a unidade systemd do proxy, com hardening.
+        Unit {
+            /// Caminho do binário no servidor.
+            #[arg(long, default_value = rors_proxy::unit::DEFAULT_BINARY)]
+            binary: PathBuf,
+            #[arg(long, default_value = DEFAULT_CONFIG)]
+            config: PathBuf,
+        },
         /// Troca o upstream de um app quando o /ready do novo responder 200.
         Switch {
             /// Nome do app no proxy.toml.
@@ -68,6 +76,16 @@ mod cli {
             match cli.cmd {
                 Cmd::Run { config } => run(&config).await,
                 Cmd::Check { config } => check(&config),
+                Cmd::Unit { binary, config } => match rors_proxy::unit::systemd_unit(&binary, &config) {
+                    Ok(unit) => {
+                        print!("{unit}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("✗ {e}");
+                        ExitCode::FAILURE
+                    }
+                },
                 Cmd::Status { socket, json } => {
                     let reply = control::request(&socket, &ControlRequest::Status, Duration::from_secs(10)).await;
                     report(reply, json, |r| {
