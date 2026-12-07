@@ -51,7 +51,7 @@ rors
 │   └── sdk        --lang <linguagem>  cliente a partir do OpenAPI
 ├── db
 │   ├── create | drop | migrate | rollback [--steps N] | redo | reset | status
-│   ├── seed | setup                   setup = create + migrate + seed
+│   ├── seed | setup                   setup = create + migrate + seed (M2.8)
 │   ├── lint                           detecta migrations perigosas
 │   └── console                        psql/mysql/sqlite3/sqlcmd com a URL certa
 ├── server (s)                     ambiente de desenvolvimento completo (recompila ao salvar sem fechar a porta: M6.15)
@@ -493,6 +493,57 @@ $ rors g resource Review body:text rating:integer product:references:null
   ✔ Próximo passo: rors db migrate
 $ rors g migration AddStockToProducts stock:integer
 ✗ a coluna `stock` precisa de `:null` (`stock:…:null`): o SQLite recusa adicionar coluna NOT NULL sem valor padrão, e `default=` ainda não está disponível. Preencha os valores e torne-a obrigatória depois
+```
+
+### Ciclo de vida do banco: `db create`, `drop`, `seed`, `setup`, `reset` e `redo`
+
+Disponível desde o M2.8 ([ADR 0053](decisoes/0053-ciclo-de-vida-do-banco.md)). Os comandos existem no `rors db` e no binário da aplicação (`./app db setup`), com `--env` e `--json`.
+
+| Comando | O que faz |
+|---------|-----------|
+| `rors db create` | Cria o banco da URL, se não existir. SQLite: a pasta e o arquivo. PostgreSQL: `CREATE DATABASE`, com um usuário com `CREATEDB` |
+| `rors db drop` | Apaga o banco, se existir. Só em `development` e `test` |
+| `rors db seed` | Roda a função registrada com `.seeds(seeds::run)` (`db/seeds/mod.rs`) |
+| `rors db setup` | create + migrate + seed |
+| `rors db reset` | drop + setup. Só em `development` e `test` |
+| `rors db redo [--steps N]` | Desfaz e aplica de novo as N últimas migrations (padrão: 1) |
+
+- **Idempotentes:** em um banco pronto, `db setup` informa "o banco já existe" e "nenhuma migration aplicada" e roda os seeds de novo. Escreva seeds que conferem se o dado já existe.
+- **Proteção:** `db drop` e `db reset` só rodam em `development` ou `test`, num build de depuração e com o banco nesta máquina (SQLite, ou PostgreSQL por socket ou loopback). Nos demais casos, falham com `RORS-DB-022` antes de tocar no banco. Para recriar um banco remoto ou de um ambiente efêmero de propósito, rode uma vez com `RORS__DATABASE__ALLOW_DROP=true`. A chave gravada em arquivo é recusada.
+- **Erros:** `RORS-DB-023` para banco em memória, URL PostgreSQL sem nome, falta de `CREATEDB` ou banco com conexões abertas (pare o `rors server` e o worker). `RORS-DB-024` quando a função de seeds falha.
+- Sem `.seeds(..)`, o passo `seed` avisa "nenhum seed registrado" e o comando passa.
+
+O `rors new` com banco cria `db/seeds/mod.rs` e registra `.seeds(seeds::run)` em `src/lib.rs`. Exemplo real, num projeto gerado:
+
+```text
+$ rors db setup
+  banco: sqlite · sqlite://db/development.sqlite3
+  ▸ banco criado
+  · nenhuma migration aplicada
+  ▸ seeds gravados
+✔ db setup concluído
+$ rors db reset
+  banco: sqlite · sqlite://db/development.sqlite3
+  ▸ banco apagado
+  ▸ banco criado
+  ▸ aplicada 20261207172504_create_products
+  ▸ seeds gravados
+✔ db reset concluído
+```
+
+O `--json` traz os passos em ordem:
+
+```json
+{
+  "command": "setup",
+  "database": "sqlite · sqlite://db/development.sqlite3",
+  "schema": null,
+  "steps": [
+    { "created": false, "step": "create" },
+    { "migrations": [], "step": "migrate" },
+    { "seeded": true, "step": "seed" }
+  ]
+}
 ```
 
 ### `db/schema.rs` e `rors db schema`

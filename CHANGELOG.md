@@ -168,6 +168,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M2.8, ciclo de vida do banco ([ADR 0053](docs/decisoes/0053-ciclo-de-vida-do-banco.md)):
+  - `db create`, `db drop`, `db seed`, `db setup` (create + migrate + seed), `db reset` (drop + setup) e `db redo [--steps N]` no binário da aplicação e no `rors db`, com `--json`;
+  - SQLite: cria e apaga o arquivo da URL (e os `-wal`, `-shm` e `-journal`); PostgreSQL: `CREATE`/`DROP DATABASE` pelo banco de manutenção, com o nome entre aspas e os bancos do servidor recusados;
+  - `drop` e `reset` só em `development` ou `test`, num build de depuração e com banco local (`RORS-DB-022`), salvo a chave nova `database.allow_drop`, aceita só por variável de ambiente; `RORS-DB-023` para falha ao criar ou apagar e `RORS-DB-024` para seeds que falham;
+  - `AppBuilder::seeds(..)` e `rors::SeedError`; `DatabaseAdmin` ganhou `create`, `drop_database` e `is_local`, com implementação padrão;
+  - `rors new` cria `db/seeds/mod.rs` com `.seeds(seeds::run)` e sugere `rors db setup` (no PostgreSQL, sem `createdb` manual); `examples/hello` grava três categorias como seeds.
+
 - Marco M6.16, `rors test` ([ADR 0052](docs/decisoes/0052-rors-test.md)):
   - `rors test [filtro] [--slice <fatia>] [--watch] [--no-web] [--json]`: `cargo test` e, se o `web/package.json` tiver o script `test`, o `npm test`; com `--slice`, os testes unitários de `features::<fatia>::` e `tests/<fatia>.rs` e `tests/<fatia>_*.rs`;
   - `--watch` repete a cada mudança em `src/`, `tests/` e `config/`; `--json` devolve as etapas com status, tempo e o fim da saída das que falharam;

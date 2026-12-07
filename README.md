@@ -185,6 +185,7 @@ Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dize
 | `rors routes [--json]` | Tabela de rotas |
 | `rors config show\|explain\|check` | Configuração efetiva, origem e documentação |
 | `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`); `migrate` e `rollback` regeneram `db/schema.rs` |
+| `rors db create\|drop\|seed\|setup\|reset\|redo [--json]` | Ciclo de vida do banco: `setup` = create + migrate + seed, `reset` = drop + setup; `drop` e `reset` só em `development` e `test` |
 | `rors db schema [--check] [--json]` | Regenera (ou confere) `db/schema.rs`, lido pelo `sql!` na compilação |
 | `rors db lint [--json]` | Riscos das migrations para o deploy (rename, drop, índice em tabela existente), sem banco |
 | `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config, autorização, migrations e frontend |

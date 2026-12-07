@@ -553,7 +553,8 @@ pub fn app() -> rors::AppBuilder {
 - **Validação antes de executar:** identificadores precisam ser `snake_case` (até 63 caracteres) e são sempre citados; coluna `NOT NULL` adicionada sem `default` a uma tabela existente é recusada. Todo o SQL do lote é gerado antes da primeira instrução (`RORS-DB-009`).
 - **Execução:** uma transação por migration, registrada em `rors_schema_migrations`. Migrations concorrentes são serializadas (`BEGIN IMMEDIATE` no SQLite, *advisory lock* no PostgreSQL). Se uma falha, só ela é desfeita (`RORS-DB-007`); as anteriores do lote ficam aplicadas.
 - **Lint** ([ADR 0043](decisoes/0043-lint-de-migrations.md)): `rors db lint [--json]` confere as migrations sem abrir conexão. São erro (`RORS-DB-021`) uma definição que o `db migrate` recusaria e um `m.allow(..)` sem motivo. São aviso, numa tabela criada em migration anterior, renomear ou apagar tabela ou coluna (a release anterior ainda roda durante o deploy) e criar índice (bloqueia as escritas no PostgreSQL). Uma migration revisada aceita o risco com `m.allow(rors::record::Lint::DropColumn, "motivo")`, que aparece no relatório e não muda o SQL. O `rors verify` (e com ele o `rors build`) roda o lint na etapa `migrations`.
-- **Comandos:** `rors db migrate`, `rors db rollback [--steps N]`, `rors db status [--json]`, `rors db schema [--check] [--json]` e `rors db lint [--json]`, também disponíveis no binário da aplicação (`./app db migrate`). Migration aplicada no banco e ausente do código bloqueia `migrate` e `rollback` (`RORS-DB-008`).
+- **Comandos:** `rors db migrate`, `rors db rollback [--steps N]`, `rors db redo [--steps N]`, `rors db status [--json]`, `rors db schema [--check] [--json]` e `rors db lint [--json]`, também disponíveis no binário da aplicação (`./app db migrate`). Migration aplicada no banco e ausente do código bloqueia `migrate` e `rollback` (`RORS-DB-008`).
+- **Ciclo de vida** ([ADR 0053](decisoes/0053-ciclo-de-vida-do-banco.md)): `db create` e `db drop` criam e apagam o banco da URL. No SQLite, é o arquivo, mais os `-wal`, `-shm` e `-journal` no `drop`. No PostgreSQL, é `CREATE`/`DROP DATABASE` pelo banco de manutenção `postgres`, e o usuário precisa de `CREATEDB`. `db seed` roda a função registrada com `.seeds(seeds::run)`; ela recebe o `Ctx` e deve ser idempotente. `db setup` é create + migrate + seed, e `db reset` é drop + setup. `drop` e `reset` só rodam em `development` ou `test`, num build de depuração e com o banco nesta máquina (SQLite, ou PostgreSQL por socket ou loopback). Nos demais casos, falham com `RORS-DB-022`, a menos que `RORS__DATABASE__ALLOW_DROP=true` seja definida para aquela execução. Gravada em arquivo, a chave é recusada.
 
 | Código | Situação |
 |--------|----------|
@@ -577,6 +578,9 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-018` | falha ao gravar `db/schema.rs` |
 | `RORS-DB-019` | `db/schema.rs` diverge do banco (`db schema --check`) ou de um Record (`SCHEMA.check`) |
 | `RORS-DB-021` | `db lint`: definição de migration que o `db migrate` recusaria, ou `m.allow(..)` sem motivo |
+| `RORS-DB-022` | `db drop` ou `db reset` fora de `development`/`test`, num build de release ou com banco remoto, sem `RORS__DATABASE__ALLOW_DROP=true` |
+| `RORS-DB-023` | `db create` ou `db drop` não conseguiu criar ou apagar o banco (banco em memória, URL sem nome, sem `CREATEDB`, conexões abertas) |
+| `RORS-DB-024` | A função de seeds devolveu erro |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:

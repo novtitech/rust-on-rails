@@ -110,9 +110,9 @@ ecommerce/
 │   │   └── m20261205120100_create_products.rs
 │   ├── schema.rs                   # GERADO: fonte de verdade dos tipos de coluna
 │   └── seeds/
-│       ├── mod.rs
-│       ├── development.rs
-│       └── factories.rs            # factories compartilhadas por seeds e testes
+│       ├── mod.rs                  # `run(ctx)`, registrada com `.seeds(seeds::run)` (db seed/setup/reset)
+│       ├── development.rs          # planejado
+│       └── factories.rs            # planejado: factories compartilhadas por seeds e testes
 │
 ├── config/
 │   ├── default.toml                # valores base
