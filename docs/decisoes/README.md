@@ -18,3 +18,4 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0012](0012-protecoes-http-padrao.md) | Proteções HTTP padrão (M4.1): CSRF sem estado por `Sec-Fetch-Site` e `Origin`, cabeçalhos de segurança com CSP por nonce e motivo obrigatório para desligar em produção | Proposta |
 | [0013](0013-limite-de-requisicoes.md) | Limite de requisições (M4.2): GCRA próprio em memória local, ligado por padrão por IP, regras por path, método e chave, proxies confiáveis e memória limitada | Proposta |
 | [0014](0014-senhas-argon2id.md) | Senhas com Argon2id no crate `rors-auth` (M4.3): parâmetros da OWASP em `[security.password]`, rehash transparente, verificação para usuário inexistente e hash fora das threads assíncronas | Proposta |
+| [0015](0015-bridge-servidor.md) | Bridge, lado do servidor (M4.4): `Page`, protocolo compatível com o Inertia (versão dos assets, recarga parcial, `303`), shell HTML com nonce e assets do Vite em `[frontend]` | Proposta |

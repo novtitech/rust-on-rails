@@ -74,8 +74,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `verify` devolve `Valid`, `ValidNeedsRehash` (hash com outros parâmetros: grave um novo) ou `Invalid`; `verify_unknown_user` gasta o mesmo tempo quando a conta não existe; `hash_async` e `verify_async` rodam fora das threads assíncronas, no máximo `max_concurrent` ao mesmo tempo (padrão: número de CPUs); um hash guardado com custo acima de 4 vezes o atual, ou `argon2d`, é recusado sem cálculo;
   - a senha não aparece em `Debug`, é apagada da memória e tem limite de 1024 bytes; códigos novos `RORS-AUTH-001` a `RORS-AUTH-004`.
 
+- Marco M4.4, Bridge no servidor ([ADR 0015](docs/decisoes/0015-bridge-servidor.md)):
+  - `rors::Page::new(componente, props)`: a primeira visita recebe o shell HTML com a página em `data-page`, e as navegações com `X-Inertia` recebem o JSON da página (compatível com o `@inertiajs/react`);
+  - versão dos assets com `409` e `X-Inertia-Location`, recargas parciais (`X-Inertia-Partial-Data` e `-Except`), prop `errors` sempre presente e `302` → `303` depois de `PUT`, `PATCH` e `DELETE`;
+  - seção `[frontend]` (`kind`, `entry`, `build_dir`, `dev_server`, `root_id`, `lang`): scripts do servidor de desenvolvimento do Vite (só em `development` e `test`, com a origem dele na CSP) ou do manifest do `vite build`; só `<build_dir>/assets/` é servida, em `/build/assets/`, com cache imutável e sem arquivos ocultos, e `build_dir` precisa ficar dentro da raiz do projeto; todo script leva o nonce da CSP;
+  - as páginas acrescentam `X-Inertia` ao `Vary` e, sem `Cache-Control` da action, levam `private, no-cache`;
+  - códigos novos `RORS-VIEW-001` a `RORS-VIEW-004`; `examples/hello` ganha `GET /painel` e `tests/bridge.rs`.
+
 ### Incompatível
 
+- `[frontend]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`), inclusive `ssr` e `islands`, que ainda não existem.
 - Toda aplicação passa a ter um limite de `300/min` por IP. Rotas com mais tráfego legítimo precisam de regras próprias em `[[security.rate_limit.rules]]`, e atrás de proxy é preciso declarar `security.rate_limit.trusted_proxies`.
 - `[security]` deixa de ser seção reservada: chaves desconhecidas nela agora são erro (`RORS-CFG-001`).
 - Requisições que mudam estado vindas de outra origem pelo navegador passam a receber `403` (`RORS-SEC-002`), e a CSP padrão bloqueia scripts e estilos inline sem o nonce da requisição.
@@ -84,6 +92,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - `time` (já usado pelo `rors-record`) passa a ser dependência do `rors-cli`, para o horário da auditoria.
 - `getrandom` 0.4 (já presente pela `uuid`) passa a ser dependência direta do `rors-web`, para o nonce da CSP.
+- `tower-http` ganha a feature `fs` (servir `/build/assets/`), que traz `http-range-header`, `mime_guess`, `unicase` e `tokio-util`.
 - `argon2` 0.6 (RustCrypto, MIT/Apache-2.0, feature `zeroize`) e `zeroize` 1 no novo `rors-auth`; trazem `blake2`, `password-hash`, `phc` e `base64ct`.
 - `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
 

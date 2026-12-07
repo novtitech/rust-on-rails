@@ -137,7 +137,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 
 | Tipo | Uso |
 |------|-----|
-| `Page<T>` | Página React (Bridge) |
+| `Page<T>` | Página React (Bridge). Hoje é `Page`, sem o parâmetro de tipo ([ADR 0015](decisoes/0015-bridge-servidor.md)) |
 | `Html<Template>` | Template Askama (+ islands) |
 | `Json<T>` / `Resource<T>` | API |
 | `Redirect` | 303 após comando, com flash |

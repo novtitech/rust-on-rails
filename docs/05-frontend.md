@@ -17,6 +17,13 @@ O Bridge é um protocolo de **SPA dirigida pelo servidor**: o roteamento e os da
 
 > **Decisão pragmática:** o Bridge é **compatível com o protocolo do Inertia.js**. Isso permite usar o adaptador `@inertiajs/react` já maduro, enquanto o RoRs adiciona a camada de tipos por cima (`@rors/react`).
 
+> **Estado (M4.4, [ADR 0015](decisoes/0015-bridge-servidor.md)):** o lado do servidor está pronto.
+> - **Página:** a action devolve `rors::Page::new("Componente", props)`, e a camada `bridge` responde com o shell HTML na primeira visita ou com o JSON da página nas navegações (`X-Inertia`).
+> - **Protocolo:** versão dos assets (`409` com `X-Inertia-Location`), recargas parciais (`X-Inertia-Partial-Data`/`-Except`) e `302` → `303` depois de `PUT`, `PATCH` e `DELETE`.
+> - **Assets:** vêm do servidor de desenvolvimento do Vite (`frontend.dev_server`, só em `development` e `test`) ou do manifest do `vite build`; só `<build_dir>/assets/` é pública, em `/build/assets/`. Todo script leva o nonce da CSP.
+> - **Configuração:** `[frontend]` com `kind = "react"`.
+> - **Planejados:** `#[derive(Contract)]` com `contracts.ts` e `routes.ts` (M4.5); `web/` no `rors new`, `@rors/react` e a skill `rors-page` (M4.6); SSR, props adiadas e preguiçosas e props compartilhadas. Por enquanto a `Page` não tem o parâmetro de tipo `Page<T>` dos exemplos abaixo, e os erros de validação continuam em problem+json (`422`).
+
 ### Como funciona
 
 ```mermaid

@@ -224,10 +224,10 @@ time_zone = "America/Sao_Paulo"
 [database]                     # ADR 0003; em produção a URL vem de RORS__DATABASE__URL
 url = "postgres://localhost/minha_loja_development"
 
-[frontend]
-kind = "react"                 # react | leptos | htmx | none
-ssr = false
-islands = true
+[frontend]                     # ADR 0015: kind, entry, build_dir, dev_server, root_id, lang
+kind = "react"                 # react | none (leptos e htmx planejados)
+ssr = false                    # planejado (ainda não aceito)
+islands = true                 # planejado (ainda não aceito)
 
 [features]                     # módulos ativáveis (Cargo features): `rors feature enable|disable <nome>`
 cable = true
