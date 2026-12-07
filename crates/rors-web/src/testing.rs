@@ -35,7 +35,23 @@ impl TestApp {
     ///
     /// Se o boot falhar (configuração, serviços ou rotas inválidos), com a mensagem completa.
     pub fn new(builder: AppBuilder) -> Self {
-        let app = builder.env("test").build().unwrap_or_else(|e| panic!("falha no boot da aplicação de teste:\n{e}"));
+        Self::in_env(builder, "test")
+    }
+
+    /// Faz o boot em outro ambiente, para testar o que muda fora de `test`, como uma policy
+    /// que só libera em `development` e `test`. A configuração é a desse ambiente: passe o que
+    /// ele exige (como `RORS__DATABASE__URL`) por `AppBuilder::env_vars`.
+    ///
+    /// ```ignore
+    /// let vars = [("RORS__DATABASE__URL", "sqlite::memory:")];
+    /// let app = TestApp::in_env(minha_app::app().env_vars(vars), "staging");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Se o boot falhar, com a mensagem completa.
+    pub fn in_env(builder: AppBuilder, env: &str) -> Self {
+        let app = builder.env(env).build().unwrap_or_else(|e| panic!("falha no boot da aplicação de teste:\n{e}"));
         let router = app.router();
         Self { app, router }
     }

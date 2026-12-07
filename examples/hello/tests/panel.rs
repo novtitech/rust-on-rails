@@ -211,3 +211,17 @@ async fn unknown_or_malformed_mail_ids_are_404() {
     // E fora do loopback, nem a lista.
     assert_eq!(panel(&app, "/_rors/api/mail", None, None).await.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn test_app_in_another_env_boots_with_that_env_rules() {
+    // `TestApp::in_env`: o mesmo app, no ambiente pedido; o painel só existe nos locais
+    let vars = [
+        ("RORS__DATABASE__URL", "sqlite::memory:"),
+        ("RORS__MAILER__DELIVERY", "smtp"),
+        ("RORS__MAILER__SMTP__HOST", "smtp.exemplo.invalid"),
+    ];
+    let app = TestApp::in_env(hello::app().env_vars(vars), "staging");
+    assert_eq!(app.ctx().env(), "staging");
+    panel(&app, "/_rors", Some(LOOPBACK), None).await.assert_status(StatusCode::NOT_FOUND);
+    panel(&TestApp::new(hello::app()), "/_rors", Some(LOOPBACK), None).await.assert_status(StatusCode::OK);
+}
