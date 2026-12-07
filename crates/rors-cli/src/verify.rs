@@ -72,7 +72,7 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
 
     for spec in STEPS {
         if !json {
-            print!("  ▸ {:<8}", spec.name);
+            print!("  ▸ {:<10}", spec.name);
             use std::io::Write as _;
             let _ = std::io::stdout().flush();
         }
@@ -125,6 +125,17 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
         });
     }
 
+    // Frontend do preset fullstack (ADR 0017): tipos gerados em dia e TypeScript compilando.
+    if root.join("web/package.json").is_file() {
+        for step in [contracts_step(root), web_step(root)] {
+            failed |= step.status == "failed";
+            if !json {
+                print_step(&step);
+            }
+            steps.push(step);
+        }
+    }
+
     // Memória do projeto: obsoleta ou inválida é aviso, não bloqueia (docs/14 §14.7).
     let memory = crate::memory::check(root);
     let stale = memory.memories.iter().filter(|m| m.status != "ok").count();
@@ -134,8 +145,8 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
     });
     if !json {
         match &reason {
-            Some(r) => println!("  ▸ {:<8}⚠ {r}", "memory"),
-            None => println!("  ▸ {:<8}✔", "memory"),
+            Some(r) => println!("  ▸ {:<10}⚠ {r}", "memory"),
+            None => println!("  ▸ {:<10}✔", "memory"),
         }
     }
     steps.push(Step {
@@ -148,4 +159,151 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
 
     let status = if failed { "failed" } else { "passed" };
     Ok(Report { tool: "verify", status, steps })
+}
+
+fn print_step(step: &Step) {
+    let mark = match step.status {
+        "passed" => format!("✔ {}s", step.seconds),
+        "failed" => format!("✗ {}s", step.seconds),
+        _ => "⚠".to_owned(),
+    };
+    let reason = step.reason.as_deref().map(|r| format!(" {r}")).unwrap_or_default();
+    println!("  ▸ {:<10}{mark}{reason}", step.name);
+    if let Some(output) = &step.output {
+        println!("{}\n", tail(output, 40));
+    }
+}
+
+fn rounded(start: Instant) -> f64 {
+    (start.elapsed().as_secs_f64() * 10.0).round() / 10.0
+}
+
+/// Resultado de um comando de etapa.
+enum Ran {
+    /// Terminou: sucesso, stdout e stderr.
+    Done(bool, String, String),
+    /// Passou do prazo e foi interrompido.
+    TimedOut(String),
+    /// Não iniciou (programa ausente).
+    NotStarted(String),
+}
+
+fn run_step(cmd: Command) -> Ran {
+    match crate::process::output_with_timeout(cmd, STEP_TIMEOUT) {
+        Ok(Some(out)) => Ran::Done(
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ),
+        Ok(None) => Ran::TimedOut(format!("passou de {} min e foi interrompida", STEP_TIMEOUT.as_secs() / 60)),
+        Err(e) => Ran::NotStarted(e.to_string()),
+    }
+}
+
+/// Status, motivo e saída de uma etapa.
+type Outcome = (&'static str, Option<String>, Option<String>);
+
+/// `contracts`: confere (`contracts --check --json`, sem gravar nada) se `contracts.ts` e
+/// `routes.ts` estão em dia com o binário. Desatualizados são aviso, com a dica de rodar
+/// `rors contracts`; o CI deve rodar `rors contracts --check`, que falha.
+fn contracts_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["run", "--quiet", "--", "contracts", "--check", "--json"]);
+    let (status, reason, output) = match run_step(cmd) {
+        Ran::TimedOut(reason) | Ran::NotStarted(reason) => ("failed", Some(reason), None),
+        Ran::Done(ok, stdout, stderr) => classify_contracts(ok, &stdout, &stderr),
+    };
+    Step { name: "contracts", status, seconds: rounded(start), reason, output }
+}
+
+/// Interpreta a saída de `contracts --check --json`. Só o stdout é JSON (o stderr traz avisos
+/// do compilador); uma saída que não se entende nunca vira `passed`.
+fn classify_contracts(ok: bool, stdout: &str, stderr: &str) -> Outcome {
+    let report = stdout
+        .find('{')
+        .and_then(|i| stdout.get(i..))
+        .and_then(|j| serde_json::Deserializer::from_str(j).into_iter::<serde_json::Value>().next())
+        .and_then(Result::ok);
+    let field = |name: &str| report.as_ref().and_then(|r| r.get(name)).and_then(|v| v.as_str()).map(str::to_owned);
+    let combined = || tail(&format!("{stdout}{stderr}"), 60);
+    match (ok, field("status").as_deref(), field("error")) {
+        (true, Some("up_to_date"), _) => ("passed", None, None),
+        (false, Some("error"), Some(error)) if error.contains("RORS-CONTRACT-003") => (
+            "warning",
+            Some("web/src/generated desatualizado: rode `rors contracts` e versione os arquivos".into()),
+            None,
+        ),
+        (false, Some("error"), Some(error)) => ("failed", Some(error), None),
+        (true, _, _) => ("warning", Some("saída de `contracts --check` não reconhecida".into()), Some(combined())),
+        (false, _, _) => ("failed", None, Some(combined())),
+    }
+}
+
+/// `web`: `npm run typecheck` em `web/`. Sem `node_modules` ou sem npm, é aviso, para que o
+/// backend continue verificável numa máquina sem Node; no CI (`CI` definida), é falha, para que
+/// o typecheck não seja pulado em silêncio.
+fn web_step(root: &Path) -> Step {
+    let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false" && v != "0");
+    let start = Instant::now();
+    let (status, reason, output) = typecheck(&root.join("web"), ci);
+    Step { name: "web", status, seconds: rounded(start), reason, output }
+}
+
+fn typecheck(web: &Path, ci: bool) -> Outcome {
+    let missing = if ci { "failed" } else { "warning" };
+    if !web.join("node_modules").is_dir() {
+        return (missing, Some("dependências não instaladas: rode `npm ci` (ou `npm install`) em web/".into()), None);
+    }
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut cmd = Command::new(npm);
+    cmd.current_dir(web).args(["run", "--silent", "typecheck"]);
+    match run_step(cmd) {
+        Ran::NotStarted(reason) => {
+            (missing, Some(format!("npm não executou ({reason}); instale o Node.js para checar o TypeScript")), None)
+        }
+        Ran::TimedOut(reason) => ("failed", Some(reason), None),
+        Ran::Done(true, _, _) => ("passed", None, None),
+        Ran::Done(false, stdout, stderr) => (
+            "failed",
+            Some("o TypeScript não compila (`npm run typecheck` em web/)".into()),
+            Some(tail(&format!("{stdout}{stderr}"), 60)),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contracts_up_to_date_passes_even_with_compiler_warnings_on_stderr() {
+        let stdout = "{\"command\": \"contracts\", \"status\": \"up_to_date\", \"error\": null}\n";
+        let (status, ..) = classify_contracts(true, stdout, "warning: unused variable `x`\n");
+        assert_eq!(status, "passed");
+    }
+
+    #[test]
+    fn stale_contracts_are_a_warning_that_says_how_to_fix() {
+        let stdout = "{\"status\": \"error\", \"error\": \"[RORS-CONTRACT-003] routes.ts desatualizado(s)\"}";
+        let (status, reason, _) = classify_contracts(false, stdout, "");
+        assert_eq!(status, "warning");
+        assert!(reason.unwrap().contains("rode `rors contracts`"));
+    }
+
+    #[test]
+    fn other_contract_errors_fail_and_unknown_output_never_passes() {
+        let stdout = "{\"status\": \"error\", \"error\": \"[RORS-CONTRACT-001] nome repetido\"}";
+        assert_eq!(classify_contracts(false, stdout, "").0, "failed");
+        assert_eq!(classify_contracts(true, "", "").0, "warning");
+        assert_eq!(classify_contracts(true, "{\"status\": \"written\"}", "").0, "warning");
+        assert_eq!(classify_contracts(false, "", "error[E0308]").0, "failed");
+    }
+
+    #[test]
+    fn missing_web_dependencies_warn_locally_and_fail_in_ci() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(typecheck(tmp.path(), false).0, "warning");
+        assert_eq!(typecheck(tmp.path(), true).0, "failed");
+    }
 }

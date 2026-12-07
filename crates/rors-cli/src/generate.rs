@@ -133,6 +133,10 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
         format!("{}.{}", parts.next().unwrap_or("0"), parts.next().unwrap_or("1"))
     };
     let title = crate_name.to_title_case();
+    // Só o preset `fullstack` traz o frontend em `web/` (ADR 0017).
+    let web = opts.preset == "fullstack";
+    let (frontend_section, frontend_lines) =
+        if web { (t::AGENTS_FRONTEND, t::README_FRONTEND_LINES) } else { ("", "") };
     let (db_commands, db_readme) = match opts.database {
         Database::None => ("", ""),
         _ => (t::AGENTS_DB_ROWS, t::README_DB_LINES),
@@ -140,6 +144,8 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     let render = |s: &str| {
         s.replace("__DB_ROWS__\n", db_commands)
             .replace("__DB_LINES__\n", db_readme)
+            .replace("__FRONTEND__\n", frontend_section)
+            .replace("__FRONTEND_LINES__\n", frontend_lines)
             .replace("__RORS_DEV_DEP__\n", &opts.rors_dev_dep)
             .replace("__RORS_DEP__", &opts.rors_dep)
             .replace("__NAME__", &crate_name)
@@ -148,7 +154,7 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
             .replace("__VERSION__", &version)
     };
 
-    let (development, test, lib, gitignore) = match opts.database {
+    let (mut development, mut test, lib, mut gitignore) = match opts.database {
         Database::Sqlite => (
             format!("{}{}", t::CONFIG_DEVELOPMENT, t::DEVELOPMENT_SQLITE),
             format!("{}{}", t::CONFIG_TEST, t::TEST_SQLITE),
@@ -165,10 +171,19 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
             (t::CONFIG_DEVELOPMENT.to_owned(), t::CONFIG_TEST.to_owned(), t::LIB_RS, t::GITIGNORE.to_owned())
         }
     };
+    let mut rors_toml = t::RORS_TOML.to_owned();
+    if web {
+        rors_toml.push_str(t::RORS_TOML_FRONTEND);
+        development.push_str(t::DEV_SERVER);
+        test.push_str(t::DEV_SERVER);
+        gitignore.push_str(t::GITIGNORE_WEB);
+    }
+    let (home_actions, smoke) =
+        if web { (t::HOME_ACTIONS_RS_PAGE, t::SMOKE_TEST_RS_PAGE) } else { (t::HOME_ACTIONS_RS, t::SMOKE_TEST_RS) };
     let home_mod = t::SLICE_MOD_RS.replace("__SLICE__", "home");
     let mut files: Vec<(&str, &str)> = vec![
         ("Cargo.toml", t::CARGO_TOML),
-        ("rors.toml", t::RORS_TOML),
+        ("rors.toml", &rors_toml),
         ("config/default.toml", t::CONFIG_DEFAULT),
         ("config/development.toml", &development),
         ("config/test.toml", &test),
@@ -177,8 +192,8 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
         ("src/lib.rs", lib),
         ("src/features/mod.rs", t::FEATURES_MOD_RS),
         ("src/features/home/mod.rs", &home_mod),
-        ("src/features/home/actions.rs", t::HOME_ACTIONS_RS),
-        ("tests/smoke.rs", t::SMOKE_TEST_RS),
+        ("src/features/home/actions.rs", home_actions),
+        ("tests/smoke.rs", smoke),
         ("AGENTS.md", t::AGENTS_MD),
         ("CLAUDE.md", t::CLAUDE_MD),
         (".mcp.json", t::MCP_JSON),
@@ -193,6 +208,13 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     if opts.database != Database::None {
         files.push(("db/schema.rs", &schema_rs));
     }
+    let (contracts_ts, routes_ts) = initial_typescript()?;
+    if web {
+        files.extend_from_slice(t::WEB_FILES);
+        files.push((".gitattributes", t::GITATTRIBUTES_WEB));
+        files.push(("web/src/generated/contracts.ts", &contracts_ts));
+        files.push(("web/src/generated/routes.ts", &routes_ts));
+    }
 
     let mut changes = Vec::new();
     for (rel, template) in files {
@@ -203,6 +225,19 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     changes.extend(synced.into_iter().map(|s| Change { action: "create", path: PathBuf::from(s.path) }));
     changes.push(Change { action: "create", path: PathBuf::from(crate::skills::LOCK_PATH) });
     Ok(changes)
+}
+
+/// `contracts.ts` e `routes.ts` do projeto novo, iguais aos que `rors contracts` grava a partir
+/// do binário: assim o projeto passa em `rors contracts --check` sem compilar antes.
+fn initial_typescript() -> Result<(String, String)> {
+    let contracts = rors_contract::contracts_ts(&[rors_contract::ContractDef {
+        name: t::HOME_PROPS,
+        rust_path: "features::home::actions::HomeProps",
+        declaration: || t::HOME_PROPS_TS.to_owned(),
+    }])?;
+    let routes =
+        rors_contract::routes_ts(&[rors_contract::RouteSpec { name: "home.index", method: "GET", path: "/" }])?;
+    Ok((contracts, routes))
 }
 
 /// Lê o nome do crate do `Cargo.toml` do projeto.
@@ -338,12 +373,73 @@ mod tests {
         .unwrap()
     }
 
+    /// A declaração pré-calculada de `HomeProps` é a que o derive gera para a struct do template.
+    #[test]
+    fn home_props_declaration_matches_the_derive() {
+        /// Props da página `Home` (`web/src/pages/Home.tsx`).
+        #[derive(rors::Contract)]
+        #[expect(dead_code, reason = "só o tipo importa")]
+        struct HomeProps {
+            title: String,
+            env: String,
+        }
+        assert_eq!(<HomeProps as rors::contract::Contract>::declaration(), t::HOME_PROPS_TS);
+        assert!(t::HOME_ACTIONS_RS_PAGE.contains("/// Props da página `Home` (`web/src/pages/Home.tsx`).\n#[derive(Debug, Serialize, Contract)]\npub struct HomeProps {\n    pub title: String,\n    pub env: String,\n}"));
+    }
+
+    #[test]
+    fn fullstack_project_has_the_web_frontend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("loja");
+        new_in(&dir);
+        let read = |rel: &str| fs::read_to_string(dir.join(rel)).unwrap();
+        assert!(read("rors.toml").contains("[frontend]\nkind = \"react\""));
+        for env in ["config/development.toml", "config/test.toml"] {
+            assert!(read(env).contains("dev_server = \"http://localhost:5173\""), "{env}");
+        }
+        assert!(!read("config/production.toml").contains("dev_server"));
+        let package: serde_json::Value = serde_json::from_str(&read("web/package.json")).unwrap();
+        assert_eq!(package["name"], "loja-web");
+        assert_eq!(package["scripts"]["typecheck"], "tsc --noEmit");
+        let contracts = read("web/src/generated/contracts.ts");
+        assert!(
+            contracts.starts_with(rors_contract::GENERATED_HEADER) && contracts.contains("export interface HomeProps")
+        );
+        assert!(
+            read("web/src/generated/routes.ts")
+                .contains("index: (query?: Query): Route => ({ url: url(`/`, query), method: \"get\" })")
+        );
+        assert!(read("src/features/home/actions.rs").contains("Page::new(\n        \"Home\","));
+        assert!(read(".gitignore").contains("/web/node_modules\n/public/build\n"));
+        assert!(read(".gitattributes").contains("web/src/generated/*.ts text eol=lf"));
+        assert!(read("AGENTS.md").contains("## Frontend (React pelo Bridge)"));
+        assert!(read("README.md").contains("npm run dev"));
+    }
+
+    #[test]
+    fn api_project_has_no_web_frontend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("api");
+        let opts = NewProject {
+            name: "api",
+            preset: "api",
+            rors_dep: rors_dependency(None, Database::None),
+            rors_dev_dep: String::new(),
+            database: Database::None,
+        };
+        new_project(&dir, &opts).unwrap();
+        assert!(!dir.join("web").exists() && !dir.join(".gitattributes").exists());
+        assert!(!fs::read_to_string(dir.join("rors.toml")).unwrap().contains("[frontend]"));
+        assert!(!fs::read_to_string(dir.join("AGENTS.md")).unwrap().contains("## Frontend"));
+        assert!(fs::read_to_string(dir.join("src/features/home/actions.rs")).unwrap().contains("Html<String>"));
+    }
+
     #[test]
     fn new_project_creates_expected_files() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 20 + crate::skills::official().len());
+        assert_eq!(changes.len(), 29 + crate::skills::official().len());
         assert!(dir.join(crate::skills::LOCK_PATH).is_file());
         assert!(
             fs::read_to_string(dir.join(".claude/skills/rors-feature/SKILL.md"))
@@ -375,6 +471,8 @@ mod tests {
                 "__DB_LINES__",
                 "__RORS_DEV_DEP__",
                 "__DIALECT__",
+                "__FRONTEND__",
+                "__FRONTEND_LINES__",
             ] {
                 assert!(!content.contains(marker), "{marker} não substituído em {}", change.path.display());
             }

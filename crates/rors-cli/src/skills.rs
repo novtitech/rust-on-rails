@@ -19,6 +19,7 @@ const OFFICIAL: &[(&str, &str)] = &[
     ("rors-debug", include_str!("skills/rors-debug.md")),
     ("rors-feature", include_str!("skills/rors-feature.md")),
     ("rors-migration", include_str!("skills/rors-migration.md")),
+    ("rors-page", include_str!("skills/rors-page.md")),
     ("rors-security-review", include_str!("skills/rors-security-review.md")),
 ];
 

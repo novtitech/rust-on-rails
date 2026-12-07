@@ -576,8 +576,10 @@ fn cmd_new(
             format!("\n      createdb {krate}_development   # ou defina RORS__DATABASE__URL\n      rors db migrate")
         }
     };
+    let web =
+        if preset == "fullstack" { "\n      (cd web && npm install && npm run dev)   # em outro terminal" } else { "" };
     println!(
-        "\n  ✔ Pronto! Próximos passos:\n      cd {}{migrate}\n      rors server\n      rors verify",
+        "\n  ✔ Pronto! Próximos passos:\n      cd {}{migrate}{web}\n      rors server\n      rors verify",
         dir.display().to_string().replace('\\', "/")
     );
     Ok(ExitCode::SUCCESS)

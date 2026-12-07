@@ -1264,6 +1264,8 @@ dependencies = [
  "anyhow",
  "clap",
  "heck",
+ "rors",
+ "rors-contract",
  "rors-core",
  "serde",
  "serde_json",

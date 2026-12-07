@@ -198,7 +198,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "verify",
         title: "Definição de pronto",
-        description: "Roda o `rors verify` (fmt, clippy, testes, config) e devolve o resultado por etapa. Pode levar minutos.",
+        description: "Roda o `rors verify` (fmt, clippy, testes, config e, com `web/`, `contracts --check` e o typecheck pelo npm) e devolve o resultado por etapa. Não grava arquivos. Pode levar minutos.",
         read_only: true,
         runs_code: true,
         schema: no_args,
