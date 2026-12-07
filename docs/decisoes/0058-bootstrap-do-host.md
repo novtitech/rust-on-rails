@@ -49,9 +49,9 @@ Esses passos eram feitos à mão, como root, em cada host. Um erro numa regra do
    - o `--dry-run` mostra as unidades (marcando as que diferem das geradas) e o script de cada host, sem conectar. Com `--json`, traz `units` (`name`, `generated`, `content`), `units_sha256` e, por host, `ssh`, `deploy_user` e `script`;
    - antes de rodar como root, o `sudo -n` é conferido à parte, com mensagem própria. Erros do `systemctl enable` aparecem na saída.
 5. **Fora deste incremento:**
-   - firewall, que depende da distribuição (`ufw`, `firewalld`, `nftables`) e da rede de cada empresa;
+   - firewall, que depende da distribuição (`ufw`, `firewalld`, `nftables`) e da rede de cada empresa (chegou, opcional, no [ADR 0065](0065-firewall-e-node-exporter-no-bootstrap.md));
    - logrotate, porque os logs vão para o journald, que tem rotação própria;
-   - node exporter;
+   - node exporter (chegou no [ADR 0065](0065-firewall-e-node-exporter-no-bootstrap.md));
    - a instalação do próprio `rors-proxy` e do certificado.
 
 ## Alternativas consideradas

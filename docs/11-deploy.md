@@ -184,7 +184,22 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > - instala as unidades que faltam e a regra do sudoers, conferida por `visudo -cf`, em `/etc/sudoers.d/rors-<app>`;
 > - habilita o serviço.
 >
-> Nada é sobrescrito nem tem dono trocado, e um link no lugar de uma pasta é recusado: o que difere do gerado é mantido e aparece como `aviso`. Só vão as unidades geradas (outra exige `--accept-units <sha256>` com o hash mostrado pelo `--dry-run`), e nomes e caminhos de sistema são recusados. O usuário do deploy (a parte `usuario@` de cada host) precisa existir com a chave SSH. Firewall e node exporter continuam planejados; os logs vão para o journald, sem logrotate.
+> Nada é sobrescrito nem tem dono trocado, e um link no lugar de uma pasta é recusado: o que difere do gerado é mantido e aparece como `aviso`. Só vão as unidades geradas (outra exige `--accept-units <sha256>` com o hash mostrado pelo `--dry-run`), e nomes e caminhos de sistema são recusados. O usuário do deploy (a parte `usuario@` de cada host) precisa existir com a chave SSH. Os logs vão para o journald, sem logrotate.
+>
+> **Firewall e node exporter (M6.20, [ADR 0065](decisoes/0065-firewall-e-node-exporter-no-bootstrap.md)):** opcionais, por seção do `config/deploy.toml`:
+> - `[onprem.firewall]` (`tool = "ufw"` ou `"firewalld"`) libera o SSH (`ssh_port`, 22) e as portas públicas (`ports`; padrão 80 e 443 com `[onprem.proxy]`, senão a `port` do app). Só acrescenta regras e nunca apaga as existentes. Ativa o firewall só com `activate = true`; sem isso, um firewall inativo gera aviso.
+> - A política vem do repositório, então só é aplicada com `--accept-firewall <sha256>`. O `--dry-run` mostra a política e o hash.
+> - Se a conexão SSH do bootstrap usa outra porta que não o `ssh_port`, o script para antes de qualquer mudança. As portas do blue/green nunca abrem.
+> - `[onprem.node_exporter]` exige o firewall e `allow_from` (as redes do Prometheus, no máximo `/8` em IPv4 e `/32` em IPv6). Libera a porta (9100) só para essas redes, e só instala (`apt-get install prometheus-node-exporter`) ou habilita o serviço com o firewall ativo e negando a entrada por padrão.
+>
+> ```toml
+> [onprem.firewall]
+> tool = "ufw"
+> activate = true
+>
+> [onprem.node_exporter]
+> allow_from = ["10.0.0.5/32"]
+> ```
 >
 > **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). HTTP/2 e WebSocket são planejados.
 > - **Encaminhamento:** o app é escolhido pelo `Host`. O proxy escreve `X-Forwarded-For`, `-Proto` e `-Host` e descarta os que vieram do cliente; no app, use `security.rate_limit.trusted_proxies = ["127.0.0.1"]`. Um upstream que não responde dá `502`; um que passa do prazo, `504`. Exige um único `Host`, coerente com a URI (senão `400`), e recusa `CONNECT` (`405`).
@@ -366,7 +381,7 @@ rors deploy onprem accessory up postgres   # serviços auxiliares em containers
 |---------|---------|
 | Execução | Container Docker/Podman **ou** binário puro com unidades **systemd** geradas (com hardening: `ProtectSystem`, `NoNewPrivileges`, usuário dedicado) |
 | Proxy | `rors-proxy` (Rust): TLS automático via ACME, HTTP/2, troca blue/green por host após `/ready` e TLS híbrido pós-quântico |
-| Bootstrap | `rors deploy onprem --bootstrap --admin root` prepara o host: usuário, diretórios, `/etc/<app>/env`, unidades, sudoers conferido e `enable` (M6.17). Firewall e node exporter opcional: planejados |
+| Bootstrap | `rors deploy onprem --bootstrap --admin root` prepara o host: usuário, diretórios, `/etc/<app>/env`, unidades, sudoers conferido e `enable` (M6.17), e, opcionalmente, o firewall (`ufw` ou `firewalld`) e o node exporter só para as redes do Prometheus (M6.20) |
 | Ambientes isolados | Suporte a deploy **air-gapped**: `rors build --bundle` gera um pacote assinado para transferir sem acesso à internet |
 
 ## 11.5 Infraestrutura como código
