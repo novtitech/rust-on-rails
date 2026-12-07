@@ -50,6 +50,9 @@ export default function SignIn({ redirect_to }: AuthPageProps) {
         </button>
       </form>
       <p className="mt-4 text-sm">
+        <Link href={routes.accounts.forgot_password_page()}>Esqueci minha senha</Link>
+      </p>
+      <p className="mt-2 text-sm">
         Ainda não tem conta? <Link href={routes.accounts.sign_up_page()}>Cadastre-se</Link>
       </p>
     </main>

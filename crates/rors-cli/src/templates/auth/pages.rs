@@ -1,10 +1,10 @@
-//! Páginas de login e cadastro pelo Bridge (geradas por `rors generate auth`). Os formulários
+//! Páginas de login, cadastro e redefinição de senha pelo Bridge (geradas por `rors generate auth`). Os formulários
 //! chamam as actions JSON de `actions.rs` com o `useForm` do `@rors/react`.
 
 use rors::prelude::*;
 use serde::Serialize;
 
-/// Props das páginas `accounts/SignIn` e `accounts/SignUp`.
+/// Props das páginas de `accounts/`.
 #[derive(Debug, Serialize, Contract)]
 pub struct AuthPageProps {
     /// Para onde ir depois do login ou do cadastro.
@@ -27,4 +27,18 @@ pub async fn sign_in_page() -> Page {
 #[action(GET "/registration/new", name = "accounts.sign_up_page")]
 pub async fn sign_up_page() -> Page {
     Page::new("accounts/SignUp", props())
+}
+
+/// Pedido do link de redefinição (`web/src/pages/accounts/ForgotPassword.tsx`).
+#[action(GET "/password/reset/new", name = "accounts.forgot_password_page")]
+pub async fn forgot_password_page() -> Page {
+    Page::new("accounts/ForgotPassword", props())
+}
+
+/// Senha nova com o token do link enviado por e-mail
+/// (`web/src/pages/accounts/ResetPassword.tsx`). O token vem no fragmento da URL, lido pela
+/// página.
+#[action(GET "/password/reset/edit", name = "accounts.reset_password_page")]
+pub async fn reset_password_page() -> Page {
+    Page::new("accounts/ResetPassword", props())
 }

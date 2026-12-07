@@ -10,15 +10,20 @@ const SLICE: &str = "src/features/accounts";
 const LIB_RS: &str = "src/lib.rs";
 const CONFIG_DEFAULT: &str = "config/default.toml";
 const CONFIG_TEST: &str = "config/test.toml";
+const CONFIG_DEVELOPMENT: &str = "config/development.toml";
+const GITIGNORE: &str = ".gitignore";
 const TEST_RS: &str = "tests/accounts.rs";
 
 const MOD_RS: &str = include_str!("../templates/auth/mod.rs");
 const RECORDS_RS: &str = include_str!("../templates/auth/records.rs");
 const ACTIONS_RS: &str = include_str!("../templates/auth/actions.rs");
+const PASSWORD_RESET_RS: &str = include_str!("../templates/auth/password_reset.rs");
 const ACCOUNTS_TEST_RS: &str = include_str!("../templates/auth/accounts_test.rs");
 const PAGES_RS: &str = include_str!("../templates/auth/pages.rs");
 const SIGN_IN_TSX: &str = include_str!("../templates/auth/SignIn.tsx");
 const SIGN_UP_TSX: &str = include_str!("../templates/auth/SignUp.tsx");
+const FORGOT_PASSWORD_TSX: &str = include_str!("../templates/auth/ForgotPassword.tsx");
+const RESET_PASSWORD_TSX: &str = include_str!("../templates/auth/ResetPassword.tsx");
 
 /// O `@rors/react` do projeto (ADR 0021): sem ele, as páginas não compilam.
 const RORS_REACT: &str = "web/src/rors/index.ts";
@@ -26,9 +31,14 @@ const RORS_REACT: &str = "web/src/rors/index.ts";
 /// Teste das páginas, acrescentado a `tests/accounts.rs` em projetos com `web/`.
 const PAGES_TEST: &str = r#"
 #[tokio::test]
-async fn the_sign_in_and_sign_up_pages_render_through_the_bridge() {
+async fn the_account_pages_render_through_the_bridge() {
     let app = app().await;
-    for (uri, component) in [("/session/new", "accounts/SignIn"), ("/registration/new", "accounts/SignUp")] {
+    for (uri, component) in [
+        ("/session/new", "accounts/SignIn"),
+        ("/registration/new", "accounts/SignUp"),
+        ("/password/reset/new", "accounts/ForgotPassword"),
+        ("/password/reset/edit", "accounts/ResetPassword"),
+    ] {
         let req = Request::builder().uri(uri).header("X-Inertia", "true").body(Body::empty()).expect("requisição");
         let page: Value = app.request(req).await.assert_status(StatusCode::OK).json();
         assert_eq!(page["component"], component);
@@ -47,6 +57,29 @@ const USERS_MIGRATION: &str = r#"    m.create_table("users", |t| {
 "#;
 
 const SESSIONS_MIGRATION: &str = "    rors::auth::create_sessions_table(m);\n";
+
+const PASSWORD_RESETS_MIGRATION: &str = r#"    m.create_table("password_resets", |t| {
+        // Apagar a conta apaga os pedidos de redefinição dela.
+        t.references("user_id", "users").on_delete(OnDelete::Cascade);
+        // Só o hash (SHA-256) do token: quem lê o banco não consegue usar o link.
+        t.string("token_hash").unique();
+        // Segundos desde 1970-01-01 (UTC).
+        t.big_integer("expires_at");
+        t.timestamps();
+    });
+    m.add_index("password_resets", &["user_id"]);
+"#;
+
+const JOBS_MIGRATION: &str = "    rors::jobs::create_jobs_table(m);\n";
+
+/// Chamadas que a autenticação precisa em `App::builder()`, com o `use` de cada uma.
+const BUILDER_CALLS: [(&str, Option<&str>); 4] = [
+    (".passwords()", Some("use rors::auth::PasswordsExt as _;")),
+    (".jobs()", Some("use rors::jobs::JobsExt as _;")),
+    (".mailer()", Some("use rors::mailer::MailerExt as _;")),
+    // Sem `app.url`, a aplicação não sobe: o reset de senha não teria para onde apontar.
+    (".on_boot(features::accounts::require_app_url)", None),
+];
 
 /// Sessões no banco e limites de tentativas, acrescentados a `config/default.toml`.
 const SESSION_CONFIG: &str = r#"
@@ -80,6 +113,19 @@ name = "change_password"
 path = "/password"
 methods = ["PUT"]
 limit = "10/min"
+
+# Cada pedido de redefinição manda um e-mail: um limite menor contra abuso.
+[[security.rate_limit.rules]]
+name = "request_password_reset"
+path = "/password/reset"
+methods = ["POST"]
+limit = "5/min"
+
+[[security.rate_limit.rules]]
+name = "reset_password"
+path = "/password/reset"
+methods = ["PUT"]
+limit = "10/min"
 "#;
 
 const TEST_CONFIG: &str = r#"
@@ -88,6 +134,29 @@ const TEST_CONFIG: &str = r#"
 [security.password]
 memory_kib = 64
 iterations = 1
+"#;
+
+/// Endereço dos links e remetente dos e-mails, em `config/development.toml` e `config/test.toml`.
+/// Em produção, `RORS__APP__URL` e `RORS__MAILER__FROM` (ou `config/production.toml`).
+const APP_URL_CONFIG: &str = r#"
+# Gerado por `rors generate auth`: base dos links enviados por e-mail (reset de senha).
+[app]
+url = "http://localhost:3000"
+"#;
+
+const MAILER_CONFIG: &str = r#"
+# Gerado por `rors generate auth`: remetente dos e-mails. Em development, cada e-mail vira um
+# arquivo `.eml` em tmp/mails; nos testes, fica na memória (`ctx.mailer().deliveries()`).
+[mailer]
+from = "nao-responda@example.com"
+"#;
+
+/// Em development, o `rors dev` também executa os jobs (o envio do e-mail de reset).
+const DEV_JOBS_CONFIG: &str = r#"
+# Gerado por `rors generate auth`: o servidor também executa os jobs, como o envio de e-mails.
+# Em produção, rode o worker à parte (`<app> worker`).
+[jobs]
+worker_in_server = true
 "#;
 
 /// Plano do `generate auth` e os avisos do que ficou para a pessoa fazer.
@@ -116,39 +185,8 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     let mut warnings = Vec::new();
 
     let lib = plan.current(root, LIB_RS)?.unwrap_or_default();
-    if !lib.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(".passwords()")) {
-        // A chamada no código, não num comentário.
-        let mut offset = 0;
-        let mut found = None;
-        for line in lib.split_inclusive('\n') {
-            if !line.trim_start().starts_with("//")
-                && let Some(i) = line.find(".database()")
-            {
-                found = Some(offset + i);
-                break;
-            }
-            offset += line.len();
-        }
-        let Some(at) = found else {
-            bail!(
-                "{LIB_RS} não chama `.database()` em `App::builder()`; a autenticação precisa do banco. \
-                 Acrescente `.database()` e rode o gerador de novo"
-            );
-        };
-        let end = at + ".database()".len();
-        // Na linha seguinte, com o mesmo recuo, quando `.database()` está sozinho na linha.
-        let line_head = lib.get(..at).and_then(|head| head.rsplit('\n').next()).unwrap_or_default();
-        let call =
-            if line_head.trim().is_empty() { format!("\n{line_head}.passwords()") } else { ".passwords()".to_owned() };
-        let with_call = format!("{}{call}{}", lib.get(..end).unwrap_or_default(), lib.get(end..).unwrap_or_default());
-        // `lib.rs` não passa pelo rustfmt do gerador: o `use` entra já em ordem alfabética.
-        let import = "use rors::auth::PasswordsExt as _;";
-        let with_import = if with_call.lines().any(|l| l.trim() == import) {
-            with_call
-        } else {
-            append_line(&with_call, import, "use ")
-        };
-        plan.put(root, LIB_RS, with_import);
+    if let Some(updated) = with_builder_calls(&lib)? {
+        plan.put(root, LIB_RS, updated);
     }
 
     let users_doc = "Tabela `users` das contas (gerada por `rors generate auth`).";
@@ -159,10 +197,17 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
         let doc = "Tabela `rors_sessions` das sessões de navegador (gerada por `rors generate auth`).";
         plan_migration(&mut plan, root, "create_rors_sessions", SESSIONS_MIGRATION, doc, now)?;
     }
+    let resets_doc = "Tabela `password_resets` dos links de redefinição de senha (gerada por `rors generate auth`).";
+    plan_migration(&mut plan, root, "create_password_resets", PASSWORD_RESETS_MIGRATION, resets_doc, now)?;
+    if !existing_migrations(root)?.iter().any(|(_, label)| label == "create_rors_jobs") {
+        let doc = "Fila dos jobs em segundo plano, como o envio de e-mails (gerada por `rors generate auth`).";
+        plan_migration(&mut plan, root, "create_rors_jobs", JOBS_MIGRATION, doc, now)?;
+    }
 
     plan.create(root, &format!("{SLICE}/mod.rs"), MOD_RS.to_owned())?;
     plan.create(root, &format!("{SLICE}/records.rs"), RECORDS_RS.to_owned())?;
     plan.create(root, &format!("{SLICE}/actions.rs"), ACTIONS_RS.to_owned())?;
+    plan.create(root, &format!("{SLICE}/password_reset.rs"), PASSWORD_RESET_RS.to_owned())?;
     let features = plan.current(root, FEATURES_MOD)?.unwrap_or_default();
     plan.put(root, FEATURES_MOD, append_line(&features, "pub mod accounts;", "pub mod "));
     let mut test = ACCOUNTS_TEST_RS.replace("__CRATE__", crate_name);
@@ -182,16 +227,71 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     plan.create(root, TEST_RS, test)?;
 
     plan_config(&mut plan, root, &mut warnings)?;
+    let gitignore = plan.current(root, GITIGNORE)?.unwrap_or_default();
+    if !gitignore.lines().any(|l| matches!(l.trim(), "/tmp" | "/tmp/" | "tmp/" | "/tmp/mails" | "/tmp/mails/")) {
+        plan.put(root, GITIGNORE, format!("{}\n/tmp/mails/\n", gitignore.trim_end()).trim_start().to_owned());
+    }
+    warnings.push(
+        "em produção, defina `RORS__APP__URL` (https), `RORS__MAILER__FROM` e o SMTP \
+         (`RORS__MAILER__DELIVERY=smtp`, `RORS__MAILER__SMTP__HOST`…), e rode o worker (`<app> worker`) \
+         para enviar os e-mails de redefinição de senha"
+            .to_owned(),
+    );
     Ok(AuthPlan { plan, warnings })
 }
 
-/// Páginas `accounts/SignIn` e `accounts/SignUp` e as actions que as servem.
+/// `lib.rs` com `.passwords()`, `.jobs()`, `.mailer()` e a checagem de `app.url` depois de
+/// `.database()`, e os `use` delas. `None` quando já tem tudo.
+fn with_builder_calls(lib: &str) -> Result<Option<String>> {
+    // A chamada no código, não num comentário.
+    let has = |call: &str| lib.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(call));
+    let missing: Vec<_> = BUILDER_CALLS.iter().filter(|(call, _)| !has(call)).collect();
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let mut offset = 0;
+    let mut found = None;
+    for line in lib.split_inclusive('\n') {
+        if !line.trim_start().starts_with("//")
+            && let Some(i) = line.find(".database()")
+        {
+            found = Some(offset + i);
+            break;
+        }
+        offset += line.len();
+    }
+    let Some(at) = found else {
+        bail!(
+            "{LIB_RS} não chama `.database()` em `App::builder()`; a autenticação precisa do banco. \
+             Acrescente `.database()` e rode o gerador de novo"
+        );
+    };
+    let end = at + ".database()".len();
+    // Na linha seguinte, com o mesmo recuo, quando `.database()` está sozinho na linha.
+    let line_head = lib.get(..at).and_then(|head| head.rsplit('\n').next()).unwrap_or_default();
+    let calls: String = missing
+        .iter()
+        .map(|(call, _)| if line_head.trim().is_empty() { format!("\n{line_head}{call}") } else { (*call).to_owned() })
+        .collect();
+    let mut updated = format!("{}{calls}{}", lib.get(..end).unwrap_or_default(), lib.get(end..).unwrap_or_default());
+    // `lib.rs` não passa pelo rustfmt do gerador: cada `use` entra já em ordem alfabética.
+    for import in missing.iter().filter_map(|(_, import)| *import) {
+        if !updated.lines().any(|l| l.trim() == import) {
+            updated = append_line(&updated, import, "use ");
+        }
+    }
+    Ok(Some(updated))
+}
+
+/// Páginas de login, cadastro e redefinição de senha e as actions que as servem.
 fn plan_pages(plan: &mut Plan, root: &Path) -> Result<()> {
     plan.create(root, &format!("{SLICE}/pages.rs"), PAGES_RS.to_owned())?;
     let module = plan.current(root, &format!("{SLICE}/mod.rs"))?.unwrap_or_default();
     plan.put(root, &format!("{SLICE}/mod.rs"), append_line(&module, "mod pages;", "mod "));
     plan.create(root, "web/src/pages/accounts/SignIn.tsx", SIGN_IN_TSX.to_owned())?;
-    plan.create(root, "web/src/pages/accounts/SignUp.tsx", SIGN_UP_TSX.to_owned())
+    plan.create(root, "web/src/pages/accounts/SignUp.tsx", SIGN_UP_TSX.to_owned())?;
+    plan.create(root, "web/src/pages/accounts/ForgotPassword.tsx", FORGOT_PASSWORD_TSX.to_owned())?;
+    plan.create(root, "web/src/pages/accounts/ResetPassword.tsx", RESET_PASSWORD_TSX.to_owned())
 }
 
 /// Acrescenta a configuração que falta; o que já está declarado vira aviso, nunca é trocado.
@@ -209,7 +309,8 @@ fn plan_config(plan: &mut Plan, root: &Path, warnings: &mut Vec<String>) -> Resu
     if declared("security.rate_limit") {
         warnings.push(
             "a configuração já declara `security.rate_limit`: acrescente regras para `POST /session`, \
-             `POST /registration` e `PUT /password` (ex.: `10/min` por IP)"
+             `POST /registration`, `PUT /password` e `PUT /password/reset` (ex.: `10/min` por IP) e \
+             `POST /password/reset` (ex.: `5/min`)"
                 .to_owned(),
         );
     } else {
@@ -217,11 +318,31 @@ fn plan_config(plan: &mut Plan, root: &Path, warnings: &mut Vec<String>) -> Resu
     }
     plan.put(root, CONFIG_DEFAULT, default.trim_start().to_owned());
 
-    let test = plan.current(root, CONFIG_TEST)?.unwrap_or_default();
-    if test.contains("[security.password]") {
-        warnings.push("`[security.password]` já existe em config/test.toml e foi mantida".to_owned());
-    } else {
-        plan.put(root, CONFIG_TEST, format!("{}\n{TEST_CONFIG}", test.trim_end()).trim_start().to_owned());
-    }
+    let mut test = plan.current(root, CONFIG_TEST)?.unwrap_or_default();
+    append_section(&mut test, CONFIG_TEST, "[security.password]", TEST_CONFIG, warnings);
+    append_section(&mut test, CONFIG_TEST, "[app]", APP_URL_CONFIG, warnings);
+    append_section(&mut test, CONFIG_TEST, "[mailer]", MAILER_CONFIG, warnings);
+    plan.put(root, CONFIG_TEST, test.trim_start().to_owned());
+
+    let mut development = plan.current(root, CONFIG_DEVELOPMENT)?.unwrap_or_default();
+    append_section(&mut development, CONFIG_DEVELOPMENT, "[app]", APP_URL_CONFIG, warnings);
+    append_section(&mut development, CONFIG_DEVELOPMENT, "[mailer]", MAILER_CONFIG, warnings);
+    append_section(&mut development, CONFIG_DEVELOPMENT, "[jobs]", DEV_JOBS_CONFIG, warnings);
+    plan.put(root, CONFIG_DEVELOPMENT, development.trim_start().to_owned());
     Ok(())
+}
+
+/// Acrescenta `block` a `text` se a seção ainda não existe; senão, avisa e mantém a do projeto.
+fn append_section(text: &mut String, file: &str, section: &str, block: &str, warnings: &mut Vec<String>) {
+    if text.lines().any(|l| l.trim() == section) {
+        warnings.push(format!(
+            "`{section}` já existe em {file} e foi mantida: confira se tem o que o trecho abaixo define{}",
+            block
+                .lines()
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .fold(String::new(), |acc, l| acc + "\n  " + l)
+        ));
+    } else {
+        *text = format!("{}\n{block}", text.trim_end());
+    }
 }

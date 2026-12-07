@@ -12,7 +12,7 @@ use serde::Deserialize;
 use super::records::{NewPassword, NewUser, User, UserId, users};
 
 /// Menor senha aceita, em caracteres (OWASP ASVS 5.0 recomenda 15 sem segundo fator).
-const MIN_PASSWORD_CHARS: usize = 15;
+pub(super) const MIN_PASSWORD_CHARS: usize = 15;
 
 /// Chave da sessão com a versão da senha no momento do login.
 const PASSWORD_VERSION: &str = "password_version";
@@ -191,12 +191,12 @@ fn invalid_credentials() -> AppError {
 }
 
 /// E-mails são comparados sem espaços nas pontas e em minúsculas.
-fn normalize_email(email: &str) -> String {
+pub(super) fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
 /// Conferência simples: o e-mail só é confirmado de verdade com uma mensagem enviada a ele.
-fn is_email(email: &str) -> bool {
+pub(super) fn is_email(email: &str) -> bool {
     let Some((local, domain)) = email.split_once('@') else {
         return false;
     };

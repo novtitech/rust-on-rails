@@ -480,6 +480,31 @@ pub struct AppSection {
     pub defaults_version: String,
     /// Preset usado na criação do projeto.
     pub preset: String,
+    /// Endereço público da aplicação (`https://loja.com`), base dos links enviados por e-mail.
+    /// Vazio por padrão: quem monta links pede o valor com [`AppSection::public_url`].
+    pub url: String,
+}
+
+impl AppSection {
+    /// `app.url` sem a barra final, pronto para montar links (`{url}/password/reset`).
+    ///
+    /// Links enviados por e-mail nunca saem do cabeçalho `Host` da requisição, que o cliente
+    /// controla; por isso o endereço vem da configuração.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-CFG-002` quando `app.url` está vazia.
+    pub fn public_url(&self) -> Result<&str, ConfigError> {
+        let url = self.url.trim_end_matches('/');
+        if url.is_empty() {
+            return Err(ConfigError::Invalid(
+                "`app.url` está vazia, e os links enviados por e-mail precisam dela; \
+                 defina o endereço público da aplicação (ex.: `RORS__APP__URL=https://loja.com`)"
+                    .into(),
+            ));
+        }
+        Ok(url)
+    }
 }
 
 impl Default for AppSection {
@@ -489,6 +514,7 @@ impl Default for AppSection {
             rors: crate::DEFAULTS_VERSION.into(),
             defaults_version: crate::DEFAULTS_VERSION.into(),
             preset: "fullstack".into(),
+            url: String::new(),
         }
     }
 }
@@ -733,6 +759,15 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "app.url",
+        description: "Endereço público da aplicação (`https://loja.com`), base dos links enviados por e-mail (reset de senha). \
+                      Precisa ser `http(s)://host[:porta][/caminho]`, sem consulta nem fragmento; fora de `development` e `test`, só `https`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "server.host",
@@ -1474,14 +1509,15 @@ impl ConfigLoader {
             .collect();
         let framework = FrameworkConfig::deserialize(Value::Table(framework_table))
             .map_err(|e| ConfigError::Invalid(e.to_string()))?;
-        validate_framework(&framework)?;
+        validate_framework(&framework, &env)?;
 
         Ok(Config { env, root: self.root, framework, merged, origins })
     }
 }
 
 /// Regras entre chaves que o tipo sozinho não expressa.
-fn validate_framework(framework: &FrameworkConfig) -> Result<(), ConfigError> {
+fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), ConfigError> {
+    validate_app_url(&framework.app.url, env)?;
     let pool = &framework.database.pool;
     if pool.max_connections == 0 {
         return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
@@ -1492,6 +1528,80 @@ fn validate_framework(framework: &FrameworkConfig) -> Result<(), ConfigError> {
              reduza o mínimo ou aumente o máximo",
             pool.min_connections, pool.max_connections
         )));
+    }
+    Ok(())
+}
+
+/// `app.url`: vazia, ou `http(s)://host[:porta][/caminho]` sem consulta, fragmento, credenciais
+/// nem espaços; `http` só em `development` e `test`.
+fn validate_app_url(url: &str, env: &str) -> Result<(), ConfigError> {
+    if url.is_empty() {
+        return Ok(());
+    }
+    let invalid = |why: &str| {
+        ConfigError::Invalid(format!(
+            "`app.url` ({url:?}) {why}; use o endereço público da aplicação, como `https://loja.com`"
+        ))
+    };
+    let rest = if let Some(rest) = url.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        if !matches!(env, "development" | "test") {
+            return Err(invalid(&format!(
+                "usa `http`, que só é aceito em `development` e `test` (ambiente atual: `{env}`)"
+            )));
+        }
+        rest
+    } else {
+        return Err(invalid("precisa começar com `https://`"));
+    };
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(invalid("contém espaço ou caractere de controle"));
+    }
+    // `\` vira `/` nos navegadores (`https://evil.com\.loja.com` aponta para `evil.com`).
+    if url.contains(['\\', '<', '>', '"', '`', '{', '}', '|', '^']) {
+        return Err(invalid("contém um caractere que não pode aparecer numa URL"));
+    }
+    if url.contains(['?', '#']) {
+        return Err(invalid("não pode ter consulta (`?`) nem fragmento (`#`)"));
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(invalid("não pode ter usuário nem senha"));
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        // IPv6: `[::1]:3000`
+        Some(inside) => match inside.split_once(']') {
+            Some((ip, after))
+                if !ip.is_empty() && ip.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') =>
+            {
+                match after {
+                    "" => (ip, None),
+                    _ => match after.strip_prefix(':') {
+                        Some(port) => (ip, Some(port)),
+                        None => return Err(invalid("tem um endereço IPv6 malformado")),
+                    },
+                }
+            }
+            _ => return Err(invalid("tem um endereço IPv6 malformado")),
+        },
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let valid_name = authority.starts_with('[')
+        || (!host.is_empty()
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with('-')
+            && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    if host.is_empty() || !valid_name {
+        return Err(invalid("não tem um nome de servidor válido (letras, dígitos, `.` e `-`)"));
+    }
+    if let Some(port) = port
+        && !(port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0))
+    {
+        return Err(invalid("tem uma porta inválida (use um número de 1 a 65535)"));
     }
     Ok(())
 }
@@ -2004,6 +2114,82 @@ mod tests {
         let debug = format!("{db:?}");
         assert!(!debug.contains("s3nh4"), "{debug}");
         assert!(debug.contains("app:****@db"), "{debug}");
+    }
+
+    #[test]
+    fn app_url_is_empty_by_default_and_public_url_asks_for_it() {
+        let dir = project(&[]);
+        let cfg = loader(&dir).env("production").load().unwrap();
+        assert_eq!(cfg.framework().app.url, "");
+        let err = cfg.framework().app.public_url().unwrap_err().to_string();
+        assert!(err.contains("RORS-CFG-002") && err.contains("RORS__APP__URL"), "{err}");
+    }
+
+    #[test]
+    fn app_url_drops_the_trailing_slash() {
+        let dir = project(&[("rors.toml", "[app]\nurl = \"https://loja.exemplo/app/\"\n")]);
+        let cfg = loader(&dir).env("production").load().unwrap();
+        assert_eq!(cfg.framework().app.public_url().unwrap(), "https://loja.exemplo/app");
+    }
+
+    #[test]
+    fn app_url_accepts_http_only_in_development_and_test() {
+        for env in ["development", "test"] {
+            let cfg = ConfigLoader::new(project(&[]).path())
+                .env_vars([("RORS__APP__URL".to_owned(), "http://localhost:3000".to_owned())])
+                .env(env)
+                .load()
+                .unwrap();
+            assert_eq!(cfg.framework().app.public_url().unwrap(), "http://localhost:3000");
+        }
+        let dir = project(&[("rors.toml", "[app]\nurl = \"http://loja.exemplo\"\n")]);
+        let err = loader(&dir).env("production").load().unwrap_err().to_string();
+        assert!(err.contains("RORS-CFG-002") && err.contains("app.url") && err.contains("https"), "{err}");
+    }
+
+    #[test]
+    fn well_formed_app_urls_are_accepted() {
+        for url in [
+            "https://loja.exemplo",
+            "https://loja.exemplo:8443/app/",
+            "https://[::1]:8443",
+            "https://192.0.2.10",
+            "https://sub-dominio.loja.exemplo/a/b",
+        ] {
+            let dir = project(&[]);
+            assert!(loader(&dir).env("production").set("app.url", url).load().is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn malformed_app_urls_are_rejected() {
+        for url in [
+            "loja.exemplo",
+            "ftp://loja.exemplo",
+            "https://",
+            "https:///caminho",
+            "https://:443",
+            "https://loja.exemplo/?x=1",
+            "https://loja.exemplo/#frag",
+            "https://ana:s3nh4@loja.exemplo",
+            "https://loja .exemplo",
+            "https://loja.exemplo/\nX",
+            "https://evil.exemplo\\.loja.exemplo",
+            "https://loja.exemplo:abc",
+            "https://loja.exemplo:99999",
+            "https://loja.exemplo:0",
+            "https://loja.exemplo:",
+            "https://[::1",
+            "https://[]",
+            "https://[::1]x",
+            "https://loja_exemplo",
+            "https://-loja.exemplo",
+            "https://loja.exemplo/<script>",
+        ] {
+            let dir = project(&[]);
+            let err = loader(&dir).env("production").set("app.url", url).load().expect_err(url).to_string();
+            assert!(err.contains("RORS-CFG-002") && err.contains("app.url"), "{url}: {err}");
+        }
     }
 
     #[test]

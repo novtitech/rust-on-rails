@@ -29,6 +29,9 @@ pub enum AuthError {
     /// Hash guardado inválido ou falha ao calcular (`RORS-AUTH-003`).
     #[error("[RORS-AUTH-003] {0}")]
     Hash(String),
+    /// O gerador de números aleatórios do sistema falhou (`RORS-AUTH-008`).
+    #[error("[RORS-AUTH-008] o gerador de números aleatórios do sistema operacional falhou; verifique o ambiente")]
+    Random,
 }
 
 fn length_error() -> AuthError {

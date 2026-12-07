@@ -65,6 +65,8 @@ catalog! {
         "Declare a rota com `#[action]`, ou use `.routes(..)` do `AppBuilder`, que passa pela pilha padrão; a sessão é montada pelo middleware.";
     "RORS-AUTH-007", "docs/09-seguranca.md", "Dados da sessão grandes demais (identificador acima de 256 bytes ou valores acima de 4 KiB).",
         "Guarde na sessão só identificadores e preferências pequenas; dados maiores ficam no banco, referenciados pelo id.";
+    "RORS-AUTH-008", "docs/09-seguranca.md", "O gerador de números aleatórios do sistema operacional falhou ao criar um token.",
+        "Confira se o processo tem acesso à fonte de aleatoriedade do sistema (`getrandom`, `/dev/urandom`); o token não é gerado e a operação falha fechada.";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",

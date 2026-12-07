@@ -58,7 +58,7 @@ pub use tokio;
 /// ```
 pub mod auth {
     pub use rors_auth::{
-        AuthError, CtxPasswordsExt, MAX_PASSWORD_BYTES, Password, PasswordHash, Passwords, Verification,
+        AuthError, CtxPasswordsExt, MAX_PASSWORD_BYTES, OneTimeToken, Password, PasswordHash, Passwords, Verification,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_auth::{DbSessionStore, SESSIONS_TABLE, create_sessions_table};

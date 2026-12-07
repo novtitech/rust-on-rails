@@ -1,4 +1,4 @@
-//! Autenticação do Rust on Rails (ADR 0014). Por enquanto: senhas com Argon2id.
+//! Autenticação do Rust on Rails (ADR 0014): senhas com Argon2id e tokens de uso único.
 //!
 //! ```
 //! use rors_auth::{Password, Passwords, Verification};
@@ -17,6 +17,7 @@
 mod password;
 #[cfg(feature = "database")]
 mod session_db;
+mod token;
 
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ use rors_core::{Config, Ctx, Services};
 pub use password::{AuthError, MAX_PASSWORD_BYTES, Password, PasswordHash, Passwords, Verification};
 #[cfg(feature = "database")]
 pub use session_db::{DbSessionStore, SESSIONS_TABLE, create_sessions_table};
+pub use token::OneTimeToken;
 
 /// Gancho de boot: monta o [`Passwords`] de `[security.password]` e o registra como serviço.
 /// Na aplicação, use `.passwords()` em `App::builder()`.

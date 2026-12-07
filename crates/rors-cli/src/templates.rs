@@ -346,7 +346,7 @@ pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`ror
 | Nova migration | `rors generate migration CreateProducts name:string` (ou `AddSkuToProducts sku:string:null`) |
 | Novo Record (tabela, changeset e teste) | `rors generate model Product name:string price_cents:integer` |
 | Recurso JSON completo (Record, 5 actions e teste HTTP) | `rors generate resource Product name:string price_cents:integer` |
-| Autenticação (cadastro, login, logout, troca de senha, sessões no banco) | `rors generate auth`; numa action, exija login com `crate::features::accounts::current_user(&ctx, &session).await?` |
+| Autenticação (cadastro, login, logout, troca e redefinição de senha por e-mail, sessões no banco) | `rors generate auth`; numa action, exija login com `crate::features::accounts::current_user(&ctx, &session).await?`. O reset envia e-mail por job: em produção, `app.url`, `mailer.*` e o worker (`<app> worker`) |
 | Campos dos geradores | `nome:tipo[:null|uniq|index]`; tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary`, `references` (`category:references` liga a `Category`, que já precisa existir). Rode com `--dry-run` antes |
 | SQL livre verificado | `sql!(\"SELECT … WHERE id = {id}\").fetch_all(&ctx.db())`: valores só como `{expressão}`; tabelas e colunas conferidas contra `db/schema.rs` (regenerado por `rors db migrate`; `rors db schema --check` no CI). Crie a tabela e rode `db migrate` antes de consultá-la |
 | Produção | `RORS_ENV=production` e `RORS__DATABASE__URL`. Sem `RORS_ENV` o app roda em `development`, com o banco de desenvolvimento |

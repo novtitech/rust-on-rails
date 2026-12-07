@@ -711,34 +711,57 @@ fn invalid_slices_and_column_migrations_are_refused() {
 fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
     let tmp = project(Database::Sqlite);
     let AuthPlan { plan, warnings } = auth(tmp.path(), "loja", NOW).unwrap();
-    assert!(warnings.is_empty(), "{warnings:?}");
+    // Só o lembrete de produção: nada no projeto conflitou.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("RORS__APP__URL") && warnings[0].contains("worker"), "{warnings:?}");
     let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
     for expected in [
         "src/features/accounts/mod.rs",
         "src/features/accounts/records.rs",
         "src/features/accounts/actions.rs",
+        "src/features/accounts/password_reset.rs",
         "tests/accounts.rs",
         "config/default.toml",
         "config/test.toml",
+        "config/development.toml",
+        ".gitignore",
     ] {
         assert!(paths.contains(&expected.to_owned()), "{expected} em {paths:?}");
     }
-    // Duas migrations com carimbos diferentes, as duas registradas no `mod.rs`.
+    // Quatro migrations com carimbos diferentes, todas registradas no `mod.rs`.
     let migrations: Vec<&String> = paths
         .iter()
         .filter(|p| p.starts_with("db/migrations/m") && p.ends_with(".rs") && !p.ends_with("mod.rs"))
         .collect();
-    assert_eq!(migrations.len(), 2, "{migrations:?}");
-    assert!(migrations[0].ends_with("_create_users.rs") && migrations[1].ends_with("_create_rors_sessions.rs"));
-    assert_eq!(migrations[0].as_str(), "db/migrations/m20261206120000_create_users.rs");
-    assert_eq!(migrations[1].as_str(), "db/migrations/m20261206120001_create_rors_sessions.rs", "carimbos distintos");
+    let expected = [
+        "db/migrations/m20261206120000_create_users.rs",
+        "db/migrations/m20261206120001_create_rors_sessions.rs",
+        "db/migrations/m20261206120002_create_password_resets.rs",
+        "db/migrations/m20261206120003_create_rors_jobs.rs",
+    ];
+    assert_eq!(migrations, expected.iter().collect::<Vec<_>>(), "carimbos distintos");
     let mods = plan.content("db/migrations/mod.rs").unwrap();
-    assert!(mods.contains("_create_users;") && mods.contains("_create_rors_sessions;"), "{mods}");
+    for label in ["create_users", "create_rors_sessions", "create_password_resets", "create_rors_jobs"] {
+        assert!(mods.contains(&format!("_{label};")), "{mods}");
+    }
+    let resets = plan.content(expected[2]).unwrap();
+    assert!(
+        resets.contains("use rors::record::OnDelete;") && resets.contains("t.string(\"token_hash\").unique()"),
+        "{resets}"
+    );
 
     let lib = plan.content("src/lib.rs").unwrap();
-    assert!(lib.contains("        .database()\n        .passwords()\n"), "{lib}");
-    let auth_use = lib.find("use rors::auth::PasswordsExt as _;").unwrap();
-    assert!(auth_use < lib.find("use rors::record::DatabaseExt as _;").unwrap(), "em ordem alfabética:\n{lib}");
+    assert!(lib.contains("        .database()\n        .passwords()\n        .jobs()\n        .mailer()\n"), "{lib}");
+    let uses: Vec<usize> = [
+        "use rors::auth::PasswordsExt as _;",
+        "use rors::jobs::JobsExt as _;",
+        "use rors::mailer::MailerExt as _;",
+        "use rors::record::DatabaseExt as _;",
+    ]
+    .iter()
+    .map(|u| lib.find(u).unwrap_or_else(|| panic!("{u} em\n{lib}")))
+    .collect();
+    assert!(uses.is_sorted(), "em ordem alfabética:\n{lib}");
     assert!(plan.content("src/features/mod.rs").unwrap().contains("pub mod accounts;"));
     assert!(plan.content("tests/accounts.rs").unwrap().contains("loja::app()"));
     assert!(!plan.content("tests/accounts.rs").unwrap().contains("__"), "marcadores substituídos");
@@ -746,7 +769,13 @@ fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
     assert!(config.contains("store = \"database\"") && config.contains("path = \"/session\""), "{config}");
     assert!(config.contains("name = \"global\""), "a regra padrão continua valendo:\n{config}");
     assert!(config.contains("path = \"/password\""), "a troca de senha também é limitada:\n{config}");
-    assert!(plan.content("config/test.toml").unwrap().contains("memory_kib = 64"));
+    assert!(config.contains("path = \"/password/reset\"") && config.contains("limit = \"5/min\""), "{config}");
+    let test = plan.content("config/test.toml").unwrap();
+    assert!(test.contains("memory_kib = 64") && test.contains("url = \"http://localhost:3000\""), "{test}");
+    assert!(test.contains("[mailer]\nfrom = "), "{test}");
+    let dev = plan.content("config/development.toml").unwrap();
+    assert!(dev.starts_with("[log]") && dev.contains("[mailer]") && dev.contains("worker_in_server = true"), "{dev}");
+    assert!(plan.content(".gitignore").unwrap().ends_with("/tmp/mails/\n"));
 }
 
 #[test]
@@ -762,6 +791,33 @@ fn auth_never_overwrites_and_keeps_existing_config() {
     assert!(err(auth(root, "loja", NOW)).contains("já existe"));
     let unchanged = read(root, "src/lib.rs");
     assert_eq!(unchanged.matches(".passwords()").count(), 1);
+}
+
+#[test]
+fn auth_reuses_jobs_and_mailer_already_in_the_project() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    migration(root, "CreateRorsJobs", &[], NOW).unwrap().apply(root, false).unwrap();
+    let lib = read(root, "src/lib.rs").replace(".database()", ".database()\n        .jobs()");
+    let lib = lib.replace(
+        "use rors::record::DatabaseExt as _;",
+        "use rors::jobs::JobsExt as _;\nuse rors::record::DatabaseExt as _;",
+    );
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    let dev = format!("{}\n[mailer]\nfrom = \"suporte@loja.exemplo\"\n", read(root, "config/development.toml"));
+    fs::write(root.join("config/development.toml"), dev).unwrap();
+
+    let AuthPlan { plan, warnings } = auth(root, "loja", NOW).unwrap();
+    let lib = plan.content("src/lib.rs").unwrap();
+    assert_eq!(lib.matches(".jobs()").count(), 1, "{lib}");
+    assert_eq!(lib.matches("use rors::jobs::JobsExt as _;").count(), 1, "{lib}");
+    assert!(lib.contains(".passwords()") && lib.contains(".mailer()"), "{lib}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert!(!paths.iter().any(|p| p.contains("m2026") && p.ends_with("_create_rors_jobs.rs")), "{paths:?}");
+    let dev = plan.content("config/development.toml").unwrap();
+    assert_eq!(dev.matches("[mailer]").count(), 1, "{dev}");
+    assert!(dev.contains("suporte@loja.exemplo") && dev.contains("worker_in_server = true"), "{dev}");
+    assert!(warnings.iter().any(|w| w.contains("`[mailer]` já existe em config/development.toml")), "{warnings:?}");
 }
 
 #[test]
@@ -782,6 +838,7 @@ fn auth_adds_pages_only_to_projects_with_rors_react() {
     let api = project(Database::Sqlite);
     let AuthPlan { plan, .. } = auth(api.path(), "loja", NOW).unwrap();
     assert!(plan.content("src/features/accounts/pages.rs").is_none(), "sem web/, sem páginas");
+    assert!(plan.content("web/src/pages/accounts/ResetPassword.tsx").is_none());
 
     let tmp = tempfile::tempdir().unwrap();
     let opts = NewProject {
@@ -796,7 +853,11 @@ fn auth_adds_pages_only_to_projects_with_rors_react() {
     assert!(plan.content("src/features/accounts/mod.rs").unwrap().contains("mod pages;"));
     assert!(plan.content("src/features/accounts/pages.rs").unwrap().contains("\"accounts/SignIn\""));
     assert!(plan.content("web/src/pages/accounts/SignUp.tsx").unwrap().contains("routes.accounts.sign_up()"));
-    assert!(plan.content("tests/accounts.rs").unwrap().contains("the_sign_in_and_sign_up_pages_render"));
+    let reset = plan.content("web/src/pages/accounts/ResetPassword.tsx").unwrap();
+    assert!(reset.contains("window.location.hash") && reset.contains("routes.accounts.reset_password()"), "{reset}");
+    assert!(plan.content("web/src/pages/accounts/ForgotPassword.tsx").unwrap().contains("request_password_reset()"));
+    assert!(plan.content("web/src/pages/accounts/SignIn.tsx").unwrap().contains("forgot_password_page()"));
+    assert!(plan.content("tests/accounts.rs").unwrap().contains("the_account_pages_render_through_the_bridge"));
     assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
 
     // `web/` sem o `@rors/react` (projetos do M4.6): sem páginas, com aviso.
