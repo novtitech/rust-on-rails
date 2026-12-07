@@ -5,6 +5,7 @@ mod deploy;
 mod generate;
 mod mcp;
 mod memory;
+mod onprem;
 mod process;
 mod release;
 mod skills;
@@ -99,6 +100,9 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Publica a aplicação
+    #[command(subcommand)]
+    Deploy(DeployCmd),
     /// Verifica o ambiente de desenvolvimento
     Doctor,
     /// Servidor MCP do projeto (stdio) para agentes de IA
@@ -212,7 +216,7 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Unidades systemd com hardening para `serve` e `worker` em deploy/systemd/
+    /// Unidades systemd com hardening para `serve`, `worker` e `db migrate` em deploy/systemd/
     Systemd {
         /// Pasta de instalação no servidor (padrão: /srv/<app>)
         #[arg(long)]
@@ -233,6 +237,25 @@ enum GenerateCmd {
     Controller {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DeployCmd {
+    /// Servidores Linux por SSH: envia o pacote do `rors build`, migra, troca a release e confere o /ready
+    Onprem {
+        /// Volta cada host para a release anterior à ativa
+        #[arg(long)]
+        rollback: bool,
+        /// Usa o pacote do último `rors build` em vez de compilar
+        #[arg(long, conflicts_with = "rollback")]
+        skip_build: bool,
+        /// Não roda o `rors verify` no build (por sua conta)
+        #[arg(long, conflicts_with = "rollback")]
+        skip_verify: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -444,6 +467,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json } => verify::run(&project_root()?, json),
+        Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, json }) => {
+            onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, json })
+        }
         Cmd::Build { skip_verify, docker, json } => {
             release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json })
         }

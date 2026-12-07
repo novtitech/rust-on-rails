@@ -57,6 +57,51 @@ pub fn dockerfile(root: &Path) -> Result<DockerPlan> {
     Ok(DockerPlan { plan, warnings })
 }
 
+/// Um papel do binário como unidade systemd.
+struct SystemdRole {
+    suffix: &'static str,
+    command: &'static str,
+    description: &'static str,
+    kind: &'static str,
+    /// Link da release: `current` (ativa) ou `next` (a que o deploy está instalando).
+    link: &'static str,
+    restart: &'static str,
+    install: &'static str,
+}
+
+const INSTALL: &str = "\n[Install]\nWantedBy=multi-user.target\n";
+
+/// `serve` e `worker` rodam a release ativa; a migração roda a próxima, antes da troca (ADR 0033).
+const SYSTEMD_ROLES: [SystemdRole; 3] = [
+    SystemdRole {
+        suffix: "",
+        command: "serve",
+        description: "servidor HTTP",
+        kind: "exec",
+        link: "current",
+        restart: "Restart=on-failure\nRestartSec=2\n",
+        install: INSTALL,
+    },
+    SystemdRole {
+        suffix: "-worker",
+        command: "worker",
+        description: "jobs em segundo plano",
+        kind: "exec",
+        link: "current",
+        restart: "Restart=on-failure\nRestartSec=2\n",
+        install: INSTALL,
+    },
+    SystemdRole {
+        suffix: "-migrate",
+        command: "db migrate",
+        description: "migrations da próxima release, iniciada pelo rors deploy onprem",
+        kind: "oneshot",
+        link: "next",
+        restart: "TimeoutStartSec=15min\n",
+        install: "",
+    },
+];
+
 /// Pasta de instalação padrão no servidor.
 pub const DEFAULT_INSTALL_PATH: &str = "/srv";
 
@@ -73,12 +118,15 @@ pub fn systemd(root: &Path, install_path: Option<&str>) -> Result<Plan> {
         None => format!("{DEFAULT_INSTALL_PATH}/{bin}"),
     };
     let mut plan = Plan::default();
-    for (role, suffix, description) in [("serve", "", "servidor HTTP"), ("worker", "-worker", "jobs em segundo plano")]
-    {
-        let unit = format!("{bin}{suffix}.service");
+    for role in SYSTEMD_ROLES {
+        let unit = format!("{bin}{}.service", role.suffix);
         let content = t::SYSTEMD_UNIT
-            .replace("__ROLE_DESCRIPTION__", description)
-            .replace("__ROLE__", role)
+            .replace("__ROLE_DESCRIPTION__", role.description)
+            .replace("__ROLE__", role.command)
+            .replace("__TYPE__", role.kind)
+            .replace("__LINK__", role.link)
+            .replace("__RESTART__", role.restart)
+            .replace("__INSTALL__", role.install)
             .replace("__UNIT__", &unit)
             .replace("__PATH__", &path)
             .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
@@ -89,7 +137,7 @@ pub fn systemd(root: &Path, install_path: Option<&str>) -> Result<Plan> {
 }
 
 /// Pasta de instalação: absoluta, sem `..`, só com caracteres que dispensam aspas no systemd.
-fn validate_install_path(path: &str) -> Result<String> {
+pub(crate) fn validate_install_path(path: &str) -> Result<String> {
     let path = path.trim_end_matches('/');
     let safe = path.starts_with('/')
         && path.len() > 1
@@ -126,7 +174,7 @@ pub(crate) fn validate_package_name(name: &str) -> Result<()> {
 }
 
 /// Porta do servidor em produção: `config/production.toml`, senão `rors.toml`, senão 3000.
-fn server_port(root: &Path) -> u16 {
+pub(crate) fn server_port(root: &Path) -> u16 {
     let port_in = |rel: &str| -> Option<u16> {
         let doc: toml::Table = fs::read_to_string(root.join(rel)).ok()?.parse().ok()?;
         let port = doc.get("server")?.get("port")?.as_integer()?;
@@ -268,12 +316,38 @@ mod tests {
         let dir = project(&[]);
         let files = units(dir.path(), None);
         let names: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(names, ["deploy/systemd/loja-online.service", "deploy/systemd/loja-online-worker.service"]);
+        assert_eq!(
+            names,
+            [
+                "deploy/systemd/loja-online.service",
+                "deploy/systemd/loja-online-worker.service",
+                "deploy/systemd/loja-online-migrate.service"
+            ]
+        );
         let (_, serve) = &files[0];
         let (_, worker) = &files[1];
-        for marker in ["__BIN__", "__PATH__", "__ROLE__", "__ROLE_DESCRIPTION__", "__UNIT__", "__VERSION__"] {
-            assert!(!serve.contains(marker) && !worker.contains(marker), "{marker} sem substituir");
+        let (_, migrate) = &files[2];
+        for marker in [
+            "__BIN__",
+            "__PATH__",
+            "__ROLE__",
+            "__ROLE_DESCRIPTION__",
+            "__UNIT__",
+            "__VERSION__",
+            "__TYPE__",
+            "__LINK__",
+            "__RESTART__",
+            "__INSTALL__",
+        ] {
+            for (_, unit) in &files {
+                assert!(!unit.contains(marker), "{marker} sem substituir");
+            }
         }
+        assert!(migrate.contains("ExecStart=/srv/loja-online/next/loja-online db migrate\n"));
+        assert!(migrate.contains("Type=oneshot\n") && migrate.contains("TimeoutStartSec=15min\n"));
+        assert!(!migrate.contains("[Install]") && !migrate.contains("Restart="));
+        assert!(serve.contains("Type=exec\n") && serve.contains("Restart=on-failure\n"));
+        assert!(serve.trim_end().ends_with("WantedBy=multi-user.target"));
         assert!(serve.contains("ExecStart=/srv/loja-online/current/loja-online serve\n"));
         assert!(worker.contains("ExecStart=/srv/loja-online/current/loja-online worker\n"));
         for line in [

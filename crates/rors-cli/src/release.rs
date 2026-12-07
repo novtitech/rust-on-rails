@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 /// Prazo de cada etapa externa (`npm run build`, `cargo build`, `docker build`).
@@ -45,6 +45,9 @@ struct Report {
     verify: Option<crate::verify::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bundle: Option<String>,
+    /// Caminho absoluto do pacote, para o `rors deploy`.
+    #[serde(skip)]
+    bundle_dir: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     manifest: Option<Manifest>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,11 +55,11 @@ struct Report {
 }
 
 /// Conteúdo de `build-manifest.json`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub app: String,
     pub version: String,
-    pub rors: &'static str,
+    pub rors: String,
     /// Commit do git, se o projeto é um repositório.
     pub commit: Option<String>,
     /// Havia mudanças não commitadas no momento do build.
@@ -66,7 +69,7 @@ pub struct Manifest {
 }
 
 /// Um arquivo do pacote, com o tamanho e o SHA-256.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileEntry {
     pub path: String,
     pub bytes: u64,
@@ -88,6 +91,7 @@ pub fn run(root: &Path, opts: BuildOpts) -> Result<ExitCode> {
         steps: Vec::new(),
         verify: None,
         bundle: None,
+        bundle_dir: None,
         manifest: None,
         image: None,
     };
@@ -119,6 +123,44 @@ pub fn run(root: &Path, opts: BuildOpts) -> Result<ExitCode> {
         println!("    Imagem: {image}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Build completo (com `verify`, sem Docker) para o `rors deploy`: devolve a pasta do pacote e o
+/// manifest.
+pub fn build_for_deploy(root: &Path, skip_verify: bool) -> Result<(PathBuf, Manifest)> {
+    let mut report = Report {
+        tool: "build",
+        status: "failed",
+        steps: Vec::new(),
+        verify: None,
+        bundle: None,
+        bundle_dir: None,
+        manifest: None,
+        image: None,
+    };
+    pipeline(root, BuildOpts { skip_verify, docker: false, json: false }, &mut report)?;
+    let dir = report.bundle_dir.context("o build não gerou o pacote")?;
+    let manifest = report.manifest.context("o build não gerou o manifest")?;
+    Ok((dir, manifest))
+}
+
+/// Pacote de um `rors build` anterior (`rors deploy --skip-build`).
+pub fn existing_bundle(root: &Path) -> Result<(PathBuf, Manifest)> {
+    let pkg = package(root)?;
+    let dir = pkg.target_dir.join("rors").join(&pkg.name);
+    let text = fs::read_to_string(dir.join(MANIFEST)).with_context(|| {
+        format!("nenhum pacote em {}: rode `rors build` antes ou tire o --skip-build", dir.display())
+    })?;
+    let manifest: Manifest = serde_json::from_str(&text).context("build-manifest.json inválido")?;
+    if manifest.app != pkg.name {
+        bail!("o pacote em {} é de `{}`, não de `{}`: rode `rors build`", dir.display(), manifest.app, pkg.name);
+    }
+    Ok((dir, manifest))
+}
+
+/// Nome do app (o binário) pelo `cargo metadata`.
+pub fn app_name(root: &Path) -> Result<String> {
+    Ok(package(root)?.name)
 }
 
 fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
@@ -169,6 +211,7 @@ fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
     }
     report.steps.push(Step { name: "bundle", status: "passed", seconds, reason: None, output: None });
     report.bundle = Some(shown);
+    report.bundle_dir = Some(dest);
     report.manifest = Some(manifest);
 
     if opts.docker {
@@ -315,7 +358,7 @@ pub fn bundle(root: &Path, binary: &Path, dest: &Path, meta: &BundleMeta<'_>) ->
             .filter_map(Result::ok)
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".toml"))
+            .filter(|n| n.ends_with(".toml") && n != "deploy.toml")
             .collect();
         tomls.sort();
         for n in tomls {
@@ -331,7 +374,7 @@ pub fn bundle(root: &Path, binary: &Path, dest: &Path, meta: &BundleMeta<'_>) ->
     let manifest = Manifest {
         app: meta.app.to_owned(),
         version: meta.version.to_owned(),
-        rors: env!("CARGO_PKG_VERSION"),
+        rors: env!("CARGO_PKG_VERSION").to_owned(),
         commit: meta.commit.clone(),
         dirty: meta.dirty,
         built_at: meta.built_at.clone(),
@@ -423,6 +466,7 @@ mod tests {
         fs::write(root.join("config/credentials/production.key"), "segredo-ficticio").unwrap();
         fs::write(root.join("config/locales/en/app.ftl"), "home = Home\n").unwrap();
         fs::write(root.join("config/notas.txt"), "x").unwrap();
+        fs::write(root.join("config/deploy.toml"), "[onprem]\nhosts = [\"deploy@exemplo.invalid\"]\n").unwrap();
         fs::create_dir_all(root.join("public/build/assets")).unwrap();
         fs::create_dir_all(root.join("public/build/.vite")).unwrap();
         fs::write(root.join("public/build/assets/main.js"), "console.log(1)").unwrap();
@@ -482,6 +526,7 @@ mod tests {
         assert!(!dest.join("config/credentials").exists());
         assert!(!dest.join("config/locales").exists(), "locales vão embutidos no binário");
         assert!(!dest.join("config/notas.txt").exists());
+        assert!(!dest.join("config/deploy.toml").exists(), "deploy.toml é da máquina de deploy, não do servidor");
     }
 
     #[test]

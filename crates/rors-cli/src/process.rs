@@ -10,8 +10,13 @@ pub(crate) const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// Executa `cmd` com stdin vazio e stdout/stderr capturados. `Ok(None)` se passar de `timeout`
 /// (o processo é encerrado). Os pipes são lidos em threads, para que um filho verboso não
 /// trave, e cada um guarda só os últimos [`MAX_OUTPUT`] bytes.
-pub(crate) fn output_with_timeout(mut cmd: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+pub(crate) fn output_with_timeout(cmd: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
+    output_with_stdin(cmd, Stdio::null(), timeout)
+}
+
+/// Como [`output_with_timeout`], com `stdin` dado (por exemplo, a saída de outro processo).
+pub(crate) fn output_with_stdin(mut cmd: Command, stdin: Stdio, timeout: Duration) -> std::io::Result<Option<Output>> {
+    let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let deadline = Instant::now() + timeout;
