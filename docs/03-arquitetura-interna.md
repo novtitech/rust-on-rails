@@ -339,7 +339,8 @@ pub async fn greeting(locale: Locale, Path(name): Path<String>) -> Result<Json<V
 > - `t!(locale, "chave", arg = valor)` confere na compilação que a chave existe em todos os idiomas e que os argumentos são as variáveis usadas; devolve `String`, sem escapar HTML (use `rors::html::escape` em HTML montado à mão). Os argumentos de texto perdem os controles bidirecionais, e só a função `NUMBER` é aceita.
 > - O extrator `Locale` negocia o `Accept-Language` (até 512 bytes e 16 idiomas; o mesmo idioma de outra região serve); fora de requisições, use `ctx.i18n().locale("en")`.
 > - Um `.ftl` novo só é visto com um `build.rs` que tenha `cargo::rerun-if-changed=config/locales`; o `rors new` cria esse `build.rs`, os arquivos `pt-BR` e `en` e o `.i18n(..)`.
-> - Planejados: `?locale` e cookie, `Vary: Accept-Language` automático, `i18n.ts` para o React, `rors check i18n`, recarga dos `.ftl` em desenvolvimento, `DATETIME` e moeda, e mensagens nos geradores de fatia, recurso e autenticação.
+> - `i18n.ts` para o React (M5.10, [ADR 0047](decisoes/0047-i18n-ts.md)): `rors contracts` compila os `.ftl` para TypeScript, com `t("chave", { arg })` tipado e a mesma formatação do servidor.
+> - Planejados: `?locale` e cookie, `Vary: Accept-Language` automático, `rors check i18n`, recarga dos `.ftl` em desenvolvimento, `DATETIME` e moeda, e mensagens nos geradores de fatia, recurso e autenticação.
 
 ## 3.7 Hot reload em Rust: estratégia realista
 

@@ -168,6 +168,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M5.10, `i18n.ts` ([ADR 0047](docs/decisoes/0047-i18n-ts.md)):
+  - com `.i18n(..)`, o `rors contracts` também grava `i18n.ts` em `frontend.generated_dir`: as mensagens dos `.ftl` compiladas para funções TypeScript (variáveis, `NUMBER`, seleções com `Intl.PluralRules`, termos, atributos e referências), sem runtime Fluent no navegador;
+  - `t("chave", { arg })` com a chave e os argumentos conferidos pelo TypeScript, `setLocale`, `getLocale` e `negotiate`; o idioma inicial vem de `navigator.languages`, e a chave ausente no idioma usa o padrão, como no servidor;
+  - teste de paridade (`rors-i18n/tests/typescript_parity.rs`): o mesmo corpus formatado pelo servidor e pelo `i18n.ts` no Node dá o mesmo texto;
+  - o `rors new` cria o `i18n.ts`, e a página `Home` do `fullstack` usa `t("home-running", { env })`; o `AGENTS.md` gerado e a skill `rors-page` ensinam o `t`;
+  - `rors_contract::{i18n_ts, FtlSource}`, a porta `I18nTypeScript` no `rors-core` e o campo `files` no `contracts --json`; um `.ftl` ilegível dá `RORS-I18N-002` com a linha do erro.
+
 - Marco M5.9, jobs agendados ([ADR 0046](docs/decisoes/0046-jobs-agendados-cron.md)):
   - `#[job(cron = "30 3 * * *")]` num job com `Default`: cinco campos (`*`, números, `a-b`, passos e listas) ou `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`, em UTC; expressão inválida ou data que nunca acontece é erro de compilação (`RORS-JOB-006`);
   - crate novo `rors-cron`, sem dependências, com a leitura das expressões e o cálculo dos horários;

@@ -47,7 +47,7 @@ Um I18n que só falha em tempo de execução, devolvendo a própria chave na tel
 9. **`rors new`** cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` do item 3 e `.i18n(rors::locales!())` no `src/lib.rs`. A página inicial dos presets sem React usa `t!` com o `Locale` e escapa o HTML. O `AGENTS.md` gerado ensina o `t!` e o escape.
 10. **Fora deste incremento:**
    - mensagens nos geradores de fatia, recurso e autenticação;
-   - `i18n.ts` para o React (docs/05);
+   - `i18n.ts` para o React (docs/05), entregue no M5.10 ([ADR 0047](0047-i18n-ts.md));
    - `rors check i18n`;
    - escolha do idioma por `?locale` ou cookie;
    - `Vary: Accept-Language` automático nas respostas que usam `Locale`. Até lá, não deixe um cache compartilhado guardar essas respostas;

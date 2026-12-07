@@ -322,7 +322,7 @@ app = "ecommerce-staging"
 
 ```bash
 rors routes -g products                  # filtra rotas
-rors contracts [--check]                 # contracts.ts e routes.ts em web/src/generated (ADR 0016)
+rors contracts [--check]                 # contracts.ts, routes.ts e, com `.i18n(..)`, i18n.ts em web/src/generated (ADRs 0016 e 0047)
 rors explain action products.create      # rota, middlewares, policy, código expandido
 rors explain model Product               # colunas, associações, índices, SQL das queries comuns
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
