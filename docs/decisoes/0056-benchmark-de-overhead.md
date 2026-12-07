@@ -63,6 +63,33 @@ Como ler esses números:
   - o resto se divide entre request id (UUID v7), trace, prazo, sessão, catch panic, Bridge e o roteamento com `Ctx`.
 - **Alocações.** O objetivo "sem alocação por requisição nos caminhos internos" (O4) ainda não é cumprido. A chave do limite, o request id e o nonce da CSP, por exemplo, são `String` novas a cada requisição.
 
+### Primeira otimização
+
+Com a linha de base, três alocações por requisição saíram do caminho quente:
+
+- o nonce da CSP é montado numa única alocação e compartilhado por `Arc<str>` entre a segurança, o Bridge e a action (antes eram 16 `format!` e uma cópia por leitor);
+- o Bridge só monta a URL quando há página ou conflito de versão;
+- o limitador monta a chave numa única `String` e atualiza uma chave conhecida no lugar, sem alocar uma cópia dela.
+
+A mesma máquina, depois disso:
+
+```text
+rors-bench 0.4.0 · release · 20000 requisições por caso, em processo, uma thread
+
+PILHA        ROTA     MÉDIA µs     P50 µs     P99 µs      REQ/S
+axum         /ping        0.63       0.62       0.73    1597444
+rors         /ping        8.75       8.66      10.98     114324
+rors-minimo  /ping        6.31       6.25       7.01     158428
+axum         /json        0.78       0.77       0.85    1283697
+rors         /json        8.94       8.84      10.84     111906
+rors-minimo  /json        6.55       6.50       7.11     152671
+
+overhead da pilha padrão em /ping: +8.12 µs por requisição
+overhead da pilha padrão em /json: +8.16 µs por requisição
+```
+
+A pilha padrão passou de cerca de 10 µs para cerca de 8 µs sobre o Axum puro. O que resta se divide entre as camadas `middleware::from_fn` (uma caixa e um clone do serviço interno por camada), o request id (UUID v7 em `String`), a sessão e o roteamento com `Ctx`.
+
 ## Alternativas consideradas
 
 | Alternativa | Por que não |

@@ -260,8 +260,10 @@ impl Bridge {
     pub(crate) async fn handle(self: Arc<Self>, req: Request, next: Next) -> Response {
         let inertia = is_inertia(req.headers());
         let method = req.method().clone();
-        let url = same_origin_url(req.uri().path_and_query().map_or("/", |p| p.as_str()));
-        let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
+        // O `Uri` é clonado sem copiar o texto; a URL só é montada se houver página ou conflito.
+        let uri = req.uri().clone();
+        let url = || same_origin_url(uri.path_and_query().map_or("/", |p| p.as_str()));
+        let nonce = req.extensions().get::<CspNonce>().cloned();
         let partial = inertia.then(|| Partial::from_headers(req.headers()));
 
         let sent_version = req.headers().get(X_INERTIA_VERSION).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -273,13 +275,15 @@ impl Bridge {
             && let Ok(assets) = self.assets().await
             && sent != self.version(assets.as_deref())
         {
-            return version_conflict(&url);
+            return version_conflict(&url());
         }
 
         let mut response = next.run(req).await;
 
         if let Some(payload) = response.extensions_mut().remove::<PagePayload>() {
-            return self.render(response, payload, &url, inertia, partial, nonce.as_deref()).await;
+            return self
+                .render(response, payload, &url(), inertia, partial, nonce.as_ref().map(CspNonce::as_str))
+                .await;
         }
         if inertia
             && response.status() == StatusCode::FOUND

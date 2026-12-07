@@ -28,7 +28,7 @@ use crate::error::AppError;
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CspNonce(String);
+pub struct CspNonce(std::sync::Arc<str>);
 
 impl CspNonce {
     /// O nonce, em hexadecimal (pronto para um atributo `nonce`).
@@ -305,6 +305,7 @@ impl Security {
             }
             _ => {
                 if let Some(n) = &nonce {
+                    // `Arc`: a action e o Bridge leem o nonce sem copiar a string.
                     req.extensions_mut().insert(CspNonce(n.clone()));
                 }
                 next.run(req).await
@@ -390,11 +391,16 @@ fn origin_host(origin: &str) -> Option<&str> {
     origin.split_once("://").map(|(_, rest)| rest).filter(|h| !h.is_empty() && !h.contains('/'))
 }
 
-/// 128 bits do CSPRNG do sistema, em hexadecimal.
-fn new_nonce() -> Option<String> {
+/// 128 bits do CSPRNG do sistema, em hexadecimal (uma alocação por requisição).
+fn new_nonce() -> Option<std::sync::Arc<str>> {
+    let digit = |n: u8| char::from_digit(u32::from(n), 16).and_then(|c| u8::try_from(c).ok()).unwrap_or(b'0');
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    let mut hex = [0u8; 32];
+    for (pair, b) in hex.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+        *pair = [digit(b >> 4), digit(b & 0xf)];
+    }
+    std::str::from_utf8(&hex).ok().map(std::sync::Arc::from)
 }
 
 #[cfg(test)]
@@ -572,7 +578,7 @@ X-Injetado: 1"
     fn nonces_are_random_hex() {
         let (a, b) = (new_nonce().unwrap(), new_nonce().unwrap());
         assert_eq!(a.len(), 32);
-        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(a.chars().all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f')));
         assert_ne!(a, b);
     }
 }

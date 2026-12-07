@@ -392,21 +392,22 @@ impl Rule {
     /// Chave da requisição nesta regra. Cabeçalho ausente vira `-`: a regra continua valendo
     /// (omitir o cabeçalho não escapa das outras partes da chave).
     fn key_for(&self, ip: Option<&str>, path: &str, headers: &HeaderMap) -> String {
-        let parts: Vec<String> = self
-            .key
-            .iter()
-            .map(|part| {
-                let value = match part {
-                    KeyPart::Ip => ip.unwrap_or("desconhecido").to_owned(),
-                    KeyPart::Path => path.to_owned(),
-                    KeyPart::Header(name) => headers
-                        .get(name)
-                        .map_or_else(|| MISSING.to_owned(), |v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
-                };
-                value.chars().take(MAX_KEY_PART).collect()
-            })
-            .collect();
-        parts.join("\u{1f}")
+        // Uma única `String`: a chave é montada em toda requisição.
+        let mut key = String::with_capacity(48);
+        for (i, part) in self.key.iter().enumerate() {
+            if i > 0 {
+                key.push('\u{1f}');
+            }
+            let value = match part {
+                KeyPart::Ip => std::borrow::Cow::Borrowed(ip.unwrap_or("desconhecido")),
+                KeyPart::Path => std::borrow::Cow::Borrowed(path),
+                KeyPart::Header(name) => headers
+                    .get(name)
+                    .map_or(std::borrow::Cow::Borrowed(MISSING), |v| String::from_utf8_lossy(v.as_bytes())),
+            };
+            key.extend(value.chars().take(MAX_KEY_PART));
+        }
+        key
     }
 
     /// GCRA, sem gravar: o novo TAT se a requisição couber, ou a recusa com o tempo de espera.
@@ -429,7 +430,12 @@ impl Rule {
     /// varredura por segundo) e, se ainda faltar espaço, uma chave qualquer: toda chave nova
     /// é contada, e a chave descartada só recomeça com a cota cheia.
     fn store(&self, table: &mut Table, key: &str, new_tat: u64, now: u64, max_keys: usize, warned: &AtomicBool) {
-        if !table.tats.contains_key(key) && table.tats.len() >= max_keys {
+        // Chave conhecida: atualiza no lugar, sem alocar.
+        if let Some(tat) = table.tats.get_mut(key) {
+            *tat = new_tat;
+            return;
+        }
+        if table.tats.len() >= max_keys {
             if now >= table.next_sweep {
                 // Chaves cujo TAT já passou estão com a cota cheia: descartá-las não muda nada.
                 table.tats.retain(|_, t| *t > now);
