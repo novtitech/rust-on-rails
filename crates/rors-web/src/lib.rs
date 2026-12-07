@@ -13,6 +13,7 @@ mod metrics;
 mod middleware;
 mod panel;
 pub mod policy;
+mod queries;
 mod rate_limit;
 mod ready;
 mod security;

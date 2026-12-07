@@ -14,6 +14,7 @@ use axum::extract::{ConnectInfo, MatchedPath, Request};
 use axum::http::{HeaderMap, HeaderName, Method, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
+use rors_core::query_log::QuerySummary;
 use rors_core::{Ctx, DatabaseAdmin, FailedJob, JobsAdmin, MigrationInfo, QueueStatus};
 use serde::Serialize;
 
@@ -41,6 +42,8 @@ pub(crate) struct Entry {
     pub status: u16,
     pub duration_ms: f64,
     pub request_id: Option<String>,
+    /// Consultas ao banco feitas pela requisição, por SQL (ADR 0036).
+    pub queries: QuerySummary,
 }
 
 /// As requisições recentes, em memória, das mais novas às mais antigas.
@@ -93,7 +96,8 @@ impl Recorder {
         let route = req.extensions().get::<MatchedPath>().map(|p| p.as_str().to_owned());
         let at_ms = now_ms();
         let started = Instant::now();
-        let response = next.run(req).await;
+        let mut response = next.run(req).await;
+        let queries = response.extensions_mut().remove::<QuerySummary>().unwrap_or_default();
         let request_id =
             response.headers().get(&self.request_id_header).and_then(|v| v.to_str().ok()).map(str::to_owned);
         self.push(Entry {
@@ -106,6 +110,7 @@ impl Recorder {
             // Em ms, com precisão de microssegundos.
             duration_ms: (started.elapsed().as_secs_f64() * 1_000_000.0).round() / 1000.0,
             request_id,
+            queries,
         });
         response
     }
@@ -297,13 +302,13 @@ impl Panel {
         } else {
             out.push_str(
                 "<table><thead><tr><th>Hora (UTC)</th><th>Método</th><th>Caminho</th><th>Rota</th>\
-                 <th>Status</th><th>Duração</th><th>Request id</th></tr></thead><tbody>",
+                 <th>Status</th><th>Duração</th><th>Consultas</th><th>Request id</th></tr></thead><tbody>",
             );
             for r in &requests {
                 let _ = write!(
                     out,
                     "<tr><td>{at}</td><td>{method}</td><td><code>{path}</code></td><td><code>{route}</code></td>\
-                     <td class=\"s{class}\">{status}</td><td>{ms:.1} ms</td><td><code>{rid}</code></td></tr>",
+                     <td class=\"s{class}\">{status}</td><td>{ms:.1} ms</td><td>{queries}</td><td><code>{rid}</code></td></tr>",
                     at = clock(r.at_ms),
                     method = r.method,
                     path = escape(&r.path),
@@ -311,6 +316,7 @@ impl Panel {
                     class = r.status / 100,
                     status = r.status,
                     ms = r.duration_ms,
+                    queries = queries_cell(&r.queries),
                     rid = escape(r.request_id.as_deref().unwrap_or("—")),
                 );
             }
@@ -426,6 +432,33 @@ impl Panel {
     }
 }
 
+/// Célula das consultas: o total e, num `<details>`, cada SQL com as vezes e o tempo; N+1 em
+/// destaque.
+fn queries_cell(q: &QuerySummary) -> String {
+    if q.count == 0 {
+        return "—".to_owned();
+    }
+    let n1 = q.n_plus_one().count();
+    let flag = if n1 > 0 { " <strong class=\"n1\">N+1</strong>" } else { "" };
+    let mut out = format!("<details><summary>{} · {:.1} ms{flag}</summary><ul>", q.count, q.total_ms);
+    for t in &q.templates {
+        let class = if t.n_plus_one { " class=\"n1\"" } else { "" };
+        let _ = write!(
+            out,
+            "<li{class}><code>{}</code> × {} ({:.1} ms){}</li>",
+            escape(&t.sql),
+            t.count,
+            t.total_ms,
+            if t.errors > 0 { format!(", {} com erro", t.errors) } else { String::new() }
+        );
+    }
+    if q.untracked > 0 {
+        let _ = write!(out, "<li>mais {} de outros SQL</li>", q.untracked);
+    }
+    out.push_str("</ul></details>");
+    out
+}
+
 /// `HH:MM:SS` em UTC.
 fn clock(at_ms: i64) -> String {
     let secs = at_ms.div_euclid(1000).rem_euclid(86_400);
@@ -439,7 +472,7 @@ main{padding:8px 24px}h2{font-size:16px;margin:24px 0 4px}h3{font-size:14px}\
 table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:4px 8px;border-bottom:1px solid #e5e5e5}\
 th{background:#f0f0f0;font-weight:600}code{font:12px ui-monospace,monospace}\
 .hint{color:#666;margin:0 0 8px}.empty{color:#666;font-style:italic}.error{color:#b00020}\
-.s2{color:#137333}.s3{color:#1a73e8}.s4{color:#b06000}.s5{color:#b00020;font-weight:600}";
+details ul{margin:4px 0;padding-left:16px}.n1{color:#b00020}.s2{color:#137333}.s3{color:#1a73e8}.s4{color:#b06000}.s5{color:#b00020;font-weight:600}";
 
 #[cfg(test)]
 mod tests {
@@ -455,6 +488,7 @@ mod tests {
             status: 200,
             duration_ms: 1.0,
             request_id: None,
+            queries: QuerySummary::default(),
         }
     }
 

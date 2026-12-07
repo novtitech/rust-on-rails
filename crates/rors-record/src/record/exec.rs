@@ -1,6 +1,7 @@
 //! Executor explícito (`&Db`, `&Arc<Db>`, `&mut Tx`) e execução das consultas por dialeto.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::db::{Db, Dialect, Pool, Tx, TxInner};
 use crate::record::value::{Param, Row, RowInner, bind_params};
@@ -87,6 +88,25 @@ fn sqlite_params(params: Vec<Param>) -> Vec<Param> {
         .collect()
 }
 
+/// Mede uma consulta para o coletor da requisição (`rors_core::query_log`); fora de um
+/// escopo, nem copia o SQL.
+struct Traced {
+    sql: Option<String>,
+    started: Instant,
+}
+
+impl Traced {
+    fn start(sql: &str) -> Self {
+        Self { sql: rors_core::query_log::is_active().then(|| sql.to_owned()), started: Instant::now() }
+    }
+
+    fn finish(self, ok: bool) {
+        if let Some(sql) = self.sql {
+            rors_core::query_log::record(&sql, self.started.elapsed(), ok);
+        }
+    }
+}
+
 impl Conn<'_> {
     /// Empresta a mesma conexão para mais uma consulta (ex.: total e página no `paginate`).
     pub(crate) fn reborrow(&mut self) -> Conn<'_> {
@@ -112,6 +132,13 @@ impl Conn<'_> {
     }
 
     pub(crate) async fn fetch_optional(self, sql: String, params: Vec<Param>) -> Result<Option<Row>, sqlx::Error> {
+        let traced = Traced::start(&sql);
+        let result = self.fetch_optional_untraced(sql, params).await;
+        traced.finish(result.is_ok());
+        result
+    }
+
+    async fn fetch_optional_untraced(self, sql: String, params: Vec<Param>) -> Result<Option<Row>, sqlx::Error> {
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]
@@ -138,6 +165,13 @@ impl Conn<'_> {
     }
 
     pub(crate) async fn fetch_all(self, sql: String, params: Vec<Param>) -> Result<Vec<Row>, sqlx::Error> {
+        let traced = Traced::start(&sql);
+        let result = self.fetch_all_untraced(sql, params).await;
+        traced.finish(result.is_ok());
+        result
+    }
+
+    async fn fetch_all_untraced(self, sql: String, params: Vec<Param>) -> Result<Vec<Row>, sqlx::Error> {
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]
@@ -165,6 +199,13 @@ impl Conn<'_> {
 
     /// Executa e devolve o número de linhas afetadas.
     pub(crate) async fn execute(self, sql: String, params: Vec<Param>) -> Result<u64, sqlx::Error> {
+        let traced = Traced::start(&sql);
+        let result = self.execute_untraced(sql, params).await;
+        traced.finish(result.is_ok());
+        result
+    }
+
+    async fn execute_untraced(self, sql: String, params: Vec<Param>) -> Result<u64, sqlx::Error> {
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]

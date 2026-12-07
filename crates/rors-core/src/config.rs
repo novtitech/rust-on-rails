@@ -723,11 +723,51 @@ pub struct DatabaseSection {
     /// o projeto tem `db/migrations/` (ADR 0008).
     pub dump_schema: bool,
     pub pool: PoolSection,
+    /// Detector de N+1 nas requisições (ADR 0036).
+    pub n_plus_one: NPlusOneMode,
+    /// Execuções do mesmo `SELECT` numa requisição que marcam um provável N+1.
+    pub n_plus_one_threshold: u64,
+}
+
+/// O que fazer com um provável N+1 numa requisição (ADR 0036).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum NPlusOneMode {
+    /// `warn` em `development`, `raise` em `test`, `off` nos demais.
+    #[default]
+    Auto,
+    /// Aviso no log (`rors.n_plus_one`) e marca no painel.
+    Warn,
+    /// A requisição responde `500` com `RORS-DB-020`.
+    Raise,
+    /// Não mede.
+    Off,
+}
+
+impl NPlusOneMode {
+    /// O modo efetivo em `env` (`Auto` resolvido).
+    #[must_use]
+    pub fn resolve(self, env: &str) -> Self {
+        match (self, env) {
+            (Self::Auto, "development") => Self::Warn,
+            (Self::Auto, "test") => Self::Raise,
+            (Self::Auto, _) => Self::Off,
+            (mode, _) => mode,
+        }
+    }
 }
 
 impl Default for DatabaseSection {
     fn default() -> Self {
-        Self { url: String::new(), allow_insecure_tls: false, dump_schema: true, pool: PoolSection::default() }
+        Self {
+            url: String::new(),
+            allow_insecure_tls: false,
+            dump_schema: true,
+            pool: PoolSection::default(),
+            n_plus_one: NPlusOneMode::Auto,
+            n_plus_one_threshold: 5,
+        }
     }
 }
 
@@ -750,6 +790,8 @@ impl fmt::Debug for DatabaseSection {
             .field("allow_insecure_tls", &self.allow_insecure_tls)
             .field("dump_schema", &self.dump_schema)
             .field("pool", &self.pool)
+            .field("n_plus_one", &self.n_plus_one)
+            .field("n_plus_one_threshold", &self.n_plus_one_threshold)
             .finish()
     }
 }
@@ -1312,6 +1354,22 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "database.n_plus_one",
+        description: "Detector de N+1: o mesmo `SELECT` repetido `database.n_plus_one_threshold` vezes numa requisição. `auto` (padrão) avisa em `development`, falha em `test` e desliga nos demais; `warn` avisa no log (`rors.n_plus_one`, `RORS-DB-020`) e marca no painel; `raise` responde `500` com `RORS-DB-020`; `off` não mede.",
+        kind: "string (`auto`, `warn`, `raise`, `off`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.n_plus_one_threshold",
+        description: "Execuções do mesmo `SELECT` (mesmo SQL, valores diferentes) numa requisição que marcam um provável N+1 (padrão `5`, de 2 a 1000).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "database.pool.max_connections",
         description: "Número máximo de conexões abertas no pool (mínimo 1).",
         kind: "integer",
@@ -1791,6 +1849,9 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_metrics(&framework.metrics, &framework.web.health_path)?;
     validate_ready(&framework.web, &framework.metrics)?;
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
+    if !(2..=1000).contains(&framework.database.n_plus_one_threshold) {
+        return Err(ConfigError::Invalid("`database.n_plus_one_threshold` precisa ficar entre 2 e 1000".into()));
+    }
     let pool = &framework.database.pool;
     if pool.max_connections == 0 {
         return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
@@ -2433,6 +2494,31 @@ mod tests {
         assert_eq!(db.pool.max_connections, 10);
         assert_eq!(db.pool.acquire_timeout, HumanDuration::from_secs(3));
         assert!(db.dump_schema, "db/schema.rs é regenerado por padrão");
+    }
+
+    #[test]
+    fn n_plus_one_defaults_to_auto_and_resolves_by_environment() {
+        let db = DatabaseSection::default();
+        assert_eq!((db.n_plus_one, db.n_plus_one_threshold), (NPlusOneMode::Auto, 5));
+        assert_eq!(NPlusOneMode::Auto.resolve("development"), NPlusOneMode::Warn);
+        assert_eq!(NPlusOneMode::Auto.resolve("test"), NPlusOneMode::Raise);
+        assert_eq!(NPlusOneMode::Auto.resolve("production"), NPlusOneMode::Off);
+        assert_eq!(NPlusOneMode::Warn.resolve("production"), NPlusOneMode::Warn);
+        assert_eq!(NPlusOneMode::Off.resolve("test"), NPlusOneMode::Off);
+
+        let dir = project(&[("rors.toml", "[database]\nn_plus_one = \"warn\"\nn_plus_one_threshold = 3\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().database.n_plus_one, NPlusOneMode::Warn);
+        assert_eq!(cfg.framework().database.n_plus_one_threshold, 3);
+        for toml in [
+            "[database]\nn_plus_one = \"loud\"\n",
+            "[database]\nn_plus_one_threshold = 1\n",
+            "[database]\nn_plus_one_threshold = 1001\n",
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains("n_plus_one"), "{toml}: {err}");
+        }
     }
 
     #[test]

@@ -395,6 +395,7 @@ pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`ror
 | Autorização | Policy = função que devolve `Decision` (`Decision::from(user.id == post.author_id).with_reason(\"author_only\")`); na action, a instrução `authorize!(policy::update(&user, &post))?;` (`403`). Actions que não decidem acesso a dados de terceiros: `#[action(POST \"/x\", skip_authz = \"motivo\")]`. `rors check authz` lista as actions de comando sem nenhum dos dois |
 | Campos dos geradores | `nome:tipo[:null|uniq|index]`; tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime`, `binary`, `references` (`category:references` liga a `Category`, que já precisa existir). Rode com `--dry-run` antes |
 | SQL livre verificado | `sql!(\"SELECT … WHERE id = {id}\").fetch_all(&ctx.db())`: valores só como `{expressão}`; tabelas e colunas conferidas contra `db/schema.rs` (regenerado por `rors db migrate`; `rors db schema --check` no CI). Crie a tabela e rode `db migrate` antes de consultá-la |
+| N+1 (`RORS-DB-020`) | Associação dentro de um laço (`item.category(&db).await?` para cada item) faz uma consulta por volta: em `test`, 5 ou mais `SELECT` iguais numa requisição respondem `500`. Carregue para a lista inteira com `Product::query().with(products::category).all(&db).await?` ou busque de uma vez com `eq_any`; as consultas de cada requisição aparecem em `/_rors/api/requests` |
 | Produção | `RORS_ENV=production` e `RORS__DATABASE__URL`. Sem `RORS_ENV` o app roda em `development`, com o banco de desenvolvimento |
 ";
 

@@ -7,11 +7,12 @@ mod ctx;
 pub mod duration;
 pub mod error_class;
 pub mod errors;
+pub mod query_log;
 
 pub use admin::{DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MigrationInfo, MigrationState, PoolStats, QueueStatus};
 pub use config::{
     Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,
-    PanelSection, PoolSection, SmtpSection, Source,
+    NPlusOneMode, PanelSection, PoolSection, SmtpSection, Source,
 };
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;

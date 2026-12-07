@@ -381,6 +381,19 @@ impl AppBuilder {
             )),
             None => router,
         };
+        let n_plus_one = ctx.config().framework().database.n_plus_one.resolve(ctx.config().env());
+        // O painel mostra as consultas mesmo com o detector desligado.
+        let router = if recorder.is_some() || n_plus_one != rors_core::NPlusOneMode::Off {
+            let tracking = Arc::new(crate::queries::QueryTracking::new(
+                n_plus_one,
+                ctx.config().framework().database.n_plus_one_threshold,
+            ));
+            router.layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+                tracking.clone().track(req, next)
+            }))
+        } else {
+            router
+        };
         let router = match recorder {
             Some(recorder) => router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| recorder.clone().track(req, next),
