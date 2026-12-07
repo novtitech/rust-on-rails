@@ -860,7 +860,8 @@ fn cmd_new(
     no_git: bool,
     database: generate::Database,
 ) -> Result<ExitCode> {
-    let dir = path.unwrap_or_else(|| PathBuf::from(name));
+    let (name, dir) = project_name_and_dir(name, path)?;
+    let name = name.as_str();
     let rors_path = rors_path.or_else(local_rors_path);
     let rors_dep = generate::rors_dependency(rors_path.as_deref(), database);
     let rors_dev_dep = generate::rors_dev_dependency(rors_path.as_deref(), database);
@@ -892,6 +893,20 @@ fn cmd_new(
         dir.display().to_string().replace('\\', "/")
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// O nome do projeto e a pasta: `rors new caminho/loja`, sem `--path`, cria `caminho/loja` com
+/// o nome `loja`, como o `cargo new`.
+fn project_name_and_dir(name: &str, path: Option<PathBuf>) -> Result<(String, PathBuf)> {
+    if let Some(dir) = path {
+        return Ok((name.to_owned(), dir));
+    }
+    let dir = PathBuf::from(name);
+    let last =
+        dir.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty() && *n != "..").with_context(|| {
+            format!("`{name}` não termina num nome de projeto: use `rors new <nome> --path <pasta>`")
+        })?;
+    Ok((last.to_owned(), dir))
 }
 
 /// Segundos desde 1970 (carimbo das migrations).
@@ -1128,4 +1143,20 @@ fn doctor() -> ExitCode {
         }
     }
     if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_as_the_project_name_uses_its_last_part() {
+        let (name, dir) = project_name_and_dir("/tmp/projetos/loja", None).unwrap();
+        assert_eq!((name.as_str(), dir), ("loja", PathBuf::from("/tmp/projetos/loja")));
+        let (name, dir) = project_name_and_dir("loja", None).unwrap();
+        assert_eq!((name.as_str(), dir), ("loja", PathBuf::from("loja")));
+        let (name, dir) = project_name_and_dir("minha-loja", Some(PathBuf::from("/srv/x"))).unwrap();
+        assert_eq!((name.as_str(), dir), ("minha-loja", PathBuf::from("/srv/x")));
+        assert!(project_name_and_dir("..", None).is_err());
+    }
 }
