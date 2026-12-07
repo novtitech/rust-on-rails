@@ -311,7 +311,13 @@ impl AppBuilder {
             router = router.nest_service(ASSETS_PREFIX, crate::bridge::assets_service(&dir));
         }
         if let Some((registry, access, info)) = &metrics {
-            let endpoint = crate::metrics::endpoint(Arc::clone(registry), Arc::clone(access), info.clone());
+            let endpoint = crate::metrics::endpoint(
+                Arc::clone(registry),
+                Arc::clone(access),
+                info.clone(),
+                ctx.clone(),
+                web.ready_timeout.as_duration(),
+            );
             router = router.route(&metrics_cfg.path, axum::routing::any(endpoint));
         }
         let readiness = Arc::new(crate::ready::Readiness::new(web.ready_timeout.as_duration()));

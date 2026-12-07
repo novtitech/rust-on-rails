@@ -145,4 +145,8 @@ impl DatabaseAdmin for Admin {
             Ok(schema.to_rust(db.dialect()))
         })
     }
+
+    fn pool_stats(&self) -> Option<rors_core::PoolStats> {
+        Some(self.migrator.db().pool_stats())
+    }
 }

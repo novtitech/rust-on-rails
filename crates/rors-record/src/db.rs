@@ -89,6 +89,17 @@ impl fmt::Debug for Db {
 }
 
 impl Db {
+    /// Conexões abertas, livres e o máximo do pool, para métricas.
+    pub fn pool_stats(&self) -> rors_core::PoolStats {
+        let (open, idle, max) = match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => (p.size(), p.num_idle(), p.options().get_max_connections()),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => (p.size(), p.num_idle(), p.options().get_max_connections()),
+        };
+        rors_core::PoolStats::new(open, u32::try_from(idle).unwrap_or(u32::MAX), max)
+    }
+
     /// Cria o pool a partir da seção `[database]`. Caminhos SQLite relativos são resolvidos
     /// a partir de `root` (a raiz do projeto), e o arquivo é criado se não existir.
     ///

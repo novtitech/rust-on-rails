@@ -59,3 +59,35 @@ async fn a_short_token_fails_at_boot() {
     let err = hello::app().env("test").set("metrics.token", "curto").build().expect_err("boot");
     assert!(err.to_string().contains("metrics.token"), "{err}");
 }
+
+#[tokio::test]
+async fn jobs_queues_and_the_database_pool_are_collected_at_scrape_time() {
+    use hello::features::audit::RecordAudit;
+    use rors::jobs::Job as _;
+    use rors::record::{CtxDbExt as _, DatabaseAdmin};
+
+    let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("hello tem banco");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    for message in ["um", "dois"] {
+        RecordAudit { message: message.into() }.enqueue(&app.ctx().db()).await.expect("enfileira");
+    }
+
+    let text = scrape(&app, Some(&format!("Bearer {TOKEN}"))).await.assert_status(StatusCode::OK).text();
+    assert!(text.contains(r#"rors_jobs_queue_depth{queue="audit",state="ready"} 2"#), "{text}");
+    assert!(text.contains(r#"rors_jobs_queue_depth{queue="audit",state="failed"} 0"#), "{text}");
+    assert!(text.contains(r#"rors_jobs_queue_latency_seconds{queue="audit"} "#), "{text}");
+    assert!(text.contains(r#"rors_metrics_collector_success{collector="jobs"} 1"#), "{text}");
+    assert!(text.contains("db_client_connection_max "), "{text}");
+    assert!(text.contains(r#"db_client_connection_count{db_client_connection_state="used"} "#), "{text}");
+}
+
+#[tokio::test]
+async fn a_failing_jobs_collection_is_reported_without_details() {
+    // Sem migrations, a tabela `rors_jobs` não existe: a coleta falha e o motivo não aparece.
+    let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
+    let text = scrape(&app, Some(&format!("Bearer {TOKEN}"))).await.assert_status(StatusCode::OK).text();
+    assert!(text.contains(r#"rors_metrics_collector_success{collector="jobs"} 0"#), "{text}");
+    assert!(!text.contains("rors_jobs"), "nem o nome da tabela: {text}");
+    assert!(text.contains("http_server_active_requests"), "o resto continua: {text}");
+}

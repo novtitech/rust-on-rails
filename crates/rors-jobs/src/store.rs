@@ -192,13 +192,16 @@ impl FromRow for StatusRow {
             let value: Option<i64> = row.get(JOBS_TABLE, column)?;
             Ok(u64::try_from(value.unwrap_or(0)).unwrap_or(0))
         };
-        Ok(Self(QueueStatus::new(
-            row.get::<String>(JOBS_TABLE, "queue")?,
-            count("ready")?,
-            count("scheduled")?,
-            count("running")?,
-            count("failed")?,
-        )))
+        Ok(Self(
+            QueueStatus::new(
+                row.get::<String>(JOBS_TABLE, "queue")?,
+                count("ready")?,
+                count("scheduled")?,
+                count("running")?,
+                count("failed")?,
+            )
+            .with_oldest_ready_at_ms(row.get::<Option<i64>>(JOBS_TABLE, "oldest_ready")?),
+        ))
     }
 }
 
@@ -209,15 +212,17 @@ pub(crate) async fn status(db: &Db) -> Result<Vec<QueueStatus>, DbError> {
          SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= ? THEN 1 ELSE 0 END) AS ready, \
          SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at > ? THEN 1 ELSE 0 END) AS scheduled, \
          SUM(CASE WHEN failed_at IS NULL AND locked_at IS NOT NULL THEN 1 ELSE 0 END) AS running, \
-         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END) AS failed \
+         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END) AS failed, \
+         MIN(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= ? THEN run_at END) AS oldest_ready \
          FROM rors_jobs GROUP BY queue ORDER BY queue",
         "SELECT queue, \
          SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= $1 THEN 1 ELSE 0 END)::BIGINT AS ready, \
          SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at > $2 THEN 1 ELSE 0 END)::BIGINT AS scheduled, \
          SUM(CASE WHEN failed_at IS NULL AND locked_at IS NOT NULL THEN 1 ELSE 0 END)::BIGINT AS running, \
-         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END)::BIGINT AS failed \
+         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END)::BIGINT AS failed, \
+         MIN(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= $3 THEN run_at END) AS oldest_ready \
          FROM rors_jobs GROUP BY queue ORDER BY queue",
-        vec![param(&now), param(&now)],
+        vec![param(&now), param(&now), param(&now)],
     )
     .fetch_all(db)
     .await?;

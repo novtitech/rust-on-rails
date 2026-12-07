@@ -39,6 +39,11 @@ pub trait DatabaseAdmin: Send + Sync {
     fn schema(&self) -> AdminFuture<'_, String> {
         Box::pin(async { Err("esta camada de dados não gera `db/schema.rs`".into()) })
     }
+
+    /// Estado do pool de conexões, se a camada de dados o expõe.
+    fn pool_stats(&self) -> Option<PoolStats> {
+        None
+    }
 }
 
 impl fmt::Debug for dyn DatabaseAdmin {
@@ -162,12 +167,47 @@ pub struct QueueStatus {
     pub running: u64,
     /// Esgotaram as tentativas.
     pub failed: u64,
+    /// Quando o job pronto mais antigo deveria ter rodado (ms desde a época Unix); `None` sem
+    /// jobs prontos. A diferença para agora é o tempo de espera na fila.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_ready_at_ms: Option<i64>,
 }
 
 impl QueueStatus {
     /// Contagem de uma fila.
     pub fn new(queue: impl Into<String>, ready: u64, scheduled: u64, running: u64, failed: u64) -> Self {
-        Self { queue: queue.into(), ready, scheduled, running, failed }
+        Self { queue: queue.into(), ready, scheduled, running, failed, oldest_ready_at_ms: None }
+    }
+
+    /// Com o horário do job pronto mais antigo.
+    #[must_use]
+    pub fn with_oldest_ready_at_ms(mut self, at_ms: Option<i64>) -> Self {
+        self.oldest_ready_at_ms = at_ms;
+        self
+    }
+}
+
+/// Conexões do pool do banco, para as métricas (`db_client_connection_count`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PoolStats {
+    /// Conexões abertas.
+    pub open: u32,
+    /// Abertas e livres.
+    pub idle: u32,
+    /// Máximo do pool (`database.pool.max_connections`).
+    pub max: u32,
+}
+
+impl PoolStats {
+    /// Estado do pool.
+    pub const fn new(open: u32, idle: u32, max: u32) -> Self {
+        Self { open, idle, max }
+    }
+
+    /// Conexões em uso (abertas e não livres).
+    pub const fn used(&self) -> u32 {
+        self.open.saturating_sub(self.idle)
     }
 }
 

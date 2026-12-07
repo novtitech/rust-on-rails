@@ -8,7 +8,7 @@ pub mod duration;
 pub mod error_class;
 pub mod errors;
 
-pub use admin::{DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MigrationInfo, MigrationState, QueueStatus};
+pub use admin::{DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MigrationInfo, MigrationState, PoolStats, QueueStatus};
 pub use config::{
     Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,
     PoolSection, SmtpSection, Source,

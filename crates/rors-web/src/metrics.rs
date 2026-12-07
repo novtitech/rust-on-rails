@@ -8,13 +8,14 @@ use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, MatchedPath, Request};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rors_core::config::MetricsSection;
+use rors_core::{Ctx, DatabaseAdmin, JobsAdmin, PoolStats, QueueStatus};
 use subtle::ConstantTimeEq as _;
 
 use crate::AppError;
@@ -235,27 +236,108 @@ impl MetricsAccess {
     }
 }
 
+/// Filas acima deste número ficam de fora das métricas (cardinalidade limitada).
+const MAX_QUEUES: usize = 100;
+
+/// Métricas lidas na hora do scrape, de qualquer processo: filas de jobs (pelo banco, então
+/// contam também os workers em outros processos) e o pool de conexões deste processo.
+pub(crate) async fn collect(ctx: &Ctx, timeout: Duration) -> String {
+    // O pool é lido antes da consulta dos jobs, que ocuparia uma conexão.
+    let pool = ctx.try_get::<dyn DatabaseAdmin>().map(|db| db.pool_stats());
+    let jobs = match ctx.try_get::<dyn JobsAdmin>() {
+        None => None,
+        Some(admin) => Some(match tokio::time::timeout(timeout, admin.status()).await {
+            Ok(Ok(queues)) => Ok(queues),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!("passou de {timeout:?}")),
+        }),
+    };
+    if let Some(Err(error)) = &jobs {
+        // O motivo vai só para o log; a resposta diz apenas que a coleta falhou.
+        tracing::warn!(target: "rors.metrics", collector = "jobs", %error, "coleta de métricas falhou");
+    }
+    render_collected(jobs.as_ref().map(|r| r.as_ref().map(Vec::as_slice).map_err(|_| ())), pool.flatten(), now_ms())
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Texto das métricas coletadas: `None` quando o recurso não existe no app (sem `.jobs()` ou
+/// sem banco), `Err` quando a coleta falhou.
+fn render_collected(jobs: Option<Result<&[QueueStatus], ()>>, pool: Option<PoolStats>, now_ms: i64) -> String {
+    let mut out = String::new();
+    if let Some(jobs) = jobs {
+        let ok = jobs.is_ok();
+        if let Ok(queues) = jobs {
+            let queues = queues.get(..MAX_QUEUES).unwrap_or(queues);
+            let _ = writeln!(out, "# HELP rors_jobs_queue_depth Jobs por fila e estado.");
+            let _ = writeln!(out, "# TYPE rors_jobs_queue_depth gauge");
+            for q in queues {
+                let name = escape(&q.queue);
+                for (state, value) in
+                    [("ready", q.ready), ("scheduled", q.scheduled), ("running", q.running), ("failed", q.failed)]
+                {
+                    let _ = writeln!(out, "rors_jobs_queue_depth{{queue=\"{name}\",state=\"{state}\"}} {value}");
+                }
+            }
+            let _ = writeln!(
+                out,
+                "# HELP rors_jobs_queue_latency_seconds Espera do job pronto mais antigo da fila (0 sem jobs prontos)."
+            );
+            let _ = writeln!(out, "# TYPE rors_jobs_queue_latency_seconds gauge");
+            for q in queues {
+                let waited_ms = q.oldest_ready_at_ms.map_or(0, |at| now_ms.saturating_sub(at).max(0));
+                let seconds = Duration::from_millis(u64::try_from(waited_ms).unwrap_or(0)).as_secs_f64();
+                let _ = writeln!(out, "rors_jobs_queue_latency_seconds{{queue=\"{}\"}} {seconds}", escape(&q.queue));
+            }
+        }
+        let _ = writeln!(out, "# HELP rors_metrics_collector_success Se a coleta na hora do scrape funcionou.");
+        let _ = writeln!(out, "# TYPE rors_metrics_collector_success gauge");
+        let _ = writeln!(out, "rors_metrics_collector_success{{collector=\"jobs\"}} {}", u8::from(ok));
+    }
+    if let Some(pool) = pool {
+        let _ = writeln!(out, "# HELP db_client_connection_count Conexões do pool do banco por estado.");
+        let _ = writeln!(out, "# TYPE db_client_connection_count gauge");
+        let _ = writeln!(out, "db_client_connection_count{{db_client_connection_state=\"idle\"}} {}", pool.idle);
+        let _ = writeln!(out, "db_client_connection_count{{db_client_connection_state=\"used\"}} {}", pool.used());
+        let _ = writeln!(out, "# HELP db_client_connection_max Máximo de conexões do pool.");
+        let _ = writeln!(out, "# TYPE db_client_connection_max gauge");
+        let _ = writeln!(out, "db_client_connection_max {}", pool.max);
+    }
+    out
+}
+
 /// O endpoint: métricas para quem tem acesso, `404` para os demais (não revela que existe).
 pub(crate) fn endpoint(
     metrics: Arc<HttpMetrics>,
     access: Arc<MetricsAccess>,
     info: BuildInfo,
-) -> impl Fn(Request) -> std::future::Ready<Response> + Clone + Send + 'static {
+    ctx: Ctx,
+    timeout: Duration,
+) -> impl Fn(Request) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>> + Clone + Send + 'static
+{
     move |req: Request| {
         let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(addr)| addr.ip());
         // Só GET e HEAD; os demais métodos também recebem `404`, não `405`.
         let readable = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
-        let response = if readable && access.allows(req.headers(), peer) {
-            let mut response = (StatusCode::OK, metrics.render(&info)).into_response();
+        let allowed = readable && access.allows(req.headers(), peer);
+        let (metrics, info, ctx) = (Arc::clone(&metrics), info.clone(), ctx.clone());
+        Box::pin(async move {
+            if !allowed {
+                return AppError::not_found("Rota não encontrada.").into_response();
+            }
+            // A coleta no banco só acontece para quem tem acesso: um anônimo não gera consultas.
+            let body = metrics.render(&info) + &collect(&ctx, timeout).await;
+            let mut response = (StatusCode::OK, body).into_response();
             response
                 .headers_mut()
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"));
             response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             response
-        } else {
-            AppError::not_found("Rota não encontrada.").into_response()
-        };
-        std::future::ready(response)
+        })
     }
 }
 
@@ -343,6 +425,44 @@ mod tests {
             let err = MetricsAccess::from_config(&cfg, &[]).unwrap_err();
             assert!(err.contains("RORS-CFG-002") && err.contains("qualquer endereço"), "{everything}: {err}");
         }
+    }
+
+    #[test]
+    fn collected_metrics_render_jobs_queues_latency_and_pool() {
+        let queues = [
+            QueueStatus::new("default", 2, 1, 1, 3).with_oldest_ready_at_ms(Some(10_000)),
+            QueueStatus::new("mail\"ers", 0, 0, 0, 0),
+        ];
+        let text = render_collected(Some(Ok(&queues)), Some(PoolStats::new(4, 3, 10)), 12_500);
+        for line in [
+            "rors_jobs_queue_depth{queue=\"default\",state=\"ready\"} 2",
+            "rors_jobs_queue_depth{queue=\"default\",state=\"scheduled\"} 1",
+            "rors_jobs_queue_depth{queue=\"default\",state=\"running\"} 1",
+            "rors_jobs_queue_depth{queue=\"default\",state=\"failed\"} 3",
+            "rors_jobs_queue_latency_seconds{queue=\"default\"} 2.5",
+            "rors_jobs_queue_latency_seconds{queue=\"mail\\\"ers\"} 0",
+            "rors_metrics_collector_success{collector=\"jobs\"} 1",
+            "db_client_connection_count{db_client_connection_state=\"idle\"} 3",
+            "db_client_connection_count{db_client_connection_state=\"used\"} 1",
+            "db_client_connection_max 10",
+        ] {
+            assert!(text.lines().any(|l| l == line), "falta `{line}` em:\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_failed_collection_is_a_zero_gauge_without_the_reason() {
+        let text = render_collected(Some(Err(())), None, 0);
+        assert!(text.contains("rors_metrics_collector_success{collector=\"jobs\"} 0"));
+        assert!(!text.contains("rors_jobs_queue_depth{"));
+        assert!(render_collected(None, None, 0).is_empty(), "sem jobs e sem banco, nada");
+    }
+
+    #[test]
+    fn queues_are_capped() {
+        let queues: Vec<QueueStatus> = (0..150).map(|i| QueueStatus::new(format!("q{i}"), 0, 0, 0, 0)).collect();
+        let text = render_collected(Some(Ok(&queues)), None, 0);
+        assert_eq!(text.lines().filter(|l| l.starts_with("rors_jobs_queue_latency_seconds{")).count(), MAX_QUEUES);
     }
 
     #[test]
