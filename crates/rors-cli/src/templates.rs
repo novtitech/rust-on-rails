@@ -322,8 +322,8 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Nova fatia | `rors generate slice <nome>` |
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
 | Build de release | `rors build`: `verify`, `npm run build` (com `web/`), `cargo build --release` e o pacote em `target/rors/<app>/` com `build-manifest.json` (SHA-256 de cada arquivo); `--docker` também gera a imagem |
-| Servidor Linux (systemd) | `rors generate systemd [--path /srv/<app>]`: unidades de `serve`, `worker` e `db migrate` com hardening em `deploy/systemd/`; segredos em `/etc/<app>/env` (`0600`), nunca na unidade |
-| Deploy por SSH | `rors deploy onprem` (`config/deploy.toml`, seção `[onprem]`): build, envio conferido por SHA-256, migrations, troca atômica e `/ready`, com volta automática; `--rollback` desfaz |
+| Servidor Linux (systemd) | `rors generate systemd [--path /srv/<app>] [--proxy-ports 3001,3002]`: unidades de `serve`, `worker` e `db migrate` com hardening em `deploy/systemd/`; segredos em `/etc/<app>/env` (`0600`), nunca na unidade. Com `--proxy-ports`, `serve` vira `<app>@.service`, uma instância por porta, para o deploy sem janela pelo `rors-proxy` |
+| Deploy por SSH | `rors deploy onprem` (`config/deploy.toml`, seção `[onprem]`): build, envio conferido por SHA-256, migrations, troca atômica e `/ready`, com volta automática; `--rollback` desfaz. Com `[onprem.proxy]`, a release nova sobe na porta livre e o `rors-proxy` só troca depois do `/ready`, sem janela de indisponibilidade |
 | Imagem Docker | `rors generate dockerfile`: `Dockerfile` (distroless, sem root, `serve` por padrão; `db migrate` uma vez por release) e `.dockerignore`, sem sobrescrever |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |
@@ -613,17 +613,14 @@ pub const SYSTEMD_UNIT: &str = r#"# Gerado por `rors generate systemd` (RoRs __V
 #   install -d -o root -g root -m 0750 /etc/__BIN__
 #   install -o root -g root -m 0600 /dev/null /etc/__BIN__/env   # RORS__DATABASE__URL=… e outros segredos
 #   cp deploy/systemd/*.service /etc/systemd/system/ && systemctl daemon-reload
-#   systemctl enable __BIN__.service              # e __BIN__-worker.service, se o app tem jobs
-#   # sudo só para o deploy (visudo -f /etc/sudoers.d/__BIN__), numa linha:
-#   deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start __BIN__-migrate.service, /usr/bin/systemctl restart __BIN__.service, /usr/bin/systemctl restart __BIN__-worker.service
+__ENABLE__#   # sudo só para o deploy (visudo -f /etc/sudoers.d/__BIN__), numa linha:
+#   deploy ALL=(root) NOPASSWD: __SUDOERS__
 #
 # Atenção: quem tem o SSH de `deploy` envia o código que roda como __BIN__, então tem acesso aos
 # segredos de /etc/__BIN__/env e ao banco. Use uma chave só para o deploy (com `from=` no
 # authorized_keys) e guarde-a como guardaria esses segredos.
 #
-# Cada release fica em __PATH__/releases/<id>. O deploy aponta __PATH__/next para ela, roda
-# __BIN__-migrate.service e troca o link __PATH__/current.
-#
+__LAYOUT__#
 # Dados graváveis (como um banco SQLite) ficam em /var/lib/__BIN__ (StateDirectory):
 #   RORS__DATABASE__URL=sqlite:///var/lib/__BIN__/app.sqlite3?mode=rwc
 
@@ -639,7 +636,7 @@ Group=__BIN__
 WorkingDirectory=__PATH__/__LINK__
 Environment=RORS_ENV=production
 Environment=RORS_ROOT=__PATH__/__LINK__
-# Porta abaixo de 1024 exige CAP_NET_BIND_SERVICE: prefira um proxy na frente (porta 3000 por padrão).
+__SLOT_ENV__# Porta abaixo de 1024 exige CAP_NET_BIND_SERVICE: prefira um proxy na frente (porta 3000 por padrão).
 EnvironmentFile=/etc/__BIN__/env
 ExecStart=__PATH__/__LINK__/__BIN__ __ROLE__
 __RESTART__# SIGTERM inicia o desligamento gracioso; o prazo cobre server.shutdown_timeout (10 s por padrão).

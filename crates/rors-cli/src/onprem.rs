@@ -61,7 +61,35 @@ pub struct OnpremConfig {
     /// está em `config/production.toml` ou no `rors.toml`.
     #[serde(default)]
     pub https: Option<bool>,
+    /// Troca sem janela de indisponibilidade pelo `rors-proxy` (ADR 0039).
+    #[serde(default)]
+    pub proxy: Option<OnpremProxy>,
 }
+
+/// Seção `[onprem.proxy]`: duas portas no loopback e o `rors-proxy` escolhendo a ativa.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnpremProxy {
+    /// As duas portas do blue/green (`<app>@<porta>.service`).
+    pub ports: Vec<u16>,
+    /// O nome do app no `proxy.toml` (padrão: o nome do pacote).
+    #[serde(default)]
+    pub app: Option<String>,
+    /// O socket de controle do proxy (padrão `/run/rors-proxy/control.sock`).
+    #[serde(default)]
+    pub socket: Option<String>,
+}
+
+/// O `rors-proxy` de um [`Target`], já validado.
+#[derive(Debug, Clone)]
+pub struct ProxyTarget {
+    pub app: String,
+    pub ports: [u16; 2],
+    pub socket: String,
+}
+
+/// Socket de controle padrão do `rors-proxy` (ADR 0038).
+const DEFAULT_PROXY_SOCKET: &str = "/run/rors-proxy/control.sock";
 
 fn default_keep() -> usize {
     5
@@ -88,6 +116,7 @@ pub struct Target {
     pub ready_secs: u64,
     pub ssh_config: Option<PathBuf>,
     pub https: bool,
+    pub proxy: Option<ProxyTarget>,
 }
 
 /// Lê e valida `config/deploy.toml`.
@@ -120,6 +149,22 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
     if !(1..=600).contains(&ready_secs) {
         bail!("[onprem] ready_timeout precisa estar entre 1s e 10min");
     }
+    let proxy = match &cfg.proxy {
+        None => None,
+        Some(px) => {
+            if cfg.port.is_some() {
+                bail!("[onprem] port e [onprem.proxy] não combinam: com o proxy, o app atende nas portas de `ports`");
+            }
+            let ports = crate::deploy::validate_proxy_ports(&px.ports).context("[onprem.proxy] ports")?;
+            let name = px.app.clone().unwrap_or_else(|| app.to_owned());
+            crate::deploy::validate_package_name(&name).context("[onprem.proxy] app")?;
+            let socket = match &px.socket {
+                Some(s) => crate::deploy::validate_install_path(s).context("[onprem.proxy] socket")?,
+                None => DEFAULT_PROXY_SOCKET.to_owned(),
+            };
+            Some(ProxyTarget { app: name, ports, socket })
+        }
+    };
     let port = match cfg.port {
         Some(0) => bail!("[onprem] port não pode ser 0"),
         Some(p) => p,
@@ -146,6 +191,7 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         ready_secs,
         ssh_config,
         https: cfg.https.unwrap_or_else(|| tls_configured(root)),
+        proxy,
     })
 }
 
@@ -247,6 +293,8 @@ struct Listing {
     ok: Vec<String>,
     /// As demais (falharam ou ficaram pela metade).
     other: Vec<String>,
+    /// A porta ativa no `rors-proxy`, quando é uma das duas do blue/green.
+    active_port: Option<u16>,
 }
 
 /// Releases a apagar: as do `rors deploy` que nunca ficaram prontas e as prontas além de
@@ -377,6 +425,9 @@ pub struct HostReport {
     pub release: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Com o `rors-proxy`: a porta que ficou com o tráfego.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     pub steps: Vec<StepReport>,
     pub removed: Vec<String>,
 }
@@ -409,6 +460,7 @@ impl<'a, R: Remote> HostRun<'a, R> {
             previous: None,
             release: None,
             error: None,
+            port: None,
             steps: Vec::new(),
             removed: Vec::new(),
         };
@@ -454,12 +506,21 @@ fn tail(text: &str, lines: usize) -> String {
 /// e as releases, separadas pela marca de pronta.
 fn preflight<R: Remote>(run: &mut HostRun<'_, R>, t: &Target) -> Result<Listing> {
     let p = q(&t.path);
+    let proxy_status = t.proxy.as_ref().map_or_else(String::new, |px| {
+        format!(
+            "; command -v rors-proxy >/dev/null 2>&1 || {{ echo \"falta o comando rors-proxy no servidor\"; exit 3; }}; \
+             st=$(rors-proxy status --json --socket {s}) || {{ echo \"o rors-proxy não respondeu em {socket} (ele está rodando? o usuário do ssh está no grupo do socket?)\"; exit 3; }}; \
+             echo \"proxy=$(printf %s \"$st\" | tr -d '\\n')\"",
+            s = q(&px.socket),
+            socket = px.socket,
+        )
+    });
     let script = format!(
         "set -u; for c in tar sha256sum curl sudo systemctl; do command -v \"$c\" >/dev/null 2>&1 || {{ echo \"falta o comando $c no servidor\"; exit 3; }}; done; \
          test -d {p}/releases -a -w {p}/releases || {{ echo \"{path}/releases não existe ou não é gravável pelo usuário do ssh (veja o topo de deploy/systemd/{app}.service)\"; exit 3; }}; \
          echo \"current=$(readlink {p}/current 2>/dev/null)\"; \
          for d in {p}/releases/*; do [ -d \"$d\" ] || continue; n=${{d##*/}}; \
-         if [ -e \"$d/{OK_MARKER}\" ]; then echo \"ok:$n\"; else echo \"new:$n\"; fi; done",
+         if [ -e \"$d/{OK_MARKER}\" ]; then echo \"ok:$n\"; else echo \"new:$n\"; fi; done{proxy_status}",
         path = t.path,
         app = t.app,
     );
@@ -473,6 +534,8 @@ fn preflight<R: Remote>(run: &mut HostRun<'_, R>, t: &Target) -> Result<Listing>
             listing.ok.push(name.to_owned());
         } else if let Some(name) = line.strip_prefix("new:") {
             listing.other.push(name.to_owned());
+        } else if let (Some(json), Some(px)) = (line.strip_prefix("proxy="), &t.proxy) {
+            listing.active_port = active_port(px, json)?;
         }
     }
     // A release ativa está no ar: conta como pronta, mesmo sem a marca (instalada à mão).
@@ -532,16 +595,16 @@ fn restart_script(t: &Target) -> String {
     script
 }
 
-fn ready_script(t: &Target) -> String {
+fn ready_script(t: &Target, port: u16) -> String {
     // Com TLS, o certificado é do nome público, não de 127.0.0.1: o `-k` só vale para esta
     // checagem local de prontidão.
     let (scheme, insecure) = if t.https { ("https", "-k ") } else { ("http", "") };
-    let url = q(&format!("{scheme}://127.0.0.1:{}/ready", t.port));
+    let url = q(&format!("{scheme}://127.0.0.1:{port}/ready"));
+    let unit = if t.proxy.is_some() { format!("{}@{port}.service", t.app) } else { format!("{}.service", t.app) };
     format!(
         "i=0; while [ \"$i\" -lt {n} ]; do curl -fsS {insecure}-o /dev/null --max-time 2 {url} && exit 0; i=$((i+1)); sleep 1; done; \
-         echo \"o /ready não respondeu 200 em {n}s; veja: journalctl -u {app}.service\"; exit 1",
+         echo \"o /ready não respondeu 200 em {n}s; veja: journalctl -u {unit}\"; exit 1",
         n = t.ready_secs,
-        app = t.app,
     )
 }
 
@@ -549,7 +612,95 @@ fn ready_script(t: &Target) -> String {
 fn activate<R: Remote>(run: &mut HostRun<'_, R>, t: &Target, id: &str) -> Result<()> {
     run.step("switch", &switch_script(t, "current", id), "não foi possível trocar o link current")?;
     run.step("restart", &restart_script(t), "o systemctl restart falhou (confira o sudo do usuário do ssh)")?;
-    run.step("ready", &ready_script(t), "a release não ficou pronta (/ready)")?;
+    run.step("ready", &ready_script(t, t.port), "a release não ficou pronta (/ready)")?;
+    Ok(())
+}
+
+/// A porta ativa no `rors-proxy`, lida do `status --json` (saída do servidor, não confiável):
+/// só vale se for uma das duas do blue/green, no loopback.
+fn active_port(px: &ProxyTarget, json: &str) -> Result<Option<u16>> {
+    #[derive(Deserialize)]
+    struct Status {
+        apps: Vec<AppStatus>,
+    }
+    #[derive(Deserialize)]
+    struct AppStatus {
+        name: String,
+        upstream: String,
+    }
+    let status: Status =
+        serde_json::from_str(json).context("o `rors-proxy status --json` do servidor veio num formato inesperado")?;
+    let app = status.apps.iter().find(|a| a.name == px.app).with_context(|| {
+        format!("o app `{}` não está no proxy.toml do servidor; confira [onprem.proxy] app", px.app)
+    })?;
+    let upstream: std::net::SocketAddr = app.upstream.parse().context("upstream inválido no rors-proxy")?;
+    Ok((upstream.ip().is_loopback() && px.ports.contains(&upstream.port())).then_some(upstream.port()))
+}
+
+/// Pelo `rors-proxy`: sobe `id` na porta livre, espera o `/ready`, troca o upstream e só então
+/// desliga a porta antiga. Se algo falha antes da troca, o tráfego nunca saiu da release ativa.
+fn activate_slot<R: Remote>(
+    run: &mut HostRun<'_, R>,
+    t: &Target,
+    px: &ProxyTarget,
+    id: &str,
+    active: Option<u16>,
+) -> Result<()> {
+    let [a, b] = px.ports;
+    let port = if active == Some(a) { b } else { a };
+    let p = q(&t.path);
+    let unit = q(&format!("{}@{port}.service", t.app));
+    let slot = format!(
+        "set -eu; mkdir -p {p}/slots && ln -sfn {target} {p}/slots/{port}.tmp && mv -Tf {p}/slots/{port}.tmp {p}/slots/{port}",
+        target = q(&format!("../releases/{id}")),
+    );
+    let started = run.step("slot", &slot, "não foi possível apontar a porta livre para a release").and_then(|_| {
+        run.step(
+            "start",
+            &format!("set -eu; sudo -n systemctl restart {unit} && sudo -n systemctl enable {unit}"),
+            "o systemctl restart/enable falhou (confira o sudo do usuário do ssh)",
+        )?;
+        run.step("ready", &ready_script(t, port), "a release não ficou pronta (/ready)")?;
+        run.step(
+            "proxy",
+            &format!(
+                "rors-proxy switch {app} {upstream} --timeout {secs}s --socket {socket}",
+                app = q(&px.app),
+                upstream = q(&format!("127.0.0.1:{port}")),
+                secs = t.ready_secs,
+                socket = q(&px.socket),
+            ),
+            "o rors-proxy recusou a troca",
+        )
+    });
+    if let Err(e) = started {
+        // O tráfego continua onde estava; a instância nova não fica ligada nem habilitada.
+        let _ = run.run("cleanup", &format!("sudo -n systemctl disable --now {unit}"))?;
+        let note = active.map_or_else(
+            || "o tráfego continua no upstream anterior".to_owned(),
+            |old| format!("o tráfego continua em 127.0.0.1:{old}"),
+        );
+        bail!("{e}; {note}");
+    }
+    run.report.port = Some(port);
+    run.step(
+        "switch",
+        &switch_script(t, "current", id),
+        &format!("o tráfego já está na porta {port}, mas o link current não foi trocado"),
+    )?;
+    if t.worker {
+        run.step(
+            "worker",
+            &format!("sudo -n systemctl restart {}", q(&format!("{}-worker.service", t.app))),
+            "o tráfego já está na release nova, mas o worker não reiniciou",
+        )?;
+    }
+    if let Some(old) = active {
+        // As requisições em andamento terminam: o app drena no SIGTERM. Uma falha aqui deixa a
+        // porta antiga ligada, sem tráfego, e fica registrada.
+        let _ =
+            run.run("stop", &format!("sudo -n systemctl disable --now {}", q(&format!("{}@{old}.service", t.app))))?;
+    }
     Ok(())
 }
 
@@ -599,7 +750,9 @@ fn deploy_host<R: Remote>(
         run.step("migrate", &script, &failure)?;
     }
 
-    if let Err(e) = activate(run, t, id) {
+    if let Some(px) = &t.proxy {
+        activate_slot(run, t, px, id, listing.active_port)?;
+    } else if let Err(e) = activate(run, t, id) {
         let Some(prev) = previous else { return Err(e) };
         if run.progress {
             println!("    ↩ voltando para {prev}");
@@ -645,6 +798,9 @@ fn rollback_host<R: Remote>(run: &mut HostRun<'_, R>, t: &Target) -> Result<()> 
         .with_context(|| format!("não há release pronta anterior a {current} em {}/releases", t.path))?;
     run.report.previous = Some(current.clone());
     run.report.release = Some(prev.clone());
+    if let Some(px) = &t.proxy {
+        return activate_slot(run, t, px, &prev, listing.active_port);
+    }
     if let Err(e) = activate(run, t, &prev) {
         if run.progress {
             println!("    ↩ voltando para {current}");
@@ -765,6 +921,157 @@ mod tests {
             ready_secs: 5,
             ssh_config: None,
             https: false,
+            proxy: None,
+        }
+    }
+
+    fn proxied() -> Target {
+        Target {
+            proxy: Some(ProxyTarget { app: "loja".into(), ports: [3001, 3002], socket: DEFAULT_PROXY_SOCKET.into() }),
+            ..target()
+        }
+    }
+
+    fn status_json(upstream: &str) -> String {
+        format!(
+            r#"proxy={{"ok":true,"apps":[{{"name":"loja","hosts":["loja.test"],"upstream":"{upstream}","in_flight":0,"requests":9}}]}}"#
+        )
+    }
+
+    fn proxied_fake(upstream: &str) -> Fake {
+        Fake::default()
+            .on("*", "command -v", true, &format!("current=releases/{OLD}\nok:{OLD}\n{}\n", status_json(upstream)))
+            .on("*", "sha256sum {}", true, "aa  ./loja\n")
+    }
+
+    #[test]
+    fn with_the_proxy_the_new_release_comes_up_on_the_free_port_before_the_switch() {
+        let mut fake = proxied_fake("127.0.0.1:3001");
+        let report = deploy(&mut fake, &proxied());
+        assert_eq!(report.status, "passed", "{report:#?}");
+        let names: Vec<&str> = report.hosts[0].steps.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names,
+            ["preflight", "upload", "verify", "migrate", "slot", "start", "ready", "proxy", "switch", "stop", "mark"]
+        );
+        let h = "deploy@app1";
+        assert!(fake.ran(h, "rors-proxy status --json --socket '/run/rors-proxy/control.sock'") == 1);
+        assert_eq!(fake.ran(h, &format!("ln -sfn '../releases/{ID}' '/srv/loja'/slots/3002.tmp")), 1);
+        assert_eq!(
+            fake.ran(
+                h,
+                "sudo -n systemctl restart 'loja@3002.service' && sudo -n systemctl enable 'loja@3002.service'"
+            ),
+            1
+        );
+        assert_eq!(fake.ran(h, "http://127.0.0.1:3002/ready"), 1);
+        assert_eq!(
+            fake.ran(
+                h,
+                "rors-proxy switch 'loja' '127.0.0.1:3002' --timeout 5s --socket '/run/rors-proxy/control.sock'"
+            ),
+            1
+        );
+        assert_eq!(
+            fake.ran(h, "sudo -n systemctl disable --now 'loja@3001.service'"),
+            1,
+            "a porta antiga desliga depois"
+        );
+        assert_eq!(fake.ran(h, "systemctl restart 'loja.service'"), 0, "nada de reiniciar a unidade única");
+        assert_eq!(report.hosts[0].port, Some(3002));
+        // A ordem importa: a antiga só desliga depois da troca no proxy.
+        let log: Vec<&str> = fake.log.iter().filter(|(host, _)| host == h).map(|(_, s)| s.as_str()).collect();
+        let at = |needle: &str| log.iter().position(|s| s.contains(needle)).unwrap();
+        assert!(at("/ready") < at("rors-proxy switch") && at("rors-proxy switch") < at("loja@3001.service"));
+    }
+
+    #[test]
+    fn with_the_proxy_a_release_that_is_not_ready_never_gets_traffic() {
+        let mut fake = proxied_fake("127.0.0.1:3002").on("*", "/ready", false, "503");
+        let report = deploy(&mut fake, &proxied());
+        assert_eq!(report.status, "failed");
+        assert_eq!(report.hosts.len(), 1);
+        let h = "deploy@app1";
+        assert_eq!(fake.ran(h, "rors-proxy switch"), 0, "o proxy não é tocado");
+        assert_eq!(
+            fake.ran(h, "sudo -n systemctl disable --now 'loja@3001.service'"),
+            1,
+            "a instância nova é desligada"
+        );
+        assert_eq!(fake.ran(h, "loja@3002.service"), 0, "a ativa continua");
+        assert_eq!(fake.ran(h, "current.tmp"), 0, "current não muda");
+        assert_eq!(fake.ran(h, ".rors-ok'"), 0);
+        let error = report.hosts[0].error.as_deref().unwrap();
+        assert!(error.contains("o tráfego continua em 127.0.0.1:3002"), "{error}");
+    }
+
+    #[test]
+    fn with_the_proxy_a_refused_switch_keeps_the_traffic_where_it_was() {
+        let mut fake = proxied_fake("127.0.0.1:3001").on("*", "rors-proxy switch", false, "✗ [RORS-PROXY-002]");
+        let report = deploy(&mut fake, &proxied());
+        assert_eq!(report.status, "failed");
+        let h = "deploy@app1";
+        assert_eq!(fake.ran(h, "disable --now 'loja@3002.service'"), 1);
+        assert_eq!(fake.ran(h, "disable --now 'loja@3001.service'"), 0);
+        assert!(report.hosts[0].steps.iter().any(|s| s.name == "proxy" && s.status == "failed"));
+    }
+
+    #[test]
+    fn with_the_proxy_an_unknown_upstream_starts_on_the_first_port_and_stops_nothing() {
+        let mut fake = proxied_fake("127.0.0.1:3000");
+        let report = deploy(&mut fake, &proxied());
+        assert_eq!(report.status, "passed", "{report:#?}");
+        assert_eq!(report.hosts[0].port, Some(3001));
+        assert_eq!(fake.ran("deploy@app1", "disable --now"), 0);
+    }
+
+    #[test]
+    fn with_the_proxy_rollback_brings_the_previous_release_up_beside_the_active_one() {
+        let mut fake = Fake::default().on(
+            "*",
+            "command -v",
+            true,
+            &format!("current=releases/{ID}\nok:{OLD}\nok:{ID}\n{}\n", status_json("127.0.0.1:3002")),
+        );
+        let report = execute(&mut fake, &proxied(), None, None, false);
+        assert_eq!(report.status, "passed", "{report:#?}");
+        let h = "deploy@app1";
+        assert_eq!(fake.ran(h, &format!("ln -sfn '../releases/{OLD}' '/srv/loja'/slots/3001.tmp")), 1);
+        assert_eq!(fake.ran(h, "rors-proxy switch 'loja' '127.0.0.1:3001'"), 1);
+        assert_eq!(fake.ran(h, "disable --now 'loja@3002.service'"), 1);
+    }
+
+    #[test]
+    fn the_proxy_status_from_the_server_is_checked() {
+        let px = ProxyTarget { app: "loja".into(), ports: [3001, 3002], socket: DEFAULT_PROXY_SOCKET.into() };
+        let json = |up: &str| status_json(up).trim_start_matches("proxy=").to_owned();
+        assert_eq!(active_port(&px, &json("127.0.0.1:3002")).unwrap(), Some(3002));
+        assert_eq!(active_port(&px, &json("10.0.0.9:3002")).unwrap(), None, "fora do loopback não é um slot");
+        assert_eq!(active_port(&px, &json("127.0.0.1:4000")).unwrap(), None);
+        assert!(active_port(&px, "lixo").is_err());
+        let other = ProxyTarget { app: "blog".into(), ..px };
+        assert!(active_port(&other, &json("127.0.0.1:3001")).unwrap_err().to_string().contains("`blog`"));
+    }
+
+    #[test]
+    fn proxy_config_is_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rors.toml"), "").unwrap();
+        let cfg = |text: &str| -> OnpremConfig { toml::from_str::<DeployFile>(text).unwrap().onprem.unwrap() };
+        let t = resolve(dir.path(), "loja", cfg("[onprem]\nhosts = [\"a\"]\n[onprem.proxy]\nports = [3001, 3002]\n"))
+            .unwrap();
+        let px = t.proxy.unwrap();
+        assert_eq!((px.app.as_str(), px.ports, px.socket.as_str()), ("loja", [3001, 3002], DEFAULT_PROXY_SOCKET));
+        for (text, expected) in [
+            ("[onprem.proxy]\nports = [3001]\n", "ports"),
+            ("[onprem.proxy]\nports = [3001, 3001]\n", "ports"),
+            ("[onprem.proxy]\nports = [3001, 3002]\napp = \"a b\"\n", "app"),
+            ("[onprem.proxy]\nports = [3001, 3002]\nsocket = \"run/x.sock\"\n", "socket"),
+            ("port = 3000\n[onprem.proxy]\nports = [3001, 3002]\n", "não combinam"),
+        ] {
+            let text = format!("[onprem]\nhosts = [\"a\"]\n{text}");
+            let err = format!("{:#}", resolve(dir.path(), "loja", cfg(&text)).unwrap_err());
+            assert!(err.contains(expected), "{text}: {err}");
         }
     }
 
@@ -921,6 +1228,7 @@ mod tests {
             current: Some("20260401T000000Z-0.1.3".into()),
             ok: names(&["20260101T000000Z-0.1.0", "20260201T000000Z-0.1.1", "20260401T000000Z-0.1.3", "v1-manual"]),
             other: names(&["20260301T000000Z-0.1.2", "lost+found"]),
+            active_port: None,
         };
         assert_eq!(
             prune_list(&listing, 2, &[]),
@@ -1019,9 +1327,11 @@ mod tests {
     #[test]
     fn ready_uses_https_when_tls_is_configured() {
         let mut t = target();
-        assert!(ready_script(&t).contains("curl -fsS -o /dev/null --max-time 2 'http://127.0.0.1:3000/ready'"));
+        assert!(ready_script(&t, 3000).contains("curl -fsS -o /dev/null --max-time 2 'http://127.0.0.1:3000/ready'"));
         t.https = true;
-        assert!(ready_script(&t).contains("curl -fsS -k -o /dev/null --max-time 2 'https://127.0.0.1:3000/ready'"));
+        assert!(
+            ready_script(&t, 3000).contains("curl -fsS -k -o /dev/null --max-time 2 'https://127.0.0.1:3000/ready'")
+        );
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("rors.toml"), "").unwrap();
         assert!(!tls_configured(dir.path()));

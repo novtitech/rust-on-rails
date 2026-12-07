@@ -221,6 +221,9 @@ enum GenerateCmd {
         /// Pasta de instalação no servidor (padrão: /srv/<app>)
         #[arg(long)]
         path: Option<String>,
+        /// Duas portas para o blue/green atrás do rors-proxy (ex.: 3001,3002): gera <app>@.service
+        #[arg(long, value_delimiter = ',')]
+        proxy_ports: Option<Vec<u16>>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -821,8 +824,8 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let next = "docker build -t <nome> . (veja os comandos no topo do Dockerfile)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
-        GenerateCmd::Systemd { path, dry_run, json } => {
-            let plan = deploy::systemd(&root, path.as_deref())?;
+        GenerateCmd::Systemd { path, proxy_ports, dry_run, json } => {
+            let plan = deploy::systemd(&root, path.as_deref(), proxy_ports.as_deref())?;
             let next = "copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }

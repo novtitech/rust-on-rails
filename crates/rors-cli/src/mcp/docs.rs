@@ -82,6 +82,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0036-consultas-por-requisicao-e-n-mais-1",
     "decisoes/0037-preview-de-emails-no-painel",
     "decisoes/0038-rors-proxy",
+    "decisoes/0039-deploy-sem-janela-pelo-proxy",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
