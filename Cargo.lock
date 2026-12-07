@@ -1660,6 +1660,7 @@ dependencies = [
  "rors",
  "rors-contract",
  "rors-core",
+ "rors-cron",
  "serde",
  "serde_json",
  "sha2",

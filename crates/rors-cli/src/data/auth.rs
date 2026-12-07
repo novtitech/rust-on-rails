@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use super::{FEATURES_MOD, Plan, append_line, existing_migrations, find_record, plan_migration};
 
 const SLICE: &str = "src/features/accounts";
-const LIB_RS: &str = "src/lib.rs";
+pub(super) const LIB_RS: &str = "src/lib.rs";
 const CONFIG_DEFAULT: &str = "config/default.toml";
 const CONFIG_TEST: &str = "config/test.toml";
 const CONFIG_DEVELOPMENT: &str = "config/development.toml";
@@ -75,7 +75,7 @@ const PASSWORD_RESETS_MIGRATION: &str = r#"    m.create_table("password_resets",
 /// A fila já com as colunas da unicidade (`#[job(unique_for = "…")]`, ADR 0045) e a tabela do
 /// agendador (`#[job(cron = "…")]`, ADR 0046): um job único ou agendado escrito depois não
 /// precisa de outra migration.
-const JOBS_MIGRATION: &str = "    rors::jobs::create_jobs_table(m);\n    rors::jobs::add_job_uniqueness(m);\n    rors::jobs::create_job_schedules_table(m);\n";
+pub(super) const JOBS_MIGRATION: &str = "    rors::jobs::create_jobs_table(m);\n    rors::jobs::add_job_uniqueness(m);\n    rors::jobs::create_job_schedules_table(m);\n";
 
 /// Chamadas que a autenticação precisa em `App::builder()`, com o `use` de cada uma.
 const BUILDER_CALLS: [(&str, Option<&str>); 4] = [
@@ -190,7 +190,7 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     let mut warnings = Vec::new();
 
     let lib = plan.current(root, LIB_RS)?.unwrap_or_default();
-    if let Some(updated) = with_builder_calls(&lib)? {
+    if let Some(updated) = with_builder_calls(&lib, &BUILDER_CALLS, "a autenticação")? {
         plan.put(root, LIB_RS, updated);
     }
 
@@ -247,12 +247,12 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     Ok(AuthPlan { plan, warnings })
 }
 
-/// `lib.rs` com `.passwords()`, `.jobs()`, `.mailer()` e a checagem de `app.url` depois de
-/// `.database()`, e os `use` delas. `None` quando já tem tudo.
-fn with_builder_calls(lib: &str) -> Result<Option<String>> {
+/// `lib.rs` com as chamadas `calls` que faltam (`.jobs()`, `.mailer()`…) depois de
+/// `.database()`, e os `use` delas. `None` quando já tem tudo. `who` diz quem precisa do banco.
+pub(super) fn with_builder_calls(lib: &str, calls: &[(&str, Option<&str>)], who: &str) -> Result<Option<String>> {
     // A chamada no código, não num comentário.
     let has = |call: &str| lib.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(call));
-    let missing: Vec<_> = BUILDER_CALLS.iter().filter(|(call, _)| !has(call)).collect();
+    let missing: Vec<_> = calls.iter().filter(|(call, _)| !has(call)).collect();
     if missing.is_empty() {
         return Ok(None);
     }
@@ -269,7 +269,7 @@ fn with_builder_calls(lib: &str) -> Result<Option<String>> {
     }
     let Some(at) = found else {
         bail!(
-            "{LIB_RS} não chama `.database()` em `App::builder()`; a autenticação precisa do banco. \
+            "{LIB_RS} não chama `.database()` em `App::builder()`; {who} precisa do banco. \
              Acrescente `.database()` e rode o gerador de novo"
         );
     };

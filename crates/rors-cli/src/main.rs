@@ -221,6 +221,25 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Job em segundo plano numa fatia: `#[derive(Job)]` e `Perform` em jobs.rs, teste e a fila, se faltar
+    Job {
+        /// Fatia existente, como `orders`
+        slice: String,
+        /// Nome do job em CamelCase, como `SendInvoice`
+        name: String,
+        /// Fila (padrão: `default`)
+        #[arg(long)]
+        queue: Option<String>,
+        /// Job agendado, com uma expressão cron em UTC, como "30 3 * * *" ou "@daily"
+        #[arg(long)]
+        cron: Option<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// E-mails de uma fatia: struct com `#[derive(MailTemplate)]` em mailers.rs, templates de texto e HTML e teste
     Mailer {
         /// Fatia existente, como `accounts`
@@ -873,6 +892,19 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         GenerateCmd::Auth { dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let data::AuthPlan { plan, warnings } = data::auth(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Job { slice, name, queue, cron, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::JobOpts {
+                slice: &slice,
+                name: &name,
+                queue: queue.as_deref(),
+                cron: cron.as_deref(),
+                crate_name: &krate,
+            };
+            let data::JobPlan { plan, warnings } = data::job(&root, &opts, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }

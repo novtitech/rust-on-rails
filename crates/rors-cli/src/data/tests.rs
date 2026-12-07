@@ -1263,3 +1263,87 @@ fn mailer_validates_the_slice_and_the_names() {
     let many: Vec<String> = (0..21).map(|i| format!("e{i}")).collect();
     assert!(err(mailer(root, "accounts", &many)).contains("no máximo 20"));
 }
+
+fn job_opts<'a>(name: &'a str, queue: Option<&'a str>, cron: Option<&'a str>) -> JobOpts<'a> {
+    JobOpts { slice: "orders", name, queue, cron, crate_name: "loja" }
+}
+
+#[test]
+fn job_plans_the_struct_the_test_the_queue_table_and_the_builder_call() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "orders").unwrap();
+    let JobPlan { plan, warnings } = job(root, &job_opts("SendInvoice", None, None), NOW).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("rors db migrate")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("worker")), "{warnings:?}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(
+        paths,
+        [
+            "src/features/orders/jobs.rs",
+            "src/features/orders/mod.rs",
+            "tests/job_send_invoice.rs",
+            "db/migrations/m20261206120000_create_rors_jobs.rs",
+            "db/migrations/mod.rs",
+            "src/lib.rs",
+        ]
+    );
+    let code = plan.content("src/features/orders/jobs.rs").unwrap();
+    assert!(
+        code.contains(
+            "#[derive(Debug, Serialize, Deserialize, Job)]\n#[serde(deny_unknown_fields)]\npub struct SendInvoice {"
+        ),
+        "{code}"
+    );
+    assert!(code.contains("impl Perform for SendInvoice {"), "{code}");
+    assert!(plan.content("src/features/orders/mod.rs").unwrap().contains("pub mod jobs;"));
+    let test = plan.content("tests/job_send_invoice.rs").unwrap();
+    assert!(test.contains("use loja::features::orders::jobs::SendInvoice;"), "{test}");
+    assert!(test.contains("SendInvoice { id: 1 }.enqueue(&app.ctx().db())"), "{test}");
+    let lib = plan.content("src/lib.rs").unwrap();
+    assert!(lib.contains(".database()\n        .jobs()") || lib.contains(".database().jobs()"), "{lib}");
+    assert!(lib.contains("use rors::jobs::JobsExt as _;"), "{lib}");
+    assert!(
+        plan.content("db/migrations/m20261206120000_create_rors_jobs.rs")
+            .unwrap()
+            .contains("create_job_schedules_table")
+    );
+}
+
+#[test]
+fn job_with_cron_and_queue_is_a_unit_struct_with_default() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "orders").unwrap();
+    let plan = job(root, &job_opts("Nightly", Some("reports"), Some("30 3 * * *")), NOW).unwrap().plan;
+    let code = plan.content("src/features/orders/jobs.rs").unwrap();
+    assert!(
+        code.contains("#[derive(Debug, Default, Serialize, Deserialize, Job)]\n#[job(cron = \"30 3 * * *\", queue = \"reports\")]\npub struct Nightly;"),
+        "{code}"
+    );
+    assert!(plan.content("tests/job_nightly.rs").unwrap().contains("    Nightly.enqueue(&app.ctx().db())"));
+    plan.apply(root, false).unwrap();
+
+    // a segunda vez: nem migration nem `.jobs()` de novo, e o arquivo recebe o job novo no fim
+    let JobPlan { plan, warnings } = job(root, &job_opts("Cleanup", None, None), NOW + 60).unwrap();
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths, ["src/features/orders/jobs.rs", "tests/job_cleanup.rs"], "{warnings:?}");
+    let code = plan.content("src/features/orders/jobs.rs").unwrap();
+    assert!(code.contains("pub struct Nightly;") && code.contains("pub struct Cleanup {"), "{code}");
+    assert_eq!(code.matches("use rors::prelude::*;").count(), 1, "{code}");
+    assert!(err(job(root, &job_opts("Nightly", None, None), NOW)).contains("`Nightly` já existe"));
+}
+
+#[test]
+fn job_validates_the_project_the_slice_and_the_options() {
+    let none = project(Database::None);
+    assert!(err(job(none.path(), &job_opts("SendInvoice", None, None), NOW)).contains("não tem banco"));
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(job(root, &job_opts("SendInvoice", None, None), NOW)).contains("rors generate slice orders"));
+    crate::generate::slice(root, "orders").unwrap();
+    assert!(err(job(root, &job_opts("send_invoice", None, None), NOW)).contains("CamelCase"));
+    assert!(err(job(root, &job_opts("SendInvoice", Some("Alta"), None), NOW)).contains("fila inválida"));
+    assert!(err(job(root, &job_opts("SendInvoice", None, Some("61 * * * *")), NOW)).contains("cron inválido"));
+    assert!(err(job(root, &job_opts("SendInvoice", None, Some("\" ; x")), NOW)).contains("cron inválido"));
+}
