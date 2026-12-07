@@ -168,6 +168,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M6.16, `rors test` ([ADR 0052](docs/decisoes/0052-rors-test.md)):
+  - `rors test [filtro] [--slice <fatia>] [--watch] [--no-web] [--json]`: `cargo test` e, se o `web/package.json` tiver o script `test`, o `npm test`; com `--slice`, os testes unitários de `features::<fatia>::` e `tests/<fatia>.rs` e `tests/<fatia>_*.rs`;
+  - `--watch` repete a cada mudança em `src/`, `tests/` e `config/`; `--json` devolve as etapas com status, tempo e o fim da saída das que falharam;
+  - o `AGENTS.md` gerado e a skill `rors-debug` indicam o `rors test`.
+
 - Marco M6.15, `rors server` com reinício ([ADR 0051](docs/decisoes/0051-rors-server-com-reinicio.md)):
   - `rors server` compila o projeto, escuta no endereço da aplicação (`server.host`/`server.port` ou `--port`) e repassa as conexões TCP para ela, numa porta local; ao salvar em `src/`, `config/`, `db/migrations/`, `db/schema.rs`, `build.rs` ou `Cargo.toml`, recompila e troca a aplicação com desligamento gracioso, sem fechar a porta;
   - erro de compilação mantém a versão anterior no ar; aplicação parada responde `503` até o próximo salvamento;

@@ -57,7 +57,7 @@ rors
 ├── server (s)                     ambiente de desenvolvimento completo (recompila ao salvar sem fechar a porta: M6.15)
 ├── console (c)                    REPL com a app carregada (experimental)
 ├── routes                         lista as rotas (filtro: -g products)
-├── test                           Rust + TS + policies + boundaries
+├── test                           Rust + TS + policies + boundaries (hoje: Rust e `npm test`, por fatia, com watch: M6.16)
 ├── check                          tipos, rotas, sql, i18n, boundaries, authz, crypto, security, config, flags
 ├── verify [--json] [--all]        definição de pronto: fmt + lint + check + testes impactados + TS + migrations + IA
 ├── fix                            aplica correções automáticas dos diagnósticos
@@ -299,6 +299,25 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 >   ✎ src/lib.rs → recompilando
 >   ✔ reiniciado em 0.7s
 > ```
+
+### `rors test`
+
+> **Estado (M6.16, [ADR 0052](decisoes/0052-rors-test.md)):** `rors test [filtro] [--slice <fatia>] [--watch] [--no-web] [--json]`.
+> - Sem `--slice`, roda o `cargo test [filtro]` e, se o `web/package.json` tiver o script `test`, o `npm test`.
+> - Com `--slice`, roda os testes unitários de `features::<fatia>::` e os arquivos `tests/<fatia>.rs` e `tests/<fatia>_*.rs`.
+> - `--watch` roda de novo a cada mudança em `src/`, `tests/` e `config/`.
+> - `--json` devolve as etapas com status, tempo e o fim da saída das que falharam. O código de saída é `1` se alguma falhar.
+>
+> Testes impactados, policies, boundaries e `--mem-profile` são planejados.
+
+```text
+$ rors test --slice accounts
+  ▸ unit (cargo test --lib features::accounts::)
+  ✔ unit em 0.1s
+  ▸ integration (cargo test --test accounts)
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+  ✔ integration em 0.2s
+```
 
 ### `rors build`
 
