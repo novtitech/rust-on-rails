@@ -213,6 +213,25 @@ impl Db {
         }
     }
 
+    /// Prepara `sql` no banco, sem executar: o banco confere a sintaxe, as tabelas, as colunas
+    /// e os tipos (`check sql`, ADR 0068). `Ok(Some(mensagem))` quando o banco recusa a consulta;
+    /// falha de conexão ou do pool é `Err`, para não passar por recusa.
+    pub(crate) async fn prepare(&self, sql: &str) -> Result<Option<String>, DbError> {
+        use sqlx::{Executor as _, SqlSafeStr as _};
+        let sql = sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str();
+        let result = match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.prepare(sql).await.map(drop),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.prepare(sql).await.map(drop),
+        };
+        match result {
+            Ok(()) => Ok(None),
+            Err(sqlx::Error::Database(db)) => Ok(Some(db.message().to_owned())),
+            Err(e) => Err(DbError::driver("preparação das consultas `sql!` (check sql)", e)),
+        }
+    }
+
     /// Pool PostgreSQL do `sqlx`, para SQL escrito à mão (escape hatch, sem verificação de schema).
     #[cfg(feature = "postgres")]
     pub fn as_postgres(&self) -> Option<&sqlx::PgPool> {

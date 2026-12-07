@@ -385,6 +385,14 @@ enum CheckCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Prepara no banco, sem executar, cada consulta `sql!` do app e falha se ele recusar alguma (RORS-SQL-008)
+    Sql {
+        #[arg(long)]
+        json: bool,
+        /// Ambiente (RORS_ENV) do banco conferido; padrão: development
+        #[arg(long)]
+        env: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -573,6 +581,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if json {
                 args.push("--json".into());
             }
+            cargo_run(&root, &args, true)
+        }
+        Cmd::Check(CheckCmd::Sql { json, env }) => {
+            let root = project_root()?;
+            let mut args = vec!["check".to_owned(), "sql".to_owned()];
+            if json {
+                args.push("--json".into());
+            }
+            push_opt(&mut args, "--env", env);
             cargo_run(&root, &args, true)
         }
         Cmd::Routes { json } => {

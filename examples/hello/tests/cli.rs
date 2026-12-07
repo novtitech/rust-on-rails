@@ -620,3 +620,44 @@ fn serve_ignores_stdin_without_the_supervisor_variable() {
     let _ = child.wait();
     assert!(status.is_none(), "sem RORS_DEV_SUPERVISOR o serve continua no ar: {status:?}");
 }
+
+#[test]
+fn check_sql_prepares_every_sql_query_against_the_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = sqlite_url(dir.path());
+
+    // Sem as migrations, o banco não conhece as tabelas: as consultas são recusadas.
+    let out = hello(&url, &["check", "sql", "--json"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let report = json(&out);
+    assert_eq!(report["command"], "check sql");
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["code"], "RORS-SQL-008");
+    let rejected = report["queries"]
+        .as_array()
+        .expect("queries")
+        .iter()
+        .find(|q| q["file"].as_str().is_some_and(|f| f.ends_with("features/audit.rs")));
+    let rejected = rejected.expect("a consulta de audit.rs é listada");
+    assert!(rejected["error"].as_str().expect("erro do banco").contains("audit_entries"), "{report}");
+    let text = stderr(&out) + &stdout(&hello(&url, &["check", "sql"]));
+    assert!(text.contains("[RORS-SQL-008]"), "{text}");
+
+    assert!(hello(&url, &["db", "migrate"]).status.success());
+    let out = hello(&url, &["check", "sql", "--json"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let report = json(&out);
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["failed"], 0);
+    assert!(report["total"].as_u64().expect("total") >= 2, "{report}");
+}
+
+#[test]
+fn check_sql_reports_an_unreachable_database_as_such_not_as_rejected_queries() {
+    let out = hello(SECRET_URL, &["check", "sql"]);
+    assert!(!out.status.success());
+    let text = stdout(&out) + &stderr(&out);
+    assert!(text.contains("[RORS-DB-003]"), "{text}");
+    assert!(!text.contains("RORS-SQL-008"), "{text}");
+    assert!(!text.contains("s3nh4"), "a senha não aparece: {text}");
+}

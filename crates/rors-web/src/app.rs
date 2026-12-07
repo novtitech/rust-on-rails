@@ -743,6 +743,7 @@ Comandos:
   explain model <Record> [--json]
                             colunas, associações, schema e SQL de um Record
   check authz [--json]      lista as actions de comando sem `authorize!(..)?` nem `skip_authz` (falha se houver)
+  check sql [--json]        prepara no banco, sem executar, cada consulta `sql!` (falha se o banco recusar alguma)
   help                      esta ajuda
 
 Opções globais:
@@ -1012,6 +1013,62 @@ fn lint_report(findings: &[MigrationLint]) -> String {
     out
 }
 
+/// `check sql`: prepara no banco cada consulta `sql!` do binário (ADR 0068). Falha
+/// (`RORS-SQL-008`) se o banco recusar alguma.
+async fn run_check_sql(app: &App, json: bool) -> ExitCode {
+    let Some(admin) = app.ctx().try_get::<dyn DatabaseAdmin>() else {
+        eprintln!(
+            "✗ [RORS-DB-010] esta aplicação não usa banco de dados. Ative a feature `sqlite` ou `postgres` do \
+             crate `rors`, chame `.database()` em `App::builder()` e defina `RORS__DATABASE__URL`"
+        );
+        return ExitCode::FAILURE;
+    };
+    let checks = match admin.check_sql().await {
+        Ok(checks) => checks,
+        Err(e) => {
+            eprintln!("✗ não foi possível conferir as consultas `sql!` ({}): {e}", admin.describe());
+            return ExitCode::FAILURE;
+        }
+    };
+    let failed = checks.iter().filter(|c| c.error.is_some()).count();
+    if json {
+        let report = serde_json::json!({
+            "command": "check sql",
+            "status": if failed > 0 { "failed" } else { "ok" },
+            "code": (failed > 0).then_some("RORS-SQL-008"),
+            "database": admin.describe(),
+            "total": checks.len(),
+            "failed": failed,
+            "queries": checks,
+        });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        print!("{}", check_sql_report(&checks, &admin.describe()));
+    }
+    if failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+fn check_sql_report(checks: &[rors_core::admin::SqlCheck], database: &str) -> String {
+    let mut out = String::new();
+    for c in checks.iter().filter(|c| c.error.is_some()) {
+        out.push_str(&format!("  ✗ {}:{}\n      {}\n", c.file, c.line, c.sql));
+        if let Some(error) = &c.error {
+            out.push_str(&format!("      banco: {error}\n"));
+        }
+    }
+    let failed = checks.iter().filter(|c| c.error.is_some()).count();
+    if failed > 0 {
+        out.push_str(&format!(
+            "✗ [RORS-SQL-008] o banco ({database}) recusou {failed} de {} consulta(s) `sql!`; confira se as \
+             migrations foram aplicadas (`db migrate`) e se o SQL vale neste banco\n",
+            checks.len()
+        ));
+    } else {
+        out.push_str(&format!("✔ {} consulta(s) `sql!` aceitas pelo banco ({database})\n", checks.len()));
+    }
+    out
+}
+
 /// `db schema [--check]`: regenera `db/schema.rs` ou confere se está em dia.
 async fn run_db_schema(app: &App, admin: &dyn DatabaseAdmin, cli: &Cli) -> ExitCode {
     let root = app.ctx().config().root().to_path_buf();
@@ -1129,6 +1186,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             ExitCode::SUCCESS
         }
         ["check", "authz"] => check_authz(&app.routes().infos(), cli.json),
+        ["check", "sql"] => run_check_sql(&app, cli.json).await,
         ["explain", "action", target] => crate::explain::run_action(&app, target, cli.json),
         ["explain", "model", target] => crate::explain::run_model(&app, target, cli.json),
         ["config", "check"] => {

@@ -52,7 +52,7 @@ pub use record::{
     Order, Paginated, ParseError, QueryOf, Record, References, Sql, Timestamp, ToParam, TypedColumn, With, WithQuery,
 };
 #[doc(hidden)]
-pub use registry::{RECORDS, RecordDef};
+pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};
 pub use schema::{ColumnDef, Schema, SqlType, TableDef};
 /// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
 /// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.
@@ -172,6 +172,22 @@ impl DatabaseAdmin for Admin {
 
     fn records(&self) -> Vec<rors_core::admin::RecordInfo> {
         registry::records(self.migrator.db().dialect())
+    }
+
+    fn check_sql(&self) -> AdminFuture<'_, Vec<rors_core::admin::SqlCheck>> {
+        Box::pin(async move {
+            let db = self.migrator.db();
+            let mut out = Vec::new();
+            for def in registry::sql_queries() {
+                let sql = match db.dialect() {
+                    Dialect::Postgres => def.postgres,
+                    _ => def.sqlite,
+                };
+                let error = db.prepare(sql).await?;
+                out.push(rors_core::admin::SqlCheck::new(def.file.replace('\\', "/"), def.line, sql, error));
+            }
+            Ok(out)
+        })
     }
 
     fn pool_stats(&self) -> Option<rors_core::PoolStats> {

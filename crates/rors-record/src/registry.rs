@@ -20,6 +20,30 @@ pub struct RecordDef {
     pub line: u32,
 }
 
+/// Uma consulta escrita com `sql!`, registrada para o `check sql` (ADR 0068). Detalhe de
+/// implementação da macro.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SqlDef {
+    pub file: &'static str,
+    pub line: u32,
+    pub sqlite: &'static str,
+    pub postgres: &'static str,
+}
+
+/// Todas as consultas `sql!` do binário.
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static SQL_QUERIES: [SqlDef];
+
+/// As consultas do binário, em ordem de arquivo e linha, sem repetir o mesmo local.
+pub(crate) fn sql_queries() -> Vec<&'static SqlDef> {
+    let mut defs: Vec<&SqlDef> = SQL_QUERIES.iter().collect();
+    defs.sort_by_key(|d| (d.file, d.line));
+    defs.dedup_by_key(|d| (d.file, d.line, d.sqlite));
+    defs
+}
+
 /// Todos os Records do binário.
 #[doc(hidden)]
 #[linkme::distributed_slice]

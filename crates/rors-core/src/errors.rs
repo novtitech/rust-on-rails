@@ -227,6 +227,8 @@ catalog! {
         "Escreva o valor entre chaves fora de strings (`LIKE {padrao}`); `{{` e `}}` são chaves literais.";
     "RORS-SQL-007", "docs/04-camada-de-dados.md", "Valor que não pode ser parâmetro, ou de tipo incompatível com a coluna.",
         "Use o tipo de campo da coluna (Text → String/&str, Integer/BigInt → inteiros ou Id<T>, Timestamp…).";
+    "RORS-SQL-008", "docs/04-camada-de-dados.md", "O banco recusou preparar uma consulta `sql!` (`check sql`): tabela ou coluna que não existem nele, função ou tipo que ele não conhece.",
+        "Aplique as migrations (`rors db migrate`) no banco conferido e ajuste o SQL ao dialeto dele; a mensagem do banco diz o que faltou.";
     "RORS-TLS-001", "docs/09-seguranca.md", "Certificado ou chave de `[server.tls]` ilegível, sem conteúdo PEM válido ou que não combinam; a aplicação não sobe.",
         "Confira os caminhos de `server.tls.cert` e `server.tls.key` (relativos à raiz do projeto), se a cadeia está em PEM com o certificado do servidor primeiro e se a chave é a desse certificado (PKCS#8, PKCS#1 ou SEC1).";
     "RORS-TLS-002", "docs/09-seguranca.md", "`[server.tls]` definido, mas o binário foi compilado sem HTTPS; a aplicação não sobe.",

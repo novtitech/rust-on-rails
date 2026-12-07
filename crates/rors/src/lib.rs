@@ -401,7 +401,7 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::__private as record;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub use rors_record::{MIGRATIONS, MigrationDef, RECORDS, RecordDef};
+    pub use rors_record::{MIGRATIONS, MigrationDef, RECORDS, RecordDef, SQL_QUERIES, SqlDef};
     /// Itens usados por `#[derive(Job)]`.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub mod jobs {

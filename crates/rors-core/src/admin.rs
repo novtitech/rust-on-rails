@@ -82,6 +82,34 @@ pub trait DatabaseAdmin: Send + Sync {
     fn pool_stats(&self) -> Option<PoolStats> {
         None
     }
+
+    /// Prepara no banco, sem executar, cada consulta `sql!` do binário (`check sql`, ADR 0068).
+    ///
+    /// A implementação padrão responde que a operação não é suportada.
+    fn check_sql(&self) -> AdminFuture<'_, Vec<SqlCheck>> {
+        Box::pin(async { Err("esta camada de dados não confere as consultas `sql!`".into()) })
+    }
+}
+
+/// Uma consulta `sql!` preparada no banco pelo `check sql` (ADR 0068).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct SqlCheck {
+    /// Arquivo da chamada, como `file!()` o dá (relativo à raiz do workspace ou do pacote).
+    pub file: String,
+    /// Linha da chamada.
+    pub line: u32,
+    /// O SQL no dialeto do banco, com os marcadores de parâmetro.
+    pub sql: String,
+    /// O erro do banco ao preparar a consulta; `None` se ele a aceitou.
+    pub error: Option<String>,
+}
+
+impl SqlCheck {
+    /// Resultado da consulta de `file:line`.
+    pub fn new(file: impl Into<String>, line: u32, sql: impl Into<String>, error: Option<String>) -> Self {
+        Self { file: file.into(), line, sql: sql.into(), error }
+    }
 }
 
 impl fmt::Debug for dyn DatabaseAdmin {

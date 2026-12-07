@@ -689,8 +689,20 @@ pub(crate) fn expand_sql(input: proc_macro::TokenStream) -> syn::Result<TokenStr
         });
     }
     let (sqlite, postgres) = (&tpl.sqlite, &tpl.postgres);
+    // Registro para o `check sql` (ADR 0068): o banco prepara o mesmo texto que a consulta envia.
+    let register = quote! {
+        #[::rors::__private::linkme::distributed_slice(::rors::__private::SQL_QUERIES)]
+        #[linkme(crate = ::rors::__private::linkme)]
+        static __RORS_SQL: ::rors::__private::SqlDef = ::rors::__private::SqlDef {
+            file: ::core::file!(),
+            line: ::core::line!(),
+            sqlite: #sqlite,
+            postgres: #postgres,
+        };
+    };
     Ok(quote! {{
         #track
+        #register
         ::rors::__private::record::sql::Sql::__new(#sqlite, #postgres, ::std::vec![#(#params),*])
     }})
 }
