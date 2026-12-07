@@ -42,7 +42,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 | Marco | Escopo | Situação |
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
-| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, Records, query builder, `sql!`, geradores | ✅ concluído: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações), M2.5 (geradores `migration`, `model` e `resource`) e M2.6 (`db/schema.rs` e `sql!` verificado, ainda não lançado) |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, Records, query builder, `sql!`, geradores | ✅ concluído: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações), M2.5 (geradores `migration`, `model` e `resource`), M2.6 (`db/schema.rs` e `sql!` verificado) e M2.7 (lint de migrations), os dois últimos ainda não lançados |
 | M3: IA | `rors mcp`, skills essenciais e memória versionada do projeto (prontos, não lançados) | concluído |
 | M4: segurança e frontend | CSRF por origem, CSP com nonce (M4.1), limite de requisições (M4.2) e senhas com Argon2id (M4.3) o Bridge no servidor (M4.4) os contratos TypeScript gerados (M4.5) o `web/` com React/Vite/Tailwind no `rors new` (M4.6) as sessões com token contra CSRF (M4.7) as sessões no banco (M4.8) o `rors g auth` (M4.9) o `@rors/react` no projeto (M4.10) as páginas de login e cadastro (M4.11) e o HTTPS embutido com X25519MLKEM768 (M4.12), prontos e não lançados | em andamento |
 | M5: produto | Jobs em segundo plano com a fila no banco (M5.1), e-mail com envio por job e SMTP com TLS (M5.2) redefinição de senha no `rors g auth` (M5.3) policies simples com `rors check authz` (M5.4) I18n com Fluent conferido na compilação (M5.5) e o `rors generate scaffold` com páginas, formulário e policy (M5.6), prontos e não lançados | em andamento |
@@ -185,7 +185,8 @@ Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dize
 | `rors config show\|explain\|check` | Configuração efetiva, origem e documentação |
 | `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`); `migrate` e `rollback` regeneram `db/schema.rs` |
 | `rors db schema [--check] [--json]` | Regenera (ou confere) `db/schema.rs`, lido pelo `sql!` na compilação |
-| `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config |
+| `rors db lint [--json]` | Riscos das migrations para o deploy (rename, drop, índice em tabela existente), sem banco |
+| `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config, autorização, migrations e frontend |
 | `rors doctor` | Diagnóstico do ambiente |
 
 O binário de cada aplicação também aceita `serve`, `routes`, `config ...` e `db ...` diretamente (útil em containers e no deploy).

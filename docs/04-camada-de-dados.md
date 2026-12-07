@@ -552,7 +552,8 @@ pub fn app() -> rors::AppBuilder {
 - **Tipos:** `string`, `text`, `integer`, `big_integer`, `boolean`, `float`, `decimal(p, s)`, `date`, `timestamp`, `uuid`, `json`, `binary` e `references(coluna, tabela)`, traduzidos para cada dialeto (`JSONB`, `TIMESTAMPTZ` e `UUID` no PostgreSQL; `TEXT`, `TIMESTAMP` e `BLOB` no SQLite).
 - **Validação antes de executar:** identificadores precisam ser `snake_case` (até 63 caracteres) e são sempre citados; coluna `NOT NULL` adicionada sem `default` a uma tabela existente é recusada. Todo o SQL do lote é gerado antes da primeira instrução (`RORS-DB-009`).
 - **Execução:** uma transação por migration, registrada em `rors_schema_migrations`. Migrations concorrentes são serializadas (`BEGIN IMMEDIATE` no SQLite, *advisory lock* no PostgreSQL). Se uma falha, só ela é desfeita (`RORS-DB-007`); as anteriores do lote ficam aplicadas.
-- **Comandos:** `rors db migrate`, `rors db rollback [--steps N]`, `rors db status [--json]` e `rors db schema [--check] [--json]`, também disponíveis no binário da aplicação (`./app db migrate`). Migration aplicada no banco e ausente do código bloqueia `migrate` e `rollback` (`RORS-DB-008`).
+- **Lint** ([ADR 0043](decisoes/0043-lint-de-migrations.md)): `rors db lint [--json]` confere as migrations sem abrir conexão. São erro (`RORS-DB-021`) uma definição que o `db migrate` recusaria e um `m.allow(..)` sem motivo. São aviso, numa tabela criada em migration anterior, renomear ou apagar tabela ou coluna (a release anterior ainda roda durante o deploy) e criar índice (bloqueia as escritas no PostgreSQL). Uma migration revisada aceita o risco com `m.allow(rors::record::Lint::DropColumn, "motivo")`, que aparece no relatório e não muda o SQL. O `rors verify` (e com ele o `rors build`) roda o lint na etapa `migrations`.
+- **Comandos:** `rors db migrate`, `rors db rollback [--steps N]`, `rors db status [--json]`, `rors db schema [--check] [--json]` e `rors db lint [--json]`, também disponíveis no binário da aplicação (`./app db migrate`). Migration aplicada no banco e ausente do código bloqueia `migrate` e `rollback` (`RORS-DB-008`).
 
 | Código | Situação |
 |--------|----------|
@@ -575,16 +576,16 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-017` | condição com mais de 32 níveis de aninhamento |
 | `RORS-DB-018` | falha ao gravar `db/schema.rs` |
 | `RORS-DB-019` | `db/schema.rs` diverge do banco (`db schema --check`) ou de um Record (`SCHEMA.check`) |
+| `RORS-DB-021` | `db lint`: definição de migration que o `db migrate` recusaria, ou `m.allow(..)` sem motivo |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
 
 - chave primária UUIDv7 configurável em `[conventions]`, `t.string(...).limit(n)` e índices declarados na coluna;
 - `m.sql_for(Dialect::Postgres, "...")` para trechos específicos de um dialeto;
-- **Lint de migrations** (`rors db lint`, executado também no `rors build`):
-  - índice sem `CONCURRENTLY` em tabela grande no PostgreSQL;
-  - `NOT NULL` sem default em tabela com dados;
-  - renomear coluna em uso (sugere a estratégia expand/contract);
+- **Lint de migrations**, além das regras do [ADR 0043](decisoes/0043-lint-de-migrations.md):
+  - `CREATE INDEX CONCURRENTLY` no PostgreSQL, com migration fora de transação;
+  - `NOT NULL` adicionado depois a uma coluna existente (com `change_column`);
   - remoção de coluna ainda referenciada no código (verificada contra o schema e os Records).
 - As migrations são **embutidas no binário**, e `./app db migrate` roda no release, sem precisar de toolchain no servidor.
 

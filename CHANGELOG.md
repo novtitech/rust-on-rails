@@ -168,6 +168,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M2.7, lint de migrations ([ADR 0043](docs/decisoes/0043-lint-de-migrations.md)):
+  - `rors db lint [--json]` (e `db lint` no binário da aplicação) confere as migrations sem abrir conexão: erro (`RORS-DB-021`) para definição que o `db migrate` recusaria e para `m.allow(..)` sem motivo; avisos para renomear ou apagar tabela ou coluna e criar índice numa tabela criada em migration anterior;
+  - `m.allow(rors::record::Lint::DropColumn, "motivo")` aceita um risco revisado, que aparece no relatório sem mudar o SQL;
+  - etapa `migrations` no `rors verify` (e no `rors build`) quando o projeto tem `db/migrations/`: erro é falha, aviso é aviso;
+  - API nova: `Migration::allow`, `Lint`, `Migrator::lint`, `DatabaseAdmin::lint` (com implementação padrão), `MigrationLint` e `LintSeverity`.
+
 - Marco M5.6, `rors generate scaffold` ([ADR 0042](docs/decisoes/0042-generate-scaffold.md)):
   - `rors generate scaffold <Record> campos… [--in fatia] [--dry-run] [--json]` no preset `fullstack`: migration, Record e changeset com `Contract`, as 7 actions REST (`index`, `new`, `show` e `edit` como páginas pelo Bridge; `create`, `update` por `PATCH` e `delete` em JSON), as páginas `web/src/pages/<tabela>/{Index,Show,New,Edit}.tsx`, o formulário `web/src/components/<tabela>/<Record>Form.tsx` com `useForm` e o teste HTTP;
   - a policy gerada `manage_<record>` em `policies.rs` libera escrita só num build de depuração em `development` ou `test`; em outro ambiente ou num build `--release`, mesmo sem `RORS_ENV`, responde `403` (`RORS-SEC-021`);

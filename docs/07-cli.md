@@ -252,7 +252,7 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 > 4. o pacote em `<target>/rors/<app>/`: o binário, `rors.toml`, os `config/*.toml`, `public/build` e o `build-manifest.json` (app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo). O pacote anterior é trocado inteiro, sem sobras;
 > 5. com `--docker`, `docker build -t <app>:<versão> .` a partir do `Dockerfile` (seção 7.5).
 >
-> Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. `--target`, musl, `rors check` e `db lint` no pipeline e assets embutidos no binário são planejados.
+> Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. O `db lint` entra pela etapa `migrations` do `verify` ([ADR 0043](decisoes/0043-lint-de-migrations.md)). `--target`, musl, `rors check` no pipeline e assets embutidos no binário são planejados.
 >
 > ```text
 > $ rors build
