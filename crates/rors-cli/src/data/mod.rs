@@ -3,6 +3,7 @@
 //! Cada gerador monta um [`Plan`] com todos os arquivos a criar e alterar, conferindo os
 //! conflitos antes; só então [`Plan::apply`] escreve. Um erro não deixa o projeto pela metade.
 
+mod api;
 mod auth;
 mod fields;
 mod render;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use heck::{ToKebabCase, ToSnakeCase};
 
+pub use api::{ApiOpts, WARNING as API_WARNING, api};
 pub use auth::{AuthPlan, auth};
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,

@@ -1,0 +1,435 @@
+//! `rors generate api` (ADR 0044): API JSON versionada sobre um Record existente, com uma
+//! representação própria (`<Record>Resource`), para que o modelo de persistência não vaze.
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use super::fields::{Field, Kind, table_name};
+use super::scaffold::{ExistingPolicy, declare_modules, plan_policy, policy_fn};
+use super::{Names, Plan, append_line, find_record, require_database};
+
+/// Opções de `generate api`.
+#[derive(Debug, Clone)]
+pub struct ApiOpts<'a> {
+    pub record: &'a str,
+    /// `v1`, `v2`…
+    pub version: &'a str,
+    pub crate_name: &'a str,
+}
+
+/// Aviso da CLI a cada `generate api`.
+pub const WARNING: &str = "as leituras da API são públicas, e as escritas usam a policy da fatia, que só libera em \
+     development e test (build de depuração) até você escrever a regra; autenticação por token, OpenAPI e paginação \
+     por cursor são planejados";
+
+/// Um campo de struct lido de `records.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RustField {
+    name: String,
+    ty: String,
+    /// `#[validate(not_blank…)]` logo acima: texto em branco dá `422`.
+    not_blank: bool,
+}
+
+/// `generate api`: `api/<versão>/<tabela>.rs` com o Resource e as cinco actions, a policy da
+/// fatia (reaproveitada se já existir) e `tests/api_<versão>_<tabela>.rs`.
+pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
+    require_database(root)?;
+    check_version(opts.version)?;
+    super::fields::check_record_name(opts.record)?;
+    let Some(slice) = find_record(root, opts.record)? else {
+        bail!(
+            "o Record `{0}` não existe em src/features/*/records.rs; crie-o antes com `rors generate model {0} \
+             campos…` (ou `resource`/`scaffold`)",
+            opts.record
+        );
+    };
+    let names = Names::new(opts.record, Some(&slice))?;
+    let records_rel = format!("src/features/{slice}/records.rs");
+    let records = fs::read_to_string(root.join(&records_rel)).with_context(|| format!("lendo {records_rel}"))?;
+    let record_fields = struct_fields(&records, &names.record)
+        .with_context(|| format!("o struct `{}` em {records_rel} não pôde ser lido", names.record))?;
+    if !record_fields.iter().any(|f| f.name == "id") {
+        bail!("o Record `{}` em {records_rel} não tem o campo `id`", names.record);
+    }
+    let form = format!("{}Form", names.record);
+    let form_fields = struct_fields(&records, &form).with_context(|| {
+        format!(
+            "o changeset `{form}` não existe em {records_rel}: a API grava por ele. Declare-o com \
+             `#[derive(Changeset, Deserialize)]` e `#[changeset(for = {})]`",
+            names.record
+        )
+    })?;
+    let body_fields = form_fields.iter().map(to_field).collect::<Result<Vec<_>>>()?;
+    let imports = resource_imports(root, &names, &record_fields)?;
+
+    let mut plan = Plan::default();
+    let dir = format!("src/features/{slice}/api");
+    add_module(
+        &mut plan,
+        root,
+        &format!("{dir}/mod.rs"),
+        "//! API JSON versionada (gerada por `rors generate api`).\n",
+        opts.version,
+    )?;
+    let version_doc = format!("//! Versão `{}` da API.\n", opts.version);
+    add_module(&mut plan, root, &format!("{dir}/{}/mod.rs", opts.version), &version_doc, &names.table)?;
+    let code = module(&names, opts.version, &record_fields, &imports, &slice);
+    plan.create(root, &format!("{dir}/{}/{}.rs", opts.version, names.table), code)?;
+    declare_modules(&mut plan, root, &slice, &["mod api;"])?;
+    plan_policy(&mut plan, root, &names, ExistingPolicy::Reuse)?;
+
+    let test_rel = format!("tests/api_{}_{}.rs", opts.version, names.table);
+    plan.create(root, &test_rel, test(&names, opts, &body_fields, &form_fields))?;
+    Ok(plan)
+}
+
+/// `v1`, `v2`… até `v999`, sem zero à esquerda: vira parte do caminho e do nome do módulo.
+fn check_version(version: &str) -> Result<()> {
+    let digits = version.strip_prefix('v').unwrap_or_default();
+    let valid = !digits.is_empty()
+        && digits.len() <= 3
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit());
+    if !valid {
+        bail!("versão `{version}` inválida: use `v1`, `v2`… (a letra `v` e um número sem zero à esquerda)");
+    }
+    Ok(())
+}
+
+/// Cria o `mod.rs` com `mod <filho>;` ou acrescenta a linha ao existente.
+fn add_module(plan: &mut Plan, root: &Path, rel: &str, doc: &str, child: &str) -> Result<()> {
+    let line = format!("mod {child};");
+    let content = match plan.current(root, rel)? {
+        None => format!("{doc}\n{line}\n"),
+        Some(current) if current.lines().any(|l| l.trim() == line || l.trim() == format!("pub {line}")) => current,
+        Some(current) => append_line(&current, &line, "mod "),
+    };
+    plan.put(root, rel, content);
+    Ok(())
+}
+
+/// Campos `pub nome: Tipo,` do struct `name`, com o `not_blank` de cada um.
+fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
+    let mut lines = content.lines();
+    lines.find(|l| {
+        l.trim_start()
+            .strip_prefix("pub struct ")
+            .and_then(|rest| rest.strip_prefix(name))
+            .is_some_and(|after| after.trim_start().starts_with('{'))
+    })?;
+    let mut fields = Vec::new();
+    let mut not_blank = false;
+    for line in lines {
+        let line = line.trim();
+        if line.starts_with('}') {
+            return Some(fields);
+        }
+        if line.starts_with("#[") {
+            not_blank |= line.starts_with("#[validate(") && line.contains("not_blank");
+            continue;
+        }
+        let Some((field, ty)) = line.strip_prefix("pub ").and_then(|rest| rest.split_once(':')) else {
+            continue;
+        };
+        let ty = ty.trim().trim_end_matches(',').trim();
+        fields.push(RustField { name: field.trim().to_owned(), ty: ty.to_owned(), not_blank });
+        not_blank = false;
+    }
+    None
+}
+
+/// O campo do changeset no formato dos geradores, para o corpo de exemplo do teste.
+fn to_field(field: &RustField) -> Result<Field> {
+    let (ty, nullable) = match field.ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
+        Some(inner) => (inner.trim(), true),
+        None => (field.ty.as_str(), false),
+    };
+    let kind = match ty {
+        "String" => Kind::String,
+        "i32" => Kind::Integer,
+        "i64" => Kind::BigInt,
+        "f64" => Kind::Float,
+        "bool" => Kind::Boolean,
+        "Date" => Kind::Date,
+        "Timestamp" => Kind::DateTime,
+        "Vec<u8>" => Kind::Binary,
+        other => match other.strip_suffix("Id") {
+            Some(target) if target.starts_with(|c: char| c.is_ascii_uppercase()) && field.name.ends_with("_id") => {
+                Kind::References { target: target.to_owned(), table: table_name(target) }
+            }
+            _ => bail!(
+                "o campo `{}: {}` do changeset não tem um tipo que o teste gerado saiba preencher; use os tipos \
+                 dos geradores (String, i32, i64, f64, bool, Date, Timestamp, <Record>Id)",
+                field.name,
+                field.ty
+            ),
+        },
+    };
+    let name = match kind {
+        Kind::References { .. } => field.name.trim_end_matches("_id").to_owned(),
+        _ => field.name.clone(),
+    };
+    Ok(Field { name, kind, nullable, unique: false, index: false })
+}
+
+/// `use` do Resource: `Date` e os `<Outro>Id` de outras fatias (`pub use` no `mod.rs` delas).
+fn resource_imports(root: &Path, names: &Names, fields: &[RustField]) -> Result<Vec<String>> {
+    let mut imports = Vec::new();
+    let types = |f: &RustField| f.ty.trim_start_matches("Option<").trim_end_matches('>').to_owned();
+    if fields.iter().any(|f| types(f) == "Date") {
+        imports.push("use rors::record::Date;".to_owned());
+    }
+    let own = format!("{}Id", names.record);
+    let mut local = vec![names.record.clone(), format!("{}Form", names.record), own.clone(), names.table.clone()];
+    for field in fields {
+        let ty = types(field);
+        let Some(target) = ty.strip_suffix("Id") else { continue };
+        if ty == own || target.is_empty() || !target.starts_with(|c: char| c.is_ascii_uppercase()) {
+            continue;
+        }
+        match find_record(root, target)? {
+            Some(slice) if slice == names.slice => local.push(ty.clone()),
+            Some(slice) => {
+                // o nome vem de uma pasta e vira código: o mesmo critério de `--in`
+                crate::generate::validate_ident("nome de fatia", &slice)?;
+                imports.push(format!("use crate::features::{slice}::{ty};"));
+            }
+            None => {
+                bail!("o tipo `{ty}` do campo `{}` não é de nenhum Record em src/features/*/records.rs", field.name)
+            }
+        }
+    }
+    local.sort();
+    local.dedup();
+    imports.push(format!("use crate::features::{}::records::{{{}}};", names.slice, local.join(", ")));
+    imports.sort();
+    imports.dedup();
+    Ok(imports)
+}
+
+fn resource_name(names: &Names, version: &str) -> String {
+    if version == "v1" {
+        format!("{}Resource", names.record)
+    } else {
+        format!("{}Resource{}", names.record, version.to_uppercase())
+    }
+}
+
+/// `api/<versão>/<tabela>.rs`.
+fn module(names: &Names, version: &str, fields: &[RustField], imports: &[String], slice: &str) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let resource = resource_name(names, version);
+    let policy = policy_fn(names);
+    let struct_fields: String = fields.iter().map(|f| format!("    pub {}: {},\n", f.name, f.ty)).collect();
+    let moves: String = fields.iter().map(|f| format!("            {0}: {var}.{0},\n", f.name)).collect();
+    let (external, internal): (Vec<&String>, Vec<&String>) =
+        imports.iter().partition(|i| !i.starts_with("use crate::"));
+    let external: String = external.iter().map(|i| format!("{i}\n")).collect();
+    let internal: String = internal.iter().map(|i| format!("{i}\n")).collect();
+    format!(
+        r#"//! API JSON `/api/{version}/{path}` de `{record}` (gerada por `rors generate api {record}`).
+//!
+//! Atenção: as leituras são públicas. As escritas chamam `authorize!` com a policy `{policy}` de
+//! `src/features/{slice}/policies.rs`, a mesma das páginas, se houver.
+
+use rors::prelude::*;
+{external}use serde::{{Deserialize, Serialize}};
+
+use crate::features::{slice}::policies::{policy};
+{internal}
+/// `{record}` como a API {version} o mostra: só o que está aqui sai nas respostas, então o Record
+/// pode ganhar colunas sem mudar a API. Tire os campos que não devem sair.
+#[derive(Debug, Serialize, Contract)]
+pub struct {resource} {{
+{struct_fields}}}
+
+impl From<{record}> for {resource} {{
+    fn from({var}: {record}) -> Self {{
+        Self {{
+{moves}        }}
+    }}
+}}
+
+/// `?page=` (a partir de 1) e `?per_page=` (padrão 20, no máximo 100) da lista.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListParams {{
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}}
+
+#[action(GET "/api/{version}/{path}", name = "api.{version}.{table}.index")]
+pub async fn list_{table}_{version}(ctx: Ctx, Query(params): Query<ListParams>) -> Result<Json<Paginated<{resource}>>> {{
+    let page = {record}::query()
+        .order({table}::id.asc())
+        .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
+        .await?;
+    Ok(Json(page.map({resource}::from)))
+}}
+
+#[action(GET "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.show")]
+pub async fn show_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{resource}>> {{
+    Ok(Json({record}::find(id, &ctx.db()).await?.into()))
+}}
+
+#[action(POST "/api/{version}/{path}", name = "api.{version}.{table}.create")]
+pub async fn create_{var}_{version}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{resource}>)> {{
+    authorize!({policy}(&ctx))?;
+    let {var} = {record}::create(form, &ctx.db()).await?;
+    Ok((StatusCode::CREATED, Json({var}.into())))
+}}
+
+#[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
+pub async fn update_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>, Json(form): Json<{record}Form>) -> Result<Json<{resource}>> {{
+    authorize!({policy}(&ctx))?;
+    let db = ctx.db();
+    let mut {var} = {record}::find(id, &db).await?;
+    {var}.update(form, &db).await?;
+    Ok(Json({var}.into()))
+}}
+
+#[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
+pub async fn delete_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+    authorize!({policy}(&ctx))?;
+    let db = ctx.db();
+    {record}::find(id, &db).await?.delete(&db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}}
+"#
+    )
+}
+
+/// `tests/api_<versão>_<tabela>.rs`.
+fn test(names: &Names, opts: &ApiOpts<'_>, fields: &[Field], form: &[RustField]) -> String {
+    let Names { record, table, path, .. } = names;
+    let (version, crate_name) = (opts.version, opts.crate_name);
+    let base = format!("/api/{version}/{path}");
+    let body = super::render::sample_body(fields);
+    let mut out = format!(
+        r#"//! Contrato HTTP de `{base}` (gerado por `rors generate api {record} --version {version}`).
+
+use rors::axum::http::StatusCode;
+use rors::record::DatabaseAdmin;
+use rors::testing::TestApp;
+use serde_json::{{Value, json}};
+
+/// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
+async fn app() -> TestApp {{
+    let app = TestApp::new({crate_name}::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração do banco");
+    admin.migrate().await.expect("as migrations aplicam");
+    app
+}}
+
+/// Corpo válido de exemplo (fictício).
+fn valid() -> Value {{
+    {body}
+}}
+
+#[tokio::test]
+async fn the_{version}_api_lists_{table}_and_answers_404_for_unknown_ids() {{
+    let app = app().await;
+    let page: Value = app.get("{base}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 0);
+    assert_eq!(page["items"], json!([]));
+    app.get("{base}/999").await.assert_status(StatusCode::NOT_FOUND);
+}}
+"#
+    );
+    if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
+        let column = reference.column();
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn the_{version}_api_needs_an_existing_{name}() {{
+    let res = app().await.post_json("{base}", &valid()).await;
+    // 409 no SQLite; 422 no campo `{column}` no PostgreSQL, que informa a coluna
+    assert!(
+        matches!(res.status, StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY),
+        "o `{column}` 999 não existe: {{}}",
+        res.text()
+    );
+}}
+"#,
+            name = reference.name,
+        ));
+    } else {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api() {{
+    let app = app().await;
+    let created: Value = app.post_json("{base}", &valid()).await.assert_status(StatusCode::CREATED).json();
+    let id = created["id"].as_i64().expect("id numérico");
+
+    let shown: Value = app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
+    assert_eq!(shown, created);
+    let page: Value = app.get("{base}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0], created);
+
+    app.patch_json(&format!("{base}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
+    app.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
+}}
+"#
+        ));
+    }
+    if let Some(field) = form.iter().find(|f| f.not_blank && f.ty == "String") {
+        let name = &field.name;
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn blank_{name}_is_a_422_with_the_field_error() {{
+    let mut body = valid();
+    body["{name}"] = json!(" ");
+    let res = app().await.post_json("{base}", &body).await;
+    let res = res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"));
+    let body: Value = res.json();
+    assert!(body["errors"]["{name}"].is_array(), "{{body}}");
+}}
+"#
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn struct_fields_follow_the_struct_and_its_validations() {
+        let content = "pub struct ProductForm {\n    #[validate(not_blank, length(max = 255))]\n    pub name: String,\n    \
+                       #[serde(default)]\n    pub notes: Option<String>,\n}\n\npub struct ProductFormExtra {\n    pub x: i32,\n}\n";
+        let fields = struct_fields(content, "ProductForm").unwrap();
+        assert_eq!(
+            fields,
+            [
+                RustField { name: "name".into(), ty: "String".into(), not_blank: true },
+                RustField { name: "notes".into(), ty: "Option<String>".into(), not_blank: false },
+            ]
+        );
+        assert!(struct_fields(content, "Product").is_none(), "prefixo não basta");
+        assert!(
+            struct_fields("pub struct ProductForm {\n    pub name: String,\n", "ProductForm").is_none(),
+            "sem `}}`"
+        );
+    }
+
+    #[test]
+    fn rust_types_map_back_to_generator_fields() {
+        let field = |name: &str, ty: &str| to_field(&RustField { name: name.into(), ty: ty.into(), not_blank: false });
+        let reference = field("category_id", "CategoryId").unwrap();
+        assert_eq!(reference.name, "category");
+        assert_eq!(reference.kind, Kind::References { target: "Category".into(), table: "categories".into() });
+        assert!(field("seen_at", "Option<Timestamp>").unwrap().nullable);
+        assert_eq!(field("born_on", "Date").unwrap().kind, Kind::Date);
+        assert!(field("owner", "UserId").is_err(), "referência sem `_id` no nome");
+        assert!(field("tags", "Vec<String>").is_err());
+    }
+}

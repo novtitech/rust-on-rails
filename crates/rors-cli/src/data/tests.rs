@@ -1048,3 +1048,127 @@ fn scaffold_with_a_required_reference_tests_the_refusal() {
     let form = read(root, "web/src/components/products/ProductForm.tsx");
     assert!(form.contains("category_id: 0,") && form.contains("step=\"1\""), "{form}");
 }
+
+// -------------------------------------------------------------------------------------------
+// generate api
+// -------------------------------------------------------------------------------------------
+
+fn api_opts<'a>(record: &'a str, version: &'a str) -> ApiOpts<'a> {
+    ApiOpts { record, version, crate_name: "loja" }
+}
+
+#[test]
+fn api_wraps_an_existing_record_in_a_versioned_resource() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "price:integer", "born_on:date:null"]);
+    model(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let changes = api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    for rel in [
+        "src/features/products/api/mod.rs",
+        "src/features/products/api/v1/mod.rs",
+        "src/features/products/api/v1/products.rs",
+        "src/features/products/policies.rs",
+        "tests/api_v1_products.rs",
+    ] {
+        assert!(changes.iter().any(|c| c.path == Path::new(rel)), "falta {rel}");
+    }
+    assert!(read(root, "src/features/products/api/mod.rs").ends_with("\nmod v1;\n"));
+    assert!(read(root, "src/features/products/api/v1/mod.rs").ends_with("\nmod products;\n"));
+    let module = read(root, "src/features/products/mod.rs");
+    assert!(module.contains("mod api;") && module.contains("mod policies;"), "{module}");
+
+    let code = read(root, "src/features/products/api/v1/products.rs");
+    for expected in [
+        "use rors::record::Date;",
+        "use crate::features::products::policies::manage_product;",
+        "use crate::features::products::records::{Product, ProductForm, ProductId, products};",
+        "#[derive(Debug, Serialize, Contract)]\npub struct ProductResource {\n    pub id: ProductId,\n    pub name: String,\n    pub price: i32,\n    pub born_on: Option<Date>,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}",
+        "            born_on: product.born_on,\n",
+        "Ok(Json(page.map(ProductResource::from)))",
+    ] {
+        assert!(code.contains(expected), "falta {expected}:\n{code}");
+    }
+    for (route, writes) in [
+        ("GET \"/api/v1/products\", name = \"api.v1.products.index\"", false),
+        ("GET \"/api/v1/products/{id}\", name = \"api.v1.products.show\"", false),
+        ("POST \"/api/v1/products\", name = \"api.v1.products.create\"", true),
+        ("PATCH \"/api/v1/products/{id}\", name = \"api.v1.products.update\"", true),
+        ("DELETE \"/api/v1/products/{id}\", name = \"api.v1.products.delete\"", true),
+    ] {
+        let start = code.find(route).unwrap_or_else(|| panic!("falta {route}:\n{code}"));
+        let body = code.get(start..).unwrap().split("\n}\n").next().unwrap();
+        assert_eq!(body.contains("authorize!(manage_product(&ctx))?;"), writes, "{body}");
+    }
+    let policies = read(root, "src/features/products/policies.rs");
+    assert!(policies.contains("pub fn manage_product(ctx: &Ctx) -> Decision {"), "{policies}");
+
+    let test = read(root, "tests/api_v1_products.rs");
+    assert!(test.contains("async fn products_are_created_read_updated_and_deleted_through_the_v1_api()"), "{test}");
+    assert!(test.contains("json!({ \"name\": \"Exemplo\", \"price\": 1, \"born_on\": \"2026-01-15\" })"), "{test}");
+    assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"), "{test}");
+}
+
+#[test]
+fn api_reuses_the_slice_policy_and_adds_versions_side_by_side() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let before = read(root, "src/features/products/policies.rs");
+    let changes = api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    assert!(!changes.iter().any(|c| c.path == Path::new("src/features/products/policies.rs")), "policy reaproveitada");
+    assert_eq!(read(root, "src/features/products/policies.rs"), before);
+
+    api(root, &api_opts("Product", "v2")).unwrap().apply(root, false).unwrap();
+    assert!(read(root, "src/features/products/api/mod.rs").ends_with("\nmod v1;\nmod v2;\n"));
+    let v2 = read(root, "src/features/products/api/v2/products.rs");
+    assert!(v2.contains("pub struct ProductResourceV2 {") && v2.contains("name = \"api.v2.products.index\""));
+    assert!(v2.contains("pub async fn list_products_v2("), "{v2}");
+
+    let message = err(api(root, &api_opts("Product", "v2")));
+    assert!(message.contains("src/features/products/api/v2/products.rs já existe"), "{message}");
+}
+
+#[test]
+fn api_mistakes_are_explained_before_writing() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let message = err(api(root, &api_opts("Product", "v1")));
+    assert!(message.contains("o Record `Product` não existe") && message.contains("rors generate model Product"));
+    model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    for version in ["1", "v0", "v01", "v1000", "v1a", "../v1"] {
+        assert!(err(api(root, &api_opts("Product", version))).contains("inválida"), "{version}");
+    }
+
+    // Record escrito à mão, sem changeset ou com um tipo que o teste não sabe preencher
+    let records = "src/features/products/records.rs";
+    let original = read(root, records);
+    let without_form = original.split("/// Dados aceitos").next().unwrap().to_owned();
+    fs::write(root.join(records), &without_form).unwrap();
+    let message = err(api(root, &api_opts("Product", "v1")));
+    assert!(message.contains("o changeset `ProductForm` não existe"), "{message}");
+    fs::write(
+        root.join(records),
+        original.replace("    pub name: String,\n}", "    pub name: String,\n    pub tags: Vec<String>,\n}"),
+    )
+    .unwrap();
+    let message = err(api(root, &api_opts("Product", "v1")));
+    assert!(message.contains("`tags: Vec<String>`"), "{message}");
+    assert!(!root.join("src/features/products/api").exists(), "nada foi escrito");
+}
+
+#[test]
+fn api_imports_ids_of_other_slices_and_tests_the_missing_reference() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let fields = args(&["title:string", "category:references"]);
+    model(root, &opts("Item", &fields, None), NOW + 1).unwrap().apply(root, false).unwrap();
+    api(root, &api_opts("Item", "v1")).unwrap().apply(root, false).unwrap();
+    let code = read(root, "src/features/items/api/v1/items.rs");
+    assert!(code.contains("use crate::features::categories::CategoryId;"), "{code}");
+    assert!(code.contains("    pub category_id: CategoryId,\n"), "{code}");
+    let test = read(root, "tests/api_v1_items.rs");
+    assert!(test.contains("async fn the_v1_api_needs_an_existing_category()"), "{test}");
+    assert!(!test.contains("are_created_read_updated_and_deleted"), "{test}");
+}

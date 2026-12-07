@@ -206,17 +206,18 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack) e de autenticação (`auth`, sem `name`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) e de autenticação (`auth`, sem `name`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "auth"] },
+                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "api", "auth"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`)" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
+                    "version": { "type": "string", "description": "Só em `api`: versão no caminho, como `v1` (padrão)" },
                     "apply": { "type": "boolean", "default": false }
                 },
                 "required": ["kind"],
@@ -580,6 +581,15 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             auth.plan
         }
         "migration" => data::migration(root, args.required_str("name")?, &fields, now)?,
+        "api" => {
+            if !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`api` usa o Record existente: não aceita `fields` nem `slice`"));
+            }
+            let version = args.optional_str("version")?.unwrap_or("v1");
+            let krate = generate::crate_name(root)?;
+            warnings.push(data::API_WARNING.to_owned());
+            data::api(root, &data::ApiOpts { record: args.required_str("name")?, version, crate_name: &krate })?
+        }
         "model" | "resource" | "scaffold" => {
             let name = args.required_str("name")?;
             let krate = generate::crate_name(root)?;
@@ -598,7 +608,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold ou auth"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api ou auth"
             )));
         }
     };
@@ -926,6 +936,32 @@ mod tests {
         assert!(changes.iter().any(|c| c["path"] == "src/features/products/policies.rs"), "{sim}");
         assert!(sim["warnings"][0].as_str().unwrap().contains("policy"), "{sim}");
         assert!(!dir.path().join("src/features/products").exists(), "nada gravado");
+    }
+
+    #[test]
+    fn generate_api_simulates_the_versioned_module_for_an_existing_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = crate::generate::NewProject {
+            name: "loja",
+            preset: "api",
+            rors_dep: crate::generate::rors_dependency(None, crate::generate::Database::Sqlite),
+            rors_dev_dep: crate::generate::rors_dev_dependency(None, crate::generate::Database::Sqlite),
+            database: crate::generate::Database::Sqlite,
+        };
+        crate::generate::new_project(dir.path(), &opts).unwrap();
+        let fields = vec!["name:string".to_owned()];
+        let model = crate::data::DataOpts { record: "Product", fields: &fields, slice: None, crate_name: "loja" };
+        crate::data::model(dir.path(), &model, 1_796_558_400).unwrap().apply(dir.path(), false).unwrap();
+
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let sim = call(&read, "generate", &json!({ "kind": "api", "name": "Product", "version": "v2" })).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        let module = changes.iter().find(|c| c["path"] == "src/features/products/api/v2/products.rs").expect("módulo");
+        assert!(module["content"].as_str().is_some_and(|t| t.contains("pub struct ProductResourceV2 {")), "{module}");
+        assert!(!dir.path().join("src/features/products/api").exists(), "nada gravado");
+        let err =
+            call(&read, "generate", &json!({ "kind": "api", "name": "Product", "fields": ["x:string"] })).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008");
     }
 
     #[test]

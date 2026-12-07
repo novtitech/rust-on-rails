@@ -58,7 +58,7 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     }
     plan.put(root, &actions_rel, content);
 
-    plan_policy(&mut plan, root, &names)?;
+    plan_policy(&mut plan, root, &names, ExistingPolicy::Refuse)?;
     declare_modules(&mut plan, root, &names.slice, &["mod actions;"])?;
 
     let dir = format!("web/src/pages/{}", names.table);
@@ -72,14 +72,26 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     Ok(plan)
 }
 
+/// O que fazer quando a fatia já tem a policy `manage_<record>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExistingPolicy {
+    /// O scaffold gera as actions de escrita: uma policy com o mesmo nome é conflito.
+    Refuse,
+    /// A API aplica a mesma regra das páginas: reaproveita a policy que já existe.
+    Reuse,
+}
+
 /// Cria ou estende `policies.rs` com `manage_<record>` e declara `mod policies;` na fatia.
-fn plan_policy(plan: &mut Plan, root: &Path, names: &Names) -> Result<()> {
+pub(super) fn plan_policy(plan: &mut Plan, root: &Path, names: &Names, existing: ExistingPolicy) -> Result<()> {
     let policies_rel = format!("src/features/{}/policies.rs", names.slice);
     let current = plan.current(root, &policies_rel)?;
     if current.as_deref().is_some_and(|c| c.contains(&format!("fn {}(", policy_fn(names)))) {
-        bail!("a função `{}` já existe em {policies_rel}", policy_fn(names));
+        if existing == ExistingPolicy::Refuse {
+            bail!("a função `{}` já existe em {policies_rel}", policy_fn(names));
+        }
+    } else {
+        plan.put(root, &policies_rel, add_policy(current.as_deref(), &policy(names)));
     }
-    plan.put(root, &policies_rel, add_policy(current.as_deref(), &policy(names)));
     declare_modules(plan, root, &names.slice, &["mod policies;"])
 }
 
@@ -133,7 +145,7 @@ fn add_policy(current: Option<&str>, policy: &str) -> String {
 }
 
 /// Acrescenta `mod x;` ao `mod.rs` da fatia, se ainda não estiver lá (público ou não).
-fn declare_modules(plan: &mut Plan, root: &Path, slice: &str, lines: &[&str]) -> Result<()> {
+pub(super) fn declare_modules(plan: &mut Plan, root: &Path, slice: &str, lines: &[&str]) -> Result<()> {
     let mod_rel = format!("src/features/{slice}/mod.rs");
     let mut module = plan.current(root, &mod_rel)?.unwrap_or_default();
     for line in lines {
@@ -191,7 +203,7 @@ fn new_props(names: &Names) -> String {
     format!("New{}Props", names.record)
 }
 
-fn policy_fn(names: &Names) -> String {
+pub(super) fn policy_fn(names: &Names) -> String {
     format!("manage_{}", names.var)
 }
 

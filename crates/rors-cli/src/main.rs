@@ -198,6 +198,20 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// API JSON versionada (`/api/v1/...`) sobre um Record existente, com Resource próprio, policy e teste
+    Api {
+        /// Nome do Record existente em CamelCase, como Product
+        name: String,
+        /// Versão no caminho e no nome das rotas
+        #[arg(long, default_value = "v1")]
+        version: String,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Autenticação: fatia `accounts` (cadastro, login, logout, troca de senha) com sessões no banco
     Auth {
         /// Mostra o que seria criado ou alterado, sem escrever
@@ -835,6 +849,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
             let plan = data::resource(&root, &opts, now_secs())?;
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[PUBLIC_ROUTES_WARNING]);
+        }
+        GenerateCmd::Api { name, version, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let plan = data::api(&root, &data::ApiOpts { record: &name, version: &version, crate_name: &krate })?;
+            let next = "rors verify (e escreva a policy em policies.rs antes de publicar)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::API_WARNING]);
         }
         GenerateCmd::Auth { dry_run, json } => {
             let krate = generate::crate_name(&root)?;

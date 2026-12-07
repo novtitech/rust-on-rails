@@ -14,6 +14,7 @@ rors generate resource Product name:string:uniq price_cents:integer category:ref
 Pela ferramenta MCP `generate`, a simulação é o padrão (`{"kind": "resource", "name": "Product", "fields": [...]}`) e devolve o conteúdo de cada arquivo. Gravar exige `apply: true` e o perfil `develop`.
 
 - `scaffold` (preset `fullstack`): o mesmo do `resource`, com as 7 actions REST, as páginas `Index`, `Show`, `New` e `Edit` em `web/src/pages/<tabela>/`, o formulário em `web/src/components/<tabela>/`, a policy `manage_<record>` em `policies.rs` e o teste HTTP. Depois de gravar, rode `rors db migrate` e `rors contracts`.
+- `api` (Record existente): `api/<versão>/<tabela>.rs` na fatia, com o `<Record>Resource` (tire os campos internos), as 5 actions em `/api/v1/<tabela>`, a policy da fatia e o teste HTTP.
 - `resource`: migration, Record, changeset, as 5 actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP.
 - `model`: só migration, Record, changeset e teste de persistência (sem rotas).
 - `migration`: só a migration (veja a skill `rors-migration`).
