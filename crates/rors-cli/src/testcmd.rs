@@ -1,0 +1,285 @@
+//! `rors test`: os testes do projeto, de uma fatia ou de tudo, com `--watch` e `--json`
+//! (ADR 0052).
+//!
+//! Sem `--slice`, roda `cargo test` e, se `web/package.json` tiver o script `test`, o `npm test`.
+//! Com `--slice <fatia>`, roda os testes unitários de `features::<fatia>::` e os testes de
+//! integração `tests/<fatia>.rs` e `tests/<fatia>_*.rs`.
+
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Instant;
+
+use anyhow::{Result, bail};
+use serde::Serialize;
+
+use crate::generate::validate_ident;
+
+/// Um comando de teste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Run {
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    /// Pasta relativa à raiz do projeto.
+    pub dir: String,
+}
+
+/// Opções de `rors test`.
+#[derive(Debug, Default)]
+pub(crate) struct Options {
+    pub slice: Option<String>,
+    /// Filtro de nome repassado ao `cargo test`.
+    pub filter: Option<String>,
+    pub watch: bool,
+    pub json: bool,
+    pub no_web: bool,
+}
+
+/// Os comandos que `opts` pede, sem executá-los.
+pub(crate) fn plan(root: &Path, opts: &Options) -> Result<Vec<Run>> {
+    let cargo = |name: &str, args: Vec<String>| Run {
+        name: name.to_owned(),
+        program: "cargo".to_owned(),
+        args,
+        dir: ".".to_owned(),
+    };
+    let mut runs = Vec::new();
+    match &opts.slice {
+        None => {
+            let mut args = vec!["test".to_owned()];
+            args.extend(opts.filter.clone());
+            runs.push(cargo("rust", args));
+            if !opts.no_web && has_web_tests(root) {
+                let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+                runs.push(Run {
+                    name: "web".to_owned(),
+                    program: npm.to_owned(),
+                    args: vec!["test".to_owned()],
+                    dir: "web".to_owned(),
+                });
+            }
+        }
+        Some(slice) => {
+            validate_ident("nome de fatia", slice)?;
+            if !root.join("src/features").join(slice).join("mod.rs").is_file() {
+                bail!("a fatia `{slice}` não existe (src/features/{slice}/mod.rs)");
+            }
+            let unit = opts
+                .filter
+                .as_ref()
+                .map_or_else(|| format!("features::{slice}::"), |filter| format!("features::{slice}::{filter}"));
+            runs.push(cargo("unit", vec!["test".into(), "--lib".into(), unit]));
+            let files = integration_tests(root, slice);
+            if !files.is_empty() {
+                let mut args = vec!["test".to_owned()];
+                for file in &files {
+                    args.push("--test".to_owned());
+                    args.push(file.clone());
+                }
+                args.extend(opts.filter.clone());
+                runs.push(cargo("integration", args));
+            }
+        }
+    }
+    Ok(runs)
+}
+
+/// `tests/<fatia>.rs` e `tests/<fatia>_*.rs`, em ordem.
+fn integration_tests(root: &Path, slice: &str) -> Vec<String> {
+    let prefix = format!("{slice}_");
+    let mut found: Vec<String> = std::fs::read_dir(root.join("tests"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "rs") || !path.is_file() {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?.to_owned();
+            (stem == slice || stem.starts_with(&prefix)).then_some(stem)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// `web/package.json` com o script `test`.
+fn has_web_tests(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("web/package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|pkg| pkg.get("scripts").and_then(|s| s.get("test")).is_some())
+}
+
+#[derive(Debug, Serialize)]
+struct StepJson {
+    name: String,
+    command: String,
+    status: &'static str,
+    seconds: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReportJson {
+    tool: &'static str,
+    status: &'static str,
+    steps: Vec<StepJson>,
+}
+
+/// Pastas observadas além das do `rors server`.
+const WATCHED: [&str; 1] = ["tests"];
+
+/// Roda o plano uma vez; com `--watch`, de novo a cada mudança.
+pub(crate) fn run(root: &Path, opts: &Options) -> Result<ExitCode> {
+    let runs = plan(root, opts)?;
+    if !opts.watch {
+        return execute(root, &runs, opts.json);
+    }
+    let mut snapshot = crate::devserver::scan_with(root, &WATCHED);
+    loop {
+        // O resultado de cada rodada já foi mostrado; o modo watch só para no Ctrl-C.
+        let _ = execute(root, &runs, false)?;
+        println!("\n  ◷ esperando mudanças em src/, tests/ e config/ (Ctrl-C para sair)");
+        let (path, next) = crate::devserver::wait_for_change(root, &snapshot, &WATCHED);
+        snapshot = next;
+        println!("\n  ✎ {} → rodando os testes de novo\n", path.display());
+    }
+}
+
+fn execute(root: &Path, runs: &[Run], json: bool) -> Result<ExitCode> {
+    let mut steps = Vec::new();
+    for run in runs {
+        let command = format!("{} {}", run.program, run.args.join(" "));
+        let mut cmd = Command::new(&run.program);
+        cmd.current_dir(root.join(&run.dir)).args(&run.args);
+        if !json {
+            println!("  ▸ {} ({command})", run.name);
+        }
+        let start = Instant::now();
+        let (ok, output) = if json {
+            cmd.stdin(Stdio::null());
+            match crate::process::output_with_timeout(cmd, TIMEOUT) {
+                Ok(Some(out)) => {
+                    let text =
+                        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                    (out.status.success(), Some(tail(&text, 80)))
+                }
+                Ok(None) => (false, Some(format!("passou de {} min e foi interrompido", TIMEOUT.as_secs() / 60))),
+                Err(e) => (false, Some(format!("não executou: {e}"))),
+            }
+        } else {
+            match cmd.status() {
+                Ok(status) => (status.success(), None),
+                Err(e) => (false, Some(format!("não executou: {e}"))),
+            }
+        };
+        let seconds = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        if !json {
+            match (&output, ok) {
+                (_, true) => println!("  ✔ {} em {seconds}s", run.name),
+                (Some(reason), false) => println!("  ✗ {}: {reason}", run.name),
+                (None, false) => println!("  ✗ {} falhou", run.name),
+            }
+        }
+        steps.push(StepJson {
+            name: run.name.clone(),
+            command,
+            status: if ok { "passed" } else { "failed" },
+            seconds,
+            output: if ok { None } else { output },
+        });
+    }
+    let failed = steps.iter().any(|s| s.status == "failed");
+    if json {
+        let report = ReportJson { tool: "test", status: if failed { "failed" } else { "passed" }, steps };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+/// Prazo de cada comando no modo `--json` (agentes e CI): um teste travado não prende quem chamou.
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+fn tail(text: &str, lines: usize) -> String {
+    let total = text.lines().count();
+    text.lines().skip(total.saturating_sub(lines)).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("src/features/orders")).unwrap();
+        std::fs::write(root.join("src/features/orders/mod.rs"), "").unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        for file in ["orders.rs", "orders_api.rs", "ordersx.rs", "accounts.rs", "orders_notes.txt"] {
+            std::fs::write(root.join("tests").join(file), "").unwrap();
+        }
+        tmp
+    }
+
+    fn args(runs: &[Run]) -> Vec<String> {
+        runs.iter().map(|r| format!("{} [{}] {}", r.name, r.dir, r.args.join(" "))).collect()
+    }
+
+    #[test]
+    fn everything_runs_cargo_test_and_the_web_script_when_there_is_one() {
+        let tmp = project();
+        let root = tmp.path();
+        assert_eq!(args(&plan(root, &Options::default()).unwrap()), ["rust [.] test"]);
+
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/package.json"), r#"{"scripts":{"typecheck":"tsc"}}"#).unwrap();
+        assert_eq!(plan(root, &Options::default()).unwrap().len(), 1, "sem script `test`, sem web");
+
+        std::fs::write(root.join("web/package.json"), r#"{"scripts":{"test":"vitest run"}}"#).unwrap();
+        let opts = Options { filter: Some("checkout".into()), ..Options::default() };
+        let runs = plan(root, &opts).unwrap();
+        assert_eq!(args(&runs), ["rust [.] test checkout", "web [web] test"]);
+        let no_web = Options { no_web: true, ..Options::default() };
+        assert_eq!(plan(root, &no_web).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_slice_runs_its_unit_tests_and_its_integration_files() {
+        let tmp = project();
+        let opts = Options { slice: Some("orders".into()), ..Options::default() };
+        assert_eq!(
+            args(&plan(tmp.path(), &opts).unwrap()),
+            ["unit [.] test --lib features::orders::", "integration [.] test --test orders --test orders_api"]
+        );
+        let opts = Options { slice: Some("orders".into()), filter: Some("cancel".into()), ..Options::default() };
+        assert_eq!(
+            args(&plan(tmp.path(), &opts).unwrap()),
+            [
+                "unit [.] test --lib features::orders::cancel",
+                "integration [.] test --test orders --test orders_api cancel"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slice_without_integration_files_runs_only_the_unit_tests() {
+        let tmp = project();
+        std::fs::create_dir_all(tmp.path().join("src/features/billing")).unwrap();
+        std::fs::write(tmp.path().join("src/features/billing/mod.rs"), "").unwrap();
+        let opts = Options { slice: Some("billing".into()), ..Options::default() };
+        assert_eq!(args(&plan(tmp.path(), &opts).unwrap()), ["unit [.] test --lib features::billing::"]);
+    }
+
+    #[test]
+    fn unknown_or_invalid_slices_are_refused() {
+        let tmp = project();
+        let err = |slice: &str| {
+            plan(tmp.path(), &Options { slice: Some(slice.into()), ..Options::default() }).unwrap_err().to_string()
+        };
+        assert!(err("billing").contains("não existe"));
+        assert!(err("../x").contains("inválido"));
+    }
+}

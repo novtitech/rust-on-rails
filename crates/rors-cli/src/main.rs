@@ -11,6 +11,7 @@ mod process;
 mod release;
 mod skills;
 mod templates;
+mod testcmd;
 mod verify;
 
 use std::path::{Path, PathBuf};
@@ -63,6 +64,23 @@ enum Cmd {
         /// Só sobe a aplicação (`cargo run -- serve`), sem recompilar ao salvar
         #[arg(long)]
         no_watch: bool,
+    },
+    /// Testes do projeto (Rust e, se `web/package.json` tiver o script `test`, o frontend)
+    Test {
+        /// Só os testes de uma fatia: `features::<fatia>::` e `tests/<fatia>.rs`, `tests/<fatia>_*.rs`
+        #[arg(long)]
+        slice: Option<String>,
+        /// Filtro de nome repassado ao `cargo test`
+        filter: Option<String>,
+        /// Roda de novo a cada mudança em src/, tests/ e config/
+        #[arg(long)]
+        watch: bool,
+        /// Não roda os testes de web/
+        #[arg(long)]
+        no_web: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long, conflicts_with = "watch")]
+        json: bool,
     },
     /// Lista as rotas da aplicação
     Routes {
@@ -454,6 +472,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             push_opt(&mut args, "--port", port.map(|p| p.to_string()));
             push_opt(&mut args, "--env", env);
             cargo_run(&root, &args, false)
+        }
+        Cmd::Test { slice, filter, watch, no_web, json } => {
+            testcmd::run(&project_root()?, &testcmd::Options { slice, filter, watch, json, no_web })
         }
         Cmd::Contracts { check, json, env } => {
             let root = project_root()?;

@@ -314,7 +314,8 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 
 | Objetivo | Comando |
 |----------|---------|
-| Subir o servidor | `rors server` |
+| Subir o servidor | `rors server` (recompila ao salvar; a porta fica aberta nos reinícios) |
+| Rodar os testes | `rors test` (tudo), `rors test --slice <fatia>` (só a fatia), `rors test <filtro>`, `--watch` para repetir ao salvar e `--json` para resultado estruturado |
 | Listar rotas | `rors routes` (`--json` para máquinas) |
 | Depurar o app rodando (dev) | Painel `http://localhost:3000/_rors` (só do loopback, só em `development` e `test`); em JSON: `/_rors/api/requests` (requisições recentes), `/_rors/api/routes`, `/_rors/api/jobs`, `/_rors/api/migrations`; e-mails enviados em desenvolvimento: `/_rors/mail` (JSON em `/_rors/api/mail`) |
 | Ver configuração efetiva e origem | `rors config show [chave] --origin` |

@@ -72,7 +72,7 @@ pub(crate) fn run(opts: &Options) -> Result<ExitCode> {
             break binary;
         }
         println!("  ✗ a compilação falhou; corrija e salve para tentar de novo");
-        let (path, _) = wait_for_change(&opts.root, &scan(&opts.root));
+        let (path, _) = wait_for_change(&opts.root, &scan(&opts.root), &[]);
         println!("  ✎ {} → recompilando", path.display());
     };
 
@@ -237,8 +237,13 @@ fn stop(child: &mut Child) {
 pub(crate) type Snapshot = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
 
 pub(crate) fn scan(root: &Path) -> Snapshot {
+    scan_with(root, &[])
+}
+
+/// Como [`scan`], com mais pastas (o `rors test --watch` observa também `tests/`).
+pub(crate) fn scan_with(root: &Path, extra: &[&str]) -> Snapshot {
     let mut files = Snapshot::new();
-    let mut pending: Vec<PathBuf> = WATCHED_DIRS.iter().map(|d| root.join(d)).collect();
+    let mut pending: Vec<PathBuf> = WATCHED_DIRS.iter().chain(extra).map(|d| root.join(d)).collect();
     for file in WATCHED_FILES {
         add(&mut files, root, &root.join(file));
     }
@@ -279,22 +284,22 @@ pub(crate) fn changed(before: &Snapshot, after: &Snapshot) -> Option<PathBuf> {
 }
 
 /// Espera uma mudança e que os arquivos parem de mudar (um editor grava em etapas).
-fn wait_for_change(root: &Path, snapshot: &Snapshot) -> (PathBuf, Snapshot) {
+pub(crate) fn wait_for_change(root: &Path, snapshot: &Snapshot, extra: &[&str]) -> (PathBuf, Snapshot) {
     let mut current = snapshot.clone();
     loop {
         thread::sleep(POLL);
-        let next = scan(root);
+        let next = scan_with(root, extra);
         if let Some(path) = changed(&current, &next) {
-            return (path, settle(root, next));
+            return (path, settle(root, next, extra));
         }
         current = next;
     }
 }
 
-fn settle(root: &Path, mut last: Snapshot) -> Snapshot {
+fn settle(root: &Path, mut last: Snapshot, extra: &[&str]) -> Snapshot {
     loop {
         thread::sleep(SETTLE);
-        let next = scan(root);
+        let next = scan_with(root, extra);
         if changed(&last, &next).is_none() {
             return next;
         }
@@ -323,7 +328,7 @@ fn wait_for_change_or_exit(
         }
         let next = scan(root);
         if let Some(path) = changed(&current, &next) {
-            return (Some(path), settle(root, next));
+            return (Some(path), settle(root, next, &[]));
         }
         current = next;
     }

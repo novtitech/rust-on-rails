@@ -7,7 +7,7 @@ description: Investiga e corrige um teste falhando ou um bug num projeto Rust on
 
 ## 1. Reproduza
 
-- Teste falhando: rode só ele (`cargo test nome_do_teste`) e leia a mensagem inteira.
+- Teste falhando: rode só ele (`rors test nome_do_teste`, ou `rors test --slice <fatia>` para a fatia inteira) e leia a mensagem inteira.
 - Bug relatado: escreva primeiro um teste que falha pelo mesmo motivo (em `tests/` com `rors::testing::TestApp` para comportamento HTTP, ou unitário em `domain.rs`). Sem reprodução, não há correção.
 
 ## 2. Leia o código do erro
