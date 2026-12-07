@@ -50,7 +50,9 @@ pub struct ProductForm {
     #[validate(not_blank, length(max = 255))]
     pub slug: String,
     pub description: String,
+    #[validate(range(min = 0))]
     pub price_cents: i32,
+    #[validate(range(min = 0))]
     pub stock: i32,
     pub active: bool,
 }

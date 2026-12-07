@@ -45,6 +45,12 @@ export const routes = {
     sign_up: (query?: Query): Route => ({ url: url(`/registration`, query), method: "post" }),
     sign_up_page: (query?: Query): Route => ({ url: url(`/registration/new`, query), method: "get" }),
   },
+  cart: {
+    add: (query?: Query): Route => ({ url: url(`/cart/items`, query), method: "post" }),
+    remove: (params: { "id": string | number }, query?: Query): Route => ({ url: url(`/cart/items/${param(params["id"])}`, query), method: "delete" }),
+    show: (query?: Query): Route => ({ url: url(`/cart`, query), method: "get" }),
+    update: (params: { "id": string | number }, query?: Query): Route => ({ url: url(`/cart/items/${param(params["id"])}`, query), method: "patch" }),
+  },
   categories: {
     create: (query?: Query): Route => ({ url: url(`/categories`, query), method: "post" }),
     delete: (params: { "id": string | number }, query?: Query): Route => ({ url: url(`/categories/${param(params["id"])}`, query), method: "delete" }),
@@ -56,6 +62,11 @@ export const routes = {
   },
   home: {
     index: (query?: Query): Route => ({ url: url(`/`, query), method: "get" }),
+  },
+  orders: {
+    create: (query?: Query): Route => ({ url: url(`/orders`, query), method: "post" }),
+    index: (query?: Query): Route => ({ url: url(`/orders`, query), method: "get" }),
+    show: (params: { "id": string | number }, query?: Query): Route => ({ url: url(`/orders/${param(params["id"])}`, query), method: "get" }),
   },
   products: {
     create: (query?: Query): Route => ({ url: url(`/products`, query), method: "post" }),

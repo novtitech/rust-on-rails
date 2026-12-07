@@ -11,3 +11,6 @@ mod m20261207215001_create_rors_jobs;
 mod m20261207215003_create_categories;
 mod m20261207215006_create_products;
 mod m20261207215023_add_admin_to_users;
+mod m20261207220304_create_cart_items;
+mod m20261207220307_create_orders;
+mod m20261207220308_create_order_items;

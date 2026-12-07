@@ -1,10 +1,38 @@
 // GERADO por `db migrate` a partir do banco (postgres). Não edite: rode `rors db schema`.
 // Lido por `sql!` na compilação; incluído como módulo, define `SCHEMA` (ADR 0008).
 rors::schema! {
+    cart_items {
+        id -> BigInt [primary_key],
+        user_id -> BigInt [references users(id)],
+        product_id -> BigInt [references products(id)],
+        quantity -> Integer,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+
     categories {
         id -> BigInt [primary_key],
         name -> Varchar(255),
         slug -> Varchar(255) [unique],
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+
+    order_items {
+        id -> BigInt [primary_key],
+        order_id -> BigInt [references orders(id)],
+        product_id -> BigInt [references products(id)],
+        quantity -> Integer,
+        unit_price_cents -> Integer,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+
+    orders {
+        id -> BigInt [primary_key],
+        user_id -> BigInt [references users(id)],
+        status -> Varchar(255),
+        total_cents -> Integer,
         created_at -> Timestamp,
         updated_at -> Timestamp,
     }

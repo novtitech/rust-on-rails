@@ -1,0 +1,8 @@
+# Fronteiras da fatia `orders` (docs/02 §2.4), conferidas por `rors check boundaries`.
+[slice]
+name = "orders"
+level = 1
+# Fatias que esta pode usar. Sem a chave, qualquer uma (sempre pela API pública delas).
+# depends_on = ["catalog"]
+# Nomes do `mod.rs` que outras fatias podem usar. Sem a chave, tudo o que o `mod.rs` expõe.
+# public = ["Product"]

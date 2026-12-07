@@ -1,0 +1,73 @@
+# Gerado por `rors generate systemd` (RoRs 0.4.0). O arquivo é do projeto: edite à vontade.
+#
+# Instalação no servidor (como root), uma vez. `deploy` é o usuário do SSH do `rors deploy onprem`:
+#   useradd --system --home-dir /srv/ecommerce --shell /usr/sbin/nologin ecommerce
+#   install -d -o deploy -g deploy -m 0755 /srv/ecommerce /srv/ecommerce/releases
+#   install -d -o root -g root -m 0750 /etc/ecommerce
+#   install -o root -g root -m 0600 /dev/null /etc/ecommerce/env   # RORS__DATABASE__URL=… e outros segredos
+#   cp deploy/systemd/*.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable ecommerce.service              # e ecommerce-worker.service, se o app tem jobs
+#   # sudo só para o deploy (visudo -f /etc/sudoers.d/ecommerce), numa linha:
+#   deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start ecommerce-migrate.service, /usr/bin/systemctl restart ecommerce.service, /usr/bin/systemctl restart ecommerce-worker.service
+#
+# Atenção: quem tem o SSH de `deploy` envia o código que roda como ecommerce, então tem acesso aos
+# segredos de /etc/ecommerce/env e ao banco. Use uma chave só para o deploy (com `from=` no
+# authorized_keys) e guarde-a como guardaria esses segredos.
+#
+# Cada release fica em /srv/ecommerce/releases/<id>. O deploy aponta /srv/ecommerce/next para ela, roda
+# ecommerce-migrate.service e troca o link /srv/ecommerce/current.
+#
+# Dados graváveis (como um banco SQLite) ficam em /var/lib/ecommerce (StateDirectory):
+#   RORS__DATABASE__URL=sqlite:///var/lib/ecommerce/app.sqlite3?mode=rwc
+
+[Unit]
+Description=ecommerce (migrations da próxima release, iniciada pelo rors deploy onprem)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ecommerce
+Group=ecommerce
+WorkingDirectory=/srv/ecommerce/next
+Environment=RORS_ENV=production
+Environment=RORS_ROOT=/srv/ecommerce/next
+# Porta abaixo de 1024 exige CAP_NET_BIND_SERVICE: prefira um proxy na frente (porta 3000 por padrão).
+EnvironmentFile=/etc/ecommerce/env
+ExecStart=/srv/ecommerce/next/ecommerce db migrate
+TimeoutStartSec=15min
+# SIGTERM inicia o desligamento gracioso; o prazo cobre server.shutdown_timeout (10 s por padrão).
+KillSignal=SIGTERM
+TimeoutStopSec=30
+LimitNOFILE=65536
+StateDirectory=ecommerce
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening: o processo só lê o sistema, não ganha privilégios e só usa as syscalls de serviço.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
