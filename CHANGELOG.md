@@ -213,6 +213,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - o `config/deploy.toml` fica fora do pacote do `rors build`;
   - o `AGENTS.md` gerado ganhou a linha "Deploy por SSH".
 
+- Marco M6.7, métricas de jobs e do banco ([ADR 0034](docs/decisoes/0034-metricas-de-jobs-e-banco.md)):
+  - o `/metrics` lê na hora do scrape `rors_jobs_queue_depth{queue,state}` e `rors_jobs_queue_latency_seconds{queue}` (pelo banco, então contam os workers de qualquer processo), `db_client_connection_count{db_client_connection_state}` e `db_client_connection_max`;
+  - `rors_metrics_collector_success{collector="jobs"}` vai a `0` quando a consulta falha ou passa do `web.ready_timeout`, sem o motivo na resposta; a coleta só roda para quem tem acesso; no máximo 100 filas;
+  - `QueueStatus.oldest_ready_at_ms` (também no `jobs status --json`), `PoolStats`, `DatabaseAdmin::pool_stats` (padrão `None`) e `Db::pool_stats`.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.

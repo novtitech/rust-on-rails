@@ -68,7 +68,25 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 >   - `http_server_active_requests`;
 >   - `rors_build_info`.
 > - O acesso é negado por padrão, com `404` para qualquer método. Libera o token de `metrics.token` (`Authorization: Bearer`), de qualquer origem, ou uma rede de `metrics.allow_networks` (vazia por padrão), mas só em conexões diretas: sem cabeçalho de proxy e fora de `security.rate_limit.trusted_proxies`.
-> - As demais métricas da tabela, o OTLP, os exemplars e o painel `/_rors` são planejados.
+>
+> **Estado (M6.7, [ADR 0034](decisoes/0034-metricas-de-jobs-e-banco.md)):** o `/metrics` também lê, na hora do scrape:
+> - as filas de jobs, pelo banco e, portanto, de todos os workers: `rors_jobs_queue_depth{queue,state}`, com `ready`, `scheduled`, `running` e `failed`, e `rors_jobs_queue_latency_seconds{queue}`, a espera do job pronto mais antigo;
+> - o pool de conexões deste processo: `db_client_connection_count{db_client_connection_state}`, com `idle` e `used`, e `db_client_connection_max`;
+> - `rors_metrics_collector_success{collector="jobs"}`, que vai a `0` se a consulta falha ou passa do `web.ready_timeout`. O motivo vai só para o log `rors.metrics`.
+>
+> ```text
+> rors_jobs_queue_depth{queue="audit",state="ready"} 1
+> rors_jobs_queue_depth{queue="audit",state="scheduled"} 0
+> rors_jobs_queue_depth{queue="audit",state="running"} 0
+> rors_jobs_queue_depth{queue="audit",state="failed"} 0
+> rors_jobs_queue_latency_seconds{queue="audit"} 1.037
+> rors_metrics_collector_success{collector="jobs"} 1
+> db_client_connection_count{db_client_connection_state="idle"} 1
+> db_client_connection_count{db_client_connection_state="used"} 0
+> db_client_connection_max 10
+> ```
+>
+> As demais métricas da tabela (duração das consultas, contadores de jobs, runtime, cache), o OTLP, os exemplars e o painel `/_rors` são planejados.
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
