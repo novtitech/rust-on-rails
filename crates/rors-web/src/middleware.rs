@@ -12,15 +12,18 @@
 //! 9. Bridge: transforma a `Page` da action em HTML ou JSON
 
 use std::any::Any;
+use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue};
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use tower::ServiceBuilder;
+use tower::{Layer, Service, ServiceBuilder, ServiceExt as _};
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 
@@ -61,36 +64,10 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
     let DefaultStack { timeout, request_id_header, security, rate_limiter, bridge, sessions, metrics, queries, panel } =
         stack;
     let layers = ServiceBuilder::new()
-        .option_layer(
-            panel
-                .map(|recorder| middleware::from_fn(move |req: Request, next: Next| recorder.clone().track(req, next))),
-        )
-        .option_layer(
-            queries
-                .map(|tracking| middleware::from_fn(move |req: Request, next: Next| tracking.clone().track(req, next))),
-        )
-        .option_layer(
-            metrics
-                .map(|registry| middleware::from_fn(move |req: Request, next: Next| registry.clone().track(req, next))),
-        )
-        .layer(middleware::from_fn(move |mut req: Request, next: Next| {
-            let header = request_id_header.clone();
-            async move {
-                let id = req
-                    .headers()
-                    .get(&header)
-                    .and_then(|v| v.to_str().ok())
-                    .filter(|v| !v.is_empty() && v.len() <= 128)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-                req.extensions_mut().insert(RequestId(id.clone()));
-                let mut response = next.run(req).await;
-                if let Ok(value) = HeaderValue::from_str(&id) {
-                    response.headers_mut().insert(header, value);
-                }
-                response
-            }
-        }))
+        .option_layer(panel.map(MiddlewareLayer))
+        .option_layer(queries.map(MiddlewareLayer))
+        .option_layer(metrics.map(MiddlewareLayer))
+        .layer(MiddlewareLayer(RequestIdLayer { header: request_id_header }))
         .layer(TraceLayer::new_for_http().make_span_with(|req: &Request| {
             let request_id = req.extensions().get::<RequestId>().map(|r| r.0.as_str()).unwrap_or("-");
             tracing::info_span!(
@@ -100,12 +77,143 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
                 request_id = %request_id,
             )
         }))
-        .layer(middleware::from_fn(move |req: Request, next: Next| security.clone().handle(req, next)))
-        .option_layer(
-            rate_limiter
-                .map(|limiter| middleware::from_fn(move |req: Request, next: Next| limiter.clone().handle(req, next))),
-        )
-        .layer(middleware::from_fn(move |req: Request, next: Next| async move {
+        .layer(MiddlewareLayer(security))
+        .option_layer(rate_limiter.map(MiddlewareLayer))
+        .layer(MiddlewareLayer(TimeoutLayer { timeout }))
+        // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
+        // por dentro do prazo (o armazenamento lento também é cortado).
+        .layer(MiddlewareLayer(sessions))
+        .layer(CatchPanicLayer::custom(panic_response))
+        // A camada do Bridge fica junto da action: lê a `Page` da resposta e o nonce da requisição.
+        .layer(MiddlewareLayer(bridge));
+    router.layer(layers)
+}
+
+/// O serviço por dentro de uma camada: o restante da pilha até a action.
+pub(crate) trait Inner:
+    Service<Request, Response: IntoResponse, Error = Infallible, Future: Send> + Clone + Send + Sync + 'static
+{
+}
+
+impl<S> Inner for S where
+    S: Service<Request, Response: IntoResponse, Error = Infallible, Future: Send> + Clone + Send + Sync + 'static
+{
+}
+
+/// O restante da pilha, entregue a uma camada (o papel do `Next` do Axum).
+///
+/// Guarda o serviço interno com o tipo concreto. O `axum::middleware::from_fn` o põe numa caixa a
+/// cada requisição, e o futuro dele noutra (ADR 0062).
+pub(crate) struct Next<S> {
+    inner: S,
+}
+
+impl<S: Inner> Next<S> {
+    /// Passa a requisição adiante e devolve a resposta.
+    pub(crate) async fn run(mut self, req: Request) -> Response {
+        let Ok(inner) = self.inner.ready().await;
+        let Ok(response) = inner.call(req).await;
+        response.into_response()
+    }
+}
+
+/// Uma camada da pilha padrão: recebe a requisição e o [`Next`].
+pub(crate) trait Middleware: Clone + Send + Sync + 'static {
+    fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static;
+}
+
+/// Põe um [`Middleware`] na pilha, com uma alocação por requisição: a do futuro da camada.
+#[derive(Clone)]
+pub(crate) struct MiddlewareLayer<M>(pub(crate) M);
+
+impl<M: Clone, S> Layer<S> for MiddlewareLayer<M> {
+    type Service = MiddlewareService<M, S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        MiddlewareService { middleware: self.0.clone(), inner }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MiddlewareService<M, S> {
+    middleware: M,
+    inner: S,
+}
+
+impl<M: Middleware, S: Inner> Service<Request> for MiddlewareService<M, S> {
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        // A prontidão do serviço interno é conferida no `Next::run`, no clone que vai adiante.
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        let next = Next { inner: self.inner.clone() };
+        let future = self.middleware.call(req, next);
+        Box::pin(async move { Ok(future.await) })
+    }
+}
+
+macro_rules! arc_middleware {
+    ($($ty:ty => $method:ident),* $(,)?) => {$(
+        impl Middleware for Arc<$ty> {
+            fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
+                Arc::clone(self).$method(req, next)
+            }
+        }
+    )*};
+}
+
+arc_middleware! {
+    Recorder => track,
+    QueryTracking => track,
+    HttpMetrics => track,
+    Security => handle,
+    RateLimiter => handle,
+    Sessions => handle,
+    Bridge => handle,
+}
+
+/// Propaga ou gera o identificador da requisição e o devolve no cabeçalho da resposta.
+#[derive(Clone)]
+struct RequestIdLayer {
+    header: HeaderName,
+}
+
+impl Middleware for RequestIdLayer {
+    fn call<S: Inner>(&self, mut req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
+        let header = self.header.clone();
+        async move {
+            let id = req
+                .headers()
+                .get(&header)
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty() && v.len() <= 128)
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+            req.extensions_mut().insert(RequestId(id.clone()));
+            let mut response = next.run(req).await;
+            if let Ok(value) = HeaderValue::from_str(&id) {
+                response.headers_mut().insert(header, value);
+            }
+            response
+        }
+    }
+}
+
+/// Responde `503` em problem+json quando `web.timeout` estoura.
+#[derive(Clone)]
+struct TimeoutLayer {
+    timeout: Duration,
+}
+
+impl Middleware for TimeoutLayer {
+    fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
+        let timeout = self.timeout;
+        async move {
             match tokio::time::timeout(timeout, next.run(req)).await {
                 Ok(response) => response,
                 Err(_) => AppError::service_unavailable(format!(
@@ -114,14 +222,8 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
                 ))
                 .into_response(),
             }
-        }))
-        // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
-        // por dentro do prazo (o armazenamento lento também é cortado).
-        .layer(middleware::from_fn(move |req: Request, next: Next| sessions.clone().handle(req, next)))
-        .layer(CatchPanicLayer::custom(panic_response))
-        // A camada do Bridge fica junto da action: lê a `Page` da resposta e o nonce da requisição.
-        .layer(middleware::from_fn(move |req: Request, next: Next| bridge.clone().handle(req, next)));
-    router.layer(layers)
+        }
+    }
 }
 
 fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {

@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rors_core::config::{RateLimitRule, RateLimitSection};
 
 use crate::error::AppError;
+use crate::middleware::{Inner, Next};
 use crate::security::{SecurityConfigError, invalid};
 
 /// Maior trecho de cada parte da chave (cabeçalhos e paths longos não inflam a memória).
@@ -138,14 +138,47 @@ fn canonical(ip: IpAddr) -> IpAddr {
 
 /// Chave de um IP: IPv4 inteiro; IPv6 pela rede de `prefix` bits (um cliente com um `/64`
 /// não escapa do limite trocando de endereço).
-fn ip_key(ip: IpAddr, prefix: u8) -> String {
+fn write_ip_key(out: &mut impl std::fmt::Write, ip: IpAddr, prefix: u8) -> std::fmt::Result {
     match canonical(ip) {
         IpAddr::V6(v6) => {
             let shift = 128 - u32::from(prefix.min(128));
             let mask = if shift >= 128 { 0 } else { u128::MAX << shift };
-            format!("{}/{prefix}", Ipv6Addr::from(u128::from(v6) & mask))
+            write!(out, "{}/{prefix}", Ipv6Addr::from(u128::from(v6) & mask))
         }
-        v4 => v4.to_string(),
+        v4 => write!(out, "{v4}"),
+    }
+}
+
+#[cfg(test)]
+fn ip_key(ip: IpAddr, prefix: u8) -> String {
+    let mut key = String::new();
+    let _ = write_ip_key(&mut key, ip, prefix);
+    key
+}
+
+/// Texto curto montado na pilha, sem alocar (ADR 0062). Cabe a chave de um IPv6 com o prefixo
+/// (até 43 caracteres); um texto maior é recusado com `fmt::Error`.
+struct InlineStr {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl InlineStr {
+    const fn new() -> Self {
+        Self { buf: [0; 64], len: 0 }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        self.buf.get(..self.len).and_then(|b| std::str::from_utf8(b).ok())
+    }
+}
+
+impl std::fmt::Write for InlineStr {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len.checked_add(s.len()).ok_or(std::fmt::Error)?;
+        self.buf.get_mut(self.len..end).ok_or(std::fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
     }
 }
 
@@ -279,13 +312,23 @@ impl RateLimiter {
         if self.env.exempt_paths.iter().any(|p| p == path) {
             return Ok(());
         }
-        let ip = ip.map(|ip| ip_key(ip, self.ipv6_prefix));
-        let matched: Vec<(&Rule, String)> = self
-            .rules
-            .iter()
-            .filter(|r| r.matches(method, path))
-            .map(|r| (r, r.key_for(ip.as_deref(), path, headers)))
-            .collect();
+        let mut ip_text = InlineStr::new();
+        // Uma chave que não coubesse cairia em "desconhecido", que é compartilhada: mais restritiva.
+        let ip =
+            ip.and_then(|ip| write_ip_key(&mut ip_text, ip, self.ipv6_prefix).ok()).and_then(|()| ip_text.as_str());
+        let mut rules = self.rules.iter().filter(|r| r.matches(method, path));
+        let Some(first) = rules.next() else { return Ok(()) };
+        // Caminho comum, uma regra só: sem as listas do caso geral (ADR 0062).
+        if rules.clone().next().is_none() {
+            let key = first.key_for(ip, path, headers);
+            let now = self.now();
+            let mut table = lock(&first.table);
+            let new_tat = first.decide(&table, &key, now)?;
+            first.store(&mut table, &key, new_tat, now, self.max_keys, &self.warned_full);
+            return Ok(());
+        }
+        let matched: Vec<(&Rule, String)> =
+            std::iter::once(first).chain(rules).map(|r| (r, r.key_for(ip, path, headers))).collect();
         let now = self.now();
         let mut tables: Vec<MutexGuard<'_, Table>> = matched.iter().map(|(r, _)| lock(&r.table)).collect();
         let mut decided = Vec::with_capacity(matched.len());
@@ -299,7 +342,7 @@ impl RateLimiter {
     }
 
     /// Middleware: `429 RORS-SEC-005` acima do limite.
-    pub(crate) async fn handle(self: Arc<Self>, req: Request, next: Next) -> Response {
+    pub(crate) async fn handle<S: Inner>(self: Arc<Self>, req: Request, next: Next<S>) -> Response {
         let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
         let ip = self.client_ip(peer, req.headers());
         match self.check(req.method(), req.uri().path(), ip, req.headers()) {
@@ -574,6 +617,26 @@ mod tests {
         assert!(l.check(&Method::GET, "/", None, &h).is_ok());
         assert_eq!(l.check(&Method::GET, "/", None, &h).unwrap_err().rule, "global");
         assert!(l.check(&Method::GET, "/up", None, &h).is_ok(), "o health check é isento");
+    }
+
+    #[test]
+    fn one_rule_limits_each_client_by_its_address_without_lists() {
+        let l = limiter(vec![RateLimitRule::new("global", "1/h")], &[], 10);
+        let h = HeaderMap::new();
+        let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        // O IPv6 mais longo, com o prefixo, ainda cabe na chave montada na pilha.
+        let long = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
+        assert!(l.check(&Method::GET, "/", ip(long), &h).is_ok());
+        assert_eq!(
+            l.check(&Method::GET, "/", ip("ffff:ffff:ffff:ffff::1"), &h).unwrap_err().rule,
+            "global",
+            "mesmo /64"
+        );
+        assert!(l.check(&Method::GET, "/", ip("203.0.113.9"), &h).is_ok());
+        assert!(l.check(&Method::GET, "/", ip("203.0.113.9"), &h).is_err());
+        assert!(l.check(&Method::GET, "/", ip("203.0.113.10"), &h).is_ok(), "outro cliente");
+        let mut text = InlineStr::new();
+        assert!(std::fmt::Write::write_str(&mut text, &"x".repeat(65)).is_err(), "texto maior que a pilha é recusado");
     }
 
     #[test]

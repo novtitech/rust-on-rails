@@ -19,7 +19,6 @@ use std::time::Duration;
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rors_core::config::{CsrfSection, SessionSection};
 use serde::de::DeserializeOwned;
@@ -29,6 +28,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::error::AppError;
+use crate::middleware::{Inner, Next};
 use crate::security::{SecurityConfigError, invalid, is_local_env};
 
 /// Maior identificador (`login`) aceito, em bytes.
@@ -508,7 +508,7 @@ impl Sessions {
 
     /// Middleware: carrega a sessão, confere o token contra CSRF, entrega a `Session` à action e
     /// grava as mudanças depois dela.
-    pub(crate) async fn handle(self: Arc<Self>, mut req: Request, next: Next) -> Response {
+    pub(crate) async fn handle<S: Inner>(self: Arc<Self>, mut req: Request, next: Next<S>) -> Response {
         let token = cookie(req.headers(), &self.cookie).filter(|t| decode_hex::<SECRET_LEN>(t).is_some());
         let secret = self
             .csrf
@@ -712,7 +712,7 @@ fn is_page(response: &Response) -> bool {
         || headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"))
+            .is_some_and(|v| v.trim_start().get(..9).is_some_and(|m| m.eq_ignore_ascii_case("text/html")))
 }
 
 /// O valor do cookie `name` (o primeiro, se houver mais de um).
@@ -785,6 +785,23 @@ fn unmask(token: &str) -> Option<[u8; SECRET_LEN]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_are_recognized_by_content_type_in_any_case() {
+        let with_type = |value: &'static str| {
+            let mut response = Response::new(axum::body::Body::empty());
+            response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
+            is_page(&response)
+        };
+        assert!(with_type("text/html; charset=utf-8"));
+        assert!(with_type("  Text/HTML"));
+        assert!(!with_type("text/htm"));
+        assert!(!with_type("application/json"));
+        assert!(!with_type("text/plain"));
+        let mut inertia = Response::new(axum::body::Body::empty());
+        inertia.headers_mut().insert("x-inertia", HeaderValue::from_static("true"));
+        assert!(is_page(&inertia));
+    }
 
     #[test]
     fn masked_tokens_differ_but_unmask_to_the_secret() {

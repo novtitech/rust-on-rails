@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use axum::extract::{MatchedPath, Request};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rors_core::NPlusOneMode;
 use rors_core::query_log::{QueryLog, QuerySummary};
 
 use crate::AppError;
+use crate::middleware::{Inner, Next};
 
 /// Camada que abre o coletor de consultas de cada requisição.
 #[derive(Debug)]
@@ -23,7 +23,7 @@ impl QueryTracking {
         Self { mode, threshold }
     }
 
-    pub(crate) async fn track(self: Arc<Self>, req: Request, next: Next) -> Response {
+    pub(crate) async fn track<S: Inner>(self: Arc<Self>, req: Request, next: Next<S>) -> Response {
         let method = req.method().clone();
         let route = req
             .extensions()

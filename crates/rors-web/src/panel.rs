@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, MatchedPath, Request};
 use axum::http::{HeaderMap, HeaderName, Method, header};
-use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use rors_core::query_log::QuerySummary;
 use rors_core::{CapturedMail, Ctx, DatabaseAdmin, FailedJob, JobsAdmin, MailOutbox, MigrationInfo, QueueStatus};
@@ -20,6 +19,7 @@ use serde::Serialize;
 
 use crate::html::escape;
 use crate::metrics::{PROXY_HEADERS, method_label, now_ms};
+use crate::middleware::{Inner, Next};
 use crate::{AppError, CspNonce, RouteInfo};
 
 /// Caminho guardado no máximo com este número de bytes.
@@ -94,7 +94,7 @@ impl Recorder {
     }
 
     /// Camada que guarda cada requisição (menos as do próprio painel).
-    pub(crate) async fn track(self: Arc<Self>, req: Request, next: Next) -> Response {
+    pub(crate) async fn track<S: Inner>(self: Arc<Self>, req: Request, next: Next<S>) -> Response {
         let path = req.uri().path();
         if self.is_panel(path) {
             return next.run(req).await;

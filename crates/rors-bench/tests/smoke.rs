@@ -79,7 +79,7 @@ fn ai_without_a_mode_exits_with_2_and_explains_the_usage() {
 
 /// Teto de alocações por requisição da pilha padrão acima do Axum puro (ADR 0062). Uma mudança
 /// que alocar mais em toda requisição falha aqui; uma que alocar menos deve baixar o teto.
-const MAX_OVERHEAD_ALLOCS: f64 = 56.0;
+const MAX_OVERHEAD_ALLOCS: f64 = 34.0;
 
 #[test]
 fn allocations_per_request_stay_under_the_ceiling() {

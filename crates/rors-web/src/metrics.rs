@@ -3,7 +3,7 @@
 //! Nomes e atributos seguem as convenções semânticas do OpenTelemetry, convertidos para o
 //! Prometheus: `http.server.request.duration` vira `http_server_request_duration_seconds`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -12,13 +12,13 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, MatchedPath, Request};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rors_core::config::MetricsSection;
 use rors_core::{Ctx, DatabaseAdmin, JobsAdmin, PoolStats, QueueStatus};
 use subtle::ConstantTimeEq as _;
 
 use crate::AppError;
+use crate::middleware::{Inner, Next};
 use crate::rate_limit::Cidr;
 
 /// Limites dos baldes do histograma de duração, em segundos (os recomendados pelo OpenTelemetry).
@@ -60,6 +60,9 @@ impl Histogram {
 #[derive(Debug, Default)]
 pub(crate) struct HttpMetrics {
     series: Mutex<HashMap<Key, Histogram>>,
+    /// As rotas já vistas, para a série existente ser achada sem alocar (ADR 0062). Só guarda
+    /// rotas registradas (`MatchedPath`), um conjunto finito.
+    routes: Mutex<HashSet<Arc<str>>>,
     active: AtomicI64,
 }
 
@@ -81,8 +84,18 @@ pub(crate) fn method_label(method: &Method) -> &'static str {
 
 impl HttpMetrics {
     fn record(&self, method: &'static str, route: Option<&str>, status: u16, seconds: f64) {
+        let route = route.map(|r| {
+            let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(known) = routes.get(r) {
+                Arc::clone(known)
+            } else {
+                let new: Arc<str> = Arc::from(r);
+                routes.insert(Arc::clone(&new));
+                new
+            }
+        });
         let mut series = self.series.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut key = Key { method, route: route.map(Arc::from), status };
+        let mut key = Key { method, route, status };
         if !series.contains_key(&key) && series.len() >= MAX_SERIES {
             key.route = Some(Arc::from(OTHER_ROUTE));
         }
@@ -90,15 +103,21 @@ impl HttpMetrics {
     }
 
     /// Camada que mede cada requisição.
-    pub(crate) async fn track(self: Arc<Self>, req: Request, next: Next) -> Response {
+    pub(crate) async fn track<S: Inner>(self: Arc<Self>, req: Request, next: Next<S>) -> Response {
         let method = method_label(req.method());
-        let route = req.extensions().get::<MatchedPath>().map(|p| p.as_str().to_owned());
+        // O `MatchedPath` guarda a rota num `Arc`: o clone não copia o texto.
+        let route = req.extensions().get::<MatchedPath>().cloned();
         let started = Instant::now();
         self.active.fetch_add(1, Ordering::Relaxed);
         // Desconta mesmo se o future for cancelado (prazo, cliente que desconecta).
         let _active = ActiveGuard(&self.active);
         let response = next.run(req).await;
-        self.record(method, route.as_deref(), response.status().as_u16(), started.elapsed().as_secs_f64());
+        self.record(
+            method,
+            route.as_ref().map(MatchedPath::as_str),
+            response.status().as_u16(),
+            started.elapsed().as_secs_f64(),
+        );
         response
     }
 

@@ -7,11 +7,11 @@
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rors_core::config::{Config, SecuritySection, Source};
 
 use crate::error::AppError;
+use crate::middleware::{Inner, Next};
 
 /// Nonce da Content-Security-Policy desta requisição.
 ///
@@ -277,7 +277,7 @@ impl Security {
     }
 
     /// Middleware: recusa CSRF, gera o nonce e aplica os cabeçalhos à resposta.
-    pub(crate) async fn handle(self: std::sync::Arc<Self>, mut req: Request, next: Next) -> Response {
+    pub(crate) async fn handle<S: Inner>(self: std::sync::Arc<Self>, mut req: Request, next: Next<S>) -> Response {
         let nonce = match &self.headers {
             Some(_) => match new_nonce() {
                 Some(n) => Some(n),

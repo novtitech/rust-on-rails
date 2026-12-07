@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::middleware::Next;
+use axum::middleware::Next as AxumNext;
 use axum::response::{IntoResponse, Response};
 use rors_core::config::FrontendSection;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::error::AppError;
+use crate::middleware::{Inner, Next};
 use crate::security::{CspNonce, is_local_env};
 
 /// Prefixo em que os arquivos do `vite build` são servidos.
@@ -257,7 +258,7 @@ impl Bridge {
 
     /// A camada: valida a versão dos assets, entrega a página no formato pedido e ajusta os
     /// redirecionamentos do Inertia.
-    pub(crate) async fn handle(self: Arc<Self>, req: Request, next: Next) -> Response {
+    pub(crate) async fn handle<S: Inner>(self: Arc<Self>, req: Request, next: Next<S>) -> Response {
         let inertia = is_inertia(req.headers());
         let method = req.method().clone();
         // O `Uri` é clonado sem copiar o texto; a URL só é montada se houver página ou conflito.
@@ -515,7 +516,7 @@ pub(crate) fn csp_with_dev_server(csp: &str, origin: &str) -> String {
 /// pastas ocultos (`.algo`) não são servidos.
 pub(crate) fn assets_service(dir: &Path) -> axum::Router {
     axum::Router::new().fallback_service(tower_http::services::ServeDir::new(dir)).layer(axum::middleware::from_fn(
-        |req: Request, next: Next| async move {
+        |req: Request, next: AxumNext| async move {
             let hidden = req
                 .uri()
                 .path()
