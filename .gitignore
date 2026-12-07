@@ -4,3 +4,6 @@
 **/.rors/ai/audit.jsonl
 # E-mails gravados por `mailer.delivery = "file"` (podem conter links com token).
 **/tmp/mails/
+# Bancos SQLite locais (desenvolvimento e testes).
+*.sqlite3
+*.sqlite3-*
