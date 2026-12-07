@@ -189,6 +189,7 @@ Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dize
 | `rors db create\|drop\|seed\|setup\|reset\|redo [--json]` | Ciclo de vida do banco: `setup` = create + migrate + seed, `reset` = drop + setup; `drop` e `reset` só em `development` e `test` |
 | `rors db schema [--check] [--json]` | Regenera (ou confere) `db/schema.rs`, lido pelo `sql!` na compilação |
 | `rors db lint [--json]` | Riscos das migrations para o deploy (rename, drop, índice em tabela existente), sem banco |
+| `rors check boundaries [--json]` | Fronteiras entre fatias: só a API pública de outra fatia, domínio puro, `infra` só na composição, sem ciclos (`RORS-ARCH-*`) |
 | `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config, autorização, migrations e frontend |
 | `rors doctor` | Diagnóstico do ambiente |
 

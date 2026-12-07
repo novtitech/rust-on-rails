@@ -400,7 +400,7 @@ rors contracts [--check]                 # contracts.ts, routes.ts e, com `.i18n
 rors explain action products.create      # rota, acesso e pilha de middleware efetiva (M3.4; o código expandido é planejado)
 rors explain model Product               # colunas, associações, schema e SQL das operações (M3.4)
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
-rors check boundaries                    # verifica as regras de fronteira entre fatias (planejado)
+rors check boundaries [--json]           # regras de fronteira entre fatias (M3.5; ADR 0055)
 rors test --slice catalog --watch        # testes de uma fatia em modo watch
 rors jobs status                         # filas, latência, falhas
 rors credentials edit --env production   # abre o editor com os segredos descriptografados
@@ -650,6 +650,40 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 
 4. Rode `rors db schema` uma vez para criar `db/schema.rs` (antes de declarar o módulo `schema`).
 5. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.
+
+### `rors check boundaries`
+
+Disponível desde o M3.5 ([ADR 0055](decisoes/0055-check-boundaries.md)). `rors check boundaries [--json]` lê `src/features/` com o `syn`, sem compilar, e confere as regras de fronteira do [docs/02 §2.4](02-analise-arquitetural.md#24-regras-de-fronteira-verificadas-por-rors-check-boundaries). Sai com `1` se houver violação.
+
+| Código | Regra |
+|--------|-------|
+| `RORS-ARCH-001` | Outra fatia só pela API pública: o que o `mod.rs` dela expõe (`crate::features::catalog::Product`), nunca um submódulo (`catalog::records::Product`). Com `slice.toml` na outra fatia, só os nomes de `public` |
+| `RORS-ARCH-002` | Com `slice.toml`, só as fatias de `depends_on` |
+| `RORS-ARCH-003` | `domain.rs` (ou `domain/`) sem banco, web nem I/O: nada de `rors::record`, `rors::prelude`, `sqlx`, `tokio`, `std::fs`… |
+| `RORS-ARCH-004` | `crate::infra` só na composição (`src/lib.rs`), nunca numa fatia |
+| `RORS-ARCH-005` | `slice.toml` inválido |
+| `RORS-ARCH-006` | Sem ciclos entre fatias |
+
+O `slice.toml` é opcional:
+
+```toml
+# src/features/orders/slice.toml
+[slice]
+name = "orders"
+level = 2
+depends_on = ["catalog"]
+public = ["OrderId", "OrderSummary"]
+```
+
+No `rors verify`, a etapa `boundaries` é aviso, e falha no CI (`CI` definida), como a `authz`. Exemplo real, num projeto gerado com `rors g resource Product name:string` e `rors g slice orders`:
+
+```text
+$ rors check boundaries
+✗ [RORS-ARCH-001] src/features/orders/mod.rs:4: a fatia `orders` usa `crate::features::products::records::Product`, que não é API pública de `products`
+    como corrigir: reexporte o item em src/features/products/mod.rs (`pub use …;`) e use `crate::features::products::<Item>`
+```
+
+O `--json` traz `{"tool": "check.boundaries", "status": "passed" | "failed", "slices": [{"name", "slice_toml", "uses"}], "violations": [{"code", "file", "line", "message", "fix"}], "skipped": [...]}`.
 
 ### `rors check authz`
 

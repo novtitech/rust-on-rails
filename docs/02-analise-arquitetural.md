@@ -118,7 +118,7 @@ A regra de ouro é **começar no nível 1 e subir só quando houver dor concreta
 
 ## 2.4 Regras de fronteira (verificadas por `rors check boundaries`)
 
-Inspiradas no Packwerk (Shopify), mas verificadas estaticamente:
+Inspiradas no Packwerk (Shopify), mas verificadas estaticamente. Disponível desde o M3.5 ([ADR 0055](decisoes/0055-check-boundaries.md)): as regras 1, 3 e 4 e os ciclos são conferidos por `rors check boundaries` (códigos `RORS-ARCH-001` a `RORS-ARCH-006`), e o `slice.toml` é opcional. A regra 2 é coberta na prática pela 1, porque um Record só chega a outra fatia se for reexportado. O erro de build da regra 5 vem quando a fatia vira crate (planejado):
 
 1. Uma fatia **só importa a API pública** de outra fatia (`pub use` em `mod.rs`, declarado em `slice.toml`).
 2. Uma fatia **não acessa Records de outra fatia** para escrita. Para reagir, ela **assina eventos**.

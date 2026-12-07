@@ -168,6 +168,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M3.5, `rors check boundaries` ([ADR 0055](docs/decisoes/0055-check-boundaries.md)):
+  - análise estática de `src/features/` com o `syn`, sem compilar: outra fatia só pela API pública (`RORS-ARCH-001`), `slice.toml` opcional com `depends_on` (`RORS-ARCH-002`) e `public`, domínio sem banco, web nem I/O (`RORS-ARCH-003`), `crate::infra` só na composição (`RORS-ARCH-004`), `slice.toml` inválido (`RORS-ARCH-005`) e ciclos (`RORS-ARCH-006`);
+  - `--json` com as fatias, o que cada uma usa e as violações com arquivo, linha e correção;
+  - etapa `boundaries` no `rors verify`: aviso localmente, falha no CI;
+  - o `AGENTS.md` gerado ensina as regras.
+
 - Marco M3.4, `rors explain action` e `rors explain model` ([ADR 0054](docs/decisoes/0054-explain-action-e-model.md)):
   - `rors explain action <nome>` (e `<app> explain action`): rota, acesso e a pilha de middleware registrada no boot, de fora para dentro, com o CSRF, as regras de limite e a sessão avaliados para a rota; aceita o nome da rota ou o caminho do handler;
   - `rors explain model <Record>`: colunas e tipos Rust, associações, a tabela em `db/schema.rs` e o SQL de `find`, `all`, `count`, `create`, `update` e `delete` no dialeto do banco, sem abrir conexão;

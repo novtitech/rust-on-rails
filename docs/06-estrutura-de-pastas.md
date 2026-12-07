@@ -31,7 +31,7 @@ ecommerce/
 │       ├── features/               # ← VERTICAL SLICES: o coração da aplicação
 │       │   ├── accounts/           # gerada por `rors generate auth` (zona protegida)
 │       │   │   ├── mod.rs          # API pública da fatia
-│       │   │   ├── slice.toml      # nível, dependências, exports (regras de fronteira)
+│       │   │   ├── slice.toml      # opcional: nível, depends_on e public (`rors check boundaries`)
 │       │   │   ├── AGENTS.md       # propósito, invariantes, glossário (gerado + humano)
 │       │   │   ├── records.rs      # User, Session, Passkey, Identity
 │       │   │   ├── actions/
@@ -237,7 +237,7 @@ ssr = false
 ai_runtime = false
 
 [architecture]
-enforce_boundaries = true      # rors check boundaries no build
+enforce_boundaries = true      # planejado; hoje o `rors verify` avisa e falha no CI (ADR 0055)
 default_slice_level = 1
 
 [security]
