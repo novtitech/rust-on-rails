@@ -10,6 +10,7 @@ Documentação, mensagens de erro, comentários e textos de CLI são escritos em
 - `crates/rors-macros`: `#[action]` e `#[migration]` (geram itens nos slices `ACTIONS` e `MIGRATIONS` via `linkme`), `#[derive(Record)]`, `#[derive(Changeset)]` e `#[derive(Job)]` (slice `JOBS`).
 - `crates/rors-record`: camada de dados (`Db`, `Tx`, DSL e execução de migrations, Records, changesets, query builder e associações); SQLite e PostgreSQL por feature. O `sqlx` 0.9 exige Rust 1.94 (MSRV do workspace).
 - `crates/rors-jobs`: jobs em segundo plano (`Job`, `Perform`, fila na tabela `rors_jobs`, worker), ligado ao app por `.jobs()` e à CLI do app pela porta `JobsAdmin` do `rors-core` (ADR 0022).
+- `crates/rors-cron`: expressões cron sem dependências (leitura, conferência e horários em UTC), usadas por `#[job(cron = "…")]` na compilação e pelo agendador do `rors-jobs` (ADR 0046).
 - `crates/rors-mailer`: e-mail (`Mail`, `Mailer` com transportes `file`/`memory`/`smtp`, `deliver_later` pelo job `rors.DeliverMail`), ligado ao app por `.mailer()` (ADR 0023).
 - `crates/rors-i18n`: I18n com Fluent (`I18n`, extrator `Locale`), ligado ao app por `.i18n(rors::locales!())`; `locales!` e `t!` (chave e argumentos conferidos na compilação) ficam no `rors-macros` (ADR 0026).
 - `crates/rors`: fachada pública; `__private` é detalhe de implementação das macros.

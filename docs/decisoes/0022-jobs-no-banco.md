@@ -64,7 +64,7 @@ O framework já tem o que a fila precisa: `Db`/`Tx` para SQLite e PostgreSQL, mi
    - com `jobs.worker_in_server = true`, o `serve` sobe um worker no mesmo processo, e os dois param juntos. Sem `.jobs()`, o `serve` e o `config check` falham com `RORS-JOB-003`.
 7. **Testes:** `TestApp::perform_jobs()` executa agora, um por vez, os jobs vencidos de todas as filas e devolve quantos deram certo e quantos falharam.
 8. **Fora deste incremento:**
-   - cron e jobs recorrentes;
+   - cron e jobs recorrentes, entregues no M5.9 ([ADR 0046](0046-jobs-agendados-cron.md));
    - unicidade (`unique_for`), entregue no M5.8 ([ADR 0045](0045-unicidade-de-jobs.md)), prioridades numéricas e lotes;
    - métricas e spans;
    - painel em `/_rors`;

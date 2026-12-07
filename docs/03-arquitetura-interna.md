@@ -37,7 +37,8 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-events` | Event bus em processo, assinantes, Transactional Outbox, adaptadores de broker | Active Support Notifications (bem mais completo) |
 | `rors-messaging` | Integração entre sistemas: RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT, com outbox/inbox, sagas e AsyncAPI ([Mensageria](16-mensageria.md)) | (não existe no Rails) |
 | `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
-| `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8); cron, prioridades e adaptador Redis opcional planejados | Active Job + Solid Queue |
+| `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8), cron com o agendador (M5.9); prioridades e adaptador Redis opcional planejados | Active Job + Solid Queue |
+| `rors-cron` | Expressões cron sem dependências: leitura, conferência na compilação de `#[job(cron = "…")]` e próximos horários em UTC (M5.9) | Tarefas recorrentes do Solid Queue (`fugit`) |
 | `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); mailers com templates Askama, preview e SES/SendGrid planejados | Action Mailer |
 | `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
 | `rors-view` | Protocolo **Bridge** (páginas React), SSR opcional, templates Askama, islands | Action View |
@@ -249,7 +250,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 | **Generators** | `rors generate *` | Templates customizáveis em `.rors/templates/` | Geradores do usuário em Rust ou Tera |
 | **Convention over Configuration** | Macros + descoberta automática | Nomes de tabela, rotas REST, filas, chaves I18n por convenção | Convenções verificadas em compilação, `rors explain` |
 | **Hot Reload** | `rors server` | Hot-patching de funções + reinício incremental + Vite HMR | Ver §3.7 |
-| **Background Jobs** | `rors-jobs` | `#[derive(Job)]`, fila no próprio banco (`SKIP LOCKED`); cron planejado | Enfileiramento transacional, sem Redis obrigatório |
+| **Background Jobs** | `rors-jobs` | `#[derive(Job)]`, fila no próprio banco (`SKIP LOCKED`), `#[job(cron = "…")]` | Enfileiramento transacional, sem Redis obrigatório |
 | **I18n** | `rors-i18n` (Fluent) | `t!("chave", var = x)`, arquivos `.ftl` | Chave ausente = erro de compilação, gramática rica (plural, gênero) |
 | **Authentication** | `rors generate auth` | Código gerado na sua app (estilo Rails 8): senha, passkeys, OAuth, MFA | Argon2id, passkeys e proteção contra enumeração por padrão |
 | **Authorization** | `rors-policy` | `impl Policy<Product>`, `authorize!`, `policy_scope` | `rors check` encontra actions sem autorização |
@@ -279,7 +280,7 @@ impl Perform for SendOrderConfirmation {
 SendOrderConfirmation { order_id: order.id.get() }.enqueue(&mut tx).await?;
 ```
 
-Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Cron e prioridades numéricas são planejados.
+Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Um job com `#[job(cron = "30 3 * * *")]` (e `Default`) é enfileirado pelo agendador no horário, em UTC, uma vez por horário mesmo com vários workers ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). Prioridades numéricas são planejadas.
 
 **Policy** (planejado; hoje, policies são funções que devolvem `Decision`, aplicadas com `authorize!`: [ADR 0025](decisoes/0025-policies-e-check-authz.md))
 ```rust

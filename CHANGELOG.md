@@ -168,6 +168,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M5.9, jobs agendados ([ADR 0046](docs/decisoes/0046-jobs-agendados-cron.md)):
+  - `#[job(cron = "30 3 * * *")]` num job com `Default`: cinco campos (`*`, números, `a-b`, passos e listas) ou `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`, em UTC; expressão inválida ou data que nunca acontece é erro de compilação (`RORS-JOB-006`);
+  - crate novo `rors-cron`, sem dependências, com a leitura das expressões e o cálculo dos horários;
+  - o agendador avança `rors_job_schedules.last_run_at` e enfileira o job na mesma transação: vários processos enfileiram cada horário uma vez só; na primeira passada, o job só é registrado; horários perdidos viram uma execução só;
+  - roda no `worker` (chave nova `jobs.scheduler_in_worker`, padrão `true`) ou no comando novo `scheduler`; `jobs schedules [--json]` mostra o último e o próximo horário; sem a tabela, `RORS-JOB-007` no log;
+  - `rors::jobs::create_job_schedules_table(m)`, já na migration da fila do `rors generate auth`; `TestApp::enqueue_scheduled_jobs_at(SystemTime)`; a porta `JobsAdmin` ganha `schedule`, `enqueue_scheduled_at` e `schedules`;
+  - `examples/hello`: o job `NightlyAudit` e os testes do agendador, inclusive agendadores simultâneos.
+
 - Marco M5.8, unicidade de jobs ([ADR 0045](docs/decisoes/0045-unicidade-de-jobs.md)):
   - `#[job(unique_for = "10m")]` (de `1s` a `30d`) e `Job::UNIQUE_FOR`: enquanto um job com o mesmo nome e o mesmo payload estiver na fila, pendente ou rodando, dentro do prazo, `enqueue` não cria cópia e devolve o id dele; a chave é liberada quando o job termina, é dado como falho ou o prazo vence;
   - um índice único em `rors_jobs.unique_key` (SHA-256 do nome e do payload) decide entre processos, com `INSERT … ON CONFLICT DO NOTHING`, no SQLite e no PostgreSQL; com `&mut tx`, a chave só vale depois do commit;
