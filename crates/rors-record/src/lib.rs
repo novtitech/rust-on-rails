@@ -34,6 +34,7 @@ mod error;
 mod lifecycle;
 pub mod migration;
 mod record;
+mod registry;
 pub mod schema;
 
 use std::sync::Arc;
@@ -50,6 +51,8 @@ pub use record::{
     BelongsTo, Changeset, Date, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Operand,
     Order, Paginated, ParseError, QueryOf, Record, References, Sql, Timestamp, ToParam, TypedColumn, With, WithQuery,
 };
+#[doc(hidden)]
+pub use registry::{RECORDS, RecordDef};
 pub use schema::{ColumnDef, Schema, SqlType, TableDef};
 /// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
 /// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.
@@ -165,6 +168,10 @@ impl DatabaseAdmin for Admin {
             let schema = db.introspect().await.map_err(boxed)?;
             Ok(schema.to_rust(db.dialect()))
         })
+    }
+
+    fn records(&self) -> Vec<rors_core::admin::RecordInfo> {
+        registry::records(self.migrator.db().dialect())
     }
 
     fn pool_stats(&self) -> Option<rors_core::PoolStats> {

@@ -405,6 +405,11 @@ struct CsrfToken {
 }
 
 impl Sessions {
+    /// Nome do cookie e se o token contra CSRF (`security.csrf.token`) está ligado.
+    pub(crate) fn describe(&self) -> (&str, bool) {
+        (&self.cookie, self.csrf.is_some())
+    }
+
     /// Valida `[security.session]` e o token de `[security.csrf]` para o ambiente `env`.
     pub(crate) fn from_config(
         session: &SessionSection,

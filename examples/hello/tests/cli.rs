@@ -467,3 +467,90 @@ fn db_drop_refuses_a_remote_database_even_in_test() {
     assert!(err.contains("RORS-DB-022") && err.contains("não está nesta máquina"), "{err}");
     assert!(!err.contains("s3nh4") && !stdout(&out).contains("s3nh4"), "a senha nunca aparece");
 }
+
+#[test]
+fn explain_action_shows_route_access_and_the_effective_stack() {
+    let out = hello("sqlite::memory:", &["explain", "action", "audit.create", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report = json(&out);
+    assert_eq!(report["method"], "POST");
+    assert_eq!(report["path"], "/auditoria");
+    assert_eq!(report["authz"], "skipped");
+    assert_eq!(report["file"], "examples/hello/src/features/audit.rs");
+    let layers: Vec<&str> = report["stack"].as_array().unwrap().iter().map(|l| l["layer"].as_str().unwrap()).collect();
+    assert_eq!(
+        layers,
+        [
+            "panel",
+            "queries",
+            "metrics",
+            "request_id",
+            "trace",
+            "security",
+            "rate_limit",
+            "timeout",
+            "session",
+            "catch_panic",
+            "bridge"
+        ],
+        "a ordem é a da montagem no boot, de fora para dentro"
+    );
+    let security = report["stack"][5]["detail"].as_str().unwrap();
+    assert!(security.contains("CSRF conferido"), "{security}");
+
+    // Pelo caminho do handler; GET não passa pelo CSRF.
+    let text = stdout(&hello("sqlite::memory:", &["explain", "action", "categories::actions::list_categories"]));
+    assert!(text.contains("GET /categories"), "{text}");
+    assert!(text.contains("CSRF não se aplica a GET"), "{text}");
+    assert!(text.contains("12. action"), "{text}");
+
+    // Sem o painel (só em development e test) e sem o limite, a pilha encolhe.
+    let out = hello_with(
+        "sqlite::memory:",
+        &[
+            ("RORS__PANEL__ENABLED", "false"),
+            ("RORS__SECURITY__RATE_LIMIT__ENABLED", "false"),
+            ("RORS__METRICS__ENABLED", "false"),
+        ],
+        &["--env", "test", "explain", "action", "audit.create", "--json"],
+    );
+    let layers: Vec<String> = json(&out)["stack"].as_array().unwrap().iter().map(|l| l["layer"].to_string()).collect();
+    assert!(
+        !layers.iter().any(|l| l.contains("panel") || l.contains("rate_limit") || l.contains("metrics")),
+        "{layers:?}"
+    );
+}
+
+#[test]
+fn explain_unknown_action_or_model_is_ai_006() {
+    for args in [&["explain", "action", "nada.aqui"][..], &["explain", "model", "Nada"]] {
+        let out = hello("sqlite::memory:", args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(stderr(&out).contains("RORS-AI-006"), "{}", stderr(&out));
+    }
+    assert!(stderr(&hello("sqlite::memory:", &["explain", "model", "Nada"])).contains("Category"), "lista os Records");
+}
+
+#[test]
+fn explain_model_shows_columns_associations_schema_and_sql_in_the_dialect() {
+    let out = hello("sqlite::memory:", &["explain", "model", "Category", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report = json(&out);
+    assert_eq!(report["table"], "categories");
+    assert_eq!(report["timestamps"], true);
+    assert_eq!(report["columns"][4], serde_json::json!({ "name": "parent_id", "rust_type": "Option<CategoryId>" }));
+    assert_eq!(
+        report["associations"][0],
+        serde_json::json!({ "kind": "belongs_to", "name": "parent", "target": "Category", "foreign_key": "parent_id" })
+    );
+    assert!(report["schema"].as_array().unwrap().iter().any(|l| l == "slug -> Text [unique],"), "{report}");
+    let find = &report["queries"][0];
+    assert_eq!(find["operation"], "find");
+    assert!(find["sql"].as_str().unwrap().ends_with("FROM \"categories\" WHERE \"id\" = ?"), "{find}");
+
+    // Pela tabela, no dialeto do PostgreSQL (nenhuma conexão é aberta).
+    let out = hello(SECRET_URL, &["explain", "model", "categories", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let delete = json(&out)["queries"][5]["sql"].as_str().unwrap().to_owned();
+    assert_eq!(delete, r#"DELETE FROM "categories" WHERE "id" = $1"#);
+}

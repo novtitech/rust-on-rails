@@ -121,7 +121,40 @@ pub(crate) fn reasons_from_versioned_sources(cfg: &mut SecuritySection, config: 
 /// Nonce de exemplo usado para validar a CSP no boot.
 const SAMPLE_NONCE: &str = "00000000000000000000000000000000";
 
+/// Como a proteção contra CSRF trata uma rota (`explain action`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CsrfCheck {
+    /// `security.csrf.enabled = false`.
+    Disabled,
+    /// `GET`, `HEAD` e `OPTIONS` passam.
+    SafeMethod,
+    /// O path está em `security.csrf.skip` (o prefixo que casou).
+    Skipped(String),
+    /// Conferida (`Sec-Fetch-Site`/`Origin`).
+    Checked,
+}
+
 impl Security {
+    /// Como o CSRF trata `method` em `path` (o modelo da rota, como `/products/{id}`).
+    pub(crate) fn csrf_for(&self, method: &Method, path: &str) -> CsrfCheck {
+        let Some(csrf) = &self.csrf else {
+            return CsrfCheck::Disabled;
+        };
+        if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            return CsrfCheck::SafeMethod;
+        }
+        match csrf.skip.iter().find(|p| path == *p || path.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('/')))
+        {
+            Some(prefix) => CsrfCheck::Skipped(prefix.clone()),
+            None => CsrfCheck::Checked,
+        }
+    }
+
+    /// Se os cabeçalhos de segurança e a CSP estão ligados: `(cabeçalhos, csp)`.
+    pub(crate) fn headers_on(&self) -> (bool, bool) {
+        (self.headers.is_some(), self.headers.as_ref().is_some_and(|h| h.csp.is_some()))
+    }
+
     /// Valida `[security]` para o ambiente `env`.
     pub(crate) fn from_config(cfg: &SecuritySection, env: &str) -> Result<Self, SecurityConfigError> {
         let strict = !is_local_env(env);

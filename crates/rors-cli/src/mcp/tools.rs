@@ -160,6 +160,36 @@ pub(crate) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "explain_action",
+        title: "Explicar uma action",
+        description: "Rota, acesso (`authorize!`/`skip_authz`) e a pilha de middleware efetiva de uma action, pelo nome da rota (`products.create`) ou pelo handler (`catalog::create_product`). Compila o projeto.",
+        read_only: true,
+        runs_code: true,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "name": { "type": "string", "description": "Nome da rota ou caminho do handler" } },
+                "required": ["name"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: "explain_model",
+        title: "Explicar um Record",
+        description: "Colunas e tipos Rust, associações, a tabela em db/schema.rs e o SQL de find/all/count/create/update/delete de um Record (nome do struct ou da tabela). Compila o projeto.",
+        read_only: true,
+        runs_code: true,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "name": { "type": "string", "description": "Struct (`Product`) ou tabela (`products`)" } },
+                "required": ["name"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
         name: "docs_search",
         title: "Buscar na documentação",
         description: "Busca na documentação da versão instalada do RoRs (arquitetura, CLI, dados, segurança, ADRs). Devolve seções com trecho e URI.",
@@ -331,6 +361,8 @@ pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
         "routes_list" => cargo_json(env.root()?, &["routes", "--json"]),
         "schema_get" => schema(env.root()?),
         "explain" => explain(args.required_str("code")?),
+        "explain_action" => cargo_json(env.root()?, &["explain", "action", args.required_str("name")?, "--json"]),
+        "explain_model" => cargo_json(env.root()?, &["explain", "model", args.required_str("name")?, "--json"]),
         "docs_search" => {
             let limit = args.optional_u64("limit")?.unwrap_or(5).clamp(1, 20);
             let hits = docs::search(args.required_str("query")?, usize::try_from(limit).unwrap_or(5));
@@ -744,7 +776,7 @@ fn cargo_with(root: &Path, args: &[&str], clean_env: bool) -> Result<String, Too
         return Ok(stdout);
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let code = ["RORS-DB-", "RORS-CFG-", "RORS-CORE-", "RORS-WEB-"]
+    let code = ["RORS-DB-", "RORS-CFG-", "RORS-CORE-", "RORS-WEB-", "RORS-AI-"]
         .iter()
         .find_map(|area| {
             let at = stderr.find(area)?;

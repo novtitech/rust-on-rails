@@ -72,6 +72,12 @@ pub trait DatabaseAdmin: Send + Sync {
         None
     }
 
+    /// Os Records declarados com `#[derive(Record)]`, com o SQL no dialeto do banco
+    /// (`explain model`, ADR 0054). A implementação padrão não lista nenhum.
+    fn records(&self) -> Vec<RecordInfo> {
+        Vec::new()
+    }
+
     /// Estado do pool de conexões, se a camada de dados o expõe.
     fn pool_stats(&self) -> Option<PoolStats> {
         None
@@ -453,5 +459,94 @@ impl CapturedMail {
     /// minúsculos); vale como nome de arquivo sem risco de sair da pasta.
     pub fn is_valid_id(id: &str) -> bool {
         id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+}
+
+/// Um Record declarado com `#[derive(Record)]`, para `explain model` (ADR 0054).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct RecordInfo {
+    /// Nome do struct (`Category`).
+    pub name: String,
+    pub table: String,
+    /// Arquivo e linha do `#[derive(Record)]`.
+    pub file: String,
+    pub line: u32,
+    /// `#[record(timestamps)]`: `created_at` e `updated_at` preenchidos pelo framework.
+    pub timestamps: bool,
+    pub columns: Vec<RecordColumn>,
+    pub associations: Vec<RecordAssociation>,
+    /// SQL que o Record executa, no dialeto do banco configurado.
+    pub queries: Vec<RecordQuery>,
+}
+
+impl RecordInfo {
+    /// Cria a descrição de um Record, sem colunas, associações nem consultas.
+    pub fn new(name: impl Into<String>, table: impl Into<String>, file: impl Into<String>, line: u32) -> Self {
+        Self {
+            name: name.into(),
+            table: table.into(),
+            file: file.into(),
+            line,
+            timestamps: false,
+            columns: Vec::new(),
+            associations: Vec::new(),
+            queries: Vec::new(),
+        }
+    }
+}
+
+/// Uma coluna de um Record e o tipo Rust do campo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct RecordColumn {
+    pub name: String,
+    pub rust_type: String,
+}
+
+impl RecordColumn {
+    /// Cria a descrição de uma coluna.
+    pub fn new(name: impl Into<String>, rust_type: impl Into<String>) -> Self {
+        Self { name: name.into(), rust_type: rust_type.into() }
+    }
+}
+
+/// Uma associação declarada em `#[record(...)]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct RecordAssociation {
+    /// `belongs_to`, `has_many` ou `has_one`.
+    pub kind: String,
+    pub name: String,
+    /// Record do outro lado.
+    pub target: String,
+    pub foreign_key: String,
+}
+
+impl RecordAssociation {
+    /// Cria a descrição de uma associação.
+    pub fn new(
+        kind: impl Into<String>,
+        name: impl Into<String>,
+        target: impl Into<String>,
+        foreign_key: impl Into<String>,
+    ) -> Self {
+        Self { kind: kind.into(), name: name.into(), target: target.into(), foreign_key: foreign_key.into() }
+    }
+}
+
+/// Uma operação do Record e o SQL dela.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct RecordQuery {
+    /// `find`, `all`, `count`, `create`, `update` ou `delete`.
+    pub operation: String,
+    pub sql: String,
+}
+
+impl RecordQuery {
+    /// Cria a descrição de uma operação.
+    pub fn new(operation: impl Into<String>, sql: impl Into<String>) -> Self {
+        Self { operation: operation.into(), sql: sql.into() }
     }
 }

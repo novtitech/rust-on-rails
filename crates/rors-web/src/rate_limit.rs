@@ -169,6 +169,11 @@ fn lock(table: &Mutex<Table>) -> MutexGuard<'_, Table> {
 }
 
 impl RateLimiter {
+    /// Nomes das regras que valem para `method` em `path` (o modelo da rota), em ordem.
+    pub(crate) fn rules_for(&self, method: &Method, path: &str) -> Vec<String> {
+        self.rules.iter().filter(|r| r.matches(method, path)).map(|r| r.name.clone()).collect()
+    }
+
     /// Valida `[security.rate_limit]`; `None` se o limite estiver desligado.
     pub(crate) fn from_config(cfg: &RateLimitSection, env: LimiterEnv) -> Result<Option<Self>, SecurityConfigError> {
         let mut trusted = Vec::new();

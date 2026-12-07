@@ -180,7 +180,10 @@ macro_rules! project_root {
 /// ```
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub mod record {
-    pub use rors_core::admin::{DatabaseAdmin, LintSeverity, MigrationInfo, MigrationLint, MigrationState};
+    pub use rors_core::admin::{
+        DatabaseAdmin, LintSeverity, MigrationInfo, MigrationLint, MigrationState, RecordAssociation, RecordColumn,
+        RecordInfo, RecordQuery,
+    };
     pub use rors_macros::{Changeset, Record, Row};
     pub use rors_record::{
         BelongsTo, Changeset, Column, ColumnDef, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect,
@@ -398,7 +401,7 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::__private as record;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub use rors_record::{MIGRATIONS, MigrationDef};
+    pub use rors_record::{MIGRATIONS, MigrationDef, RECORDS, RecordDef};
     /// Itens usados por `#[derive(Job)]`.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub mod jobs {

@@ -138,13 +138,22 @@ enum Cmd {
     /// Recursos para agentes de IA: skills
     #[command(subcommand)]
     Ai(AiCmd),
-    /// Explica um código de erro `RORS-<ÁREA>-<NNN>`
+    /// Explica um código de erro, uma chave de configuração, uma action ou um Record
+    #[command(after_help = "Exemplos:
+  rors explain RORS-DB-012              o que o código significa e como corrigir
+  rors explain web.timeout              documentação de uma chave de configuração
+  rors explain action products.create   rota, acesso e pilha de middleware efetiva
+  rors explain model Product            colunas, associações, schema e SQL do Record")]
     Explain {
-        /// Código, como RORS-DB-012
-        code: String,
+        /// `RORS-<ÁREA>-<NNN>`, uma chave de configuração, `action <nome>` ou `model <Record>`
+        #[arg(required = true, num_args = 1..=2, value_names = ["ALVO", "NOME"])]
+        target: Vec<String>,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
+        /// Ambiente da aplicação (para `action` e `model`)
+        #[arg(long)]
+        env: Option<String>,
     },
 }
 
@@ -630,7 +639,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Doctor => Ok(doctor()),
         Cmd::Mcp { profile } => mcp::run(profile.as_deref()),
-        Cmd::Explain { code, json } => cmd_explain(&code, json),
+        Cmd::Explain { target, json, env } => match target.as_slice() {
+            [kind, name] if kind == "action" || kind == "model" => {
+                let mut args = vec!["explain".to_owned(), kind.clone(), name.clone()];
+                if json {
+                    args.push("--json".into());
+                }
+                push_opt(&mut args, "--env", env);
+                cargo_run(&project_root()?, &args, true)
+            }
+            [code] => cmd_explain(code, json),
+            _ => bail!(
+                "use `rors explain <código|chave>`, `rors explain action <nome>` ou `rors explain model <Record>`"
+            ),
+        },
         Cmd::Ai(AiCmd::Sync { force, json }) => cmd_ai_sync(force, json),
         Cmd::Ai(AiCmd::Skills { json }) => cmd_ai_skills(json),
         Cmd::Ai(AiCmd::Memory(MemoryCmd::Check { json })) => cmd_memory_check(json),

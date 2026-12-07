@@ -7,6 +7,7 @@ mod bridge;
 mod contracts;
 mod db_lifecycle;
 mod error;
+mod explain;
 mod extract;
 pub mod html;
 mod jobs;

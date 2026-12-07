@@ -351,13 +351,14 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Imagem Docker | `rors generate dockerfile`: `Dockerfile` (distroless, sem root, `serve` por padrão; `db migrate` uma vez por release) e `.dockerignore`, sem sobrescrever |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |
+| Entender uma action ou um Record | `rors explain action <nome>` (rota, acesso e pilha de middleware efetiva) e `rors explain model <Record>` (colunas, associações, schema e SQL); `--json` para máquinas |
 | Textos e idiomas | `t!(locale, "fatia-contexto-mensagem", nome = valor)` com `locale: Locale` na action; a chave em todos os `config/locales/<idioma>/*.ftl` (senão, erro de compilação). `t!` devolve texto puro: em HTML, `rors::html::escape` |
 | **Definição de pronto** | `rors verify` (`--json` para resultado estruturado) e, com actions de comando novas, `rors check authz` |
 
 ## Servidor MCP
 
 `rors mcp` (registrado em `.mcp.json`) expõe ao agente a documentação **desta versão** do RoRs
-(`docs_search`, `docs_get`), `conventions_get`, `routes_list`, `schema_get`, `explain`, `generate`
+(`docs_search`, `docs_get`), `conventions_get`, `routes_list`, `schema_get`, `explain`, `explain_action`, `explain_model`, `generate`
 (simulação por padrão), `db_status`, `db_migrate` e `verify`. Consulte a documentação antes de supor
 uma API. O perfil padrão é `read`; gravar com geradores e migrar exige
 `[ai.permissions] default = "develop"` no `rors.toml`, decisão humana. Cada chamada fica em

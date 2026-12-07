@@ -399,6 +399,64 @@ pub(crate) fn expand_row(input: &DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
+/// Tipo como escrito no código, sem os espaços que o `quote` insere (`Option<String>`).
+fn type_text(ty: &Type) -> String {
+    let text = quote!(#ty).to_string();
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ' ' {
+            // Mantém o espaço entre palavras (`dyn Trait`) e depois da vírgula.
+            let prev = out.chars().last();
+            let prev_word = prev.is_some_and(|p: char| p.is_alphanumeric() || p == '_');
+            let next_word = chars.peek().is_some_and(|n| n.is_alphanumeric() || *n == '_');
+            if (prev_word && next_word) || prev == Some(',') {
+                out.push(' ');
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Entrada do Record no slice `RECORDS`, lida por `explain model` (ADR 0054).
+fn registry_entry(
+    name: &Ident,
+    table: &LitStr,
+    fields: &[NamedField<'_>],
+    timestamps: bool,
+    assocs: &[Assoc],
+) -> TokenStream {
+    let static_name = format_ident!("__RORS_RECORD_{}", name);
+    let name_text = name.to_string();
+    let columns = fields.iter().map(|f| {
+        let (column, ty) = (&f.column, type_text(f.ty));
+        quote! { (#column, #ty) }
+    });
+    let associations = assocs.iter().map(|a| {
+        let kind = a.kind.label();
+        let target = a.target.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+        let (assoc_name, fk) = (&a.name, &a.fk);
+        quote! { (#kind, #assoc_name, #target, #fk) }
+    });
+    quote! {
+        #[::rors::__private::linkme::distributed_slice(::rors::__private::RECORDS)]
+        #[linkme(crate = ::rors::__private::linkme)]
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals, reason = "nome gerado a partir do Record")]
+        static #static_name: ::rors::__private::RecordDef = ::rors::__private::RecordDef {
+            name: #name_text,
+            table: #table,
+            columns: &[#(#columns),*],
+            timestamps: #timestamps,
+            associations: &[#(#associations),*],
+            file: ::core::file!(),
+            line: ::core::line!(),
+        };
+    }
+}
+
 pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut table: Option<LitStr> = None;
     let mut columns_name: Option<LitStr> = None;
@@ -523,7 +581,11 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let registry = registry_entry(name, &table, &fields, timestamps, &assocs);
+
     Ok(quote! {
+        #registry
+
         #[doc = #doc_alias]
         #vis type #alias = ::rors::record::Id<#name>;
 
@@ -1082,5 +1144,14 @@ mod tests {
                 .unwrap()
                 .to_string();
         assert!(out.contains("\"type\""), "{out}");
+    }
+
+    #[test]
+    fn type_text_drops_the_spaces_quote_inserts() {
+        let ty = |src: &str| type_text(&syn::parse_str::<Type>(src).unwrap());
+        assert_eq!(ty("Option<CategoryId>"), "Option<CategoryId>");
+        assert_eq!(ty("rors::record::Id<Self>"), "rors::record::Id<Self>");
+        assert_eq!(ty("Vec<(i64, String)>"), "Vec<(i64, String)>");
+        assert_eq!(ty("Box<dyn Error>"), "Box<dyn Error>");
     }
 }

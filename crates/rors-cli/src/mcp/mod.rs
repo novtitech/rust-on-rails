@@ -550,6 +550,8 @@ mod tests {
             "routes_list",
             "schema_get",
             "explain",
+            "explain_action",
+            "explain_model",
             "docs_search",
             "docs_get",
             "verify",

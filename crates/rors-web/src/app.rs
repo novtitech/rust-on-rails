@@ -385,16 +385,27 @@ impl AppBuilder {
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
             .with_state(ctx.clone());
+        let (security, rate_limiter, sessions) = (Arc::new(security), rate_limiter.map(Arc::new), Arc::new(sessions));
+        let mut stack = crate::explain::Stack::new(
+            &ctx,
+            Arc::clone(&security),
+            rate_limiter.clone(),
+            Arc::clone(&sessions),
+            &header,
+        );
         let router = apply_default_stack(
             router,
             web.timeout.as_duration(),
             header,
-            Arc::new(security),
-            rate_limiter.map(Arc::new),
+            security,
+            rate_limiter,
             Arc::new(bridge),
-            Arc::new(sessions),
+            sessions,
         );
         // Por fora de toda a pilha: mede também as respostas da segurança e do limite (403, 429).
+        if metrics.is_some() {
+            stack.wrap(crate::explain::Layer::Metrics);
+        }
         let router = match metrics {
             Some((registry, _, _)) => router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| registry.clone().track(req, next),
@@ -404,6 +415,7 @@ impl AppBuilder {
         let n_plus_one = ctx.config().framework().database.n_plus_one.resolve(ctx.config().env());
         // O painel mostra as consultas mesmo com o detector desligado.
         let router = if recorder.is_some() || n_plus_one != rors_core::NPlusOneMode::Off {
+            stack.wrap(crate::explain::Layer::Queries);
             let tracking = Arc::new(crate::queries::QueryTracking::new(
                 n_plus_one,
                 ctx.config().framework().database.n_plus_one_threshold,
@@ -414,6 +426,9 @@ impl AppBuilder {
         } else {
             router
         };
+        if recorder.is_some() {
+            stack.wrap(crate::explain::Layer::Panel);
+        }
         let router = match recorder {
             Some(recorder) => router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| recorder.clone().track(req, next),
@@ -421,7 +436,7 @@ impl AppBuilder {
             None => router,
         };
 
-        Ok(App { ctx, router, table, tls, readiness })
+        Ok(App { ctx, router, table, tls, readiness, stack: Arc::new(stack) })
     }
 }
 
@@ -435,6 +450,8 @@ pub struct App {
     tls: Option<crate::tls::Tls>,
     /// Readiness: passa a `503` quando o desligamento começa.
     readiness: Arc<crate::ready::Readiness>,
+    /// Pilha de middleware montada, para `explain action`.
+    stack: Arc<crate::explain::Stack>,
 }
 
 impl App {
@@ -444,6 +461,11 @@ impl App {
 
     pub fn ctx(&self) -> &Ctx {
         &self.ctx
+    }
+
+    /// Pilha de middleware montada no boot (`explain action`).
+    pub(crate) fn stack(&self) -> &crate::explain::Stack {
+        &self.stack
     }
 
     pub fn routes(&self) -> &RouteTable {
@@ -681,6 +703,10 @@ Comandos:
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
   contracts [--check]       grava contracts.ts, routes.ts e i18n.ts em frontend.generated_dir (--check: só confere)
+  explain action <nome> [--json]
+                            rota, acesso e pilha de middleware efetiva de uma action
+  explain model <Record> [--json]
+                            colunas, associações, schema e SQL de um Record
   check authz [--json]      lista as actions de comando sem `authorize!(..)?` nem `skip_authz` (falha se houver)
   help                      esta ajuda
 
@@ -1068,6 +1094,8 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             ExitCode::SUCCESS
         }
         ["check", "authz"] => check_authz(&app.routes().infos(), cli.json),
+        ["explain", "action", target] => crate::explain::run_action(&app, target, cli.json),
+        ["explain", "model", target] => crate::explain::run_model(&app, target, cli.json),
         ["config", "check"] => {
             let cfg = app.ctx().config();
             println!("✔ configuração, serviços e rotas válidos (ambiente: {})", cfg.env());
