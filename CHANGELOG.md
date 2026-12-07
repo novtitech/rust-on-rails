@@ -199,6 +199,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `build-manifest.json` com app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo;
   - o `AGENTS.md` gerado ganhou a linha "Build de release".
 
+- Marco M6.5, unidades systemd ([ADR 0032](docs/decisoes/0032-unidades-systemd.md)):
+  - `rors generate systemd [--path /srv/<app>] [--dry-run] [--json]` cria `deploy/systemd/<app>.service` (`serve`) e `<app>-worker.service` (`worker`), sem sobrescrever;
+  - usuário dedicado, `RORS_ENV=production`, segredos em `EnvironmentFile=/etc/<app>/env`, dados em `StateDirectory`, `SIGTERM` com 30 s para o desligamento gracioso;
+  - hardening: `NoNewPrivileges`, sem capabilities, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies` e `SystemCallFilter=@system-service`;
+  - o `AGENTS.md` gerado ganhou a linha "Servidor Linux (systemd)".
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.

@@ -162,6 +162,13 @@ O suporte de primeira classe ao **SQL Server / Azure SQL** torna o RoRs uma opç
 
 Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 
+> **Estado (M6.5, [ADR 0032](decisoes/0032-unidades-systemd.md)):** existe o `rors generate systemd [--path /srv/<app>]`. Ele cria `deploy/systemd/<app>.service` (`serve`) e `deploy/systemd/<app>-worker.service` (`worker`) e nunca sobrescreve.
+> - **Layout no servidor:** `<path>/releases/<versão>` com o pacote do `rors build` e `<path>/current` como link para a release ativa.
+> - **Execução:** usuário de sistema com o nome do app, segredos em `/etc/<app>/env` (`0600`, por `EnvironmentFile`), dados em `/var/lib/<app>` (`StateDirectory`) e `SIGTERM` com 30 s para o desligamento gracioso.
+> - **Hardening:** `NoNewPrivileges`, sem capabilities (portas a partir de 1024), `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies` e `SystemCallFilter=@system-service`.
+>
+> Os passos de instalação estão comentados no topo de cada unidade. O `rors deploy onprem` (envio, troca, rollback e `--bootstrap`) e o `rors-proxy` são planejados.
+
 ```bash
 rors deploy onprem              # build → envio → troca sem downtime em cada host
 rors deploy onprem --rollback

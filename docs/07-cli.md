@@ -555,4 +555,27 @@ docker run -d --read-only -p 3000:3000 -v loja-data:/data -e RORS__DATABASE__URL
 docker run -d -e RORS__DATABASE__URL=… loja worker   # com .jobs() no App::builder()
 ```
 
-Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` é planejado.
+Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` roda o build e, em seguida, o `docker build` com esse `Dockerfile`.
+
+### `rors generate systemd`
+
+Cria as unidades systemd de `serve` e `worker` para um servidor Linux ([ADR 0032](decisoes/0032-unidades-systemd.md)). Se uma das duas existe, nada é gravado. `--path` muda a pasta de instalação (padrão `/srv/<app>`).
+
+```text
+$ rors generate systemd
+  create  deploy/systemd/loja.service
+  create  deploy/systemd/loja-worker.service
+
+  ✔ Próximo passo: copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)
+```
+
+| Item | Valor |
+|------|-------|
+| Release ativa | `<path>/current`, link para `<path>/releases/<versão>` (o pacote do `rors build`) |
+| Usuário | de sistema, com o nome do app e sem shell |
+| Segredos | `/etc/<app>/env` (`0600`, dono root) por `EnvironmentFile`; sem o arquivo, o serviço não sobe |
+| Dados graváveis | `/var/lib/<app>` (`StateDirectory`), por exemplo `RORS__DATABASE__URL=sqlite:///var/lib/<app>/app.sqlite3?mode=rwc` |
+| Parada | `SIGTERM` com `TimeoutStopSec=30`, para o desligamento gracioso |
+| Hardening | `NoNewPrivileges`, sem capabilities (porta a partir de 1024), `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies`, `SystemCallFilter=@system-service` |
+
+O `rors deploy onprem`, que envia o pacote por SSH e troca a release, é planejado.
