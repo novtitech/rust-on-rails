@@ -23,6 +23,10 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - as duas chaves são lidas só do `rors.toml`; valor inválido falha fechado com o código novo `RORS-ARCH-007`;
   - o `rors new` grava `[architecture] enforce_boundaries = true`.
 
+- Tempos do fluxo de desenvolvimento, critérios de saída do MVP ([ADR 0059](docs/decisoes/0059-medicao-do-fluxo-de-desenvolvimento.md)):
+  - `rors-bench dx --rors <binário> --rors-path <crates/rors> [--records N] [--restarts N] [--target-dir DIR] [--keep] [--json]` roda o `rors` de verdade num projeto temporário: `new`, `scaffold` de N Records, `db setup`, `contracts` e `server` até o primeiro `200`, depois `g action` com o servidor no ar até a rota nova responder;
+  - o relatório traz cada etapa, a soma do CRUD, os reinícios e a mediana, se a compilação começou do zero e as linhas de Rust do projeto;
+  - medido: CRUD em 43 s de máquina com a compilação do zero; reinício com mediana de 3,1 s com 10 Records e de 6,2 s com 30 Records, este fora do critério de 5 s.
 - Benchmark de overhead, critério de saída do MVP ([ADR 0056](docs/decisoes/0056-benchmark-de-overhead.md)):
   - crate `rors-bench` (não publicada): `cargo run --release -p rors-bench -- [--iterations N] [--json]` mede `GET /ping` e `GET /json` no Axum puro, na pilha padrão do RoRs em `production` e na pilha sem limite de requisições e cabeçalhos de segurança, em processo e numa thread, com média, p50, p99, requisições por segundo e o overhead por rota;
   - toda resposta é conferida (`200`), e 4 096 clientes simulados mantêm o limite padrão ativo sem recusas;
