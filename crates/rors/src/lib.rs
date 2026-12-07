@@ -60,6 +60,8 @@ pub mod auth {
     pub use rors_auth::{
         AuthError, CtxPasswordsExt, MAX_PASSWORD_BYTES, Password, PasswordHash, Passwords, Verification,
     };
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_auth::{DbSessionStore, SESSIONS_TABLE, create_sessions_table};
 
     /// `.passwords()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de senhas.
     pub trait PasswordsExt: Sized {
@@ -139,8 +141,32 @@ pub mod record {
 
     impl DatabaseExt for crate::AppBuilder {
         fn database(self) -> Self {
-            self.on_boot(rors_record::install)
+            self.on_boot(rors_record::install).on_boot(install_session_store)
         }
+    }
+
+    /// Com `security.session.store = "database"`, registra as sessões na tabela
+    /// `rors_sessions` (sem trocar um `dyn SessionStore` que a aplicação já registrou).
+    fn install_session_store(config: &rors_core::Config, services: &mut rors_core::Services) -> Result<(), DbError> {
+        let session = &config.framework().security.session;
+        if session.store != "database" {
+            return Ok(());
+        }
+        if services.contains::<dyn rors_web::SessionStore>() {
+            tracing::warn!(
+                "`security.session.store = \"database\"` ignorado: a aplicação registrou outro `dyn SessionStore`"
+            );
+            return Ok(());
+        }
+        if let Some(db) = services.get::<Db>() {
+            let store = rors_auth::DbSessionStore::new(
+                (*db).clone(),
+                session.idle_timeout.as_duration(),
+                session.max_age.as_duration(),
+            );
+            services.insert::<dyn rors_web::SessionStore>(std::sync::Arc::new(store));
+        }
+        Ok(())
     }
 }
 

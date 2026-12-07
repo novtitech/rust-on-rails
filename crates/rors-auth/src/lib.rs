@@ -15,12 +15,16 @@
 //! ```
 
 mod password;
+#[cfg(feature = "database")]
+mod session_db;
 
 use std::sync::Arc;
 
 use rors_core::{Config, Ctx, Services};
 
 pub use password::{AuthError, MAX_PASSWORD_BYTES, Password, PasswordHash, Passwords, Verification};
+#[cfg(feature = "database")]
+pub use session_db::{DbSessionStore, SESSIONS_TABLE, create_sessions_table};
 
 /// Gancho de boot: monta o [`Passwords`] de `[security.password]` e o registra como serviço.
 /// Na aplicação, use `.passwords()` em `App::builder()`.

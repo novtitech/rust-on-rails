@@ -19,4 +19,13 @@ rors::schema! {
         created_at -> Timestamp,
         updated_at -> Timestamp,
     }
+
+    rors_sessions {
+        id -> BigInt [primary_key],
+        token_hash -> Text [unique],
+        subject -> Text [null],
+        data -> Text,
+        created_at -> BigInt,
+        last_seen_at -> BigInt,
+    }
 }

@@ -10,6 +10,9 @@ rust-version.workspace = true
 [dependencies]
 argon2.workspace = true
 rors-core.workspace = true
+rors-record = { workspace = true, optional = true }
+rors-web = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
@@ -18,6 +21,11 @@ zeroize.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[features]
+default = []
+# Sessões no banco (`DbSessionStore`, tabela `rors_sessions`).
+database = ["dep:rors-record", "dep:rors-web", "dep:serde_json"]
 
 [lints]
 workspace = true

@@ -66,6 +66,13 @@ impl fmt::Debug for SessionData {
     }
 }
 
+impl Default for SessionData {
+    /// Sessão vazia, com as datas zeradas (para armazenamentos montarem a partir das colunas).
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl SessionData {
     fn new(now: i64) -> Self {
         Self { subject: None, values: Map::new(), created_at: now, last_seen_at: now }
@@ -470,6 +477,21 @@ impl Sessions {
             // Já validados pela camada de segurança.
             skip: csrf.skip.iter().map(|s| s.path.trim_end_matches('/').to_owned()).collect(),
         });
+        let store = match (session.store.as_str(), store) {
+            // O valor é conferido mesmo com um armazenamento registrado: um erro de digitação não passa.
+            ("memory" | "database", Some(store)) => Some(store),
+            ("memory", None) => None,
+            ("database", None) => {
+                return Err(invalid(
+                    "`security.session.store = \"database\"` precisa do banco: chame `.database()` no `App::builder()` e crie a tabela com uma migration que use `rors::auth::create_sessions_table`",
+                ));
+            }
+            (other, _) => {
+                return Err(invalid(format!(
+                    "`security.session.store = \"{other}\"` não existe; use `memory` ou `database`"
+                )));
+            }
+        };
         let store = store.unwrap_or_else(|| {
             Arc::new(
                 MemoryStore::new(usize::try_from(session.max_memory_sessions).unwrap_or(usize::MAX))
@@ -861,5 +883,18 @@ mod tests {
         let err = Sessions::from_config(&SessionSection::default(), &csrf_off, "", "production", None).unwrap_err();
         assert!(err.to_string().contains("RORS-SEC-003"), "{err}");
         assert!(Sessions::from_config(&SessionSection::default(), &csrf_off, "gateway", "production", None).is_ok());
+        let mut stored = SessionSection::default();
+        stored.store = "redis".into();
+        assert!(check(&stored, "development").unwrap_err().to_string().contains("memory` ou `database"));
+        stored.store = "database".into();
+        assert!(check(&stored, "development").unwrap_err().to_string().contains(".database()"));
+        let custom: Arc<dyn SessionStore> = Arc::new(MemoryStore::new(1));
+        assert!(
+            Sessions::from_config(&stored, &csrf, "", "development", Some(custom.clone())).is_ok(),
+            "o registrado vale"
+        );
+        stored.store = "Database".into();
+        let err = Sessions::from_config(&stored, &csrf, "", "development", Some(custom)).unwrap_err();
+        assert!(err.to_string().contains("memory` ou `database"), "valor errado não passa calado: {err}");
     }
 }

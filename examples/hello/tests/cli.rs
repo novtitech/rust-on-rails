@@ -64,9 +64,11 @@ fn db_commands_migrate_report_and_roll_back() {
 
     assert_eq!(report["migrations"][1]["version"], 20261205130000_i64);
     assert_eq!(report["migrations"][2]["version"], 20261205140000_i64);
+    assert_eq!(report["migrations"][3]["version"], 20261207120000_i64);
 
-    let out = hello(&url, &["db", "rollback", "--steps", "3"]);
+    let out = hello(&url, &["db", "rollback", "--steps", "4"]);
     for id in [
+        "20261207120000_create_rors_sessions",
         "20261205140000_add_parent_to_categories",
         "20261205130000_create_categories",
         "20261205120000_create_products",

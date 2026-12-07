@@ -320,6 +320,8 @@ impl PasswordSection {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct SessionSection {
+    /// Onde as sessões ficam: `memory` ou `database` (tabela `rors_sessions`, com `.database()`).
+    pub store: String,
     /// Nome do cookie da sessão; o prefixo `__Host-` impede que um subdomínio o defina.
     pub cookie_name: String,
     /// Cookies com `Secure`; `false` só em `development` e `test`.
@@ -337,6 +339,7 @@ pub struct SessionSection {
 impl Default for SessionSection {
     fn default() -> Self {
         Self {
+            store: "memory".into(),
             cookie_name: "__Host-rors_session".into(),
             secure: true,
             same_site: "lax".into(),
@@ -843,6 +846,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "security.csrf.secret_cookie_name",
         description: "Cookie `HttpOnly` com o segredo do token (padrão `__Host-rors_csrf`). Com `security.session.secure = false`, use um nome sem `__Host-`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.store",
+        description: "Onde as sessões ficam: `memory` (padrão; somem ao reiniciar e não são compartilhadas entre instâncias) ou `database` (tabela `rors_sessions`, criada por uma migration com `rors::auth::create_sessions_table`; exige `.database()`). Um `dyn SessionStore` registrado com `.provide(..)` tem precedência sobre os dois.",
         kind: "string",
         reloadable: false,
         sensitive: false,

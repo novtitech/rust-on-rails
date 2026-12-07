@@ -298,3 +298,148 @@ async fn a_failing_store_fails_closed_without_leaking_details() {
     // Sem cookie de sessão, o armazenamento nem é consultado.
     app.get("/conta").await.assert_status(StatusCode::OK);
 }
+
+/// Sessões na tabela `rors_sessions` (`security.session.store = "database"`, ADR 0019).
+async fn db_app() -> TestApp {
+    use rors::record::DatabaseAdmin;
+    let app = TestApp::new(hello::app().set("security.session.store", "database"));
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    app
+}
+
+async fn stored(app: &TestApp, token: &str) -> i64 {
+    use rors::record::CtxDbExt as _;
+    let hash = sha256_hex(token);
+    rors::sql!("SELECT COUNT(*) FROM rors_sessions WHERE token_hash = {hash}")
+        .fetch_scalar::<i64>(&app.ctx().db())
+        .await
+        .expect("consulta")
+}
+
+#[tokio::test]
+async fn the_database_store_keeps_only_the_token_hash() {
+    let app = db_app().await;
+    let login = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "joana" })))).await;
+    let login = login.assert_status(StatusCode::NO_CONTENT);
+    let session = login.cookie(SESSION).expect("sessão");
+    assert_eq!(stored(&app, &session).await, 1, "a linha é encontrada pelo SHA-256 do token");
+    {
+        use rors::record::CtxDbExt as _;
+        let raw = rors::sql!("SELECT COUNT(*) FROM rors_sessions WHERE token_hash = {session}")
+            .fetch_scalar::<i64>(&app.ctx().db())
+            .await
+            .expect("consulta");
+        assert_eq!(raw, 0, "o token em si nunca chega ao banco");
+    }
+    let me = app.request(req("GET", "/conta", &[(SESSION, &session)], None, None)).await;
+    assert_eq!(me.json::<Value>()["subject"], "joana");
+
+    // Revogar apaga as linhas; o logout com aviso cria outra, anônima.
+    let (secret, token) = (login.cookie(SECRET).expect("segredo"), login.cookie(XSRF).expect("token"));
+    let cookies = [(SESSION, session.as_str()), (SECRET, secret.as_str())];
+    let res = app.request(req("POST", "/conta/sair-de-todas", &cookies, Some(&token), None)).await;
+    assert_eq!(res.assert_status(StatusCode::OK).json::<Value>()["revoked"], 1);
+    assert_eq!(stored(&app, &session).await, 0);
+}
+
+#[tokio::test]
+async fn the_database_store_requires_the_database() {
+    let err = rors::App::builder()
+        .root(env!("CARGO_MANIFEST_DIR"))
+        .env("test")
+        .set("security.session.store", "database")
+        .build()
+        .expect_err("sem `.database()` não sobe");
+    assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains(".database()"), "{err}");
+}
+
+/// Grava uma linha direto na tabela (sem passar pelo `create`, que dispara a limpeza).
+async fn insert_row(app: &TestApp, token: &str, seen: i64) {
+    use rors::record::CtxDbExt as _;
+    let (hash, empty) = (sha256_hex(token), "{}");
+    rors::sql!(
+        "INSERT INTO rors_sessions (token_hash, subject, data, created_at, last_seen_at) VALUES ({hash}, NULL, {empty}, {seen}, {seen})"
+    )
+    .execute(&app.ctx().db())
+    .await
+    .expect("grava");
+}
+
+fn now() -> i64 {
+    i64::try_from(std::time::UNIX_EPOCH.elapsed().expect("relógio").as_secs()).expect("cabe")
+}
+
+fn store(app: &TestApp) -> rors::auth::DbSessionStore {
+    use rors::record::CtxDbExt as _;
+    rors::auth::DbSessionStore::new(
+        (*app.ctx().db()).clone(),
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(3600),
+    )
+}
+
+#[tokio::test]
+async fn expired_rows_are_purged() {
+    let app = db_app().await;
+    let store = store(&app);
+    insert_row(&app, "velha", 0).await;
+    insert_row(&app, "nova", now()).await;
+    assert_eq!(store.purge_expired().await.expect("apaga"), 1);
+    assert!(store.load(&sha256_hex("velha")).await.expect("lê").is_none());
+    assert!(store.load(&sha256_hex("nova")).await.expect("lê").is_some());
+    let old = SessionData::default();
+    assert!(!store.update(&sha256_hex("velha"), &old).await.expect("atualiza"), "não recria a apagada");
+}
+
+#[tokio::test]
+async fn the_first_session_after_boot_purges_in_the_background() {
+    let app = db_app().await;
+    let store = store(&app);
+    insert_row(&app, "velha", 0).await;
+    let mut fresh = SessionData::default();
+    fresh.created_at = now();
+    fresh.last_seen_at = now();
+    store.create("nova", &fresh).await.expect("grava");
+    for _ in 0..200 {
+        if stored(&app, "velha").await == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("a primeira criação depois do boot deveria apagar as expiradas");
+}
+
+#[tokio::test]
+async fn unreadable_session_data_fails_closed() {
+    use rors::record::CtxDbExt as _;
+    let app = db_app().await;
+    let login = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "joana" })))).await;
+    let session = login.cookie(SESSION).expect("sessão");
+    let hash = sha256_hex(&session);
+    rors::sql!("UPDATE rors_sessions SET data = 'x' WHERE token_hash = {hash}")
+        .execute(&app.ctx().db())
+        .await
+        .expect("corrompe");
+    let me = app.request(req("GET", "/conta", &[(SESSION, &session)], None, None)).await;
+    assert_eq!(me.json::<Value>()["subject"], Value::Null, "dados ilegíveis não mantêm o login");
+}
+
+#[tokio::test]
+async fn long_subjects_fit_the_sessions_table() {
+    let app = db_app().await;
+    let user = "u".repeat(256);
+    let login = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": user })))).await;
+    let session = login.assert_status(StatusCode::NO_CONTENT).cookie(SESSION).expect("sessão");
+    let me = app.request(req("GET", "/conta", &[(SESSION, &session)], None, None)).await;
+    assert_eq!(me.json::<Value>()["subject"], user);
+}
+
+#[tokio::test]
+async fn a_missing_sessions_table_answers_503_without_details() {
+    let app = TestApp::new(hello::app().set("security.session.store", "database"));
+    let res = app.request(req("POST", "/conta/login", &[], None, Some(json!({ "user": "joana" })))).await;
+    let body = res.assert_status(StatusCode::SERVICE_UNAVAILABLE).json::<Value>();
+    assert_eq!(body["code"], "RORS-AUTH-005");
+    assert!(!body.to_string().contains("rors_sessions"), "sem detalhes internos: {body}");
+}
