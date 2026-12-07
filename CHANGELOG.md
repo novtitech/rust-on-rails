@@ -168,6 +168,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M5.8, unicidade de jobs ([ADR 0045](docs/decisoes/0045-unicidade-de-jobs.md)):
+  - `#[job(unique_for = "10m")]` (de `1s` a `30d`) e `Job::UNIQUE_FOR`: enquanto um job com o mesmo nome e o mesmo payload estiver na fila, pendente ou rodando, dentro do prazo, `enqueue` não cria cópia e devolve o id dele; a chave é liberada quando o job termina, é dado como falho ou o prazo vence;
+  - um índice único em `rors_jobs.unique_key` (SHA-256 do nome e do payload) decide entre processos, com `INSERT … ON CONFLICT DO NOTHING`, no SQLite e no PostgreSQL; com `&mut tx`, a chave só vale depois do commit;
+  - `rors::jobs::add_job_uniqueness(m)` acrescenta as colunas numa migration nova, com o aviso de índice do lint já aceito; o `rors generate auth` o chama na migration da fila; sem as colunas, só os jobs únicos falham, com `RORS-JOB-005` indicando a migration;
+  - `examples/hello`: o job `RecordAuditOnce` e os testes da unicidade, inclusive com enfileiramentos simultâneos.
+
 - Marco M5.7, `rors generate api` ([ADR 0044](docs/decisoes/0044-generate-api.md)):
   - `rors generate api <Record> [--version v1] [--dry-run] [--json]` para um Record existente: `src/features/<fatia>/api/<versão>/<tabela>.rs` com o `<Record>Resource` (`Serialize`, `Contract`, `From<Record>`) e as cinco actions em `/api/<versão>/<tabela>` (`api.<versão>.<tabela>.*`), com as escritas pela policy `manage_<record>` da fatia (reaproveitada do `scaffold` ou criada) e o teste `tests/api_<versão>_<tabela>.rs`;
   - os campos vêm do Record e do changeset em `records.rs`; os `<Outro>Id` de outras fatias e o `Date` ganham o `use`;

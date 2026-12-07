@@ -37,7 +37,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-events` | Event bus em processo, assinantes, Transactional Outbox, adaptadores de broker | Active Support Notifications (bem mais completo) |
 | `rors-messaging` | Integração entre sistemas: RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT, com outbox/inbox, sagas e AsyncAPI ([Mensageria](16-mensageria.md)) | (não existe no Rails) |
 | `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
-| `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1); cron, unicidade, prioridades e adaptador Redis opcional planejados | Active Job + Solid Queue |
+| `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8); cron, prioridades e adaptador Redis opcional planejados | Active Job + Solid Queue |
 | `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); mailers com templates Askama, preview e SES/SendGrid planejados | Action Mailer |
 | `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
 | `rors-view` | Protocolo **Bridge** (páginas React), SSR opcional, templates Askama, islands | Action View |
@@ -279,7 +279,7 @@ impl Perform for SendOrderConfirmation {
 SendOrderConfirmation { order_id: order.id.get() }.enqueue(&mut tx).await?;
 ```
 
-Cron, unicidade (`unique_for`) e prioridades numéricas são planejados.
+Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Cron e prioridades numéricas são planejados.
 
 **Policy** (planejado; hoje, policies são funções que devolvem `Decision`, aplicadas com `authorize!`: [ADR 0025](decisoes/0025-policies-e-check-authz.md))
 ```rust
