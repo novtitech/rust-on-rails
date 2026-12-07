@@ -47,7 +47,7 @@ O framework já tem o que a fila precisa: `Db`/`Tx` para SQLite e PostgreSQL, mi
 
    | Chave | Padrão | O que faz |
    |-------|--------|-----------|
-   | `jobs.queues` | `["default"]` | Filas do worker, em ordem de prioridade |
+   | `jobs.queues` | `["default", "mailers"]` | Filas do worker, em ordem de prioridade (`mailers` desde o ADR 0023) |
    | `jobs.concurrency` | `5` | Jobs simultâneos por processo (1 a 256) |
    | `jobs.poll_interval` | `"1s"` | Espera entre consultas com as filas vazias (10 ms a 1 min) |
    | `jobs.timeout` | `"5m"` | Prazo de uma execução |

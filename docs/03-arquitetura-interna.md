@@ -38,7 +38,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-messaging` | Integração entre sistemas: RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT, com outbox/inbox, sagas e AsyncAPI ([Mensageria](16-mensageria.md)) | (não existe no Rails) |
 | `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
 | `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1); cron, unicidade, prioridades e adaptador Redis opcional planejados | Active Job + Solid Queue |
-| `rors-mailer` | Mailers, templates Askama, preview, entrega via SMTP/SES/SendGrid, envio via job | Action Mailer |
+| `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); mailers com templates Askama, preview e SES/SendGrid planejados | Action Mailer |
 | `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
 | `rors-view` | Protocolo **Bridge** (páginas React), SSR opcional, templates Askama, islands | Action View |
 | `rors-assets` | Integração com Vite, manifest, fingerprint, embutir assets no binário | Asset Pipeline / Propshaft |
@@ -239,7 +239,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 |-------|------|---------------|---------------|
 | **Active Record** | `rors-record` | `#[derive(Record)]`, associações, escopos, changesets, 3 níveis de API | Tipos verificados, sem N+1 silencioso, sem callbacks ocultos ([detalhes](04-camada-de-dados.md)) |
 | **Action Controller** | Actions | Uma função por caso de uso, extractors validados | Sem "fat controller" e sem filtros `before_action` invisíveis (middlewares e policies explícitos) |
-| **Action Mailer** | `rors-mailer` | `#[mailer]`, templates Askama (HTML + texto), preview em `/_rors/mail` | Template verificado em compilação, envio sempre via job transacional |
+| **Action Mailer** | `rors-mailer` | `Mail` e `deliver_later` (M5.2, [ADR 0023](decisoes/0023-mailer.md)); `#[mailer]`, templates Askama (HTML + texto) e preview em `/_rors/mail` planejados | Template verificado em compilação, envio sempre via job transacional |
 | **Action Cable** | `rors-cable` | `#[channel("orders:{id}")]`, mensagens tipadas, `useChannel()` tipado no TS | Tipos compartilhados, milhões de conexões por nó com Tokio, fallback SSE |
 | **Action View** | `rors-view` | Páginas React via Bridge, ou Askama + islands | Props tipadas, SSR opcional com streaming ([detalhes](05-frontend.md)) |
 | **Asset Pipeline** | `rors-assets` + Vite | Vite no dev (HMR), manifest e fingerprint no build, assets embutidos no binário | Deploy de um arquivo só, `Cache-Control: immutable` automático |
@@ -260,7 +260,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 
 ### Exemplos curtos
 
-**Job** (implementado no M5.1, [ADR 0022](decisoes/0022-jobs-no-banco.md); o mailer é planejado)
+**Job** (implementado no M5.1, [ADR 0022](decisoes/0022-jobs-no-banco.md); o `OrderMailer` com template é planejado)
 ```rust
 #[derive(Job, Serialize, Deserialize)]
 #[job(queue = "mailers", max_attempts = 5)]
@@ -269,7 +269,8 @@ pub struct SendOrderConfirmation { pub order_id: i64 }
 impl Perform for SendOrderConfirmation {
     async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
         let order = Order::find(OrderId::new(self.order_id), &ctx.db()).await?;
-        OrderMailer::confirmation(&order).deliver_now(&ctx).await?; // planejado
+        let mail = Mail::new(order.email.clone(), "Pedido confirmado").with_text(format!("Pedido {}", order.id.get()));
+        ctx.mailer().deliver(&mail).await?;
         Ok(())
     }
 }

@@ -136,6 +136,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - porta `JobsAdmin` no `rors-core` e `TestApp::perform_jobs()`;
   - `examples/hello`: `POST /auditoria` enfileira `RecordAudit`; testes no SQLite e, com `RORS_TEST_POSTGRES_URL`, no PostgreSQL.
 
+- Marco M5.2, e-mail ([ADR 0023](docs/decisoes/0023-mailer.md)):
+  - crate `rors-mailer`, reexportado em `rors::mailer`: `Mail::new(to, subject)` com `with_text`, `with_html`, `with_to`, `with_from` e `with_reply_to`, validado ao entregar ou enfileirar (endereços, sem quebra de linha em cabeçalhos, assunto, corpo em texto obrigatório, até 50 destinatários e 48 KiB de corpo; `RORS-MAIL-002`);
+  - `.mailer()` e `ctx.mailer()`; `deliver` (agora) e `deliver_later(&db | &mut tx)` pelo job `rors.DeliverMail` na fila `mailers`, que passa a fazer parte do padrão de `jobs.queues`;
+  - seção `[mailer]` (`delivery`, `from`, `file_dir`, `[mailer.smtp]` com `host`, `port`, `tls`, `username`, `password` sensível e `timeout`); `auto` grava `.eml` em `development`, guarda em memória em `test` (`ctx.mailer().deliveries()`) e recusa os demais ambientes; SMTP com `starttls` ou `tls` verificados, e `none` só em `development` e `test`; códigos `RORS-MAIL-001` a `RORS-MAIL-004`;
+  - valores sensíveis que não são URL passam a ser mascarados por inteiro em `config show`;
+  - `examples/hello`: `POST /contato` enfileira um e-mail para a loja com o visitante em `Reply-To`.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
@@ -156,6 +163,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `tower-http` ganha a feature `fs` (servir `/build/assets/`), que traz `http-range-header`, `mime_guess`, `unicase` e `tokio-util`.
 - `argon2` 0.6 (RustCrypto, MIT/Apache-2.0, feature `zeroize`) e `zeroize` 1 no novo `rors-auth`; trazem `blake2`, `password-hash`, `phc` e `base64ct`.
 - `sqlparser` 0.64 (Apache-2.0, sem features padrão) no `rors-macros`, só em tempo de compilação: é o parser do `sql!`.
+- `lettre` 0.11 (MIT, sem os recursos padrão: `builder`, `smtp-transport` e `tokio1-rustls-tls`, com o rustls + ring já usados pelo sqlx) no novo `rors-mailer`; traz `async-trait`, `base64` 0.23, `email-encoding`, `email_address`, `nom`, `quoted_printable` (0BSD, exceção só para ele no `deny.toml`) e `tokio-rustls`.
 - O novo `rors-jobs` usa só dependências que o workspace já tinha (`linkme`, `serde`, `serde_json`, `thiserror`, `tokio`, `tracing`, `uuid`).
 
 ## [0.4.0] - 2026-12-06
