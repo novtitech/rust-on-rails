@@ -3,3 +3,10 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+
+# O rustls é compilado com dois providers (ring, do sqlx e do lettre, e aws-lc-rs, do HTTPS
+# embutido): sem provider padrão no processo, `builder()` entra em pânico (ADR 0027).
+disallowed-methods = [
+    { path = "rustls::ServerConfig::builder", reason = "use `builder_with_provider` com o provider explícito (ADR 0027)" },
+    { path = "rustls::ClientConfig::builder", reason = "use `builder_with_provider` com o provider explícito (ADR 0027)" },
+]

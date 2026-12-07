@@ -542,11 +542,60 @@ pub struct ServerSection {
     pub host: String,
     pub port: u16,
     pub shutdown_timeout: HumanDuration,
+    pub tls: TlsSection,
 }
 
 impl Default for ServerSection {
     fn default() -> Self {
-        Self { host: "127.0.0.1".into(), port: 3000, shutdown_timeout: HumanDuration::from_secs(10) }
+        Self {
+            host: "127.0.0.1".into(),
+            port: 3000,
+            shutdown_timeout: HumanDuration::from_secs(10),
+            tls: TlsSection::default(),
+        }
+    }
+}
+
+/// HTTPS no servidor embutido (ADR 0027); ligado quando `cert` e `key` estão definidos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TlsSection {
+    /// Cadeia de certificados em PEM, relativa à raiz do projeto ou absoluta.
+    pub cert: String,
+    /// Chave privada em PEM (PKCS#8, PKCS#1 ou SEC1), relativa à raiz do projeto ou absoluta.
+    pub key: String,
+    /// `"1.2"` (padrão) ou `"1.3"`.
+    pub min_version: String,
+    /// `hybrid` (padrão: X25519MLKEM768 preferido, clássico para clientes antigos) ou
+    /// `hybrid_only` (só X25519MLKEM768; exige `min_version = "1.3"`).
+    pub key_exchange: String,
+    /// Prazo para o cliente concluir o handshake.
+    pub handshake_timeout: HumanDuration,
+    /// Handshakes em andamento ao mesmo tempo; acima disso, a conexão nova é fechada.
+    pub max_handshakes: u32,
+    /// Handshakes em andamento ao mesmo tempo vindos de um mesmo IP.
+    pub max_handshakes_per_ip: u32,
+}
+
+impl Default for TlsSection {
+    fn default() -> Self {
+        Self {
+            cert: String::new(),
+            key: String::new(),
+            min_version: "1.2".into(),
+            key_exchange: "hybrid".into(),
+            handshake_timeout: HumanDuration::from_secs(10),
+            max_handshakes: 1024,
+            max_handshakes_per_ip: 16,
+        }
+    }
+}
+
+impl TlsSection {
+    /// `true` com `cert` ou `key` definidos.
+    pub fn enabled(&self) -> bool {
+        !self.cert.is_empty() || !self.key.is_empty()
     }
 }
 
@@ -809,6 +858,62 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "server.tls.cert",
+        description: "Cadeia de certificados do HTTPS embutido, em PEM (o certificado do servidor primeiro), relativa à raiz do projeto ou absoluta. Com `server.tls.key`, o servidor passa a aceitar só HTTPS; vazia (padrão), serve HTTP, para ficar atrás de um proxy com TLS. Exige a feature `tls` do `rors` (`RORS-TLS-002`).",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.key",
+        description: "Chave privada do certificado, em PEM (PKCS#8, PKCS#1 ou SEC1), relativa à raiz do projeto ou absoluta. Deixe o arquivo fora do git e legível só pelo usuário do processo; a configuração guarda só o caminho.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.min_version",
+        description: "Versão mínima do TLS: `1.2` (padrão; o TLS 1.3 é preferido sempre que o cliente o oferece) ou `1.3`. O X25519MLKEM768 só existe no TLS 1.3: um cliente que negocia o 1.2 fica sem proteção pós-quântica. Sem clientes antigos, use `1.3`.",
+        kind: "string (`1.2` | `1.3`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.key_exchange",
+        description: "Troca de chaves: `hybrid` (padrão: X25519MLKEM768, resistente a computadores quânticos, preferido, com X25519 e curvas NIST para clientes que não o oferecem) ou `hybrid_only` (recusa quem não oferece X25519MLKEM768; exige `min_version = \"1.3\"`).",
+        kind: "string (`hybrid` | `hybrid_only`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.handshake_timeout",
+        description: "Prazo para o cliente concluir o handshake TLS (padrão `10s`, de `1s` a `60s`); conexões lentas são fechadas sem ocupar o servidor.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.max_handshakes",
+        description: "Handshakes TLS em andamento ao mesmo tempo (padrão `1024`, até `100000`). Acima disso, a conexão nova é fechada na hora, sem travar as que já estão sendo atendidas.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.max_handshakes_per_ip",
+        description: "Handshakes TLS em andamento ao mesmo tempo vindos de um mesmo IP (padrão `16`, até `server.tls.max_handshakes`): um host sozinho não ocupa todas as vagas. Atrás de um balanceador TCP (camada 4), todas as conexões chegam do IP dele; aumente o valor nesse caso.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "web.timeout",
@@ -1543,6 +1648,7 @@ impl ConfigLoader {
 /// Regras entre chaves que o tipo sozinho não expressa.
 fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), ConfigError> {
     validate_app_url(&framework.app.url, env)?;
+    validate_tls(&framework.server.tls)?;
     let pool = &framework.database.pool;
     if pool.max_connections == 0 {
         return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
@@ -1552,6 +1658,52 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
             "`database.pool.min_connections` ({}) é maior que `database.pool.max_connections` ({}); \
              reduza o mínimo ou aumente o máximo",
             pool.min_connections, pool.max_connections
+        )));
+    }
+    Ok(())
+}
+
+/// `[server.tls]`: os dois arquivos ou nenhum, versão e troca de chaves conhecidas.
+fn validate_tls(tls: &TlsSection) -> Result<(), ConfigError> {
+    if !tls.enabled() {
+        return Ok(());
+    }
+    if tls.cert.trim().is_empty() || tls.key.trim().is_empty() {
+        return Err(ConfigError::Invalid(
+            "`server.tls.cert` e `server.tls.key` andam juntos: defina os dois (ou nenhum, para servir HTTP)".into(),
+        ));
+    }
+    if !matches!(tls.min_version.as_str(), "1.2" | "1.3") {
+        return Err(ConfigError::Invalid(format!(
+            "`server.tls.min_version` ({:?}) precisa ser \"1.2\" ou \"1.3\"",
+            tls.min_version
+        )));
+    }
+    match tls.key_exchange.as_str() {
+        "hybrid" => {}
+        "hybrid_only" if tls.min_version == "1.3" => {}
+        "hybrid_only" => {
+            return Err(ConfigError::Invalid(
+                "`server.tls.key_exchange = \"hybrid_only\"` exige `server.tls.min_version = \"1.3\"`: o X25519MLKEM768 só existe no TLS 1.3".into(),
+            ));
+        }
+        other => {
+            return Err(ConfigError::Invalid(format!(
+                "`server.tls.key_exchange` ({other:?}) precisa ser \"hybrid\" ou \"hybrid_only\""
+            )));
+        }
+    }
+    let timeout = tls.handshake_timeout.as_duration();
+    if timeout < std::time::Duration::from_secs(1) || timeout > std::time::Duration::from_secs(60) {
+        return Err(ConfigError::Invalid("`server.tls.handshake_timeout` precisa ficar entre 1s e 60s".into()));
+    }
+    if !(1..=100_000).contains(&tls.max_handshakes) {
+        return Err(ConfigError::Invalid("`server.tls.max_handshakes` precisa ficar entre 1 e 100000".into()));
+    }
+    if tls.max_handshakes_per_ip == 0 || tls.max_handshakes_per_ip > tls.max_handshakes {
+        return Err(ConfigError::Invalid(format!(
+            "`server.tls.max_handshakes_per_ip` precisa ficar entre 1 e `server.tls.max_handshakes` ({})",
+            tls.max_handshakes
         )));
     }
     Ok(())
@@ -2214,6 +2366,48 @@ mod tests {
             let dir = project(&[]);
             let err = loader(&dir).env("production").set("app.url", url).load().expect_err(url).to_string();
             assert!(err.contains("RORS-CFG-002") && err.contains("app.url"), "{url}: {err}");
+        }
+    }
+
+    /// Erro de carga com TLS ligado e as chaves numéricas dadas.
+    fn l2(dir: &tempfile::TempDir, numbers: &[(&str, i64)]) -> String {
+        let mut l = loader(dir).set("server.tls.cert", "c.pem").set("server.tls.key", "k.pem");
+        for (k, v) in numbers {
+            l = l.set(*k, *v);
+        }
+        l.load().expect_err("inválido").to_string()
+    }
+
+    #[test]
+    fn tls_is_off_by_default_and_validated_when_on() {
+        let dir = project(&[]);
+        let tls = loader(&dir).load().unwrap().framework().server.tls.clone();
+        assert!(!tls.enabled());
+        assert_eq!((tls.min_version.as_str(), tls.key_exchange.as_str()), ("1.2", "hybrid"));
+        let ok = loader(&dir)
+            .set("server.tls.cert", "certs/cert.pem")
+            .set("server.tls.key", "certs/key.pem")
+            .set("server.tls.min_version", "1.3")
+            .set("server.tls.key_exchange", "hybrid_only")
+            .load()
+            .unwrap();
+        assert!(ok.framework().server.tls.enabled());
+        let too_many = l2(&dir, &[("server.tls.max_handshakes", 10), ("server.tls.max_handshakes_per_ip", 11)]);
+        assert!(too_many.contains("max_handshakes_per_ip"), "{too_many}");
+        let cases: [&[(&str, &str)]; 5] = [
+            &[("server.tls.cert", "c.pem")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.min_version", "1.1")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.key_exchange", "classic")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.key_exchange", "hybrid_only")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.handshake_timeout", "5m")],
+        ];
+        for case in cases {
+            let mut l = loader(&dir);
+            for (k, v) in case {
+                l = l.set(*k, *v);
+            }
+            let err = l.load().expect_err("inválido").to_string();
+            assert!(err.contains("RORS-CFG-002") && err.contains("server.tls"), "{case:?}: {err}");
         }
     }
 

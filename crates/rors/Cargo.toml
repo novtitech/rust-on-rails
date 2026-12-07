@@ -33,6 +33,8 @@ required-features = ["sqlite"]
 
 [features]
 default = []
+# HTTPS no servidor embutido (`[server.tls]`), com X25519MLKEM768 (ADR 0027).
+tls = ["rors-web/tls"]
 # Camada de dados (`rors-record`), por dialeto. Sem nenhuma, a aplicação não tem banco.
 sqlite = ["dep:rors-record", "rors-record/sqlite", "rors-auth/database", "dep:rors-jobs", "rors-jobs/sqlite", "rors-mailer/sqlite"]
 postgres = ["dep:rors-record", "rors-record/postgres", "rors-auth/database", "dep:rors-jobs", "rors-jobs/postgres", "rors-mailer/postgres"]

@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rors = { workspace = true, features = ["sqlite", "postgres"] }
+rors = { workspace = true, features = ["sqlite", "postgres", "tls"] }
 serde.workspace = true
 tokio.workspace = true
 

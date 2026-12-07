@@ -54,6 +54,11 @@ linkme = "0.3"
 # SMTP e montagem de mensagens; TLS com o rustls + ring já usados pelo sqlx (sem native-tls).
 lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 proc-macro2 = "1"
+# Certificados efêmeros nos testes do HTTPS embutido (ADR 0027); só em dev-dependencies.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# HTTPS embutido (ADR 0027), atrás da feature `tls`: aws-lc-rs tem o X25519MLKEM768 (o ring, usado
+# pelo sqlx e pelo lettre, não tem). Cada uso passa o provider explicitamente.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -66,6 +71,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 strsim = "0.11"
 subtle = "2.6"
 syn = { version = "2", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 tempfile = "3"
 thiserror = "2"
 # Data e hora dos Records, por trás de `Timestamp`/`Date` (ADR 0004; `chrono` está sem manutenção).

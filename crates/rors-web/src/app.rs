@@ -43,6 +43,9 @@ pub enum BootError {
     Security(String),
     /// `[frontend]` inválido ou manifest do Vite ausente (`RORS-VIEW-001`/`002`).
     Frontend(String),
+    /// `[server.tls]` com certificado ou chave inválidos, ou sem a feature `tls`
+    /// (`RORS-TLS-001`/`002`).
+    Tls(String),
     /// Um gancho de [`AppBuilder::on_boot`] falhou; a mensagem traz o código do erro.
     Hook(BootHookError),
 }
@@ -66,7 +69,7 @@ impl fmt::Display for BootError {
                 Ok(())
             }
             BootError::InvalidHeader(h) => write!(f, "[RORS-CFG-004] web.request_id_header inválido: `{h}`"),
-            BootError::Security(e) | BootError::Frontend(e) => write!(f, "{e}"),
+            BootError::Security(e) | BootError::Frontend(e) | BootError::Tls(e) => write!(f, "{e}"),
             BootError::Hook(e) => write!(f, "{e}"),
         }
     }
@@ -226,6 +229,7 @@ impl AppBuilder {
             loader = loader.set(k, v);
         }
         let config = loader.load()?;
+        let tls = crate::tls::from_config(&config.framework().server.tls, config.root()).map_err(BootError::Tls)?;
         // Proteções validadas antes dos ganchos: falha sem abrir conexões.
         let mut security_cfg = config.framework().security.clone();
         let frontend = &config.framework().frontend;
@@ -301,7 +305,7 @@ impl AppBuilder {
             Arc::new(sessions),
         );
 
-        Ok(App { ctx, router, table })
+        Ok(App { ctx, router, table, tls })
     }
 }
 
@@ -311,6 +315,8 @@ pub struct App {
     ctx: Ctx,
     router: Router,
     table: RouteTable,
+    /// `[server.tls]` carregado no boot.
+    tls: Option<crate::tls::Tls>,
 }
 
 impl App {
@@ -354,15 +360,16 @@ impl App {
         init_tracing(&fw.log.level, fw.log.format);
         let listener = tokio::net::TcpListener::bind((fw.server.host.as_str(), fw.server.port)).await?;
         let addr = listener.local_addr()?;
+        let scheme = if self.tls.is_some() { "https" } else { "http" };
         println!(
-            "  RoRs {} · {} · {}\n  ▸ app     http://{addr}\n  ▸ rotas   {} actions · health em {}",
+            "  RoRs {} · {} · {}\n  ▸ app     {scheme}://{addr}\n  ▸ rotas   {} actions · health em {}",
             env!("CARGO_PKG_VERSION"),
             fw.app.name,
             self.ctx.env(),
             self.table.actions().len(),
             fw.web.health_path,
         );
-        tracing::info!(%addr, env = self.ctx.env(), "servidor iniciado");
+        tracing::info!(%addr, scheme, env = self.ctx.env(), "servidor iniciado");
         // Um sinal só para o servidor e o worker: os dois param juntos.
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let worker = jobs.map(|admin| {
@@ -378,14 +385,26 @@ impl App {
                 }
             })
         });
+        let shutdown = async move {
+            shutdown_signal().await;
+            // Sem receptores (sem worker), não há a quem avisar.
+            let _ = stop_tx.send(true);
+        };
         // O IP da conexão alimenta o limite de requisições (`security.rate_limit`).
-        let served = axum::serve(listener, self.router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .with_graceful_shutdown(async move {
-                shutdown_signal().await;
-                // Sem receptores (sem worker), não há a quem avisar.
-                let _ = stop_tx.send(true);
-            })
-            .await;
+        let service = self.router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let served = match self.tls {
+            None => axum::serve(listener, service).with_graceful_shutdown(shutdown).await,
+            #[cfg(feature = "tls")]
+            Some(tls) => {
+                use axum::serve::ListenerExt as _;
+                tracing::info!(key_exchange = tls.key_exchange, "HTTPS com X25519MLKEM768");
+                // `tap_io` mantém o `ConnectInfo<SocketAddr>` do Axum para o listener com TLS.
+                let listener = crate::tls::TlsListener::new(listener, tls)?.tap_io(|_| {});
+                axum::serve(listener, service).with_graceful_shutdown(shutdown).await
+            }
+            #[cfg(not(feature = "tls"))]
+            Some(never) => match never {},
+        };
         if let Some(worker) = worker
             && let Err(e) = worker.await
         {

@@ -185,6 +185,12 @@ catalog! {
         "Escreva o valor entre chaves fora de strings (`LIKE {padrao}`); `{{` e `}}` são chaves literais.";
     "RORS-SQL-007", "docs/04-camada-de-dados.md", "Valor que não pode ser parâmetro, ou de tipo incompatível com a coluna.",
         "Use o tipo de campo da coluna (Text → String/&str, Integer/BigInt → inteiros ou Id<T>, Timestamp…).";
+    "RORS-TLS-001", "docs/09-seguranca.md", "Certificado ou chave de `[server.tls]` ilegível, sem conteúdo PEM válido ou que não combinam; a aplicação não sobe.",
+        "Confira os caminhos de `server.tls.cert` e `server.tls.key` (relativos à raiz do projeto), se a cadeia está em PEM com o certificado do servidor primeiro e se a chave é a desse certificado (PKCS#8, PKCS#1 ou SEC1).";
+    "RORS-TLS-002", "docs/09-seguranca.md", "`[server.tls]` definido, mas o binário foi compilado sem HTTPS; a aplicação não sobe.",
+        "Ative a feature: `rors = { version = \"…\", features = [\"tls\"] }` no `Cargo.toml`, ou remova `server.tls.cert` e `server.tls.key` para servir HTTP atrás de um proxy com TLS.";
+    "RORS-TLS-003", "docs/09-seguranca.md", "Aviso no boot: a chave privada de `server.tls.key` pode ser lida por outros usuários da máquina (Unix).",
+        "Restrinja ao usuário do processo: `chmod 600 <arquivo>` (num Secret do Kubernetes, `defaultMode: 0400`).";
     "RORS-VAL-001", "docs/04-camada-de-dados.md", "Dados inválidos (`422`), com erros por campo.",
         "Corrija os campos listados em `errors` do problem+json.";
     "RORS-VIEW-001", "docs/05-frontend.md", "Seção `[frontend]` inválida; a aplicação não sobe.",

@@ -91,3 +91,16 @@ async fn panics_and_timeouts_also_carry_the_security_headers() {
         assert_eq!(res.header("x-content-type-options"), Some("nosniff"), "{path}");
     }
 }
+
+/// HTTPS embutido (ADR 0027): certificado inválido impede o boot, sem mostrar conteúdo de chave.
+#[test]
+fn boot_fails_when_the_tls_certificate_cannot_be_read() {
+    let err = hello::app()
+        .env("test")
+        .set("server.tls.cert", "config/nao-existe.pem")
+        .set("server.tls.key", "config/nao-existe.key")
+        .build()
+        .expect_err("boot");
+    let text = err.to_string();
+    assert!(text.contains("RORS-TLS-001") && text.contains("server.tls.cert"), "{text}");
+}

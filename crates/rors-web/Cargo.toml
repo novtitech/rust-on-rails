@@ -13,11 +13,13 @@ getrandom.workspace = true
 linkme.workspace = true
 rors-contract.workspace = true
 rors-core.workspace = true
+rustls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 tokio.workspace = true
+tokio-rustls = { workspace = true, optional = true }
 toml.workspace = true
 tower.workspace = true
 tower-http.workspace = true
@@ -26,7 +28,13 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tempfile.workspace = true
+
+[features]
+default = []
+# HTTPS no servidor embutido com troca de chaves híbrida X25519MLKEM768 (ADR 0027).
+tls = ["dep:rustls", "dep:tokio-rustls"]
 
 [lints]
 workspace = true

@@ -15,6 +15,7 @@ mod rate_limit;
 mod security;
 mod session;
 pub mod testing;
+mod tls;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
