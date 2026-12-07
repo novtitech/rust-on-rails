@@ -187,7 +187,7 @@ A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas jane
 > - `/up` (liveness) e `/ready` (readiness, `web.ready_path`) existem.
 > - O `/ready` responde `200` ou `503` com o estado de `database` (consulta trivial) e `migrations` (nenhuma `pending`), e `shutting_down` depois do sinal de desligamento.
 > - Cada verificação tem o prazo `web.ready_timeout`. O resultado vale por 1 s, e a resposta não traz detalhes do erro, que vão para o log.
-> - Cache e broker, rastreamento de erros, profiling e o painel `/_rors` são planejados.
+> - Cache e broker, rastreamento de erros e profiling são planejados.
 
 | Recurso | Detalhe |
 |---------|---------|
@@ -195,5 +195,40 @@ A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas jane
 | `/ready` (readiness) | Banco, migrations aplicadas, cache e broker acessíveis, e não está em shutdown |
 | Rastreamento de erros | Integração Sentry (ou compatível) com `trace_id`, usuário, release e source maps do frontend |
 | Profiling contínuo | `pprof` opcional + exportação para Pyroscope/Grafana Profiles. `rors ops profile --cpu 30s` em produção |
-| Painel `/_rors` (dev) | Visão local dos mesmos dados: requisições, queries, N+1, jobs, e-mails, eventos, traces |
+| Painel `/_rors` (dev) | Visão local dos mesmos dados: requisições, queries, N+1, jobs, e-mails, eventos, traces ([§10.10](#1010-painel-de-desenvolvimento-_rors)) |
 | Acesso para agentes | Os mesmos dados ficam expostos via ferramentas MCP somente leitura (`rors.traces.search`, `rors.logs.tail`), para que agentes de IA depurem com evidência real, ver [IA nativa](14-ia-nativa.md) |
+
+## 10.10 Painel de desenvolvimento (`/_rors`)
+
+> **Estado (M6.8, [ADR 0035](decisoes/0035-painel-de-desenvolvimento.md)):** existem as requisições recentes, as rotas, as filas de jobs e as migrations, em HTML e em JSON. Queries por requisição, o detector de N+1, o preview de e-mails, os eventos e os traces são planejados.
+
+O painel só existe em `development` e `test`. Em outro ambiente não há rota nem gravação, e o caminho responde `404`. Ele só atende conexões diretas do loopback (`127.0.0.1`, `::1`): de outra rede, com um cabeçalho de proxy ou com método diferente de `GET`/`HEAD`, a resposta também é `404`.
+
+| Caminho | Conteúdo |
+|---------|----------|
+| `/_rors` | Página HTML, sem JavaScript, com as seções abaixo |
+| `/_rors/api/requests` | As `panel.max_requests` requisições mais recentes, da mais nova à mais antiga: método, caminho sem a query string, modelo da rota, status, duração e id da requisição. As do próprio painel não entram |
+| `/_rors/api/routes` | As rotas, no formato do `rors routes --json` |
+| `/_rors/api/jobs` | As filas (`ready`, `scheduled`, `running`, `failed`) e os 20 últimos jobs que falharam; `enabled: false` sem `.jobs()` |
+| `/_rors/api/migrations` | O estado das migrations, como no `db status`; `enabled: false` sem banco |
+
+```toml
+[panel]
+enabled = true          # mesmo ligado, só em development e test
+path = "/_rors"
+max_requests = 200      # de 1 a 10000, em memória
+```
+
+Saída real do `examples/hello` em desenvolvimento:
+
+```text
+$ RORS__SERVER__PORT=3917 ./hello serve &
+$ curl -s localhost:3917/products/1 > /dev/null
+$ curl -s localhost:3917/_rors/api/requests
+{"max":200,"requests":[{"at_ms":1796650305971,"duration_ms":0.36,"id":2,"method":"GET","path":"/products/1","request_id":"01a250b4-09b3-768f-85e1-7d6707bae333","route":"/products/{id}","status":200},{"at_ms":1796650305964,"duration_ms":0.303,"id":1,"method":"GET","path":"/up","request_id":"01a250b4-09ac-7660-aebc-9209c60153b8","route":"/up","status":200}]}
+$ curl -s -o /dev/null -w "%{http_code}\n" -H "X-Forwarded-For: 203.0.113.9" localhost:3917/_rors
+404
+```
+
+Num contêiner com a porta publicada, o acesso de fora chega por outra interface e recebe `404`: abra o painel de dentro do contêiner ou por um túnel até o loopback.
+

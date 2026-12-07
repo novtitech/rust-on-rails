@@ -218,6 +218,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `rors_metrics_collector_success{collector="jobs"}` vai a `0` quando a consulta falha ou passa do `web.ready_timeout`, sem o motivo na resposta; a coleta só roda para quem tem acesso; no máximo 100 filas;
   - `QueueStatus.oldest_ready_at_ms` (também no `jobs status --json`), `PoolStats`, `DatabaseAdmin::pool_stats` (padrão `None`) e `Db::pool_stats`.
 
+- Marco M6.8, painel de desenvolvimento ([ADR 0035](docs/decisoes/0035-painel-de-desenvolvimento.md)):
+  - `/_rors` em HTML e `/_rors/api/requests`, `/_rors/api/routes`, `/_rors/api/jobs` e `/_rors/api/migrations` em JSON: as requisições recentes (sem a query string), as rotas, as filas com os últimos jobs que falharam e as migrations;
+  - só em `development` e `test`, só para conexões diretas do loopback e só `GET`/`HEAD`; os demais recebem `404`;
+  - seção `[panel]` (`enabled`, `path`, `max_requests`).
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
@@ -225,6 +230,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 ### Incompatível
 
 - Nova rota reservada `GET /ready`: uma action no mesmo caminho conflita no boot; mude `web.ready_path`. `WebSection` ganhou `ready_path` e `ready_timeout`.
+- Novas rotas reservadas em `development` e `test`: `GET /_rors` e `GET /_rors/api/*`. Uma action no mesmo caminho conflita no boot; mude `panel.path` ou use `panel.enabled = false`. `FrameworkConfig` ganhou o campo `panel`.
 - Nova rota reservada `GET /metrics`: uma action no mesmo caminho conflita no boot; mude `metrics.path` ou use `metrics.enabled = false`.
 - `rors_core::config::ServerSection` ganhou o campo `tls`; quem montava a struct com a sintaxe literal precisa de `..Default::default()`.
 - Páginas HTML passam a enviar os cookies de CSRF (`__Host-rors_csrf` e `XSRF-TOKEN`), e requisições `POST`, `PUT`, `PATCH` e `DELETE` que os trazem precisam do token em `X-XSRF-TOKEN` (`403 RORS-SEC-007`). O Inertia já o envia. Para clientes que não enviam, isente o path em `[[security.csrf.skip]]` ou desligue com `security.csrf.token = false` (fora de `development` e `test`, com motivo em `security.allow_insecure.csrf`).

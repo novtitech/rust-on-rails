@@ -526,7 +526,7 @@ $ ./hello jobs retry 2
 ✔ job #2 de volta à fila
 ```
 
-O `rors server` com worker embutido, o `--no-worker` e o painel em `/_rors` são planejados.
+O `rors server` com worker embutido e o `--no-worker` são planejados. O painel em `/_rors` existe ([docs/10 §10.10](10-observabilidade.md#1010-painel-de-desenvolvimento-_rors)), sem as queries, o N+1, os e-mails e os eventos.
 
 ### `rors generate dockerfile`
 
