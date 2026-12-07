@@ -44,8 +44,9 @@ Um I18n que só falha em tempo de execução, devolvendo a própria chave na tel
    - Quem exibe texto de usuário em idiomas da direita para a esquerda isola o valor no HTML (`<bdi>`).
 7. **O `t!` não escapa HTML.** Ele devolve texto puro. Num `Html(format!(..))` escrito à mão, passe o resultado por `rors::html::escape`, a mesma função que o Bridge usa. Os templates Askama, quando chegarem, escapam por padrão.
 8. **Funções do Fluent:** só `NUMBER` (com `type: "ordinal"` para ordinais). Outra função, que falharia ao formatar, é erro de compilação. `DATETIME`, moeda e formatação de datas por idioma ficam para depois.
-9. **Fora deste incremento:**
-   - `rors new` e geradores criando `config/locales/`;
+9. **`rors new`** cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` do item 3 e `.i18n(rors::locales!())` no `src/lib.rs`. A página inicial dos presets sem React usa `t!` com o `Locale` e escapa o HTML. O `AGENTS.md` gerado ensina o `t!` e o escape.
+10. **Fora deste incremento:**
+   - mensagens nos geradores de fatia, recurso e autenticação;
    - `i18n.ts` para o React (docs/05);
    - `rors check i18n`;
    - escolha do idioma por `?locale` ou cookie;

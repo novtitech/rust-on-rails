@@ -165,7 +165,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - argumentos de texto sem controles bidirecionais (contra inversão da frase traduzida); links simbólicos em `config/locales` e funções Fluent além de `NUMBER` são erro de compilação;
   - `rors::html::escape`, para HTML montado à mão (a mesma função do Bridge);
   - chave `i18n.default_locale` (padrão `pt-BR`); códigos `RORS-I18N-001` a `RORS-I18N-004`;
-  - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado.
+  - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
+  - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
 ### Corrigido
 
