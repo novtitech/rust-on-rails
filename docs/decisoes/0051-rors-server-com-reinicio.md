@@ -27,17 +27,22 @@ O docs/03 cita o `listenfd`, que passa o socket de um processo para o outro. Iss
    - O binário vem das mensagens JSON do `cargo`.
 3. **Só troca o que compila.**
    - Se o `cargo build` falhar, a versão anterior continua atendendo, e a CLI avisa.
-   - Se compilar, a CLI pede o desligamento gracioso (`SIGTERM`, com 10 s de prazo; no Windows, encerra direto) e sobe o binário novo.
+   - Se compilar, a CLI pede o desligamento gracioso e sobe o binário novo. O pedido é fechar a entrada padrão da aplicação (item 6). Depois de 10 s, a CLI envia `SIGTERM`, para aplicações compiladas com uma versão anterior do framework, e, depois de mais 10 s, encerra à força.
    - Se a aplicação parar sozinha, por exemplo com configuração inválida no boot, as conexões recebem `503` em texto, até o próximo salvamento.
    - Se a primeira compilação falhar, a CLI espera a correção sem abrir a porta.
 4. **Sem dependências novas e sem `unsafe`:** varredura em vez de `notify`, threads em vez de `tokio` e `kill -TERM` em vez de `libc`.
 5. **`--no-watch`** mantém o comportamento anterior (`cargo run -- serve`).
-6. **Fora deste incremento:**
+6. **A aplicação não sobrevive à CLI.**
+   - A CLI sobe a aplicação com `RORS_DEV_SUPERVISOR=stdin` e a entrada padrão num pipe cuja outra ponta ela segura.
+   - Com essa variável, a aplicação também encerra, com o desligamento gracioso, quando a entrada padrão chega ao fim.
+   - Se a CLI sumir por qualquer motivo (`SIGTERM` só nela, `SIGKILL`, a IDE parando a tarefa), o sistema fecha o pipe e a aplicação encerra. Antes, ela ficava órfã na porta interna, com as conexões do banco.
+   - Sem a variável, a entrada padrão é ignorada: um serviço do systemd tem `/dev/null` nela. A variável não é configuração da aplicação, só o contrato entre a CLI e o binário que ela sobe.
+   - Funciona também no Windows, onde a CLI não tem como pedir o desligamento gracioso por sinal.
+7. **Fora deste incremento:**
    - hot-patch de funções (docs/03 §3.7);
    - recarregar o navegador ao terminar;
    - repassar o IP do cliente. A aplicação vê `127.0.0.1` em toda conexão: o limite de requisições por IP vale para todos juntos no desenvolvimento;
-   - subir o Vite junto;
-   - encerrar a aplicação quando a CLI recebe `SIGTERM` ou `SIGKILL` em vez de Ctrl-C.
+   - subir o Vite junto.
 
 ## Alternativas consideradas
 
@@ -57,8 +62,8 @@ O docs/03 cita o `listenfd`, que passa o socket de um processo para o outro. Iss
 - **Negativas e riscos:**
   - toda conexão passa por mais um salto local, com o custo de copiar os bytes;
   - a aplicação vê `127.0.0.1` como IP do cliente;
-  - a varredura a cada 400 ms custa CPU em projetos muito grandes. O limite é de 50 mil arquivos;
-  - se a CLI for morta sem Ctrl-C, a aplicação fica rodando na porta interna.
+  - a varredura a cada 400 ms custa CPU em projetos muito grandes. O limite é de 50 mil arquivos.
 - **Migração e compatibilidade:**
   - `rors server` passa a observar os arquivos por padrão, e `--no-watch` volta ao comportamento antigo;
-  - nenhuma chave de configuração e nenhum código de erro novo.
+  - nenhuma chave de configuração e nenhum código de erro novo;
+  - a variável `RORS_DEV_SUPERVISOR` (item 6) veio depois: a CLI nova com uma aplicação compilada antes dela usa o `SIGTERM` depois do prazo, e a aplicação continua órfã se a CLI for morta.

@@ -367,6 +367,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- `rors server`: a aplicação ficava órfã, com a porta interna e as conexões do banco, quando só a CLI recebia `SIGTERM` ou `SIGKILL` (a IDE parando a tarefa, por exemplo). A CLI agora sobe a aplicação com `RORS_DEV_SUPERVISOR=stdin` e a entrada padrão num pipe, e a aplicação encerra com o desligamento gracioso quando o pipe fecha; o reinício também pede o encerramento assim, o que vale no Windows ([ADR 0051](docs/decisoes/0051-rors-server-com-reinicio.md)).
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
 
 ### Incompatível
