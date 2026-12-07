@@ -23,74 +23,14 @@
 mod ai;
 mod dx;
 
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use rors::axum::Router;
-use rors::axum::body::Body;
-use rors::axum::extract::ConnectInfo;
-use rors::axum::http::{Request, StatusCode};
-use rors::prelude::*;
+use rors::axum::http::StatusCode;
+use rors_bench::{MAX_REQUESTS, Stack, axum_router, request, rors_router};
 use serde::Serialize;
 use tower::ServiceExt as _;
-
-#[derive(Serialize)]
-struct Payload {
-    id: u64,
-    name: &'static str,
-    tags: [&'static str; 2],
-}
-
-const PAYLOAD: Payload = Payload { id: 42, name: "rors", tags: ["rust", "rails"] };
-
-#[action(GET "/ping", name = "bench.ping")]
-async fn ping() -> &'static str {
-    "ok"
-}
-
-#[action(GET "/json", name = "bench.json")]
-async fn json() -> Json<Payload> {
-    Json(PAYLOAD)
-}
-
-fn axum_router() -> Router {
-    Router::new()
-        .route("/ping", rors::axum::routing::get(|| async { "ok" }))
-        .route("/json", rors::axum::routing::get(|| async { rors::axum::Json(PAYLOAD) }))
-}
-
-/// Pilha do RoRs medida.
-#[derive(Clone, Copy)]
-enum Stack {
-    /// Padrões de produção, sem nada desligado.
-    Default,
-    /// Sem o limite de requisições nem os cabeçalhos de segurança.
-    Minimal,
-}
-
-/// A aplicação em `production`, sem arquivos de configuração (`root` vazio) e sem variáveis
-/// `RORS_*` do ambiente: só os padrões do framework e o que o código define aqui.
-fn rors_router(stack: Stack) -> Result<Router, String> {
-    let root = std::env::temp_dir().join("rors-bench-root");
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let mut builder = rors::App::builder()
-        .root(root)
-        .env("production")
-        .env_vars(Vec::<(String, String)>::new())
-        // Produção exige a URL pública (cookies e links); nenhuma requisição sai daqui.
-        .set("app.url", "https://bench.example.com");
-    if let Stack::Minimal = stack {
-        // Desligar proteções em produção exige o motivo registrado no código ou em arquivo
-        // (RORS-SEC-003); aqui é só para separar o custo delas do custo do roteamento.
-        builder = builder
-            .set("security.rate_limit.enabled", false)
-            .set("security.allow_insecure.rate_limit", "rors-bench: mede a pilha sem o limite")
-            .set("security.headers.enabled", false)
-            .set("security.allow_insecure.headers", "rors-bench: mede a pilha sem os cabeçalhos");
-    }
-    builder.build().map(|app| app.router()).map_err(|e| e.to_string())
-}
 
 #[derive(Debug, Serialize)]
 struct Measure {
@@ -114,13 +54,7 @@ async fn measure(
     let warmup = (iterations / 10).max(100);
     let mut samples = Vec::with_capacity(usize::try_from(iterations).unwrap_or(0));
     for i in 0..warmup.saturating_add(iterations) {
-        let mut req = Request::get(route)
-            .header("host", "bench.example.com")
-            .header("user-agent", "rors-bench")
-            .body(Body::empty())
-            .map_err(|e| e.to_string())?;
-        // O endereço do cliente, como o servidor o entrega; também no Axum puro, pelo mesmo custo.
-        req.extensions_mut().insert(ConnectInfo(client(net, i)));
+        let req = request(route, net, i)?;
         let start = Instant::now();
         // O erro do `Router` é `Infallible`.
         let Ok(res) = router.clone().oneshot(req).await;
@@ -136,20 +70,6 @@ async fn measure(
         }
     }
     Ok(summarize(stack, route, &mut samples))
-}
-
-/// Clientes simulados: o limite padrão é `300/min` por IP, e um único cliente com milhares de
-/// requisições receberia `429`, como em produção. Com `CLIENTS` endereços em rodízio, cada um
-/// fica abaixo da cota até `MAX_REQUESTS` requisições por caso, e o limitador faz o trabalho
-/// real (procurar e atualizar a chave) em toda requisição.
-const CLIENTS: u32 = 4096;
-const MAX_REQUESTS: u32 = CLIENTS * 250;
-
-/// `net` separa os clientes de cada rota: as rotas de uma pilha dividem o mesmo limitador.
-fn client(net: u8, i: u32) -> SocketAddr {
-    let n = i % CLIENTS;
-    let [_, _, hi, lo] = n.to_be_bytes();
-    SocketAddr::from(([10, net, hi, lo], 40_000))
 }
 
 fn summarize(stack: &'static str, route: &'static str, samples: &mut [Duration]) -> Measure {

@@ -76,3 +76,40 @@ fn ai_without_a_mode_exits_with_2_and_explains_the_usage() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("uso: rors-bench ai"), "{args:?}");
     }
 }
+
+/// Teto de alocações por requisição da pilha padrão acima do Axum puro (ADR 0062). Uma mudança
+/// que alocar mais em toda requisição falha aqui; uma que alocar menos deve baixar o teto.
+const MAX_OVERHEAD_ALLOCS: f64 = 56.0;
+
+#[test]
+fn allocations_per_request_stay_under_the_ceiling() {
+    let out = Command::new(env!("CARGO_BIN_EXE_rors-bench-allocs"))
+        .args(["--requests", "100", "--json"])
+        .env("RORS_ENV", "development")
+        .env("RORS__SECURITY__RATE_LIMIT__ENABLED", "false")
+        .output()
+        .expect("executa o rors-bench-allocs");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON válido");
+    assert_eq!(report["tool"], "rors-bench-allocs");
+    let measures = report["measures"].as_array().expect("measures");
+    assert_eq!(measures.len(), 6);
+    for m in measures {
+        assert!(m["allocs_per_request"].as_f64().expect("allocs_per_request") > 0.0);
+    }
+    for pair in report["overhead_allocs"].as_array().expect("overhead_allocs") {
+        let route = pair[0].as_str().expect("rota");
+        let allocs = pair[1].as_f64().expect("alocações");
+        assert!(
+            allocs <= MAX_OVERHEAD_ALLOCS,
+            "{route}: {allocs:.2} alocações por requisição acima do Axum puro (teto {MAX_OVERHEAD_ALLOCS})"
+        );
+    }
+}
+
+#[test]
+fn allocs_argument_errors_exit_with_2() {
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_rors-bench-allocs")).args(["--requests", "5"]).output().expect("executa");
+    assert_eq!(out.status.code(), Some(2));
+}

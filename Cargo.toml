@@ -93,6 +93,8 @@ thiserror = "2"
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 toml = "0.9"
+# Contagem de alocações do `rors-bench-allocs` (ADR 0062); só no crate sem publicação.
+dhat = "0.3"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "catch-panic", "fs"] }
 tracing = "0.1"
