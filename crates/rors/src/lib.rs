@@ -179,13 +179,13 @@ macro_rules! project_root {
 /// ```
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub mod record {
-    pub use rors_core::admin::{DatabaseAdmin, MigrationInfo, MigrationState};
+    pub use rors_core::admin::{DatabaseAdmin, LintSeverity, MigrationInfo, MigrationLint, MigrationState};
     pub use rors_macros::{Changeset, Record, Row};
     pub use rors_record::{
         BelongsTo, Changeset, Column, ColumnDef, ColumnType, CtxDbExt, Date, Db, DbError, DefaultValue, Dialect,
-        Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Migration, Migrator, OnDelete,
-        Operand, Order, Paginated, ParseError, QueryOf, Record, References, Schema, Sql, SqlType, TableBuilder,
-        TableDef, Timestamp, ToParam, Tx, TypedColumn, With, WithQuery, sqlx,
+        Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Lint, Load, MAX_PAGE_SIZE, Migration, Migrator,
+        OnDelete, Operand, Order, Paginated, ParseError, QueryOf, Record, References, Schema, Sql, SqlType,
+        TableBuilder, TableDef, Timestamp, ToParam, Tx, TypedColumn, With, WithQuery, sqlx,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.

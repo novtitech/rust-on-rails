@@ -40,6 +40,13 @@ pub trait DatabaseAdmin: Send + Sync {
         Box::pin(async { Err("esta camada de dados não gera `db/schema.rs`".into()) })
     }
 
+    /// Riscos das migrations declaradas (`db lint`, ADR 0043), sem consultar o banco.
+    ///
+    /// `None` quando a camada de dados não tem lint.
+    fn lint(&self) -> Option<Vec<MigrationLint>> {
+        None
+    }
+
     /// Estado do pool de conexões, se a camada de dados o expõe.
     fn pool_stats(&self) -> Option<PoolStats> {
         None
@@ -49,6 +56,72 @@ pub trait DatabaseAdmin: Send + Sync {
 impl fmt::Debug for dyn DatabaseAdmin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatabaseAdmin").field("db", &self.describe()).finish()
+    }
+}
+
+/// Gravidade de um achado do lint de migrations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum LintSeverity {
+    /// Falha o `db lint`, a menos que a migration aceite o risco.
+    Error,
+    /// Aviso: o deploy pode quebrar a release anterior ou travar a tabela.
+    Warning,
+}
+
+/// Um risco encontrado numa migration pelo `db lint` (ADR 0043).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct MigrationLint {
+    /// `AAAAMMDDhhmmss_nome`.
+    pub migration: String,
+    /// Arquivo da migration.
+    pub file: String,
+    /// Regra (`invalid_definition`, `drop_column`, `index_on_existing_table`…).
+    pub rule: String,
+    pub severity: LintSeverity,
+    /// O que pode dar errado.
+    pub message: String,
+    /// Como corrigir.
+    pub fix: String,
+    /// Motivo dado em `m.allow(..)`, quando a migration aceitou o risco.
+    pub allowed: Option<String>,
+}
+
+impl MigrationLint {
+    /// Achado ainda não aceito.
+    #[must_use]
+    pub fn new(
+        migration: impl Into<String>,
+        file: impl Into<String>,
+        rule: impl Into<String>,
+        severity: LintSeverity,
+        message: String,
+        fix: String,
+    ) -> Self {
+        Self {
+            migration: migration.into(),
+            file: file.into(),
+            rule: rule.into(),
+            severity,
+            message,
+            fix,
+            allowed: None,
+        }
+    }
+
+    /// O mesmo achado, aceito pela migration com este motivo.
+    #[must_use]
+    pub fn allowed(mut self, reason: &str) -> Self {
+        self.allowed = Some(reason.to_owned());
+        self
+    }
+
+    /// Se o achado ainda conta (não foi aceito).
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.allowed.is_none()
     }
 }
 

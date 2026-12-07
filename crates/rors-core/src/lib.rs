@@ -10,8 +10,8 @@ pub mod errors;
 pub mod query_log;
 
 pub use admin::{
-    CapturedMail, DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MailOutbox, MigrationInfo, MigrationState, PoolStats,
-    QueueStatus,
+    CapturedMail, DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, LintSeverity, MailOutbox, MigrationInfo, MigrationLint,
+    MigrationState, PoolStats, QueueStatus,
 };
 pub use config::{
     Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,

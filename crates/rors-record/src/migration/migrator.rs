@@ -59,6 +59,12 @@ impl Migrator {
         Ok(Self { db, migrations: by_version.into_values().collect() })
     }
 
+    /// Riscos das migrations declaradas, na ordem das versões, sem consultar o banco (ADR 0043).
+    #[must_use]
+    pub fn lint(&self) -> Vec<rors_core::admin::MigrationLint> {
+        super::lint::lint(&self.migrations, self.db.dialect())
+    }
+
     /// Banco usado por este migrator.
     pub fn db(&self) -> &Db {
         &self.db

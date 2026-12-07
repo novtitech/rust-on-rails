@@ -43,7 +43,7 @@ use rors_core::{Config, Ctx, Services};
 pub use db::{Db, Dialect, Tx};
 pub use error::DbError;
 pub use migration::{
-    Column, ColumnType, DefaultValue, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
+    Column, ColumnType, DefaultValue, Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
 pub use record::{
     BelongsTo, Changeset, Date, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Operand,
@@ -136,6 +136,10 @@ impl DatabaseAdmin for Admin {
 
     fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
         Box::pin(async move { self.migrator.status().await.map_err(boxed) })
+    }
+
+    fn lint(&self) -> Option<Vec<rors_core::admin::MigrationLint>> {
+        Some(self.migrator.lint())
     }
 
     fn schema(&self) -> AdminFuture<'_, String> {

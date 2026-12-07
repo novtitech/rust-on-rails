@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use super::lint::Lint;
+
 /// Mudanças de schema de uma migration, descritas por uma função `fn(&mut Migration)`.
 ///
 /// A mesma descrição serve para aplicar (`db migrate`) e para desfazer (`db rollback`): cada
@@ -26,6 +28,8 @@ use std::fmt;
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Migration {
     pub(crate) ops: Vec<Op>,
+    /// Riscos do lint aceitos nesta migration, com o motivo (ADR 0043).
+    pub(crate) allows: Vec<(Lint, String)>,
 }
 
 impl Migration {
@@ -91,6 +95,22 @@ impl Migration {
     /// O SQL é executado como está, sem parâmetros: nunca o monte com dados externos.
     pub fn sql(&mut self, up: &str, down: &str) {
         self.ops.push(Op::Sql { up: up.to_owned(), down: Some(down.to_owned()) });
+    }
+
+    /// Aceita um risco que o lint aponta nesta migration (`rors db lint`, ADR 0043), com o motivo,
+    /// que aparece no relatório. Não muda o SQL.
+    ///
+    /// ```
+    /// use rors_record::{Lint, Migration};
+    ///
+    /// fn drop_legacy_stock(m: &mut Migration) {
+    ///     m.allow(Lint::DropColumn, "nenhuma release lê `stock` desde a v1.4");
+    ///     m.drop_column("products", "stock");
+    /// }
+    /// # drop_legacy_stock(&mut Migration::default());
+    /// ```
+    pub fn allow(&mut self, lint: Lint, reason: &str) {
+        self.allows.push((lint, reason.to_owned()));
     }
 
     /// SQL escrito à mão sem volta. **Torna a migration irreversível.**

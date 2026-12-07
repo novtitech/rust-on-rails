@@ -231,3 +231,17 @@ fn check_authz_lists_command_actions_without_authorization() {
     let out = stdout(&text);
     assert!(out.contains("formulário de contato") && out.contains("leitura"), "{out}");
 }
+
+#[test]
+fn db_lint_reads_the_declared_migrations_without_the_database() {
+    // porta 1 recusa conexão: o lint não precisa do banco
+    let out = hello(SECRET_URL, &["db", "lint", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("lint --json é JSON");
+    assert_eq!(report["command"], "lint");
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["errors"], 0);
+    assert_eq!(report["findings"], serde_json::json!([]));
+    assert!(!stdout(&out).contains("s3nh4"));
+    assert!(stdout(&hello(SECRET_URL, &["db", "lint"])).contains("✔ nenhum risco nas migrations"));
+}

@@ -1,10 +1,12 @@
 //! Migrations: DSL, registro com `#[migration]` e execução (`Migrator`).
 
 mod dsl;
+mod lint;
 mod migrator;
 pub(crate) mod sql;
 
 pub use dsl::{Column, ColumnType, DefaultValue, Migration, OnDelete, TableBuilder};
+pub use lint::Lint;
 pub use migrator::Migrator;
 
 use crate::error::DbError;

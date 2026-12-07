@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::HeaderName;
 use axum::routing::get;
-use rors_core::admin::{DatabaseAdmin, MigrationState};
+use rors_core::admin::{DatabaseAdmin, LintSeverity, MigrationLint, MigrationState};
 use rors_core::config::{Config, ConfigError, ConfigLoader, LogFormat};
 use rors_core::{Ctx, Services};
 use serde::de::DeserializeOwned;
@@ -646,6 +646,7 @@ Comandos:
   db rollback [--steps N]   desfaz as N últimas migrations (padrão: 1)
   db status [--json]        estado de cada migration
   db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
+  db lint [--json]          riscos das migrations para o deploy, sem consultar o banco
   worker                    processa os jobs em segundo plano até Ctrl+C
   jobs status [--json]      jobs por fila e estado
   jobs failed [--json]      jobs que esgotaram as tentativas
@@ -725,9 +726,10 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
         "rollback" => (admin.rollback(cli.steps.unwrap_or(1)).await, "desfeita"),
         "status" => (admin.status().await, ""),
         "schema" => return run_db_schema(app, admin.as_ref(), cli).await,
+        "lint" => return run_db_lint(admin.as_ref(), cli.json),
         other => {
             eprintln!(
-                "subcomando desconhecido `db {other}`; use `db migrate`, `db rollback`, `db status` ou `db schema`
+                "subcomando desconhecido `db {other}`; use `db migrate`, `db rollback`, `db status`, `db schema` ou `db lint`
 
 {HELP}"
             );
@@ -843,6 +845,79 @@ async fn write_schema(root: std::path::PathBuf, admin: &dyn DatabaseAdmin) -> Re
     })
     .await
     .map_err(|e| format!("[RORS-DB-018] falha ao gravar `{SCHEMA_PATH}`: {e}"))?
+}
+
+/// `db lint`: riscos das migrations (ADR 0043). Falha (`RORS-DB-021`) com um erro não aceito por
+/// `m.allow(..)`; avisos não falham.
+fn run_db_lint(admin: &dyn DatabaseAdmin, json: bool) -> ExitCode {
+    let Some(findings) = admin.lint() else {
+        eprintln!("✗ esta camada de dados não tem lint de migrations");
+        return ExitCode::FAILURE;
+    };
+    let (errors, warnings) = lint_counts(&findings);
+    if json {
+        let report = serde_json::json!({
+            "command": "lint",
+            "status": if errors > 0 { "failed" } else { "ok" },
+            "code": (errors > 0).then_some("RORS-DB-021"),
+            "errors": errors,
+            "warnings": warnings,
+            "findings": findings,
+        });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        print!("{}", lint_report(&findings));
+    }
+    if errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// Erros e avisos ainda não aceitos.
+fn lint_counts(findings: &[MigrationLint]) -> (usize, usize) {
+    let open = |severity| findings.iter().filter(|f| f.is_open() && f.severity == severity).count();
+    (open(LintSeverity::Error), open(LintSeverity::Warning))
+}
+
+fn lint_report(findings: &[MigrationLint]) -> String {
+    let mut out = String::new();
+    for f in findings {
+        let mark = match (&f.allowed, f.severity) {
+            (Some(_), _) => "·",
+            (None, LintSeverity::Error) => "✗",
+            (None, _) => "⚠",
+        };
+        out.push_str(&format!(
+            "  {mark} {} [{}] {}
+",
+            f.migration, f.rule, f.message
+        ));
+        match &f.allowed {
+            Some(reason) => out.push_str(&format!(
+                "      aceito: {reason}
+"
+            )),
+            None => out.push_str(&format!(
+                "      {}
+      como corrigir: {}
+",
+                f.file, f.fix
+            )),
+        }
+    }
+    let (errors, warnings) = lint_counts(findings);
+    if errors > 0 {
+        out.push_str(&format!(
+            "✗ [RORS-DB-021] {errors} erro(s) e {warnings} aviso(s) nas migrations; corrija os erros (o `db migrate` \
+             os recusaria)\n"
+        ));
+    } else if warnings > 0 {
+        out.push_str(&format!(
+            "⚠ {warnings} aviso(s) nas migrations: revise antes do deploy e, se o risco não se aplica, aceite-o com \
+             `m.allow(rors::record::Lint::<Regra>, \"motivo\")`\n"
+        ));
+    } else {
+        out.push_str("✔ nenhum risco nas migrations\n");
+    }
+    out
 }
 
 /// `db schema [--check]`: regenera `db/schema.rs` ou confere se está em dia.
@@ -1055,6 +1130,40 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lint_report_counts_only_open_findings_and_says_how_to_fix() {
+        use rors_core::admin::{LintSeverity, MigrationLint};
+        let finding = |rule: &str, severity| {
+            MigrationLint::new("2_change", "db/migrations/m.rs", rule, severity, format!("{rule} msg"), "faça x".into())
+        };
+        let findings = vec![
+            finding("invalid_definition", LintSeverity::Error),
+            finding("drop_column", LintSeverity::Warning),
+            finding("rename_column", LintSeverity::Warning).allowed("tabela vazia"),
+            finding("rename_table", LintSeverity::Error).allowed("ninguém usa"),
+        ];
+        assert_eq!(super::lint_counts(&findings), (1, 1));
+        let report = super::lint_report(&findings);
+        assert!(report.contains("  ✗ 2_change [invalid_definition] invalid_definition msg\n"), "{report}");
+        assert!(report.contains("      db/migrations/m.rs\n      como corrigir: faça x\n"), "{report}");
+        assert!(report.contains("  ⚠ 2_change [drop_column]"), "{report}");
+        assert!(
+            report.contains("  · 2_change [rename_column] rename_column msg\n      aceito: tabela vazia\n"),
+            "{report}"
+        );
+        assert!(
+            report.ends_with("✗ [RORS-DB-021] 1 erro(s) e 1 aviso(s) nas migrations; corrija os erros (o `db migrate` os recusaria)\n"),
+            "{report}"
+        );
+
+        let warnings_only = findings.get(1..3).unwrap();
+        assert_eq!(super::lint_counts(warnings_only), (0, 1));
+        assert!(super::lint_report(warnings_only).ends_with(
+            "⚠ 1 aviso(s) nas migrations: revise antes do deploy e, se o risco não se aplica, aceite-o com `m.allow(rors::record::Lint::<Regra>, \"motivo\")`\n"
+        ));
+        assert!(super::lint_report(&[]).ends_with("✔ nenhum risco nas migrations\n"));
+    }
+
     use super::*;
     use rors_core::admin::{AdminFuture, MigrationInfo};
 

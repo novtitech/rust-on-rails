@@ -129,6 +129,8 @@ catalog! {
         "Rode `rors db migrate` (ou `rors db schema`) e versione o arquivo.";
     "RORS-DB-020", "docs/04-camada-de-dados.md", "Provável N+1: o mesmo `SELECT` rodou `database.n_plus_one_threshold` vezes ou mais numa requisição.",
         "Carregue a associação para a lista inteira com `.with(tabela::associacao)` (docs/04 §4.9) ou busque os registros de uma vez com `eq_any`. Se a repetição é intencional, aumente `database.n_plus_one_threshold` ou use `database.n_plus_one = \"warn\"`.";
+    "RORS-DB-021", "docs/04-camada-de-dados.md", "`db lint`: uma migration tem uma definição que o `db migrate` recusaria (como coluna `NOT NULL` sem valor padrão adicionada a uma tabela) ou um `m.allow(..)` sem motivo.",
+        "Siga o \"como corrigir\" do relatório (por exemplo, `.nullable()` ou `.default(..)`) e dê o motivo em cada `m.allow(rors::record::Lint::<Regra>, \"motivo\")`. Os avisos (rename, drop, índice em tabela existente) não falham.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma ou `i18n.default_locale` sem pasta; a aplicação não sobe.",
