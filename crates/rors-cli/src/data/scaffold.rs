@@ -58,26 +58,8 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     }
     plan.put(root, &actions_rel, content);
 
-    let policies_rel = format!("src/features/{}/policies.rs", names.slice);
-    let current = plan.current(root, &policies_rel)?;
-    if current.as_deref().is_some_and(|c| c.contains(&format!("fn {}(", policy_fn(&names)))) {
-        bail!("a função `{}` já existe em {policies_rel}", policy_fn(&names));
-    }
-    let mut policies = merge(current.as_deref(), &["use rors::prelude::*;".to_owned()], &policy(&names));
-    if current.is_none() {
-        policies = format!("{POLICIES_NOTE}\n{policies}");
-    }
-    plan.put(root, &policies_rel, policies);
-
-    let mod_rel = format!("src/features/{}/mod.rs", names.slice);
-    let mut module = plan.current(root, &mod_rel)?.unwrap_or_default();
-    for line in ["mod actions;", "mod policies;"] {
-        let public = format!("pub {line}");
-        if !module.lines().any(|l| l.trim() == line || l.trim() == public) {
-            module = append_line(&module, line, "mod ");
-        }
-    }
-    plan.put(root, &mod_rel, module);
+    plan_policy(&mut plan, root, &names)?;
+    declare_modules(&mut plan, root, &names.slice, &["mod actions;"])?;
 
     let dir = format!("web/src/pages/{}", names.table);
     plan.create(root, &format!("{dir}/Index.tsx"), index_page(&names, &fields))?;
@@ -88,6 +70,80 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
 
     plan_test(&mut plan, root, &names, test(&names, &fields, opts.crate_name))?;
     Ok(plan)
+}
+
+/// Cria ou estende `policies.rs` com `manage_<record>` e declara `mod policies;` na fatia.
+fn plan_policy(plan: &mut Plan, root: &Path, names: &Names) -> Result<()> {
+    let policies_rel = format!("src/features/{}/policies.rs", names.slice);
+    let current = plan.current(root, &policies_rel)?;
+    if current.as_deref().is_some_and(|c| c.contains(&format!("fn {}(", policy_fn(names)))) {
+        bail!("a função `{}` já existe em {policies_rel}", policy_fn(names));
+    }
+    plan.put(root, &policies_rel, add_policy(current.as_deref(), &policy(names)));
+    declare_modules(plan, root, &names.slice, &["mod policies;"])
+}
+
+/// Função usada pelas policies geradas, com o teste dela, uma vez por `policies.rs`.
+const LOCAL_DEVELOPMENT: &str = r#"/// Liberado só num build de depuração (`cargo run`, `cargo test`) em `development` ou `test`: o
+/// padrão das policies geradas até a regra ser escrita. Em todo build `--release` nega, mesmo sem
+/// `RORS_ENV` (que cai em `development`). Apague-a quando nenhuma policy a usar.
+fn local_development(env: &str) -> bool {
+    cfg!(debug_assertions) && matches!(env, "development" | "test")
+}
+"#;
+
+const LOCAL_DEVELOPMENT_TEST: &str = r#"#[cfg(test)]
+mod generated_policy_tests {
+    use super::local_development;
+
+    #[test]
+    fn generated_policies_deny_writes_outside_local_development() {
+        for env in ["production", "staging", "homologacao", ""] {
+            assert!(!local_development(env), "`{env}` precisa negar");
+        }
+        assert!(local_development("development") && local_development("test"));
+    }
+}
+"#;
+
+/// `policies.rs` com a policy nova: antes do primeiro módulo de teste (o clippy recusa itens
+/// depois dele) e, na primeira vez, com `local_development` e o teste dela.
+fn add_policy(current: Option<&str>, policy: &str) -> String {
+    let imports = ["use rors::prelude::*;".to_owned()];
+    let Some(current) = current else {
+        return format!(
+            "{POLICIES_NOTE}\n{}\n{LOCAL_DEVELOPMENT}\n{LOCAL_DEVELOPMENT_TEST}",
+            merge(None, &imports, policy)
+        );
+    };
+    let with_imports = merge(Some(current), &imports, "");
+    let with_imports = with_imports.trim_end();
+    let has_helper = with_imports.contains("fn local_development(");
+    let items = if has_helper { policy.to_owned() } else { format!("{policy}\n{LOCAL_DEVELOPMENT}") };
+    let tests = if has_helper { "" } else { LOCAL_DEVELOPMENT_TEST };
+    match with_imports.find("#[cfg(test)]") {
+        Some(at) => {
+            let (before, after) = with_imports.split_at(at);
+            let tests = if tests.is_empty() { String::new() } else { format!("{tests}\n") };
+            format!("{}\n\n{items}\n{tests}{after}\n", before.trim_end())
+        }
+        None if tests.is_empty() => format!("{with_imports}\n\n{items}"),
+        None => format!("{with_imports}\n\n{items}\n{tests}"),
+    }
+}
+
+/// Acrescenta `mod x;` ao `mod.rs` da fatia, se ainda não estiver lá (público ou não).
+fn declare_modules(plan: &mut Plan, root: &Path, slice: &str, lines: &[&str]) -> Result<()> {
+    let mod_rel = format!("src/features/{slice}/mod.rs");
+    let mut module = plan.current(root, &mod_rel)?.unwrap_or_default();
+    for line in lines {
+        let public = format!("pub {line}");
+        if !module.lines().any(|l| l.trim() == *line || l.trim() == public) {
+            module = append_line(&module, line, "mod ");
+        }
+    }
+    plan.put(root, &mod_rel, module);
+    Ok(())
 }
 
 fn check_conflicts(existing: &str, names: &Names, rel: &str) -> Result<()> {
@@ -266,8 +322,7 @@ fn policy(names: &Names) -> String {
 /// `rors generate auth`, receba o usuário de `current_user(&ctx, &session).await?` e decida pelo
 /// dono ou pelo papel.
 pub fn {function}(ctx: &Ctx) -> Decision {{
-    let local = cfg!(debug_assertions) && matches!(ctx.env(), "development" | "test");
-    Decision::from(local).with_reason("{var}_policy_not_written")
+    Decision::from(local_development(ctx.env())).with_reason("{var}_policy_not_written")
 }}
 "#
     )
@@ -651,23 +706,6 @@ async fn the_{table}_pages_render_through_the_bridge() {{
 }}
 "#
     );
-    out.push_str(&format!(
-        r#"
-/// A policy gerada nega escrita fora de `development` e `test`. Mude este teste quando escrever a
-/// regra em `src/features/{slice}/policies.rs`.
-#[tokio::test]
-async fn writes_are_denied_outside_development_and_test_until_the_policy_is_written() {{
-    // fora dos ambientes locais o boot exige banco e o build do Vite; as escritas são JSON e não
-    // precisam do frontend
-    let vars = [("RORS__DATABASE__URL", "sqlite::memory:"), ("RORS__FRONTEND__KIND", "none")];
-    let app = TestApp::in_env({crate_name}::app().env_vars(vars), "staging");
-    let res = app.post_json("/{path}", &valid()).await.assert_status(StatusCode::FORBIDDEN);
-    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-021"));
-    app.delete("/{path}/1").await.assert_status(StatusCode::FORBIDDEN);
-}}
-"#,
-        slice = names.slice,
-    ));
     if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
         out.push_str(&format!(
             r#"

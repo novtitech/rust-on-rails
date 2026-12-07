@@ -47,26 +47,30 @@ O gerador precisa juntar essas peças num cadastro que funcione no primeiro `ror
      - um campo opcional vazio é enviado como `null`.
    - **Teste** `tests/<tabela>.rs`:
      - as páginas pelo Bridge (cabeçalho `X-Inertia`) e o ciclo de criar, mostrar, editar e apagar;
-     - o `422` de texto em branco;
-     - a escrita negada fora de `development` e `test`.
+     - o `422` de texto em branco.
 
      Com um `references` obrigatório, o teste confere a recusa da referência inexistente.
 3. **Policy gerada: aberta só no desenvolvimento local.**
 
    ```rust
    pub fn manage_product(ctx: &Ctx) -> Decision {
-       let local = cfg!(debug_assertions) && matches!(ctx.env(), "development" | "test");
-       Decision::from(local).with_reason("product_policy_not_written")
+       Decision::from(local_development(ctx.env())).with_reason("product_policy_not_written")
+   }
+
+   fn local_development(env: &str) -> bool {
+       cfg!(debug_assertions) && matches!(env, "development" | "test")
    }
    ```
 
    - Num build de depuração (`cargo run`, `cargo test`, `rors server`), em `development` ou `test`, a escrita é liberada, e o CRUD funciona sem edição.
    - Em qualquer outro ambiente, a escrita é negada com `403` (`RORS-SEC-021`). Também é negada em todo build `--release`, mesmo com `RORS_ENV` ausente, que hoje cai em `development`. Para abrir a escrita seriam precisos dois erros: um binário de depuração em produção **e** o ambiente esquecido.
    - O motivo `<record>_policy_not_written` marca a policy como pendente.
+   - `local_development` entra uma vez por `policies.rs`, com o módulo de teste `generated_policy_tests`, que confere a negação em `production`, `staging` e com o ambiente vazio. As policies seguintes da fatia são inseridas antes do primeiro módulo de teste do arquivo, para não haver item depois dele (`clippy::items_after_test_module`).
+   - A negação é testada pela função, e não por uma requisição noutro ambiente: fora dos ambientes locais o boot exige a configuração de produção de cada recurso (o build do Vite, o `mailer.from` e o SMTP do `rors generate auth`, o `app.url`). Um teste que subisse a aplicação em `staging` quebraria a cada recurso novo.
 4. **Avisos:**
    - a CLI (e a ferramenta MCP) avisa a cada scaffold que as leituras são públicas e que as escritas dependem da policy;
    - o `rors verify` avisa na etapa `authz` enquanto algum `src/features/*/policies.rs` tiver o motivo `_policy_not_written`. É só aviso, inclusive no CI, porque a policy já nega fora do desenvolvimento local.
-5. **`TestApp::in_env(builder, env)`:** novo construtor do `rors::testing` que faz o boot em outro ambiente. O teste gerado o usa para provar a negação em `staging`, com `RORS__DATABASE__URL` em memória e `RORS__FRONTEND__KIND = "none"`. As escritas são JSON e não precisam do build do Vite que o boot exige fora dos ambientes locais.
+5. **`TestApp::in_env(builder, env)`:** novo construtor do `rors::testing` que faz o boot em outro ambiente, para testar o que muda fora de `test` (o `examples/hello` confere que o painel some em `staging`). O teste gerado não o usa, pelo motivo do item 3.
 6. **Ferramenta MCP `generate`:** aceita `kind: "scaffold"`, com a simulação por padrão, como os outros geradores.
 7. **Conflitos e sobrescrita:** como no `resource`, nada é gravado se uma rota, função, struct, página, componente ou teste já existir.
    - Numa fatia que já tem `policies.rs`, a policy nova é acrescentada ao arquivo.
@@ -95,8 +99,8 @@ O gerador precisa juntar essas peças num cadastro que funcione no primeiro `ror
   - o `rors verify` lembra da policy por escrever.
 - **Negativas e riscos:**
   - as leituras (`index`, `show`, `new`, `edit`) são públicas, como no `resource`. Um Record com dados de terceiros precisa de `authorize!` também nas leituras;
-  - `cargo test --release` falha no teste de ciclo completo, porque a policy nega fora do build de depuração;
-  - o teste de negação gerado precisa mudar quando a policy for escrita (o comentário dele diz isso).
+  - `cargo test --release` falha no teste de ciclo completo e no `generated_policy_tests`, porque a policy nega fora do build de depuração;
+  - quando nenhuma policy usar mais `local_development`, o compilador avisa que ela ficou sem uso: apague-a junto com `generated_policy_tests`.
 - **Migração e compatibilidade:**
   - `rors generate scaffold` deixa de recusar e passa a gerar. Os argumentos antigos (`args` livres) viram os mesmos do `resource`;
   - API nova `TestApp::in_env`;

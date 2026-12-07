@@ -178,7 +178,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `rors generate scaffold <Record> campos… [--in fatia] [--dry-run] [--json]` no preset `fullstack`: migration, Record e changeset com `Contract`, as 7 actions REST (`index`, `new`, `show` e `edit` como páginas pelo Bridge; `create`, `update` por `PATCH` e `delete` em JSON), as páginas `web/src/pages/<tabela>/{Index,Show,New,Edit}.tsx`, o formulário `web/src/components/<tabela>/<Record>Form.tsx` com `useForm` e o teste HTTP;
   - a policy gerada `manage_<record>` em `policies.rs` libera escrita só num build de depuração em `development` ou `test`; em outro ambiente ou num build `--release`, mesmo sem `RORS_ENV`, responde `403` (`RORS-SEC-021`);
   - o `rors verify` avisa na etapa `authz` enquanto uma policy gerada tiver o motivo `_policy_not_written`;
-  - `TestApp::in_env(builder, env)` faz o boot em outro ambiente; o teste gerado o usa para provar a negação em `staging`;
+  - a negação fora do desenvolvimento local fica em `local_development(env)`, testada no próprio `policies.rs` (`generated_policy_tests`), sem subir a aplicação noutro ambiente;
+  - `TestApp::in_env(builder, env)` faz o boot em outro ambiente, para testar o que muda fora de `test`;
   - a ferramenta MCP `generate` aceita `kind: "scaffold"`; o `AGENTS.md` gerado e a skill `rors-crud` apresentam o comando;
   - campos `binary` e os nomes `Route`, `Props` e `Errors` são recusados no scaffold.
 

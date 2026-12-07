@@ -933,10 +933,19 @@ fn scaffold_adds_pages_form_policy_and_contracts() {
     assert!(policies.contains("pub fn manage_product(ctx: &Ctx) -> Decision {"), "{policies}");
     // build de depuração E ambiente local: um binário `--release` sem `RORS_ENV` continua negando
     assert!(
-        policies.contains("let local = cfg!(debug_assertions) && matches!(ctx.env(), \"development\" | \"test\");"),
+        policies.contains("Decision::from(local_development(ctx.env())).with_reason(\"product_policy_not_written\")"),
         "{policies}"
     );
-    assert!(policies.contains("Decision::from(local).with_reason(\"product_policy_not_written\")"), "{policies}");
+    assert!(
+        policies.contains("    cfg!(debug_assertions) && matches!(env, \"development\" | \"test\")\n"),
+        "{policies}"
+    );
+    // a negação fora do desenvolvimento local é testada sem subir a aplicação noutro ambiente
+    assert!(
+        policies.ends_with(
+            "        assert!(local_development(\"development\") && local_development(\"test\"));\n    }\n}\n"
+        )
+    );
 
     let form = read(root, "web/src/components/products/ProductForm.tsx");
     for expected in [
@@ -961,8 +970,7 @@ fn scaffold_adds_pages_form_policy_and_contracts() {
     assert!(test.contains("async fn products_are_created_shown_edited_and_deleted()"), "{test}");
     assert!(test.contains("header(\"X-Inertia\", \"true\")"), "{test}");
     assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"), "{test}");
-    assert!(test.contains("TestApp::in_env(loja::app().env_vars(vars), \"staging\")"), "{test}");
-    assert!(test.contains("assert_eq!(res.problem_code().as_deref(), Some(\"RORS-SEC-021\"));"), "{test}");
+    assert!(!test.contains("in_env"), "o teste HTTP só roda em `test`: {test}");
 }
 
 #[test]
@@ -999,12 +1007,17 @@ fn scaffold_never_overwrites_pages_or_policies() {
     fs::write(root.join("src/features/shop/mod.rs"), "mod policies;\n").unwrap();
     fs::write(
         root.join("src/features/shop/policies.rs"),
-        "use rors::prelude::*;\n\npub fn open(_: &Ctx) -> bool {\n    true\n}\n",
+        "use rors::prelude::*;\n\npub fn open(_: &Ctx) -> bool {\n    true\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn x() {}\n}\n",
     )
     .unwrap();
     scaffold(root, &opts("Product", &args(&["name:string"]), Some("shop")), NOW).unwrap().apply(root, false).unwrap();
     let policies = read(root, "src/features/shop/policies.rs");
     assert!(policies.starts_with("use rors::prelude::*;\n\npub fn open(") && policies.contains("fn manage_product("));
+    // nenhum item depois de um módulo de teste (`clippy::items_after_test_module`)
+    let first_test = policies.find("#[cfg(test)]").unwrap();
+    assert!(policies.find("fn manage_product(").unwrap() < first_test, "{policies}");
+    assert!(policies.find("fn local_development(").unwrap() < first_test, "{policies}");
+    assert!(policies.ends_with("mod tests {\n    #[test]\n    fn x() {}\n}\n"), "{policies}");
     let module = read(root, "src/features/shop/mod.rs");
     assert_eq!(module.matches("mod policies;").count(), 1, "{module}");
 
@@ -1013,6 +1026,9 @@ fn scaffold_never_overwrites_pages_or_policies() {
     let policies = read(root, "src/features/shop/policies.rs");
     assert!(policies.contains("fn manage_product(") && policies.contains("fn manage_tag("), "{policies}");
     assert_eq!(policies.matches("use rors::prelude::*;").count(), 1, "{policies}");
+    assert_eq!(policies.matches("fn local_development(").count(), 1, "{policies}");
+    assert_eq!(policies.matches("mod generated_policy_tests").count(), 1, "{policies}");
+    assert!(policies.find("fn manage_tag(").unwrap() < policies.find("#[cfg(test)]").unwrap(), "{policies}");
     let actions = read(root, "src/features/shop/actions.rs");
     assert!(actions.contains("use super::policies::manage_tag;") && actions.contains("fn list_products("));
 }
