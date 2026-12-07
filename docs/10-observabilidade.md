@@ -200,14 +200,14 @@ A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas jane
 
 ## 10.10 Painel de desenvolvimento (`/_rors`)
 
-> **Estado (M6.8, [ADR 0035](decisoes/0035-painel-de-desenvolvimento.md)):** existem as requisições recentes, as rotas, as filas de jobs e as migrations, em HTML e em JSON. Queries por requisição, o detector de N+1, o preview de e-mails, os eventos e os traces são planejados.
+> **Estado (M6.8 e M6.9, ADRs [0035](decisoes/0035-painel-de-desenvolvimento.md) e [0036](decisoes/0036-consultas-por-requisicao-e-n-mais-1.md)):** existem as requisições recentes com as consultas de cada uma e o N+1 marcado, as rotas, as filas de jobs e as migrations, em HTML e em JSON. O `EXPLAIN`, o preview de e-mails, os eventos e os traces são planejados.
 
 O painel só existe em `development` e `test`. Em outro ambiente não há rota nem gravação, e o caminho responde `404`. Ele só atende conexões diretas do loopback (`127.0.0.1`, `::1`): de outra rede, com um cabeçalho de proxy ou com método diferente de `GET`/`HEAD`, a resposta também é `404`.
 
 | Caminho | Conteúdo |
 |---------|----------|
 | `/_rors` | Página HTML, sem JavaScript, com as seções abaixo |
-| `/_rors/api/requests` | As `panel.max_requests` requisições mais recentes, da mais nova à mais antiga: método, caminho sem a query string, modelo da rota, status, duração e id da requisição. As do próprio painel não entram |
+| `/_rors/api/requests` | As `panel.max_requests` requisições mais recentes, da mais nova à mais antiga: método, caminho sem a query string, modelo da rota, status, duração, id da requisição e as consultas ao banco (`queries`), agrupadas pelo SQL, com o tempo e a marca de N+1 ([docs/04 §4.7](04-camada-de-dados.md#47-relacionamentos)). Só o SQL com os marcadores, nunca os valores. As do próprio painel não entram |
 | `/_rors/api/routes` | As rotas, no formato do `rors routes --json` |
 | `/_rors/api/jobs` | As filas (`ready`, `scheduled`, `running`, `failed`) e os 20 últimos jobs que falharam; `enabled: false` sem `.jobs()` |
 | `/_rors/api/migrations` | O estado das migrations, como no `db status`; `enabled: false` sem banco |
@@ -228,6 +228,12 @@ $ curl -s localhost:3917/_rors/api/requests
 {"max":200,"requests":[{"at_ms":1796650305971,"duration_ms":0.36,"id":2,"method":"GET","path":"/products/1","request_id":"01a250b4-09b3-768f-85e1-7d6707bae333","route":"/products/{id}","status":200},{"at_ms":1796650305964,"duration_ms":0.303,"id":1,"method":"GET","path":"/up","request_id":"01a250b4-09ac-7660-aebc-9209c60153b8","route":"/up","status":200}]}
 $ curl -s -o /dev/null -w "%{http_code}\n" -H "X-Forwarded-For: 203.0.113.9" localhost:3917/_rors
 404
+```
+
+As consultas de uma requisição, na mesma execução (`GET /categories`, a entrada mais nova):
+
+```json
+{"at_ms": 1796650991420, "duration_ms": 11.645, "id": 2, "method": "GET", "path": "/categories", "queries": {"count": 2, "templates": [{"count": 1, "errors": 0, "n_plus_one": false, "sql": "SELECT COUNT(*) AS \"count\" FROM \"categories\"", "total_ms": 5.002}, {"count": 1, "errors": 0, "n_plus_one": false, "sql": "SELECT \"id\", \"name\", \"slug\", \"description\", \"parent_id\", \"created_at\", \"updated_at\" FROM \"categories\" ORDER BY \"name\" ASC NULLS LAST, \"id\" ASC LIMIT 20 OFFSET 0", "total_ms": 4.763}], "total_ms": 9.764, "untracked": 0}, "request_id": "01a250be-7f3c-75b8-a76c-00692a20d88f", "route": "/categories", "status": 200}
 ```
 
 Num contêiner com a porta publicada, o acesso de fora chega por outra interface e recebe `404`: abra o painel de dentro do contêiner ou por um túnel até o loopback.

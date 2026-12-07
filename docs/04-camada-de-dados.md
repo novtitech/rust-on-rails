@@ -414,6 +414,7 @@ let page = category.children().order(categories::name.asc()).paginate(page, per_
 
 - `has_one` com mais de uma linha devolve a primeira em ordem de `id`. Para garantir uma só, crie o índice único na chave (`UNIQUE`).
 - Como não há leitura implícita, não há N+1 escondido: chamar `post.author(&db)` dentro de um laço é visivelmente uma consulta por volta. Use `with` (§4.9). Por isso o `strict_loading` previsto antes do M2.4 deixou de ser necessário.
+- **Detector de N+1** ([ADR 0036](decisoes/0036-consultas-por-requisicao-e-n-mais-1.md)): o mesmo `SELECT` repetido `database.n_plus_one_threshold` vezes (padrão `5`) numa requisição é um provável N+1 (`RORS-DB-020`). Com `database.n_plus_one = "auto"` (padrão), em `development` vira um aviso no log (`rors.n_plus_one`) e uma marca no painel `/_rors`, e em `test` a requisição responde `500` com o SQL e as vezes, o que quebra o teste de ponta a ponta. Nos demais ambientes não mede nada. `warn`, `raise` e `off` fixam o modo. Só o SQL com os marcadores é guardado, nunca os valores. Consultas em tasks criadas com `tokio::spawn` e em jobs ficam fora.
 
 **Filtro pela associação**, com subconsulta e sem join:
 

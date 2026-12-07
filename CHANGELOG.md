@@ -223,6 +223,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - só em `development` e `test`, só para conexões diretas do loopback e só `GET`/`HEAD`; os demais recebem `404`;
   - seção `[panel]` (`enabled`, `path`, `max_requests`).
 
+- Marco M6.9, consultas por requisição e N+1 ([ADR 0036](docs/decisoes/0036-consultas-por-requisicao-e-n-mais-1.md)):
+  - `rors_core::query_log`: coletor por requisição (`task_local`) alimentado por todas as consultas do Record e do `sql!`, agrupadas pelo SQL, sem os valores;
+  - `database.n_plus_one` (`auto`, `warn`, `raise`, `off`) e `database.n_plus_one_threshold` (padrão `5`): com `auto`, aviso no log `rors.n_plus_one` em `development` e `500` com `RORS-DB-020` em `test`; nada em produção;
+  - no painel, as consultas de cada requisição (`queries` em `/_rors/api/requests`) com o tempo e o N+1 marcado.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.
@@ -230,6 +235,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 ### Incompatível
 
 - Nova rota reservada `GET /ready`: uma action no mesmo caminho conflita no boot; mude `web.ready_path`. `WebSection` ganhou `ready_path` e `ready_timeout`.
+- Em `test`, o mesmo `SELECT` repetido 5 vezes ou mais numa requisição passa a responder `500` (`RORS-DB-020`). Corrija com `.with(..)` ou `eq_any`, ou ajuste `database.n_plus_one_threshold` / `database.n_plus_one = "warn"`. `DatabaseSection` ganhou `n_plus_one` e `n_plus_one_threshold`.
 - Novas rotas reservadas em `development` e `test`: `GET /_rors` e `GET /_rors/api/*`. Uma action no mesmo caminho conflita no boot; mude `panel.path` ou use `panel.enabled = false`. `FrameworkConfig` ganhou o campo `panel`.
 - Nova rota reservada `GET /metrics`: uma action no mesmo caminho conflita no boot; mude `metrics.path` ou use `metrics.enabled = false`.
 - `rors_core::config::ServerSection` ganhou o campo `tls`; quem montava a struct com a sintaxe literal precisa de `..Default::default()`.
