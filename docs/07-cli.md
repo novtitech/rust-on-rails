@@ -54,7 +54,7 @@ rors
 │   ├── seed | setup                   setup = create + migrate + seed
 │   ├── lint                           detecta migrations perigosas
 │   └── console                        psql/mysql/sqlite3/sqlcmd com a URL certa
-├── server (s)                     ambiente de desenvolvimento completo
+├── server (s)                     ambiente de desenvolvimento completo (recompila ao salvar sem fechar a porta: M6.15)
 ├── console (c)                    REPL com a app carregada (experimental)
 ├── routes                         lista as rotas (filtro: -g products)
 ├── test                           Rust + TS + policies + boundaries
@@ -279,6 +279,26 @@ $ rors server
 ```
 
 Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--open`, `--tunnel` (expõe uma URL pública temporária para webhooks).
+
+> **Estado (M6.15, [ADR 0051](decisoes/0051-rors-server-com-reinicio.md)):** `rors server [--port N] [--env E]` compila o projeto, escuta em `server.host`:`server.port` (ou `--port`) e repassa as conexões para a aplicação, que roda numa porta local. Ao salvar algo em `src/`, `config/`, `db/migrations/`, `db/schema.rs`, `build.rs` ou `Cargo.toml`, ele roda o `cargo build`:
+> - se compilar, troca a aplicação, com desligamento gracioso, sem fechar a porta. Conexões feitas durante a troca esperam a versão nova;
+> - se não compilar, a versão anterior continua no ar;
+> - se a aplicação parar sozinha, as conexões recebem `503` até o próximo salvamento.
+>
+> A aplicação mostra a própria porta interna no log (`▸ app http://127.0.0.1:<porta>`). Use a porta do `rors server`. Ela vê `127.0.0.1` como IP de todo cliente. `--no-watch` só roda `cargo run -- serve`. Hot-patch, Vite, worker separado e as outras opções acima são planejados.
+>
+> Saída de uma sessão (salvar, um erro de compilação, a correção):
+>
+> ```text
+>   ▸ compilando loja…
+>   ▸ app      http://127.0.0.1:38911  (recompila ao salvar; a porta fica aberta nos reinícios)
+>   ✎ src/lib.rs → recompilando
+>   ✔ reiniciado em 0.7s
+>   ✎ src/lib.rs → recompilando
+>   ✗ a compilação falhou; a versão anterior continua no ar
+>   ✎ src/lib.rs → recompilando
+>   ✔ reiniciado em 0.7s
+> ```
 
 ### `rors build`
 

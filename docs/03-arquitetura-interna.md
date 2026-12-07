@@ -364,6 +364,8 @@ Recompilar Rust é mais lento que recarregar Ruby. Por isso, o RoRs combina quat
 
 O `rors server` também mantém o estado do dev (sessão de login, conexões do pool) entre reinícios sempre que possível.
 
+> **Estado (M6.15, [ADR 0051](decisoes/0051-rors-server-com-reinicio.md)):** o `rors server` recompila ao salvar e troca o processo só se compilar. A porta não fecha: a CLI fica com ela e repassa as conexões TCP para a aplicação, numa porta local, em vez de passar o socket com `listenfd`, que exigiria `unsafe`. Hot-patching, recarga de `.ftl` e de `config/` sem reinício e a preservação de sessões em memória são planejados.
+
 ## 3.8 Concorrência, escalabilidade e resiliência
 
 - **Stateless por padrão:** sessões em cookie criptografado (ou DB/Redis), e nenhum estado em memória obrigatório. Nós web escalam horizontalmente atrás de qualquer load balancer.

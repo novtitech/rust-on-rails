@@ -168,6 +168,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - `examples/hello`: mensagens em `pt-BR` e `en`, `GET /ola/{name}` e um `build.rs` que recompila quando um `.ftl` é criado;
   - `rors new` cria `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, o `build.rs` e `.i18n(rors::locales!())`. A página inicial dos presets sem React usa `t!` e escapa o HTML, e o `AGENTS.md` gerado ensina o `t!`.
 
+- Marco M6.15, `rors server` com reinício ([ADR 0051](docs/decisoes/0051-rors-server-com-reinicio.md)):
+  - `rors server` compila o projeto, escuta no endereço da aplicação (`server.host`/`server.port` ou `--port`) e repassa as conexões TCP para ela, numa porta local; ao salvar em `src/`, `config/`, `db/migrations/`, `db/schema.rs`, `build.rs` ou `Cargo.toml`, recompila e troca a aplicação com desligamento gracioso, sem fechar a porta;
+  - erro de compilação mantém a versão anterior no ar; aplicação parada responde `503` até o próximo salvamento;
+  - `--no-watch` mantém o comportamento anterior (`cargo run -- serve`);
+  - sem dependências novas e sem `unsafe` (varredura de arquivos e threads do `std`);
+  - a ajuda de `rors contracts` cita o `i18n.ts`.
+
 - Marco M5.13, `rors generate job` ([ADR 0050](docs/decisoes/0050-generate-job.md)):
   - `rors generate job <fatia> <Nome> [--queue fila] [--cron "expr"] [--dry-run] [--json]`, numa fatia existente de projeto com banco: o job com `#[derive(Job)]` e `Perform` em `jobs.rs` (criado ou acrescentado), agendado e sem campos com `--cron`, o teste `tests/job_<nome>.rs` que o executa pelo `perform_jobs` e `pub mod jobs;` na fatia;
   - sem a fila, o gerador cria a migration `create_rors_jobs` e acrescenta `.jobs()` ao `src/lib.rs`, pela mesma lógica do `rors generate auth`;
