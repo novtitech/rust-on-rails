@@ -36,6 +36,7 @@ pub(crate) fn acceptor(config: &ProxyConfig) -> Result<Option<TlsAcceptor>, Stri
         let Some(tls) = &app.tls else {
             return Err(format!("app `{}` sem certificado", app.name));
         };
+        check_key_access(&tls.key, config.server.control.parent()).map_err(|e| format!("app `{}`: {e}", app.name))?;
         let key = certified_key(&tls.cert, &tls.key, &provider).map_err(|e| format!("app `{}`: {e}", app.name))?;
         for host in &app.hosts {
             resolver.add(host, key.clone()).map_err(|e| {
@@ -64,7 +65,6 @@ fn certified_key(cert: &Path, key: &Path, provider: &rustls::crypto::CryptoProvi
     if chain.is_empty() {
         return Err(format!("{} não tem nenhum certificado PEM", cert.display()));
     }
-    warn_if_key_is_readable_by_others(key);
     let private = PrivateKeyDer::from_pem_file(key)
         .map_err(|_| format!("não foi possível ler a chave PEM de {}", key.display()))?;
     let signing = provider
@@ -78,17 +78,35 @@ fn certified_key(cert: &Path, key: &Path, provider: &rustls::crypto::CryptoProvi
     Ok(certified)
 }
 
-/// O grupo do proxy pode ler a chave (`0640`); outros usuários, não.
-fn warn_if_key_is_readable_by_others(path: &Path) {
+/// Recusa uma chave que outros usuários, ou o grupo do socket de controle, podem ler.
+///
+/// O usuário do deploy entra no grupo do socket (ADR 0039). Se esse grupo também lê as chaves,
+/// a chave SSH do deploy de um app vale as chaves privadas de todos os apps do proxy. As chaves
+/// ficam num grupo próprio (`rors-proxy-tls`, ADR 0041).
+fn check_key_access(key: &Path, control_dir: Option<&Path>) -> Result<(), String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        if let Ok(meta) = std::fs::metadata(path)
-            && meta.permissions().mode() & 0o007 != 0
-        {
-            tracing::warn!(key = %path.display(), "a chave privada pode ser lida por outros usuários; use `chmod 640`");
+        use std::os::unix::fs::MetadataExt as _;
+        let meta =
+            std::fs::metadata(key).map_err(|_| format!("não foi possível ler a chave PEM de {}", key.display()))?;
+        let mode = meta.mode();
+        if mode & 0o007 != 0 {
+            return Err(format!(
+                "a chave {} pode ser lida por outros usuários (modo {:o}); use `chmod 640` e o grupo `rors-proxy-tls`",
+                key.display(),
+                mode & 0o777
+            ));
+        }
+        let control_gid = control_dir.and_then(|dir| std::fs::metadata(dir).ok()).map(|m| m.gid());
+        if mode & 0o040 != 0 && control_gid == Some(meta.gid()) {
+            return Err(format!(
+                "a chave {} pode ser lida pelo grupo do socket de controle, onde fica o usuário do deploy; \
+                 ponha as chaves num grupo só do proxy (`chgrp rors-proxy-tls`, `SupplementaryGroups=rors-proxy-tls`) ou use `chmod 600`",
+                key.display()
+            ));
         }
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = (key, control_dir);
+    Ok(())
 }

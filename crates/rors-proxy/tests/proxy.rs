@@ -410,6 +410,11 @@ mod https {
     use rustls::pki_types::{CertificateDer, ServerName};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     struct Certs {
         loja: CertificateDer<'static>,
         admin: CertificateDer<'static>,
@@ -424,6 +429,7 @@ mod https {
             let cert = rcgen::CertificateParams::new(hosts).unwrap().self_signed(&key).unwrap();
             std::fs::write(dir.join(format!("{name}.pem")), cert.pem()).unwrap();
             std::fs::write(dir.join(format!("{name}.key")), key.serialize_pem()).unwrap();
+            set_mode(&dir.join(format!("{name}.key")), 0o600);
             der.push(cert.der().clone());
         }
         let admin = der.pop().unwrap();
@@ -552,8 +558,110 @@ mod https {
 
         // A chave do admin com o certificado da loja.
         std::fs::copy(dir.path().join("admin.key"), dir.path().join("loja.key")).unwrap();
+        set_mode(&dir.path().join("loja.key"), 0o600);
         let cfg = ProxyConfig::parse(&tls_config(dir.path(), blue, "", "loja")).unwrap();
         let err = Proxy::bind(&cfg).await.expect_err("chave trocada").to_string();
         assert!(err.contains("não é a do certificado"), "{err}");
+    }
+}
+
+mod https_hardening {
+    use super::*;
+    use rustls::pki_types::pem::PemObject as _;
+    use tokio::io::AsyncReadExt as _;
+
+    fn tls_files(dir: &Path) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["loja.test".to_owned()]).unwrap().self_signed(&key).unwrap();
+        std::fs::write(dir.join("loja.pem"), cert.pem()).unwrap();
+        std::fs::write(dir.join("loja.key"), key.serialize_pem()).unwrap();
+        mode(&dir.join("loja.key"), 0o600);
+    }
+
+    fn mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn cfg(dir: &Path, upstream: SocketAddr, server: &str) -> ProxyConfig {
+        let d = dir.display();
+        ProxyConfig::parse(&format!(
+            "[server]\nhttp = \"127.0.0.1:0\"\nhttps = \"127.0.0.1:0\"\ncontrol = \"{d}/control.sock\"\nstate = \"{d}/state.json\"\n{server}\n\
+             [[apps]]\nname = \"loja\"\nhosts = [\"loja.test\"]\nupstream = \"{upstream}\"\n\
+             tls_cert = \"{d}/loja.pem\"\ntls_key = \"{d}/loja.key\"\n"
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_key_readable_by_others_or_by_the_control_socket_group_stops_the_boot() {
+        let dir = private_dir();
+        tls_files(dir.path());
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        let key = dir.path().join("loja.key");
+
+        mode(&key, 0o644);
+        let err = Proxy::bind(&cfg(dir.path(), blue, "")).await.expect_err("chave aberta").to_string();
+        assert!(err.contains("outros usuários"), "{err}");
+
+        // A pasta do socket e a chave têm o mesmo grupo: o usuário do deploy leria a chave.
+        mode(&key, 0o640);
+        let err = Proxy::bind(&cfg(dir.path(), blue, "")).await.expect_err("grupo do socket").to_string();
+        assert!(err.contains("grupo do socket de controle") && err.contains("rors-proxy-tls"), "{err}");
+
+        mode(&key, 0o600);
+        Proxy::bind(&cfg(dir.path(), blue, "")).await.expect("só o dono lê a chave");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_sends_the_client_hello_is_dropped_and_counted_per_ip() {
+        let dir = private_dir();
+        tls_files(dir.path());
+        let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+        let config = cfg(dir.path(), blue, "handshake_timeout = \"1s\"\nmax_connections_per_ip = 1");
+        let proxy = Proxy::bind(&config).await.unwrap();
+        let https = proxy.https_addr().unwrap().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(proxy.run(async {
+            let _ = rx.await;
+        }));
+
+        let started = std::time::Instant::now();
+        let mut silent = tokio::net::TcpStream::connect(https).await.unwrap();
+        // O mesmo IP não abre outra conexão enquanto a muda ocupa a cota.
+        let mut second = tokio::net::TcpStream::connect(https).await.unwrap();
+        let mut buf = [0_u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(5), second.read(&mut buf)).await.expect("fechada");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+
+        // Outro cliente (127.0.0.2) faz uma requisição HTTPS completa enquanto isso: o accept
+        // não travou.
+        let cert = rustls::pki_types::CertificateDer::from_pem_file(dir.path().join("loja.pem")).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client =
+            rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+        let tcp = socket.connect(https).await.unwrap();
+        let name = rustls::pki_types::ServerName::try_from("loja.test").unwrap();
+        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(name, tcp).await.expect("handshake");
+        use tokio::io::AsyncWriteExt as _;
+        tls.write_all(b"GET /who HTTP/1.1\r\nHost: loja.test\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut res = String::new();
+        tls.read_to_string(&mut res).await.unwrap();
+        assert!(res.starts_with("HTTP/1.1 200") && res.ends_with("blue"), "{res}");
+
+        // A muda cai pelo `handshake_timeout` (1 s), bem antes do `idle_timeout` (60 s).
+        let read =
+            tokio::time::timeout(Duration::from_secs(5), silent.read(&mut buf)).await.expect("fechada pelo prazo");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
+        let _ = tx.send(());
+        task.await.unwrap();
     }
 }

@@ -17,8 +17,10 @@ const UNIT: &str = r"# Gerado por `rors-proxy unit` (rors-proxy __VERSION__).
 #   __BINARY__ unit > /etc/systemd/system/rors-proxy.service
 #   systemctl daemon-reload && systemctl enable --now rors-proxy.service
 #   usermod -aG rors-proxy deploy      # o usuário do `rors deploy onprem` usa o socket de controle
-#   # Com server.https, os certificados de cada app (chaves só para root e o grupo do proxy):
-#   install -d -o root -g rors-proxy -m 0750 /etc/rors-proxy/certs   # chaves com modo 0640
+#   # Com server.https, as chaves num grupo só do proxy: o usuário do deploy, que está no grupo
+#   # rors-proxy por causa do socket, nunca lê as chaves privadas.
+#   groupadd --system rors-proxy-tls
+#   install -d -o root -g rors-proxy-tls -m 0750 /etc/rors-proxy/certs   # chaves root:rors-proxy-tls 0640
 #
 # O socket de controle fica em /run/rors-proxy (RuntimeDirectory, 0750): só o proxy e o grupo
 # rors-proxy chegam nele, e quem está no grupo troca o tráfego dos apps. O estado das trocas fica
@@ -33,6 +35,8 @@ Wants=network-online.target
 Type=exec
 User=rors-proxy
 Group=rors-proxy
+# Lê as chaves TLS; o grupo rors-proxy (socket de controle) não as lê.
+SupplementaryGroups=rors-proxy-tls
 ExecStartPre=__BINARY__ check --config __CONFIG__
 ExecStart=__BINARY__ run --config __CONFIG__
 Restart=on-failure
@@ -121,6 +125,7 @@ mod tests {
         let unit = systemd_unit(Path::new(DEFAULT_BINARY), Path::new(DEFAULT_CONFIG)).unwrap();
         for line in [
             "User=rors-proxy",
+            "SupplementaryGroups=rors-proxy-tls",
             "ExecStartPre=/usr/local/bin/rors-proxy check --config /etc/rors-proxy/proxy.toml",
             "ExecStart=/usr/local/bin/rors-proxy run --config /etc/rors-proxy/proxy.toml",
             "RuntimeDirectory=rors-proxy",
