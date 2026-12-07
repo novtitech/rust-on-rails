@@ -23,7 +23,8 @@ use toml::{Table, Value};
 use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
-pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database", "security", "frontend", "jobs"];
+pub const FRAMEWORK_SECTIONS: &[&str] =
+    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -57,6 +58,76 @@ pub struct FrameworkConfig {
     pub security: SecuritySection,
     pub frontend: FrontendSection,
     pub jobs: JobsSection,
+    pub mailer: MailerSection,
+}
+
+/// Envio de e-mail (ADR 0023).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MailerSection {
+    /// `auto` (arquivo em `development`, memória em `test`, recusado nos demais), `file`,
+    /// `memory` ou `smtp`.
+    pub delivery: String,
+    /// Remetente padrão (`"Loja <nao-responda@loja.com>"`).
+    pub from: String,
+    /// Pasta dos `.eml` gravados com `delivery = "file"`, relativa à raiz do projeto.
+    pub file_dir: String,
+    pub smtp: SmtpSection,
+}
+
+impl Default for MailerSection {
+    fn default() -> Self {
+        Self {
+            delivery: "auto".into(),
+            from: String::new(),
+            file_dir: "tmp/mails".into(),
+            smtp: SmtpSection::default(),
+        }
+    }
+}
+
+/// Servidor SMTP de `[mailer.smtp]`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SmtpSection {
+    pub host: String,
+    pub port: u16,
+    /// `starttls` (padrão), `tls` (TLS desde a conexão, porta 465) ou `none` (só em
+    /// `development` e `test`).
+    pub tls: String,
+    pub username: String,
+    /// Senha do SMTP; sensível, defina por `RORS__MAILER__SMTP__PASSWORD`.
+    pub password: String,
+    /// Prazo de conexão e de cada comando.
+    pub timeout: HumanDuration,
+}
+
+impl Default for SmtpSection {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 587,
+            tls: "starttls".into(),
+            username: String::new(),
+            password: String::new(),
+            timeout: HumanDuration::from_secs(10),
+        }
+    }
+}
+
+impl fmt::Debug for SmtpSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmtpSection")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .field("username", &self.username)
+            .field("password", &if self.password.is_empty() { "" } else { "****" })
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 /// Jobs em segundo plano na tabela `rors_jobs` (ADR 0022).
@@ -84,7 +155,7 @@ pub struct JobsSection {
 impl Default for JobsSection {
     fn default() -> Self {
         Self {
-            queues: vec!["default".into()],
+            queues: vec!["default".into(), "mailers".into()],
             concurrency: 5,
             poll_interval: HumanDuration::from_secs(1),
             timeout: HumanDuration::from_secs(300),
@@ -697,7 +768,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "jobs.queues",
-        description: "Filas que o worker (`worker`, ou o `serve` com `jobs.worker_in_server`) processa, em ordem de prioridade: a primeira com jobs prontos é atendida antes (padrão `[\"default\"]`). Nomes com letras ASCII minúsculas, dígitos, `_` e `-`.",
+        description: "Filas que o worker (`worker`, ou o `serve` com `jobs.worker_in_server`) processa, em ordem de prioridade: a primeira com jobs prontos é atendida antes (padrão `[\"default\", \"mailers\"]`; `mailers` é a fila de `deliver_later`). Nomes com letras ASCII minúsculas, dígitos, `_` e `-`.",
         kind: "array de string",
         reloadable: false,
         sensitive: false,
@@ -746,6 +817,78 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "jobs.shutdown_timeout",
         description: "No desligamento (Ctrl+C, SIGTERM), quanto o worker espera os jobs em execução (padrão `20s`, até `1h`; use menos que o prazo do orquestrador antes do SIGKILL). Depois disso, interrompe os jobs e os devolve à fila sem gastar a tentativa.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.delivery",
+        description: "Como os e-mails saem: `auto` (padrão: arquivos `.eml` em `development`, memória em `test` e recusa nos demais ambientes), `file`, `memory` ou `smtp`. Fora de `development` e `test`, só `smtp` é aceito.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.from",
+        description: "Remetente padrão dos e-mails, como `\"Loja <nao-responda@loja.com>\"`. Obrigatório com `.mailer()`.",
+        kind: "string (endereço)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.file_dir",
+        description: "Pasta, relativa à raiz do projeto, onde `delivery = \"file\"` grava cada e-mail como `.eml` (padrão `tmp/mails`). Os arquivos podem conter links com token: não os versione.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.host",
+        description: "Servidor SMTP (obrigatório com `delivery = \"smtp\"`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.port",
+        description: "Porta do SMTP (padrão `587`; use `465` com `tls = \"tls\"`).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.tls",
+        description: "TLS do SMTP: `starttls` (padrão, obrigatório; a conexão falha se o servidor não oferecer), `tls` (TLS desde a conexão) ou `none` (texto puro, só em `development` e `test`, para um servidor local como o Mailpit). O certificado é sempre verificado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.username",
+        description: "Usuário do SMTP; vazio: sem autenticação.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.password",
+        description: "Senha do SMTP. Sensível: defina por `RORS__MAILER__SMTP__PASSWORD`, não em arquivo versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.timeout",
+        description: "Prazo para conectar e para cada comando SMTP (padrão `10s`).",
         kind: "duração",
         reloadable: false,
         sensitive: false,
@@ -1564,7 +1707,9 @@ impl Config {
                 Value::Table(table.iter().map(|(k, v)| (k.clone(), Self::display_value(&join(key, k), v))).collect())
             }
             _ if !Self::is_sensitive(key) => value.clone(),
-            Value::String(s) => Value::String(mask_url(s)),
+            // URLs de conexão continuam úteis no diagnóstico; outros segredos somem por inteiro.
+            Value::String(s) if key.ends_with("url") => Value::String(mask_url(s)),
+            Value::String(s) if s.is_empty() => Value::String(String::new()),
             _ => Value::String("****".into()),
         }
     }
@@ -1808,6 +1953,24 @@ mod tests {
         section.insert("url".into(), Value::String("postgres://app:s3nh4@db/loja".into()));
         let shown = Config::display_value("database", &Value::Table(section)).to_string();
         assert!(!shown.contains("s3nh4") && shown.contains("app:****@db"), "{shown}");
+
+        // um segredo que não é URL some por inteiro (`mask_url` o devolveria como está)
+        let password = |raw: &str| Config::display_value("mailer.smtp.password", &Value::String(raw.into()));
+        assert_eq!(password("s3nh4-sem-url"), Value::String("****".into()));
+        assert_eq!(password(""), Value::String(String::new()));
+        let mut smtp = Table::new();
+        smtp.insert("password".into(), Value::String("s3nh4".into()));
+        let mut mailer = Table::new();
+        mailer.insert("smtp".into(), Value::Table(smtp));
+        let shown = Config::display_value("mailer", &Value::Table(mailer)).to_string();
+        assert!(!shown.contains("s3nh4"), "{shown}");
+    }
+
+    #[test]
+    fn smtp_debug_never_shows_the_password() {
+        let smtp = SmtpSection { password: "s3nh4".into(), ..SmtpSection::default() };
+        let shown = format!("{smtp:?}");
+        assert!(!shown.contains("s3nh4") && shown.contains("****"), "{shown}");
     }
 
     /// Propriedade: para qualquer senha (inclusive com caracteres especiais sem codificação),

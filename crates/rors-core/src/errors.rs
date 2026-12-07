@@ -137,6 +137,14 @@ catalog! {
         "Veja o erro em `jobs failed` ou no log. O job volta à fila com espera crescente até `max_attempts`; depois, corrija e use `jobs retry <id>`.";
     "RORS-JOB-005", "docs/16-mensageria.md", "Não foi possível enfileirar o job (dados que não viram JSON ou falha do banco).",
         "Confira se o tipo serializa para JSON (sem mapas com chave não textual) e se a tabela `rors_jobs` existe (`rors db migrate`).";
+    "RORS-MAIL-001", "docs/03-arquitetura-interna.md", "Configuração `[mailer]` inválida (sem `mailer.from`, entrega local ou SMTP sem TLS fora de `development`/`test`, SMTP sem servidor); a aplicação não sobe.",
+        "Defina `mailer.from`. Em produção, use `mailer.delivery = \"smtp\"` com `mailer.smtp.host` e TLS (`starttls` ou `tls`), e a senha em `RORS__MAILER__SMTP__PASSWORD`. `rors config explain mailer.<chave>` detalha cada chave.";
+    "RORS-MAIL-002", "docs/03-arquitetura-interna.md", "E-mail inválido: endereço malformado, quebra de linha em cabeçalho, assunto vazio ou longo, sem corpo em texto ou corpo acima do limite.",
+        "Corrija o campo indicado. Endereços e assunto não aceitam quebras de linha; `with_text` é obrigatório; o corpo vai até 48 KiB e a mensagem até 50 destinatários.";
+    "RORS-MAIL-003", "docs/03-arquitetura-interna.md", "O transporte não entregou o e-mail (SMTP recusou, conexão ou TLS falhou, arquivo não gravado).",
+        "Confira `[mailer.smtp]` (host, porta, TLS e credenciais) e a resposta do servidor no erro. Com `deliver_later`, o job tenta de novo com espera crescente.";
+    "RORS-MAIL-004", "docs/03-arquitetura-interna.md", "`ctx.mailer()` ou o job `rors.DeliverMail` sem o serviço de e-mail.",
+        "Chame `.mailer()` em `App::builder()` e defina `mailer.from`.";
     "RORS-SEC-002", "docs/09-seguranca.md", "Requisição que muda estado vinda de outra origem foi recusada pela proteção contra CSRF (`403`).",
         "Se a origem é sua, acrescente-a em `security.csrf.trusted_origins` (`https://host[:porta]`). Webhooks e callbacks entre servidores podem ser isentos em `[[security.csrf.skip]]`, com `path` e `reason`.";
     "RORS-SEC-003", "docs/17-configuracao-e-modularidade.md", "Proteção de segurança desligada fora de `development` e `test` sem motivo registrado em arquivo; a aplicação não sobe.",

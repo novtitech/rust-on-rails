@@ -6,6 +6,7 @@ members = [
     "crates/rors-web",
     "crates/rors-auth",
     "crates/rors-jobs",
+    "crates/rors-mailer",
     "crates/rors-contract",
     "crates/rors-macros",
     "crates/rors-record",
@@ -29,6 +30,7 @@ rors-web = { path = "crates/rors-web", version = "0.4.0" }
 rors-auth = { path = "crates/rors-auth", version = "0.4.0" }
 rors-contract = { path = "crates/rors-contract", version = "0.4.0" }
 rors-jobs = { path = "crates/rors-jobs", version = "0.4.0" }
+rors-mailer = { path = "crates/rors-mailer", version = "0.4.0" }
 rors-macros = { path = "crates/rors-macros", version = "0.4.0" }
 rors-record = { path = "crates/rors-record", version = "0.4.0", default-features = false }
 
@@ -43,6 +45,8 @@ getrandom = "0.4"
 heck = "0.5"
 http-body-util = "0.1"
 linkme = "0.3"
+# SMTP e montagem de mensagens; TLS com o rustls + ring já usados pelo sqlx (sem native-tls).
+lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 proc-macro2 = "1"
 quote = "1"
 serde = { version = "1", features = ["derive"] }

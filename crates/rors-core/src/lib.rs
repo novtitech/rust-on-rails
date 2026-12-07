@@ -10,7 +10,8 @@ pub mod errors;
 
 pub use admin::{DatabaseAdmin, FailedJob, JobsAdmin, JobsRun, MigrationInfo, MigrationState, QueueStatus};
 pub use config::{
-    Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, PoolSection, Source,
+    Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,
+    PoolSection, SmtpSection, Source,
 };
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;

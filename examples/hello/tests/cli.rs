@@ -174,3 +174,31 @@ fn help_lists_the_worker_and_jobs_commands() {
         assert!(stdout(&out).contains(cmd), "{cmd}: {}", stdout(&out));
     }
 }
+
+#[test]
+fn config_output_never_shows_the_smtp_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    for args in [
+        &["config", "show"][..],
+        &["config", "show", "--json"],
+        &["config", "show", "mailer.smtp.password", "--origin"],
+        &["config", "show", "mailer"],
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("RORS") {
+                cmd.env_remove(key);
+            }
+        }
+        let out = cmd
+            .env("RORS__DATABASE__URL", &url)
+            .env("RORS__MAILER__SMTP__PASSWORD", "s3nh4-smtp-sem-url")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        assert!(!stdout(&out).contains("s3nh4-smtp-sem-url"), "{args:?}: {}", stdout(&out));
+        assert!(stdout(&out).contains("****"), "{args:?}: {}", stdout(&out));
+    }
+}

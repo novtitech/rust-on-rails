@@ -2,3 +2,5 @@
 .env
 **/config/credentials/*.key
 **/.rors/ai/audit.jsonl
+# E-mails gravados por `mailer.delivery = "file"` (podem conter links com token).
+**/tmp/mails/

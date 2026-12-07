@@ -216,11 +216,44 @@ pub mod jobs {
     }
 }
 
+/// E-mail (ADR 0023): mensagens validadas, SMTP com TLS obrigatório e envio por job.
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// // `rors.toml`: [mailer] from = "Loja <nao-responda@loja.com>"
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).database().jobs().mailer()
+/// }
+///
+/// let mail = Mail::new("ana@exemplo.com", "Bem-vinda").with_text("Olá, Ana!");
+/// mail.deliver_later(&mut tx).await?; // com `.jobs()`: sai depois do commit
+/// ```
+pub mod mailer {
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_mailer::DeliverMail;
+    pub use rors_mailer::{CtxMailerExt, MAX_BODY_BYTES, MAX_RECIPIENTS, Mail, MailError, Mailer};
+
+    /// `.mailer()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de e-mail.
+    pub trait MailerExt: Sized {
+        /// Valida `[mailer]` no boot e registra o [`Mailer`] para `ctx.mailer()` e para o job
+        /// de `deliver_later`. Configuração inválida impede o boot (`RORS-MAIL-001`).
+        fn mailer(self) -> Self;
+    }
+
+    impl MailerExt for crate::AppBuilder {
+        fn mailer(self) -> Self {
+            self.on_boot(rors_mailer::install)
+        }
+    }
+}
+
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform};
+    pub use crate::mailer::{CtxMailerExt as _, Mail, MailerExt as _};
     pub use crate::{
         App, AppError, Contract, Ctx, Json, Page, Path, Query, RequestId, Result, Session, Validation, action,
     };

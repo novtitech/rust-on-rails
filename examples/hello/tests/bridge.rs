@@ -175,6 +175,10 @@ fn app_at(root: &std::path::Path, env: &str) -> rors::AppBuilder {
         .set("frontend.kind", "react")
         .set("settings.store_name", "Loja de Teste")
         .set("database.url", "sqlite::memory:")
+        // Fora da raiz do exemplo não há `rors.toml`; em produção, o mailer exige SMTP com TLS.
+        .set("mailer.from", "loja@exemplo.com")
+        .set("mailer.delivery", "smtp")
+        .set("mailer.smtp.host", "smtp.exemplo.invalid")
 }
 
 #[tokio::test]
