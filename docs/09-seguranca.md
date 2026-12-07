@@ -189,6 +189,14 @@ Passkeys (WebAuthn) como método preferencial, MFA TOTP com códigos de recupera
 
 ## 9.8 Autorização: RBAC e ABAC
 
+> **Estado (M5.4, [ADR 0025](decisoes/0025-policies-e-check-authz.md)):** existem as policies simples e a checagem:
+> - uma policy é uma função que devolve `rors::policy::Decision` (`Decision::from(ok).with_reason("owner_only")`, com o motivo como código fixo) ou `bool`;
+> - a instrução `authorize!(policy::update(&user, &post))?;` no corpo da action, antes de qualquer efeito: negado é `403` com `RORS-SEC-021` e mensagem genérica, e o motivo vai para o log (alvo `rors.policy`, campos `policy`, `decision` e `reason`);
+> - `#[action(POST "/session", skip_authz = "login")]` declara, com o motivo, uma action que não decide acesso a dados de terceiros;
+> - `rors check authz [--json]` (e `check authz` no binário da aplicação) lista as actions de comando sem a instrução `authorize!(..)?;` nem `skip_authz`, e falha com `RORS-SEC-020`; também lista as `skip_authz` com o motivo, para revisão. Outro uso de `authorize!` no corpo da action (sem `?`, em closure, descartado) é erro de compilação. No `rors verify` isso é aviso, e falha no CI (`CI` definida). Leituras (`GET`) e rotas de `.routes(..)` não são conferidas.
+>
+> RBAC, ABAC com `Subject`/`Env`, a trait `Policy<R>` com `scope`, `Load<T>`, Cedar, `#[sensitive]` e a auditoria de decisões em banco, descritos abaixo, são planejados.
+
 Os dois modelos coexistem. A **policy** é o ponto único de decisão, e o RBAC é só uma das fontes de atributos dela.
 
 ```mermaid
@@ -230,7 +238,7 @@ impl Policy<Order> for OrderPolicy {
             && order.total <= s.attr::<Money>("refund_limit")
             && env.time.is_business_hours(&s.time_zone)
             && order.paid_at.elapsed() < Days(30);
-        Decision::from(ok).reason("refund_policy_v2")
+        Decision::from(ok).with_reason("refund_policy_v2")
     }
 
     // Autorização de listas: filtro aplicado no SQL, sem vazar registros e sem filtrar em memória
@@ -247,7 +255,7 @@ impl Policy<Order> for OrderPolicy {
 
 ### Garantias
 
-- `rors check authz` lista as actions de comando sem `authorize!`, `Load<T>` (que aplica o escopo) ou `#[public]` explícito, e falha o build (`RORS-SEC-020`).
+- `rors check authz` lista as actions de comando sem `authorize!(..)?;` ou `skip_authz = "motivo"` explícito e falha (`RORS-SEC-020`); no `rors verify`, é aviso localmente e falha no CI. `Load<T>` (que aplica o escopo) e a checagem de leituras são planejados.
 - Toda negação gera evento de auditoria. Permissões concedidas a ações sensíveis (`#[sensitive]`) também.
 - Os testes gerados de policy cobrem a matriz papel × ação.
 

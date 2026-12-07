@@ -81,7 +81,7 @@ sequenceDiagram
     MW->>R: Request enriquecido
     R->>EX: match O(1) por método+path (radix tree)
     Note over EX: Ctx, Current<User>, Form<ProductForm> (desserializa + valida)<br/>erro de validação → 422 tipado
-    EX->>P: authorize!(user, ProductPolicy::create)
+    EX->>P: authorize!(ProductPolicy::create(&user))
     P-->>A: permitido (ou 403 / redirect para login)
     A->>DB: begin → Product::create(input, &tx)
     A->>OB: tx.emit(ProductCreated) / Job.enqueue(&tx)
@@ -117,7 +117,7 @@ pub async fn create_product(
     user: Current<User>,
     Form(input): Form<ProductForm>,
 ) -> Result<Redirect> {
-    authorize!(user, ProductPolicy::create)?;
+    authorize!(ProductPolicy::create(&user))?;
 
     let tx = ctx.db().begin().await?;
     let product = Product::create(input, &tx).await?;
@@ -281,7 +281,7 @@ SendOrderConfirmation { order_id: order.id.get() }.enqueue(&mut tx).await?;
 
 Cron, unicidade (`unique_for`) e prioridades numéricas são planejados.
 
-**Policy**
+**Policy** (planejado; hoje, policies são funções que devolvem `Decision`, aplicadas com `authorize!`: [ADR 0025](decisoes/0025-policies-e-check-authz.md))
 ```rust
 pub struct ProductPolicy;
 

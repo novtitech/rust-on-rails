@@ -296,7 +296,8 @@ rors routes -g products                  # filtra rotas
 rors contracts [--check]                 # contracts.ts e routes.ts em web/src/generated (ADR 0016)
 rors explain action products.create      # rota, middlewares, policy, código expandido
 rors explain model Product               # colunas, associações, índices, SQL das queries comuns
-rors check boundaries                    # verifica as regras de fronteira entre fatias
+rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
+rors check boundaries                    # verifica as regras de fronteira entre fatias (planejado)
 rors test --slice catalog --watch        # testes de uma fatia em modo watch
 rors jobs status                         # filas, latência, falhas
 rors credentials edit --env production   # abre o editor com os segredos descriptografados
@@ -444,6 +445,34 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 
 4. Rode `rors db schema` uma vez para criar `db/schema.rs` (antes de declarar o módulo `schema`).
 5. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.
+
+### `rors check authz`
+
+`rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
+
+```text
+$ rors check authz
+✗ [RORS-SEC-020] 4 action(s) de comando sem autorização:
+  POST /categories  categories.create  (examples/hello/src/features/categories/actions.rs:128)
+  …
+  Com `skip_authz` (confira o motivo):
+    POST /conta/login  account.login  "login"
+    …
+```
+
+O `--json` traz:
+
+| Campo | Conteúdo |
+|-------|----------|
+| `tool` | `"check.authz"` |
+| `status` | `"ok"` ou `"failed"` |
+| `code` | `"RORS-SEC-020"`, só quando falha |
+| `commands`, `authorized` | quantas actions de comando há e quantas aplicam `authorize!` |
+| `skipped`, `unchecked` | listas de `{name, method, path, file, line}`; os itens de `skipped` têm também `reason` |
+| `queries_not_checked` | quantas actions de leitura ficaram de fora |
+| `scope` | o que o check não confere (leituras e rotas de `.routes(..)`) |
+
+No `routes --json`, cada rota ganha `authz` (`"authorized"`, `"skipped"` ou `"unchecked"`) e, com `skip_authz`, o motivo. O conjunto de valores de `authz` pode crescer: trate um valor desconhecido como `"unchecked"`.
 
 ### Jobs no binário da aplicação
 

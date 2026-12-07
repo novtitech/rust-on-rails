@@ -149,6 +149,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   - o `rors g auth` gera `POST /password/reset` (sempre `202`, com a consulta e o envio no job `accounts.SendPasswordReset`) e `PUT /password/reset` (token de uso único por 30 minutos, encerra todas as sessões; até 3 links válidos por conta, sem que um pedido novo derrube os anteriores), a migration `create_password_resets` (e `create_rors_jobs`, se faltar), `.jobs()`, `.mailer()` e a checagem de boot de `app.url` no `lib.rs`, limites de tentativas, `app.url` e `mailer.from` em development e test, o worker no `serve` em development, sete testes e, com o `@rors/react`, as páginas `accounts/ForgotPassword` e `accounts/ResetPassword`;
   - o `AGENTS.md` gerado cita o reset e o que ele exige em produção.
 
+- Marco M5.4, policies simples e `rors check authz` ([ADR 0025](docs/decisoes/0025-policies-e-check-authz.md)):
+  - `rors::policy::Decision` (`allow`, `deny`, `From<bool>`, `with_reason(&'static str)`, `is_allowed`, `is_denied`, `reason`) e a macro `authorize!(decisão)`, no prelúdio: negado é `403` com `RORS-SEC-021`, mensagem genérica e um evento de log com alvo `rors.policy`;
+  - `#[action(.., skip_authz = "motivo")]` e os campos `authz` (`authorized`, `skipped` ou `unchecked`) e `skip_authz` em `ActionDef` e no `routes --json`, calculados pela macro: só a instrução `authorize!(..)?;` conta, e outros usos de `authorize!` na action são erro de compilação, como `skip_authz` junto com `authorize!`;
+  - `check authz [--json]` no binário da aplicação e `rors check authz` na CLI: lista as actions de comando sem autorização (falha com `RORS-SEC-020`) e as `skip_authz` com o motivo; etapa `authz` no `rors verify`, aviso localmente e falha no CI;
+  - `rors g auth` declara `skip_authz` nas suas actions; o aviso do `rors g resource`, o `AGENTS.md` gerado (com o `rors check authz` na definição de pronto) e a skill `rors-security-review` apontam `authorize!` e `rors check authz`;
+  - `RouteInfo` passa a ser `#[non_exhaustive]`;
+  - `examples/hello`: `DELETE /products/{id}` exige login e a policy `catalog::policy::delete`.
+
 ### Corrigido
 
 - `routes.ts`: o tipo `Method` incluía `head` e `options`, que o `<Link href>` e o `router.visit` do Inertia recusam, e `<Link href={routes.x()}>` não passava no `typecheck`. Agora `Method` tem só `get`, `post`, `put`, `patch` e `delete`, e as rotas `HEAD` e `OPTIONS` devolvem o tipo novo `OtherRoute`.

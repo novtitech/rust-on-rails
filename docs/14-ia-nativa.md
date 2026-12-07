@@ -132,7 +132,7 @@ Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para 
       "file": "app/src/features/orders/actions/apply_coupon.rs",
       "line": 12,
       "explain": "rors://errors/RORS-SEC-020",
-      "fix": { "kind": "insert", "line": 18, "text": "    authorize!(user, OrderPolicy::update, &order)?;", "applicable": "with_review" }
+      "fix": { "kind": "insert", "line": 18, "text": "    authorize!(OrderPolicy::update(&user, &order))?;", "applicable": "with_review" }
     },
     {
       "code": "RORS-PERF-003",
@@ -229,7 +229,7 @@ paths = [
   "config/deploy.toml",
   "config/credentials/**",
 ]
-patterns = ["sql_unsafe!", "#[csrf(skip", "#[public]", "drop_table", "remove_column"]
+patterns = ["sql_unsafe!", "#[csrf(skip", "skip_authz =", "drop_table", "remove_column"]
 ```
 
 - O agente **pode propor** (diff via `generate` em dry-run ou edição local), mas o `rors verify` falha com `RORS-AI-001` até existir aprovação humana. A aprovação é feita por revisão obrigatória no PR (`CODEOWNERS` gerado) e/ou pelo trailer `Approved-By:` validado no CI.
@@ -325,7 +325,7 @@ Para apps que têm assistentes ou agentes próprios, o `rors-ai` oferece um **st
 ```rust
 #[action(POST "/orders/{id}/refund", name = "orders.refund", tool(description = "Reembolsa um pedido pago"), confirm)]
 pub async fn refund_order(ctx: Ctx, user: Current<User>, order: Load<Order>, Json(input): Json<RefundForm>) -> Result<Json<RefundResult>> {
-    authorize!(user, OrderPolicy::refund, &order)?;   // a mesma regra vale para humano, UI e agente
+    authorize!(OrderPolicy::refund(&user, &order))?;   // a mesma regra vale para humano, UI e agente
     // …
 }
 ```
@@ -388,7 +388,7 @@ never = ["production", "credentials", "deploy", "git.push"]
 
 [ai.protected]
 paths = ["app/src/features/accounts/**", "**/policies.rs", "config/security.toml", "config/deploy.toml"]
-patterns = ["sql_unsafe!", "#[csrf(skip", "#[public]", "drop_table", "remove_column"]
+patterns = ["sql_unsafe!", "#[csrf(skip", "skip_authz =", "drop_table", "remove_column"]
 
 [ai.memory]
 dirs = [".rors/ai/memory", "docs/decisions"]
