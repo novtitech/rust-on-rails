@@ -125,4 +125,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0120](0120-penalidade-exponencial.md) | `penalty = "exponential"` nas regras de limite: bloqueio de uma janela que dobra a cada estouro, até 24 h | Proposta |
 | [0121](0121-limite-por-action.md) | `action = ".."` nas regras de limite: vale para o método e a rota da action, com a precedência do roteador | Proposta |
 | [0122](0122-ferramentas-mcp-desligadas.md) | `[ai.mcp.tools] disable`: ferramentas do `rors mcp` somem da lista e são negadas (`RORS-AI-014`), lidas só do `rors.toml` | Proposta |
+| [0123](0123-skills-desligadas.md) | `[ai.skills] disable`: skills saem do conjunto efetivo e o `rors ai sync` apaga a cópia instalada não editada | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

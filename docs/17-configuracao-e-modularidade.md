@@ -273,11 +273,11 @@ O mesmo controle vale para o desenvolvimento com IA. Tudo em `[ai]` é configur�
 disable = ["db_migrate"]               # este projeto não deixa agentes migrarem nem o banco de dev
 
 [ai.skills]
-disable = ["rors-realtime"]            # o projeto não usa tempo real
+disable = ["rors-page"]                # projeto só de API, sem páginas
 extend = { "rors-page" = ".rors/ai/skills/design-system" }
 ```
 
-Disponível hoje: `ai.permissions.default` (`read` por padrão), `ai.mcp.audit` (`true` por padrão) e `ai.mcp.tools.disable` (lista vazia por padrão; [ADR 0122](decisoes/0122-ferramentas-mcp-desligadas.md)), lidos só do `rors.toml` pelo `rors mcp`. As demais chaves de `[ai]`, como `ai.skills`, são planejadas.
+Disponível hoje: `ai.permissions.default` (`read` por padrão), `ai.mcp.audit` (`true` por padrão) `ai.mcp.tools.disable` e `ai.skills.disable` (listas vazias por padrão; [ADRs 0122](decisoes/0122-ferramentas-mcp-desligadas.md) e [0123](decisoes/0123-skills-desligadas.md)), lidos só do `rors.toml`. As demais chaves de `[ai]`, como `ai.skills.extend`, são planejadas.
 
 Os agentes consultam `config.schema`, `config.show` e `config.explain` via MCP, então sabem **o que está ativo neste projeto** e não sugerem recursos desligados.
 

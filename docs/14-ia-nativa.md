@@ -195,6 +195,7 @@ framework (rors)            → skills e agentes oficiais
 - **Precedência:** o nível mais específico vence. Uma skill do projeto com o mesmo nome **substitui** a oficial, e com `extends = "rors-page"` ela **complementa**.
 - **Exemplo de design:** o time cria `.rors/ai/skills/design-system/SKILL.md` com tokens, componentes permitidos, regras de acessibilidade e referência ao Figma, e declara `extends = "rors-page"`. Todas as páginas geradas por agentes passam a seguir o design system, sem criar um agente novo.
 - `rors ai skills list` mostra a árvore efetiva e a origem de cada skill.
+- **Skills desligadas (implementado, [ADR 0123](decisoes/0123-skills-desligadas.md)):** `[ai.skills] disable = ["rors-page"]` no `rors.toml` tira a skill de `rors ai skills`, dos prompts do `rors mcp` e do `rors ai sync`. O `sync` apaga a cópia instalada em `.claude/skills/` se ela não foi editada à mão (ação `remove`); editada, ela fica, a menos que se use `--force`. Um nome que não existe gera aviso `RORS-AI-003`.
 
 ## 14.7 Verificação, qualidade e aprovação humana
 

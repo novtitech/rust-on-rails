@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `[ai.skills] disable` no `rors.toml` ([ADR 0123](docs/decisoes/0123-skills-desligadas.md)): as skills listadas saem de `rors ai skills` e dos prompts do `rors mcp`, e o `rors ai sync` apaga a cópia instalada que não foi editada à mão (ação `remove`).
 - `[ai.mcp.tools] disable` no `rors.toml` ([ADR 0122](docs/decisoes/0122-ferramentas-mcp-desligadas.md)): as ferramentas listadas somem do `tools/list` do `rors mcp`, e a chamada direta é negada com `RORS-AI-014` e auditada como `denied`.
 - `action = "<nome>"` nas regras de `[[security.rate_limit.rules]]` ([ADR 0121](docs/decisoes/0121-limite-por-action.md)): a regra vale só para o método e a rota da action, com a mesma precedência do roteador.
 - `penalty = "exponential"` nas regras de `[[security.rate_limit.rules]]` ([ADR 0120](docs/decisoes/0120-penalidade-exponencial.md)): o estouro bloqueia a chave por uma janela, e cada novo estouro dobra o bloqueio, até 24 h.
