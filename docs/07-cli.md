@@ -346,6 +346,8 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 > 4. o pacote em `<target>/rors/<app>/`: o binário, `rors.toml`, os `config/*.toml`, `public/build` e o `build-manifest.json` (app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo). O pacote anterior é trocado inteiro, sem sobras;
 > 5. com `--docker`, `docker build -t <app>:<versão> .` a partir do `Dockerfile` (seção 7.5).
 >
+> Antes das etapas, o build avisa sobre cada proteção desligada em `[security.allow_insecure]` que vale fora de `development` e `test` (no `rors.toml` e nos `config/*.toml`, menos `development.toml` e `test.toml`), com o motivo escrito no arquivo; no `--json`, a lista vem em `insecure` (docs/17 §17.6). O aviso não impede o build: a aplicação já registra o mesmo aviso no boot.
+>
 > Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. O `db lint` entra pela etapa `migrations` do `verify` ([ADR 0043](decisoes/0043-lint-de-migrations.md)). `--target`, musl, `rors check` no pipeline e assets embutidos no binário são planejados.
 >
 > ```text

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors build` avisa sobre cada proteção desligada em `[security.allow_insecure]` que vale fora de `development` e `test`, com o motivo, e a lista vem em `insecure` no `--json`.
 - Zonas protegidas: com `[ai.protected]`, mudar `[security.allow_insecure]` ou `[[security.csrf.skip]]` num `config/*.toml` exige `Approved-By:` na etapa `protected` do `rors verify` (`RORS-AI-001`), mesmo fora de `paths`.
 - `[verify] skip` no `rors.toml`: etapas do `rors verify` desligadas saem como `skipped` com o motivo e aparecem no `rors ai report`; a `protected` não pode ser pulada, e nomes inválidos geram `RORS-CFG-002`.
 - Etapa `quality` do `rors verify` e `ai.quality.require_tests_for` no `rors.toml` (padrão `["command", "policy", "domain"]`): aviso `RORS-AI-020` quando uma fatia muda uma action de comando, uma policy ou o domínio sem teste dela no diff ([ADR 0135](docs/decisoes/0135-testes-exigidos-por-tipo-de-mudanca.md)).
