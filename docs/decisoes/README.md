@@ -131,4 +131,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0126](0126-agents-md-da-fatia.md) | `AGENTS.md` de cada fatia com bloco gerado do `slice.toml`, mantido pelo `rors ai sync`; deriva é aviso `RORS-AI-010` na etapa `context` | Proposta |
 | [0127](0127-adaptadores-copilot-e-cursor.md) | `[ai] adapters`: o `rors ai sync` instala `.github/copilot-instructions.md` e `.cursor/rules/rors.mdc`, que apontam para o `AGENTS.md` | Proposta |
 | [0128](0128-agents-md-do-frontend.md) | `web/AGENTS.md` com bloco gerado das páginas e componentes de `web/src`, no mesmo ciclo do `AGENTS.md` da fatia | Proposta |
+| [0129](0129-zonas-protegidas.md) | `[ai.protected]`: a etapa `protected` do `rors verify` falha com `RORS-AI-001` sem `Approved-By:` nos commits | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
