@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `extends: <skill>` no cabeçalho das skills do projeto: o conteúdo é anexado ao fim da skill citada (oficial ou do projeto), que é a instalada pelo `rors ai sync` e servida como prompt.
 - `ai.budgets.max_complexity` (padrão 15): a etapa `budgets` do `rors verify` avisa com `RORS-AI-018` sobre funções com complexidade ciclomática acima do orçamento. A etapa só sai como `skipped` com as três chaves de `[ai.budgets]` em `0`.
 - Ferramentas MCP `requests_recent` e `n_plus_one_list`: requisições recentes e consultas N+1 do app em `rors server`, pela API do painel em `127.0.0.1`.
 - Ferramenta MCP `mail_preview`: os e-mails gravados pela entrega `file` (lista sem corpo ou um e-mail pelo `id`), sem compilar o app.
