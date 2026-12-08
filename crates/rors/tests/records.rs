@@ -79,7 +79,12 @@ pub struct Rename {
 }
 
 #[derive(Record, Debug, Clone, PartialEq, Serialize)]
-#[record(table = "posts", belongs_to(Author))]
+#[record(
+    table = "posts",
+    belongs_to(Author),
+    has_many(Tag, through = Tagging),
+    has_many(Tag, name = "labels", through = Tagging, fk = "post_id", target_fk = "tag_id")
+)]
 pub struct Post {
     pub id: PostId,
     pub author_id: AuthorId,
@@ -92,6 +97,35 @@ pub struct NewPost {
     pub author_id: AuthorId,
     #[validate(length(min = 1, max = 200))]
     pub title: String,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "tags")]
+pub struct Tag {
+    pub id: TagId,
+    pub name: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Tag)]
+pub struct NewTag {
+    pub name: String,
+}
+
+/// Junção `posts` ↔ `tags`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "taggings")]
+pub struct Tagging {
+    pub id: TaggingId,
+    pub post_id: PostId,
+    pub tag_id: TagId,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Tagging)]
+pub struct NewTagging {
+    pub post_id: PostId,
+    pub tag_id: TagId,
 }
 
 /// Atualização que não grava nada: só campos que não são colunas.
@@ -242,6 +276,13 @@ fn schema(m: &mut Migration) {
     m.create_table("nodes", |t| {
         t.string("name");
         t.references("parent_id", "nodes").nullable();
+    });
+    m.create_table("tags", |t| {
+        t.string("name");
+    });
+    m.create_table("taggings", |t| {
+        t.references("post_id", "posts");
+        t.references("tag_id", "tags");
     });
     m.create_table("tickets", |t| {
         t.string("state").limit(20);
@@ -534,6 +575,57 @@ async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
         }
         let err = Ticket::find(a.id, &db).await.unwrap_err().to_string();
         assert!(err.starts_with("[RORS-DB-003]") && err.contains("tickets.state"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn has_many_through_navigates_filters_and_loads_by_the_join_record() {
+    both("through", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let post = |title: &str| NewPost { author_id: ana.id, title: title.into() };
+        let first = Post::create(post("Primeiro"), &db).await.unwrap();
+        let second = Post::create(post("Segundo"), &db).await.unwrap();
+        let bare = Post::create(post("Sem tags"), &db).await.unwrap();
+        let tag = |name: &str| NewTag { name: name.into() };
+        let rust = Tag::create(tag("rust"), &db).await.unwrap();
+        let web = Tag::create(tag("web"), &db).await.unwrap();
+        Tag::create(tag("sem uso"), &db).await.unwrap();
+        for (post, tag) in [(&first, &web), (&first, &rust), (&second, &rust), (&first, &rust)] {
+            Tagging::create(NewTagging { post_id: post.id, tag_id: tag.id }, &db).await.unwrap();
+        }
+
+        // Navegação: uma consulta de `Tag`, cada alvo uma vez, que aceita filtro e ordem.
+        let tags = first.tags().order(tags::name.asc()).all(&db).await.unwrap();
+        assert_eq!(tags, [rust.clone(), web.clone()], "a junção repetida não duplica o alvo");
+        assert_eq!(first.labels().count(&db).await.unwrap(), 2, "outro nome, mesmas chaves");
+        assert!(bare.tags().all(&db).await.unwrap().is_empty());
+
+        // Filtro pela associação.
+        let with_web = Post::query().filter(posts::tags.has(tags::name.eq("web"))).all(&db).await.unwrap();
+        assert_eq!(with_web, std::slice::from_ref(&first));
+        let untagged = Post::query().filter(posts::tags.exists().not()).all(&db).await.unwrap();
+        assert_eq!(untagged, std::slice::from_ref(&bare));
+
+        // Carregamento antecipado: na ordem das linhas de junção, sem repetir.
+        let rows = Post::query().order(posts::id.asc()).with(posts::tags).all(&db).await.unwrap();
+        let loaded: Vec<(String, Vec<String>)> = rows
+            .into_iter()
+            .map(|row| {
+                let (post, tags) = row.into_parts();
+                (post.title, tags.into_iter().map(|t| t.name).collect())
+            })
+            .collect();
+        assert_eq!(
+            loaded,
+            [
+                ("Primeiro".to_owned(), vec!["web".to_owned(), "rust".to_owned()]),
+                ("Segundo".to_owned(), vec!["rust".to_owned()]),
+                ("Sem tags".to_owned(), vec![]),
+            ]
+        );
+        assert_eq!(posts::tags.target_key(), "tag_id");
+        assert_eq!(posts::tags.foreign_key(), "post_id");
     })
     .await;
 }

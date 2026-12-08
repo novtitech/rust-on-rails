@@ -95,7 +95,7 @@ const RESERVED_METHODS: &[&str] = &[
 ];
 
 /// Opções de associação previstas para marcos seguintes (docs/04 §4.7).
-const PLANNED_ASSOC_OPTIONS: &[&str] = &["through", "scope", "order", "join_table"];
+const PLANNED_ASSOC_OPTIONS: &[&str] = &["scope", "order", "join_table"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AssocKind {
@@ -121,6 +121,14 @@ struct Assoc {
     name_span: Span,
     fk: String,
     fk_span: Span,
+    /// `through = J` (só `has_many`): o Record de junção e a chave nele que aponta para o alvo.
+    through: Option<Through>,
+}
+
+struct Through {
+    join: Path,
+    target_fk: String,
+    target_fk_span: Span,
 }
 
 /// `OrderItem` → `order_item` (siglas viram letra a letra: use `name` e `fk`).
@@ -182,7 +190,8 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
             format!("use o nome do Record (importado com `use`) ou um caminho `crate::...`, não `{}::`", first.ident),
         ));
     }
-    let (mut name, mut fk): (Option<LitStr>, Option<LitStr>) = (None, None);
+    let (mut name, mut fk, mut target_fk): (Option<LitStr>, Option<LitStr>, Option<LitStr>) = (None, None, None);
+    let mut through: Option<Path> = None;
     while !content.is_empty() {
         content.parse::<syn::Token![,]>()?;
         if content.is_empty() {
@@ -200,16 +209,36 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
             return Err(syn::Error::new(key.span(), format!("a opção `{option}` ainda não está disponível")));
         }
         content.parse::<syn::Token![=]>()?;
+        if option == "through" {
+            if kind != AssocKind::HasMany {
+                return Err(syn::Error::new(key.span(), "`through` só vale em `has_many(..)`"));
+            }
+            let join: Path = content.parse()?;
+            if let Some(first) = join.segments.first()
+                && (first.ident == "self" || first.ident == "super")
+            {
+                return Err(syn::Error::new(
+                    first.ident.span(),
+                    format!(
+                        "use o nome do Record de junção (importado com `use`) ou um caminho `crate::...`, não `{}::`",
+                        first.ident
+                    ),
+                ));
+            }
+            through = Some(join);
+            continue;
+        }
         let value: LitStr = content.parse()?;
         match option.as_str() {
             "name" => name = Some(value),
             "fk" => fk = Some(value),
+            "target_fk" => target_fk = Some(value),
             "as" => return Err(syn::Error::new(key.span(), "use `name = \"...\"` para dar outro nome à associação")),
             other => {
                 return Err(syn::Error::new(
                     key.span(),
                     format!(
-                        "opção desconhecida `{other}` em `{}(...)`; use `name = \"...\"` e `fk = \"...\"`",
+                        "opção desconhecida `{other}` em `{}(...)`; use `name = \"...\"`, `fk = \"...\"` e, em `has_many`, `through = Juncao` com `target_fk = \"...\"`",
                         kind.label()
                     ),
                 ));
@@ -217,6 +246,7 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
         }
     }
     let type_name = target.segments.last().map(|s| snake_case(&s.ident.unraw().to_string())).unwrap_or_default();
+    let target_key = format!("{type_name}_id");
     let target_span = target.span();
     let (name, name_span) = match name {
         Some(lit) => (lit.value(), lit.span()),
@@ -230,7 +260,27 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
         None => (format!("{}_id", snake_case(&record.unraw().to_string())), target_span),
     };
     check_sql_name(&fk, fk_span, "nome de chave estrangeira")?;
-    Ok(Assoc { kind, target, name, name_span, fk, fk_span })
+    let through = match (through, target_fk) {
+        (None, Some(lit)) => {
+            return Err(syn::Error::new(lit.span(), "`target_fk` só vale com `through = Juncao`"));
+        }
+        (None, None) => None,
+        (Some(join), target_fk) => {
+            let (target_fk, target_fk_span) = match target_fk {
+                Some(lit) => (lit.value(), lit.span()),
+                None => (target_key, target_span),
+            };
+            check_sql_name(&target_fk, target_fk_span, "nome de chave estrangeira")?;
+            if target_fk == fk {
+                return Err(syn::Error::new(
+                    target_fk_span,
+                    format!("`fk` e `target_fk` são a mesma coluna (`{fk}`): indique as duas chaves da junção"),
+                ));
+            }
+            Some(Through { join, target_fk, target_fk_span })
+        }
+    };
+    Ok(Assoc { kind, target, name, name_span, fk, fk_span, through })
 }
 
 /// Descritor (no módulo de colunas) e método de navegação (no Record) de uma associação.
@@ -289,7 +339,34 @@ fn expand_assoc(
         AssocKind::HasMany | AssocKind::HasOne => {
             let fk_ident = rust_ident(fk, assoc.fk_span, "nome de chave estrangeira")?;
             let fk_ident = quote_spanned! {assoc.fk_span=> #fk_ident};
-            let (descriptor, method) = if assoc.kind == AssocKind::HasMany {
+            let (descriptor, method) = if let Some(through) = &assoc.through {
+                let join = &through.join;
+                let target_fk = &through.target_fk;
+                let target_ident = rust_ident(target_fk, through.target_fk_span, "nome de chave estrangeira")?;
+                let target_ident = quote_spanned! {through.target_fk_span=> #target_ident};
+                let doc = format!(
+                    "Associação `has_many` por junção: as chaves `{fk}` e `{target_fk}` do Record de junção ligam este Record ao alvo."
+                );
+                let descriptor = quote_spanned! {span=>
+                    #[doc = #doc]
+                    pub const #name: ::rors::record::HasManyThrough<super::#record, #target, #join> =
+                        ::rors::__private::record::has_many_through::<super::#record, #target, #join, _, _>(
+                            #name_str,
+                            <#join>::__COLUMNS.#fk_ident,
+                            <#join>::__COLUMNS.#target_ident
+                        );
+                };
+                let doc = format!(
+                    "Consulta dos alvos ligados a este Record pela junção (`{fk}` → `{target_fk}`), cada um uma vez."
+                );
+                let method = quote_spanned! {span=>
+                    #[doc = #doc]
+                    pub fn #name(&self) -> ::rors::record::QueryOf<#target> {
+                        ::rors::__private::record::through(#module::#name, ::rors::record::Record::id(self))
+                    }
+                };
+                (descriptor, method)
+            } else if assoc.kind == AssocKind::HasMany {
                 let doc = format!("Associação `has_many`: a chave `{fk}` do outro Record aponta para este.");
                 let descriptor = quote_spanned! {span=>
                     #[doc = #doc]
@@ -435,7 +512,8 @@ fn registry_entry(
         quote! { (#column, #ty) }
     });
     let associations = assocs.iter().map(|a| {
-        let kind = a.kind.label();
+        // `has_many(.., through = J)`: a chave é a de `J` que aponta para este Record.
+        let kind = if a.through.is_some() { "has_many_through" } else { a.kind.label() };
         let target = a.target.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         let (assoc_name, fk) = (&a.name, &a.fk);
         quote! { (#kind, #assoc_name, #target, #fk) }
@@ -1077,8 +1155,18 @@ mod tests {
         assert!(e.contains("caminho `crate::...`, não `super::`"), "{e}");
         let e = record_err("#[record(table = \"p\", belongs_to(B, optional))] struct P { id: PId, b_id: BId }");
         assert!(e.contains("`Option<Id<...>>`"), "{e}");
-        let e = record_err("#[record(table = \"p\", has_many(T, through = PT))] struct P { id: PId }");
-        assert!(e.contains("a opção `through` ainda não está disponível"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(T, scope = \"x\"))] struct P { id: PId }");
+        assert!(e.contains("a opção `scope` ainda não está disponível"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_one(T, through = PT))] struct P { id: PId }");
+        assert!(e.contains("`through` só vale em `has_many(..)`"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(T, target_fk = \"t_id\"))] struct P { id: PId }");
+        assert!(e.contains("`target_fk` só vale com `through"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", has_many(T, through = PT, fk = \"x_id\", target_fk = \"x_id\"))] struct P { id: PId }",
+        );
+        assert!(e.contains("a mesma coluna"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(T, through = super::PT))] struct P { id: PId }");
+        assert!(e.contains("Record de junção"), "{e}");
         let e = record_err(
             "#[record(table = \"p\", belongs_to(R, name = \"record\"))] struct P { id: PId, record_id: RId }",
         );

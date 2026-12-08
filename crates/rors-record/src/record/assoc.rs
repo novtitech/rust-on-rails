@@ -17,7 +17,7 @@
 //! let by_ana = Post::query().filter(posts::author.has(authors::name.eq("Ana"))).all(&db).await?;
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -189,6 +189,42 @@ macro_rules! children_filters {
 children_filters!(HasMany);
 children_filters!(HasOne);
 
+/// `has_many(T, through = J)`: este Record (`R`) chega a `T` pelas linhas de um Record de
+/// junção `J`, que tem uma chave para cada lado (`products::tags`, por `ProductTag`).
+pub struct HasManyThrough<R, T, J> {
+    name: &'static str,
+    /// Chave em `J` que aponta para `R`.
+    fk: &'static str,
+    /// Chave em `J` que aponta para `T`.
+    target_fk: &'static str,
+    _types: Types<(R, T, J)>,
+}
+
+descriptor_common!(HasManyThrough<R, T, J>);
+
+impl<R, T, J> HasManyThrough<R, T, J> {
+    /// Coluna da chave, no Record de junção, que aponta para o alvo.
+    pub const fn target_key(self) -> &'static str {
+        self.target_fk
+    }
+}
+
+impl<R: Record, T: Record, J: Record> HasManyThrough<R, T, J> {
+    /// Records ligados a ao menos um alvo que passa na condição:
+    /// `products::tags.has(tags::name.eq("promo"))` gera
+    /// `"id" IN (SELECT "product_id" FROM "product_tags" WHERE "product_id" IS NOT NULL AND
+    /// ("tag_id" IS NOT NULL AND "tag_id" IN (SELECT "id" FROM "tags" WHERE ...)))`.
+    pub fn has(self, condition: Expr<T>) -> Expr<R> {
+        let target = Expr::<J>::subquery((self.target_fk, true), T::TABLE, "id", false, Some(condition));
+        Expr::subquery(("id", false), J::TABLE, self.fk, true, Some(target))
+    }
+
+    /// Records com ao menos uma linha de junção. `.not()` dá os que não têm nenhuma.
+    pub fn exists(self) -> Expr<R> {
+        Expr::subquery::<J>(("id", false), J::TABLE, self.fk, true, None)
+    }
+}
+
 /// Descritor de `belongs_to`, para o código gerado (`key` é a coluna tipada da chave).
 pub const fn belongs_to<R, T, F: References<T>>(name: &'static str, key: TypedColumn<R, F>) -> BelongsTo<R, T, F> {
     BelongsTo { name, fk: key.name(), _types: PhantomData }
@@ -197,6 +233,16 @@ pub const fn belongs_to<R, T, F: References<T>>(name: &'static str, key: TypedCo
 /// Descritor de `has_many`, para o código gerado (`key` é a coluna tipada da chave em `T`).
 pub const fn has_many<R, T, F: References<R>>(name: &'static str, key: TypedColumn<T, F>) -> HasMany<R, T> {
     HasMany { name, fk: key.name(), _types: PhantomData }
+}
+
+/// Descritor de `has_many(.., through = J)`, para o código gerado (`key` e `target_key` são as
+/// colunas tipadas das duas chaves em `J`).
+pub const fn has_many_through<R, T, J, F: References<R>, G: References<T>>(
+    name: &'static str,
+    key: TypedColumn<J, F>,
+    target_key: TypedColumn<J, G>,
+) -> HasManyThrough<R, T, J> {
+    HasManyThrough { name, fk: key.name(), target_fk: target_key.name(), _types: PhantomData }
 }
 
 /// Descritor de `has_one`, para o código gerado.
@@ -222,6 +268,13 @@ pub async fn parent<'e, T: Record, F: References<T>>(key: F, exec: impl Executor
 /// Navegação de `has_many`: a consulta das linhas de `T` que apontam para `id`.
 pub fn children<R: Record, T: Record>(assoc: HasMany<R, T>, id: Id<R>) -> QueryOf<T> {
     QueryOf::new().filter(Expr::key_eq(assoc.fk, Param::I64(id.get())))
+}
+
+/// Navegação de `has_many(.., through = J)`: a consulta das linhas de `T` ligadas a `id` por
+/// alguma linha de `J`. Cada alvo aparece uma vez, mesmo com mais de uma linha de junção.
+pub fn through<R: Record, T: Record, J: Record>(assoc: HasManyThrough<R, T, J>, id: Id<R>) -> QueryOf<T> {
+    let links = Expr::<J>::key_eq(assoc.fk, Param::I64(id.get()));
+    QueryOf::new().filter(Expr::subquery(("id", false), J::TABLE, assoc.target_fk, true, Some(links)))
 }
 
 /// Navegação de `has_one`: a primeira linha (em ordem de `id`) de `T` que aponta para `id`.
@@ -316,6 +369,33 @@ impl<R: Record, T: Record> Load<R> for HasOne<R, T> {
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
         let mut groups = fetch_children::<R, T>(self.fk, parents, conn).await?;
         Ok(parents.iter().map(|p| groups.remove(&p.id().get()).and_then(|g| g.into_iter().next())).collect())
+    }
+}
+
+impl<R: Record, T: Record + Clone, J: Record> Load<R> for HasManyThrough<R, T, J> {
+    type Output = Vec<T>;
+
+    /// Duas consultas: as linhas de junção dos Records e os alvos delas. Cada Record recebe os
+    /// alvos na ordem das linhas de junção (`id` de `J`), sem repetir um alvo.
+    async fn load<'a>(&'a self, parents: &'a [R], mut conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
+        let links = fetch_children::<R, J>(self.fk, parents, conn.reborrow()).await?;
+        let targets = distinct(links.values().flatten().filter_map(|link| link.__key(self.target_fk)));
+        let found: HashMap<i64, T> =
+            fetch_by::<T>("id", targets, conn).await?.into_iter().map(|t| (t.id().get(), t)).collect();
+        Ok(parents
+            .iter()
+            .map(|p| {
+                let mut seen = HashSet::new();
+                links
+                    .get(&p.id().get())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|link| link.__key(self.target_fk))
+                    .filter(|key| seen.insert(*key))
+                    .filter_map(|key| found.get(&key).cloned())
+                    .collect()
+            })
+            .collect())
     }
 }
 

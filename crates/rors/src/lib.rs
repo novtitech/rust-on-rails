@@ -187,9 +187,10 @@ pub mod record {
     pub use rors_macros::{Changeset, DbEnum, Record, Row, scopes};
     pub use rors_record::{
         BelongsTo, Changeset, Column, ColumnDef, ColumnType, CtxDbExt, CursorPage, Date, Db, DbEnum, DbError,
-        DefaultValue, Dialect, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Lint, Load, MAX_PAGE_SIZE,
-        Migration, Migrator, OnDelete, Operand, Order, Paginated, ParseError, QueryOf, Record, References, Schema, Sql,
-        SqlType, TableBuilder, TableDef, Timestamp, ToParam, Tx, TypedColumn, With, WithQuery, sqlx,
+        DefaultValue, Dialect, Executor, Expr, FieldType, FromRow, HasMany, HasManyThrough, HasOne, Id, Lint, Load,
+        MAX_PAGE_SIZE, Migration, Migrator, OnDelete, Operand, Order, Paginated, ParseError, QueryOf, Record,
+        References, Schema, Sql, SqlType, TableBuilder, TableDef, Timestamp, ToParam, Tx, TypedColumn, With, WithQuery,
+        sqlx,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.

@@ -44,7 +44,7 @@ mod value;
 
 use rors_core::{ErrorClass, FieldErrors};
 
-pub use assoc::{BelongsTo, HasMany, HasOne, Load, References, With, WithQuery};
+pub use assoc::{BelongsTo, HasMany, HasManyThrough, HasOne, Load, References, With, WithQuery};
 pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
 pub use id::Id;
@@ -126,7 +126,7 @@ pub mod ops {
         }
     }
 
-    pub use super::assoc::{belongs_to, child, children, has_many, has_one, parent};
+    pub use super::assoc::{belongs_to, child, children, has_many, has_many_through, has_one, parent, through};
     pub use super::query::{column, find_by, query};
 
     pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {
