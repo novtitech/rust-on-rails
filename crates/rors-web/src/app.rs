@@ -305,9 +305,7 @@ impl AppBuilder {
             },
         )
         .map_err(|e| BootError::Security(e.to_string()))?;
-        for note in Security::insecure_notes(&security_cfg, config.env()) {
-            tracing::warn!(code = "RORS-SEC-003", "proteção desligada em produção ({note})");
-        }
+        Security::audit_insecure(&security_cfg, config.env());
 
         let mut services = std::mem::take(&mut self.services);
         for hook in self.hooks.drain(..) {

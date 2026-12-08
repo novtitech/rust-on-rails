@@ -266,25 +266,50 @@ impl Security {
         Ok(Self { csrf, headers })
     }
 
+    /// Registra no boot cada proteção desligada com motivo fora dos ambientes locais: um aviso
+    /// `RORS-SEC-003` no alvo `rors.audit` (o log de auditoria, docs/17 §17.6), com os campos
+    /// `event = "security.insecure"`, `env`, `protection` (`csrf`, `csrf.token`, `headers`, `csp`
+    /// ou `rate_limit`) e `reason`.
+    pub(crate) fn audit_insecure(cfg: &SecuritySection, env: &str) {
+        for (protection, note) in Self::insecure_entries(cfg, env) {
+            let reason = note.split_once(": ").map_or("", |(_, r)| r);
+            tracing::warn!(
+                target: "rors.audit",
+                code = "RORS-SEC-003",
+                event = "security.insecure",
+                env,
+                protection,
+                reason,
+                "proteção desligada em produção ({note})"
+            );
+        }
+    }
+
     /// Proteções desligadas com motivo fora dos ambientes locais, para o aviso no boot.
+    #[cfg(test)]
     pub(crate) fn insecure_notes(cfg: &SecuritySection, env: &str) -> Vec<String> {
+        Self::insecure_entries(cfg, env).into_iter().map(|(_, note)| note).collect()
+    }
+
+    /// `(proteção, texto)` de cada proteção desligada com motivo fora dos ambientes locais.
+    fn insecure_entries(cfg: &SecuritySection, env: &str) -> Vec<(&'static str, String)> {
         if is_local_env(env) {
             return Vec::new();
         }
         let allow = &cfg.allow_insecure;
         let mut notes = Vec::new();
         if !cfg.csrf.enabled {
-            notes.push(format!("security.csrf desligado: {}", allow.csrf.trim()));
+            notes.push(("csrf", format!("security.csrf desligado: {}", allow.csrf.trim())));
         } else if !cfg.csrf.token {
-            notes.push(format!("security.csrf.token desligado: {}", allow.csrf.trim()));
+            notes.push(("csrf.token", format!("security.csrf.token desligado: {}", allow.csrf.trim())));
         }
         if !cfg.headers.enabled {
-            notes.push(format!("security.headers desligado: {}", allow.headers.trim()));
+            notes.push(("headers", format!("security.headers desligado: {}", allow.headers.trim())));
         } else if cfg.headers.csp.trim().is_empty() {
-            notes.push(format!("CSP desligada: {}", allow.csp.trim()));
+            notes.push(("csp", format!("CSP desligada: {}", allow.csp.trim())));
         }
         if !cfg.rate_limit.enabled || cfg.rate_limit.rules.is_empty() {
-            notes.push(format!("security.rate_limit desligado: {}", allow.rate_limit.trim()));
+            notes.push(("rate_limit", format!("security.rate_limit desligado: {}", allow.rate_limit.trim())));
         }
         notes
     }
@@ -568,6 +593,47 @@ mod tests {
         let mut cfg = section();
         cfg.headers.enabled = false;
         assert_eq!(Security::from_config(&cfg, "production").unwrap_err().code, "RORS-SEC-003");
+    }
+
+    /// Escritor em memória para conferir o que foi registrado.
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn disabled_protections_are_recorded_in_the_audit_log_at_boot() {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber =
+            tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).with_target(true).finish();
+        let mut cfg = section();
+        cfg.csrf.enabled = false;
+        cfg.allow_insecure.csrf = "API só com Bearer".into();
+        tracing::subscriber::with_default(subscriber, || {
+            Security::audit_insecure(&cfg, "production");
+            Security::audit_insecure(&cfg, "development");
+        });
+        let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.lines().count(), 1, "só fora dos ambientes locais: {text}");
+        for expected in [
+            "rors.audit",
+            "code=\"RORS-SEC-003\"",
+            "event=\"security.insecure\"",
+            "env=\"production\"",
+            "protection=\"csrf\"",
+            "reason=\"API só com Bearer\"",
+        ] {
+            assert!(text.contains(expected), "falta {expected}: {text}");
+        }
     }
 
     #[test]
