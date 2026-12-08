@@ -489,6 +489,14 @@ impl<R> Expr<R> {
     }
 }
 
+/// Uma condição de `HAVING` sobre uma agregação (ADR 0092).
+#[derive(Clone, Debug)]
+pub(crate) struct HavingCond {
+    pub(crate) expression: String,
+    pub(crate) op: &'static str,
+    pub(crate) value: Param,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Direction {
     Asc,
@@ -760,7 +768,7 @@ impl<R: Record> QueryOf<R> {
 
     fn select_sql(&self, dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
-        self.select_list_sql(dialect, &columns.join(", "), None, limit, offset)
+        self.select_list_sql(dialect, &columns.join(", "), None, &[], limit, offset)
     }
 
     /// `SELECT <list> FROM …` com os filtros, a ordem e os limites da consulta.
@@ -771,6 +779,7 @@ impl<R: Record> QueryOf<R> {
         dialect: Dialect,
         list: &str,
         grouped: Option<&[&'static str]>,
+        having: &[HavingCond],
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> SqlBuf {
@@ -784,6 +793,12 @@ impl<R: Record> QueryOf<R> {
                 if !group.is_empty() {
                     let columns: Vec<String> = group.iter().map(|c| sql::quote(c)).collect();
                     out.push(&format!(" GROUP BY {}", columns.join(", ")));
+                }
+                for (i, cond) in having.iter().enumerate() {
+                    out.push(if i == 0 { " HAVING " } else { " AND " });
+                    // Expressão gerada pelo framework (`COUNT(*)`, `SUM("coluna")`), não texto externo.
+                    out.push(&format!("{} {} ", cond.expression, cond.op));
+                    out.param(cond.value.clone());
                 }
                 for column in group {
                     if !order.iter().any(|(c, _)| c == column) {
@@ -916,11 +931,12 @@ impl<R: Record> QueryOf<R> {
         conn: Conn<'_>,
         expressions: &[String],
         grouped: Option<&[&'static str]>,
+        having: &[HavingCond],
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<crate::record::Row>, DbError> {
         let list: Vec<String> = expressions.iter().enumerate().map(|(i, e)| format!("{e} AS \"p{i}\"")).collect();
-        let query = self.select_list_sql(conn.dialect(), &list.join(", "), grouped, limit, offset);
+        let query = self.select_list_sql(conn.dialect(), &list.join(", "), grouped, having, limit, offset);
         query.check::<R>()?;
         conn.fetch_all(query.text, query.params)
             .await

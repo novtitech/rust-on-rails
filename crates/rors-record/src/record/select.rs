@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 
 use crate::error::DbError;
 use crate::record::exec::Executor;
-use crate::record::query::{Numeric, Ordered, QueryOf, TypedColumn};
+use crate::record::query::{HavingCond, Numeric, Operand, Ordered, QueryOf, TypedColumn};
 use crate::record::upsert::Columns;
 use crate::record::value::{FieldType, Row};
 use crate::record::{Record, sql};
@@ -74,6 +74,58 @@ impl<R: Record, O: FieldType> Item<R> for Aggregate<R, O> {
 
     fn decode(row: &Row, table: &str, alias: &str) -> Result<O, DbError> {
         row.get(table, alias)
+    }
+}
+
+/// Condição de `HAVING` sobre uma agregação, criada por `count_star().gt(10)` (ADR 0092).
+pub struct Having<R> {
+    cond: HavingCond,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> fmt::Debug for Having<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // O valor fica de fora: pode vir de quem chamou.
+        write!(f, "Having({} {} ?)", self.cond.expression, self.cond.op)
+    }
+}
+
+impl<R, O: FieldType> Aggregate<R, O> {
+    fn compare(&self, op: &'static str, value: impl Operand<O::Base>) -> Having<R> {
+        Having {
+            cond: HavingCond { expression: self.expression.clone(), op, value: value.into_param() },
+            _record: PhantomData,
+        }
+    }
+
+    /// `agregação = valor`, para [`Selected::having`].
+    pub fn eq(&self, value: impl Operand<O::Base>) -> Having<R> {
+        self.compare("=", value)
+    }
+
+    /// `agregação <> valor`.
+    pub fn ne(&self, value: impl Operand<O::Base>) -> Having<R> {
+        self.compare("<>", value)
+    }
+
+    /// `agregação > valor`.
+    pub fn gt(&self, value: impl Operand<O::Base>) -> Having<R> {
+        self.compare(">", value)
+    }
+
+    /// `agregação >= valor`.
+    pub fn ge(&self, value: impl Operand<O::Base>) -> Having<R> {
+        self.compare(">=", value)
+    }
+
+    /// `agregação < valor`.
+    pub fn lt(&self, value: impl Operand<O::Base>) -> Having<R> {
+        self.compare("<", value)
+    }
+
+    /// `agregação <= valor`.
+    pub fn le(&self, value: impl Operand<O::Base>) -> Having<R> {
+        self.compare("<=", value)
     }
 }
 
@@ -194,6 +246,7 @@ pub struct Selected<R, P> {
     query: QueryOf<R>,
     projection: P,
     group: Vec<&'static str>,
+    having: Vec<HavingCond>,
 }
 
 impl<R: Record, P> fmt::Debug for Selected<R, P> {
@@ -204,7 +257,7 @@ impl<R: Record, P> fmt::Debug for Selected<R, P> {
 
 impl<R: Record, P: Projection<R>> Selected<R, P> {
     pub(crate) fn new(query: QueryOf<R>, projection: P) -> Self {
-        Self { query, projection, group: Vec::new() }
+        Self { query, projection, group: Vec::new(), having: Vec::new() }
     }
 
     /// Agrupa pelas colunas (`categories::id` ou `(a, b)`): uma linha por grupo, com as
@@ -215,15 +268,26 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
         self
     }
 
+    /// Só os grupos que passam na condição (`count_star().gt(10)`), somada com `AND` às
+    /// anteriores (ADR 0092). A agregação não precisa estar na projeção.
+    #[must_use]
+    pub fn having(mut self, condition: Having<R>) -> Self {
+        self.having.push(condition.cond);
+        self
+    }
+
     /// `None` sem agrupamento nem agregação; senão, as colunas do grupo, depois de conferir
     /// que toda coluna solta da projeção e da ordem está nele.
     fn grouping(&self) -> Result<Option<&[&'static str]>, DbError> {
         let plain = self.projection.plain();
         let aggregated = plain.iter().any(Option::is_none);
+        let invalid = |problem: String| DbError::InvalidGrouping { table: R::TABLE, problem };
         if self.group.is_empty() && !aggregated {
+            if !self.having.is_empty() {
+                return Err(invalid("`having` sem `group_by` nem agregação na projeção".to_owned()));
+            }
             return Ok(None);
         }
-        let invalid = |problem: String| DbError::InvalidGrouping { table: R::TABLE, problem };
         for column in plain.into_iter().flatten() {
             if !self.group.contains(&column) {
                 return Err(invalid(format!(
@@ -270,6 +334,6 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
     ) -> Result<Vec<Row>, DbError> {
         let grouped = self.grouping()?;
         let expressions = self.projection.expressions();
-        self.query.fetch_projection(exec.conn(), &expressions, grouped, limit, offset).await
+        self.query.fetch_projection(exec.conn(), &expressions, grouped, &self.having, limit, offset).await
     }
 }

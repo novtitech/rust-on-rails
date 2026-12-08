@@ -1452,6 +1452,47 @@ async fn group_by_aggregates_each_group_with_the_same_rules_in_both_databases() 
 }
 
 #[tokio::test]
+async fn having_filters_the_groups_by_their_aggregates() {
+    use rors::record::{count_star, sum};
+    both("having", |db| async move {
+        let all = people(&db).await;
+        for (author, n) in [(&all[0], 3), (&all[1], 2), (&all[2], 1)] {
+            for i in 0..n {
+                Post::create(NewPost { author_id: author.id, title: format!("{} {i}", author.name) }, &db)
+                    .await
+                    .unwrap();
+            }
+        }
+        // a agregação do `having` não precisa estar na projeção; o filtro vale antes do grupo
+        let busy: Vec<AuthorId> = Post::query()
+            .filter(posts::title.ne("Ana Souza 0"))
+            .select(posts::author_id)
+            .group_by(posts::author_id)
+            .having(count_star().ge(2))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(busy, [all[0].id, all[1].id]);
+
+        // várias condições somam com `AND`; agregação com `Option` compara pelo tipo base
+        let rows: Vec<(bool, i64)> = Author::query()
+            .select((authors::active, count_star()))
+            .group_by(authors::active)
+            .having(sum(authors::age).gt(50))
+            .having(count_star().eq(2))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, [(true, 2)]);
+
+        // sem grupo e sem agregação, `having` não faz sentido
+        let err = Author::query().select(authors::name).having(count_star().gt(1)).all(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("having"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

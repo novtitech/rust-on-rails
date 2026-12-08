@@ -49,7 +49,7 @@ pub use migration::{
 };
 pub use record::{
     Aggregate, Assign, Batches, BelongsTo, Changeset, Columns, CursorPage, Date, DbEnum, Executor, Expr, FieldType,
-    FromRow, HasMany, HasManyThrough, HasOne, Id, Item, Load, MAX_PAGE_SIZE, Numeric, Operand, Order, Ordered,
+    FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, Load, MAX_PAGE_SIZE, Numeric, Operand, Order, Ordered,
     Paginated, ParseError, Projection, QueryOf, Record, References, Selected, Sql, Timestamp, ToParam, TypedColumn,
     Upsert, With, WithQuery, avg, count_star, max, min, sum,
 };
