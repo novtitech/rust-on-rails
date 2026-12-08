@@ -176,12 +176,55 @@ pub(crate) fn check(root: &Path, config: &Config, base: &str) -> Result<Vec<Find
     let uncommitted: Vec<String> = git(root, &["diff", "--name-only", "--relative", "HEAD", "--"])?;
     let mut findings = Vec::new();
     for (path, is_new) in changed.iter().map(|p| (p, false)).chain(untracked.iter().map(|p| (p, true))) {
-        let Some(reason) = reason(config, path, || added_lines(root, base, path, is_new))? else { continue };
+        let reason = match reason(config, path, || added_lines(root, base, path, is_new))? {
+            Some(reason) => reason,
+            None if exemption_changed(root, base, path, is_new)? => EXEMPTION_REASON.to_owned(),
+            None => continue,
+        };
         let pending = is_new || uncommitted.contains(path);
         let approved = !pending && approved_in_commits(root, base, path)?;
         findings.push(Finding { path: path.clone(), reason, approved });
     }
     Ok(findings)
+}
+
+/// Motivo das mudanças nas isenções de segurança.
+const EXEMPTION_REASON: &str = "isenção de segurança (`[security.allow_insecure]` ou `[[security.csrf.skip]]`)";
+
+/// As isenções de segurança de um TOML de configuração (docs/17 §17.6): `allow_insecure` e as
+/// isenções de CSRF por caminho. `None` se o texto não é TOML válido.
+fn exemptions(text: &str) -> Option<(Option<toml::Value>, Option<toml::Value>)> {
+    let table = text.parse::<toml::Table>().ok()?;
+    let security = table.get("security");
+    let allow = security.and_then(|s| s.get("allow_insecure")).cloned();
+    let skip = security.and_then(|s| s.get("csrf")).and_then(|c| c.get("skip")).cloned();
+    Some((allow, skip))
+}
+
+/// Um `config/*.toml` cujas isenções de segurança mudaram desde `base`. Desativar uma proteção
+/// exige aprovação humana quando as zonas protegidas estão ativas, mesmo fora de `paths`.
+fn exemption_changed(root: &Path, base: &str, path: &str, untracked: bool) -> Result<bool> {
+    let is_config = path.strip_prefix("config/").is_some_and(|f| !f.contains('/') && f.ends_with(".toml"));
+    if !is_config {
+        return Ok(false);
+    }
+    let current = crate::mcp::confined(root, path)
+        .ok()
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_UNTRACKED_BYTES))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let before = if untracked {
+        String::new()
+    } else {
+        // Arquivo novo desde a base: antes não havia isenção.
+        git(root, &["show", &format!("{base}:{path}")]).map(|l| l.join("\n")).unwrap_or_default()
+    };
+    Ok(match (exemptions(&current), exemptions(&before)) {
+        (Some(now), Some(then)) => now != then,
+        (Some(now), None) => now != (None, None),
+        // TOML inválido agora: falha fechado se o texto fala de isenções.
+        (None, _) => current.contains("allow_insecure") || current.contains("csrf"),
+    })
 }
 
 const BEGIN: &str = "# rors:begin protected";
@@ -298,6 +341,44 @@ mod tests {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn security_exemptions_in_config_need_approval_even_outside_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "rors.toml", "[ai.protected]\npaths = []\n");
+        write(root, "config/production.toml", "[server]\nport = 8080\n");
+        git_ok(root, &["init", "-q"]);
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["commit", "-q", "-m", "base"]);
+        let config = config(root, &mut Vec::new()).unwrap();
+
+        // Mudança comum na configuração: livre.
+        write(root, "config/production.toml", "[server]\nport = 9090\n");
+        assert!(check(root, &config, "HEAD").unwrap().is_empty());
+
+        // Desligar uma proteção em produção pede aprovação.
+        write(root, "config/production.toml", "[server]\nport = 9090\n[security.allow_insecure]\ncsp = \"motivo\"\n");
+        let findings = check(root, &config, "HEAD").unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].path == "config/production.toml" && !findings[0].approved);
+        assert!(findings[0].reason.contains("allow_insecure"), "{findings:?}");
+
+        // Isenção de CSRF por caminho num arquivo novo também.
+        write(root, "config/staging.toml", "[[security.csrf.skip]]\npath = \"/hooks\"\nreason = \"HMAC\"\n");
+        assert!(check(root, &config, "HEAD").unwrap().iter().any(|f| f.path == "config/staging.toml"));
+
+        // Aprovada no commit: passa; mexer de novo sem aprovação volta a pedir.
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["commit", "-q", "-m", "isenções\n\nApproved-By: Revisora <revisora@exemplo.invalid>"]);
+        assert!(check(root, &config, "HEAD~1").unwrap().iter().all(|f| f.approved));
+        write(root, "config/production.toml", "[server]\nport = 9090\n[security.allow_insecure]\ncsp = \"outro\"\n");
+        assert_eq!(check(root, &config, "HEAD").unwrap().len(), 1);
+
+        // TOML inválido que fala de isenção: falha fechado.
+        write(root, "config/production.toml", "[security.allow_insecure\ncsp = \"x\"\n");
+        assert_eq!(check(root, &config, "HEAD").unwrap().len(), 1);
     }
 
     #[test]
