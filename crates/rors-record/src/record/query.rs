@@ -219,15 +219,54 @@ enum AssignOp {
     Sub,
 }
 
-mod numeric {
-    /// Tipos numéricos, que aceitam `increment` e `decrement`.
-    pub trait Numeric {}
-    impl Numeric for i16 {}
-    impl Numeric for i32 {}
-    impl Numeric for i64 {}
-    impl Numeric for f32 {}
-    impl Numeric for f64 {}
+mod aggregate {
+    pub trait Sealed {}
 }
+
+/// Tipo de coluna numérico: aceita `increment`, `decrement`, `sum` e `avg` (ADRs 0085 e 0086).
+///
+/// Implementado para `i16`, `i32`, `i64`, `f32` e `f64`; não pode ser implementado fora do
+/// framework.
+pub trait Numeric: aggregate::Sealed + FieldType {
+    /// O tipo da soma: `i64` para inteiros, `f64` para fracionários.
+    type Sum: FieldType;
+    #[doc(hidden)]
+    const SUM_CAST: &'static str;
+}
+
+/// Tipo de coluna com ordem: aceita `min` e `max` (ADR 0086).
+///
+/// Implementado para os números, `String`, `Timestamp`, `Date` e `Id<T>`; `bool` e bytes ficam
+/// de fora (o PostgreSQL não tem `MIN`/`MAX` para eles).
+pub trait Ordered: aggregate::Sealed + FieldType {}
+
+macro_rules! numeric {
+    ($($ty:ty => $sum:ty, $cast:literal),* $(,)?) => {$(
+        impl aggregate::Sealed for $ty {}
+        impl Numeric for $ty {
+            type Sum = $sum;
+            const SUM_CAST: &'static str = $cast;
+        }
+        impl Ordered for $ty {}
+    )*};
+}
+
+numeric!(
+    i16 => i64, "BIGINT",
+    i32 => i64, "BIGINT",
+    i64 => i64, "BIGINT",
+    f32 => f64, "DOUBLE PRECISION",
+    f64 => f64, "DOUBLE PRECISION",
+);
+
+impl aggregate::Sealed for String {}
+impl Ordered for String {}
+impl aggregate::Sealed for crate::record::Timestamp {}
+impl Ordered for crate::record::Timestamp {}
+impl aggregate::Sealed for crate::record::Date {}
+impl Ordered for crate::record::Date {}
+impl<T: 'static> aggregate::Sealed for crate::record::Id<T> {}
+impl<T: 'static> Ordered for crate::record::Id<T> {}
 
 impl<R: Record, T: FieldType> TypedColumn<R, T> {
     fn assign(self, op: AssignOp, value: Param) -> Assign<R> {
@@ -243,7 +282,7 @@ impl<R: Record, T: FieldType> TypedColumn<R, T> {
 
 impl<R: Record, T: FieldType> TypedColumn<R, T>
 where
-    T::Base: numeric::Numeric,
+    T::Base: Numeric,
 {
     /// `coluna = coluna + n`, no próprio comando SQL (sem ler antes): um contador que não perde
     /// incrementos concorrentes. Em `NULL`, continua `NULL`.
@@ -751,6 +790,94 @@ impl<R: Record> QueryOf<R> {
         out.push(&format!("SELECT COUNT(*) AS \"count\" FROM {}", sql::quote(R::TABLE)));
         out.filter(self.filter.as_ref().map(|e| &e.node));
         out
+    }
+
+    /// `SELECT <função> AS "value"` com os filtros; `None` quando não há linhas (ou só `NULL`).
+    async fn aggregate<'e, V: FieldType>(
+        &self,
+        expression: String,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<V>, DbError> {
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("SELECT {expression} AS \"value\" FROM {}", sql::quote(R::TABLE)));
+        query.filter(self.filter.as_ref().map(|e| &e.node));
+        query.check::<R>()?;
+        let context = || format!("agregação em `{}`", R::TABLE);
+        let row = conn
+            .fetch_optional(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(context(), e))?
+            .ok_or_else(|| DbError::driver(context(), "o banco não devolveu linhas"))?;
+        row.get::<Option<V>>(R::TABLE, "value")
+    }
+
+    /// A soma da coluna nas linhas que passam nos filtros (ordem, limite e deslocamento não
+    /// contam), como `i64` em colunas inteiras e `f64` nas fracionárias; `None` sem linhas.
+    /// `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` em falha do banco (inclusive soma inteira acima de `i64` no PostgreSQL);
+    /// `RORS-DB-015` ou `RORS-DB-017` como em [`QueryOf::all`].
+    pub async fn sum<'e, T>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<<T::Base as Numeric>::Sum>, DbError>
+    where
+        T: FieldType,
+        T::Base: Numeric,
+    {
+        let cast = <T::Base as Numeric>::SUM_CAST;
+        self.aggregate(format!("CAST(SUM({}) AS {cast})", sql::quote(column.name)), exec).await
+    }
+
+    /// A média da coluna, como `f64`; `None` sem linhas. `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn avg<'e, T>(&self, column: TypedColumn<R, T>, exec: impl Executor<'e>) -> Result<Option<f64>, DbError>
+    where
+        T: FieldType,
+        T::Base: Numeric,
+    {
+        self.aggregate(format!("CAST(AVG({}) AS DOUBLE PRECISION)", sql::quote(column.name)), exec).await
+    }
+
+    /// O menor valor da coluna, no tipo dela; `None` sem linhas. `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn min<'e, T>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<T::Base>, DbError>
+    where
+        T: FieldType,
+        T::Base: Ordered,
+    {
+        self.aggregate(format!("MIN({})", sql::quote(column.name)), exec).await
+    }
+
+    /// O maior valor da coluna, no tipo dela; `None` sem linhas. `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn max<'e, T>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<T::Base>, DbError>
+    where
+        T: FieldType,
+        T::Base: Ordered,
+    {
+        self.aggregate(format!("MAX({})", sql::quote(column.name)), exec).await
     }
 
     pub(crate) async fn fetch(

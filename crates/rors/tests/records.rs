@@ -1172,6 +1172,38 @@ async fn update_all_sets_and_increments_only_the_matching_rows() {
 }
 
 #[tokio::test]
+async fn aggregates_follow_the_filters_and_the_column_type() {
+    both("aggregates", |db| async move {
+        let q = Author::query();
+        // vazio: `None`, não zero
+        assert_eq!(q.sum(authors::age, &db).await.unwrap(), None);
+        assert_eq!(q.avg(authors::score, &db).await.unwrap(), None);
+        assert_eq!(q.max(authors::name, &db).await.unwrap(), None);
+
+        let all = people(&db).await;
+        // inteiros somam em `i64`; `NULL` (Bia) fica de fora
+        let total: Option<i64> = q.sum(authors::age, &db).await.unwrap();
+        assert_eq!(total, Some(94));
+        assert_eq!(q.sum(authors::score, &db).await.unwrap(), Some(22.5));
+        assert_eq!(q.avg(authors::age, &db).await.unwrap().map(|v| (v * 100.0).round()), Some(3133.0));
+        assert_eq!(q.min(authors::age, &db).await.unwrap(), Some(20));
+        assert_eq!(q.max(authors::score, &db).await.unwrap(), Some(9.0));
+        assert_eq!(q.min(authors::name, &db).await.unwrap().as_deref(), Some("100%_real"));
+        assert_eq!(q.max(authors::id, &db).await.unwrap(), Some(all[3].id));
+        let first = q.min(authors::created_at, &db).await.unwrap().expect("há linhas");
+        assert!(first <= all[3].created_at);
+
+        // os filtros valem; ordem e limite não
+        let active = Author::query().filter(authors::active.eq(true)).order(authors::age.desc()).limit(1);
+        assert_eq!(active.sum(authors::age, &db).await.unwrap(), Some(54));
+        assert_eq!(active.avg(authors::score, &db).await.unwrap(), Some(6.25));
+        let nobody = Author::query().filter(authors::name.eq("Zé"));
+        assert_eq!(nobody.min(authors::score, &db).await.unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();
