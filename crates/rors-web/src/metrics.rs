@@ -358,8 +358,25 @@ fn render_collected(jobs: Option<Result<&[QueueStatus], ()>>, pool: Option<PoolS
         let _ = writeln!(out, "# HELP db_client_connection_max Máximo de conexões do pool.");
         let _ = writeln!(out, "# TYPE db_client_connection_max gauge");
         let _ = writeln!(out, "db_client_connection_max {}", pool.max);
+        render_operations(&mut out, &rors_core::db_metrics::snapshot());
     }
     out
+}
+
+/// `db_client_operation_duration_seconds` por operação (ADR 0111).
+fn render_operations(out: &mut String, operations: &[rors_core::db_metrics::OperationStats]) {
+    let name = "db_client_operation_duration_seconds";
+    let _ = writeln!(out, "# HELP {name} Duração das operações no banco, por operação, neste processo.");
+    let _ = writeln!(out, "# TYPE {name} histogram");
+    for op in operations {
+        let labels = format!("db_operation_name=\"{}\"", op.operation.name());
+        for (limit, count) in rors_core::db_metrics::BUCKETS.iter().zip(op.buckets) {
+            let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{limit}\"}} {count}");
+        }
+        let _ = writeln!(out, "{name}_bucket{{{labels},le=\"+Inf\"}} {}", op.count);
+        let _ = writeln!(out, "{name}_sum{{{labels}}} {}", op.sum_seconds);
+        let _ = writeln!(out, "{name}_count{{{labels}}} {}", op.count);
+    }
 }
 
 /// O endpoint: métricas para quem tem acesso, `404` para os demais (não revela que existe).

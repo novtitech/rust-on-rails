@@ -4,6 +4,7 @@
 pub mod admin;
 pub mod config;
 mod ctx;
+pub mod db_metrics;
 pub mod duration;
 pub mod error_class;
 pub mod errors;

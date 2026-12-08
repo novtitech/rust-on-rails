@@ -80,6 +80,18 @@ async fn jobs_queues_and_the_database_pool_are_collected_at_scrape_time() {
     assert!(text.contains(r#"rors_metrics_collector_success{collector="jobs"} 1"#), "{text}");
     assert!(text.contains("db_client_connection_max "), "{text}");
     assert!(text.contains(r#"db_client_connection_count{db_client_connection_state="used"} "#), "{text}");
+
+    // Duração das operações no banco (ADR 0111): os dois `INSERT` dos jobs, ao menos. Os
+    // valores são do processo, que outros testes deste arquivo também usam.
+    assert!(text.contains("# TYPE db_client_operation_duration_seconds histogram"), "{text}");
+    let inserts: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix(r#"db_client_operation_duration_seconds_count{db_operation_name="INSERT"} "#))
+        .and_then(|n| n.parse().ok())
+        .expect("contagem dos INSERT");
+    assert!(inserts >= 2, "{text}");
+    assert!(text.contains(r#"db_client_operation_duration_seconds_bucket{db_operation_name="INSERT",le="+Inf"} "#));
+    assert!(text.contains(r#"db_client_operation_duration_seconds_bucket{db_operation_name="SELECT",le="0.001"} "#));
 }
 
 #[tokio::test]

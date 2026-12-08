@@ -90,19 +90,27 @@ fn sqlite_params(params: Vec<Param>) -> Vec<Param> {
 
 /// Mede uma consulta para o coletor da requisição (`rors_core::query_log`); fora de um
 /// escopo, nem copia o SQL.
+/// Também alimenta o histograma de duração por operação do `/metrics` (ADR 0111), sem alocar.
 struct Traced {
     sql: Option<String>,
+    operation: rors_core::db_metrics::Operation,
     started: Instant,
 }
 
 impl Traced {
     fn start(sql: &str) -> Self {
-        Self { sql: rors_core::query_log::is_active().then(|| sql.to_owned()), started: Instant::now() }
+        Self {
+            sql: rors_core::query_log::is_active().then(|| sql.to_owned()),
+            operation: rors_core::db_metrics::Operation::of(sql),
+            started: Instant::now(),
+        }
     }
 
     fn finish(self, ok: bool) {
+        let elapsed = self.started.elapsed();
+        rors_core::db_metrics::record(self.operation, elapsed);
         if let Some(sql) = self.sql {
-            rors_core::query_log::record(&sql, self.started.elapsed(), ok);
+            rors_core::query_log::record(&sql, elapsed, ok);
         }
     }
 }
