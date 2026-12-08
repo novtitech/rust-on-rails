@@ -63,7 +63,7 @@ rors
 ├── fix                            aplica correções automáticas dos diagnósticos
 ├── impact [arquivos|--diff [ref]]  fatias, rotas e testes afetados por uma mudança (ADR 0083)
 ├── explain <alvo>                 código de erro, chave, `action <nome>` e `model <Record>` (M3.4)
-├── lint | fmt                     clippy + regras RoRs | rustfmt + prettier
+├── lint | fmt                     clippy + regras RoRs | rustfmt + prettier (hoje: `lint [--json]` com clippy e fronteiras)
 ├── build                          binário de release com assets embutidos
 ├── deploy                         publica a aplicação
 ├── jobs                           status | retry <id> | discard <id> | pause <fila>
@@ -698,6 +698,10 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 
 4. Rode `rors db schema` uma vez para criar `db/schema.rs` (antes de declarar o módulo `schema`).
 5. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.
+
+### `rors lint`
+
+> **Estado:** `rors lint [--json]` roda o `cargo clippy --all-targets` e a análise de fronteiras entre fatias (`RORS-ARCH-*`) e mostra cada diagnóstico com arquivo, linha e código; sai com erro se houver algum. No JSON, `diagnostics` traz até 200 itens (`source`, `code`, `level`, `message`, `file`, `line`) e `total` a contagem completa; se o projeto não compila, `build_error` traz o fim da saída. O clippy tem prazo de 20 minutos. A ferramenta MCP `lint` devolve o mesmo relatório. As demais regras do RoRs e o `prettier` do `rors fmt` são planejados.
 
 ### `rors impact`
 
