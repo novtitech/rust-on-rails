@@ -187,6 +187,10 @@ O nome é interpretado por convenção, como no Rails. A tabela abaixo é o plan
 | `RenameStockToQuantityInProducts` | Sugere a estratégia expand/contract e gera as 2 migrations |
 | Qualquer outro | Migration vazia com `change` |
 
+### `rors generate data_migration BackfillProductSlugs`
+
+Disponível desde o [ADR 0104](decisoes/0104-generate-data-migration.md). Cria `db/data_migrations/d<carimbo>_backfill_product_slugs.rs` com a função `#[rors::data_migration]` e o exemplo de lote no comentário, registra o módulo em `db/data_migrations/mod.rs` (criado na primeira vez) e, na primeira vez, declara `mod data_migrations;` em `src/lib.rs`, logo depois de `mod migrations;`. Até ser escrita, a função gerada devolve `RORS-DB-035`: o `rors db data` para nela sem gravar nada, e ela nunca fica marcada como concluída vazia. Aceita `--dry-run` e `--json`, e também `rors g data-migration`; no MCP, `kind: "data_migration"`.
+
 ### `rors generate api Product`
 
 ```bash

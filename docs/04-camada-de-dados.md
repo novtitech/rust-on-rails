@@ -707,6 +707,9 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-030` | `upsert` sem `on_conflict`, com chave fora do changeset, ou `update` com coluna da chave ou fora do changeset |
 | `RORS-DB-031` | consulta agrupada com coluna solta (na projeção ou na ordem) fora do `group_by`, ou `having` sem grupo nem agregação |
 | `RORS-DB-032` | consulta com `for_update` ou `skip_locked` executada no pool, fora de uma transação |
+| `RORS-DB-033` | lote de uma migration de dados que falhou; só ele foi desfeito, e o `db data` seguinte retoma do mesmo cursor |
+| `RORS-DB-034` | migration de dados que devolveu `DataStep::Next` com um cursor que não cresce |
+| `RORS-DB-035` | migration de dados gerada e ainda não escrita |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
@@ -738,7 +741,7 @@ async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<
 - O cursor (`DataStep::Next(n)`) precisa crescer a cada lote; um cursor que não avança é erro (`RORS-DB-034`), não um laço infinito.
 - No PostgreSQL, a linha de progresso fica travada durante o lote, então dois processos não rodam o mesmo lote.
 - `rors db data status [--json]` mostra o cursor de cada uma.
-- Planejado: o gerador `rors g data_migration backfill_product_slugs`, que cria o arquivo em `db/data_migrations/`.
+- `rors g data_migration BackfillProductSlugs` cria o arquivo em `db/data_migrations/` e liga o módulo ([ADR 0104](decisoes/0104-generate-data-migration.md)); até ser escrita, a função devolve `RORS-DB-035`, e o `db data` para nela sem marcá-la como concluída.
 
 **Zero downtime (expand/contract).** Mudanças destrutivas são divididas em fases que o gerador produz e o lint verifica:
 

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate data_migration <Nome>` ([ADR 0104](docs/decisoes/0104-generate-data-migration.md)): cria a migration de dados em `db/data_migrations/`, registra o módulo e liga a pasta em `src/lib.rs` na primeira vez; a função gerada devolve `RORS-DB-035` até ser escrita. Também no MCP (`kind: "data_migration"`).
 - Migrations de dados ([ADR 0103](docs/decisoes/0103-migrations-de-dados.md)): `#[data_migration("AAAAMMDDhhmmss_nome")]` processa um lote por chamada, numa transação que também grava o cursor em `rors_data_migrations`; `db data` (e `rors db data`) roda as pendentes, retomando do cursor após uma falha (`RORS-DB-033`), e `db data status` mostra o progresso. Um cursor que não avança é `RORS-DB-034`.
 - `rors db lint` confere as migrations contra os Records ([ADR 0102](docs/decisoes/0102-lint-de-records.md)): um Record que ainda lê uma coluna ou tabela apagada ou renomeada pelas migrations é erro (`record_reads_removed_column`).
 - `m.add_index_concurrently` e `m.add_unique_index_concurrently` ([ADR 0101](docs/decisoes/0101-indice-concorrente.md)): `CREATE INDEX CONCURRENTLY` no PostgreSQL, sem bloquear as escritas, numa migration que roda fora de transação; se a criação falha, o índice inválido é apagado. O lint deixa de apontar esses índices como risco.

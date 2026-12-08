@@ -106,4 +106,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0101](0101-indice-concorrente.md) | `m.add_index_concurrently`: `CREATE INDEX CONCURRENTLY` fora de transação, sozinho na migration, com limpeza na falha | Proposta |
 | [0102](0102-lint-de-records.md) | Lint de migrations contra os Records: coluna ou tabela apagada ainda lida é erro | Proposta |
 | [0103](0103-migrations-de-dados.md) | Migrations de dados com `#[data_migration]`: um lote por transação com o cursor, retomáveis, em `db data` | Proposta |
+| [0104](0104-generate-data-migration.md) | `rors g data_migration`: arquivo, `mod` e `lib.rs`, com corpo que falha (`RORS-DB-035`) até ser escrito | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
