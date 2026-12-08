@@ -198,7 +198,7 @@ rors g api Product --version v1 --auth token
 - Atualiza o `openapi.json` e o `web/src/generated/api-client.ts`.
 - Rate limit padrão por token e testes de contrato (snapshot do OpenAPI).
 
-> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** `rors g api <Record> [--version v1] [--dry-run] [--json]` gera, para um Record que já existe (com o changeset `<Record>Form`), `src/features/<fatia>/api/<versão>/<tabela>.rs` com o `<Record>Resource` (`Contract`, `From<Record>`) e as cinco actions em `/api/<versão>/<tabela>` (`api.<versão>.<tabela>.*`). As escritas usam a policy `manage_<record>` da fatia, reaproveitada do `scaffold` ou criada. Para um Record do `scaffold --owner`, a API tem dono ([ADR 0071](decisoes/0071-scaffold-com-dono.md)): login em todas as rotas, lista do usuário e a policy aplicada ao registro. Também gera o teste `tests/api_<versão>_<tabela>.rs`. A lista é paginada por cursor ([ADR 0072](decisoes/0072-paginacao-por-cursor.md)): `?cursor=` (o `next_cursor` da página anterior) e `?limit=` (padrão 20), com `{"items", "limit", "next_cursor"}`. O cliente sai do `rors contracts` (`routes.api.v1.products.show({ id })`). Token de API, JWT, OpenAPI, o cabeçalho `Link`, filtros e o resto do docs/08 §8.4 são planejados.
+> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** `rors g api <Record> [--version v1] [--dry-run] [--json]` gera, para um Record que já existe (com o changeset `<Record>Form`), `src/features/<fatia>/api/<versão>/<tabela>.rs` com o `<Record>Resource` (`Contract`, `From<Record>`) e as cinco actions em `/api/<versão>/<tabela>` (`api.<versão>.<tabela>.*`). As escritas usam a policy `manage_<record>` da fatia, reaproveitada do `scaffold` ou criada. Para um Record do `scaffold --owner`, a API tem dono ([ADR 0071](decisoes/0071-scaffold-com-dono.md)): login em todas as rotas, lista do usuário e a policy aplicada ao registro. Também gera o teste `tests/api_<versão>_<tabela>.rs`. A lista é paginada por cursor ([ADR 0072](decisoes/0072-paginacao-por-cursor.md)): `?cursor=` (o `next_cursor` da página anterior) e `?limit=` (padrão 20), com `{"items", "limit", "next_cursor"}`. O cliente sai do `rors contracts` (`routes.api.v1.products.show({ id })`). Com `rors g api-tokens` antes, as actions com login aceitam `Authorization: Bearer` ([ADR 0073](decisoes/0073-tokens-de-api.md)). JWT, OpenAPI, o cabeçalho `Link`, filtros e o resto do docs/08 §8.4 são planejados.
 
 ### `rors generate auth`
 
@@ -228,6 +228,16 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 - páginas `SignIn`, `SignUp`, `ForgotPassword`, `MfaChallenge`;
 - políticas de segurança: Argon2id, rate limit, proteção contra enumeração de contas e invalidação de sessões após troca de senha;
 - testes cobrindo todos os fluxos.
+
+### `rors generate api-tokens`
+
+> **Estado ([ADR 0073](decisoes/0073-tokens-de-api.md)):** `rors g api-tokens [--dry-run] [--json]`, num projeto com `rors g auth`, gera na fatia `accounts`:
+> - a migration `create_api_tokens` (dono com `ON DELETE CASCADE`, nome, SHA-256 do token, versão da senha, vencimento e último uso) e `accounts/api_tokens.rs`;
+> - `POST /api_tokens` (`{"name", "expires_in_days"}`; padrão 90 dias, de 1 a 365; até 25 por conta), que só aceita a sessão e devolve o token `rors_pat_…` uma vez só; `GET /api_tokens` e `DELETE /api_tokens/{id}`, também pela sessão; `GET /api_tokens/current`, pelo token;
+> - `current_api_user(&ctx, &session, token.as_ref())`, que aceita `Authorization: Bearer` (`token: Option<BearerToken>` na action) ou, sem ele, a sessão. Um token desconhecido, vencido, apagado ou criado antes da última troca de senha é `401` com `WWW-Authenticate: Bearer`;
+> - `tests/api_tokens.rs`.
+>
+> Depois disso, o `rors g api` gera as actions com login aceitando o token, com e sem dono, e um teste com um token de verdade; APIs geradas antes continuam só com a sessão. Também pela ferramenta MCP `generate` (`kind: "api_tokens"`). Escopos por token e limite de requisições por token são planejados.
 
 ### `rors generate mailer accounts boas_vindas`
 

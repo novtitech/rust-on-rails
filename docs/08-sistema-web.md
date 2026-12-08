@@ -149,7 +149,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 
 ## 8.4 APIs REST
 
-> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** o `rors g api Product` já gera o prefixo `/api/v1`, o `ProductResource` separado do Record, os erros em problem+json, a paginação por cursor (`?cursor=`/`?limit=`, com `next_cursor` no corpo, [ADR 0072](decisoes/0072-paginacao-por-cursor.md)) e o cliente tipado pelo `rors contracts`. O restante da tabela abaixo é planejado.
+> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** o `rors g api Product` já gera o prefixo `/api/v1`, o `ProductResource` separado do Record, os erros em problem+json, a paginação por cursor (`?cursor=`/`?limit=`, com `next_cursor` no corpo, [ADR 0072](decisoes/0072-paginacao-por-cursor.md)) e o cliente tipado pelo `rors contracts`. Com `rors g api-tokens`, as actions com login aceitam `Authorization: Bearer` ([ADR 0073](decisoes/0073-tokens-de-api.md)). O restante da tabela abaixo é planejado.
 
 `rors g api Product` gera uma API com as seguintes convenções, todas configuráveis:
 
