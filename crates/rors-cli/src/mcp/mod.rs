@@ -936,6 +936,52 @@ mod tests {
     }
 
     #[test]
+    fn check_slice_describe_and_contracts_get_read_the_project_without_compiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"loja\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::create_dir_all(root.join("src/features/orders")).unwrap();
+        std::fs::write(root.join("src/features/mod.rs"), "pub mod orders;\n").unwrap();
+        std::fs::write(
+            root.join("src/features/orders/mod.rs"),
+            "#[action(GET \"/orders\")]\npub async fn index() {}\n",
+        )
+        .unwrap();
+        let mut s = Server::without_audit(Some(root.to_path_buf()), Profile::Read);
+        let call = |s: &mut Server, name: &str, args: Value| {
+            rpc(
+                s,
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }),
+            )
+        };
+        for kind in ["boundaries", "i18n", "memory"] {
+            let r = call(&mut s, "check", json!({ "kind": kind }));
+            assert_eq!(r["result"]["isError"], false, "{kind}: {r}");
+        }
+        let r = call(&mut s, "check", json!({ "kind": "authz" }));
+        assert!(r.to_string().contains("`kind` desconhecido"), "{r}");
+
+        let r = call(&mut s, "slice_describe", json!({ "name": "orders" }));
+        assert!(r["result"]["structuredContent"]["text"].as_str().unwrap().contains("`GET /orders`"), "{r}");
+        let r = call(&mut s, "slice_describe", json!({ "name": "../x" }));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+
+        let r = call(&mut s, "contracts_get", json!({}));
+        assert!(r.to_string().contains("não tem `web/`"), "{r}");
+        std::fs::create_dir_all(root.join("web/src/generated")).unwrap();
+        std::fs::write(
+            root.join("web/src/generated/contracts.ts"),
+            "// GERADO\n\n/**\n * Um pedido.\n */\nexport interface Order {\n  id: number;\n}\n\nexport interface Product {\n  id: number;\n}\n",
+        )
+        .unwrap();
+        let r = call(&mut s, "contracts_get", json!({ "name": "order" }));
+        let got = &r["result"]["structuredContent"];
+        assert_eq!(got["matches"], 1, "{r}");
+        assert!(got["text"].as_str().unwrap().starts_with("/**\n * Um pedido."), "{r}");
+        assert!(!got["text"].as_str().unwrap().contains("Product"), "{r}");
+    }
+
+    #[test]
     fn disabled_tools_leave_the_list_and_are_denied_with_audit() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Server::new(Some(dir.path().to_path_buf()), Profile::Develop, true).with_disabled(vec!["explain"]);
