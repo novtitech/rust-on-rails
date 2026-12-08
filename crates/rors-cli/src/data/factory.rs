@@ -121,6 +121,10 @@ fn value(field: &Field) -> String {
         return "None".to_owned();
     }
     match &field.kind {
+        // Um limite curto (`uf:string:2`) não cabe o nome do campo: só o número.
+        Kind::String if (field.max_len() as usize) < field.name.to_title_case().len() + 11 => {
+            "n.to_string()".to_owned()
+        }
         Kind::String => format!("format!(\"{} {{n}}\")", field.name.to_title_case()),
         Kind::Text => "\"Texto de exemplo\".to_owned()".to_owned(),
         Kind::Integer if field.unique => "i32::try_from(n).unwrap_or(i32::MAX)".to_owned(),

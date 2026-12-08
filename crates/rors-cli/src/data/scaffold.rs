@@ -769,7 +769,13 @@ fn input(field: &Field) -> String {
             "`${e.target.value}:00Z`".to_owned(),
         ),
         Kind::String | Kind::Binary => {
-            ("input", "\n            type=\"text\"".to_owned(), format!("{value} ?? \"\""), "e.target.value".to_owned())
+            let max = field.limit.map(|n| format!("\n            maxLength={{{n}}}")).unwrap_or_default();
+            (
+                "input",
+                format!("\n            type=\"text\"{max}"),
+                format!("{value} ?? \"\""),
+                "e.target.value".to_owned(),
+            )
         }
     };
     let parsed = if matches!(field.kind, Kind::Integer | Kind::BigInt | Kind::References { .. } | Kind::Float) {

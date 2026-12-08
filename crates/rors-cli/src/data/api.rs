@@ -24,7 +24,7 @@ pub struct ApiOpts<'a> {
 /// Aviso da CLI a cada `generate api`.
 pub const WARNING: &str = "as leituras da API são públicas, e as escritas usam a policy da fatia, que só libera em \
      development e test (build de depuração) até você escrever a regra; a lista é paginada por cursor \
-     (`?cursor=`/`?limit=`); OpenAPI é planejado";
+     (`?cursor=`/`?limit=`); o OpenAPI sai em `/api/openapi.json` (development e test) e no `rors contracts`";
 
 /// Um campo de struct lido de `records.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,11 +33,13 @@ struct RustField {
     ty: String,
     /// `#[validate(not_blank…)]` logo acima: texto em branco dá `422`.
     not_blank: bool,
+    /// `length(max = N)` no `#[validate(..)]` logo acima.
+    max_len: Option<u32>,
 }
 
 /// Aviso da CLI a cada `generate api` de um Record com dono (ADR 0071).
 pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e ver, \
-     alterar ou apagar o de outro usuário dá `403`; a lista é paginada por cursor; OpenAPI é planejado";
+     alterar ou apagar o de outro usuário dá `403`; a lista é paginada por cursor; o OpenAPI sai em `/api/openapi.json` (development e test) e no `rors contracts`";
 
 /// Complemento do aviso quando as actions têm login: se aceitam o token de API (ADR 0073).
 const WITH_TOKENS: &str =
@@ -258,23 +260,34 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
     })?;
     let mut fields = Vec::new();
     let mut not_blank = false;
+    let mut max_len = None;
     for line in lines {
         let line = line.trim();
         if line.starts_with('}') {
             return Some(fields);
         }
         if line.starts_with("#[") {
-            not_blank |= line.starts_with("#[validate(") && line.contains("not_blank");
+            if line.starts_with("#[validate(") {
+                not_blank |= line.contains("not_blank");
+                max_len = max_len.or_else(|| length_max(line));
+            }
             continue;
         }
         let Some((field, ty)) = line.strip_prefix("pub ").and_then(|rest| rest.split_once(':')) else {
             continue;
         };
         let ty = ty.trim().trim_end_matches(',').trim();
-        fields.push(RustField { name: field.trim().to_owned(), ty: ty.to_owned(), not_blank });
+        fields.push(RustField { name: field.trim().to_owned(), ty: ty.to_owned(), not_blank, max_len });
         not_blank = false;
+        max_len = None;
     }
     None
+}
+
+/// O `N` de `length(max = N)` numa linha `#[validate(..)]`.
+fn length_max(line: &str) -> Option<u32> {
+    let rest = line.split_once("length(")?.1.split_once(')')?.0;
+    rest.split(',').find_map(|arg| arg.trim().strip_prefix("max")?.trim().strip_prefix('=')?.trim().parse().ok())
 }
 
 /// O campo do changeset no formato dos geradores, para o corpo de exemplo do teste.
@@ -308,7 +321,8 @@ fn to_field(field: &RustField) -> Result<Field> {
         Kind::References { .. } => field.name.trim_end_matches("_id").to_owned(),
         _ => field.name.clone(),
     };
-    Ok(Field { name, kind, nullable, unique: false, index: false, default: None })
+    let limit = if kind == Kind::String { field.max_len } else { None };
+    Ok(Field { name, kind, nullable, unique: false, index: false, default: None, limit })
 }
 
 /// `use` do Resource: `Date` e os `<Outro>Id` de outras fatias (`pub use` no `mod.rs` delas).
@@ -597,8 +611,8 @@ mod tests {
         assert_eq!(
             fields,
             [
-                RustField { name: "name".into(), ty: "String".into(), not_blank: true },
-                RustField { name: "notes".into(), ty: "Option<String>".into(), not_blank: false },
+                RustField { name: "name".into(), ty: "String".into(), not_blank: true, max_len: Some(255) },
+                RustField { name: "notes".into(), ty: "Option<String>".into(), not_blank: false, max_len: None },
             ]
         );
         assert!(struct_fields(content, "Product").is_none(), "prefixo não basta");
@@ -609,8 +623,17 @@ mod tests {
     }
 
     #[test]
+    fn length_max_reads_the_limit_of_the_validation() {
+        assert_eq!(length_max("#[validate(not_blank, length(max = 32))]"), Some(32));
+        assert_eq!(length_max("#[validate(length(min = 1, max = 120))]"), Some(120));
+        assert_eq!(length_max("#[validate(not_blank)]"), None);
+    }
+
+    #[test]
     fn rust_types_map_back_to_generator_fields() {
-        let field = |name: &str, ty: &str| to_field(&RustField { name: name.into(), ty: ty.into(), not_blank: false });
+        let field = |name: &str, ty: &str| {
+            to_field(&RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None })
+        };
         let reference = field("category_id", "CategoryId").unwrap();
         assert_eq!(reference.name, "category");
         assert_eq!(reference.kind, Kind::References { target: "Category".into(), table: "categories".into() });

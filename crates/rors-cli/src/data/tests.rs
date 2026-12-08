@@ -66,6 +66,28 @@ fn defaults_become_typed_literals_in_the_migration() {
 }
 
 #[test]
+fn a_string_limit_sizes_the_column_the_validation_the_samples_and_the_form() {
+    let fields = parse_fields(&args(&["sku:string:32:uniq", "uf:string:2", "nickname:string:null"])).unwrap();
+    let calls: Vec<String> = fields.iter().map(Field::column_call).collect();
+    assert_eq!(
+        calls,
+        ["t.string(\"sku\").limit(32).unique()", "t.string(\"uf\").limit(2)", "t.string(\"nickname\").nullable()"]
+    );
+    let samples: Vec<String> = fields.iter().map(Field::sample_json).collect();
+    assert_eq!(samples, ["\"Exemplo\"", "\"Ex\"", "\"Exemplo\""], "o exemplo cabe no limite");
+
+    let dir = project(Database::Sqlite);
+    let fields = args(&["sku:string:32:uniq", "uf:string:2"]);
+    model(dir.path(), &opts("Store", &fields, None), NOW).unwrap().apply(dir.path(), false).unwrap();
+    let records = read(dir.path(), "src/features/stores/records.rs");
+    assert!(records.contains("    #[validate(not_blank, length(max = 32))]\n    pub sku: String,\n"), "{records}");
+    assert!(records.contains("    #[validate(not_blank, length(max = 2))]\n    pub uf: String,\n"), "{records}");
+    let factories = read(dir.path(), "db/seeds/factories.rs");
+    assert!(factories.contains("uf: n.to_string(),"), "o nome não cabe em 2 caracteres:\n{factories}");
+    assert!(factories.contains("sku: format!(\"Sku {n}\"),"), "{factories}");
+}
+
+#[test]
 fn fields_map_to_columns_and_rust_types() {
     let fields = parse_fields(&args(&[
         "name:string:uniq",
@@ -115,7 +137,11 @@ fn field_mistakes_say_how_to_fix_them() {
         ("price:decimal", "ainda não está disponível; por ora, use `integer` com centavos"),
         ("price:decimal{12,2}", "ainda não está disponível"),
         ("data:json", "use `text`"),
-        ("name:string:120", "o limite `120`"),
+        ("stock:integer:10", "vale só para `string`"),
+        ("name:string:0", "vai de 1 a 10485760"),
+        ("name:string:10485761", "use `text`"),
+        ("name:string:10:20", "mais de uma vez"),
+        ("uf:string:2:default=abc", "passa do limite de 2"),
         ("stock:integer:default=", "`default=` sem valor"),
         ("stock:integer:default=x", "não é um inteiro de 32 bits"),
         ("stock:integer:default=3000000000", "use `bigint`"),

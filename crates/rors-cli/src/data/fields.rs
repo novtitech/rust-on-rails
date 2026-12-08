@@ -124,7 +124,15 @@ pub struct Field {
     pub index: bool,
     /// Valor padrão da coluna (`:default=0`), já conferido para o tipo.
     pub default: Option<DefaultLit>,
+    /// Máximo de caracteres de um `string` (`name:string:120`); sem ele, 255.
+    pub limit: Option<u32>,
 }
+
+/// Tamanho padrão de um `string` (`VARCHAR(255)`).
+pub const STRING_LIMIT: u32 = 255;
+
+/// Maior limite aceito num `string:N` (o maior `VARCHAR` do PostgreSQL); acima, use `text`.
+const MAX_STRING_LIMIT: u32 = 10_485_760;
 
 /// Valor padrão de uma coluna, como literal Rust conferido para o tipo do campo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +241,9 @@ impl Field {
                 call.push_str(".on_delete(OnDelete::SetNull)");
             }
         }
+        if let Some(limit) = self.limit {
+            call.push_str(&format!(".limit({limit})"));
+        }
         if let Some(default) = &self.default {
             call.push_str(&format!(".default({})", default.rust()));
         }
@@ -242,11 +253,17 @@ impl Field {
         call
     }
 
+    /// Máximo de caracteres de um `string`: o `string:N` ou 255.
+    pub fn max_len(&self) -> u32 {
+        self.limit.unwrap_or(STRING_LIMIT)
+    }
+
     /// Valor de exemplo no JSON dos testes gerados (fictício). Uma referência obrigatória
     /// aponta para um `id` que não existe.
     pub fn sample_json(&self) -> String {
         match &self.kind {
-            Kind::String => "\"Exemplo\"".to_owned(),
+            // Cabe no limite: `uf:string:2` recebe `"Ex"`.
+            Kind::String => format!("\"{}\"", "Exemplo".chars().take(self.max_len() as usize).collect::<String>()),
             Kind::Text => "\"Texto de exemplo\"".to_owned(),
             Kind::Integer | Kind::BigInt => "1".to_owned(),
             Kind::Float => "1.5".to_owned(),
@@ -395,7 +412,8 @@ fn parse_field(arg: &str) -> Result<Field> {
         "references" => references(name)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
     };
-    let mut field = Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None };
+    let mut field =
+        Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None, limit: None };
     for modifier in parts {
         match modifier {
             "null" => field.nullable = true,
@@ -410,12 +428,30 @@ fn parse_field(arg: &str) -> Result<Field> {
             m if m.starts_with("default") => {
                 bail!("use `default=<valor>` (em `{arg}`), como `stock:integer:default=0`")
             }
-            m if m.chars().all(|c| c.is_ascii_digit()) && field.kind == Kind::String => bail!(
-                "o limite `{m}` (em `{arg}`) ainda não está disponível: a coluna é VARCHAR(255) e o changeset valida \
-                 `length(max = 255)`; ajuste a validação no código gerado"
+            m if !m.is_empty() && m.chars().all(|c| c.is_ascii_digit()) => {
+                if field.kind != Kind::String {
+                    bail!("o limite `{m}` (em `{arg}`) vale só para `string`, como `name:string:120`");
+                }
+                if field.limit.is_some() {
+                    bail!("o limite aparece mais de uma vez em `{arg}`");
+                }
+                match m.parse::<u32>() {
+                    Ok(n) if (1..=MAX_STRING_LIMIT).contains(&n) => field.limit = Some(n),
+                    _ => bail!(
+                        "o limite `{m}` (em `{arg}`) vai de 1 a {MAX_STRING_LIMIT}; para textos maiores, use `text`"
+                    ),
+                }
+            }
+            m => bail!(
+                "modificador `{m}` desconhecido em `{arg}`; use um limite (`string:120`), `null`, `uniq`, `index` ou \
+                 `default=<valor>`"
             ),
-            m => bail!("modificador `{m}` desconhecido em `{arg}`; use `null`, `uniq`, `index` ou `default=<valor>`"),
         }
+    }
+    if let (Some(DefaultLit::Text(text)), Some(limit)) = (&field.default, field.limit)
+        && text.chars().count() > limit as usize
+    {
+        bail!("o padrão de `{arg}` passa do limite de {limit} caracteres");
     }
     Ok(field)
 }

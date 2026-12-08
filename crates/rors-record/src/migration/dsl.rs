@@ -139,7 +139,8 @@ macro_rules! column_methods {
 
 impl TableBuilder {
     column_methods! {
-        /// Texto curto (`VARCHAR(255)` no PostgreSQL, `TEXT` no SQLite).
+        /// Texto curto (`VARCHAR(255)` no PostgreSQL, `TEXT` no SQLite); outro tamanho com
+        /// [`Column::limit`].
         string => ColumnType::String;
         /// Texto longo.
         text => ColumnType::Text;
@@ -203,11 +204,37 @@ pub struct Column {
     pub(crate) default: Option<DefaultValue>,
     pub(crate) unique: bool,
     pub(crate) references: Option<ForeignKey>,
+    /// Máximo de caracteres de uma coluna `string` (`VARCHAR(n)` no PostgreSQL).
+    pub(crate) limit: Option<u32>,
 }
+
+/// Maior `VARCHAR(n)` do PostgreSQL; acima disso, use `text`.
+pub(crate) const MAX_STRING_LIMIT: u32 = 10_485_760;
 
 impl Column {
     fn new(name: &str, ty: ColumnType) -> Self {
-        Self { name: name.to_owned(), ty, nullable: false, default: None, unique: false, references: None }
+        Self { name: name.to_owned(), ty, nullable: false, default: None, unique: false, references: None, limit: None }
+    }
+
+    /// Máximo de caracteres de uma coluna `string`: `VARCHAR(chars)` no PostgreSQL (o padrão é
+    /// 255). O SQLite não confere tamanho; valide também no changeset (`length(max = ..)`).
+    ///
+    /// Vale só para `string`, de 1 a 10.485.760 (o maior `VARCHAR` do PostgreSQL); fora disso,
+    /// a migration falha ao gerar o SQL.
+    ///
+    /// ```
+    /// use rors_record::Migration;
+    ///
+    /// fn create_products(m: &mut Migration) {
+    ///     m.create_table("products", |t| {
+    ///         t.string("sku").limit(32).unique();
+    ///     });
+    /// }
+    /// # create_products(&mut Migration::default());
+    /// ```
+    pub fn limit(&mut self, chars: u32) -> &mut Self {
+        self.limit = Some(chars);
+        self
     }
 
     /// Aceita `NULL` (por padrão as colunas são `NOT NULL`).

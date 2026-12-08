@@ -4,7 +4,7 @@
 //! aspas duplas; valores padrão de texto têm as aspas simples duplicadas. Nada de entrada
 //! externa chega aqui: as migrations são código da aplicação.
 
-use super::dsl::{Column, ColumnType, DefaultValue, Index, Migration, OnDelete, Op};
+use super::dsl::{Column, ColumnType, DefaultValue, Index, MAX_STRING_LIMIT, Migration, OnDelete, Op};
 use crate::db::Dialect;
 
 /// Tamanho máximo de identificador no PostgreSQL (`NAMEDATALEN - 1`).
@@ -122,7 +122,23 @@ fn index_columns(index: &Index) -> Result<String, String> {
 }
 
 fn column_def(column: &Column, dialect: Dialect) -> Result<String, String> {
-    let mut def = format!("{} {}", ident(&column.name)?, column_type(column.ty, dialect)?);
+    let ty = match (column.limit, column.ty) {
+        (None, ty) => column_type(ty, dialect)?,
+        (Some(n), ColumnType::String) if (1..=MAX_STRING_LIMIT).contains(&n) => match dialect {
+            Dialect::Postgres => format!("VARCHAR({n})"),
+            Dialect::Sqlite => column_type(ColumnType::String, dialect)?,
+        },
+        (Some(n), ColumnType::String) => {
+            return Err(format!(
+                "`.limit({n})` em `{}`: o tamanho vai de 1 a {MAX_STRING_LIMIT}; para mais, use `t.text(..)`",
+                column.name
+            ));
+        }
+        (Some(n), _) => {
+            return Err(format!("`.limit({n})` em `{}` vale só para colunas `t.string(..)`", column.name));
+        }
+    };
+    let mut def = format!("{} {ty}", ident(&column.name)?);
     if !column.nullable {
         def.push_str(" NOT NULL");
     }
@@ -208,6 +224,7 @@ pub(crate) fn ident(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::migration::TableBuilder;
 
     fn products() -> Migration {
         let mut m = Migration::default();
@@ -221,6 +238,45 @@ mod tests {
         });
         m.add_index("products", &["category_id", "active"]);
         m
+    }
+
+    #[test]
+    fn a_string_limit_becomes_the_varchar_size_and_is_checked() {
+        let mut m = Migration::default();
+        m.create_table("products", |t| {
+            t.string("sku").limit(32).unique();
+        });
+        assert!(up(&m, Dialect::Postgres).unwrap()[0].contains("\"sku\" VARCHAR(32) NOT NULL UNIQUE"));
+        assert!(
+            up(&m, Dialect::Sqlite).unwrap()[0].contains("\"sku\" TEXT NOT NULL UNIQUE"),
+            "o SQLite não confere tamanho"
+        );
+
+        for (build, needle) in [
+            (
+                (|t: &mut TableBuilder| {
+                    t.string("sku").limit(0);
+                }) as fn(&mut TableBuilder),
+                "de 1 a 10485760",
+            ),
+            (
+                |t: &mut TableBuilder| {
+                    t.string("sku").limit(MAX_STRING_LIMIT + 1);
+                },
+                "use `t.text(..)`",
+            ),
+            (
+                |t: &mut TableBuilder| {
+                    t.integer("stock").limit(10);
+                },
+                "só para colunas `t.string(..)`",
+            ),
+        ] {
+            let mut m = Migration::default();
+            m.create_table("products", build);
+            let err = up(&m, Dialect::Postgres).expect_err(needle);
+            assert!(err.contains(needle), "{err}");
+        }
     }
 
     #[test]

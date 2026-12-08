@@ -94,9 +94,9 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
     ));
     for field in fields {
         if field.is_required_string() {
-            out.push_str("    #[validate(not_blank, length(max = 255))]\n");
+            out.push_str(&format!("    #[validate(not_blank, length(max = {}))]\n", field.max_len()));
         } else if field.kind == Kind::String {
-            out.push_str("    #[validate(length(max = 255))]\n");
+            out.push_str(&format!("    #[validate(length(max = {}))]\n", field.max_len()));
         }
         if field.nullable {
             out.push_str("    #[serde(default)]\n");
