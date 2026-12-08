@@ -869,6 +869,20 @@ O `rors verify` roda a mesma conferência na etapa `i18n`, quando existe `config
 
 Disponível desde o [ADR 0103](decisoes/0103-migrations-de-dados.md). `rors db data [--json] [--env <ambiente>]` (ou `<app> db data`) roda até o fim as migrations de dados pendentes, declaradas com `#[data_migration]`, um lote por transação; `rors db data status` só mostra onde cada uma parou. Um lote que falha é desfeito (`RORS-DB-033`), e a próxima execução retoma do mesmo cursor. As migrations de dados são separadas das de schema: o `db migrate` não as roda, e o deploy não espera por elas. Detalhes na [docs/04 §4.11](04-camada-de-dados.md#411-migrations).
 
+### `rors db query`
+
+Disponível desde o [ADR 0144](decisoes/0144-db-query-somente-leitura.md). `rors db query "SQL" [--limit N] [--json] [--env <ambiente>]` (ou `<app> db query`) executa uma única consulta `SELECT` ou `WITH`, sem `;` no meio, e mostra até `--limit` linhas (padrão 100, de 1 a 1000). O próprio banco barra a escrita: no PostgreSQL, a consulta roda numa transação `READ ONLY`, por um cursor e com `statement_timeout`; no SQLite, com `PRAGMA query_only`. O prazo é de 10 s. Colunas com nome de segredo ou dado pessoal (`password`, `token`, `email`, `phone`, `cpf`, `card`, `address`…) saem como `[FILTERED]`. Só roda em `development` e `test` (`RORS-DB-038`; para outro banco, use o `db console`). Consulta recusada, que passou do prazo ou que o banco rejeitou sai com `RORS-DB-037`. É o comando por trás da ferramenta MCP `db_query` (docs/14 §14.5).
+
+```text
+$ rors db query "select version, 'x@example.test' as email from rors_schema_migrations order by version" --limit 2 --env test
+version | email
+20261205120000 | [FILTERED]
+20261205130000 | [FILTERED]
+(2 linhas); há mais linhas: aumente `--limit` ou restrinja a consulta; mascaradas: email
+```
+
+O `--json` traz `command`, `database` (URL mascarada), `columns`, `rows` (um array por linha), `truncated` e `masked`. Datas saem em RFC 3339, binários como `<N bytes>` e tipos sem equivalente no JSON (`NUMERIC`, `UUID`) como `<TIPO>`.
+
 ### `rors db console`
 
 Disponível desde o [ADR 0069](decisoes/0069-db-console.md). `rors db console [--write] [--env <ambiente>]` (ou `<app> db console`) abre o `psql` ou o `sqlite3` com a conexão de `database.url`, no terminal do usuário. A senha vai em `PGPASSWORD`, nunca na linha de comando. Fora de `development` e `test`, o console abre somente leitura, salvo `--write`; a trava evita engano, não substitui permissões no banco. Sem o cliente no `PATH`, ou com SQLite em memória, a saída é `RORS-DB-025`.

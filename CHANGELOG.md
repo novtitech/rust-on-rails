@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `db query` e a ferramenta MCP `db_query` ([ADR 0144](docs/decisoes/0144-db-query-somente-leitura.md)): `<app> db query "SQL" [--limit N] [--json]` (ou `rors db query`) executa uma única consulta `SELECT`/`WITH` em modo somente leitura imposto pelo banco (transação `READ ONLY` com cursor no PostgreSQL, `PRAGMA query_only` no SQLite), com prazo de 10 s e até 1000 linhas (padrão 100). Colunas com nome de segredo ou dado pessoal saem como `[FILTERED]`. Só em development e test (`RORS-DB-038`); consulta recusada ou com erro dá `RORS-DB-037`. No MCP, perfil `develop` e só o banco de desenvolvimento.
 - CORS em `[security.cors]` ([ADR 0143](docs/decisoes/0143-cors.md)): desligado sem `origins`; com origens, preflight respondido pela camada de segurança e `Access-Control-Allow-Origin` nos `paths` cobertos. `*` com `credentials`, ou `credentials` com uma origem fora de `security.csrf.trusted_origins`, impede o boot (`RORS-SEC-004`).
 - `web.max_concurrent_requests` ([ADR 0142](docs/decisoes/0142-limite-de-requisicoes-simultaneas.md)): acima de 1024 requisições em atendimento por processo (padrão; `0` desliga), `503` com `Retry-After: 1` na hora, sem fila; o health check não conta. Aparece no `rors explain action` como a camada `concurrency`.
 - `#[action(.., rate_limit = "5/min")]` ([ADR 0141](docs/decisoes/0141-rate-limit-por-action.md)): limite por IP só na rota da action (regra `action.<nome>`), conferido na compilação e mostrado em `rors routes --json`.
