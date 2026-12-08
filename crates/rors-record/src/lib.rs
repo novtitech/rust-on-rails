@@ -48,7 +48,7 @@ pub use migration::{
     Column, ColumnType, DefaultValue, Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
 pub use record::{
-    Assign, BelongsTo, Changeset, CursorPage, Date, DbEnum, Executor, Expr, FieldType, FromRow, HasMany,
+    Assign, Batches, BelongsTo, Changeset, CursorPage, Date, DbEnum, Executor, Expr, FieldType, FromRow, HasMany,
     HasManyThrough, HasOne, Id, Load, MAX_PAGE_SIZE, Numeric, Operand, Order, Ordered, Paginated, ParseError, QueryOf,
     Record, References, Sql, Timestamp, ToParam, TypedColumn, With, WithQuery,
 };

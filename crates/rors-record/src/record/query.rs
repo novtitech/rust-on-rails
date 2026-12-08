@@ -1020,6 +1020,26 @@ impl<R: Record> QueryOf<R> {
         Ok(CursorPage { items, limit, next_cursor })
     }
 
+    /// Percorre as linhas que passam nos filtros em lotes de até `size` (entre 1 e
+    /// [`MAX_PAGE_SIZE`]), na ordem do `id`, sem `OFFSET` (ADR 0087). Ordem, limite e
+    /// deslocamento da consulta não contam.
+    ///
+    /// ```ignore
+    /// let mut batches = Author::query().filter(authors::active.eq(true)).batches(500);
+    /// while let Some(batch) = batches.next(&db).await? {
+    ///     for author in batch { /* … */ }
+    /// }
+    /// ```
+    ///
+    /// Cada lote é uma consulta: a memória fica limitada a um lote, e uma linha incluída ou
+    /// apagada no meio do caminho não faz outra se repetir nem sumir.
+    pub fn batches(mut self, size: u32) -> Batches<R> {
+        self.order.clear();
+        self.limit = None;
+        self.offset = None;
+        Batches { query: self, size: size.clamp(1, MAX_PAGE_SIZE), after: None, done: false }
+    }
+
     /// Apaga as linhas que passam nos filtros (ordem, limite e deslocamento não contam) e
     /// devolve quantas foram apagadas.
     ///
@@ -1138,6 +1158,53 @@ impl<R: Record> QueryOf<R> {
         query.filter(self.filter.as_ref().map(|e| &e.node));
         query.check::<R>()?;
         conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))
+    }
+}
+
+/// Lotes de uma consulta, criados por [`QueryOf::batches`] (ADR 0087).
+pub struct Batches<R> {
+    query: QueryOf<R>,
+    size: u32,
+    /// O `id` da última linha devolvida.
+    after: Option<i64>,
+    done: bool,
+}
+
+impl<R: Record> fmt::Debug for Batches<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Batches")
+            .field("query", &self.query)
+            .field("size", &self.size)
+            .field("after", &self.after)
+            .finish()
+    }
+}
+
+impl<R: Record> Batches<R> {
+    /// O próximo lote, ou `None` quando acabaram as linhas.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`]. Depois de um erro, o mesmo lote pode ser pedido de novo.
+    pub async fn next<'e>(&mut self, exec: impl Executor<'e>) -> Result<Option<Vec<R>>, DbError> {
+        if self.done {
+            return Ok(None);
+        }
+        let mut query = self.query.clone();
+        if let Some(after) = self.after {
+            query = query.filter(Expr::new(Node::Compare { column: "id", op: ">", value: Param::I64(after) }));
+        }
+        let items = query.fetch(exec.conn(), Some(self.size), None).await?;
+        if items.len() < usize::try_from(self.size).unwrap_or(usize::MAX) {
+            self.done = true;
+        }
+        match items.last() {
+            Some(last) => {
+                self.after = Some(last.id().get());
+                Ok(Some(items))
+            }
+            None => Ok(None),
+        }
     }
 }
 

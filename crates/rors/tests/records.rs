@@ -1204,6 +1204,56 @@ async fn aggregates_follow_the_filters_and_the_column_type() {
 }
 
 #[tokio::test]
+async fn batches_walk_the_rows_by_id_with_bounded_memory() {
+    both("batches", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        for n in 1..=7 {
+            Post::create(NewPost { author_id: ana.id, title: format!("Post {n}") }, &db).await.unwrap();
+        }
+        let titles = |batch: &[Post]| batch.iter().map(|p| p.title.clone()).collect::<Vec<_>>();
+
+        // a ordem e o limite da consulta não contam: o `id` manda
+        let mut batches = Post::query().order(posts::title.desc()).limit(1).batches(3);
+        let mut sizes = Vec::new();
+        let mut seen = Vec::new();
+        while let Some(batch) = batches.next(&db).await.unwrap() {
+            sizes.push(batch.len());
+            seen.extend(titles(&batch));
+        }
+        assert_eq!(sizes, [3, 3, 1]);
+        assert_eq!(seen, (1..=7).map(|n| format!("Post {n}")).collect::<Vec<_>>());
+        assert!(batches.next(&db).await.unwrap().is_none(), "acabou, continua acabado");
+
+        // com filtro, e apagando uma linha ainda não vista no meio do caminho
+        let mut batches = Post::query().filter(posts::title.ne("Post 2")).batches(2);
+        let first = batches.next(&db).await.unwrap().unwrap();
+        assert_eq!(titles(&first), ["Post 1", "Post 3"]);
+        Post::query().filter(posts::title.eq("Post 5")).delete_all(&db).await.unwrap();
+        let mut rest = Vec::new();
+        while let Some(batch) = batches.next(&db).await.unwrap() {
+            rest.extend(titles(&batch));
+        }
+        assert_eq!(rest, ["Post 4", "Post 6", "Post 7"]);
+
+        // tamanho exato: o último lote cheio é seguido de `None`; tamanho 0 vira 1; numa transação
+        let mut tx = db.begin().await.unwrap();
+        let mut batches = Post::query().batches(0);
+        let mut count = 0;
+        while let Some(batch) = batches.next(&mut tx).await.unwrap() {
+            assert_eq!(batch.len(), 1);
+            count += 1;
+        }
+        assert_eq!(count, 6);
+        tx.commit().await.unwrap();
+        let mut batches = Post::query().batches(3);
+        assert_eq!(batches.next(&db).await.unwrap().map(|b| b.len()), Some(3));
+        assert_eq!(batches.next(&db).await.unwrap().map(|b| b.len()), Some(3));
+        assert!(batches.next(&db).await.unwrap().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();
