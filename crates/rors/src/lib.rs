@@ -184,12 +184,12 @@ pub mod record {
         DatabaseAdmin, LintSeverity, MigrationInfo, MigrationLint, MigrationState, RecordAssociation, RecordColumn,
         RecordInfo, RecordQuery,
     };
-    pub use rors_macros::{Changeset, Record, Row};
+    pub use rors_macros::{Changeset, DbEnum, Record, Row};
     pub use rors_record::{
-        BelongsTo, Changeset, Column, ColumnDef, ColumnType, CtxDbExt, CursorPage, Date, Db, DbError, DefaultValue,
-        Dialect, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Lint, Load, MAX_PAGE_SIZE, Migration,
-        Migrator, OnDelete, Operand, Order, Paginated, ParseError, QueryOf, Record, References, Schema, Sql, SqlType,
-        TableBuilder, TableDef, Timestamp, ToParam, Tx, TypedColumn, With, WithQuery, sqlx,
+        BelongsTo, Changeset, Column, ColumnDef, ColumnType, CtxDbExt, CursorPage, Date, Db, DbEnum, DbError,
+        DefaultValue, Dialect, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Lint, Load, MAX_PAGE_SIZE,
+        Migration, Migrator, OnDelete, Operand, Order, Paginated, ParseError, QueryOf, Record, References, Schema, Sql,
+        SqlType, TableBuilder, TableDef, Timestamp, ToParam, Tx, TypedColumn, With, WithQuery, sqlx,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -380,8 +380,8 @@ pub mod prelude {
     pub use crate::{
         migration,
         record::{
-            Changeset, CtxDbExt as _, CursorPage, DatabaseExt as _, Id, Migration, Paginated, QueryOf, Record, Row,
-            Timestamp,
+            Changeset, CtxDbExt as _, CursorPage, DatabaseExt as _, DbEnum, Id, Migration, Paginated, QueryOf, Record,
+            Row, Timestamp,
         },
         sql,
     };

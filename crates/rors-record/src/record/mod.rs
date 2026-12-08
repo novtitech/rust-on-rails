@@ -52,7 +52,7 @@ pub use query::{CursorPage, Expr, Operand, Order, Paginated, QueryOf, TypedColum
 #[doc(hidden)]
 pub use raw::{BindTo, bind, param, types};
 pub use raw::{FromRow, Sql, ToParam};
-pub use value::{FieldType, Param, Row};
+pub use value::{DbEnum, FieldType, Param, Row, enum_field};
 
 use crate::error::DbError;
 

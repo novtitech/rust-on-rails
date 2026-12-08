@@ -206,6 +206,51 @@ wrapped_types! {
     Date as time::Date => Date,
 }
 
+/// Enum sem dados gravado como texto: cada variante é o seu nome em snake_case
+/// (`Status::InReview` → `"in_review"`), numa coluna `string` (ADR 0076).
+///
+/// Implementado por `#[derive(DbEnum)]`, que também o torna um [`FieldType`]: o enum vira
+/// campo de Record e de changeset e operando do query builder.
+pub trait DbEnum: Sized + Send + Sync + 'static {
+    /// Os valores gravados, na ordem das variantes.
+    const VALUES: &'static [&'static str];
+
+    /// O valor gravado desta variante.
+    fn as_str(&self) -> &'static str;
+
+    /// A variante de um valor gravado; `None` se o texto não for um dos [`DbEnum::VALUES`].
+    fn from_db_str(value: &str) -> Option<Self>;
+}
+
+/// Itens usados pelo código de `#[derive(DbEnum)]`.
+#[doc(hidden)]
+pub mod enum_field {
+    pub use super::sealed::Sealed;
+    pub use super::{Kind, Param, Row};
+    pub use sqlx::Error as DecodeError;
+
+    use super::{DbEnum, FieldType};
+
+    pub fn param<T: DbEnum>(value: &T) -> Param {
+        Param::Text(value.as_str().to_owned())
+    }
+
+    /// Lê o texto e o converte; um valor fora da lista é erro de leitura (`RORS-DB-003`).
+    pub fn decode<T: DbEnum>(row: &Row, column: &str) -> Result<T, DecodeError> {
+        let text = String::decode(row, column)?;
+        T::from_db_str(&text).ok_or_else(|| {
+            DecodeError::Decode(
+                format!(
+                    "valor fora do enum ({} aceitos: {}); corrija o dado ou acrescente a variante",
+                    T::VALUES.len(),
+                    T::VALUES.join(", ")
+                )
+                .into(),
+            )
+        })
+    }
+}
+
 impl<T: FieldType> sealed::Sealed for Option<T> {}
 
 impl<T: FieldType> FieldType for Option<T> {

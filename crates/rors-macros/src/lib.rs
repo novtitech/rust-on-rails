@@ -5,6 +5,7 @@
 
 mod api;
 mod contract;
+mod db_enum;
 mod i18n;
 mod job;
 mod mail;
@@ -435,6 +436,26 @@ pub fn derive_changeset(input: TokenStream) -> TokenStream {
 pub fn derive_row(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     record::expand_row(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Enum sem dados gravado como texto numa coluna `string` (ADR 0076): cada variante vira o seu
+/// nome em snake_case (`InReview` → `"in_review"`), e o enum vira campo de Record e de changeset.
+///
+/// Para o JSON ser igual ao banco, use `#[serde(rename_all = "snake_case")]` e nenhum `rename`
+/// nas variantes (o derive recusa os outros). Um valor gravado fora da lista é erro de leitura.
+///
+/// ```ignore
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Contract, DbEnum)]
+/// #[serde(rename_all = "snake_case")]
+/// pub enum ProductStatus {
+///     Draft,
+///     Published,
+/// }
+/// ```
+#[proc_macro_derive(DbEnum)]
+pub fn derive_db_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    db_enum::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Tipo com declaração TypeScript em `contracts.ts` (ADR 0016), como o serde o escreve em JSON.

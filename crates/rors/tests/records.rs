@@ -166,6 +166,31 @@ pub struct NewNode {
     pub parent_id: Option<NodeId>,
 }
 
+/// Enum gravado como texto (ADR 0076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rors::record::DbEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketState {
+    Open,
+    InReview,
+    Closed,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "tickets")]
+pub struct Ticket {
+    pub id: TicketId,
+    pub state: TicketState,
+    pub previous: Option<TicketState>,
+}
+
+#[derive(Changeset, Debug, Deserialize)]
+#[changeset(for = Ticket)]
+#[serde(deny_unknown_fields)]
+pub struct NewTicket {
+    pub state: TicketState,
+    pub previous: Option<TicketState>,
+}
+
 fn schema(m: &mut Migration) {
     m.create_table("authors", |t| {
         t.string("name");
@@ -196,6 +221,10 @@ fn schema(m: &mut Migration) {
     m.create_table("nodes", |t| {
         t.string("name");
         t.references("parent_id", "nodes").nullable();
+    });
+    m.create_table("tickets", |t| {
+        t.string("state").limit(20);
+        t.string("previous").limit(20).nullable();
     });
 }
 
@@ -450,6 +479,40 @@ async fn pages_are_ordered_by_id_and_bounded() {
         assert_eq!(names(Author::page(0, 0, &db).await.unwrap()), ["Autor 0"]);
         assert_eq!(Author::page(1, u32::MAX, &db).await.unwrap().len(), 5);
         assert_eq!(MAX_PAGE_SIZE, 1000);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
+    use rors::record::DbEnum as _;
+    assert_eq!(TicketState::VALUES, ["open", "in_review", "closed"]);
+    assert_eq!(TicketState::InReview.as_str(), "in_review");
+    assert_eq!(TicketState::from_db_str("closed"), Some(TicketState::Closed));
+    assert_eq!(TicketState::from_db_str("Closed"), None);
+    assert_eq!(serde_json::to_string(&TicketState::InReview).unwrap(), "\"in_review\"", "JSON igual ao banco");
+
+    both("db_enum", |db| async move {
+        let a = Ticket::create(NewTicket { state: TicketState::InReview, previous: Some(TicketState::Open) }, &db)
+            .await
+            .unwrap();
+        Ticket::create(NewTicket { state: TicketState::Closed, previous: None }, &db).await.unwrap();
+        assert_eq!(Ticket::find(a.id, &db).await.unwrap(), a);
+        let in_review = Ticket::query().filter(tickets::state.eq(TicketState::InReview)).all(&db).await.unwrap();
+        assert_eq!(in_review, std::slice::from_ref(&a));
+        let never_open = Ticket::query().filter(tickets::previous.is_null()).all(&db).await.unwrap();
+        assert_eq!(never_open.iter().map(|t| t.state).collect::<Vec<_>>(), [TicketState::Closed]);
+
+        // Um valor fora da lista, gravado por fora, é erro de leitura que diz o que aceitar.
+        let bogus = format!("UPDATE tickets SET state = 'bogus' WHERE id = {}", a.id.get());
+        let update = rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(bogus));
+        if db.dialect() == Dialect::Sqlite {
+            update.execute(db.as_sqlite().unwrap()).await.unwrap();
+        } else {
+            update.execute(db.as_postgres().unwrap()).await.unwrap();
+        }
+        let err = Ticket::find(a.id, &db).await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-003]") && err.contains("tickets.state"), "{err}");
     })
     .await;
 }

@@ -48,7 +48,7 @@ pub use migration::{
     Column, ColumnType, DefaultValue, Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
 pub use record::{
-    BelongsTo, Changeset, CursorPage, Date, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load,
+    BelongsTo, Changeset, CursorPage, Date, DbEnum, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load,
     MAX_PAGE_SIZE, Operand, Order, Paginated, ParseError, QueryOf, Record, References, Sql, Timestamp, ToParam,
     TypedColumn, With, WithQuery,
 };
@@ -105,7 +105,7 @@ impl CtxDbExt for Ctx {
 pub mod __private {
     pub use crate::record::ops::*;
     pub use crate::record::validate::{self, Length};
-    pub use crate::record::{Conn, Param, Row};
+    pub use crate::record::{Conn, DbEnum, FieldType, Param, Row, ToParam, enum_field};
     /// Itens usados pelo código gerado por `sql!`.
     pub mod sql {
         pub use crate::record::Sql;
