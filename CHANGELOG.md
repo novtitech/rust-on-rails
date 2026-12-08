@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Etapa `budgets` no `rors verify` ([ADR 0124](docs/decisoes/0124-orcamento-de-tamanho-de-arquivo.md)): avisa com `RORS-AI-015` quando um `.rs` de `src/` passa de `[ai.budgets] max_file_lines` (400 por padrão; `0` desliga). Nunca falha.
 - `[ai.skills] disable` no `rors.toml` ([ADR 0123](docs/decisoes/0123-skills-desligadas.md)): as skills listadas saem de `rors ai skills` e dos prompts do `rors mcp`, e o `rors ai sync` apaga a cópia instalada que não foi editada à mão (ação `remove`).
 - `[ai.mcp.tools] disable` no `rors.toml` ([ADR 0122](docs/decisoes/0122-ferramentas-mcp-desligadas.md)): as ferramentas listadas somem do `tools/list` do `rors mcp`, e a chamada direta é negada com `RORS-AI-014` e auditada como `denied`.
 - `action = "<nome>"` nas regras de `[[security.rate_limit.rules]]` ([ADR 0121](docs/decisoes/0121-limite-por-action.md)): a regra vale só para o método e a rota da action, com a mesma precedência do roteador.
