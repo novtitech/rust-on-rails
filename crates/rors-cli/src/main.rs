@@ -831,6 +831,7 @@ fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
         let label = match s.action {
             "create" => "  create  ",
             "update" => "  update  ",
+            "remove" => "  remove  ",
             "skipped" => "  ⚠ mantido",
             _ => "  ok      ",
         };

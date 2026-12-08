@@ -1805,6 +1805,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         sensitive: false,
         since: "0.5",
     },
+    KeyDoc {
+        key: "ai.skills.disable",
+        description: "Skills (oficiais ou do projeto) desligadas neste projeto (ex.: `[\"rors-page\"]`): saem de `rors ai skills`, dos prompts do `rors mcp` e do `rors ai sync`, que apaga a cópia instalada em `.claude/skills/` se não foi editada à mão. Lida só do `rors.toml`; nome desconhecido gera aviso `RORS-AI-003`. Padrão: lista vazia.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------

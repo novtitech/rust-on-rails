@@ -197,8 +197,8 @@ pub(crate) fn project(root: &Path) -> (Vec<Skill>, Vec<String>) {
     (skills, warnings)
 }
 
-/// Conjunto efetivo: oficiais e do projeto, em ordem de nome; a do projeto vence.
-pub(crate) fn effective(root: Option<&Path>) -> (Vec<Skill>, Vec<String>) {
+/// Oficiais e do projeto, em ordem de nome; a do projeto vence. Inclui as desligadas.
+fn available(root: Option<&Path>) -> (Vec<Skill>, Vec<String>) {
     let mut skills = official();
     let mut warnings = Vec::new();
     if let Some(root) = root {
@@ -213,11 +213,57 @@ pub(crate) fn effective(root: Option<&Path>) -> (Vec<Skill>, Vec<String>) {
     (skills, warnings)
 }
 
+/// Nomes de `ai.skills.disable` no `rors.toml` que existem em `skills`; o resto vira aviso
+/// `RORS-AI-003`. Como as demais chaves de `[ai]`, só o `rors.toml` conta.
+fn disabled(root: &Path, skills: &[Skill], warnings: &mut Vec<String>) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(root.join("rors.toml")) else { return Vec::new() };
+    // `rors.toml` inválido já é apontado por quem o lê (o `rors mcp`, o app).
+    let Ok(table) = text.parse::<toml::Table>() else { return Vec::new() };
+    let Some(value) = table.get("ai").and_then(|v| v.get("skills")).and_then(|v| v.get("disable")) else {
+        return Vec::new();
+    };
+    let Some(items) = value.as_array() else {
+        warnings.push(format!(
+            "[RORS-AI-003] `ai.skills.disable = {value}` inválido; use uma lista de nomes de skill \
+             (ex.: [\"rors-page\"]). Nenhuma skill foi desligada"
+        ));
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        match item.as_str().filter(|n| skills.iter().any(|s| s.name == *n)) {
+            Some(name) if !out.iter().any(|n| n == name) => out.push(name.to_owned()),
+            Some(_) => {}
+            None => {
+                let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+                warnings.push(format!(
+                    "[RORS-AI-003] `ai.skills.disable` cita {item}, que não é uma skill do projeto nem do framework; \
+                     nada foi desligado por ele. Skills: {}",
+                    names.join(", ")
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Conjunto efetivo: oficiais e do projeto, em ordem de nome (a do projeto vence), menos as
+/// desligadas em `ai.skills.disable`.
+pub(crate) fn effective(root: Option<&Path>) -> (Vec<Skill>, Vec<String>) {
+    let (mut skills, mut warnings) = available(root);
+    if let Some(root) = root {
+        let off = disabled(root, &skills, &mut warnings);
+        skills.retain(|s| !off.contains(&s.name));
+    }
+    (skills, warnings)
+}
+
 /// O que `rors ai sync` fez com cada arquivo.
 #[derive(Debug, Serialize)]
 pub(crate) struct Synced {
     pub(crate) path: String,
-    /// `create`, `update`, `unchanged` ou `skipped` (alterado localmente, sem `--force`).
+    /// `create`, `update`, `unchanged`, `remove` (skill desligada) ou `skipped` (alterado
+    /// localmente, sem `--force`).
     pub(crate) action: &'static str,
     pub(crate) origin: Origin,
 }
@@ -269,16 +315,24 @@ fn write_confined(root: &Path, rel: &str, text: &str) -> Result<()> {
 /// Instala as skills efetivas em `.claude/skills/<nome>/SKILL.md`.
 ///
 /// Um arquivo existente é atualizado se ainda for a cópia registrada em [`LOCK_PATH`] (ou
-/// com `force`); se foi editado à mão, fica como está (`skipped`).
+/// com `force`); se foi editado à mão, fica como está (`skipped`). A cópia instalada de uma
+/// skill desligada em `ai.skills.disable` é apagada pela mesma regra.
 ///
 /// # Errors
 ///
 /// Falha de escrita ou caminho com link simbólico.
 pub(crate) fn sync(root: &Path, force: bool) -> Result<(Vec<Synced>, Vec<String>)> {
-    let (skills, mut warnings) = effective(Some(root));
+    let (all, mut warnings) = available(Some(root));
+    let off = disabled(root, &all, &mut warnings);
     let mut lock = read_lock(root, &mut warnings);
     let before = lock.clone();
     let mut out = Vec::new();
+    let (skills, removed): (Vec<Skill>, Vec<Skill>) = all.into_iter().partition(|s| !off.contains(&s.name));
+    for skill in removed {
+        if let Some(synced) = uninstall(root, &skill, force, &mut lock, &mut warnings)? {
+            out.push(synced);
+        }
+    }
     for skill in skills {
         let rel = format!("{INSTALL_DIR}/{}/SKILL.md", skill.name);
         let path = confined(root, &rel).with_context(|| format!("instalando {rel}"))?;
@@ -312,6 +366,40 @@ pub(crate) fn sync(root: &Path, force: bool) -> Result<(Vec<Synced>, Vec<String>
         write_confined(root, LOCK_PATH, &text)?;
     }
     Ok((out, warnings))
+}
+
+/// Apaga a cópia instalada de `skill` (desligada) se ainda for a registrada no lock (ou com
+/// `force`); editada à mão, fica (`skipped`). `None` quando não há cópia.
+fn uninstall(
+    root: &Path,
+    skill: &Skill,
+    force: bool,
+    lock: &mut BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Synced>> {
+    let rel = format!("{INSTALL_DIR}/{}/SKILL.md", skill.name);
+    let path = confined(root, &rel).with_context(|| format!("removendo {rel}"))?;
+    let current = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            lock.remove(&rel);
+            return Ok(None);
+        }
+        Err(e) => {
+            warnings.push(format!("[RORS-AI-011] {rel} ilegível ({e}); mantido"));
+            return Ok(Some(Synced { path: rel, action: "skipped", origin: skill.origin }));
+        }
+    };
+    if !force && lock.get(&rel) != Some(&fingerprint(&current)) {
+        return Ok(Some(Synced { path: rel, action: "skipped", origin: skill.origin }));
+    }
+    std::fs::remove_file(&path).with_context(|| format!("removendo {rel}"))?;
+    if let Some(dir) = path.parent() {
+        // Só some se ficou vazia; com outros arquivos da pessoa, a pasta fica.
+        let _ = std::fs::remove_dir(dir);
+    }
+    lock.remove(&rel);
+    Ok(Some(Synced { path: rel, action: "remove", origin: skill.origin }))
 }
 
 #[cfg(test)]
@@ -400,6 +488,41 @@ mod tests {
         assert_eq!(skills.len(), OFFICIAL.len() + 1);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings.iter().all(|w| w.contains("RORS-AI-011")));
+    }
+
+    #[test]
+    fn disabled_skills_leave_the_set_and_their_installed_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        sync(root, false).unwrap();
+        write(root, ".claude/skills/rors-crud/SKILL.md", "editada à mão\n");
+        write(root, "rors.toml", "[ai.skills]\ndisable = [\"rors-page\", \"rors-crud\", \"rors-realtime\"]\n");
+
+        let (skills, warnings) = effective(Some(root));
+        assert!(!skills.iter().any(|s| s.name == "rors-page" || s.name == "rors-crud"));
+        assert_eq!(skills.len(), OFFICIAL.len() - 2);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("RORS-AI-003") && warnings[0].contains("rors-realtime"), "{warnings:?}");
+
+        let (synced, _) = sync(root, false).unwrap();
+        let action =
+            |name: &str| synced.iter().find(|s| s.path == format!("{INSTALL_DIR}/{name}/SKILL.md")).map(|s| s.action);
+        assert_eq!(action("rors-page"), Some("remove"));
+        assert!(!root.join(".claude/skills/rors-page").exists());
+        assert_eq!(action("rors-crud"), Some("skipped"), "a cópia editada fica");
+        assert!(root.join(".claude/skills/rors-crud/SKILL.md").exists());
+        let lock = std::fs::read_to_string(root.join(LOCK_PATH)).unwrap();
+        assert!(!lock.contains("rors-page"), "{lock}");
+
+        let (again, _) = sync(root, false).unwrap();
+        assert_eq!(again.iter().filter(|s| s.path.contains("rors-page")).count(), 0);
+        let (forced, _) = sync(root, true).unwrap();
+        assert!(forced.iter().any(|s| s.path.contains("rors-crud") && s.action == "remove"));
+
+        write(root, "rors.toml", "[ai.skills]\ndisable = \"rors-page\"\n");
+        let (skills, warnings) = effective(Some(root));
+        assert_eq!(skills.len(), OFFICIAL.len());
+        assert!(warnings.iter().any(|w| w.contains("Nenhuma skill foi desligada")), "{warnings:?}");
     }
 
     #[test]
