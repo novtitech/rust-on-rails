@@ -23,8 +23,8 @@ pub struct ApiOpts<'a> {
 
 /// Aviso da CLI a cada `generate api`.
 pub const WARNING: &str = "as leituras da API são públicas, e as escritas usam a policy da fatia, que só libera em \
-     development e test (build de depuração) até você escrever a regra; autenticação por token, OpenAPI e paginação \
-     por cursor são planejados";
+     development e test (build de depuração) até você escrever a regra; a lista é paginada por cursor \
+     (`?cursor=`/`?limit=`); autenticação por token e OpenAPI são planejados";
 
 /// Um campo de struct lido de `records.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +37,8 @@ struct RustField {
 
 /// Aviso da CLI a cada `generate api` de um Record com dono (ADR 0071).
 pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e ver, \
-     alterar ou apagar o de outro usuário dá `403`; autenticação por token, OpenAPI e paginação por cursor são planejados";
+     alterar ou apagar o de outro usuário dá `403`; a lista é paginada por cursor; autenticação por token e OpenAPI são \
+     planejados";
 
 /// `generate api`: `api/<versão>/<tabela>.rs` com o Resource e as cinco actions, a policy da
 /// fatia (reaproveitada se já existir) e `tests/api_<versão>_<tabela>.rs`.
@@ -82,9 +83,10 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, &'stat
         Access::Owned => Some(owned_api(root, &names, &body_fields)?),
         _ => None,
     };
-    // Com dono, as actions gravam pelo `<Record>Input` de `actions.rs`, que monta o `<Record>Form`.
-    let form_import = if owned.is_some() { FormImport::Skip } else { FormImport::Use };
-    let imports = resource_imports(root, &names, &record_fields, form_import)?;
+    // Sem dono, as escritas recebem o `<Record>Form`. Com dono, recebem o `<Record>Input` de
+    // `actions.rs`, e a lista filtra pela coluna do dono.
+    let local = if owned.is_some() { names.table.clone() } else { form };
+    let imports = resource_imports(root, &names, &record_fields, local)?;
     let dir = format!("src/features/{slice}/api");
     add_module(
         &mut plan,
@@ -127,13 +129,6 @@ fn check_version(version: &str) -> Result<()> {
         bail!("versão `{version}` inválida: use `v1`, `v2`… (a letra `v` e um número sem zero à esquerda)");
     }
     Ok(())
-}
-
-/// Se o módulo da API usa o `<Record>Form`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FormImport {
-    Use,
-    Skip,
 }
 
 /// Quem pode escrever pela API.
@@ -261,17 +256,14 @@ fn to_field(field: &RustField) -> Result<Field> {
 }
 
 /// `use` do Resource: `Date` e os `<Outro>Id` de outras fatias (`pub use` no `mod.rs` delas).
-fn resource_imports(root: &Path, names: &Names, fields: &[RustField], form: FormImport) -> Result<Vec<String>> {
+fn resource_imports(root: &Path, names: &Names, fields: &[RustField], local_extra: String) -> Result<Vec<String>> {
     let mut imports = Vec::new();
     let types = |f: &RustField| f.ty.trim_start_matches("Option<").trim_end_matches('>').to_owned();
     if fields.iter().any(|f| types(f) == "Date") {
         imports.push("use rors::record::Date;".to_owned());
     }
     let own = format!("{}Id", names.record);
-    let mut local = vec![names.record.clone(), own.clone(), names.table.clone()];
-    if form == FormImport::Use {
-        local.push(format!("{}Form", names.record));
-    }
+    let mut local = vec![names.record.clone(), own.clone(), local_extra];
     for field in fields {
         let ty = types(field);
         let Some(target) = ty.strip_suffix("Id") else { continue };
@@ -360,12 +352,13 @@ impl From<{record}> for {resource} {{
     }}
 }}
 
-/// `?page=` (a partir de 1) e `?per_page=` (padrão 20, no máximo 100) da lista.
+/// `?cursor=` (o `next_cursor` da página anterior; sem ele, a primeira) e `?limit=` (padrão 20,
+/// no máximo 100) da lista.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {{
-    pub page: Option<u32>,
-    pub per_page: Option<u32>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
 }}
 {actions}"#
     )
@@ -379,11 +372,8 @@ fn policy_actions(names: &Names, version: &str, resource: &str, access: Access) 
     format!(
         r#"
 #[action(GET "/api/{version}/{path}", name = "api.{version}.{table}.index")]
-pub async fn list_{table}_{version}(ctx: Ctx, Query(params): Query<ListParams>) -> Result<Json<Paginated<{resource}>>> {{
-    let page = {record}::query()
-        .order({table}::id.asc())
-        .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
-        .await?;
+pub async fn list_{table}_{version}(ctx: Ctx, Query(params): Query<ListParams>) -> Result<Json<CursorPage<{resource}>>> {{
+    let page = {record}::query().cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db()).await?;
     Ok(Json(page.map({resource}::from)))
 }}
 
@@ -461,9 +451,12 @@ fn valid() -> Value {{
 async fn the_{version}_api_lists_{table}_and_answers_404_for_unknown_ids() {{
     let app = app().await;
     let page: Value = app.get("{base}").await.assert_status(StatusCode::OK).json();
-    assert_eq!(page["total"], 0);
     assert_eq!(page["items"], json!([]));
+    assert_eq!(page["next_cursor"], Value::Null);
     app.get("{base}/999").await.assert_status(StatusCode::NOT_FOUND);
+    // o cursor vem do `next_cursor`: um inventado é 422
+    let res = app.get("{base}?cursor=abc").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-026"));
 }}
 {login_test}"#
     );
@@ -496,9 +489,9 @@ async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api(
 
     let shown: Value = app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
-    let page: Value = app.get("{base}").await.assert_status(StatusCode::OK).json();
-    assert_eq!(page["total"], 1);
-    assert_eq!(page["items"][0], created);
+    let page: Value = app.get("{base}?limit=1").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["items"], json!([created]));
+    assert_eq!(page["next_cursor"], Value::Null, "não há uma segunda linha");
 
     {writer}.patch_json(&format!("{base}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
     {writer}.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);

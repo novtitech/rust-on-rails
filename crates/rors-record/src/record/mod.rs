@@ -48,7 +48,7 @@ pub use assoc::{BelongsTo, HasMany, HasOne, Load, References, With, WithQuery};
 pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
 pub use id::Id;
-pub use query::{Expr, Operand, Order, Paginated, QueryOf, TypedColumn};
+pub use query::{CursorPage, Expr, Operand, Order, Paginated, QueryOf, TypedColumn};
 #[doc(hidden)]
 pub use raw::{BindTo, bind, param, types};
 pub use raw::{FromRow, Sql, ToParam};

@@ -2,7 +2,7 @@
 
 use rors_contract::{TsType, array_of};
 
-use crate::{Date, Id, Paginated, Timestamp};
+use crate::{CursorPage, Date, Id, Paginated, Timestamp};
 
 impl<T> TsType for Id<T> {
     /// O id é escrito como número.
@@ -34,6 +34,12 @@ impl<T: TsType> TsType for Paginated<T> {
     }
 }
 
+impl<T: TsType> TsType for CursorPage<T> {
+    fn ts_type() -> String {
+        format!("{{ items: {}; limit: number; next_cursor: string | null }}", array_of(&T::ts_type()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,6 +51,10 @@ mod tests {
         assert_eq!(
             <Paginated<Option<Date>>>::ts_type(),
             "{ items: (string | null)[]; page: number; per_page: number; total: number; total_pages: number }"
+        );
+        assert_eq!(
+            <CursorPage<Id<String>>>::ts_type(),
+            "{ items: number[]; limit: number; next_cursor: string | null }"
         );
     }
 }

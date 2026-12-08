@@ -1145,10 +1145,14 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
     for expected in [
         "use rors::record::Date;",
         "use crate::features::products::policies::manage_product;",
-        "use crate::features::products::records::{Product, ProductForm, ProductId, products};",
+        "use crate::features::products::records::{Product, ProductForm, ProductId};",
         "#[derive(Debug, Serialize, Contract)]\npub struct ProductResource {\n    pub id: ProductId,\n    pub name: String,\n    pub price: i32,\n    pub born_on: Option<Date>,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}",
         "            born_on: product.born_on,\n",
         "Ok(Json(page.map(ProductResource::from)))",
+        // paginação por cursor (ADR 0072): sem total nem deslocamento
+        "pub cursor: Option<String>,\n    pub limit: Option<u32>,",
+        "-> Result<Json<CursorPage<ProductResource>>>",
+        ".cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())",
     ] {
         assert!(code.contains(expected), "falta {expected}:\n{code}");
     }
@@ -1579,7 +1583,7 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     let module = read(root, "src/features/notes/api/v1/notes.rs");
     assert!(module.contains("use crate::features::notes::actions::NoteInput;"), "{module}");
     assert!(!module.contains("NoteForm"), "o Form não é usado:\n{module}");
-    assert!(module.contains(".filter(notes::user_id.eq(user.id))"), "{module}");
+    assert!(module.contains(".filter(notes::user_id.eq(user.id))\n        .cursor_page("), "{module}");
     assert_eq!(module.matches("authorize!(manage_note(&user, &note))?;").count(), 3, "{module}");
     assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
     assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");

@@ -124,6 +124,22 @@ pub enum DbError {
     )]
     TooDeep { table: &'static str, max: u16 },
 
+    /// Cursor de `cursor_page` que não veio de um `next_cursor` (ADR 0072). Vira `422` com o
+    /// erro no campo `cursor`.
+    #[error("[RORS-DB-026] cursor de paginação inválido em `{table}`: repasse o `next_cursor` da página anterior")]
+    InvalidCursor {
+        table: &'static str,
+        #[source]
+        class: ErrorClass,
+    },
+
+    /// `cursor_page` numa consulta com `order`: a ordem do cursor é a do `id`.
+    #[error(
+        "[RORS-DB-027] `cursor_page` em `{table}` ordena pelo `id` e não aceita `order`; tire o `order` da \
+         consulta ou use `paginate`"
+    )]
+    CursorWithOrder { table: &'static str },
+
     /// Falha ao gravar `db/schema.rs` depois de `db migrate`, `db rollback` ou `db schema`.
     #[error("[RORS-DB-018] não foi possível gravar `{path}`: {source}; confira as permissões da pasta `db/`")]
     SchemaWrite {

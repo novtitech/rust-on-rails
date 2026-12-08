@@ -27,7 +27,7 @@ pub const GENERATED_HEADER: &str =
 #[diagnostic::on_unimplemented(
     message = "`{Self}` não tem tipo TypeScript",
     label = "campo sem tipo TypeScript",
-    note = "derive `Contract` em `{Self}` (`#[derive(Serialize, Contract)]`) ou use um tipo suportado: textos, números, `bool`, `Option`, `Vec`, mapas com chave de texto, `Id`, `Timestamp`, `Date`, `Paginated`"
+    note = "derive `Contract` em `{Self}` (`#[derive(Serialize, Contract)]`) ou use um tipo suportado: textos, números, `bool`, `Option`, `Vec`, mapas com chave de texto, `Id`, `Timestamp`, `Date`, `Paginated`, `CursorPage`"
 )]
 pub trait TsType {
     /// A expressão TypeScript do tipo (`string`, `number[]`, `ProductCard | null`…).

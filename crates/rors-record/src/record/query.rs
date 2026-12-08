@@ -784,6 +784,45 @@ impl<R: Record> QueryOf<R> {
         Ok(Paginated::new(items, page, per_page, total))
     }
 
+    /// Uma página por cursor (ADR 0072): até `limit` linhas (entre 1 e [`MAX_PAGE_SIZE`]) depois
+    /// do cursor `after`, na ordem do `id`, e o `next_cursor` da página seguinte (`None` na
+    /// última). Sem `after`, começa do início. Ao contrário do [`QueryOf::paginate`], não conta
+    /// o total nem pula linhas: o custo não cresce com a página, e uma linha incluída ou apagada
+    /// entre duas páginas não faz outra se repetir nem sumir.
+    ///
+    /// O cursor é opaco para o cliente: repasse o `next_cursor` recebido. `limit` e `offset`
+    /// da consulta são ignorados.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-026` (`422` no campo `cursor`) se `after` não for um cursor válido;
+    /// `RORS-DB-027` se a consulta tiver `order` (a ordem do cursor é a do `id`); os mesmos de
+    /// [`QueryOf::all`].
+    pub async fn cursor_page<'e>(
+        self,
+        after: Option<&str>,
+        limit: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<CursorPage<R>, DbError> {
+        if !self.order.is_empty() {
+            return Err(DbError::CursorWithOrder { table: R::TABLE });
+        }
+        let limit = limit.clamp(1, MAX_PAGE_SIZE);
+        let mut query = self;
+        if let Some(after) = after {
+            let id = parse_cursor(after).ok_or_else(|| invalid_cursor(R::TABLE))?;
+            query = query.filter(Expr::new(Node::Compare { column: "id", op: ">", value: Param::I64(id) }));
+        }
+        // Uma linha a mais diz se há página seguinte, sem contar o total.
+        let mut items = query.fetch(exec.conn(), Some(limit.saturating_add(1)), None).await?;
+        let more = items.len() > usize::try_from(limit).unwrap_or(usize::MAX);
+        if more {
+            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        let next_cursor = if more { items.last().map(|last| last.id().get().to_string()) } else { None };
+        Ok(CursorPage { items, limit, next_cursor })
+    }
+
     /// Apaga as linhas que passam nos filtros (ordem, limite e deslocamento não contam) e
     /// devolve quantas foram apagadas.
     ///
@@ -888,6 +927,51 @@ impl<T> Paginated<T> {
             total: self.total,
             total_pages: self.total_pages,
         }
+    }
+}
+
+/// O id de um cursor: o texto de um `next_cursor`, um inteiro positivo em decimal, sem sinal
+/// nem zero à esquerda e com no máximo 19 dígitos.
+fn parse_cursor(cursor: &str) -> Option<i64> {
+    let valid = !cursor.is_empty()
+        && cursor.len() <= 19
+        && !cursor.starts_with('0')
+        && cursor.bytes().all(|b| b.is_ascii_digit());
+    if valid { cursor.parse().ok() } else { None }
+}
+
+fn invalid_cursor(table: &'static str) -> DbError {
+    let mut fields = rors_core::FieldErrors::new();
+    crate::record::validate::push(&mut fields, "cursor", "use o `next_cursor` da página anterior");
+    DbError::InvalidCursor {
+        table,
+        class: rors_core::ErrorClass::validation("RORS-DB-026", "O cursor de paginação é inválido.", fields),
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// CursorPage
+// -------------------------------------------------------------------------------------------
+
+/// Uma página por cursor, devolvida por [`QueryOf::cursor_page`] (ADR 0072).
+///
+/// Em JSON: `{"items": [...], "limit": 20, "next_cursor": "42"}`, com `next_cursor` `null` na
+/// última página.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CursorPage<T> {
+    /// As linhas desta página.
+    pub items: Vec<T>,
+    /// Tamanho de página usado (entre 1 e [`MAX_PAGE_SIZE`]).
+    pub limit: u32,
+    /// O cursor da página seguinte, opaco; `None` na última.
+    pub next_cursor: Option<String>,
+}
+
+impl<T> CursorPage<T> {
+    /// Converte cada item (ex.: para o DTO da resposta), mantendo o cursor.
+    pub fn map<U>(self, f: impl FnMut(T) -> U) -> CursorPage<U> {
+        CursorPage { items: self.items.into_iter().map(f).collect(), limit: self.limit, next_cursor: self.next_cursor }
     }
 }
 

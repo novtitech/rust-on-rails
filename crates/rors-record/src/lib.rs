@@ -48,8 +48,9 @@ pub use migration::{
     Column, ColumnType, DefaultValue, Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
 };
 pub use record::{
-    BelongsTo, Changeset, Date, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Operand,
-    Order, Paginated, ParseError, QueryOf, Record, References, Sql, Timestamp, ToParam, TypedColumn, With, WithQuery,
+    BelongsTo, Changeset, CursorPage, Date, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Load,
+    MAX_PAGE_SIZE, Operand, Order, Paginated, ParseError, QueryOf, Record, References, Sql, Timestamp, ToParam,
+    TypedColumn, With, WithQuery,
 };
 #[doc(hidden)]
 pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};

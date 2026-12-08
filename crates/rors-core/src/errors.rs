@@ -153,6 +153,10 @@ catalog! {
         "Corrija a função de seeds (a mensagem traz o erro dela). O que ela gravou antes do erro continua no banco: escreva seeds idempotentes, que podem rodar de novo.";
     "RORS-DB-025", "docs/07-cli.md", "O `db console` não abriu: o cliente do banco (`psql` ou `sqlite3`) não está no PATH, ou a URL não tem console (SQLite em memória, banco que não é SQLite nem PostgreSQL).",
         "Instale o cliente (`postgresql-client` ou `sqlite3`) na máquina; para SQLite, use um arquivo em `database.url`.";
+    "RORS-DB-026", "docs/04-camada-de-dados.md", "O cursor de paginação (`?cursor=`) não veio de um `next_cursor`: está vazio, tem algo além de dígitos ou foi alterado (`422` no campo `cursor`).",
+        "Repasse o `next_cursor` da página anterior sem mudá-lo; para a primeira página, não envie `cursor`.";
+    "RORS-DB-027", "docs/04-camada-de-dados.md", "`cursor_page` numa consulta com `order`: a paginação por cursor segue a ordem do `id`.",
+        "Tire o `order` da consulta ou, para outra ordem, use `paginate`.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma ou `i18n.default_locale` sem pasta; a aplicação não sobe.",

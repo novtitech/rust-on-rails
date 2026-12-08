@@ -539,12 +539,11 @@ pub async fn list_{table}_{version}(
     ctx: Ctx,
     session: Session,
     Query(params): Query<ListParams>,
-) -> Result<Json<Paginated<{resource}>>> {{
+) -> Result<Json<CursorPage<{resource}>>> {{
     let user = current_user(&ctx, &session).await?;
     let page = {record}::query()
         .filter({table}::user_id.eq(user.id))
-        .order({table}::id.asc())
-        .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
+        .cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())
         .await?;
     Ok(Json(page.map({resource}::from)))
 }}
@@ -664,7 +663,7 @@ async fn the_{version}_api_of_{table}_needs_a_login() {{
     app.post_json("{base}", &valid()).await.assert_status(StatusCode::UNAUTHORIZED);
     let (ana, _) = signed_in(&app, "ana@example.com").await;
     let page: Value = ana.get("{base}").await.assert_status(StatusCode::OK).json();
-    assert_eq!(page["total"], 0);
+    assert_eq!(page["items"], json!([]));
     ana.get("{base}/999").await.assert_status(StatusCode::NOT_FOUND);
 }}
 
@@ -693,7 +692,7 @@ async fn only_the_owner_reads_updates_and_deletes_a_{var}_through_the_{version}_
 
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let page: Value = bia.get("{base}").await.assert_status(StatusCode::OK).json();
-    assert_eq!(page["total"], 0, "a lista só mostra os do usuário");
+    assert_eq!(page["items"], json!([]), "a lista só mostra os do usuário");
     bia.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
     bia.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::FORBIDDEN);
     bia.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);

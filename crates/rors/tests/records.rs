@@ -781,6 +781,62 @@ async fn paginate_counts_the_total_and_bounds_the_page() {
 }
 
 #[tokio::test]
+async fn cursor_page_walks_the_rows_by_id_without_repeating_or_skipping() {
+    both("cursor_page", |db| async move {
+        let a = Author::create(ana(), &db).await.unwrap();
+        for n in 1..=5 {
+            Post::create(NewPost { author_id: a.id, title: format!("Post {n}") }, &db).await.unwrap();
+        }
+        let first = Post::query().cursor_page(None, 2, &db).await.unwrap();
+        assert_eq!(first.items.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Post 1", "Post 2"]);
+        assert_eq!(first.limit, 2);
+        let cursor = first.next_cursor.clone().expect("há mais linhas");
+
+        // apagar uma linha já vista não faz outra se repetir nem sumir na página seguinte
+        let removed = Post::query().filter(posts::title.eq("Post 1")).delete_all(&db).await.unwrap();
+        assert_eq!(removed, 1);
+        let second = Post::query().cursor_page(Some(&cursor), 2, &db).await.unwrap();
+        assert_eq!(second.items.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Post 3", "Post 4"]);
+        let last = Post::query().cursor_page(second.next_cursor.as_deref(), 2, &db).await.unwrap();
+        assert_eq!(last.items.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Post 5"]);
+        assert_eq!(last.next_cursor, None, "a última página não tem cursor");
+
+        // exatamente `limit` linhas restantes: sem página seguinte vazia
+        let exact = Post::query().cursor_page(Some(&cursor), 3, &db).await.unwrap();
+        assert_eq!((exact.items.len(), exact.next_cursor), (3, None));
+
+        // filtro e limites como no `paginate`
+        let filtered = Post::query().filter(posts::title.eq("Post 4")).cursor_page(None, 0, &db).await.unwrap();
+        assert_eq!((filtered.limit, filtered.items.len(), filtered.next_cursor), (1, 1, None));
+        let all = Post::query().cursor_page(None, u32::MAX, &db).await.unwrap();
+        assert_eq!((all.limit, all.items.len()), (MAX_PAGE_SIZE, 4));
+
+        let json = rors::serde_json::to_value(&first).unwrap();
+        let keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["items", "limit", "next_cursor"]);
+        let titles = first.map(|p| p.title);
+        assert_eq!((titles.items.len(), titles.next_cursor), (2, Some(cursor)));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cursor_page_refuses_a_forged_cursor_and_an_order() {
+    both("cursor_page_errors", |db| async move {
+        for bad in ["", "abc", "-1", "0", "01", "1.5", " 1", "99999999999999999999"] {
+            let err = Post::query().cursor_page(Some(bad), 10, &db).await.unwrap_err();
+            assert!(matches!(err, DbError::InvalidCursor { .. }), "{bad:?}: {err}");
+            let app = AppError::from(err);
+            assert_eq!((app.status(), app.code()), (StatusCode::UNPROCESSABLE_ENTITY, "RORS-DB-026"), "{bad:?}");
+            assert!(app.fields().contains_key("cursor"), "{bad:?}");
+        }
+        let err = Post::query().order(posts::title.asc()).cursor_page(None, 10, &db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-027]"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn delete_all_removes_only_the_matching_rows() {
     both("delete_all", |db| async move {
         let all = people(&db).await;
