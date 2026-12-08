@@ -598,6 +598,18 @@ enum DbCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Consulta SQL somente leitura (SELECT/WITH) em development/test, com colunas sensíveis mascaradas
+    Query {
+        /// Uma única consulta `SELECT` ou `WITH`
+        sql: String,
+        /// Máximo de linhas (padrão 100, até 1000)
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        limit: Option<u16>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Abre o psql ou o sqlite3 no banco do app; fora de development e test, só leitura (RORS-DB-025)
     Console {
         /// Permite gravar fora de development e test
@@ -799,6 +811,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 DbCmd::Data { action, json, env } => {
                     let mut a = vec!["db".to_owned(), "data".to_owned()];
                     a.extend(action);
+                    if json {
+                        a.push("--json".into());
+                    }
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Query { sql, limit, json, env } => {
+                    let mut a = vec!["db".to_owned(), "query".to_owned(), sql];
+                    push_opt(&mut a, "--limit", limit.map(|n| n.to_string()));
                     if json {
                         a.push("--json".into());
                     }
