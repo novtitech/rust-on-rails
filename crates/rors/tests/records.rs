@@ -1559,6 +1559,24 @@ async fn in_query_filters_by_the_values_of_another_query() {
 }
 
 #[tokio::test]
+async fn existence_filters_are_written_with_in_query() {
+    both("exists", |db| async move {
+        let all = people(&db).await;
+        Post::create(NewPost { author_id: all[1].id, title: "x".into() }, &db).await.unwrap();
+        Post::create(NewPost { author_id: all[1].id, title: "y".into() }, &db).await.unwrap();
+        let names = |rows: Vec<Author>| rows.into_iter().map(|a| a.name).collect::<Vec<_>>();
+
+        // EXISTS (SELECT 1 FROM posts WHERE posts.author_id = authors.id), ADR 0098
+        let with_posts = Author::query().filter(authors::id.in_query(Post::query(), posts::author_id));
+        assert_eq!(names(with_posts.all(&db).await.unwrap()), ["Bia Lima"], "uma vez só, mesmo com dois posts");
+        // NOT EXISTS
+        let without = Author::query().filter(authors::id.in_query(Post::query(), posts::author_id).not());
+        assert_eq!(names(without.all(&db).await.unwrap()), ["Ana Souza", "Caio Souza", "100%_real"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn explain_shows_the_plan_without_running_the_query() {
     both("explain", |db| async move {
         people(&db).await;
