@@ -30,12 +30,23 @@ pub struct Shape {
     pub response: Option<SchemaFn>,
     /// Se a action recebe `BearerToken` (ou `Option<BearerToken>`).
     pub bearer: bool,
+    /// Se a action recebe `Session` ou `CsrfField` (ou `Option` deles): uma credencial por
+    /// cookie, que o `RORS-SEC-001` não deixa sob uma isenção de CSRF.
+    pub cookies: bool,
 }
 
 impl Shape {
     /// Uma action sem nada que a API descreva (páginas, redirecionamentos).
-    pub const EMPTY: Shape =
-        Shape { summary: None, body: None, query: None, path: None, status: "200", response: None, bearer: false };
+    pub const EMPTY: Shape = Shape {
+        summary: None,
+        body: None,
+        query: None,
+        path: None,
+        status: "200",
+        response: None,
+        bearer: false,
+        cookies: false,
+    };
 }
 
 /// Sonda usada pelo `#[action]`: `(&&Probe::<T>::NEW).schema_or_none()` dá o esquema de `T`
@@ -358,6 +369,7 @@ mod tests {
             status: "200",
             response: Some(|| Some(schema::reference("Product"))),
             bearer: true,
+            cookies: false,
         };
         let doc = doc(&[Operation {
             name: "api.v1.products.update",

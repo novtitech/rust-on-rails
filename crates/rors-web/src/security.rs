@@ -404,9 +404,68 @@ fn new_nonce() -> Option<std::sync::Arc<str>> {
     std::str::from_utf8(&hex).ok().map(std::sync::Arc::from)
 }
 
+/// `RORS-SEC-001`: actions que mudam estado, recebem a sessão por cookie (`Session` ou
+/// `CsrfField`) e ficam sob uma isenção de `[[security.csrf.skip]]`. Uma isenção é para quem
+/// não usa credencial ambiente (webhook assinado, API por token); com a sessão, ela abriria a
+/// action para CSRF. Com a proteção desligada, quem decide é o `RORS-SEC-003`.
+pub(crate) fn csrf_exemption_problems(
+    csrf: &rors_core::config::CsrfSection,
+    actions: &[&'static crate::action::ActionDef],
+) -> Vec<crate::action::RouteProblem> {
+    if !csrf.enabled {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for def in actions.iter().filter(|d| d.kind() == crate::action::ActionKind::Command && d.api.cookies) {
+        if let Some(skip) = csrf.skip.iter().find(|s| skip_covers(&s.path, def.path)) {
+            problems.push(crate::action::RouteProblem {
+                code: "RORS-SEC-001",
+                message: format!(
+                    "a action `{}` ({} {}) recebe a sessão por cookie e muda estado, mas `{}` está em \
+                     `[[security.csrf.skip]]` (\"{}\"): sem a proteção, outro site pode usá-la com o cookie \
+                     de quem está logado. Tire a sessão da action (use `BearerToken` ou a assinatura do \
+                     webhook) ou estreite a isenção para não cobrir este path",
+                    def.name,
+                    def.method.as_str(),
+                    def.path,
+                    skip.path,
+                    skip.reason,
+                ),
+            });
+        }
+    }
+    problems
+}
+
+/// Se a isenção `skip` (um path literal, que cobre os de baixo) vale para alguma requisição
+/// da rota `template`: cada segmento de `skip` é igual ao da rota ou cai num parâmetro dela.
+fn skip_covers(skip: &str, template: &str) -> bool {
+    let mut route = template.trim_matches('/').split('/');
+    for want in skip.trim_matches('/').split('/').filter(|s| !s.is_empty()) {
+        match route.next() {
+            Some(seg) if seg.starts_with("{*") => return true,
+            Some(seg) if seg == want || (seg.starts_with('{') && seg.ends_with('}')) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exemption_covers_routes_below_it_and_route_parameters() {
+        assert!(skip_covers("/webhooks", "/webhooks"));
+        assert!(skip_covers("/webhooks", "/webhooks/{provider}"));
+        assert!(skip_covers("/webhooks/", "/webhooks/stripe"));
+        assert!(skip_covers("/acme/orders", "/{tenant}/orders"));
+        assert!(skip_covers("/files/a/b", "/files/{*rest}"));
+        assert!(!skip_covers("/webhooks", "/webhooks-novos"));
+        assert!(!skip_covers("/webhooks/stripe", "/webhooks"));
+        assert!(!skip_covers("/conta", "/produtos/{id}"));
+    }
     use rors_core::config::CsrfSkip;
 
     impl Csrf {

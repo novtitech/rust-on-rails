@@ -104,3 +104,28 @@ fn boot_fails_when_the_tls_certificate_cannot_be_read() {
     let text = err.to_string();
     assert!(text.contains("RORS-TLS-001") && text.contains("server.tls.cert"), "{text}");
 }
+
+/// `[[security.csrf.skip]]` com um path e um motivo.
+fn skip(path: &str) -> toml::Value {
+    let mut entry = toml::Table::new();
+    entry.insert("path".into(), path.into());
+    entry.insert("reason".into(), "assinado por HMAC".into());
+    toml::Value::Array(vec![toml::Value::Table(entry)])
+}
+
+#[tokio::test]
+async fn an_exemption_over_an_action_that_reads_the_session_cookie_refuses_to_boot() {
+    // `POST /conta/tema` recebe `Session`: isentá-la de CSRF a deixaria aberta a outro site.
+    let err = hello::app().set("security.csrf.skip", skip("/conta")).build().unwrap_err().to_string();
+    assert!(err.contains("RORS-SEC-001"), "{err}");
+    assert!(err.contains("account.theme") && err.contains("POST /conta/tema"), "{err}");
+    assert!(err.contains("assinado por HMAC"), "o motivo da isenção aparece: {err}");
+    assert!(err.contains("está em `[[security.csrf.skip]]` (\"assinado por HMAC\")"), "{err}");
+    // Um parâmetro da rota também cai sob a isenção: `DELETE /products/{id}` recebe `Session`.
+    let err = hello::app().set("security.csrf.skip", skip("/products/7")).build().unwrap_err().to_string();
+    assert!(err.contains("RORS-SEC-001") && err.contains("products.delete"), "{err}");
+
+    // Sem a proteção ligada, quem decide é o `RORS-SEC-003`; isenção sem sessão sobe.
+    hello::app().set("security.csrf.skip", skip("/conta")).set("security.csrf.enabled", false).build().expect("sobe");
+    hello::app().set("security.csrf.skip", skip("/webhooks")).build().expect("sobe");
+}

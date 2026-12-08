@@ -1,5 +1,5 @@
 //! A [`Shape`](rors_contract::openapi::Shape) de uma action, lida da assinatura (ADR 0075):
-//! `Json<T>`/`Body<T>`, `Query<T>`, `Path<T>`, `BearerToken` e o tipo de retorno.
+//! `Json<T>`/`Body<T>`, `Query<T>`, `Path<T>`, `BearerToken`, a sessão e o tipo de retorno.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -11,6 +11,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
     let mut query = None;
     let mut path = None;
     let mut bearer = false;
+    let mut cookies = false;
     for input in &func.sig.inputs {
         let FnArg::Typed(arg) = input else { continue };
         let ty = &*arg.ty;
@@ -20,6 +21,10 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             Some(("Path", Some(inner))) => path = Some(inner),
             Some(("BearerToken", _)) => bearer = true,
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("BearerToken", _))) => bearer = true,
+            Some(("Session" | "CsrfField", _)) => cookies = true,
+            Some(("Option", Some(inner))) if matches!(last(inner), Some(("Session" | "CsrfField", _))) => {
+                cookies = true
+            }
             _ => {}
         }
     }
@@ -41,6 +46,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             status: #status,
             response: #response,
             bearer: #bearer,
+            cookies: #cookies,
         }
     }
 }
@@ -81,9 +87,10 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         _ => None,
     };
     // `Ident` não empresta `&str`; os nomes que importam são poucos e fixos.
-    let name = ["Json", "Body", "Query", "Path", "BearerToken", "Option", "Result", "StatusCode"]
-        .into_iter()
-        .find(|n| seg.ident == n)?;
+    let name =
+        ["Json", "Body", "Query", "Path", "BearerToken", "Session", "CsrfField", "Option", "Result", "StatusCode"]
+            .into_iter()
+            .find(|n| seg.ident == n)?;
     Some((name, inner))
 }
 
@@ -148,5 +155,13 @@ mod tests {
             out.contains("bearer : false") && out.contains("summary : :: core :: option :: Option :: None"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn the_session_and_the_csrf_field_are_cookie_credentials() {
+        assert!(shape_of("async fn f(session: Session) -> Page {}").contains("cookies : true"));
+        assert!(shape_of("async fn f(form: rors::CsrfField) -> Page {}").contains("cookies : true"));
+        assert!(shape_of("async fn f(s: Option<rors::Session>) -> Page {}").contains("cookies : true"));
+        assert!(shape_of("async fn f(t: BearerToken) -> Page {}").contains("cookies : false"));
     }
 }

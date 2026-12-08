@@ -327,6 +327,10 @@ impl AppBuilder {
             reserved.push(("GET", web.openapi_path.as_str()));
         }
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
+        let exposed = crate::security::csrf_exemption_problems(&security_cfg.csrf, table.actions());
+        if !exposed.is_empty() {
+            return Err(BootError::Routes(exposed));
+        }
         let openapi = if serve_openapi {
             crate::contracts::openapi_document(table.actions(), &config.framework().app.name).map_err(|e| {
                 BootError::Routes(vec![RouteProblem { code: "RORS-CONTRACT-001", message: e.to_string() }])
