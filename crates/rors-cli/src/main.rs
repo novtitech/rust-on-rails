@@ -258,6 +258,16 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Tokens de API pessoais na fatia `accounts` (exige `generate auth`): só o hash no banco,
+    /// vencimento e `Authorization: Bearer` nas APIs geradas
+    ApiTokens {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Job em segundo plano numa fatia: `#[derive(Job)]` e `Perform` em jobs.rs, teste e a fila, se faltar
     Job {
         /// Fatia existente, como `orders`
@@ -1093,13 +1103,19 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         GenerateCmd::Api { name, version, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::ApiOpts { record: &name, version: &version, crate_name: &krate };
-            let (plan, warning) = data::api_with_warning(&root, &opts)?;
+            let (plan, warnings) = data::api_with_warning(&root, &opts)?;
             let next = "rors verify (e escreva a policy em policies.rs antes de publicar)";
-            return cmd_data(&root, plan, Output { dry_run, json, next }, &[warning]);
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Auth { dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let data::AuthPlan { plan, warnings } = data::auth(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::ApiTokens { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::api_tokens(&root, &krate, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }

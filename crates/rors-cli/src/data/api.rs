@@ -24,7 +24,7 @@ pub struct ApiOpts<'a> {
 /// Aviso da CLI a cada `generate api`.
 pub const WARNING: &str = "as leituras da API são públicas, e as escritas usam a policy da fatia, que só libera em \
      development e test (build de depuração) até você escrever a regra; a lista é paginada por cursor \
-     (`?cursor=`/`?limit=`); autenticação por token e OpenAPI são planejados";
+     (`?cursor=`/`?limit=`); OpenAPI é planejado";
 
 /// Um campo de struct lido de `records.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +37,13 @@ struct RustField {
 
 /// Aviso da CLI a cada `generate api` de um Record com dono (ADR 0071).
 pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e ver, \
-     alterar ou apagar o de outro usuário dá `403`; a lista é paginada por cursor; autenticação por token e OpenAPI são \
-     planejados";
+     alterar ou apagar o de outro usuário dá `403`; a lista é paginada por cursor; OpenAPI é planejado";
+
+/// Complemento do aviso quando as actions têm login: se aceitam o token de API (ADR 0073).
+const WITH_TOKENS: &str =
+    "as actions com login também aceitam `Authorization: Bearer` (tokens de `rors generate api-tokens`)";
+const WITHOUT_TOKENS: &str =
+    "para aceitar `Authorization: Bearer` nas actions com login, rode `rors generate api-tokens` antes deste gerador";
 
 /// `generate api`: `api/<versão>/<tabela>.rs` com o Resource e as cinco actions, a policy da
 /// fatia (reaproveitada se já existir) e `tests/api_<versão>_<tabela>.rs`.
@@ -47,8 +52,9 @@ pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
     api_with_warning(root, opts).map(|(plan, _)| plan)
 }
 
-/// [`api`] e o aviso que a CLI mostra: [`WARNING`] ou, com dono, [`OWNER_WARNING`].
-pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, &'static str)> {
+/// [`api`] e os avisos que a CLI mostra: [`WARNING`] ou, com dono, [`OWNER_WARNING`], e se as
+/// actions com login aceitam o token de API.
+pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'static str>)> {
     require_database(root)?;
     check_version(opts.version)?;
     super::fields::check_record_name(opts.record)?;
@@ -97,25 +103,75 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, &'stat
     )?;
     let version_doc = format!("//! Versão `{}` da API.\n", opts.version);
     add_module(&mut plan, root, &format!("{dir}/{}/mod.rs", opts.version), &version_doc, &names.table)?;
-    let code = module(
-        &names,
-        opts.version,
-        &record_fields,
-        &imports,
-        &slice,
-        owned.as_ref().map_or(Writes::Policy(access), |o| Writes::Owned(&o.refs)),
-    );
+    let writes = owned.as_ref().map_or(Writes::Policy(access), |o| Writes::Owned(&o.refs));
+    let mut code = module(&names, opts.version, &record_fields, &imports, &slice, writes);
+    // Com os tokens de API (ADR 0073), quem faz login também entra por `Authorization: Bearer`.
+    let tokens = access != Access::Anyone
+        && plan.current(root, "src/features/accounts/mod.rs")?.is_some_and(|m| m.contains("current_api_user"));
+    if tokens {
+        code = with_api_tokens(&code);
+    }
     plan.create(root, &format!("{dir}/{}/{}.rs", opts.version, names.table), code)?;
     declare_modules(&mut plan, root, &slice, &["mod api;"])?;
     plan_policy(&mut plan, root, &names, ExistingPolicy::Reuse, access)?;
 
     let test_rel = format!("tests/api_{}_{}.rs", opts.version, names.table);
-    let test_code = match &owned {
+    let mut test_code = match &owned {
         Some(o) => super::owned::api_test(&names, opts.version, &o.fields, &o.refs, opts.crate_name),
         None => test(&names, opts, &body_fields, &form_fields, access),
     };
+    if tokens {
+        test_code.push_str(&token_test(&names, opts.version));
+    }
     plan.create(root, &test_rel, test_code)?;
-    Ok((plan, if owned.is_some() { OWNER_WARNING } else { WARNING }))
+    let mut warnings = vec![if owned.is_some() { OWNER_WARNING } else { WARNING }];
+    if access != Access::Anyone {
+        warnings.push(if tokens { WITH_TOKENS } else { WITHOUT_TOKENS });
+    }
+    Ok((plan, warnings))
+}
+
+/// As actions com login aceitam também o token de API: `current_api_user` no lugar do
+/// `current_user`, com o `Option<BearerToken>` ao lado da sessão.
+fn with_api_tokens(code: &str) -> String {
+    code.replace("use crate::features::accounts::current_user;", "use crate::features::accounts::current_api_user;")
+        .replace("current_user(&ctx, &session)", "current_api_user(&ctx, &session, token.as_ref())")
+        .replace("session: Session, ", "session: Session, token: Option<BearerToken>, ")
+        .replace("    session: Session,\n", "    session: Session,\n    token: Option<BearerToken>,\n")
+}
+
+/// O teste do token de API: sem login é `401`; com um token criado pela sessão, a action passa
+/// do login (e um id inexistente é `404`); um token inválido é `401`.
+fn token_test(names: &Names, version: &str) -> String {
+    let base = format!("/api/{version}/{}", names.path);
+    format!(
+        r#"
+/// `DELETE` só com o token, sem cookies.
+async fn delete_with_token(app: &TestApp, uri: &str, token: &str) -> StatusCode {{
+    let req = rors::axum::http::Request::builder()
+        .method("DELETE")
+        .uri(uri)
+        .header(rors::axum::http::header::AUTHORIZATION, format!("Bearer {{token}}"))
+        .body(rors::axum::body::Body::empty())
+        .expect("requisição válida");
+    app.request(req).await.status
+}}
+
+#[tokio::test]
+async fn the_{version}_api_of_{table}_accepts_an_api_token() {{
+    let app = app().await;
+    let client = app.client();
+    let account = json!({{ "email": "token@example.com", "password": "cavalo correto bateria grampo" }});
+    client.post_json("/registration", &account).await.assert_status(StatusCode::CREATED);
+    let created: Value = client.post_json("/api_tokens", &json!({{ "name": "teste" }})).await.json();
+    let token = created["token"].as_str().expect("token criado");
+    app.delete("{base}/999").await.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(delete_with_token(&app, "{base}/999", token).await, StatusCode::NOT_FOUND);
+    assert_eq!(delete_with_token(&app, "{base}/999", "rors_invalido").await, StatusCode::UNAUTHORIZED);
+}}
+"#,
+        table = names.table,
+    )
 }
 
 /// `v1`, `v2`… até `v999`, sem zero à esquerda: vira parte do caminho e do nome do módulo.

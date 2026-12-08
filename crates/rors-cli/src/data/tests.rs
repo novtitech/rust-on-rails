@@ -839,6 +839,34 @@ fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
 }
 
 #[test]
+fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(api_tokens(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = api_tokens(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(module.contains("mod api_tokens;") && module.contains("pub use api_tokens::current_api_user;"), "{module}");
+    let code = read(root, "src/features/accounts/api_tokens.rs");
+    assert!(code.contains("pub async fn current_api_user(ctx: &Ctx, session: &Session, token: Option<&BearerToken>)"));
+    assert!(code.contains("#[serde(skip)]\n    pub token_hash: String,"), "o hash nunca sai nas respostas");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_api_tokens.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_api_tokens");
+    assert!(migration.contains("t.string(\"token_hash\").unique();"), "{migration}");
+    assert!(migration.contains("on_delete(OnDelete::Cascade)"), "{migration}");
+    assert!(read(root, "tests/api_tokens.rs").contains("TestApp::new(loja::app())"));
+    assert!(warnings.iter().any(|w| w.contains("Authorization: Bearer")), "{warnings:?}");
+
+    assert!(err(api_tokens(root, "loja", NOW + 2)).contains("já tem `mod api_tokens;`"));
+}
+
+#[test]
 fn auth_never_overwrites_and_keeps_existing_config() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
@@ -1443,6 +1471,29 @@ fn with_accounts_the_scaffold_and_the_api_require_a_login_and_pass_the_user_to_t
 }
 
 #[test]
+fn with_api_tokens_the_generated_api_also_accepts_a_bearer_token() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    api_tokens(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW + 2).unwrap().apply(root, false).unwrap();
+    let (plan, warnings) = api_with_warning(root, &api_opts("Product", "v1")).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("também aceitam `Authorization: Bearer`")), "{warnings:?}");
+    plan.apply(root, false).unwrap();
+
+    let v1 = read(root, "src/features/products/api/v1/products.rs");
+    assert!(v1.contains("use crate::features::accounts::current_api_user;") && !v1.contains("current_user;"), "{v1}");
+    let guard = "let user = current_api_user(&ctx, &session, token.as_ref()).await?;";
+    assert_eq!(v1.matches(guard).count(), 3, "{v1}");
+    assert_eq!(v1.matches("token: Option<BearerToken>").count(), 3, "{v1}");
+    // As páginas continuam só com a sessão.
+    let actions = read(root, "src/features/products/actions.rs");
+    assert!(!actions.contains("BearerToken"), "{actions}");
+    let test = read(root, "tests/api_v1_products.rs");
+    assert!(test.contains("async fn the_v1_api_of_products_accepts_an_api_token()"), "{test}");
+}
+
+#[test]
 fn the_api_follows_a_policy_written_before_the_login_existed() {
     let tmp = fullstack();
     let root = tmp.path();
@@ -1577,8 +1628,9 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
 
     // A API do Record com dono segue as mesmas regras: login, lista do usuário, policy com o
     // registro e o dono vindo da sessão (`<Record>Input` de `actions.rs`).
-    let (plan, warning) = api_with_warning(root, &api_opts("Note", "v1")).unwrap();
-    assert_eq!(warning, super::api::OWNER_WARNING);
+    let (plan, warnings) = api_with_warning(root, &api_opts("Note", "v1")).unwrap();
+    assert_eq!(warnings.first(), Some(&super::api::OWNER_WARNING));
+    assert!(warnings.iter().any(|w| w.contains("rode `rors generate api-tokens` antes")), "{warnings:?}");
     plan.apply(root, false).unwrap();
     let module = read(root, "src/features/notes/api/v1/notes.rs");
     assert!(module.contains("use crate::features::notes::actions::NoteInput;"), "{module}");

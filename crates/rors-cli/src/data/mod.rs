@@ -4,6 +4,7 @@
 //! conflitos antes; só então [`Plan::apply`] escreve. Um erro não deixa o projeto pela metade.
 
 mod api;
+mod api_tokens;
 mod auth;
 mod factory;
 mod fields;
@@ -25,6 +26,7 @@ use heck::{ToKebabCase, ToSnakeCase};
 #[cfg(test)]
 pub use api::api;
 pub use api::{ApiOpts, api_with_warning};
+pub use api_tokens::api_tokens;
 pub use auth::{AuthPlan, auth};
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,

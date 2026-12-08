@@ -236,14 +236,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, sem `name`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth` e `api_tokens`, sem `name`; `api_tokens` exige `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "api", "auth", "mailer", "job"] },
+                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "mailer", "job"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -633,6 +633,14 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             warnings = auth.warnings;
             auth.plan
         }
+        "api_tokens" => {
+            if args.optional_str("name")?.is_some() || !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`api_tokens` não aceita `name`, `fields` nem `slice`"));
+            }
+            let tokens = data::api_tokens(root, &generate::crate_name(root)?, now)?;
+            warnings = tokens.warnings;
+            tokens.plan
+        }
         "migration" => {
             let migration = data::migration(root, args.required_str("name")?, &fields, now)?;
             warnings = migration.warnings;
@@ -671,8 +679,8 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             let version = args.optional_str("version")?.unwrap_or("v1");
             let krate = generate::crate_name(root)?;
             let opts = data::ApiOpts { record: args.required_str("name")?, version, crate_name: &krate };
-            let (plan, warning) = data::api_with_warning(root, &opts)?;
-            warnings.push(warning.to_owned());
+            let (plan, api_warnings) = data::api_with_warning(root, &opts)?;
+            warnings.extend(api_warnings.into_iter().map(str::to_owned));
             plan
         }
         "model" | "resource" | "scaffold" => {
@@ -701,7 +709,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, mailer ou job"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, mailer ou job"
             )));
         }
     };
@@ -1154,6 +1162,9 @@ mod tests {
         assert!(config["content"].is_null(), "a simulação não devolve a configuração: {config}");
         let err = call(&read, "generate", &json!({ "kind": "auth", "name": "User" })).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008");
+        // Os tokens de API exigem a fatia `accounts`.
+        let err = call(&read, "generate", &json!({ "kind": "api_tokens" })).unwrap_err();
+        assert!(err.message.contains("rors generate auth"), "{}", err.message);
 
         // Um link simbólico na configuração não é seguido (leitura fora do projeto).
         #[cfg(unix)]
