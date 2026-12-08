@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `join_load(..).with(..)` ([ADR 0116](docs/decisoes/0116-join-load-com-with.md)): o join e as associações do `with` para os mesmos Records, com `loaded()` em `(alvo do join, carregado)`.
 - `join_load` para `has_one` ([ADR 0115](docs/decisoes/0115-join-load-has-one.md)): `Author::query().join_load(authors::latest_post)` traz a primeira linha associada, na ordem e no escopo da associação, no mesmo `SELECT`. O `JoinQuery` passa a ser `JoinQuery<R, A>`, com a trait `JoinLoad`.
 - `rors server --no-worker` ([ADR 0114](docs/decisoes/0114-rors-server-no-worker.md)): desliga o worker de jobs embutido (`jobs.worker_in_server`) nesta execução, também com `--no-watch`.
 - `RORS-SEC-001` ([ADR 0113](docs/decisoes/0113-isencao-de-csrf-com-sessao.md)): a aplicação não sobe quando `[[security.csrf.skip]]` cobre uma action que muda estado e recebe `Session` ou `CsrfField`. **Incompatível** para quem tinha essa combinação: estreite a isenção ou tire a sessão da action.
