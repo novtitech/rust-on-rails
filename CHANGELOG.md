@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Record::upsert(changeset).on_conflict(col).save(&db)` ([ADR 0088](docs/decisoes/0088-upsert.md)): inclui ou altera pela chave única num só `INSERT … ON CONFLICT … DO UPDATE`, com o changeset validado, `.update(..)` opcional, chaves compostas em tupla e `RORS-DB-030` para uso errado.
 - `QueryOf::batches(n)` ([ADR 0087](docs/decisoes/0087-lotes.md)): `while let Some(lote) = lotes.next(&db).await? { … }` percorre a consulta em lotes de até `n` linhas pelo `id`, sem `OFFSET`, com `&db` ou `&mut tx`.
 - Agregações no query builder ([ADR 0086](docs/decisoes/0086-agregacoes-simples.md)): `sum` (`i64` ou `f64`), `avg` (`f64`), `min` e `max` (no tipo da coluna), com os filtros da consulta e `None` sem linhas; as traits seladas `Numeric` e `Ordered` conferem a coluna na compilação.
 - `QueryOf::update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` ([ADR 0085](docs/decisoes/0085-update-all.md)): alteração em massa num só `UPDATE`, com atribuições tipadas e contadores somados no banco; sem filtro é recusado (`RORS-DB-028`, use `update_all_rows`), e atribuições vazias, repetidas ou no `id` dão `RORS-DB-029`.
@@ -426,6 +427,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- O `#[derive(Record)]` gera o método `upsert` ([ADR 0088](docs/decisoes/0088-upsert.md)). Um Record com um método próprio chamado `upsert` deixa de compilar (nome duplicado): renomeie o método.
 - `ActionDef` ganhou o campo `api` e `WebSection` os campos `openapi_path` e `openapi_public` ([ADR 0075](docs/decisoes/0075-documento-openapi.md)). Um app com actions em `/api` passa a ter a rota reservada `GET /api/openapi.json` em `development` e `test`: uma action no mesmo caminho conflita no boot; mude `web.openapi_path` (ou deixe vazio para desligar).
 - `rors_contract::Contract` ganhou o método obrigatório `schema()` e `ContractDef` ganhou o campo `schema` ([ADR 0074](docs/decisoes/0074-json-schema-dos-contratos.md)). Quem usa `#[derive(Contract)]` não muda nada; quem implementa `Contract` ou monta `ContractDef` à mão acrescenta os dois (um `TsType` à mão continua compilando, com esquema `{}`).
 - Nova rota reservada `GET /ready`: uma action no mesmo caminho conflita no boot; mude `web.ready_path`. `WebSection` ganhou `ready_path` e `ready_timeout`.

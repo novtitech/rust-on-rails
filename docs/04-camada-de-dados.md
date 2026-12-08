@@ -256,6 +256,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
 | Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
 | Paginação por cursor | `.cursor_page(after, tamanho)` → `CursorPage<T>`: `{"items", "limit", "next_cursor"}`, na ordem do `id`, sem total nem `OFFSET` ([ADR 0072](decisoes/0072-paginacao-por-cursor.md)); cursor inválido é `422` (`RORS-DB-026`), e uma consulta com `order` é recusada (`RORS-DB-027`) |
+| Upsert | `Record::upsert(changeset).on_conflict(col ou (a, b)).save(&db)`, com `.update(col ou (a, b))` opcional: `INSERT … ON CONFLICT … DO UPDATE` num só comando, com o changeset validado; `RORS-DB-030` para chave ausente ou fora do changeset ([ADR 0088](decisoes/0088-upsert.md)) |
 | Lotes | `.batches(tamanho)` → `Batches<T>`; `while let Some(lote) = lotes.next(&db).await? { … }` percorre na ordem do `id`, sem `OFFSET`, até `tamanho` linhas por consulta (entre 1 e 1000); ordem e limite da consulta não contam ([ADR 0087](decisoes/0087-lotes.md)) |
 | Busca única | `Record::find_by(expr, &db)` → o Record ou `404` (`RORS-DB-012`); `query().filter(..).first(..)` para `Option` |
 
@@ -265,6 +266,13 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 - **Mesmo comportamento nos dois bancos:** `contains` e `starts_with` diferenciam maiúsculas no SQLite e no PostgreSQL. `icontains` compara em minúsculas; no SQLite, só para letras ASCII. Essas buscas não usam índice. No SQLite, `Timestamp` e o `DEFAULT` de `t.timestamps()` são gravados com largura fixa, para comparar em ordem cronológica.
 - **Módulo de colunas:** o nome é o da tabela. Para dois Records da mesma tabela no mesmo módulo, use `#[record(columns = "outro_nome")]`. Os tipos dos campos são resolvidos com `use super::*`, então escreva-os importados ou com caminho absoluto.
 - **Duas consultas no `paginate`:** total e página. Numa transação (`&mut tx`), os dois ficam consistentes.
+- **Upsert:** a chave de `on_conflict` precisa ser um índice único (ou a chave primária) com todas as colunas gravadas pelo changeset; sem índice, o banco recusa (`RORS-DB-003`). Na alteração, mudam os campos do changeset fora da chave (ou só os de `.update(..)`) e o `updated_at`; o `created_at` fica. Outra coluna única violada é `422`, como no `create`.
+
+```rust
+// crates/rors/tests/records.rs
+let second = Author::upsert(again).on_conflict(authors::email).save(&db).await.unwrap();
+let p1 = Post::upsert(post()).on_conflict((posts::author_id, posts::title)).save(&db).await.unwrap();
+```
 - **Agregações tipadas:** `sum` e `avg` só existem em colunas numéricas (trait `Numeric`); `min` e `max` em números, texto, `Timestamp`, `Date` e `Id<T>` (trait `Ordered`), não em `bool` nem bytes. A soma de inteiros vira `i64` nos dois bancos (`CAST(SUM(..) AS BIGINT)`); no PostgreSQL, uma soma acima de `i64` é erro (`RORS-DB-003`), não um valor truncado.
 - **`update_all` não passa pelo changeset:** sem validações, sem `prepare` e sem tocar `updated_at` (inclua `col.set(Timestamp::now())` se quiser). `set` recebe o tipo da coluna (numa `Option<T>`, `None` grava `NULL`); `increment` e `decrement` só existem em colunas numéricas e somam no próprio SQL (`"views" = "views" + ?`), então incrementos concorrentes não se perdem. Uma restrição violada é `409` (`RORS-DB-013`/`014`), e nada muda.
 
@@ -280,7 +288,7 @@ let changed = Author::query()
     .unwrap();
 ```
 
-Ainda não disponível: joins, projeções em tupla (`select`), `group_by`, `count(col)` e `count_distinct`, upsert, cursor por outra coluna que não o `id`, `stream` e `explain`.
+Ainda não disponível: joins, projeções em tupla (`select`), `group_by`, `count(col)` e `count_distinct`, inclusão em massa, cursor por outra coluna que não o `id`, `stream` e `explain`.
 
 ### Design completo (planejado)
 
@@ -364,7 +372,7 @@ let rows: Vec<CategoryStats> = sql!(
 | Streaming | `.stream(&db)` → `impl Stream<Item = Result<Product>>` | cursor do servidor, memória constante |
 | Lotes | `.batches(1000)` e `lotes.next(&db)` (existe: §4.4, [ADR 0087](decisoes/0087-lotes.md)) | iteração por chave primária |
 | Insert em massa | `Product::insert_all(forms, &tx)` | `INSERT … VALUES (…),(…)` em chunks por limite de binds |
-| Upsert | `Product::upsert(form).on_conflict(products::slug).update([products::price])` | `ON CONFLICT … DO UPDATE` / `MERGE` |
+| Upsert | `Product::upsert(form).on_conflict(products::slug).update(products::price).save(&db)` (existe: §4.4, [ADR 0088](decisoes/0088-upsert.md)) | `ON CONFLICT … DO UPDATE` |
 | Update em massa | `Product::query().filter(…).update_all([products::published.set(false)], &tx)` (existe: §4.4, [ADR 0085](decisoes/0085-update-all.md)) | `UPDATE … WHERE …` (validações não rodam) |
 | Explain | `.explain(&db)` (dev) | `EXPLAIN ANALYZE` mostrado no painel `/_rors` |
 
@@ -660,6 +668,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-027` | `cursor_page` numa consulta com `order` (a ordem do cursor é a do `id`) |
 | `RORS-DB-028` | `update_all` numa consulta sem filtro (use `update_all_rows` para a tabela inteira) |
 | `RORS-DB-029` | `update_all` sem atribuições, com a mesma coluna duas vezes ou atribuindo o `id` |
+| `RORS-DB-030` | `upsert` sem `on_conflict`, com chave fora do changeset, ou `update` com coluna da chave ou fora do changeset |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
