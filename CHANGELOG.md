@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors test` (e o `test_run` do MCP) confere as fronteiras entre fatias na etapa `boundaries`, sem compilar, quando existe `src/features`; a violação segue `architecture.enforce_boundaries`.
 - Etapa `i18n` no `rors verify`, com `config/locales`: `.ftl` inválido (`RORS-I18N-002`) e chave ausente em algum idioma (`RORS-I18N-006`) são aviso localmente e falha no CI; chave sem uso (`RORS-I18N-007`) é sempre aviso. `[verify] skip` também a desliga.
 - `rors build` avisa sobre cada proteção desligada em `[security.allow_insecure]` que vale fora de `development` e `test`, com o motivo, e a lista vem em `insecure` no `--json`.
 - Zonas protegidas: com `[ai.protected]`, mudar `[security.allow_insecure]` ou `[[security.csrf.skip]]` num `config/*.toml` exige `Approved-By:` na etapa `protected` do `rors verify` (`RORS-AI-001`), mesmo fora de `paths`.

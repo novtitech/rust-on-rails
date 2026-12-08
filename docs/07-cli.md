@@ -57,7 +57,7 @@ rors
 ├── server (s)                     ambiente de desenvolvimento completo (recompila ao salvar sem fechar a porta: M6.15)
 ├── console (c)                    REPL com a app carregada (experimental)
 ├── routes                         lista as rotas (filtro: -g products)
-├── test                           Rust + TS + policies + boundaries (hoje: Rust e `npm test`, por fatia, com watch: M6.16)
+├── test                           Rust + TS + policies + boundaries (hoje: Rust, `npm test` e boundaries, por fatia, com watch: M6.16)
 ├── check                          tipos, rotas, sql, i18n, boundaries, authz, crypto, security, config, flags
 ├── verify [--json] [--all]        definição de pronto: fmt + lint + check + testes impactados + TS + migrations + IA
 ├── fix                            aplica correções automáticas dos diagnósticos (hoje: `fmt` e `clippy --fix`)
@@ -326,7 +326,9 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 > - Com `RORS__DATABASE__URL` no ambiente, o `rors test` avisa antes de rodar, e a etapa `test` do `rors verify` vira `warning` (ou `failed`, com o aviso). A variável vale em todos os ambientes, então os testes trocam o banco isolado de `config/test.toml` pelo dela ([ADR 0066](decisoes/0066-e-commerce-de-referencia.md), lacuna 5).
 > - `--impact[=ref]` roda só os testes afetados pelo que mudou desde `ref` (`HEAD` por padrão), pelas regras do [`rors impact`](#rors-impact) ([ADR 0083](decisoes/0083-rors-impact.md)): os unitários e de integração das fatias afetadas, os testes de integração alterados e o `npm test` se `web/` mudou; um arquivo compartilhado roda tudo.
 >
-> Policies, boundaries e `--mem-profile` são planejados.
+> - Com `src/features`, a etapa `boundaries` confere as fronteiras entre fatias sem compilar, como o [`rors check boundaries`](#rors-check-boundaries), depois dos testes. Violação segue `architecture.enforce_boundaries`: falha com `true`, aviso com `false` e, sem a chave, aviso localmente e falha no CI (`CI` definida). O `rors new` grava `true`. O `test_run` do MCP traz a mesma etapa; a etapa `test` do `rors verify` não, porque o `verify` tem a própria etapa `boundaries`.
+>
+> Policies e `--mem-profile` são planejados.
 
 ```text
 $ rors test --slice accounts
