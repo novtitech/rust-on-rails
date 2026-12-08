@@ -129,6 +129,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 |-----------|--------|
 | `Ctx` | Acesso a db, cache, config, serviços (ports) |
 | `Path<T>`, `Query<T>`, `Form<T>`, `Json<T>`, `Multipart<T>` | Entrada desserializada **e validada** |
+| `Body<T>` | Corpo JSON lido, mas só interpretado em `body.parse()?`, depois do `authorize!`: quem não tem permissão recebe `403`, e não `422` com os campos ([ADR 0070](decisoes/0070-body-depois-da-autorizacao.md)) |
 | `Current<User>`, `Current<Tenant>`, `MaybeCurrent<User>` | Identidade resolvida pelo middleware |
 | `Load<Product>` | Record carregado pelo path, já com o escopo da policy aplicado |
 | `Locale`, `Headers`, `Cookies`, `ClientIp`, `IdempotencyKey` | Contexto da requisição |

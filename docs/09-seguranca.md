@@ -192,6 +192,7 @@ Passkeys (WebAuthn) como método preferencial, MFA TOTP com códigos de recupera
 > **Estado (M5.4, [ADR 0025](decisoes/0025-policies-e-check-authz.md)):** existem as policies simples e a checagem:
 > - uma policy é uma função que devolve `rors::policy::Decision` (`Decision::from(ok).with_reason("owner_only")`, com o motivo como código fixo) ou `bool`;
 > - a instrução `authorize!(policy::update(&user, &post))?;` no corpo da action, antes de qualquer efeito: negado é `403` com `RORS-SEC-021` e mensagem genérica, e o motivo vai para o log (alvo `rors.policy`, campos `policy`, `decision` e `reason`);
+> - com corpo JSON, `body: Body<Form>` e `let form = body.parse()?;` depois do `authorize!`: o `403` vem antes do `422`, e quem não pode alterar não descobre o formato do corpo pelos erros ([ADR 0070](decisoes/0070-body-depois-da-autorizacao.md)); o `scaffold` e a `api` geram assim;
 > - `#[action(POST "/session", skip_authz = "login")]` declara, com o motivo, uma action que não decide acesso a dados de terceiros;
 > - `rors check authz [--json]` (e `check authz` no binário da aplicação) lista as actions de comando sem a instrução `authorize!(..)?;` nem `skip_authz`, e falha com `RORS-SEC-020`; também lista as `skip_authz` com o motivo, para revisão. Outro uso de `authorize!` no corpo da action (sem `?`, em closure, descartado) é erro de compilação. No `rors verify` isso é aviso, e falha no CI (`CI` definida). Leituras (`GET`) e rotas de `.routes(..)` não são conferidas.
 >
