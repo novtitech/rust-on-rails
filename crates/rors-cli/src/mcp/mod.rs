@@ -982,6 +982,17 @@ mod tests {
     }
 
     #[test]
+    fn jobs_status_checks_its_arguments_before_running_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Server::without_audit(Some(dir.path().to_path_buf()), Profile::Read);
+        let r = rpc(
+            &mut s,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "jobs_status", "arguments": { "failed": "sim" } } }),
+        );
+        assert!(r.to_string().contains("`failed` precisa ser true ou false"), "{r}");
+    }
+
+    #[test]
     fn disabled_tools_leave_the_list_and_are_denied_with_audit() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Server::new(Some(dir.path().to_path_buf()), Profile::Develop, true).with_disabled(vec!["explain"]);
