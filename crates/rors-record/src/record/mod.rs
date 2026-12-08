@@ -54,7 +54,7 @@ pub use query::{Assign, Batches, CursorPage, Expr, Numeric, Operand, Order, Orde
 #[doc(hidden)]
 pub use raw::{BindTo, bind, param, types};
 pub use raw::{FromRow, Sql, ToParam};
-pub use select::{Projection, Selected};
+pub use select::{Aggregate, Item, Projection, Selected, avg, count_star, max, min, sum};
 pub use upsert::{Columns, Upsert};
 pub use value::{DbEnum, FieldType, Param, Row, enum_field};
 

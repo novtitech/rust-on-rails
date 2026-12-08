@@ -123,6 +123,10 @@ pub enum DbError {
     )]
     UnfilteredUpdate { table: &'static str },
 
+    /// Projeção agrupada com coluna solta fora do `group_by` (ADR 0091).
+    #[error("[RORS-DB-031] consulta agrupada em `{table}`: {problem}")]
+    InvalidGrouping { table: &'static str, problem: String },
+
     /// `upsert` sem chave, ou com coluna da chave ou de `update` fora do changeset (ADR 0088).
     #[error("[RORS-DB-030] `upsert` em `{table}`: {problem}")]
     InvalidUpsert { table: &'static str, problem: String },

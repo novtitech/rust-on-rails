@@ -760,24 +760,49 @@ impl<R: Record> QueryOf<R> {
 
     fn select_sql(&self, dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
-        self.select_list_sql(dialect, &columns.join(", "), limit, offset)
+        self.select_list_sql(dialect, &columns.join(", "), None, limit, offset)
     }
 
     /// `SELECT <list> FROM …` com os filtros, a ordem e os limites da consulta.
-    fn select_list_sql(&self, dialect: Dialect, list: &str, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
+    /// Com `grouped` (uma projeção com agregação, ADR 0091), acrescenta o `GROUP BY` e não
+    /// desempata pelo `id`, que não está no grupo: a ordem termina nas colunas do grupo.
+    fn select_list_sql(
+        &self,
+        dialect: Dialect,
+        list: &str,
+        grouped: Option<&[&'static str]>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> SqlBuf {
         let mut out = SqlBuf::new(dialect);
         out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
         out.filter(self.filter.as_ref().map(|e| &e.node));
-        out.push(" ORDER BY ");
-        for (column, direction) in &self.order {
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        match grouped {
+            None => order.push(("id", Direction::Asc)),
+            Some(group) => {
+                if !group.is_empty() {
+                    let columns: Vec<String> = group.iter().map(|c| sql::quote(c)).collect();
+                    out.push(&format!(" GROUP BY {}", columns.join(", ")));
+                }
+                for column in group {
+                    if !order.iter().any(|(c, _)| c == column) {
+                        order.push((column, Direction::Asc));
+                    }
+                }
+            }
+        }
+        for (i, (column, direction)) in order.iter().enumerate() {
+            out.push(if i == 0 { " ORDER BY " } else { ", " });
             out.column(column);
-            // Mesma posição do NULL nos dois dialetos (o padrão do PostgreSQL).
+            // Mesma posição do NULL nos dois dialetos (o padrão do PostgreSQL); o `id` nunca é
+            // `NULL`, e o desempate fica só `ASC`.
             out.push(match direction {
-                Direction::Asc => " ASC NULLS LAST, ",
-                Direction::Desc => " DESC NULLS FIRST, ",
+                Direction::Asc if *column == "id" => " ASC",
+                Direction::Asc => " ASC NULLS LAST",
+                Direction::Desc => " DESC NULLS FIRST",
             });
         }
-        out.push("\"id\" ASC");
         // Números do próprio framework (`u32`/`u64`), não texto externo: seguros no SQL.
         match (limit, offset) {
             (Some(limit), Some(offset)) => out.push(&format!(" LIMIT {limit} OFFSET {offset}")),
@@ -889,13 +914,13 @@ impl<R: Record> QueryOf<R> {
     pub(crate) async fn fetch_projection(
         &self,
         conn: Conn<'_>,
-        columns: &[&'static str],
+        expressions: &[String],
+        grouped: Option<&[&'static str]>,
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<crate::record::Row>, DbError> {
-        let list: Vec<String> =
-            columns.iter().enumerate().map(|(i, c)| format!("{} AS \"p{i}\"", sql::quote(c))).collect();
-        let query = self.select_list_sql(conn.dialect(), &list.join(", "), limit, offset);
+        let list: Vec<String> = expressions.iter().enumerate().map(|(i, e)| format!("{e} AS \"p{i}\"")).collect();
+        let query = self.select_list_sql(conn.dialect(), &list.join(", "), grouped, limit, offset);
         query.check::<R>()?;
         conn.fetch_all(query.text, query.params)
             .await
@@ -973,6 +998,11 @@ impl<R: Record> QueryOf<R> {
             .await
             .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
         Ok(row.is_some())
+    }
+
+    /// As colunas da ordem pedida.
+    pub(crate) fn order_columns(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.order.iter().map(|(c, _)| *c)
     }
 
     pub(crate) fn limits(&self) -> (Option<u32>, Option<u64>) {

@@ -1396,6 +1396,62 @@ async fn select_returns_only_the_typed_columns() {
 }
 
 #[tokio::test]
+async fn group_by_aggregates_each_group_with_the_same_rules_in_both_databases() {
+    use rors::record::{avg, count_star, max, min, sum};
+    both("group_by", |db| async move {
+        let all = people(&db).await;
+        for (author, n) in [(&all[0], 3), (&all[2], 1)] {
+            for i in 0..n {
+                Post::create(NewPost { author_id: author.id, title: format!("{} {i}", author.name) }, &db)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        // uma linha por grupo, na ordem do grupo
+        let per_author: Vec<(AuthorId, i64)> =
+            Post::query().select((posts::author_id, count_star())).group_by(posts::author_id).all(&db).await.unwrap();
+        assert_eq!(per_author, [(all[0].id, 3), (all[2].id, 1)]);
+
+        // várias agregações, filtro, ordem pela coluna do grupo e `first`
+        let by_active: Vec<(bool, i64, Option<i64>, Option<f64>)> = Author::query()
+            .order(authors::active.desc())
+            .select((authors::active, count_star(), sum(authors::age), avg(authors::score)))
+            .group_by(authors::active)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(by_active, [(true, 2, Some(54), Some(6.25)), (false, 2, Some(40), Some(5.0))]);
+        let top = Author::query()
+            .filter(authors::active.eq(true))
+            .select((authors::active, max(authors::name)))
+            .group_by(authors::active)
+            .first(&db)
+            .await
+            .unwrap();
+        assert_eq!(top, Some((true, Some("Caio Souza".to_owned()))));
+
+        // só agregações, sem grupo: uma linha
+        let totals: Vec<(i64, Option<i32>)> =
+            Author::query().select((count_star(), min(authors::age))).all(&db).await.unwrap();
+        assert_eq!(totals, [(4, Some(20))]);
+
+        // coluna solta fora do grupo, ou ordem fora do grupo: recusado antes do banco
+        let err = Author::query().select((authors::name, count_star())).all(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("`name`"), "{err}");
+        let err = Author::query()
+            .order(authors::name.asc())
+            .select((authors::active, count_star()))
+            .group_by(authors::active)
+            .all(&db)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("ordem"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();
