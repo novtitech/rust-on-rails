@@ -183,6 +183,27 @@ pub struct Ticket {
     pub previous: Option<TicketState>,
 }
 
+#[rors::record::scopes]
+impl Ticket {
+    /// Os que estão no estado `state`.
+    pub fn in_state(q: QueryOf<Self>, state: TicketState) -> QueryOf<Self> {
+        q.filter(tickets::state.eq(state))
+    }
+
+    pub fn never_reopened(q: QueryOf<Self>) -> QueryOf<Self> {
+        q.filter(tickets::previous.is_null())
+    }
+
+    pub fn newest_first(q: QueryOf<Self>) -> QueryOf<Self> {
+        q.order(tickets::id.desc())
+    }
+
+    /// Fica como está: não recebe `QueryOf<Self>`.
+    pub fn label(&self) -> &'static str {
+        rors::record::DbEnum::as_str(&self.state)
+    }
+}
+
 #[derive(Changeset, Debug, Deserialize)]
 #[changeset(for = Ticket)]
 #[serde(deny_unknown_fields)]
@@ -513,6 +534,25 @@ async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
         }
         let err = Ticket::find(a.id, &db).await.unwrap_err().to_string();
         assert!(err.starts_with("[RORS-DB-003]") && err.contains("tickets.state"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn scopes_chain_as_methods_of_the_query() {
+    both("scopes", |db| async move {
+        let open = Ticket::create(NewTicket { state: TicketState::Open, previous: None }, &db).await.unwrap();
+        let reopened = Ticket::create(NewTicket { state: TicketState::Open, previous: Some(TicketState::Closed) }, &db)
+            .await
+            .unwrap();
+        let closed = Ticket::create(NewTicket { state: TicketState::Closed, previous: None }, &db).await.unwrap();
+        let found = Ticket::query().in_state(TicketState::Open).never_reopened().all(&db).await.unwrap();
+        assert_eq!(found, std::slice::from_ref(&open));
+        let newest = Ticket::query().never_reopened().newest_first().all(&db).await.unwrap();
+        assert_eq!(newest, [closed.clone(), open.clone()]);
+        // A função continua chamável como antes, e o resto do `impl` não muda.
+        assert_eq!(Ticket::in_state(Ticket::query(), TicketState::Open).count(&db).await.unwrap(), 2);
+        assert_eq!((reopened.label(), closed.label()), ("open", "closed"));
     })
     .await;
 }

@@ -184,7 +184,7 @@ pub mod record {
         DatabaseAdmin, LintSeverity, MigrationInfo, MigrationLint, MigrationState, RecordAssociation, RecordColumn,
         RecordInfo, RecordQuery,
     };
-    pub use rors_macros::{Changeset, DbEnum, Record, Row};
+    pub use rors_macros::{Changeset, DbEnum, Record, Row, scopes};
     pub use rors_record::{
         BelongsTo, Changeset, Column, ColumnDef, ColumnType, CtxDbExt, CursorPage, Date, Db, DbEnum, DbError,
         DefaultValue, Dialect, Executor, Expr, FieldType, FromRow, HasMany, HasOne, Id, Lint, Load, MAX_PAGE_SIZE,
@@ -381,7 +381,7 @@ pub mod prelude {
         migration,
         record::{
             Changeset, CtxDbExt as _, CursorPage, DatabaseExt as _, DbEnum, Id, Migration, Paginated, QueryOf, Record,
-            Row, Timestamp,
+            Row, Timestamp, scopes,
         },
         sql,
     };

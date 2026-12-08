@@ -11,6 +11,7 @@ mod job;
 mod mail;
 mod record;
 mod schema;
+mod scopes;
 mod sql;
 
 use proc_macro::TokenStream;
@@ -436,6 +437,34 @@ pub fn derive_changeset(input: TokenStream) -> TokenStream {
 pub fn derive_row(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     record::expand_row(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Escopos encadeáveis (docs/04 §4.3, ADR 0079): num `impl` do Record, cada função que recebe
+/// `QueryOf<Self>` e devolve `QueryOf<Self>` vira também um método de `QueryOf<Record>`, pela
+/// trait `<Record>Scopes` gerada ao lado. As demais funções do `impl` ficam como estão.
+///
+/// ```ignore
+/// #[scopes]
+/// impl Product {
+///     pub fn published(q: QueryOf<Self>) -> QueryOf<Self> {
+///         q.filter(products::published.eq(true))
+///     }
+///     pub fn search(q: QueryOf<Self>, term: &str) -> QueryOf<Self> {
+///         q.filter(products::name.icontains(term))
+///     }
+/// }
+///
+/// // Em outro módulo, importe a trait: `use crate::features::catalog::ProductScopes;`
+/// let found = Product::query().published().search("tênis").all(&db).await?;
+/// ```
+#[proc_macro_attribute]
+pub fn scopes(args: TokenStream, item: TokenStream) -> TokenStream {
+    if !args.is_empty() {
+        let args = proc_macro2::TokenStream::from(args);
+        return syn::Error::new_spanned(args, "`#[scopes]` não recebe argumentos").into_compile_error().into();
+    }
+    let item = parse_macro_input!(item as syn::ItemImpl);
+    scopes::expand(&item).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Enum sem dados gravado como texto numa coluna `string` (ADR 0076): cada variante vira o seu
