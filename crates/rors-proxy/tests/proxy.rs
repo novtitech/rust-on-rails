@@ -227,8 +227,15 @@ async fn forwarding_headers_come_from_the_proxy_not_the_client() {
 #[tokio::test]
 async fn a_dead_upstream_is_a_502_and_bad_requests_are_refused() {
     let dir = private_dir();
-    // Porta fechada: abre e solta.
-    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    // Aplicação que derruba toda conexão sem responder. A porta fica presa ao teste: uma porta
+    // apenas solta pode ser reaproveitada por outro teste rodando em paralelo.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
     let proxy = start(&config(dir.path(), dead)).await;
     let (status, body) = get(proxy.http, "loja.test", "/who", &[]).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
