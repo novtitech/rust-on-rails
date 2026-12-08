@@ -486,6 +486,8 @@ let with_web = Post::query().filter(posts::tags.has(tags::name.eq("web"))).all(&
 let rows = Post::query().with(posts::tags).all(&db).await?;
 ```
 
+- **Muitos-para-muitos por tabela de junção sem Record** ([ADR 0150](decisoes/0150-many-to-many.md)): `many_to_many(Book, name = "wishlist", join_table = "wishes")` usa as chaves `fk` (padrão `<este Record>_id`) e `target_fk` (padrão `<alvo>_id`) da tabela, validadas como nomes SQL. Geram a mesma leitura do `through` (`reader.wishlist() -> QueryOf<Book>` na ordem de `id`, `readers::wishlist.has(..)`/`exists()` e `.with(readers::wishlist)`) e a escrita no descritor: `readers::wishlist.link(reader.id, book.id, &db)` (`INSERT … ON CONFLICT DO NOTHING`, `false` se já estavam ligados) e `unlink(..)` (`false` se não estavam). Um id inexistente dá `RORS-DB-014` pela chave estrangeira. Crie o índice único do par na migration (`m.add_unique_index("wishes", &["reader_id", "book_id"])`). Colunas extras na junção pedem o `through`.
+
 - **Escopo e ordem da associação** ([ADR 0082](decisoes/0082-escopo-e-ordem-de-associacoes.md)): `has_many` e `has_one` aceitam `scope = "nome"` (a função `fn nome(q: QueryOf<Alvo>) -> QueryOf<Alvo>` do alvo) e `order = "coluna [asc|desc], .."`. Os dois valem na navegação, no `.with(..)` e, só o escopo, em `has`/`exists`. O `has_one` devolve a primeira linha nessa ordem. Do `crates/rors/tests/records.rs`:
 
 ```rust
@@ -515,10 +517,9 @@ let rows = Author::query().with((authors::drafts, authors::latest_post)).all(&db
 
 | Tipo | Declaração prevista |
 |------|---------------------|
-| **many_to_many simples** | `many_to_many(Tag, join_table = "product_tags")`, tabela de junção sem Record |
 | **Polimórfica** | `belongs_to_poly(commentable: [Product, Order])`, com `commentable_type` + `commentable_id` e um **enum gerado** (`enum Commentable { Product(Product), Order(Order) }`), então o `match` é exaustivo |
 
-O `has_many(.., through = ..)` e as opções `scope` e `order` já existem (acima). Hoje, as demais declarações (e a opção `join_table`) dão erro de compilação que diz que ainda não estão disponíveis. Também estão previstos:
+O `has_many(.., through = ..)` e as opções `scope` e `order` já existem (acima). O `many_to_many` também já existe (acima, [ADR 0150](decisoes/0150-many-to-many.md)). Hoje, a declaração polimórfica dá erro de compilação que diz que ainda não está disponível. Também estão previstos:
 
 - **Join tipado** no query builder (`.join(products::category)`), com projeção (§4.4);
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`update_all([products::reviews_count.increment(1)], ..)`, que já existe: §4.4) ou uma view materializada;

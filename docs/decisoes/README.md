@@ -152,4 +152,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0147](0147-docker-compose-de-desenvolvimento.md) | `rors generate compose`: `deploy/docker-compose.yml` de desenvolvimento com Mailpit e o PostgreSQL local, credenciais de `PGUSER`/`PGPASSWORD` (sem padrão) e portas só em `127.0.0.1` | Proposta |
 | [0148](0148-soft-delete.md) | Soft delete com `#[record(soft_delete)]`: `deleted_at` esconde a linha das consultas e associações, `with_deleted`/`only_deleted`, `restore` e `hard_delete` | Proposta |
 | [0149](0149-cors-expose-headers.md) | `security.cors.expose_headers`: `Access-Control-Expose-Headers` para origens aceitas, padrão vazio, sem `*` nem `set-cookie` | Proposta |
+| [0150](0150-many-to-many.md) | `many_to_many(Alvo, join_table = "..")`: muitos-para-muitos por tabela de junção sem Record, com navegação, `has`/`exists`, `with` e `link`/`unlink` idempotentes no descritor | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

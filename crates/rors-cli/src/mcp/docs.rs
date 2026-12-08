@@ -193,6 +193,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0147-docker-compose-de-desenvolvimento",
     "decisoes/0148-soft-delete",
     "decisoes/0149-cors-expose-headers",
+    "decisoes/0150-many-to-many",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

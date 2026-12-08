@@ -26,7 +26,7 @@ O docs/04 prevê `has_many(Tag, through = ProductTag)`, com a junção como Reco
    - `target_fk` sem `through`;
    - `fk` igual a `target_fk`;
    - `self::` ou `super::` no Record de junção.
-   As opções `scope`, `order` e `join_table` continuam recusadas como ainda não disponíveis.
+   As opções `scope` e `order` continuam recusadas com `through`; `join_table` é do `many_to_many` ([ADR 0150](0150-many-to-many.md)).
 5. **Introspecção:** a associação aparece com `kind = "has_many_through"`, e `foreign_key` é a chave da junção que aponta para este Record.
 6. **Escrita pela junção:** sem métodos novos. Ligar e desligar são `Tagging::create(..)` e `tagging.delete(..)`, com as validações do changeset da junção.
 
@@ -34,7 +34,7 @@ O docs/04 prevê `has_many(Tag, through = ProductTag)`, com a junção como Reco
 
 | Alternativa | Por que não |
 |---|---|
-| `many_to_many(Tag, join_table = "post_tags")` sem Record de junção | A junção sem Record não tem changeset nem colunas extras (posição, data). Continua planejada para o caso simples |
+| `many_to_many(Tag, join_table = "post_tags")` sem Record de junção | A junção sem Record não tem changeset nem colunas extras (posição, data). O caso simples veio no [ADR 0150](0150-many-to-many.md) |
 | Navegação por `JOIN` em vez de `IN (SELECT ..)` | O query builder ainda não tem join tipado (planejado), e o `IN` não duplica o alvo quando a junção se repete, sem `DISTINCT` |
 | Carregar pela junção com `JOIN` numa consulta só | Precisaria de projeção com colunas de duas tabelas; duas consultas reaproveitam o carregamento por chave do `has_many` |
 
