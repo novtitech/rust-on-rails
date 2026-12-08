@@ -126,7 +126,7 @@ pub mod ops {
         }
     }
 
-    pub use super::assoc::{belongs_to, child, children, has_many, has_many_through, has_one, parent, through};
+    pub use super::assoc::{Refine, belongs_to, child, children, has_many, has_many_through, has_one, parent, through};
     pub use super::query::{column, find_by, query};
 
     pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {

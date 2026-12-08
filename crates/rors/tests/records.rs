@@ -21,7 +21,18 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Record, Debug, Clone, PartialEq, Serialize)]
-#[record(table = "authors", timestamps, has_many(Post), has_one(Sample))]
+#[expect(
+    clippy::duplicated_attributes,
+    reason = "falso positivo do clippy: duas associações com o mesmo alvo (`Post`) são declarações diferentes"
+)]
+#[record(
+    table = "authors",
+    timestamps,
+    has_many(Post),
+    has_one(Sample),
+    has_many(Post, name = "drafts", scope = "drafts", order = "title desc"),
+    has_one(Post, name = "latest_post", order = "id desc")
+)]
 pub struct Author {
     pub id: AuthorId,
     pub name: String,
@@ -126,6 +137,13 @@ pub struct Tagging {
 pub struct NewTagging {
     pub post_id: PostId,
     pub tag_id: TagId,
+}
+
+impl Post {
+    /// Escopo usado por `authors::drafts`: títulos que começam com "Rascunho".
+    pub fn drafts(q: QueryOf<Self>) -> QueryOf<Self> {
+        q.filter(posts::title.starts_with("Rascunho"))
+    }
 }
 
 /// Atualização que não grava nada: só campos que não são colunas.
@@ -575,6 +593,49 @@ async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
         }
         let err = Ticket::find(a.id, &db).await.unwrap_err().to_string();
         assert!(err.starts_with("[RORS-DB-003]") && err.contains("tickets.state"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn scope_and_order_shape_the_association_everywhere() {
+    both("assoc_scope", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let bia = Author::create(author("Bia", "bia@exemplo.com"), &db).await.unwrap();
+        let post = |author: &Author, title: &str| NewPost { author_id: author.id, title: title.into() };
+        for title in ["Rascunho A", "Publicado", "Rascunho B"] {
+            Post::create(post(&ana, title), &db).await.unwrap();
+        }
+        let only = Post::create(post(&bia, "Publicado"), &db).await.unwrap();
+        let titles = |posts: &[Post]| posts.iter().map(|p| p.title.clone()).collect::<Vec<_>>();
+
+        // Navegação: escopo e ordem da associação; a consulta ainda aceita mais filtros.
+        assert_eq!(titles(&ana.drafts().all(&db).await.unwrap()), ["Rascunho B", "Rascunho A"]);
+        assert_eq!(ana.drafts().filter(posts::title.contains("A")).count(&db).await.unwrap(), 1);
+        assert_eq!(ana.latest_post(&db).await.unwrap().unwrap().title, "Rascunho B", "has_one com order");
+        assert_eq!(bia.latest_post(&db).await.unwrap(), Some(only));
+
+        // Filtro: só as linhas do escopo contam.
+        let with_drafts = Author::query().filter(authors::drafts.exists()).all(&db).await.unwrap();
+        assert_eq!(with_drafts.iter().map(|a| a.id).collect::<Vec<_>>(), [ana.id]);
+        let b_drafts = Author::query().filter(authors::drafts.has(posts::title.contains(" B"))).count(&db);
+        assert_eq!(b_drafts.await.unwrap(), 1);
+        let bia_has_none = Author::query().filter(authors::drafts.exists().not()).all(&db).await.unwrap();
+        assert_eq!(bia_has_none.iter().map(|a| a.id).collect::<Vec<_>>(), [bia.id]);
+
+        // Carregamento antecipado: mesmo escopo e mesma ordem.
+        let rows = Author::query()
+            .order(authors::id.asc())
+            .with((authors::drafts, authors::latest_post))
+            .all(&db)
+            .await
+            .unwrap();
+        let (drafts, latest) = rows[0].loaded();
+        assert_eq!(titles(drafts), ["Rascunho B", "Rascunho A"]);
+        assert_eq!(latest.as_ref().map(|p| p.title.as_str()), Some("Rascunho B"));
+        let (drafts, latest) = rows[1].loaded();
+        assert!(drafts.is_empty());
+        assert_eq!(latest.as_ref().map(|p| p.title.as_str()), Some("Publicado"));
     })
     .await;
 }

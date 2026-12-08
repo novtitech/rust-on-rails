@@ -36,6 +36,19 @@ mod sealed {
 /// Marca os tipos de um descritor sem possuí-los (`Send + Sync + Copy` para quaisquer tipos).
 type Types<T> = PhantomData<fn() -> T>;
 
+/// `scope = ".."` e `order = ".."` de `has_many`/`has_one` (ADR 0082), aplicados à consulta
+/// das linhas associadas: na navegação, no `with` e nos filtros `has`/`exists` (só a condição).
+pub type Refine<T> = fn(QueryOf<T>) -> QueryOf<T>;
+
+/// A consulta base das linhas associadas: vazia, ou com o `scope` e o `order`.
+fn base<T: Record>(refine: Option<Refine<T>>) -> QueryOf<T> {
+    let query = QueryOf::new();
+    match refine {
+        Some(refine) => refine(query),
+        None => query,
+    }
+}
+
 /// Chaves por consulta no carregamento antecipado: abaixo do limite de parâmetros dos dois
 /// dialetos (`RORS-DB-015`), com folga para listas grandes.
 const LOAD_CHUNK: usize = 10_000;
@@ -153,6 +166,7 @@ impl<R: Record, T: Record, F: References<T>> BelongsTo<R, T, F> {
 pub struct HasMany<R, T> {
     name: &'static str,
     fk: &'static str,
+    refine: Option<Refine<T>>,
     _types: Types<(R, T)>,
 }
 
@@ -162,6 +176,7 @@ descriptor_common!(HasMany<R, T>);
 pub struct HasOne<R, T> {
     name: &'static str,
     fk: &'static str,
+    refine: Option<Refine<T>>,
     _types: Types<(R, T)>,
 }
 
@@ -173,14 +188,20 @@ macro_rules! children_filters {
             /// Records com ao menos uma linha associada que passa na condição:
             /// `authors::posts.has(posts::title.contains("rust"))` gera
             /// `"id" IN (SELECT "author_id" FROM "posts" WHERE "author_id" IS NOT NULL AND ...)`.
+            /// Com `scope = ".."`, só as linhas do escopo contam.
             pub fn has(self, condition: Expr<T>) -> Expr<R> {
+                let condition = match base(self.refine).into_filter() {
+                    Some(scope) => scope.and(condition),
+                    None => condition,
+                };
                 Expr::subquery(("id", false), T::TABLE, self.fk, true, Some(condition))
             }
 
-            /// Records com ao menos uma linha associada. `.not()` dá os que não têm nenhuma
-            /// (a subconsulta ignora chaves nulas, então o `NOT IN` funciona).
+            /// Records com ao menos uma linha associada (do escopo, com `scope = ".."`).
+            /// `.not()` dá os que não têm nenhuma (a subconsulta ignora chaves nulas, então o
+            /// `NOT IN` funciona).
             pub fn exists(self) -> Expr<R> {
-                Expr::subquery::<T>(("id", false), T::TABLE, self.fk, true, None)
+                Expr::subquery(("id", false), T::TABLE, self.fk, true, base(self.refine).into_filter())
             }
         }
     };
@@ -231,8 +252,12 @@ pub const fn belongs_to<R, T, F: References<T>>(name: &'static str, key: TypedCo
 }
 
 /// Descritor de `has_many`, para o código gerado (`key` é a coluna tipada da chave em `T`).
-pub const fn has_many<R, T, F: References<R>>(name: &'static str, key: TypedColumn<T, F>) -> HasMany<R, T> {
-    HasMany { name, fk: key.name(), _types: PhantomData }
+pub const fn has_many<R, T, F: References<R>>(
+    name: &'static str,
+    key: TypedColumn<T, F>,
+    refine: Option<Refine<T>>,
+) -> HasMany<R, T> {
+    HasMany { name, fk: key.name(), refine, _types: PhantomData }
 }
 
 /// Descritor de `has_many(.., through = J)`, para o código gerado (`key` e `target_key` são as
@@ -246,8 +271,12 @@ pub const fn has_many_through<R, T, J, F: References<R>, G: References<T>>(
 }
 
 /// Descritor de `has_one`, para o código gerado.
-pub const fn has_one<R, T, F: References<R>>(name: &'static str, key: TypedColumn<T, F>) -> HasOne<R, T> {
-    HasOne { name, fk: key.name(), _types: PhantomData }
+pub const fn has_one<R, T, F: References<R>>(
+    name: &'static str,
+    key: TypedColumn<T, F>,
+    refine: Option<Refine<T>>,
+) -> HasOne<R, T> {
+    HasOne { name, fk: key.name(), refine, _types: PhantomData }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -265,9 +294,10 @@ pub async fn parent<'e, T: Record, F: References<T>>(key: F, exec: impl Executor
     }
 }
 
-/// Navegação de `has_many`: a consulta das linhas de `T` que apontam para `id`.
+/// Navegação de `has_many`: a consulta das linhas de `T` que apontam para `id` (com o `scope`
+/// e o `order` da associação).
 pub fn children<R: Record, T: Record>(assoc: HasMany<R, T>, id: Id<R>) -> QueryOf<T> {
-    QueryOf::new().filter(Expr::key_eq(assoc.fk, Param::I64(id.get())))
+    base(assoc.refine).filter(Expr::key_eq(assoc.fk, Param::I64(id.get())))
 }
 
 /// Navegação de `has_many(.., through = J)`: a consulta das linhas de `T` ligadas a `id` por
@@ -277,13 +307,14 @@ pub fn through<R: Record, T: Record, J: Record>(assoc: HasManyThrough<R, T, J>, 
     QueryOf::new().filter(Expr::subquery(("id", false), J::TABLE, assoc.target_fk, true, Some(links)))
 }
 
-/// Navegação de `has_one`: a primeira linha (em ordem de `id`) de `T` que aponta para `id`.
+/// Navegação de `has_one`: a primeira linha de `T` que aponta para `id`, na ordem de `order`
+/// (padrão: `id`), entre as do `scope`.
 pub async fn child<'e, R: Record, T: Record>(
     assoc: HasOne<R, T>,
     id: Id<R>,
     exec: impl Executor<'e>,
 ) -> Result<Option<T>, DbError> {
-    QueryOf::new().filter(Expr::key_eq(assoc.fk, Param::I64(id.get()))).first(exec).await
+    base(assoc.refine).filter(Expr::key_eq(assoc.fk, Param::I64(id.get()))).first(exec).await
 }
 
 // -------------------------------------------------------------------------------------------
@@ -312,12 +343,17 @@ fn distinct(keys: impl Iterator<Item = i64>) -> Vec<i64> {
 }
 
 /// As linhas de `T` com `column` em `keys`, em blocos de [`LOAD_CHUNK`]. Dentro de cada
-/// bloco, em ordem de `id`.
-async fn fetch_by<T: Record>(column: &'static str, keys: Vec<i64>, mut conn: Conn<'_>) -> Result<Vec<T>, DbError> {
+/// bloco, na ordem de `refine` (padrão: `id`); o `limit` de um escopo não vale aqui.
+async fn fetch_by<T: Record>(
+    column: &'static str,
+    keys: Vec<i64>,
+    refine: Option<Refine<T>>,
+    mut conn: Conn<'_>,
+) -> Result<Vec<T>, DbError> {
     let mut rows = Vec::new();
     for chunk in keys.chunks(LOAD_CHUNK) {
         let values = chunk.iter().map(|key| Param::I64(*key)).collect();
-        let query = QueryOf::<T>::new().filter(Expr::key_in(column, values));
+        let query = base(refine).filter(Expr::key_in(column, values));
         rows.extend(query.fetch(conn.reborrow(), None, None).await?);
     }
     Ok(rows)
@@ -327,12 +363,13 @@ async fn fetch_by<T: Record>(column: &'static str, keys: Vec<i64>, mut conn: Con
 async fn fetch_children<R: Record, T: Record>(
     fk: &'static str,
     parents: &[R],
+    refine: Option<Refine<T>>,
     conn: Conn<'_>,
 ) -> Result<HashMap<i64, Vec<T>>, DbError> {
     let ids = distinct(parents.iter().map(|p| p.id().get()));
     let mut groups: HashMap<i64, Vec<T>> = HashMap::new();
-    // Os filhos de um pai vêm todos do bloco do id dele, já em ordem de `id`.
-    for child in fetch_by::<T>(fk, ids, conn).await? {
+    // Os filhos de um pai vêm todos do bloco do id dele, já na ordem da associação.
+    for child in fetch_by::<T>(fk, ids, refine, conn).await? {
         if let Some(key) = child.__key(fk) {
             groups.entry(key).or_default().push(child);
         }
@@ -345,7 +382,7 @@ impl<R: Record, T: Record + Clone, F: References<T>> Load<R> for BelongsTo<R, T,
 
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
         let keys: Vec<Option<i64>> = parents.iter().map(|p| p.__key(self.fk)).collect();
-        let found: HashMap<i64, T> = fetch_by::<T>("id", distinct(keys.iter().flatten().copied()), conn)
+        let found: HashMap<i64, T> = fetch_by::<T>("id", distinct(keys.iter().flatten().copied()), None, conn)
             .await?
             .into_iter()
             .map(|t| (t.id().get(), t))
@@ -358,7 +395,7 @@ impl<R: Record, T: Record> Load<R> for HasMany<R, T> {
     type Output = Vec<T>;
 
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
-        let mut groups = fetch_children::<R, T>(self.fk, parents, conn).await?;
+        let mut groups = fetch_children::<R, T>(self.fk, parents, self.refine, conn).await?;
         Ok(parents.iter().map(|p| groups.remove(&p.id().get()).unwrap_or_default()).collect())
     }
 }
@@ -367,7 +404,7 @@ impl<R: Record, T: Record> Load<R> for HasOne<R, T> {
     type Output = Option<T>;
 
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
-        let mut groups = fetch_children::<R, T>(self.fk, parents, conn).await?;
+        let mut groups = fetch_children::<R, T>(self.fk, parents, self.refine, conn).await?;
         Ok(parents.iter().map(|p| groups.remove(&p.id().get()).and_then(|g| g.into_iter().next())).collect())
     }
 }
@@ -378,10 +415,10 @@ impl<R: Record, T: Record + Clone, J: Record> Load<R> for HasManyThrough<R, T, J
     /// Duas consultas: as linhas de junção dos Records e os alvos delas. Cada Record recebe os
     /// alvos na ordem das linhas de junção (`id` de `J`), sem repetir um alvo.
     async fn load<'a>(&'a self, parents: &'a [R], mut conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
-        let links = fetch_children::<R, J>(self.fk, parents, conn.reborrow()).await?;
+        let links = fetch_children::<R, J>(self.fk, parents, None, conn.reborrow()).await?;
         let targets = distinct(links.values().flatten().filter_map(|link| link.__key(self.target_fk)));
         let found: HashMap<i64, T> =
-            fetch_by::<T>("id", targets, conn).await?.into_iter().map(|t| (t.id().get(), t)).collect();
+            fetch_by::<T>("id", targets, None, conn).await?.into_iter().map(|t| (t.id().get(), t)).collect();
         Ok(parents
             .iter()
             .map(|p| {

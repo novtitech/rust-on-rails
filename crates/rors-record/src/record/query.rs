@@ -618,6 +618,11 @@ impl<R: Record> QueryOf<R> {
         Self { filter: None, order: Vec::new(), limit: None, offset: None, _record: PhantomData }
     }
 
+    /// Só a condição (para as subconsultas das associações com `scope`).
+    pub(crate) fn into_filter(self) -> Option<Expr<R>> {
+        self.filter
+    }
+
     /// Acrescenta uma condição (com `AND` às anteriores).
     #[must_use]
     pub fn filter(mut self, condition: Expr<R>) -> Self {

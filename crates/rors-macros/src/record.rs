@@ -95,7 +95,7 @@ const RESERVED_METHODS: &[&str] = &[
 ];
 
 /// Opções de associação previstas para marcos seguintes (docs/04 §4.7).
-const PLANNED_ASSOC_OPTIONS: &[&str] = &["scope", "order", "join_table"];
+const PLANNED_ASSOC_OPTIONS: &[&str] = &["join_table"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AssocKind {
@@ -123,6 +123,10 @@ struct Assoc {
     fk_span: Span,
     /// `through = J` (só `has_many`): o Record de junção e a chave nele que aponta para o alvo.
     through: Option<Through>,
+    /// `scope = "fn"` (só `has_many`/`has_one`): função `fn(QueryOf<Alvo>) -> QueryOf<Alvo>` do alvo.
+    scope: Option<(Ident, Span)>,
+    /// `order = "coluna [asc|desc], .."` (só `has_many`/`has_one`).
+    order: Vec<(Ident, bool)>,
 }
 
 struct Through {
@@ -192,6 +196,7 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
     }
     let (mut name, mut fk, mut target_fk): (Option<LitStr>, Option<LitStr>, Option<LitStr>) = (None, None, None);
     let mut through: Option<Path> = None;
+    let (mut scope, mut order): (Option<LitStr>, Option<LitStr>) = (None, None);
     while !content.is_empty() {
         content.parse::<syn::Token![,]>()?;
         if content.is_empty() {
@@ -233,6 +238,14 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
             "name" => name = Some(value),
             "fk" => fk = Some(value),
             "target_fk" => target_fk = Some(value),
+            "scope" | "order" if kind == AssocKind::BelongsTo => {
+                return Err(syn::Error::new(
+                    key.span(),
+                    format!("`{option}` só vale em `has_many(..)` e `has_one(..)`"),
+                ));
+            }
+            "scope" => scope = Some(value),
+            "order" => order = Some(value),
             "as" => return Err(syn::Error::new(key.span(), "use `name = \"...\"` para dar outro nome à associação")),
             other => {
                 return Err(syn::Error::new(
@@ -280,7 +293,73 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
             Some(Through { join, target_fk, target_fk_span })
         }
     };
-    Ok(Assoc { kind, target, name, name_span, fk, fk_span, through })
+    if through.is_some()
+        && let Some(lit) = scope.as_ref().or(order.as_ref())
+    {
+        return Err(syn::Error::new(lit.span(), "`scope` e `order` ainda não valem com `through`"));
+    }
+    let scope = match scope {
+        Some(lit) => {
+            let text = lit.value();
+            check_sql_name(&text, lit.span(), "nome de escopo")?;
+            Some((rust_ident(&text, lit.span(), "nome de escopo")?, lit.span()))
+        }
+        None => None,
+    };
+    let order = match order {
+        Some(lit) => parse_order(&lit)?,
+        None => Vec::new(),
+    };
+    Ok(Assoc { kind, target, name, name_span, fk, fk_span, through, scope, order })
+}
+
+/// `order = "created_at desc, id"`: colunas do alvo, cada uma com `asc` (padrão) ou `desc`.
+fn parse_order(lit: &LitStr) -> syn::Result<Vec<(Ident, bool)>> {
+    let usage = "`order` é uma lista de colunas do alvo, cada uma com `asc` ou `desc` (ex.: \"created_at desc, id\")";
+    let mut out = Vec::new();
+    for part in lit.value().split(',') {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let (column, desc) = match words.as_slice() {
+            [column] => (*column, false),
+            [column, dir] if dir.eq_ignore_ascii_case("asc") => (*column, false),
+            [column, dir] if dir.eq_ignore_ascii_case("desc") => (*column, true),
+            _ => return Err(syn::Error::new(lit.span(), usage)),
+        };
+        check_sql_name(column, lit.span(), "coluna de `order`")?;
+        out.push((rust_ident(column, lit.span(), "coluna de `order`")?, desc));
+    }
+    if out.is_empty() || out.len() > 8 {
+        return Err(syn::Error::new(lit.span(), usage));
+    }
+    Ok(out)
+}
+
+/// `Some(função)` com o `scope` e o `order` da associação, aplicados à consulta do alvo.
+fn refine(assoc: &Assoc) -> (TokenStream, TokenStream) {
+    let target = &assoc.target;
+    if assoc.scope.is_none() && assoc.order.is_empty() {
+        return (quote! {}, quote! { ::core::option::Option::None });
+    }
+    let fn_name = format_ident!("__refine_{}", assoc.name);
+    let scoped = match &assoc.scope {
+        Some((scope, span)) => quote_spanned! {*span=> <#target>::#scope(query) },
+        None => quote! { query },
+    };
+    let orders = assoc.order.iter().map(|(column, desc)| {
+        let dir = if *desc {
+            quote! { desc }
+        } else {
+            quote! { asc }
+        };
+        quote_spanned! {column.span()=> .order(<#target>::__COLUMNS.#column.#dir()) }
+    });
+    let item = quote! {
+        #[doc(hidden)]
+        fn #fn_name(query: ::rors::record::QueryOf<#target>) -> ::rors::record::QueryOf<#target> {
+            #scoped #(#orders)*
+        }
+    };
+    (item, quote! { ::core::option::Option::Some(#fn_name as ::rors::__private::record::Refine<#target>) })
 }
 
 /// Descritor (no módulo de colunas) e método de navegação (no Record) de uma associação.
@@ -368,12 +447,15 @@ fn expand_assoc(
                 (descriptor, method)
             } else if assoc.kind == AssocKind::HasMany {
                 let doc = format!("Associação `has_many`: a chave `{fk}` do outro Record aponta para este.");
+                let (refine_item, refine) = refine(assoc);
                 let descriptor = quote_spanned! {span=>
+                    #refine_item
                     #[doc = #doc]
                     pub const #name: ::rors::record::HasMany<super::#record, #target> =
                         ::rors::__private::record::has_many::<super::#record, #target, _>(
                             #name_str,
-                            <#target>::__COLUMNS.#fk_ident
+                            <#target>::__COLUMNS.#fk_ident,
+                            #refine
                         );
                 };
                 let doc = format!("Consulta das linhas cuja chave `{fk}` aponta para este Record.");
@@ -386,15 +468,20 @@ fn expand_assoc(
                 (descriptor, method)
             } else {
                 let doc = format!("Associação `has_one`: a chave `{fk}` do outro Record aponta para este.");
+                let (refine_item, refine) = refine(assoc);
                 let descriptor = quote_spanned! {span=>
+                    #refine_item
                     #[doc = #doc]
                     pub const #name: ::rors::record::HasOne<super::#record, #target> =
                         ::rors::__private::record::has_one::<super::#record, #target, _>(
                             #name_str,
-                            <#target>::__COLUMNS.#fk_ident
+                            <#target>::__COLUMNS.#fk_ident,
+                            #refine
                         );
                 };
-                let doc = format!("A linha cuja chave `{fk}` aponta para este Record (a primeira em ordem de `id`).");
+                let doc = format!(
+                    "A linha cuja chave `{fk}` aponta para este Record (a primeira na ordem de `order`, ou de `id`)."
+                );
                 let method = quote_spanned! {span=>
                     #[doc = #doc]
                     ///
@@ -1119,10 +1206,10 @@ mod tests {
         )
         .unwrap()
         .to_string();
-        assert!(out.contains("has_many :: < super :: Order , OrderItem , _ > (\"order_items\" , < OrderItem > :: __COLUMNS . order_id)"), "{out}");
+        assert!(out.contains("has_many :: < super :: Order , OrderItem , _ > (\"order_items\" , < OrderItem > :: __COLUMNS . order_id , :: core :: option :: Option :: None)"), "{out}");
         assert!(
             out.contains(
-                "has_one :: < super :: Order , Invoice , _ > (\"invoice\" , < Invoice > :: __COLUMNS . order_id)"
+                "has_one :: < super :: Order , Invoice , _ > (\"invoice\" , < Invoice > :: __COLUMNS . order_id , :: core :: option :: Option :: None)"
             ),
             "{out}"
         );
@@ -1155,8 +1242,19 @@ mod tests {
         assert!(e.contains("caminho `crate::...`, não `super::`"), "{e}");
         let e = record_err("#[record(table = \"p\", belongs_to(B, optional))] struct P { id: PId, b_id: BId }");
         assert!(e.contains("`Option<Id<...>>`"), "{e}");
-        let e = record_err("#[record(table = \"p\", has_many(T, scope = \"x\"))] struct P { id: PId }");
-        assert!(e.contains("a opção `scope` ainda não está disponível"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(T, join_table = \"x\"))] struct P { id: PId }");
+        assert!(e.contains("a opção `join_table` ainda não está disponível"), "{e}");
+        let e = record_err("#[record(table = \"p\", belongs_to(T, order = \"id\"))] struct P { id: PId, t_id: TId }");
+        assert!(e.contains("`order` só vale em `has_many(..)` e `has_one(..)`"), "{e}");
+        for bad in ["", "created_at sideways", "a desc desc", "Bad"] {
+            let src = format!("#[record(table = \"p\", has_many(T, order = \"{bad}\"))] struct P {{ id: PId }}");
+            let e = record_err(&src);
+            assert!(e.contains("`order`") || e.contains("coluna de `order`"), "{bad}: {e}");
+        }
+        let e = record_err("#[record(table = \"p\", has_many(T, scope = \"Not Valid\"))] struct P { id: PId }");
+        assert!(e.contains("nome de escopo"), "{e}");
+        let e = record_err("#[record(table = \"p\", has_many(T, through = PT, order = \"id\"))] struct P { id: PId }");
+        assert!(e.contains("ainda não valem com `through`"), "{e}");
         let e = record_err("#[record(table = \"p\", has_one(T, through = PT))] struct P { id: PId }");
         assert!(e.contains("`through` só vale em `has_many(..)`"), "{e}");
         let e = record_err("#[record(table = \"p\", has_many(T, target_fk = \"t_id\"))] struct P { id: PId }");
