@@ -14,6 +14,7 @@ mod i18n_check;
 mod impact;
 mod mcp;
 mod memory;
+mod memory_compact;
 mod onprem;
 mod process;
 mod protected;
@@ -528,6 +529,12 @@ enum MemoryCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Sugere a fusão de memórias parecidas e a remoção das obsoletas (não altera arquivos)
+    Compact {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -839,6 +846,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Ai(AiCmd::Context { task, budget, json }) => cmd_ai_context(&task, budget.as_deref(), json),
         Cmd::Ai(AiCmd::Report { since, json }) => cmd_ai_report(since.as_deref(), json),
         Cmd::Ai(AiCmd::Memory(MemoryCmd::Check { json })) => cmd_memory_check(json),
+        Cmd::Ai(AiCmd::Memory(MemoryCmd::Compact { json })) => cmd_memory_compact(json),
     }
 }
 
@@ -877,6 +885,37 @@ fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
              e rode `rors ai sync --force` para substituí-los.",
             skills::PROJECT_DIR
         );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_memory_compact(json: bool) -> Result<ExitCode> {
+    let report = memory_compact::compact(&project_root()?);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for m in &report.merges {
+        println!(
+            "  ⇢ fundir {} em {} (semelhança {:.2}): {} → {}",
+            m.fold, m.keep, m.similarity, m.fold_path, m.keep_path
+        );
+    }
+    for r in &report.removals {
+        println!(
+            "  ✗ remover ou atualizar {} (obsoleta; {} não existe(m) mais): {}",
+            r.id,
+            r.missing.join(", "),
+            r.path
+        );
+    }
+    if report.invalid > 0 {
+        println!("  ⚠ {} arquivo(s) inválido(s) ficaram de fora; rode `rors ai memory check`", report.invalid);
+    }
+    if report.status == "ok" {
+        println!("  nada a consolidar em {}", memory::MEMORY_DIR);
+    } else {
+        println!("\n  Nada foi alterado: aplique as sugestões num PR, para a revisão humana.");
     }
     Ok(ExitCode::SUCCESS)
 }
