@@ -215,3 +215,97 @@ async fn the_browser_reports_csp_violations_to_a_csrf_exempt_endpoint() {
     let err = hello::app().set("security.headers.csp_report_path", "/../x").build().unwrap_err();
     assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("csp_report_path"), "{err}");
 }
+
+fn with_origin(method: &str, uri: &str, origin: &str, extra: &[(&str, &str)]) -> Request<Body> {
+    let mut req = Request::builder().method(method).uri(uri).header("origin", origin);
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    req.body(Body::empty()).expect("requisição válida")
+}
+
+#[tokio::test]
+async fn cors_is_off_until_origins_are_listed() {
+    let res = app().request(with_origin("GET", "/products", "https://app.exemplo.com", &[])).await;
+    assert!(res.header("access-control-allow-origin").is_none(), "sem `origins`, nenhum cabeçalho CORS");
+    let pre = app()
+        .request(with_origin(
+            "OPTIONS",
+            "/products",
+            "https://app.exemplo.com",
+            &[("access-control-request-method", "POST")],
+        ))
+        .await;
+    assert!(pre.header("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn cors_allows_only_listed_origins_methods_and_headers_on_covered_paths() {
+    let app = TestApp::new(
+        hello::app()
+            .set("security.cors.origins", vec!["https://app.exemplo.com"])
+            .set("security.cors.paths", vec!["/products"]),
+    );
+    let ok = app.request(with_origin("GET", "/products", "https://app.exemplo.com", &[])).await;
+    assert_eq!(ok.header("access-control-allow-origin"), Some("https://app.exemplo.com"));
+    assert!(ok.header("vary").is_some_and(|v| v.contains("Origin")), "{:?}", ok.header("vary"));
+    assert!(ok.header("access-control-allow-credentials").is_none(), "sem credenciais por padrão");
+
+    let other = app.request(with_origin("GET", "/products", "https://mal.exemplo.net", &[])).await;
+    assert!(other.header("access-control-allow-origin").is_none());
+    let uncovered = app.request(with_origin("GET", "/", "https://app.exemplo.com", &[])).await;
+    assert!(uncovered.header("access-control-allow-origin").is_none(), "fora de `paths`");
+
+    let preflight = |headers: &'static [(&'static str, &'static str)]| {
+        app.request(with_origin("OPTIONS", "/products", "https://app.exemplo.com", headers))
+    };
+    let pre =
+        preflight(&[("access-control-request-method", "POST"), ("access-control-request-headers", "Content-Type")])
+            .await
+            .assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(pre.header("access-control-allow-origin"), Some("https://app.exemplo.com"));
+    assert_eq!(pre.header("access-control-allow-methods"), Some("GET, POST, PUT, PATCH, DELETE"));
+    assert_eq!(pre.header("access-control-allow-headers"), Some("authorization, content-type"));
+    assert_eq!(pre.header("access-control-max-age"), Some("600"));
+    assert_eq!(pre.header("x-content-type-options"), Some("nosniff"), "o preflight também leva os cabeçalhos");
+    for denied in [
+        &[("access-control-request-method", "POST"), ("access-control-request-headers", "x-segredo")][..],
+        &[("access-control-request-method", "CONNECT")][..],
+    ] {
+        let res = app.request(with_origin("OPTIONS", "/products", "https://app.exemplo.com", denied)).await;
+        assert!(res.header("access-control-allow-origin").is_none(), "{denied:?}");
+    }
+
+    let any = TestApp::new(hello::app().set("security.cors.origins", vec!["*"]));
+    let res = any.request(with_origin("GET", "/products", "https://qualquer.exemplo.org", &[])).await;
+    assert_eq!(res.header("access-control-allow-origin"), Some("*"));
+}
+
+#[tokio::test]
+async fn cors_credentials_need_listed_and_csrf_trusted_origins() {
+    let err = hello::app()
+        .set("security.cors.origins", vec!["*"])
+        .set("security.cors.credentials", true)
+        .build()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("RORS-SEC-004") && err.contains("credentials"), "{err}");
+    let err = hello::app()
+        .set("security.cors.origins", vec!["https://app.exemplo.com"])
+        .set("security.cors.credentials", true)
+        .build()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("RORS-SEC-004") && err.contains("trusted_origins"), "{err}");
+    let err = hello::app().set("security.cors.origins", vec!["app.exemplo.com/x"]).build().unwrap_err().to_string();
+    assert!(err.contains("RORS-SEC-004") && err.contains("security.cors.origins"), "{err}");
+
+    let app = TestApp::new(
+        hello::app()
+            .set("security.cors.origins", vec!["https://app.exemplo.com"])
+            .set("security.csrf.trusted_origins", vec!["https://app.exemplo.com"])
+            .set("security.cors.credentials", true),
+    );
+    let res = app.request(with_origin("GET", "/products", "https://app.exemplo.com", &[])).await;
+    assert_eq!(res.header("access-control-allow-credentials"), Some("true"));
+}

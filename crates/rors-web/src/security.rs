@@ -69,6 +69,26 @@ pub(crate) fn invalid(message: impl Into<String>) -> SecurityConfigError {
 pub(crate) struct Security {
     csrf: Option<Csrf>,
     headers: Option<Headers>,
+    /// `None` enquanto `security.cors.origins` estiver vazio (ADR 0143).
+    cors: Option<Cors>,
+}
+
+/// CORS validado (ADR 0143).
+#[derive(Debug, Clone)]
+struct Cors {
+    /// `*`: qualquer origem (só sem credenciais).
+    any: bool,
+    /// `scheme://host[:porta]` em minúsculas.
+    origins: Vec<String>,
+    /// Prefixos sem a `/` final; vazio cobre tudo.
+    paths: Vec<String>,
+    methods: Vec<Method>,
+    methods_value: HeaderValue,
+    /// Em minúsculas.
+    headers: Vec<String>,
+    headers_value: HeaderValue,
+    credentials: bool,
+    max_age: HeaderValue,
 }
 
 #[derive(Debug, Clone)]
@@ -224,6 +244,7 @@ impl Security {
             }
             skip.push(path.to_owned());
         }
+        let cors = Cors::from_config(&cfg.cors, &trusted)?;
         let csrf = cfg.csrf.enabled.then_some(Csrf { trusted, skip });
 
         let headers = if cfg.headers.enabled {
@@ -265,7 +286,7 @@ impl Security {
         } else {
             None
         };
-        Ok(Self { csrf, headers })
+        Ok(Self { csrf, headers, cors })
     }
 
     /// Registra no boot cada proteção desligada com motivo fora dos ambientes locais: um aviso
@@ -318,6 +339,18 @@ impl Security {
 
     /// Middleware: recusa CSRF, gera o nonce e aplica os cabeçalhos à resposta.
     pub(crate) async fn handle<S: Inner>(self: std::sync::Arc<Self>, mut req: Request, next: Next<S>) -> Response {
+        // CORS (ADR 0143): `None` sem `origins` ou fora dos paths cobertos.
+        let cors = self.cors.as_ref().filter(|c| c.covers(req.uri().path())).map(|c| (c, c.allowed(req.headers())));
+        if let Some((cors, allowed)) = &cors
+            && *req.method() == Method::OPTIONS
+            && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
+        {
+            let mut response = cors.preflight(allowed.as_ref(), req.headers());
+            if let Some(headers) = &self.headers {
+                headers.apply(response.headers_mut(), "");
+            }
+            return response;
+        }
         let nonce = match &self.headers {
             Some(_) => match new_nonce() {
                 Some(n) => Some(n),
@@ -354,7 +387,144 @@ impl Security {
         if let (Some(headers), Some(nonce)) = (&self.headers, nonce) {
             headers.apply(response.headers_mut(), &nonce);
         }
+        if let Some((cors, allowed)) = cors {
+            cors.decorate(response.headers_mut(), allowed);
+        }
         response
+    }
+}
+
+impl Cors {
+    fn from_config(
+        cfg: &rors_core::config::CorsSection,
+        trusted: &[String],
+    ) -> Result<Option<Self>, SecurityConfigError> {
+        if cfg.origins.is_empty() {
+            return Ok(None);
+        }
+        let any = cfg.origins.iter().any(|o| o.trim() == "*");
+        if any && cfg.origins.len() > 1 {
+            return Err(invalid("`security.cors.origins`: `*` vale sozinho; liste as origens ou use só `[\"*\"]`"));
+        }
+        if any && cfg.credentials {
+            return Err(invalid(
+                "`security.cors.origins = [\"*\"]` com `security.cors.credentials = true` deixaria qualquer site ler respostas com os cookies do usuário; liste as origens confiáveis",
+            ));
+        }
+        let mut origins = Vec::new();
+        if !any {
+            for origin in &cfg.origins {
+                let normalized = normalize_origin(origin).ok_or_else(|| {
+                    invalid(format!(
+                        "`security.cors.origins`: `{origin}` não é uma origem; use `https://host[:porta]`, sem path"
+                    ))
+                })?;
+                if cfg.credentials && !trusted.contains(&normalized) {
+                    return Err(invalid(format!(
+                        "`security.cors.credentials = true`: a origem `{normalized}` precisa estar também em `security.csrf.trusted_origins`, senão as escritas dela com cookies são recusadas pelo CSRF"
+                    )));
+                }
+                origins.push(normalized);
+            }
+        }
+        let mut paths = Vec::new();
+        for p in &cfg.paths {
+            if !p.starts_with('/') || !p.is_ascii() || p.chars().any(char::is_control) {
+                return Err(invalid(format!("`security.cors.paths`: `{p}` precisa começar com `/` e ter só ASCII")));
+            }
+            paths.push(p.trim_end_matches('/').to_owned());
+        }
+        let mut methods = Vec::new();
+        for m in &cfg.methods {
+            let method = Method::from_bytes(m.trim().to_ascii_uppercase().as_bytes())
+                .map_err(|_| invalid(format!("`security.cors.methods`: método `{m}` inválido")))?;
+            if !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+        let mut headers = Vec::new();
+        for h in &cfg.headers {
+            let name = HeaderName::from_bytes(h.trim().to_ascii_lowercase().as_bytes())
+                .map_err(|_| invalid(format!("`security.cors.headers`: cabeçalho `{h}` inválido")))?;
+            headers.push(name.as_str().to_owned());
+        }
+        let max_age = cfg.max_age.as_duration().as_secs();
+        if max_age > 86_400 {
+            return Err(invalid("`security.cors.max_age` precisa ser no máximo `24h`"));
+        }
+        let joined = |items: Vec<&str>| {
+            HeaderValue::from_str(&items.join(", ")).map_err(|_| invalid("`security.cors`: lista inválida"))
+        };
+        Ok(Some(Self {
+            any,
+            origins,
+            methods_value: joined(methods.iter().map(Method::as_str).collect())?,
+            methods,
+            headers_value: joined(headers.iter().map(String::as_str).collect())?,
+            headers,
+            paths,
+            credentials: cfg.credentials,
+            max_age: HeaderValue::from(max_age),
+        }))
+    }
+
+    fn covers(&self, path: &str) -> bool {
+        self.paths
+            .iter()
+            .any(|p| p.is_empty() || path == p || path.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('/')))
+    }
+
+    /// O valor de `Access-Control-Allow-Origin` para o `Origin` da requisição, se ele é aceito.
+    fn allowed(&self, headers: &HeaderMap) -> Option<HeaderValue> {
+        let origin = headers.get(header::ORIGIN)?;
+        if self.any {
+            return Some(HeaderValue::from_static("*"));
+        }
+        let normalized = normalize_origin(origin.to_str().ok()?)?;
+        self.origins.contains(&normalized).then(|| origin.clone())
+    }
+
+    /// Resposta do preflight: `204`, com as permissões só se a origem, o método e os cabeçalhos
+    /// pedidos são aceitos. Sem elas, o navegador bloqueia a requisição.
+    fn preflight(&self, allowed: Option<&HeaderValue>, req: &HeaderMap) -> Response {
+        let mut response = axum::http::StatusCode::NO_CONTENT.into_response();
+        let out = response.headers_mut();
+        out.insert(
+            header::VARY,
+            HeaderValue::from_static("Origin, Access-Control-Request-Method, Access-Control-Request-Headers"),
+        );
+        let method_ok = req
+            .get(header::ACCESS_CONTROL_REQUEST_METHOD)
+            .and_then(|v| Method::from_bytes(v.as_bytes()).ok())
+            .is_some_and(|m| self.methods.contains(&m));
+        let headers_ok =
+            req.get(header::ACCESS_CONTROL_REQUEST_HEADERS).and_then(|v| v.to_str().ok()).is_none_or(|list| {
+                list.split(',')
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| !h.is_empty())
+                    .all(|h| self.headers.contains(&h))
+            });
+        if let (Some(origin), true, true) = (allowed, method_ok, headers_ok) {
+            out.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+            out.insert(header::ACCESS_CONTROL_ALLOW_METHODS, self.methods_value.clone());
+            out.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, self.headers_value.clone());
+            out.insert(header::ACCESS_CONTROL_MAX_AGE, self.max_age.clone());
+            if self.credentials {
+                out.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
+            }
+        }
+        response
+    }
+
+    /// Resposta comum num path coberto: `Vary: Origin` sempre e a permissão para a origem aceita.
+    fn decorate(&self, out: &mut HeaderMap, allowed: Option<HeaderValue>) {
+        out.append(header::VARY, HeaderValue::from_static("Origin"));
+        if let Some(origin) = allowed {
+            out.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            if self.credentials {
+                out.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
+            }
+        }
     }
 }
 

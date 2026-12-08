@@ -304,8 +304,44 @@ pub struct SecuritySection {
     pub rate_limit: RateLimitSection,
     pub password: PasswordSection,
     pub session: SessionSection,
+    /// CORS (ADR 0143): outras origens que o navegador deixa ler as respostas. Sem `origins`,
+    /// nenhum cabeçalho CORS é enviado.
+    pub cors: CorsSection,
     /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
     pub allow_insecure: AllowInsecureSection,
+}
+
+/// CORS por path (ADR 0143). Desligado enquanto `origins` estiver vazio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CorsSection {
+    /// Origens aceitas (`https://app.exemplo.com`), ou `["*"]` para qualquer uma sem credenciais.
+    pub origins: Vec<String>,
+    /// Prefixos de path cobertos, por segmento (`/api` cobre `/api/x`).
+    pub paths: Vec<String>,
+    /// Métodos que outra origem pode usar.
+    pub methods: Vec<String>,
+    /// Cabeçalhos de requisição que outra origem pode enviar.
+    pub headers: Vec<String>,
+    /// Envia `Access-Control-Allow-Credentials: true` (cookies de outra origem). Exige as
+    /// origens também em `security.csrf.trusted_origins` e proíbe `*`.
+    pub credentials: bool,
+    /// Quanto o navegador guarda a resposta do preflight (até 24h).
+    pub max_age: HumanDuration,
+}
+
+impl Default for CorsSection {
+    fn default() -> Self {
+        Self {
+            origins: Vec::new(),
+            paths: vec!["/".into()],
+            methods: ["GET", "POST", "PUT", "PATCH", "DELETE"].map(String::from).to_vec(),
+            headers: ["authorization", "content-type"].map(String::from).to_vec(),
+            credentials: false,
+            max_age: HumanDuration::from_secs(600),
+        }
+    }
 }
 
 /// Proteção contra CSRF por Fetch Metadata e `Origin`.
@@ -1520,6 +1556,54 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "security.csrf.enabled",
         description: "Recusa requisições que mudam estado (POST, PUT, PATCH, DELETE) vindas de outra origem, por `Sec-Fetch-Site` e `Origin` (`403 RORS-SEC-002`). Requisições sem esses cabeçalhos (clientes que não são navegadores) e com `Authorization: Bearer` sem `Cookie` passam. Desligar fora de `development` e `test` exige `security.allow_insecure.csrf`.",
         kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.origins",
+        description: "Origens de outro site que o navegador deixa ler as respostas (CORS), no formato `https://host[:porta]`, ou `[\"*\"]` para qualquer origem sem credenciais. Vazio (padrão) desliga o CORS: nenhum cabeçalho `Access-Control-*` é enviado. Escritas de outra origem continuam passando pelo CSRF (`Authorization: Bearer` ou `security.csrf.trusted_origins`). Origem inválida impede o boot (`RORS-SEC-004`).",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.paths",
+        description: "Prefixos de path em que o CORS vale, por segmento (`/api` cobre `/api/x`, não `/apix`). Padrão `[\"/\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.methods",
+        description: "Métodos que outra origem pode usar, respondidos no preflight. Padrão `[\"GET\", \"POST\", \"PUT\", \"PATCH\", \"DELETE\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.headers",
+        description: "Cabeçalhos que outra origem pode enviar, respondidos no preflight. Padrão `[\"authorization\", \"content-type\"]`; um preflight que pede outro cabeçalho fica sem permissão.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.credentials",
+        description: "Envia `Access-Control-Allow-Credentials: true`, e o navegador manda os cookies da aplicação nas requisições de outra origem (padrão `false`). Com `true`, `*` em `origins` impede o boot, e cada origem precisa estar também em `security.csrf.trusted_origins` (`RORS-SEC-004`).",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.max_age",
+        description: "Quanto o navegador guarda a resposta do preflight (`Access-Control-Max-Age`). Padrão `10m`; no máximo `24h`.",
+        kind: "duration",
         reloadable: false,
         sensitive: false,
         since: "0.5",
