@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Ferramentas MCP `requests_recent` e `n_plus_one_list`: requisições recentes e consultas N+1 do app em `rors server`, pela API do painel em `127.0.0.1`.
 - Ferramenta MCP `mail_preview`: os e-mails gravados pela entrega `file` (lista sem corpo ou um e-mail pelo `id`), sem compilar o app.
 - Ferramenta MCP `jobs_status`: contagem por fila e, com `failed: true`, os jobs que falharam (como `untrusted_data`).
 - `rors lint [--json]` e a ferramenta MCP `lint`: clippy e fronteiras entre fatias como diagnósticos com arquivo, linha, código e mensagem.
