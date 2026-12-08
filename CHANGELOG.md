@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `web/AGENTS.md` ([ADR 0128](docs/decisoes/0128-agents-md-do-frontend.md)): bloco gerado com as páginas e os componentes de `web/src` e seção livre para o design system; criado pelo `rors new` com `web/`, mantido pelo `rors ai sync` e conferido pela etapa `context` do `rors verify` (`RORS-AI-010`).
 - `[ai] adapters` no `rors.toml` ([ADR 0127](docs/decisoes/0127-adaptadores-copilot-e-cursor.md)): com `copilot` e `cursor`, o `rors ai sync` instala `.github/copilot-instructions.md` e `.cursor/rules/rors.mdc`, que apontam para o `AGENTS.md`, com a mesma regra de atualização das skills.
 - `AGENTS.md` em cada fatia ([ADR 0126](docs/decisoes/0126-agents-md-da-fatia.md)): bloco gerado do `slice.toml` (nível, `depends_on`, `public`) e notas livres do time; criado pelos geradores de fatia, mantido pelo `rors ai sync`, e a etapa `context` do `rors verify` avisa com `RORS-AI-010` quando ele fica para trás.
 - `[ai.budgets] max_fn_lines` (60 por padrão) na etapa `budgets` do `rors verify` ([ADR 0125](docs/decisoes/0125-orcamento-de-tamanho-de-funcao.md)): aviso `RORS-AI-016` para funções de `src/` mais longas que o orçamento; testes não contam.
