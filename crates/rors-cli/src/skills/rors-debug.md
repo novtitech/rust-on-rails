@@ -33,6 +33,7 @@ Exemplos frequentes:
 - Configuração efetiva e de onde veio cada valor: `rors config show <chave> --origin`.
 - Rotas: `rors routes --json` (MCP: `routes_list`).
 - Migrations: `rors db status` (MCP: `db_status`).
+- App rodando em `rors server`: as ferramentas MCP `logs_tail` (`level: "warn"` traz avisos e erros; `contains` filtra a mensagem) e `requests_recent` mostram os logs e as requisições recentes; no navegador, o painel em `/_rors`.
 - API do framework: ferramenta MCP `docs_search`; não confie na memória.
 
 Mude uma coisa por vez e rode o teste de novo.

@@ -1560,6 +1560,16 @@ mod tests {
 
         let outside = app.request(get("203.0.113.7:50000")).await;
         assert_eq!(outside.status, axum::http::StatusCode::NOT_FOUND, "só do loopback");
+
+        // A página mostra as mesmas linhas, escapadas.
+        tracing::warn!(marker = "<b>campo</b>", "linha <script>x</script> da página");
+        let mut req = axum::http::Request::builder().uri("/_rors").body(axum::body::Body::empty()).unwrap();
+        req.extensions_mut().insert(ConnectInfo("127.0.0.1:50000".parse::<std::net::SocketAddr>().unwrap()));
+        let page = app.request(req).await.text();
+        assert!(page.contains("<section id=\"logs\">") && page.contains("href=\"#logs\""), "{page}");
+        assert!(page.contains("linha &lt;script&gt;x&lt;/script&gt; da página"), "{page}");
+        assert!(page.contains("marker=&lt;b&gt;campo&lt;/b&gt;"), "{page}");
+        assert!(!page.contains("<script>x"), "nada sem escape");
     }
 
     #[tokio::test]

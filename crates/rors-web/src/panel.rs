@@ -32,6 +32,8 @@ const FAILED_SHOWN: u32 = 20;
 
 /// E-mails capturados listados no painel e na API.
 const MAILS_SHOWN: usize = 50;
+/// Linhas de log mostradas na página (o JSON traz todas as guardadas).
+const LOGS_SHOWN: usize = 100;
 
 /// CSP do HTML de um e-mail: nada executa, estilos inline e imagens só de `data:` e `https:`,
 /// e só o próprio painel o mostra num `<iframe>`.
@@ -558,7 +560,8 @@ impl Panel {
              <title>{app} · painel rors</title><style{nonce_attr}>{STYLE}</style></head><body>\
              <header><h1>{app} <small>{env} · rors {version}</small></h1><nav>\
              <a href=\"#requisicoes\">Requisições ({nreq})</a> <a href=\"#rotas\">Rotas ({nroutes})</a> \
-             <a href=\"#jobs\">Jobs</a> <a href=\"#migrations\">Migrations</a> <a href=\"{mail}\">E-mails</a></nav></header><main>",
+             <a href=\"#jobs\">Jobs</a> <a href=\"#migrations\">Migrations</a> <a href=\"#logs\">Logs</a> \
+             <a href=\"{mail}\">E-mails</a></nav></header><main>",
             app = escape(&self.app),
             env = escape(&self.env),
             version = env!("CARGO_PKG_VERSION"),
@@ -705,8 +708,44 @@ impl Panel {
             }
             out.push_str("</tbody></table>");
         }
-        out.push_str("</section></main></body></html>\n");
+        out.push_str("</section>");
+        self.logs_section(&mut out);
+        out.push_str("</main></body></html>\n");
         out
+    }
+
+    /// As últimas linhas de log (ADR 0152), da mais nova à mais antiga.
+    fn logs_section(&self, out: &mut String) {
+        let lines = crate::log_capture::snapshot();
+        let _ = write!(
+            out,
+            "<section id=\"logs\"><h2>Logs</h2><p class=\"hint\">As {shown} mais recentes de até {max} guardadas, \
+             já filtradas por <code>log.level</code>. JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
+            shown = LOGS_SHOWN,
+            max = crate::log_capture::MAX_LINES,
+            api = escape(&View::Logs.path(&self.base)),
+        );
+        if lines.is_empty() {
+            out.push_str("<p class=\"empty\">Nenhuma linha de log ainda.</p></section>");
+            return;
+        }
+        out.push_str(
+            "<table><thead><tr><th>Hora (UTC)</th><th>Nível</th><th>Alvo</th><th>Mensagem</th><th>Campos</th></tr></thead><tbody>",
+        );
+        for line in lines.iter().take(LOGS_SHOWN) {
+            let fields: Vec<String> = line.fields.iter().map(|(k, v)| format!("{}={}", escape(k), escape(v))).collect();
+            let _ = write!(
+                out,
+                "<tr><td>{at}</td><td class=\"l{level}\">{level}</td><td><code>{target}</code></td><td>{message}</td>\
+                 <td><code>{fields}</code></td></tr>",
+                at = clock(line.at_ms),
+                level = line.level,
+                target = escape(&line.target),
+                message = escape(&line.message),
+                fields = fields.join(" "),
+            );
+        }
+        out.push_str("</tbody></table></section>");
     }
 }
 
@@ -751,7 +790,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 th{background:#f0f0f0;font-weight:600}code{font:12px ui-monospace,monospace}\
 .hint{color:#666;margin:0 0 8px}.empty{color:#666;font-style:italic}.error{color:#b00020}\
 details ul{margin:4px 0;padding-left:16px}.n1{color:#b00020}iframe.mail{width:100%;height:480px;border:1px solid #ddd;background:#fff}\
-pre.mail{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px}.s2{color:#137333}.s3{color:#1a73e8}.s4{color:#b06000}.s5{color:#b00020;font-weight:600}";
+pre.mail{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px}.s2{color:#137333}.s3{color:#1a73e8}.s4{color:#b06000}.s5{color:#b00020;font-weight:600}.lERROR{color:#b00020;font-weight:600}.lWARN{color:#b06000}";
 
 #[cfg(test)]
 mod tests {
