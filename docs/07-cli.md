@@ -139,7 +139,7 @@ Saída:
 
 ### `rors generate model Product`
 
-> Os tipos `string:120`, `decimal`, `money`, `uuid`, `json`, `enum` e `attachment` e a pergunta sobre `rors db migrate` são planejados. As factories existem como funções geradas, não como `factory!` ([ADR 0067](decisoes/0067-factories-geradas.md)). O que existe hoje está na seção 7.5.
+> Os tipos `decimal`, `money`, `uuid`, `json`, `enum` e `attachment` e a pergunta sobre `rors db migrate` são planejados. As factories existem como funções geradas, não como `factory!` ([ADR 0067](decisoes/0067-factories-geradas.md)). O que existe hoje está na seção 7.5.
 
 ```bash
 rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
@@ -469,9 +469,11 @@ No `scaffold`, as leituras também são públicas, mas as escritas passam pela p
 
 Com `--owner` (exige `rors g auth`), cada registro é do usuário logado ([ADR 0071](decisoes/0071-scaffold-com-dono.md)): o Record ganha `user:references`, o corpo das escritas é o `<Record>Input`, sem o dono (um `user_id` no corpo é `422`), e a action grava o dono a partir da sessão. A lista mostra só os registros do usuário, e a policy `manage_<record>(user, registro)` já vem escrita, comparando o dono: para outro usuário, detalhe, edição, alteração e remoção respondem `403`. Uma referência a outro Record com dono (`note:references` com `Note` também `--owner`) só aceita um registro do próprio usuário (`403`); o alvo precisa estar na mesma fatia (`--in`). O `rors g api` desse Record gera a API com as mesmas regras: tudo exige login, a lista só traz os do usuário, e o corpo é o mesmo `<Record>Input`.
 
-**Campos:** `nome:tipo[:null|uniq|index|default=<valor>]`, com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary` e `references`. `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
+**Campos:** `nome:tipo[:null|uniq|index|default=<valor>]` (e `string:<limite>`), com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary` e `references`. `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
 
 **Valor padrão:** `default=<valor>` vale para `string`, `text`, `integer`, `bigint`, `float` e `boolean` e vira `.default(<literal>)` na migration (`stock:integer:default=0`, `status:string:default=rascunho`). O valor é conferido contra o tipo: inteiro dentro da faixa, `float` finito, `boolean` só `true` ou `false`, texto com até 255 caracteres e sem caracteres de controle. O padrão vale só no banco: o Record e o changeset gerados continuam exigindo o campo nas requisições.
+
+**Limite de texto:** `name:string:120` vira `t.string("name").limit(120)` (`VARCHAR(120)` no PostgreSQL; o SQLite não confere tamanho), `length(max = 120)` no changeset e `maxLength={120}` no formulário do scaffold; sem limite, 255. Vale só para `string`, de 1 a 10.485.760 (acima, use `text`). Os valores de exemplo dos testes e das factories cabem no limite (`uf:string:2` recebe `n.to_string()` na factory).
 
 **Nomes de migration:**
 

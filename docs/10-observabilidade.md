@@ -86,7 +86,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > db_client_connection_max 10
 > ```
 >
-> As demais métricas da tabela (duração das consultas, contadores de jobs, runtime, cache), o OTLP, os exemplars e o painel `/_rors` são planejados.
+> As demais métricas da tabela (duração das consultas, contadores de jobs, runtime, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 

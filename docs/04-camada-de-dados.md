@@ -532,7 +532,7 @@ use rors::prelude::*;
 fn create_products(m: &mut Migration) {
     m.create_table("products", |t| {                     // ganha `id` autoincremental (t.without_id() para não)
         t.string("name");                                // colunas são NOT NULL por padrão
-        t.string("slug").unique();
+        t.string("slug").limit(80).unique();             // VARCHAR(80) no PostgreSQL (padrão 255)
         t.decimal("price", 12, 2);
         t.integer("stock").default(0);
         t.boolean("published").default(false);
@@ -589,7 +589,7 @@ pub fn app() -> rors::AppBuilder {
 
 Planejado para os próximos incrementos:
 
-- chave primária UUIDv7 configurável em `[conventions]`, `t.string(...).limit(n)` e índices declarados na coluna;
+- chave primária UUIDv7 configurável em `[conventions]` e índices declarados na coluna;
 - `m.sql_for(Dialect::Postgres, "...")` para trechos específicos de um dialeto;
 - **Lint de migrations**, além das regras do [ADR 0043](decisoes/0043-lint-de-migrations.md):
   - `CREATE INDEX CONCURRENTLY` no PostgreSQL, com migration fora de transação;
