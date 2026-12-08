@@ -6,7 +6,8 @@
 //! 4. `security`: recusa CSRF (`RORS-SEC-002`), gera o nonce da CSP e aplica os cabeçalhos de
 //!    segurança a toda resposta, inclusive às de erro
 //! 5. `rate_limit`: `429 RORS-SEC-005` acima do limite (GCRA), antes de qualquer trabalho
-//! 6. `timeout`: responde 503 em problem+json quando `web.timeout` estoura
+//! 6. `timeout`: recusa com 503 acima de `web.max_concurrent_requests` simultâneas e responde
+//!    503 em problem+json quando o prazo (da action ou `web.timeout`) estoura
 //! 7. sessão: carrega antes e grava depois, inclusive depois de um pânico
 //! 8. `catch_panic`: converte panic em 500 sem derrubar o processo
 //! 9. Bridge: transforma a `Page` da action em HTML ou JSON
@@ -39,6 +40,8 @@ use crate::session::Sessions;
 
 /// Camadas da pilha padrão, montadas pelo boot.
 pub(crate) struct DefaultStack {
+    /// `web.max_concurrent_requests` (ADR 0142) e o path que não conta (health check).
+    pub(crate) concurrency: Option<(usize, String)>,
     pub(crate) timeout: Duration,
     /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
     pub(crate) route_timeouts: RouteTimeouts,
@@ -64,6 +67,7 @@ pub(crate) struct DefaultStack {
 /// catch panic e Bridge.
 pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router {
     let DefaultStack {
+        concurrency,
         timeout,
         route_timeouts,
         request_id_header,
@@ -91,7 +95,13 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         }))
         .layer(MiddlewareLayer(security))
         .option_layer(rate_limiter.map(MiddlewareLayer))
-        .layer(MiddlewareLayer(TimeoutLayer { timeout, routes: Arc::new(route_timeouts) }))
+        // O limite de simultâneas vive na camada do prazo: uma camada a mais custaria alocações em
+        // toda requisição (ADR 0062).
+        .layer(MiddlewareLayer(TimeoutLayer {
+            timeout,
+            routes: Arc::new(route_timeouts),
+            concurrency: concurrency.map(|(max, exempt)| Concurrency::new(max, exempt)),
+        }))
         // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
         // por dentro do prazo (o armazenamento lento também é cortado).
         .layer(MiddlewareLayer(sessions))
@@ -189,6 +199,39 @@ arc_middleware! {
     Bridge => handle,
 }
 
+/// Limite de requisições simultâneas (ADR 0142): acima de `web.max_concurrent_requests` em
+/// atendimento, `503` com `Retry-After: 1` na hora, sem esperar vaga. O health check não conta:
+/// sob sobrecarga, o processo continua vivo para o orquestrador.
+#[derive(Clone)]
+struct Concurrency {
+    permits: Arc<tokio::sync::Semaphore>,
+    max: usize,
+    exempt: Arc<str>,
+}
+
+impl Concurrency {
+    fn new(max: usize, exempt: String) -> Self {
+        Self { permits: Arc::new(tokio::sync::Semaphore::new(max)), max, exempt: exempt.into() }
+    }
+
+    /// Uma vaga (`Ok(None)` para o caminho isento) ou a resposta de sobrecarga.
+    fn acquire(&self, path: &str) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, Response> {
+        if path == &*self.exempt {
+            return Ok(None);
+        }
+        Arc::clone(&self.permits).try_acquire_owned().map(Some).map_err(|_| {
+            let max = self.max;
+            tracing::warn!(target: "rors.overload", max, "requisição recusada: limite de requisições simultâneas");
+            let mut response = AppError::service_unavailable(format!(
+                "O servidor está atendendo o máximo de {max} requisições ao mesmo tempo; tente de novo em instantes"
+            ))
+            .into_response();
+            response.headers_mut().insert(axum::http::header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+        })
+    }
+}
+
 /// Propaga ou gera o identificador da requisição e o devolve no cabeçalho da resposta.
 #[derive(Clone)]
 struct RequestIdLayer {
@@ -238,11 +281,12 @@ impl RouteTimeouts {
 }
 
 /// Responde `503` em problem+json quando o prazo estoura: o da action, se ela declarou
-/// `timeout`, ou `web.timeout`.
+/// `timeout`, ou `web.timeout`. Antes, aplica o limite de requisições simultâneas.
 #[derive(Clone)]
 struct TimeoutLayer {
     timeout: Duration,
     routes: Arc<RouteTimeouts>,
+    concurrency: Option<Concurrency>,
 }
 
 impl Middleware for TimeoutLayer {
@@ -253,7 +297,16 @@ impl Middleware for TimeoutLayer {
             .get::<axum::extract::MatchedPath>()
             .and_then(|matched| self.routes.get(matched.as_str(), req.method().as_str()))
             .unwrap_or(self.timeout);
+        let permit = match &self.concurrency {
+            Some(limit) => limit.acquire(req.uri().path()),
+            None => Ok(None),
+        };
         async move {
+            // A vaga é devolvida quando a resposta termina (o `_permit` sai de escopo).
+            let _permit = match permit {
+                Ok(permit) => permit,
+                Err(overloaded) => return overloaded,
+            };
             match tokio::time::timeout(timeout, next.run(req)).await {
                 Ok(response) => response,
                 Err(_) => AppError::service_unavailable(format!(

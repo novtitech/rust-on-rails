@@ -25,6 +25,7 @@ pub(crate) enum Layer {
     Metrics,
     RequestId,
     Trace,
+    Concurrency,
     Security,
     RateLimit,
     Timeout,
@@ -62,6 +63,9 @@ impl Stack {
         let mut layers = vec![Layer::RequestId, Layer::Trace, Layer::Security];
         if rate_limiter.is_some() {
             layers.push(Layer::RateLimit);
+        }
+        if ctx.config().framework().web.max_concurrent_requests > 0 {
+            layers.push(Layer::Concurrency);
         }
         layers.extend([Layer::Timeout, Layer::Session, Layer::CatchPanic, Layer::Bridge]);
         Self {
@@ -105,6 +109,10 @@ impl Stack {
                         format!("lê `{}` (ou gera um UUIDv7) e devolve na resposta", self.request_id_header)
                     }
                     Layer::Trace => "span `request` com método, path e request id".to_owned(),
+                    Layer::Concurrency => format!(
+                        "`503` com `Retry-After: 1` acima de {} requisições simultâneas (`web.max_concurrent_requests`)",
+                        fw.web.max_concurrent_requests
+                    ),
                     Layer::Security => {
                         let csrf = match self.security.csrf_for(&method, def.path) {
                             CsrfCheck::Disabled => "CSRF desligado (`security.csrf.enabled = false`)".to_owned(),
@@ -235,6 +243,7 @@ fn layer_name(layer: Layer) -> &'static str {
         Layer::Metrics => "metrics",
         Layer::RequestId => "request_id",
         Layer::Trace => "trace",
+        Layer::Concurrency => "concurrency",
         Layer::Security => "security",
         Layer::RateLimit => "rate_limit",
         Layer::Timeout => "timeout",

@@ -490,6 +490,7 @@ fn explain_action_shows_route_access_and_the_effective_stack() {
             "trace",
             "security",
             "rate_limit",
+            "concurrency",
             "timeout",
             "session",
             "catch_panic",
@@ -504,7 +505,7 @@ fn explain_action_shows_route_access_and_the_effective_stack() {
     let text = stdout(&hello("sqlite::memory:", &["explain", "action", "categories::actions::list_categories"]));
     assert!(text.contains("GET /categories"), "{text}");
     assert!(text.contains("CSRF não se aplica a GET"), "{text}");
-    assert!(text.contains("12. action"), "{text}");
+    assert!(text.contains("13. action"), "{text}");
 
     // Sem o painel (só em development e test) e sem o limite, a pilha encolhe.
     let out = hello_with(

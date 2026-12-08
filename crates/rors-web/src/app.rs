@@ -476,6 +476,8 @@ impl AppBuilder {
         let router = apply_default_stack(
             router,
             DefaultStack {
+                concurrency: (web.max_concurrent_requests > 0)
+                    .then(|| (web.max_concurrent_requests, web.health_path.clone())),
                 timeout: web.timeout.as_duration(),
                 route_timeouts: table.timeouts(),
                 request_id_header: header,

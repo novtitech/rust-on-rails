@@ -711,6 +711,8 @@ pub struct WebSection {
     /// Serve o OpenAPI também fora de `development` e `test`. Desligado por padrão: o `///` das
     /// actions e dos contratos vira texto público.
     pub openapi_public: bool,
+    /// Requisições atendidas ao mesmo tempo (ADR 0142); acima disso, `503` na hora. `0` desliga.
+    pub max_concurrent_requests: usize,
 }
 
 impl WebSection {
@@ -731,6 +733,7 @@ impl Default for WebSection {
             request_id_header: "x-request-id".into(),
             openapi_path: "/api/openapi.json".into(),
             openapi_public: false,
+            max_concurrent_requests: 1024,
         }
     }
 }
@@ -1087,6 +1090,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: true,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "web.max_concurrent_requests",
+        description: "Requisições atendidas ao mesmo tempo por processo (padrão 1024). Acima disso, a requisição recebe `503` (`RORS-WEB-503`) com `Retry-After: 1` na hora, sem esperar vaga: sob sobrecarga, o app recusa o excesso em vez de ficar lento para todos. O health check (`web.health_path`) não conta. `0` desliga o limite.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "jobs.queues",
@@ -2113,6 +2124,13 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_metrics(&framework.metrics, &framework.web.health_path)?;
     validate_ready(&framework.web, &framework.metrics)?;
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
+    // O semáforo do limite não aceita qualquer `usize`; um milhão já é mais que um processo atende.
+    if framework.web.max_concurrent_requests > 1_000_000 {
+        return Err(ConfigError::Invalid(format!(
+            "`web.max_concurrent_requests = {}` precisa ficar entre 0 (desligado) e 1000000",
+            framework.web.max_concurrent_requests
+        )));
+    }
     if !(2..=1000).contains(&framework.database.n_plus_one_threshold) {
         return Err(ConfigError::Invalid("`database.n_plus_one_threshold` precisa ficar entre 2 e 1000".into()));
     }
@@ -3070,6 +3088,16 @@ mod tests {
             let err = l.load().expect_err("inválido").to_string();
             assert!(err.contains("RORS-CFG-002") && err.contains("server.tls"), "{case:?}: {err}");
         }
+    }
+
+    #[test]
+    fn max_concurrent_requests_defaults_to_1024_and_is_bounded() {
+        let dir = project(&[]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.max_concurrent_requests, 1024);
+        let off = loader(&dir).set("web.max_concurrent_requests", 0).load().unwrap();
+        assert_eq!(off.framework().web.max_concurrent_requests, 0);
+        let err = loader(&dir).set("web.max_concurrent_requests", 1_000_001).load().unwrap_err().to_string();
+        assert!(err.contains("RORS-CFG-002") && err.contains("web.max_concurrent_requests"), "{err}");
     }
 
     #[test]
