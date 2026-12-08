@@ -1821,6 +1821,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         sensitive: false,
         since: "0.5",
     },
+    KeyDoc {
+        key: "ai.budgets.max_fn_lines",
+        description: "Orçamento de linhas por função em `src/` (da assinatura ao fim do corpo; `#[test]` e `#[cfg(test)]` não contam): acima dele, a etapa `budgets` do `rors verify` avisa com `RORS-AI-016` (nunca falha). Lida só do `rors.toml`; `0` desliga; valor inválido usa o padrão com aviso `RORS-AI-003`. Padrão `60`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------

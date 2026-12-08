@@ -407,7 +407,8 @@ fn boundaries_step(root: &Path, ci: bool, arch: &(crate::boundaries::Architectur
 }
 
 /// Etapa `budgets`: arquivos de `src/` acima de `ai.budgets.max_file_lines` (aviso
-/// `RORS-AI-015`). Nunca falha: o orçamento orienta, não bloqueia.
+/// `RORS-AI-015`) e funções acima de `max_fn_lines` (`RORS-AI-016`). Nunca falha: o
+/// orçamento orienta, não bloqueia.
 fn budgets_step(root: &Path) -> Step {
     let start = Instant::now();
     let report = crate::budgets::check(root);
@@ -421,17 +422,33 @@ fn budgets_step(root: &Path) -> Step {
             first.lines
         ));
     }
+    if let (Some(limit), Some(first)) = (report.fn_limit, report.long_fns.first()) {
+        reasons.push(format!(
+            "[RORS-AI-016] {} função(ões) acima de {limit} linhas (maior: `{}` em {}:{}, {} linhas); extraia \
+             partes com nome próprio ou ajuste `[ai.budgets] max_fn_lines` no rors.toml",
+            report.long_fns.len(),
+            first.name,
+            first.path,
+            first.line,
+            first.lines
+        ));
+    }
     reasons.extend(report.warnings);
-    let output = (report.oversized.len() > 1).then(|| {
-        report.oversized.iter().map(|o| format!("{}: {} linhas", o.path, o.lines)).collect::<Vec<_>>().join("\n")
-    });
-    let status = match (report.limit, reasons.is_empty()) {
-        (None, true) => "skipped",
+    let listed: Vec<String> = report
+        .oversized
+        .iter()
+        .map(|o| format!("{}: {} linhas", o.path, o.lines))
+        .chain(report.long_fns.iter().map(|f| format!("{}:{} `{}`: {} linhas", f.path, f.line, f.name, f.lines)))
+        .collect();
+    let output = (listed.len() > 1).then(|| listed.join("\n"));
+    let off = report.limit.is_none() && report.fn_limit.is_none();
+    let status = match (off, reasons.is_empty()) {
+        (true, true) => "skipped",
         (_, true) => "passed",
         (_, false) => "warning",
     };
     let reason = if reasons.is_empty() {
-        report.limit.is_none().then(|| "desligado (`ai.budgets.max_file_lines = 0`)".to_owned())
+        off.then(|| "desligado (`ai.budgets.max_file_lines` e `max_fn_lines` = 0)".to_owned())
     } else {
         Some(reasons.join("; "))
     };
@@ -653,6 +670,12 @@ mod tests {
         let reason = step.reason.unwrap();
         assert!(reason.contains("RORS-AI-015") && reason.contains("src/lib.rs, 450 linhas"), "{reason}");
         std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_file_lines = 0\n").unwrap();
+        assert_eq!(budgets_step(root).status, "passed");
+        let long = format!("fn main() {{\n{}}}\n", "    let _x = 1;\n".repeat(61));
+        std::fs::write(root.join("src/main.rs"), long).unwrap();
+        let reason = budgets_step(root).reason.unwrap();
+        assert!(reason.contains("RORS-AI-016") && reason.contains("`main` em src/main.rs:1, 63 linhas"), "{reason}");
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_file_lines = 0\nmax_fn_lines = 0\n").unwrap();
         assert_eq!(budgets_step(root).status, "skipped");
     }
 

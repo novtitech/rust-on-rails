@@ -55,6 +55,8 @@ catalog! {
         "Siga sem a ferramenta (ela também some do `tools/list`). Para religá-la, um humano a tira de `disable` no `rors.toml`; `config/*.toml` e variáveis `RORS__…` não mudam essa lista.";
     "RORS-AI-015", "docs/14-ia-nativa.md", "Arquivo de `src/` acima do orçamento de linhas (`[ai.budgets] max_file_lines`, 400 por padrão); arquivos grandes degradam a precisão dos agentes.",
         "Divida o arquivo por responsabilidade (actions, records, domain…) ou ajuste `max_file_lines` no `rors.toml` (0 desliga). É aviso do `rors verify`, não falha.";
+    "RORS-AI-016", "docs/14-ia-nativa.md", "Função de `src/` acima do orçamento de linhas (`[ai.budgets] max_fn_lines`, 60 por padrão), da assinatura ao fim do corpo; testes não contam.",
+        "Extraia partes com nome próprio (validação, montagem da resposta, consulta) ou ajuste `max_fn_lines` no `rors.toml` (0 desliga). É aviso do `rors verify`, não falha.";
     "RORS-ARCH-001", "docs/02-analise-arquitetural.md", "Uma fatia usa algo de outra fora da API pública: um submódulo (`catalog::records::Product`) ou um nome fora de `public` no `slice.toml` da outra.",
         "Reexporte o item no `mod.rs` da outra fatia (`pub use records::Product;`) e use `crate::features::<fatia>::<Item>`; com `slice.toml`, acrescente o nome a `public`.";
     "RORS-ARCH-002", "docs/02-analise-arquitetural.md", "A fatia tem `slice.toml` e usa outra que não está em `depends_on`.",

@@ -1,11 +1,19 @@
-//! Orçamento de tamanho de arquivo (`[ai.budgets] max_file_lines`, docs/14 §14.2 e §14.7):
-//! arquivos grandes degradam a precisão dos agentes. A etapa `budgets` do `rors verify` só avisa.
+//! Orçamentos de tamanho (`[ai.budgets] max_file_lines` e `max_fn_lines`, docs/14 §14.2 e
+//! §14.7): arquivos e funções grandes degradam a precisão dos agentes. A etapa `budgets` do
+//! `rors verify` só avisa.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+
 /// Padrão de `ai.budgets.max_file_lines`.
 pub(crate) const DEFAULT_MAX_FILE_LINES: u64 = 400;
+/// Padrão de `ai.budgets.max_fn_lines`.
+pub(crate) const DEFAULT_MAX_FN_LINES: u64 = 60;
+/// Maior arquivo analisado em busca de funções longas.
+const MAX_PARSED: u64 = 1024 * 1024;
 /// Mais arquivos lidos em `src/`; acima disso a etapa para e avisa.
 const MAX_FILES: usize = 20_000;
 /// Mais linhas contadas por arquivo (o relatório mostra no máximo isso).
@@ -21,61 +29,155 @@ pub(crate) struct Oversized {
     pub(crate) lines: u64,
 }
 
+/// Uma função acima do orçamento.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LongFn {
+    /// Caminho relativo à raiz do projeto, com `/`.
+    pub(crate) path: String,
+    pub(crate) name: String,
+    /// Linha da assinatura.
+    pub(crate) line: usize,
+    pub(crate) lines: u64,
+}
+
 /// Resultado da conferência.
 #[derive(Debug, Default)]
 pub(crate) struct Report {
-    /// Limite em vigor; `None` quando desligado (`max_file_lines = 0`).
+    /// Limite de linhas por arquivo; `None` quando desligado (`max_file_lines = 0`).
     pub(crate) limit: Option<u64>,
     /// Acima do limite, do maior para o menor.
     pub(crate) oversized: Vec<Oversized>,
+    /// Limite de linhas por função; `None` quando desligado (`max_fn_lines = 0`).
+    pub(crate) fn_limit: Option<u64>,
+    /// Funções acima do limite, da maior para a menor.
+    pub(crate) long_fns: Vec<LongFn>,
     /// Avisos de configuração ou de leitura (`RORS-AI-003`, pasta grande demais).
     pub(crate) warnings: Vec<String>,
 }
 
-/// `ai.budgets.max_file_lines` do `rors.toml` (só dele, como as demais chaves de `[ai]`).
-/// Valor inválido usa o padrão, com aviso `RORS-AI-003`.
-fn max_file_lines(root: &Path, warnings: &mut Vec<String>) -> Option<u64> {
-    let Ok(text) = std::fs::read_to_string(root.join("rors.toml")) else { return Some(DEFAULT_MAX_FILE_LINES) };
-    // `rors.toml` inválido é apontado pela etapa `config`.
-    let Ok(table) = text.parse::<toml::Table>() else { return Some(DEFAULT_MAX_FILE_LINES) };
-    let Some(value) = table.get("ai").and_then(|v| v.get("budgets")).and_then(|v| v.get("max_file_lines")) else {
-        return Some(DEFAULT_MAX_FILE_LINES);
+/// `ai.budgets.<key>` do `rors.toml` (só dele, como as demais chaves de `[ai]`). `0` desliga;
+/// valor inválido usa `default`, com aviso `RORS-AI-003`.
+fn budget(table: Option<&toml::Table>, key: &str, default: u64, warnings: &mut Vec<String>) -> Option<u64> {
+    let Some(value) = table.and_then(|t| t.get("ai")).and_then(|v| v.get("budgets")).and_then(|v| v.get(key)) else {
+        return Some(default);
     };
     match value.as_integer().map(u64::try_from) {
         Some(Ok(0)) => None,
         Some(Ok(n)) => Some(n),
         _ => {
             warnings.push(format!(
-                "[RORS-AI-003] `ai.budgets.max_file_lines = {value}` inválido; use um inteiro (0 desliga). \
-                 Usando {DEFAULT_MAX_FILE_LINES}"
+                "[RORS-AI-003] `ai.budgets.{key} = {value}` inválido; use um inteiro (0 desliga). Usando {default}"
             ));
-            Some(DEFAULT_MAX_FILE_LINES)
+            Some(default)
         }
     }
+}
+
+/// Caminho relativo a `root`, com `/`.
+fn relative(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
 /// Confere os `.rs` de `src/` contra o orçamento de linhas.
 pub(crate) fn check(root: &Path) -> Report {
     let mut report = Report::default();
-    report.limit = max_file_lines(root, &mut report.warnings);
-    let Some(limit) = report.limit else { return report };
+    // `rors.toml` inválido ou ausente: valem os padrões (a etapa `config` aponta o erro).
+    let table = std::fs::read_to_string(root.join("rors.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok());
+    report.limit = budget(table.as_ref(), "max_file_lines", DEFAULT_MAX_FILE_LINES, &mut report.warnings);
+    report.fn_limit = budget(table.as_ref(), "max_fn_lines", DEFAULT_MAX_FN_LINES, &mut report.warnings);
+    if report.limit.is_none() && report.fn_limit.is_none() {
+        return report;
+    }
     let mut files = Vec::new();
     if let Err(why) = collect_rs(&root.join("src"), 0, &mut files) {
         report.warnings.push(why);
     }
     for path in files {
-        let Ok(file) = std::fs::File::open(&path) else { continue };
-        // Lido em blocos, sem guardar o arquivo; a contagem para em `MAX_COUNTED` linhas.
-        let lines = BufReader::new(file).split(b'\n').take_while(Result::is_ok).take(MAX_COUNTED).count();
-        let lines = u64::try_from(lines).unwrap_or(u64::MAX);
-        if lines > limit {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-            report.oversized.push(Oversized { path: rel, lines });
+        if let Some(limit) = report.limit {
+            let Ok(file) = std::fs::File::open(&path) else { continue };
+            // Lido em blocos, sem guardar o arquivo; a contagem para em `MAX_COUNTED` linhas.
+            let lines = BufReader::new(file).split(b'\n').take_while(Result::is_ok).take(MAX_COUNTED).count();
+            let lines = u64::try_from(lines).unwrap_or(u64::MAX);
+            if lines > limit {
+                report.oversized.push(Oversized { path: relative(root, &path), lines });
+            }
+        }
+        if let Some(limit) = report.fn_limit {
+            long_fns(&path, &relative(root, &path), limit, &mut report.long_fns);
         }
     }
     report.oversized.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.path.cmp(&b.path)));
+    report.long_fns.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| (&a.path, a.line).cmp(&(&b.path, b.line))));
     report
+}
+
+/// Funções de `path` com mais de `limit` linhas, da assinatura ao fim do corpo. Testes
+/// (`#[test]`, `#[cfg(test)]`) ficam de fora; arquivo grande demais ou que não compila, também.
+fn long_fns(path: &Path, rel: &str, limit: u64, out: &mut Vec<LongFn>) {
+    if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_PARSED) {
+        return;
+    }
+    let Some(file) = std::fs::read_to_string(path).ok().and_then(|t| syn::parse_file(&t).ok()) else { return };
+    let mut visitor = FnVisitor { rel, limit, out };
+    visitor.visit_file(&file);
+}
+
+struct FnVisitor<'a> {
+    rel: &'a str,
+    limit: u64,
+    out: &'a mut Vec<LongFn>,
+}
+
+/// `#[test]`, `#[cfg(test)]` e semelhantes (`#[tokio::test]`).
+fn is_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        let path = a.path();
+        path.segments.last().is_some_and(|s| s.ident == "test")
+            || (path.is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test"))
+    })
+}
+
+impl FnVisitor<'_> {
+    fn check(&mut self, ident: &syn::Ident, sig: &syn::Signature, block: &syn::Block) {
+        let start = sig.span().start().line;
+        let end = block.span().end().line;
+        let lines = u64::try_from(end.saturating_sub(start).saturating_add(1)).unwrap_or(u64::MAX);
+        if lines > self.limit {
+            self.out.push(LongFn { path: self.rel.to_owned(), name: ident.to_string(), line: start, lines });
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for FnVisitor<'_> {
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        if !is_test(&node.attrs) {
+            syn::visit::visit_item_mod(self, node);
+        }
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        if !is_test(&node.attrs) {
+            self.check(&node.sig.ident, &node.sig, &node.block);
+            syn::visit::visit_item_fn(self, node);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            self.check(&node.sig.ident, &node.sig, &node.block);
+            syn::visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
+        if let Some(block) = &node.default
+            && !is_test(&node.attrs)
+        {
+            self.check(&node.sig.ident, &node.sig, block);
+        }
+        syn::visit::visit_trait_item_fn(self, node);
+    }
 }
 
 fn collect_rs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -145,6 +247,31 @@ mod tests {
         let invalid = check(root);
         assert_eq!(invalid.limit, Some(DEFAULT_MAX_FILE_LINES));
         assert!(invalid.warnings[0].contains("RORS-AI-003"), "{:?}", invalid.warnings);
+    }
+
+    #[test]
+    fn long_functions_are_listed_but_tests_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let body = |n: usize| "    let _x = 1;\n".repeat(n);
+        let text = format!(
+            "fn curta() {{\n{}}}\n\nstruct S;\nimpl S {{\n    fn longa(&self) {{\n{}    }}\n}}\n\n\
+             #[cfg(test)]\nmod tests {{\n    #[test]\n    fn teste_longo() {{\n{}    }}\n}}\n",
+            body(58),
+            body(70),
+            body(90)
+        );
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), text).unwrap();
+        let report = check(root);
+        assert_eq!(report.fn_limit, Some(DEFAULT_MAX_FN_LINES));
+        assert_eq!(report.long_fns, [LongFn { path: "src/lib.rs".into(), name: "longa".into(), line: 64, lines: 72 }]);
+
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_fn_lines = 0\n").unwrap();
+        assert!(check(root).long_fns.is_empty());
+        std::fs::write(root.join("src/lib.rs"), "fn quebrado( {\n").unwrap();
+        std::fs::write(root.join("rors.toml"), "").unwrap();
+        assert!(check(root).long_fns.is_empty(), "arquivo que não compila é pulado");
     }
 
     #[cfg(unix)]
