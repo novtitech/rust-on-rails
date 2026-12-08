@@ -240,7 +240,9 @@ catalog! {
     "RORS-SEC-006", "docs/09-seguranca.md", "Parâmetros de senha abaixo do mínimo da OWASP fora de `development` e `test`; a aplicação não sobe.",
         "Use pelo menos o padrão (`[security.password] memory_kib = 19456`, `iterations = 2`) ou outra combinação da OWASP (memória ≥ 7168 KiB e memória × iterações ≥ 35840). Parâmetros baixos só em `config/test.toml`, para testes rápidos.";
     "RORS-SEC-007", "docs/09-seguranca.md", "Token contra CSRF ausente ou inválido numa requisição que muda estado e traz os cookies da aplicação (`403`).",
-        "Envie o valor do cookie `XSRF-TOKEN` no cabeçalho `X-XSRF-TOKEN` (o axios do Inertia faz isso sozinho) ou em `X-CSRF-Token`. O cookie é criado na primeira página HTML; recarregue a página se ele expirou. Webhooks entre servidores ficam em `[[security.csrf.skip]]`.";
+        "Envie o valor do cookie `XSRF-TOKEN` no cabeçalho `X-XSRF-TOKEN` (o axios do Inertia faz isso sozinho) ou em `X-CSRF-Token`; num formulário HTML, inclua `CsrfField::hidden_input()`. O cookie é criado na primeira página HTML; recarregue a página se ele expirou. Webhooks entre servidores ficam em `[[security.csrf.skip]]`.";
+    "RORS-SEC-008", "docs/09-seguranca.md", "Formulário `application/x-www-form-urlencoded` maior que 2 MiB numa requisição que precisa do token contra CSRF (`413`).",
+        "Envie arquivos e corpos grandes como `multipart/form-data` ou JSON, com o token no cabeçalho `X-CSRF-Token`.";
     "RORS-SEC-020", "docs/09-seguranca.md", "Action de comando sem autorização (`check authz`): o corpo não aplica `authorize!(..)?;` e ela não declarou `skip_authz`.",
         "Aplique `authorize!(sua_policy(..))?;` no corpo da action; se ela não decide acesso a dados de terceiros (login, cadastro, contato), declare `#[action(POST \"/caminho\", skip_authz = \"motivo\")]`.";
     "RORS-SEC-021", "docs/09-seguranca.md", "Acesso negado por uma policy (`403`).",

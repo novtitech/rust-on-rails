@@ -486,3 +486,93 @@ async fn a_test_client_keeps_its_own_session_between_requests() {
     let me: Value = ana.get("/conta").await.json();
     assert!(me["subject"].is_null() && me["flash"] == "Você saiu.", "{me}");
 }
+
+/// Formulário HTML sem JavaScript (ADR 0109): o token vai no campo `_csrf_token`.
+fn form_app() -> TestApp {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Contato {
+        nome: String,
+    }
+    TestApp::new(hello::app().routes(|r| {
+        r.route(
+            "/formulario",
+            rors::axum::routing::get(|csrf: rors::CsrfField| async move {
+                rors::axum::response::Html(format!(
+                    "<form method=\"post\" action=\"/formulario\">{}<input name=\"nome\"></form>",
+                    csrf.hidden_input()
+                ))
+            })
+            .post(|rors::axum::Form(c): rors::axum::Form<Contato>| async move { c.nome }),
+        )
+    }))
+}
+
+fn form(cookies: &[(&str, &str)], content_type: &str, body: impl Into<Body>) -> Request<Body> {
+    let line: Vec<String> = cookies.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    Request::builder()
+        .method("POST")
+        .uri("/formulario")
+        .header(header::COOKIE, line.join("; "))
+        .header(header::CONTENT_TYPE, content_type)
+        .body(body.into())
+        .expect("requisição válida")
+}
+
+fn field(html: &str) -> String {
+    let start = html.find("name=\"_csrf_token\" value=\"").expect("campo do token") + 26;
+    html[start..].split('"').next().expect("valor").to_owned()
+}
+
+#[tokio::test]
+async fn html_forms_send_the_csrf_token_in_a_hidden_field() {
+    let app = form_app();
+    let page = app.get("/formulario").await.assert_status(StatusCode::OK);
+    let secret = page.cookie(SECRET).expect("a página cria o segredo do token do campo");
+    let token = field(&page.text());
+    const FORM: &str = "application/x-www-form-urlencoded";
+
+    // o campo vale e não chega à action, que recusa campos desconhecidos
+    let ok = app.request(form(&[(SECRET, &secret)], FORM, format!("nome=Ana&_csrf_token={token}"))).await;
+    assert_eq!((ok.status, ok.text()), (StatusCode::OK, "Ana".to_owned()));
+    let first = app
+        .request(form(
+            &[(SECRET, &secret)],
+            "application/x-www-form-urlencoded; charset=UTF-8",
+            format!("_csrf_token={token}&nome=Bia"),
+        ))
+        .await;
+    assert_eq!(first.text(), "Bia");
+
+    // com o segredo já no cookie, a página usa o mesmo segredo e não o grava de novo
+    let again = app.request(req("GET", "/formulario", &[(SECRET, &secret)], None, None)).await;
+    assert!(again.cookie(SECRET).is_none());
+    let other = field(&again.text());
+    assert_ne!(other, token, "a máscara muda a cada página");
+    let ok = app.request(form(&[(SECRET, &secret)], FORM, format!("nome=Caio&_csrf_token={other}"))).await;
+    assert_eq!(ok.text(), "Caio");
+
+    // sem o campo, com outro valor ou fora de um formulário, o envio é recusado
+    for body in ["nome=Ana".to_owned(), format!("nome=Ana&_csrf_token={}", "0".repeat(128))] {
+        let res = app.request(form(&[(SECRET, &secret)], FORM, body)).await;
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-007"));
+    }
+    let json =
+        app.request(form(&[(SECRET, &secret)], "application/json", format!("{{\"_csrf_token\":\"{token}\"}}"))).await;
+    assert_eq!(json.problem_code().as_deref(), Some("RORS-SEC-007"));
+
+    // um formulário grande demais para procurar o campo é `413`
+    let huge = format!("nome={}&_csrf_token={token}", "a".repeat(2 * 1024 * 1024));
+    let res = app.request(form(&[(SECRET, &secret)], FORM, huge)).await;
+    assert_eq!((res.status, res.problem_code().as_deref()), (StatusCode::PAYLOAD_TOO_LARGE, Some("RORS-SEC-008")));
+}
+
+#[tokio::test]
+async fn a_stalled_form_body_is_cut_by_the_request_timeout() {
+    let app = TestApp::new(hello::app().set("web.timeout", "100ms"));
+    let (secret, _) = csrf(&app).await;
+    // O envio fica aberto (o remetente vive até o fim do teste) e nada chega.
+    let (_sender, stalled) = http_body_util::channel::Channel::<rors::axum::body::Bytes>::new(1);
+    let res = app.request(form(&[(SECRET, &secret)], "application/x-www-form-urlencoded", Body::new(stalled))).await;
+    assert_eq!((res.status, res.problem_code().as_deref()), (StatusCode::SERVICE_UNAVAILABLE, Some("RORS-WEB-503")));
+}

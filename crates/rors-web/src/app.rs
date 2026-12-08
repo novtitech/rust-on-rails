@@ -299,7 +299,9 @@ impl AppBuilder {
             config.env(),
             services.get::<dyn SessionStore>(),
         )
-        .map_err(|e| BootError::Security(e.to_string()))?;
+        .map_err(|e| BootError::Security(e.to_string()))?
+        // A sessão fica por fora do `Timeout`: a leitura do formulário tem o mesmo prazo.
+        .with_body_timeout(config.framework().web.timeout.as_duration());
 
         let web = config.framework().web.clone();
         let header = HeaderName::try_from(web.request_id_header.as_str())

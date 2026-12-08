@@ -34,4 +34,4 @@ pub use error::{AppError, FieldErrors, Problem, Result, Validation};
 pub use extract::{BearerToken, Body, Json, MAX_BEARER_TOKEN_BYTES, Path, Query, RequestId};
 pub use security::CspNonce;
 pub use seeds::SeedError;
-pub use session::{MemoryStore, Session, SessionData, SessionStore, SessionStoreError, StoreFuture};
+pub use session::{CsrfField, MemoryStore, Session, SessionData, SessionStore, SessionStoreError, StoreFuture};

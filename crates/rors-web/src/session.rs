@@ -265,6 +265,12 @@ struct State {
     clear_cookie: bool,
     /// Cabeçalhos de que a resposta depende, para o `Vary` (ver [`Session::vary_on`]).
     vary: Vec<HeaderName>,
+    /// Se o token contra CSRF está ligado (o [`CsrfField`] só existe com ele).
+    csrf_enabled: bool,
+    /// O segredo do token desta página: o do cookie ou um novo, criado pelo [`CsrfField`].
+    csrf_secret: Option<[u8; SECRET_LEN]>,
+    /// O `csrf_secret` foi criado nesta requisição e precisa ir para o cookie.
+    csrf_fresh: bool,
 }
 
 impl Session {
@@ -410,6 +416,8 @@ pub(crate) struct Sessions {
     idle: i64,
     max_age: i64,
     csrf: Option<CsrfToken>,
+    /// Prazo para ler um formulário à procura do token (o `web.timeout`).
+    body_timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -518,7 +526,23 @@ impl Sessions {
                     .with_timeouts(session.idle_timeout.as_duration(), session.max_age.as_duration()),
             )
         });
-        Ok(Self { store, cookie: session.cookie_name.clone(), secure: session.secure, same_site, idle, max_age, csrf })
+        Ok(Self {
+            store,
+            cookie: session.cookie_name.clone(),
+            secure: session.secure,
+            same_site,
+            idle,
+            max_age,
+            csrf,
+            body_timeout: Duration::from_secs(30),
+        })
+    }
+
+    /// O prazo para ler um formulário à procura do token contra CSRF.
+    #[must_use]
+    pub(crate) fn with_body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
+        self
     }
 
     /// Middleware: carrega a sessão, confere o token contra CSRF, entrega a `Session` à action e
@@ -532,12 +556,25 @@ impl Sessions {
             .and_then(|s| decode_hex::<SECRET_LEN>(&s));
 
         if let Some(csrf) = &self.csrf
-            && let Err(response) = csrf.check(&req, token.is_some(), secret.as_ref())
+            && !csrf.exempt(&req, token.is_some(), secret.as_ref())
         {
-            return response;
+            let sent = header_token(&req);
+            let (sent, rebuilt) = match sent {
+                Some(sent) => (Some(sent), req),
+                None => match form_token(req, self.body_timeout).await {
+                    Ok(found) => found,
+                    Err(response) => return *response,
+                },
+            };
+            req = rebuilt;
+            if let Err(response) = verify(sent.as_deref(), secret.as_ref()) {
+                return response;
+            }
         }
 
-        let mut state = State::default();
+        // O campo dos formulários usa o segredo desta página: o do cookie ou, sem ele, um
+        // novo, criado só se a action pedir o campo e gravado no cookie com a página.
+        let mut state = State { csrf_enabled: self.csrf.is_some(), csrf_secret: secret, ..State::default() };
         if let Some(token) = token {
             let id = session_id(&token);
             match self.store.load(&id).await {
@@ -563,6 +600,7 @@ impl Sessions {
         let cookies_before = response.headers().get_all(header::SET_COOKIE).iter().count();
 
         let mut state = std::mem::take(&mut *session.state());
+        let (state_fresh, state_secret) = (state.csrf_fresh, state.csrf_secret);
         append_vary(response.headers_mut(), std::mem::take(&mut state.vary));
         let rotated = match self.persist(state, &mut response).await {
             Ok(rotated) => rotated,
@@ -570,7 +608,9 @@ impl Sessions {
         };
         let mut sensitive = response.headers().get_all(header::SET_COOKIE).iter().count() > cookies_before;
         if let Some(csrf) = &self.csrf {
-            match self.issue_csrf(csrf, secret, rotated, &mut response) {
+            // O segredo criado pelo campo do formulário, se a página não tinha um.
+            let fresh = if state_fresh { state_secret } else { None };
+            match self.issue_csrf(csrf, secret, fresh, rotated, &mut response) {
                 Ok(new_secret) => sensitive |= new_secret,
                 Err(e) => return e.into_response(),
             }
@@ -592,6 +632,7 @@ impl Sessions {
         &self,
         csrf: &CsrfToken,
         secret: Option<[u8; SECRET_LEN]>,
+        fresh: Option<[u8; SECRET_LEN]>,
         rotated: bool,
         response: &mut Response,
     ) -> Result<bool, AppError> {
@@ -603,7 +644,11 @@ impl Sessions {
         let (secret, new_secret) = match secret {
             Some(s) if !rotated => (s, false),
             _ => {
-                let s = random_bytes().ok_or_else(unavailable)?;
+                // O do campo do formulário vale se a sessão não trocou nesta resposta.
+                let s = match fresh {
+                    Some(s) if !rotated => s,
+                    _ => random_bytes().ok_or_else(unavailable)?,
+                };
                 self.set_cookie(response, &csrf.secret_cookie, &encode_hex(&s), true);
                 (s, true)
             }
@@ -689,35 +734,172 @@ impl Sessions {
 }
 
 impl CsrfToken {
-    /// Confere o token numa requisição que muda estado e traz os cookies da aplicação.
-    fn check(&self, req: &Request, has_session: bool, secret: Option<&[u8; SECRET_LEN]>) -> Result<(), Response> {
+    /// Se a requisição dispensa o token: leitura, caminho isento ou sem os cookies da
+    /// aplicação.
+    fn exempt(&self, req: &Request, has_session: bool, secret: Option<&[u8; SECRET_LEN]>) -> bool {
         if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
-            return Ok(());
+            return true;
         }
         let path = req.uri().path();
         if self.skip.iter().any(|p| path == p || path.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('/'))) {
-            return Ok(());
+            return true;
         }
         // Sem os cookies da aplicação não há credencial ambiente para um ataque usar.
-        if !has_session && secret.is_none() {
-            return Ok(());
-        }
-        let sent = ["x-xsrf-token", "x-csrf-token"]
-            .iter()
-            .find_map(|h| req.headers().get(*h).and_then(|v| v.to_str().ok()))
-            .map(str::trim);
-        let valid = match (secret, sent) {
-            (Some(secret), Some(sent)) => unmask(sent).is_some_and(|s| bool::from(s.ct_eq(secret))),
-            _ => false,
-        };
-        if valid {
-            return Ok(());
-        }
-        Err(AppError::forbidden(
-            "Token contra CSRF ausente ou inválido. Envie o valor do cookie `XSRF-TOKEN` no cabeçalho `X-XSRF-TOKEN` (o Inertia faz isso sozinho); se a página ficou aberta muito tempo, recarregue-a.",
+        !has_session && secret.is_none()
+    }
+}
+
+/// O token dos cabeçalhos `X-XSRF-TOKEN` ou `X-CSRF-Token`.
+fn header_token(req: &Request) -> Option<String> {
+    ["x-xsrf-token", "x-csrf-token"]
+        .iter()
+        .find_map(|h| req.headers().get(*h).and_then(|v| v.to_str().ok()))
+        .map(|v| v.trim().to_owned())
+}
+
+/// Maior corpo de formulário lido para achar o campo do token: o limite padrão dos
+/// extratores do axum, então um formulário que a action aceitaria nunca é cortado aqui.
+const MAX_FORM_BODY: usize = 2 * 1024 * 1024;
+
+/// O campo `_csrf_token` de um formulário `application/x-www-form-urlencoded` (ADR 0109),
+/// e a requisição com o corpo sem ele: o `Form<T>` da action, com `deny_unknown_fields`, não
+/// vê o campo. Outros tipos de corpo passam como vieram, sem token.
+async fn form_token(req: Request, timeout: Duration) -> Result<(Option<String>, Request), Box<Response>> {
+    let is_form = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
+    if !is_form {
+        return Ok((None, req));
+    }
+    let (mut parts, body) = req.into_parts();
+    let read = tokio::time::timeout(timeout, axum::body::to_bytes(body, MAX_FORM_BODY)).await.map_err(|_| {
+        Box::new(
+            AppError::service_unavailable(format!(
+                "O formulário não chegou em {}; tente de novo.",
+                rors_core::HumanDuration(timeout)
+            ))
+            .into_response(),
         )
-        .with_code("RORS-SEC-007")
-        .into_response())
+    })?;
+    let bytes = read.map_err(|_| {
+        Box::new(
+            AppError::new(
+                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                "RORS-SEC-008",
+                "Formulário maior que 2 MiB: envie arquivos com `multipart/form-data` e o token em `X-CSRF-Token`.",
+            )
+            .into_response(),
+        )
+    })?;
+    let mut token = None;
+    let mut kept: Vec<&[u8]> = Vec::new();
+    for pair in bytes.split(|b| *b == b'&') {
+        match pair.strip_prefix(FORM_FIELD.as_bytes()).and_then(|rest| rest.strip_prefix(b"=")) {
+            // O token é hexadecimal: não há o que decodificar.
+            Some(value) if token.is_none() => token = std::str::from_utf8(value).ok().map(str::to_owned),
+            Some(_) => {}
+            None => kept.push(pair),
+        }
+    }
+    let body = kept.join(&b'&');
+    parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    Ok((token, Request::from_parts(parts, axum::body::Body::from(body))))
+}
+
+/// Confere o token enviado contra o segredo do cookie, em tempo constante.
+fn verify(sent: Option<&str>, secret: Option<&[u8; SECRET_LEN]>) -> Result<(), Response> {
+    let valid = match (secret, sent) {
+        (Some(secret), Some(sent)) => unmask(sent).is_some_and(|s| bool::from(s.ct_eq(secret))),
+        _ => false,
+    };
+    if valid {
+        return Ok(());
+    }
+    Err(AppError::forbidden(
+        "Token contra CSRF ausente ou inválido. Envie o valor do cookie `XSRF-TOKEN` no cabeçalho `X-XSRF-TOKEN` (o Inertia faz isso sozinho) ou, num formulário HTML, o campo do extrator `CsrfField`; se a página ficou aberta muito tempo, recarregue-a.",
+    )
+    .with_code("RORS-SEC-007")
+    .into_response())
+}
+
+/// Nome do campo do token nos formulários HTML.
+const FORM_FIELD: &str = "_csrf_token";
+
+/// O campo oculto com o token contra CSRF, para formulários HTML sem JavaScript (ADR 0109).
+///
+/// O middleware aceita o token no campo `_csrf_token` de um corpo
+/// `application/x-www-form-urlencoded` e o tira do corpo antes da action, então o `Form<T>`
+/// com `deny_unknown_fields` não o vê. O token é mascarado e muda a cada página.
+///
+/// ```
+/// use axum::response::Html;
+/// use rors_web::CsrfField;
+///
+/// // Numa action: `#[action(GET "/contato")]`.
+/// async fn contato(csrf: CsrfField) -> Html<String> {
+///     Html(format!("<form method=\"post\" action=\"/contato\">{}<button>Enviar</button></form>", csrf.hidden_input()))
+/// }
+/// ```
+#[derive(Clone)]
+pub struct CsrfField {
+    session: Session,
+}
+
+impl fmt::Debug for CsrfField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CsrfField").finish_non_exhaustive()
+    }
+}
+
+impl CsrfField {
+    /// Nome do campo (`_csrf_token`).
+    pub const NAME: &'static str = FORM_FIELD;
+
+    /// O token mascarado, em hexadecimal; muda a cada chamada, e todos valem.
+    ///
+    /// # Errors
+    ///
+    /// `500` se o CSPRNG do sistema estiver indisponível.
+    pub fn token(&self) -> Result<String, AppError> {
+        let unavailable = || AppError::internal("CSPRNG do sistema indisponível");
+        let mut state = self.session.state();
+        let secret = match state.csrf_secret {
+            Some(secret) => secret,
+            None => {
+                let fresh = random_bytes().ok_or_else(unavailable)?;
+                state.csrf_secret = Some(fresh);
+                state.csrf_fresh = true;
+                fresh
+            }
+        };
+        drop(state);
+        mask(&secret).ok_or_else(unavailable)
+    }
+
+    /// `<input type="hidden" name="_csrf_token" value="…">`, pronto para o formulário. Vazio
+    /// só se o CSPRNG falhar, caso em que o envio é recusado com `403`.
+    pub fn hidden_input(&self) -> String {
+        match self.token() {
+            Ok(token) => format!("<input type=\"hidden\" name=\"{FORM_FIELD}\" value=\"{token}\">"),
+            Err(_) => String::new(),
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for CsrfField {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let session = Session::from_request_parts(parts, state).await?;
+        if !session.state().csrf_enabled {
+            return Err(AppError::internal(
+                "token contra CSRF indisponível: `security.csrf.token` está desligado nesta aplicação",
+            ));
+        }
+        Ok(Self { session })
     }
 }
 
