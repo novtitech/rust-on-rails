@@ -41,14 +41,7 @@ pub struct FtlSource<'a> {
 pub fn i18n_ts(files: &[FtlSource<'_>], default_locale: &str) -> Result<String, String> {
     let mut resources = Vec::new();
     for file in files {
-        let tag = canonical(file.locale)?;
-        let resource = fluent_syntax::parser::parse(file.source).map_err(|(_, errors)| {
-            let line = errors
-                .first()
-                .map_or(0, |e| file.source.get(..e.pos.start).map_or(0, |before| before.matches('\n').count()) + 1);
-            format!("{} tem {} erro(s) de sintaxe Fluent (o primeiro na linha {line})", file.path, errors.len())
-        })?;
-        resources.push((tag, resource));
+        resources.push((canonical(file.locale)?, parse(file)?));
     }
     let mut catalogs: BTreeMap<String, Catalog<'_>> = BTreeMap::new();
     for (tag, resource) in &resources {
@@ -130,6 +123,91 @@ pub fn i18n_ts(files: &[FtlSource<'_>], default_locale: &str) -> Result<String, 
 }
 
 /// `pt-br` → `pt-BR`, como o servidor compara os idiomas.
+/// As chaves de cada idioma e as mensagens citadas por outras, para o `rors check i18n`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FtlCatalog {
+    /// As mensagens (sem os termos `-nome`) de cada idioma, pelo identificador canônico.
+    pub keys: BTreeMap<String, BTreeSet<String>>,
+    /// Mensagens citadas dentro de outra (`{ outra-chave }`) em algum idioma.
+    pub referenced: BTreeSet<String>,
+}
+
+/// Lê os `.ftl` sem formatar nada: as chaves de cada idioma e as referências entre mensagens.
+///
+/// # Errors
+///
+/// Um `.ftl` com erro de sintaxe (com a linha do primeiro) ou uma pasta de idioma inválida.
+pub fn ftl_catalog(files: &[FtlSource<'_>]) -> Result<FtlCatalog, String> {
+    let mut catalog = FtlCatalog::default();
+    for file in files {
+        let tag = canonical(file.locale)?;
+        let resource = parse(file)?;
+        let keys = catalog.keys.entry(tag).or_default();
+        let mut patterns: Vec<&ast::Pattern<&str>> = Vec::new();
+        for entry in &resource.body {
+            match entry {
+                ast::Entry::Message(m) => {
+                    keys.insert(m.id.name.to_owned());
+                    patterns.extend(m.value.as_ref());
+                    patterns.extend(m.attributes.iter().map(|a| &a.value));
+                }
+                ast::Entry::Term(t) => {
+                    patterns.push(&t.value);
+                    patterns.extend(t.attributes.iter().map(|a| &a.value));
+                }
+                _ => {}
+            }
+        }
+        for pattern in patterns {
+            references_in_pattern(pattern, 0, &mut catalog.referenced);
+        }
+    }
+    Ok(catalog)
+}
+
+fn parse<'s>(file: &FtlSource<'s>) -> Result<ast::Resource<&'s str>, String> {
+    fluent_syntax::parser::parse(file.source).map_err(|(_, errors)| {
+        let line = errors
+            .first()
+            .map_or(0, |e| file.source.get(..e.pos.start).map_or(0, |before| before.matches('\n').count()) + 1);
+        format!("{} tem {} erro(s) de sintaxe Fluent (o primeiro na linha {line})", file.path, errors.len())
+    })
+}
+
+/// As mensagens citadas num padrão; `depth` limita os placeables aninhados.
+fn references_in_pattern(pattern: &ast::Pattern<&str>, depth: usize, out: &mut BTreeSet<String>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for element in &pattern.elements {
+        if let ast::PatternElement::Placeable { expression } = element {
+            references_in_expression(expression, depth, out);
+        }
+    }
+}
+
+fn references_in_expression(expr: &ast::Expression<&str>, depth: usize, out: &mut BTreeSet<String>) {
+    let inline = match expr {
+        ast::Expression::Select { selector, variants } => {
+            for variant in variants {
+                references_in_pattern(&variant.value, depth + 1, out);
+            }
+            selector
+        }
+        ast::Expression::Inline(inline) => inline,
+    };
+    match inline {
+        ast::InlineExpression::MessageReference { id, .. } => {
+            out.insert(id.name.to_owned());
+        }
+        ast::InlineExpression::Placeable { expression } if depth < MAX_DEPTH => {
+            references_in_expression(expression, depth + 1, out);
+        }
+        _ => {}
+    }
+}
+
 fn canonical(tag: &str) -> Result<String, String> {
     tag.parse::<LanguageIdentifier>()
         .map(|id| id.to_string())
@@ -522,6 +600,21 @@ fn vars_in_inline<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_catalog_lists_keys_per_locale_and_references() {
+        let files = [
+            file("pt-BR", "-brand = Loja\nhome = { -brand }: { menu }\nmenu = Menu\n    .title = Abrir\nonly-pt = x\n"),
+            file("en", "home = { $n ->\n   *[other] { other-msg }\n}\nmenu = Menu\n"),
+        ];
+        let catalog = ftl_catalog(&files).unwrap();
+        let keys = |l: &str| catalog.keys[l].iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(keys("pt-BR"), ["home", "menu", "only-pt"]);
+        assert_eq!(keys("en"), ["home", "menu"]);
+        assert_eq!(catalog.referenced.iter().map(String::as_str).collect::<Vec<_>>(), ["menu", "other-msg"]);
+        let e = ftl_catalog(&[file("en", "ok = 1\nbroken = {\n")]).unwrap_err();
+        assert!(e.contains("erro(s) de sintaxe Fluent"), "{e}");
+    }
 
     fn file(locale: &'static str, source: &'static str) -> FtlSource<'static> {
         FtlSource { locale, path: "config/locales/x/app.ftl", source }

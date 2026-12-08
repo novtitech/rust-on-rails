@@ -7,6 +7,7 @@ mod deploy;
 mod devserver;
 mod firewall;
 mod generate;
+mod i18n_check;
 mod mcp;
 mod memory;
 mod onprem;
@@ -402,6 +403,11 @@ enum CheckCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Traduções dos `.ftl`: chave que falta em algum idioma (RORS-I18N-006) e chave sem uso em src/ ou web/src/ (aviso); não compila
+    I18n {
+        #[arg(long)]
+        json: bool,
+    },
     /// Prepara no banco, sem executar, cada consulta `sql!` do app e falha se ele recusar alguma (RORS-SQL-008)
     Sql {
         #[arg(long)]
@@ -600,6 +606,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Check(CheckCmd::Boundaries { json }) => boundaries::run(&project_root()?, json),
+        Cmd::Check(CheckCmd::I18n { json }) => i18n_check::run(&project_root()?, json),
         Cmd::Check(CheckCmd::Authz { json }) => {
             let root = project_root()?;
             let mut args = vec!["check".to_owned(), "authz".to_owned()];

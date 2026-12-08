@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[doc(hidden)]
 mod i18n;
 
-pub use i18n::{FtlSource, i18n_ts};
+pub use i18n::{FtlCatalog, FtlSource, ftl_catalog, i18n_ts};
 pub use serde_json;
 
 pub mod openapi;

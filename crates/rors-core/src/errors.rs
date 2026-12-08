@@ -169,6 +169,10 @@ catalog! {
         "Adicione a chave em todos os `config/locales/<idioma>/*.ftl` e passe exatamente as variáveis que as mensagens usam (`t!(locale, \"chave\", nome = valor)`).";
     "RORS-I18N-005", "docs/08-sistema-web.md", "`locale.remember(&session)` com a preferência de idioma na sessão desligada (`i18n.session_key` vazio).",
         "Defina `i18n.session_key` (padrão `locale`) ou deixe de chamar `remember`; `?locale=` e o `Accept-Language` continuam valendo.";
+    "RORS-I18N-006", "docs/07-cli.md", "`rors check i18n`: uma chave existe num idioma e falta em outro; `Locale::text` e o `i18n.ts` caem no idioma padrão.",
+        "Acrescente a chave em `config/locales/<idioma>/*.ftl` de cada idioma listado.";
+    "RORS-I18N-007", "docs/07-cli.md", "`rors check i18n` (aviso): a chave não aparece entre aspas em `src/` nem em `web/src/`, nem é citada por outra mensagem.",
+        "Remova a chave de todos os idiomas, ou ignore o aviso se ela é montada em tempo de execução (`locale.text(&chave, ..)`).";
     "RORS-JOB-001", "docs/16-mensageria.md", "Configuração `[jobs]` inválida (fila sem nome válido, `concurrency` ou prazos fora da faixa); a aplicação não sobe.",
         "Ajuste a chave indicada; `rors config explain jobs.<chave>` mostra a faixa aceita. `jobs.lock_timeout` precisa ser maior que `jobs.timeout`.";
     "RORS-JOB-002", "docs/16-mensageria.md", "Dois tipos com `#[derive(Job)]` usam o mesmo nome; a aplicação não sobe.",
