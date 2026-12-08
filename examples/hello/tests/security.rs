@@ -151,6 +151,19 @@ async fn permissions_policy_denies_powerful_features_by_default_and_is_configura
 }
 
 #[tokio::test]
+async fn coep_is_opt_in_and_only_accepts_known_values() {
+    assert!(app().get("/").await.header("cross-origin-embedder-policy").is_none(), "desligado por padrão");
+    for value in ["require-corp", "credentialless"] {
+        let on = TestApp::new(hello::app().set("security.headers.coep", value));
+        assert_eq!(on.get("/").await.header("cross-origin-embedder-policy"), Some(value));
+        let not_found = on.get("/nao-existe").await.assert_status(StatusCode::NOT_FOUND);
+        assert_eq!(not_found.header("cross-origin-embedder-policy"), Some(value), "também nas respostas de erro");
+    }
+    let err = hello::app().set("security.headers.coep", "unsafe-none").build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("security.headers.coep"), "{err}");
+}
+
+#[tokio::test]
 async fn trusted_types_are_opt_in_and_need_the_csp() {
     let csp =
         |app: TestApp| async move { app.get("/").await.header("content-security-policy").unwrap_or("").to_owned() };

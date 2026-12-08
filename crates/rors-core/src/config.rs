@@ -375,6 +375,9 @@ pub struct HeadersSection {
     pub permissions_policy: String,
     /// Trusted Types (ADR 0118): acrescenta `require-trusted-types-for 'script'` à CSP.
     pub trusted_types: bool,
+    /// `Cross-Origin-Embedder-Policy` (ADR 0138): `require-corp` ou `credentialless`. Vazio
+    /// (padrão) desliga.
+    pub coep: String,
     /// Caminho que recebe os relatórios de violação da CSP (ADR 0119), posto no `report-uri`
     /// da política. Vazio desliga.
     pub csp_report_path: String,
@@ -397,6 +400,7 @@ impl Default for HeadersSection {
             referrer_policy: "strict-origin-when-cross-origin".into(),
             permissions_policy: DEFAULT_PERMISSIONS_POLICY.into(),
             trusted_types: false,
+            coep: String::new(),
             csp_report_path: "/_rors/csp-report".into(),
         }
     }
@@ -1649,6 +1653,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "security.headers.trusted_types",
         description: "Trusted Types (padrão `false`): acrescenta `require-trusted-types-for 'script'` à CSP, e o navegador recusa atribuir texto a `innerHTML`, `eval` e afins sem passar por uma política. Exige a CSP ligada (`RORS-SEC-004`). Confira antes as bibliotecas do frontend: as que escrevem HTML direto param de funcionar.",
         kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.coep",
+        description: "Valor de `Cross-Origin-Embedder-Policy`: `require-corp` (todo recurso de outra origem precisa de CORP ou CORS) ou `credentialless` (recursos de outra origem sem CORS são pedidos sem cookies). Junto do `Cross-Origin-Opener-Policy: same-origin`, que já é enviado, isola a página (`crossOriginIsolated`). Vazio (padrão) desliga: com ele ligado, imagens, fontes e scripts de outra origem sem esses cabeçalhos param de carregar. Outro valor impede o boot (`RORS-SEC-004`).",
+        kind: "string",
         reloadable: false,
         sensitive: false,
         since: "0.5",

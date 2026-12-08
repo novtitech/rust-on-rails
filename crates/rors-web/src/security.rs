@@ -85,6 +85,7 @@ struct Headers {
     hsts: Option<HeaderValue>,
     referrer_policy: Option<HeaderValue>,
     permissions_policy: Option<HeaderValue>,
+    coep: Option<HeaderValue>,
 }
 
 /// Ambientes de desenvolvimento local. Em qualquer outro (`production`, `staging`, `prod`, um
@@ -259,6 +260,7 @@ impl Security {
                 hsts: value("hsts", &cfg.headers.hsts)?.filter(|_| strict),
                 referrer_policy: value("referrer_policy", &cfg.headers.referrer_policy)?,
                 permissions_policy: value("permissions_policy", &cfg.headers.permissions_policy)?,
+                coep: coep(&cfg.headers.coep)?,
             })
         } else {
             None
@@ -392,6 +394,19 @@ impl Csrf {
     }
 }
 
+/// `security.headers.coep`: vazio desliga; só `require-corp` e `credentialless` são aceitos.
+fn coep(raw: &str) -> Result<Option<HeaderValue>, SecurityConfigError> {
+    match raw.trim() {
+        "" => Ok(None),
+        "require-corp" => Ok(Some(HeaderValue::from_static("require-corp"))),
+        "credentialless" => Ok(Some(HeaderValue::from_static("credentialless"))),
+        other => Err(invalid(format!(
+            "`security.headers.coep = \"{}\"` é inválido; use `require-corp`, `credentialless` ou vazio para desligar",
+            other.escape_debug()
+        ))),
+    }
+}
+
 impl Headers {
     fn apply(&self, headers: &mut HeaderMap, nonce: &str) {
         let mut set = |name: HeaderName, value: HeaderValue| {
@@ -411,6 +426,9 @@ impl Headers {
         }
         if let Some(v) = &self.permissions_policy {
             set(HeaderName::from_static("permissions-policy"), v.clone());
+        }
+        if let Some(v) = &self.coep {
+            set(HeaderName::from_static("cross-origin-embedder-policy"), v.clone());
         }
         if let Some(v) = &self.hsts {
             set(header::STRICT_TRANSPORT_SECURITY, v.clone());
