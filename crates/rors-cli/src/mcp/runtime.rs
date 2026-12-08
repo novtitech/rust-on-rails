@@ -1,6 +1,7 @@
 //! Ferramentas de runtime de desenvolvimento (docs/14 §14.5): `requests_recent` e
 //! `n_plus_one_list` leem a API do painel (`<panel.path>/api/requests`, ADR 0035) do app que
-//! roda em `rors server`, e `logs_tail` lê `<panel.path>/api/logs` (ADR 0152). Só em
+//! roda em `rors server`, `logs_tail` lê `<panel.path>/api/logs` (ADR 0152) e `traces_search`
+//! junta os dois pelo `request_id` (ADR 0153). Só em
 //! `127.0.0.1`, na porta de `server.port`: nunca outro host.
 
 use std::io::{Read, Write};
@@ -144,6 +145,65 @@ pub(crate) fn logs_tail(
     Ok(json!({ "status": "ok", "logs": logs, "untrusted_data": true }))
 }
 
+/// Filtros do `traces_search` (todos opcionais, combinados com E).
+#[derive(Debug, Default)]
+pub(crate) struct TraceFilter<'a> {
+    pub(crate) request_id: Option<&'a str>,
+    /// Trecho do caminho (sem diferenciar maiúsculas).
+    pub(crate) path: Option<&'a str>,
+    /// Status mínimo (ex.: 500 para só os erros do servidor).
+    pub(crate) status_min: Option<u64>,
+    /// Duração mínima, em milissegundos.
+    pub(crate) min_duration_ms: Option<u64>,
+    pub(crate) limit: u64,
+}
+
+/// `traces_search`: as requisições recentes que passam nos filtros, cada uma com as consultas
+/// ao banco e as linhas de log emitidas durante ela (pelo `request_id`), da mais nova à mais
+/// antiga.
+pub(crate) fn traces_search(root: &Path, filter: &TraceFilter<'_>) -> Result<Value, ToolError> {
+    let limit = usize::try_from(filter.limit.clamp(1, MAX_LIMIT)).unwrap_or(10);
+    for (name, value) in [("request_id", filter.request_id), ("path", filter.path)] {
+        if value.is_some_and(|v| v.chars().count() > MAX_CONTAINS) {
+            return Err(ToolError::args(format!("`{name}` aceita até {MAX_CONTAINS} caracteres")));
+        }
+    }
+    let path = filter.path.map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty());
+    let (port, base) = panel(root)?;
+    let requests = requests(root)?;
+    let body = get_json(port, &format!("{base}/api/logs"))?;
+    let logs = body.get("logs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let traces: Vec<Value> = requests
+        .into_iter()
+        .filter(|r| {
+            let id = r.get("request_id").and_then(Value::as_str);
+            let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_lowercase();
+            filter.request_id.is_none_or(|want| id == Some(want.trim()))
+                && path.as_deref().is_none_or(|p| text("path").contains(p))
+                && filter.status_min.is_none_or(|min| r.get("status").and_then(Value::as_u64).is_some_and(|s| s >= min))
+                && filter
+                    .min_duration_ms
+                    .is_none_or(|min| r.get("duration_ms").and_then(Value::as_f64).is_some_and(|d| d >= min as f64))
+        })
+        .take(limit)
+        .map(|mut r| {
+            let id = r.get("request_id").and_then(Value::as_str).map(str::to_owned);
+            // As linhas vêm da mais nova à mais antiga; o trace lê na ordem em que aconteceram.
+            let mut lines: Vec<Value> = logs
+                .iter()
+                .filter(|l| id.is_some() && l.get("request_id").and_then(Value::as_str) == id.as_deref())
+                .cloned()
+                .collect();
+            lines.reverse();
+            if let Some(fields) = r.as_object_mut() {
+                fields.insert("logs".to_owned(), Value::Array(lines));
+            }
+            r
+        })
+        .collect();
+    Ok(json!({ "status": "ok", "traces": traces, "untrusted_data": true }))
+}
+
 /// Os modelos de SQL marcados como N+1 numa requisição.
 fn n_plus_one(request: &Value) -> Vec<&Value> {
     request
@@ -222,6 +282,71 @@ mod tests {
         let req = |id: u64, templates: Value| json!({ "id": id, "method": "GET", "path": "/orders", "route": "/orders", "status": 200, "queries": { "count": 13, "templates": templates } });
         json!({ "max": 50, "requests": [req(2, json!([ok, n1])), req(1, json!([n1])), req(0, json!([ok]))] })
             .to_string()
+    }
+
+    /// Um servidor que responde `requests` e depois `logs`, uma conexão para cada.
+    fn serve_panel(requests: String, logs: String) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let mut got = Vec::new();
+                let mut buf = [0u8; 256];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body = if String::from_utf8_lossy(&got).contains("/api/logs") { &logs } else { &requests };
+                let _ = stream.write_all(format!("HTTP/1.0 200 OK\r\n\r\n{body}").as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn traces_join_requests_and_their_log_lines_by_request_id() {
+        let req = |id: &str, path: &str, status: u64, ms: f64| json!({ "request_id": id, "method": "GET", "path": path, "route": path, "status": status, "duration_ms": ms, "queries": { "count": 0, "templates": [] } });
+        let requests =
+            json!({ "max": 200, "requests": [req("c", "/Orders/9", 500, 120.0), req("b", "/health", 200, 1.0), req("a", "/orders/1", 200, 40.0)] })
+                .to_string();
+        let line = |rid: Option<&str>, message: &str| match rid {
+            Some(rid) => {
+                json!({ "at_ms": 1, "level": "WARN", "target": "app", "message": message, "fields": {}, "request_id": rid })
+            }
+            None => json!({ "at_ms": 1, "level": "INFO", "target": "app", "message": message, "fields": {} }),
+        };
+        let logs = json!({ "max": 500, "logs": [line(Some("c"), "segunda"), line(None, "solta"), line(Some("c"), "primeira"), line(Some("a"), "da a")] })
+            .to_string();
+        let run = |filter: &TraceFilter<'_>| {
+            let dir = project(serve_panel(requests.clone(), logs.clone()));
+            traces_search(dir.path(), filter).unwrap()
+        };
+
+        let errors = run(&TraceFilter { status_min: Some(500), limit: 10, ..TraceFilter::default() });
+        let traces = errors["traces"].as_array().unwrap();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0]["request_id"], "c");
+        let messages: Vec<&str> =
+            traces[0]["logs"].as_array().unwrap().iter().map(|l| l["message"].as_str().unwrap()).collect();
+        assert_eq!(messages, ["primeira", "segunda"], "na ordem em que aconteceram");
+        assert_eq!(errors["untrusted_data"], true);
+
+        let orders = run(&TraceFilter { path: Some("orders"), limit: 10, ..TraceFilter::default() });
+        let ids: Vec<&str> =
+            orders["traces"].as_array().unwrap().iter().map(|t| t["request_id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["c", "a"], "o trecho do caminho sem diferenciar maiúsculas");
+        let slow = run(&TraceFilter { min_duration_ms: Some(30), limit: 1, ..TraceFilter::default() });
+        assert_eq!(slow["traces"].as_array().unwrap().len(), 1, "até `limit`");
+        let one = run(&TraceFilter { request_id: Some("a"), limit: 10, ..TraceFilter::default() });
+        assert_eq!(one["traces"][0]["logs"][0]["message"], "da a");
+
+        let long = "x".repeat(MAX_CONTAINS + 1);
+        let err =
+            traces_search(project(1).path(), &TraceFilter { path: Some(&long), limit: 5, ..TraceFilter::default() });
+        assert!(err.unwrap_err().message.contains("`path` aceita até"));
     }
 
     #[test]

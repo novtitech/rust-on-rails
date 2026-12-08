@@ -1539,7 +1539,15 @@ mod tests {
         use axum::extract::ConnectInfo;
         let dir = tempfile::tempdir().unwrap();
         init_tracing("info", LogFormat::Pretty);
-        let builder = App::builder().root(dir.path()).env("development");
+        let builder = App::builder().root(dir.path()).env("development").routes(|r| {
+            r.route(
+                "/eco",
+                axum::routing::get(|| async {
+                    tracing::warn!("dentro da action");
+                    "ok"
+                }),
+            )
+        });
         let app = crate::testing::TestApp::new(builder);
         tracing::warn!(marker = "logs-api", "linha do teste de logs");
         let get = |from: &str| {
@@ -1557,6 +1565,14 @@ mod tests {
         assert_eq!(line["level"], "WARN");
         assert_eq!(line["message"], "linha do teste de logs");
         assert!(line["at_ms"].as_i64().is_some_and(|ms| ms > 0));
+
+        // A linha emitida dentro da requisição leva o `request_id` dela (ADR 0153).
+        let eco = app.get("/eco").await;
+        let rid = eco.header("x-request-id").unwrap().to_owned();
+        let body: serde_json::Value = app.request(get("127.0.0.1:50000")).await.json();
+        let inside = body["logs"].as_array().unwrap().iter().find(|l| l["message"] == "dentro da action").unwrap();
+        assert_eq!(inside["request_id"], rid.as_str(), "{body}");
+        assert!(line.get("request_id").is_none(), "fora de requisição, sem id");
 
         let outside = app.request(get("203.0.113.7:50000")).await;
         assert_eq!(outside.status, axum::http::StatusCode::NOT_FOUND, "só do loopback");

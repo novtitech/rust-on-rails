@@ -12,8 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::registry::LookupSpan;
 
 /// Mais linhas guardadas: as mais antigas saem primeiro.
 pub(crate) const MAX_LINES: usize = 500;
@@ -42,7 +44,13 @@ pub(crate) struct LogLine {
     pub(crate) target: String,
     pub(crate) message: String,
     pub(crate) fields: BTreeMap<String, String>,
+    /// O `request_id` do span `request` em que a linha foi emitida, se houver (ADR 0153).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) request_id: Option<String>,
 }
+
+/// O `request_id` guardado nas extensões de um span `request`.
+struct SpanRequestId(String);
 
 /// Passa a guardar as linhas do processo (idempotente).
 pub(crate) fn enable() {
@@ -95,11 +103,27 @@ impl Capture {
     }
 }
 
-impl<S: Subscriber> Layer<S> for Capture {
-    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        if !self.0.enabled.load(Ordering::Relaxed) || attrs.metadata().name() != "request" {
+            return;
+        }
+        let mut visitor = Fields::default();
+        attrs.record(&mut visitor);
+        if let (Some(request_id), Some(span)) = (visitor.fields.remove("request_id"), ctx.span(id))
+            && request_id != "-"
+        {
+            span.extensions_mut().insert(SpanRequestId(request_id));
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         if !self.0.enabled.load(Ordering::Relaxed) {
             return;
         }
+        let request_id = ctx.event_scope(event).and_then(|scope| {
+            scope.from_root().find_map(|span| span.extensions().get::<SpanRequestId>().map(|r| r.0.clone()))
+        });
         let mut visitor = Fields::default();
         event.record(&mut visitor);
         let meta = event.metadata();
@@ -112,6 +136,7 @@ impl<S: Subscriber> Layer<S> for Capture {
             target: truncated(meta.target()),
             message: visitor.message,
             fields: visitor.fields,
+            request_id,
         });
     }
 }
@@ -168,6 +193,17 @@ mod tests {
             assert_eq!(warn.fields.get("path").map(String::as_str), Some("/a"));
             assert_eq!(newest.message.chars().count(), MAX_TEXT + 1, "cortada com reticências");
             assert!(newest.message.ends_with('…'));
+
+            let span = tracing::info_span!("request", method = "GET", request_id = "req-42");
+            span.in_scope(|| {
+                let inner = tracing::info_span!("db");
+                inner.in_scope(|| tracing::info!("dentro da requisição"));
+            });
+            tracing::info_span!("request", request_id = "-").in_scope(|| tracing::info!("sem id"));
+            let lines = snapshot();
+            assert_eq!(lines[0].request_id, None, "o id `-` não conta");
+            assert_eq!(lines[1].request_id.as_deref(), Some("req-42"), "também num span filho");
+            assert_eq!(lines[2].request_id, None);
 
             for i in 0..MAX_LINES + 5 {
                 tracing::debug!(i, "volume");
