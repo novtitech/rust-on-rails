@@ -123,6 +123,10 @@ pub enum DbError {
     )]
     UnfilteredUpdate { table: &'static str },
 
+    /// `upsert` sem chave, ou com coluna da chave ou de `update` fora do changeset (ADR 0088).
+    #[error("[RORS-DB-030] `upsert` em `{table}`: {problem}")]
+    InvalidUpsert { table: &'static str, problem: String },
+
     /// Atribuições de `update_all` vazias, com coluna repetida ou com o `id` (ADR 0085).
     #[error("[RORS-DB-029] `update_all` em `{table}`: {problem}")]
     InvalidAssignments { table: &'static str, problem: String },

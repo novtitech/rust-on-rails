@@ -891,6 +891,15 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::rors::__private::record::create(changeset, exec).await
             }
 
+            /// Inclui ou, se a chave de `on_conflict` já existe, altera num só comando
+            /// (`INSERT … ON CONFLICT … DO UPDATE`), com o changeset validado (ADR 0088).
+            pub fn upsert<C>(changeset: C) -> ::rors::record::Upsert<C>
+            where
+                C: ::rors::record::Changeset<Record = Self>,
+            {
+                ::rors::__private::record::upsert(changeset)
+            }
+
             /// Normaliza, valida e grava só os campos do changeset (e `updated_at`); em caso de
             /// sucesso, `self` passa a ser a linha gravada. Em caso de erro, `self` não muda.
             ///

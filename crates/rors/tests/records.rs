@@ -1254,6 +1254,63 @@ async fn batches_walk_the_rows_by_id_with_bounded_memory() {
 }
 
 #[tokio::test]
+async fn upsert_inserts_or_updates_by_the_unique_key() {
+    both("upsert", |db| async move {
+        // inclui: normalizado e validado como no `create`
+        let first = Author::upsert(ana()).on_conflict(authors::email).save(&db).await.unwrap();
+        assert_eq!((first.name.as_str(), first.email.as_str()), ("Ana Souza", "ana@exemplo.com"));
+
+        // a mesma chave (depois do `prepare`): altera a mesma linha, sem mexer no `created_at`
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let again = NewAuthor { name: "Ana S.".into(), email: " ANA@exemplo.com".into(), score: 8.0, ..ana() };
+        let second = Author::upsert(again).on_conflict(authors::email).save(&db).await.unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!((second.name.as_str(), second.score), ("Ana S.", 8.0));
+        assert_eq!(second.created_at, first.created_at);
+        assert!(second.updated_at > first.updated_at);
+        assert_eq!(Author::count(&db).await.unwrap(), 1);
+
+        // `update` limita o que muda
+        let third = NewAuthor { name: "Outro nome".into(), score: 1.0, ..ana() };
+        let kept = Author::upsert(third).on_conflict(authors::email).update(authors::score).save(&db).await.unwrap();
+        assert_eq!((kept.name.as_str(), kept.score), ("Ana S.", 1.0));
+
+        // chave composta, sem nada a alterar: devolve a linha que já existe
+        let post = || NewPost { author_id: first.id, title: "Olá".into() };
+        let p1 = Post::upsert(post()).on_conflict((posts::author_id, posts::title)).save(&db).await.unwrap();
+        let p2 = Post::upsert(post()).on_conflict((posts::author_id, posts::title)).save(&db).await.unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(Post::count(&db).await.unwrap(), 1);
+
+        // changeset inválido: 422, como no `create`
+        let err = Author::upsert(NewAuthor { email: "sem-arroba".into(), ..ana() })
+            .on_conflict(authors::email)
+            .save(&db)
+            .await
+            .unwrap_err();
+        assert!(fields(&err).contains_key("email"), "{err}");
+
+        // uso errado, antes de ir ao banco
+        for (upsert, expected) in [
+            (Author::upsert(ana()), "on_conflict"),
+            (Author::upsert(ana()).on_conflict(authors::id), "`id` não é um campo"),
+            (Author::upsert(ana()).on_conflict(authors::email).update(authors::email), "`email` é da chave"),
+            (Author::upsert(ana()).on_conflict(authors::email).update(authors::created_at), "`created_at` em `update`"),
+        ] {
+            let err = upsert.save(&db).await.unwrap_err();
+            assert!(err.to_string().starts_with("[RORS-DB-030]") && err.to_string().contains(expected), "{err}");
+        }
+
+        // uma chave sem índice único é recusada pelo banco, e nada é gravado
+        let err =
+            Author::upsert(author("Bia", "bia@exemplo.com")).on_conflict(authors::name).save(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-003]"), "{err}");
+        assert_eq!(Author::count(&db).await.unwrap(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

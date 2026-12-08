@@ -42,8 +42,13 @@ pub(crate) fn insert(dialect: Dialect, table: &str, set: &[&str], returning: &[&
     if set.is_empty() {
         return format!("INSERT INTO {} DEFAULT VALUES RETURNING {}", quote(table), list(returning));
     }
+    format!("{} RETURNING {}", insert_values(dialect, table, set), list(returning))
+}
+
+/// `INSERT INTO t (a, b) VALUES (?, ?)`, sem `RETURNING` (o upsert acrescenta o `ON CONFLICT`).
+pub(crate) fn insert_values(dialect: Dialect, table: &str, set: &[&str]) -> String {
     let values: Vec<String> = (1..=set.len()).map(|n| placeholder(dialect, n)).collect();
-    format!("INSERT INTO {} ({}) VALUES ({}) RETURNING {}", quote(table), list(set), values.join(", "), list(returning))
+    format!("INSERT INTO {} ({}) VALUES ({})", quote(table), list(set), values.join(", "))
 }
 
 /// `UPDATE` com os parâmetros na ordem de `set` e o `id` por último.

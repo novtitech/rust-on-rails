@@ -39,6 +39,7 @@ mod id;
 mod query;
 mod raw;
 pub(crate) mod sql;
+mod upsert;
 pub mod validate;
 mod value;
 
@@ -52,6 +53,7 @@ pub use query::{Assign, Batches, CursorPage, Expr, Numeric, Operand, Order, Orde
 #[doc(hidden)]
 pub use raw::{BindTo, bind, param, types};
 pub use raw::{FromRow, Sql, ToParam};
+pub use upsert::{Columns, Upsert};
 pub use value::{DbEnum, FieldType, Param, Row, enum_field};
 
 use crate::error::DbError;
@@ -128,6 +130,7 @@ pub mod ops {
 
     pub use super::assoc::{Refine, belongs_to, child, children, has_many, has_many_through, has_one, parent, through};
     pub use super::query::{column, find_by, query};
+    pub use super::upsert::upsert;
 
     pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {
         DbError::NotFound {
