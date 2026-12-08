@@ -296,6 +296,36 @@ pub struct NewBook {
     pub title: String,
 }
 
+/// Soft delete numa junção: `readers` ↔ `books` por `loans`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "readers", has_many(Book, through = Loan))]
+pub struct Reader {
+    pub id: ReaderId,
+    pub name: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Reader)]
+pub struct NewReader {
+    pub name: String,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "loans", soft_delete)]
+pub struct Loan {
+    pub id: LoanId,
+    pub reader_id: ReaderId,
+    pub book_id: BookId,
+    pub deleted_at: Option<Timestamp>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Loan)]
+pub struct NewLoan {
+    pub reader_id: ReaderId,
+    pub book_id: BookId,
+}
+
 fn schema(m: &mut Migration) {
     m.create_table("authors", |t| {
         t.string("name");
@@ -345,6 +375,14 @@ fn schema(m: &mut Migration) {
     m.create_table("books", |t| {
         t.references("shelf_id", "shelves");
         t.string("title");
+        t.timestamp("deleted_at").nullable();
+    });
+    m.create_table("readers", |t| {
+        t.string("name");
+    });
+    m.create_table("loans", |t| {
+        t.references("reader_id", "readers");
+        t.references("book_id", "books");
         t.timestamp("deleted_at").nullable();
     });
 }
@@ -674,6 +712,14 @@ async fn soft_delete_applies_to_bulk_deletes_and_associations() {
         assert_eq!(in_live_shelf, std::slice::from_ref(&a));
         let named = Book::query().filter(books::shelf.has(shelves::name.eq("Fechada"))).count(&db).await.unwrap();
         assert_eq!(named, 0);
+        // Navegar até a estante apagada (direto, com `with` ou `join_load`) é alvo ausente.
+        let c = Book::query().filter(books::title.eq("C")).first(&db).await.unwrap().unwrap();
+        assert!(matches!(c.shelf(&db).await, Err(DbError::NotFound { .. })));
+        let only_c = || Book::query().filter(books::title.eq("C"));
+        assert!(matches!(only_c().with(books::shelf).all(&db).await, Err(DbError::NotFound { .. })));
+        assert!(matches!(only_c().join_load(books::shelf).all(&db).await, Err(DbError::NotFound { .. })));
+        let live = Book::query().filter(books::title.eq("A")).join_load(books::shelf).all(&db).await.unwrap();
+        assert_eq!(live[0].loaded(), &open);
 
         // `hard_delete_all` apaga de vez (exige filtro, como `delete_all`).
         assert!(matches!(
@@ -683,6 +729,39 @@ async fn soft_delete_applies_to_bulk_deletes_and_associations() {
         let purged = Book::query().only_deleted().filter(books::title.eq("B")).hard_delete_all(&db).await.unwrap();
         assert_eq!(purged, 1);
         assert_eq!(Book::query().with_deleted().count(&db).await.unwrap(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn soft_delete_applies_to_the_join_and_the_target_of_has_many_through() {
+    both("soft_delete_through", |db| async move {
+        let shelf = Shelf::create(NewShelf { name: "Geral".into() }, &db).await.unwrap();
+        let book = |title: &str| NewBook { shelf_id: shelf.id, title: title.into() };
+        let a = Book::create(book("A"), &db).await.unwrap();
+        let b = Book::create(book("B"), &db).await.unwrap();
+        let c = Book::create(book("C"), &db).await.unwrap();
+        let reader = Reader::create(NewReader { name: "Rui".into() }, &db).await.unwrap();
+        let mut loans = Vec::new();
+        for book in [&a, &b, &c] {
+            loans.push(Loan::create(NewLoan { reader_id: reader.id, book_id: book.id }, &db).await.unwrap());
+        }
+        let borrowed = |title: &'static str| Reader::query().filter(readers::books.has(books::title.eq(title)));
+
+        // Empréstimo devolvido (junção apagada) e livro apagado (alvo) deixam de contar.
+        loans[1].clone().delete(&db).await.unwrap();
+        c.clone().delete(&db).await.unwrap();
+        assert_eq!(borrowed("A").count(&db).await.unwrap(), 1);
+        assert_eq!(borrowed("B").count(&db).await.unwrap(), 0);
+        assert_eq!(borrowed("C").count(&db).await.unwrap(), 0);
+        assert_eq!(reader.books().all(&db).await.unwrap(), std::slice::from_ref(&a));
+        let loaded = Reader::query().with(readers::books).all(&db).await.unwrap();
+        assert_eq!(loaded[0].loaded(), std::slice::from_ref(&a));
+
+        // Sem empréstimo ativo, `exists` não passa.
+        loans[0].clone().delete(&db).await.unwrap();
+        loans[2].clone().delete(&db).await.unwrap();
+        assert_eq!(Reader::query().filter(readers::books.exists()).count(&db).await.unwrap(), 0);
     })
     .await;
 }

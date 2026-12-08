@@ -338,13 +338,14 @@ impl<R: Record, T: Record, J: Record> HasManyThrough<R, T, J> {
     /// `"id" IN (SELECT "product_id" FROM "product_tags" WHERE "product_id" IS NOT NULL AND
     /// ("tag_id" IS NOT NULL AND "tag_id" IN (SELECT "id" FROM "tags" WHERE ...)))`.
     pub fn has(self, condition: Expr<T>) -> Expr<R> {
-        let target = Expr::<J>::subquery((self.target_fk, true), T::TABLE, "id", false, Some(condition));
-        Expr::subquery(("id", false), J::TABLE, self.fk, true, Some(target))
+        let target = QueryOf::<T>::new().filter(condition).into_filter();
+        let target = Expr::<J>::subquery((self.target_fk, true), T::TABLE, "id", false, target);
+        Expr::subquery(("id", false), J::TABLE, self.fk, true, QueryOf::<J>::new().filter(target).into_filter())
     }
 
     /// Records com ao menos uma linha de junção. `.not()` dá os que não têm nenhuma.
     pub fn exists(self) -> Expr<R> {
-        Expr::subquery::<J>(("id", false), J::TABLE, self.fk, true, None)
+        Expr::subquery::<J>(("id", false), J::TABLE, self.fk, true, QueryOf::<J>::new().into_filter())
     }
 }
 
@@ -405,8 +406,9 @@ pub fn children<R: Record, T: Record>(assoc: HasMany<R, T>, id: Id<R>) -> QueryO
 /// Navegação de `has_many(.., through = J)`: a consulta das linhas de `T` ligadas a `id` por
 /// alguma linha de `J`. Cada alvo aparece uma vez, mesmo com mais de uma linha de junção.
 pub fn through<R: Record, T: Record, J: Record>(assoc: HasManyThrough<R, T, J>, id: Id<R>) -> QueryOf<T> {
-    let links = Expr::<J>::key_eq(assoc.fk, Param::I64(id.get()));
-    QueryOf::new().filter(Expr::subquery(("id", false), J::TABLE, assoc.target_fk, true, Some(links)))
+    // Pelo `QueryOf` de `J`, as linhas de junção apagadas (soft delete) não ligam nada.
+    let links = QueryOf::<J>::new().filter(Expr::key_eq(assoc.fk, Param::I64(id.get()))).into_filter();
+    QueryOf::new().filter(Expr::subquery(("id", false), J::TABLE, assoc.target_fk, true, links))
 }
 
 /// Navegação de `has_one`: a primeira linha de `T` que aponta para `id`, na ordem de `order`

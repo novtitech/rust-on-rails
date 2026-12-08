@@ -995,7 +995,13 @@ impl<R: Record> QueryOf<R> {
             sql::quote(T::TABLE),
         );
         match on {
-            crate::record::assoc::JoinOn::Key(fk) => out.push(&format!("\"p\".{}", sql::quote(fk))),
+            crate::record::assoc::JoinOn::Key(fk) => {
+                out.push(&format!("\"p\".{}", sql::quote(fk)));
+                // Alvo apagado (soft delete) conta como ausente, como no `with` (ADR 0148).
+                if T::SOFT_DELETE {
+                    out.push(" AND \"j\".\"deleted_at\" IS NULL");
+                }
+            }
             crate::record::assoc::JoinOn::FirstChild(fk, base) => {
                 // A primeira linha associada, na ordem da associação, entre as do escopo: o
                 // mesmo `has_one` do `with` (ADR 0100), numa subconsulta correlacionada.
