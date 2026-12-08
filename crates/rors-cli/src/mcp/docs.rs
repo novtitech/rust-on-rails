@@ -145,6 +145,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0099-preload-aninhado",
     "decisoes/0100-limit-per",
     "decisoes/0101-indice-concorrente",
+    "decisoes/0102-lint-de-records",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
