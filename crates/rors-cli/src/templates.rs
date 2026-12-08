@@ -392,8 +392,8 @@ Siga a skill da tarefa antes de começar:
 | Cadastro com banco | `rors-crud` |
 | Mudança de schema | `rors-migration` |
 | Página React (preset `fullstack`) | `rors-page` |
-| Bug ou teste falhando | `rors-debug` |
-| Antes do PR | `rors-security-review` |
+| Bug ou teste falhando | `rors-debug` (teste já existente: `rors-fix-test`) |
+| Antes do PR | `rors-review` e `rors-security-review` |
 
 Para personalizar, crie `.rors/ai/skills/<nome>/SKILL.md` (mesmo nome substitui a oficial) e rode
 `rors ai sync`.

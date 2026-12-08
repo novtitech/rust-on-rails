@@ -18,8 +18,10 @@ const OFFICIAL: &[(&str, &str)] = &[
     ("rors-crud", include_str!("skills/rors-crud.md")),
     ("rors-debug", include_str!("skills/rors-debug.md")),
     ("rors-feature", include_str!("skills/rors-feature.md")),
+    ("rors-fix-test", include_str!("skills/rors-fix-test.md")),
     ("rors-migration", include_str!("skills/rors-migration.md")),
     ("rors-page", include_str!("skills/rors-page.md")),
+    ("rors-review", include_str!("skills/rors-review.md")),
     ("rors-security-review", include_str!("skills/rors-security-review.md")),
 ];
 
@@ -441,6 +443,19 @@ mod tests {
             assert!(s.description.len() > 40, "{}", s.name);
             assert!(s.body().starts_with("# "), "{}", s.name);
             assert!(s.text.contains("rors verify"), "{} termina com a definição de pronto", s.name);
+        }
+    }
+
+    #[test]
+    fn shortcut_skills_exist_and_skills_only_cite_official_skills() {
+        let names: Vec<&str> = OFFICIAL.iter().map(|(n, _)| *n).collect();
+        for shortcut in ["rors-fix-test", "rors-review"] {
+            assert!(names.contains(&shortcut), "{shortcut} é um atalho do docs/14 §14.5");
+        }
+        for (name, text) in OFFICIAL {
+            for cited in text.split('`').filter(|t| t.starts_with("rors-") && !t.contains(' ')) {
+                assert!(names.contains(&cited), "{name} cita a skill `{cited}`, que não existe");
+            }
         }
     }
 
