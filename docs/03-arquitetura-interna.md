@@ -45,7 +45,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-assets` | Integração com Vite, manifest, fingerprint, embutir assets no binário | Asset Pipeline / Propshaft |
 | `rors-auth` | Senhas (Argon2id), sessões, passkeys (WebAuthn), OAuth/OIDC, MFA TOTP, tokens de API, magic links | Devise / `has_secure_password` / gerador `authentication` do Rails 8 |
 | `rors-policy` | Policies por recurso, escopos de autorização, RBAC/ABAC | Pundit / CanCanCan |
-| `rors-i18n` | Fluent com chaves e argumentos verificados na compilação, plural e ordinais, idioma pelo `Accept-Language` (M5.5); formatação de moeda e data por locale planejada | I18n |
+| `rors-i18n` | Fluent com chaves e argumentos verificados na compilação, plural e ordinais, idioma por `?locale`, sessão e `Accept-Language` (M5.5); formatação de moeda e data por locale planejada | I18n |
 | `rors-telemetry` | Logs estruturados, traces, métricas Prometheus, exportação OTLP, `/up`, `/metrics` | Logger + Instrumentation |
 | `rors-cache` | Cache em memória (moka), Redis, DB, cache de fragmentos e de queries | Active Support Cache |
 | `rors-storage` | Uploads, variantes de imagem, S3/GCS/Azure/disco, URLs assinadas | Active Storage |
@@ -345,10 +345,10 @@ pub async fn greeting(locale: Locale, Path(name): Path<String>) -> Result<Json<V
 > **Estado (M5.5, [ADR 0026](decisoes/0026-i18n-fluent.md)):**
 > - `config/locales/<idioma>/*.ftl` são embutidos por `rors::locales!()` e registrados com `.i18n(..)`; o idioma padrão é `i18n.default_locale` (padrão `pt-BR`), e o boot falha sem ele (`RORS-I18N-001`) ou com um arquivo inválido (`RORS-I18N-002`).
 > - `t!(locale, "chave", arg = valor)` confere na compilação que a chave existe em todos os idiomas e que os argumentos são as variáveis usadas; devolve `String`, sem escapar HTML (use `rors::html::escape` em HTML montado à mão). Os argumentos de texto perdem os controles bidirecionais, e só a função `NUMBER` é aceita.
-> - O extrator `Locale` negocia o `Accept-Language` (até 512 bytes e 16 idiomas; o mesmo idioma de outra região serve); fora de requisições, use `ctx.i18n().locale("en")`.
+> - O extrator `Locale` escolhe o idioma por `?locale=`, depois pela preferência gravada na sessão com `locale.remember(&session)` ([ADR 0077](decisoes/0077-idioma-por-query-e-sessao.md)), depois pelo `Accept-Language` (até 512 bytes e 16 idiomas; o mesmo idioma de outra região serve); fora de requisições, use `ctx.i18n().locale("en")`.
 > - Um `.ftl` novo só é visto com um `build.rs` que tenha `cargo::rerun-if-changed=config/locales`; o `rors new` cria esse `build.rs`, os arquivos `pt-BR` e `en` e o `.i18n(..)`.
 > - `i18n.ts` para o React (M5.10, [ADR 0047](decisoes/0047-i18n-ts.md)): `rors contracts` compila os `.ftl` para TypeScript, com `t("chave", { arg })` tipado e a mesma formatação do servidor.
-> - Planejados: `?locale` e cookie, `Vary: Accept-Language` automático, `rors check i18n`, recarga dos `.ftl` em desenvolvimento, `DATETIME` e moeda, e mensagens nos geradores de fatia, recurso e autenticação.
+> - Planejados: `Vary` automático, `rors check i18n`, recarga dos `.ftl` em desenvolvimento, `DATETIME` e moeda, e mensagens nos geradores de fatia, recurso e autenticação.
 
 ## 3.7 Hot reload em Rust: estratégia realista
 
