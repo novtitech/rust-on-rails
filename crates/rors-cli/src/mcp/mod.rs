@@ -7,6 +7,7 @@ mod audit;
 pub(crate) mod docs;
 mod mail;
 mod resources;
+mod runtime;
 pub(crate) mod tools;
 
 use std::io::{BufRead, Write};

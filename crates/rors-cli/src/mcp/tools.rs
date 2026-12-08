@@ -303,6 +303,31 @@ pub(crate) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "requests_recent",
+        title: "Requisições recentes",
+        description: "As requisições recentes do app rodando em `rors server` (127.0.0.1, porta de `server.port`), da mais nova à mais antiga, pela API do painel de desenvolvimento: método, caminho sem query, rota, status, duração e as consultas ao banco por SQL. Com `n_plus_one_only`, só as que têm N+1. Não roda o app: precisa dele no ar.",
+        read_only: true,
+        runs_code: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                    "n_plus_one_only": { "type": "boolean", "default": false }
+                },
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: "n_plus_one_list",
+        title: "Consultas N+1",
+        description: "As consultas N+1 (o mesmo SELECT repetido numa requisição) vistas nas requisições recentes do app em `rors server`, agrupadas por rota e SQL, com quantas requisições e o maior número de repetições. Não roda o app: precisa dele no ar.",
+        read_only: true,
+        runs_code: false,
+        schema: no_args,
+    },
+    Tool {
         name: "db_migrate",
         title: "Aplicar migrations",
         description: "Aplica as migrations pendentes no banco de desenvolvimento e regenera db/schema.rs. Exige o perfil `develop`; nunca roda em outro ambiente.",
@@ -557,6 +582,12 @@ pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
         "generate" => generate_tool(env, &args),
         "db_status" => cargo_json(env.root()?, &["db", "status", "--json"]),
         "jobs_status" => jobs_status(env.root()?, args.bool("failed")?),
+        "requests_recent" => super::runtime::requests_recent(
+            env.root()?,
+            args.optional_u64("limit")?.unwrap_or(20),
+            args.bool("n_plus_one_only")?,
+        ),
+        "n_plus_one_list" => super::runtime::n_plus_one_list(env.root()?),
         "mail_preview" => super::mail::preview(env.root()?, args.optional_str("id")?),
         "db_migrate" => db_migrate(env),
         "db_setup" => dev_db_lifecycle(env, "db_setup", "setup"),

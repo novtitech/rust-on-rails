@@ -1,0 +1,209 @@
+//! Ferramentas de runtime de desenvolvimento (docs/14 §14.5): `requests_recent` e
+//! `n_plus_one_list` leem a API do painel (`<panel.path>/api/requests`, ADR 0035) do app que
+//! roda em `rors server`. Só em `127.0.0.1`, na porta de `server.port`: nunca outro host.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::tools::ToolError;
+
+/// Prazo para conectar ao servidor de desenvolvimento.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Prazo para ler a resposta.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maior resposta lida.
+const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+/// Mais requisições devolvidas.
+pub(crate) const MAX_LIMIT: u64 = 100;
+
+/// Porta e caminho do painel, da configuração efetiva do projeto.
+fn panel(root: &Path) -> Result<(u16, String), ToolError> {
+    let config = rors_core::config::ConfigLoader::new(root)
+        .load()
+        .map_err(|e| ToolError::args(format!("configuração inválida: {e}")))?;
+    let fw = config.framework();
+    if !fw.panel.enabled {
+        return Err(ToolError::args("o painel está desligado (`panel.enabled = false`); ligue-o em desenvolvimento"));
+    }
+    let path = fw.panel.path.trim_end_matches('/').to_owned();
+    let safe = path.starts_with('/')
+        && path.len() <= 100
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
+    if !safe {
+        return Err(ToolError::args(format!("`panel.path = \"{path}\"` inválido para a consulta")));
+    }
+    if fw.server.port == 0 {
+        return Err(ToolError::args(
+            "`server.port = 0` (porta aleatória): defina a porta do servidor de desenvolvimento",
+        ));
+    }
+    Ok((fw.server.port, path))
+}
+
+/// `GET <caminho>` em `127.0.0.1:<porta>` por HTTP/1.0 (sem `chunked`), com prazos e limite.
+fn get_json(port: u16, path: &str) -> Result<Value, ToolError> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| {
+        ToolError::args(format!("nenhum servidor em 127.0.0.1:{port}; rode `rors server` e tente de novo"))
+    })?;
+    let io = |e: std::io::Error| ToolError::args(format!("lendo 127.0.0.1:{port}{path}: {e}"));
+    stream.set_read_timeout(Some(READ_TIMEOUT)).map_err(io)?;
+    stream.set_write_timeout(Some(READ_TIMEOUT)).map_err(io)?;
+    // Uma escrita só: a requisição chega inteira.
+    let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n\r\n");
+    stream.write_all(request.as_bytes()).map_err(io)?;
+    let mut raw = Vec::new();
+    stream.take(MAX_RESPONSE + 1).read_to_end(&mut raw).map_err(io)?;
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_RESPONSE {
+        return Err(ToolError::args(format!("a resposta de {path} passa de {} MiB", MAX_RESPONSE / 1024 / 1024)));
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| ToolError::args("resposta HTTP sem corpo"))?;
+    let status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("?");
+    if status != "200" {
+        return Err(ToolError::args(format!(
+            "{path} respondeu {status}: o painel só existe em desenvolvimento (`panel.enabled`) e no caminho `panel.path`"
+        )));
+    }
+    serde_json::from_str(body).map_err(|e| ToolError::args(format!("{path} não devolveu JSON ({e})")))
+}
+
+/// As requisições recentes do painel, das mais novas às mais antigas.
+fn requests(root: &Path) -> Result<Vec<Value>, ToolError> {
+    let (port, base) = panel(root)?;
+    let body = get_json(port, &format!("{base}/api/requests"))?;
+    // Outro programa pode ocupar a porta: sem o formato do painel, não é o app do projeto.
+    body.get("requests").and_then(Value::as_array).cloned().ok_or_else(|| {
+        ToolError::args(format!("127.0.0.1:{port} respondeu, mas não com o painel do RoRs; confira `server.port`"))
+    })
+}
+
+/// `requests_recent`: até `limit` requisições; com `n_plus_one_only`, só as que têm N+1.
+pub(crate) fn requests_recent(root: &Path, limit: u64, n_plus_one_only: bool) -> Result<Value, ToolError> {
+    let limit = usize::try_from(limit.clamp(1, MAX_LIMIT)).unwrap_or(20);
+    let list: Vec<Value> =
+        requests(root)?.into_iter().filter(|r| !n_plus_one_only || !n_plus_one(r).is_empty()).take(limit).collect();
+    Ok(json!({ "status": "ok", "requests": list, "untrusted_data": true }))
+}
+
+/// Os modelos de SQL marcados como N+1 numa requisição.
+fn n_plus_one(request: &Value) -> Vec<&Value> {
+    request
+        .pointer("/queries/templates")
+        .and_then(Value::as_array)
+        .map(|t| t.iter().filter(|q| q.get("n_plus_one").and_then(Value::as_bool) == Some(true)).collect())
+        .unwrap_or_default()
+}
+
+/// `n_plus_one_list`: as consultas N+1 das requisições recentes, agrupadas por rota e SQL.
+pub(crate) fn n_plus_one_list(root: &Path) -> Result<Value, ToolError> {
+    let mut found: Vec<Value> = Vec::new();
+    for request in requests(root)? {
+        let route = request.get("route").cloned().unwrap_or(Value::Null);
+        let method = request.get("method").cloned().unwrap_or(Value::Null);
+        for q in n_plus_one(&request) {
+            let sql = q.get("sql").cloned().unwrap_or(Value::Null);
+            let count = q.get("count").and_then(Value::as_u64).unwrap_or(0);
+            match found.iter_mut().find(|f| f["route"] == route && f["method"] == method && f["sql"] == sql) {
+                Some(f) => {
+                    f["requests"] = json!(f["requests"].as_u64().unwrap_or(0) + 1);
+                    f["max_count"] = json!(f["max_count"].as_u64().unwrap_or(0).max(count));
+                }
+                None => found
+                    .push(json!({ "method": method, "route": route, "sql": sql, "requests": 1, "max_count": count })),
+            }
+        }
+    }
+    Ok(json!({
+        "status": "ok",
+        "n_plus_one": found,
+        "hint": "carregue a associação de uma vez (`includes`/`preload`, docs/05) em vez de consultar dentro do laço",
+        "untrusted_data": true
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// Um servidor de uma resposta só, para o teste.
+    fn serve_once(response: String) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                // Lê a requisição até o fim dos cabeçalhos antes de responder: fechar com dados
+                // não lidos faria o sistema mandar um reset no lugar da resposta.
+                let mut got = Vec::new();
+                let mut buf = [0u8; 256];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    fn project(port: u16) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(dir.path().join("config/default.toml"), format!("[server]\nport = {port}\n")).unwrap();
+        dir
+    }
+
+    fn requests_body() -> String {
+        let n1 = json!({ "sql": "SELECT * FROM items WHERE order_id = ?", "count": 12, "total_ms": 3.0, "errors": 0, "n_plus_one": true });
+        let ok =
+            json!({ "sql": "SELECT * FROM orders", "count": 1, "total_ms": 1.0, "errors": 0, "n_plus_one": false });
+        let req = |id: u64, templates: Value| json!({ "id": id, "method": "GET", "path": "/orders", "route": "/orders", "status": 200, "queries": { "count": 13, "templates": templates } });
+        json!({ "max": 50, "requests": [req(2, json!([ok, n1])), req(1, json!([n1])), req(0, json!([ok]))] })
+            .to_string()
+    }
+
+    #[test]
+    fn recent_requests_and_n_plus_one_come_from_the_panel_api() {
+        let body = requests_body();
+        let response = format!("HTTP/1.0 200 OK\r\ncontent-type: application/json\r\n\r\n{body}");
+        let port = serve_once(response.clone());
+        let dir = project(port);
+        let recent = requests_recent(dir.path(), 2, false).unwrap();
+        assert_eq!(recent["requests"].as_array().unwrap().len(), 2);
+        assert_eq!(recent["untrusted_data"], true);
+
+        let port = serve_once(response);
+        let dir = project(port);
+        let n1 = n_plus_one_list(dir.path()).unwrap();
+        let list = n1["n_plus_one"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "{n1}");
+        assert_eq!((list[0]["requests"].as_u64(), list[0]["max_count"].as_u64()), (Some(2), Some(12)));
+    }
+
+    #[test]
+    fn missing_server_or_panel_gives_a_clear_message() {
+        let unused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dir = project(unused);
+        assert!(requests_recent(dir.path(), 5, false).unwrap_err().message.contains("rode `rors server`"));
+
+        let port = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"outro\": true}".to_owned());
+        let dir = project(port);
+        assert!(requests_recent(dir.path(), 5, false).unwrap_err().message.contains("não com o painel do RoRs"));
+
+        let port = serve_once("HTTP/1.0 404 Not Found\r\n\r\n".to_owned());
+        let dir = project(port);
+        assert!(n_plus_one_list(dir.path()).unwrap_err().message.contains("respondeu 404"));
+
+        let off = project(unused);
+        std::fs::write(off.path().join("config/default.toml"), "[panel]\nenabled = false\n").unwrap();
+        assert!(requests_recent(off.path(), 5, false).unwrap_err().message.contains("painel está desligado"));
+    }
+}
