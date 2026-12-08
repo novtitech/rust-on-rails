@@ -252,8 +252,8 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Ordem | `.order(col.asc())`, `.order(col.desc())`; o `id` sempre desempata; `NULL` por último em `asc` e primeiro em `desc`, nos dois bancos |
 | Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
 | Projeção | `.select(col)` → `Vec<T>` e `.select((a, b))` (até 4) → `Vec<(A, B)>`, no tipo das colunas, com `.all` e `.first`; filtros, ordem e limites valem ([ADR 0090](decisoes/0090-projecoes-tipadas.md)) |
-| Agrupamento | `.select((col, count_star(), sum(c), avg(c), min(c), max(c))).group_by(col)` → uma linha por grupo, em ordem do grupo; coluna solta fora do grupo (na projeção ou na ordem) é `RORS-DB-031` ([ADR 0091](decisoes/0091-group-by.md)); `.having(count_star().gt(10))` filtra os grupos (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, somadas com `AND`) ([ADR 0092](decisoes/0092-having.md)) |
-| Agregação | `.sum(col, &db)` (`i64` em colunas inteiras, `f64` nas fracionárias), `.avg(col, &db)` (`f64`), `.min(col, &db)` e `.max(col, &db)` (no tipo da coluna); `None` sem linhas, `NULL` ignorado; os filtros valem, ordem e limite não ([ADR 0086](decisoes/0086-agregacoes-simples.md)) |
+| Agrupamento | `.select((col, count_star(), count(c), count_distinct(c), sum(c), avg(c), min(c), max(c))).group_by(col)` → uma linha por grupo, em ordem do grupo; coluna solta fora do grupo (na projeção ou na ordem) é `RORS-DB-031` ([ADR 0091](decisoes/0091-group-by.md)); `.having(count_star().gt(10))` filtra os grupos (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, somadas com `AND`) ([ADR 0092](decisoes/0092-having.md)) |
+| Agregação | `.count_distinct(col, &db)` (`i64`, sem `NULL`; [ADR 0093](decisoes/0093-count-distinct.md)), `.sum(col, &db)` (`i64` em colunas inteiras, `f64` nas fracionárias), `.avg(col, &db)` (`f64`), `.min(col, &db)` e `.max(col, &db)` (no tipo da coluna); `None` sem linhas, `NULL` ignorado; os filtros valem, ordem e limite não ([ADR 0086](decisoes/0086-agregacoes-simples.md)) |
 | Alteração em massa | `.update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` num só `UPDATE`, devolve as linhas alteradas; sem filtro, `RORS-DB-028`; `.update_all_rows` (a tabela inteira, explícito); sem atribuições, coluna repetida ou `id`, `RORS-DB-029` ([ADR 0085](decisoes/0085-update-all.md)) |
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
 | Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
@@ -317,7 +317,7 @@ let changed = Author::query()
     .unwrap();
 ```
 
-Ainda não disponível: joins (e projeções com colunas de outra tabela), `count(col)` e `count_distinct`, cursor por outra coluna que não o `id`, `stream` e `explain`.
+Ainda não disponível: joins (e projeções com colunas de outra tabela), cursor por outra coluna que não o `id`, `stream` e `explain`.
 
 ### Design completo (planejado)
 
