@@ -83,7 +83,7 @@ pub(crate) struct SliceMatch {
 /// Um trecho do pacote.
 #[derive(Debug, Serialize)]
 pub(crate) struct Section {
-    /// `conventions`, `slice`, `routes`, `code`, `memory` ou `skill`.
+    /// `conventions`, `slice`, `routes`, `schema`, `contracts`, `memory` ou `code`.
     pub(crate) kind: &'static str,
     pub(crate) path: String,
     pub(crate) tokens: usize,
@@ -233,6 +233,70 @@ fn rank(root: &Path, terms: &[String]) -> Vec<SliceMatch> {
     ranked
 }
 
+/// Blocos de tabela do `db/schema.rs` (`nome { ... }` dentro do `rors::schema!`).
+fn schema_tables(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut current: Option<(String, String)> = None;
+    for line in text.lines() {
+        if let Some((_, block)) = current.as_mut() {
+            block.push_str(line);
+            block.push('\n');
+            if line.trim() == "}" {
+                out.extend(current.take());
+            }
+        } else if let Some(name) = line.trim().strip_suffix('{').map(str::trim)
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            current = Some((name.to_owned(), format!("{line}\n")));
+        }
+    }
+    out
+}
+
+/// As tabelas que interessam: citadas no código das fatias escolhidas ou casadas pelos termos.
+fn schema_slice(root: &Path, code: &BTreeSet<String>, terms: &[String]) -> String {
+    let Some(text) = read_small(&root.join("db/schema.rs")) else { return String::new() };
+    schema_tables(&text)
+        .into_iter()
+        .filter(|(name, _)| {
+            let words: BTreeSet<String> = crate::memory::tokens(&name.replace('_', " ")).into_iter().collect();
+            code.contains(name) || terms.iter().any(|t| hits(t, &words))
+        })
+        .map(|(_, block)| block)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Tokens do código das fatias escolhidas.
+fn code_tokens(root: &Path, slices: &[SliceMatch]) -> BTreeSet<String> {
+    let features = root.join("src/features");
+    let mut code = BTreeSet::new();
+    for slice in slices {
+        for file in slice_files(&features, &slice.name) {
+            code.extend(crate::memory::tokens(&read_small(&file).unwrap_or_default()));
+        }
+    }
+    code
+}
+
+/// Os tipos do `web/src/generated/contracts.ts` cujos nomes aparecem no código das fatias (o
+/// `#[derive(Contract)]` usa o nome da struct). Cada declaração gerada é separada por linha
+/// em branco, com o doc comment junto.
+fn contracts_slice(root: &Path, code: &BTreeSet<String>) -> String {
+    let Some(text) = read_small(&root.join("web/src/generated/contracts.ts")) else { return String::new() };
+    text.split("\n\n")
+        .filter(|chunk| {
+            chunk.lines().find_map(|l| {
+                let rest = l.strip_prefix("export interface ").or_else(|| l.strip_prefix("export type "))?;
+                let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                Some(code.contains(&name.to_lowercase()))
+            }) == Some(true)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 struct Packer {
     budget: usize,
     used: usize,
@@ -282,6 +346,9 @@ pub(crate) fn pack(root: &Path, task: &str, budget: usize) -> Result<Pack> {
             .collect();
         packer.add("routes", format!("rotas de {}", slice.name), listed.join("\n"));
     }
+    let code = code_tokens(root, &slices);
+    packer.add("schema", "db/schema.rs".into(), schema_slice(root, &code, &terms));
+    packer.add("contracts", "web/src/generated/contracts.ts".into(), contracts_slice(root, &code));
     let query = terms.join(" ");
     let memories =
         crate::memory::search(root, &query, None, 5, crate::memory::Include { stale: false, unreviewed: false });
@@ -332,7 +399,11 @@ pub(crate) fn markdown(pack: &Pack) -> String {
         out.push_str(&format!("Skills sugeridas: {}\n\n", pack.skills.join(", ")));
     }
     for s in &pack.sections {
-        let fence = if s.kind == "code" { "rust" } else { "" };
+        let fence = match s.kind {
+            "code" | "schema" => "rust",
+            "contracts" => "ts",
+            _ => "",
+        };
         out.push_str(&format!("## {} ({})\n\n```{fence}\n{}\n```\n\n", s.path, s.kind, s.text.trim_end()));
     }
     if !pack.omitted.is_empty() {
@@ -367,6 +438,11 @@ mod tests {
         );
         write(root, "src/features/checkout/coupons.rs", "pub fn discount(total: i64) -> i64 { total }\n");
         write(root, "src/features/checkout/AGENTS.md", "Glossário: pedido só existe após o pagamento.\n");
+        write(
+            root,
+            "db/schema.rs",
+            "rors::schema! {\n    coupons {\n        id -> BigInt [primary_key],\n        code -> Text,\n    }\n\n    products {\n        id -> BigInt [primary_key],\n    }\n}\n",
+        );
         dir
     }
 
@@ -401,8 +477,33 @@ mod tests {
         assert!(paths.contains(&"src/features/checkout/AGENTS.md"), "{paths:?}");
         assert!(paths.contains(&"src/features/checkout/coupons.rs"), "{paths:?}");
         assert!(!paths.iter().any(|p| p.contains("catalog")), "{paths:?}");
+        let schema = pack.sections.iter().find(|s| s.kind == "schema").expect("recorte do schema");
+        assert!(schema.text.contains("coupons {") && !schema.text.contains("products"), "{}", schema.text);
         assert!(pack.untrusted_data);
         assert!(markdown(&pack).contains("Fatias: `checkout`"));
+    }
+
+    #[test]
+    fn only_the_contracts_the_slice_uses_come_along() {
+        let dir = shop();
+        write(
+            dir.path(),
+            "src/features/checkout/actions.rs",
+            "pub struct CheckoutProps;\n#[action(POST \"/checkout\")]\nasync fn create() {}\n",
+        );
+        write(
+            dir.path(),
+            "web/src/generated/contracts.ts",
+            "// GERADO\n\n/**\n * Props do checkout.\n */\nexport interface CheckoutProps {\n  total: number;\n}\n\nexport interface ProductProps {\n  id: number;\n}\n",
+        );
+        let pack = pack(dir.path(), "checkout", DEFAULT_BUDGET).unwrap();
+        let contracts = pack.sections.iter().find(|s| s.kind == "contracts").expect("recorte dos contratos");
+        assert!(
+            contracts.text.contains("Props do checkout") && contracts.text.contains("CheckoutProps"),
+            "{}",
+            contracts.text
+        );
+        assert!(!contracts.text.contains("ProductProps"), "{}", contracts.text);
     }
 
     #[test]
