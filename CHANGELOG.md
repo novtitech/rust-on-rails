@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Ferramenta MCP `jobs_status`: contagem por fila e, com `failed: true`, os jobs que falharam (como `untrusted_data`).
 - `rors lint [--json]` e a ferramenta MCP `lint`: clippy e fronteiras entre fatias como diagnósticos com arquivo, linha, código e mensagem.
 - Ferramentas MCP `check` (`boundaries`, `i18n` ou `memory`, sem compilar), `slice_describe` e `contracts_get`.
 - Ferramenta MCP `test_run`: roda os testes como `rors test --json`, com `filter`, `slice` e `impacted_only` (desde `base`).
