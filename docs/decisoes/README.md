@@ -158,4 +158,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0153](0153-traces-search.md) | `traces_search` no MCP: requisições recentes do painel com as consultas e os logs de cada uma, ligados pelo `request_id` do span `request` | Proposta |
 | [0154](0154-belongs-to-poly.md) | `belongs_to_poly(nome: [A, B])`: colunas `<nome>_type` e `<nome>_id`, enum gerado dos alvos com `match` exaustivo, navegação e filtros `is`/`of_type` | Proposta |
 | [0155](0155-join-tipado.md) | Join tipado no query builder: `query.join(belongs_to)` com `INNER JOIN` entre subconsultas, `filter`/`order`/`select` nas duas tabelas pela marca `OnBase`/`OnJoined` | Proposta |
+| [0156](0156-indice-na-coluna.md) | `Column::index()` na migration: `idx_<tabela>_<coluna>` criado logo depois da coluna e apagado antes dela no rollback | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
