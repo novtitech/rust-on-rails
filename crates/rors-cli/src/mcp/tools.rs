@@ -338,6 +338,23 @@ pub(crate) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "impact",
+        title: "Impacto de uma mudança",
+        description: "Diz quais fatias, rotas e testes uma mudança afeta, sem compilar: pelos arquivos dados em `files` (relativos à raiz) ou, sem eles, pelo `git diff` desde `diff` (padrão `HEAD`, com os arquivos não rastreados). Traz os comandos que rodam só os testes afetados. Use antes de rodar testes ou de revisar um diff.",
+        read_only: true,
+        runs_code: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "files": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_IMPACT_FILES, "description": "Arquivos alterados, relativos à raiz do projeto" },
+                    "diff": { "type": "string", "description": "Referência Git para comparar quando `files` não vem (padrão `HEAD`)" }
+                },
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
         name: "memory_propose",
         title: "Propor memória",
         description: "Cria uma memória (convenção ou armadilha) como arquivo novo em .rors/ai/memory/. Ela só entra na busca depois de revisada no PR (commit). Exige o perfil `develop`; `refs` (arquivos ou `arquivo#símbolo`) precisam existir e não podem citar arquivos ocultos, chaves ou credenciais.",
@@ -420,6 +437,7 @@ pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
             let pack = crate::context::pack(env.root()?, args.required_str("task")?, budget)?;
             Ok(serde_json::to_value(pack).map_err(anyhow::Error::from)?)
         }
+        "impact" => impact_tool(env.root()?, &args),
         "verify" => {
             let report = verify::collect(env.root()?, false, args.optional_str("impact")?)?;
             Ok(serde_json::to_value(report).map_err(anyhow::Error::from)?)
@@ -645,6 +663,28 @@ fn docs_get(id: &str, section: Option<&str>) -> ToolResult {
     Ok(
         json!({ "status": "ok", "id": doc.id, "title": doc.title(), "uri": format!("rors://docs/{}", doc.id), "text": text }),
     )
+}
+
+/// Mais arquivos aceitos em `impact` (`files`).
+const MAX_IMPACT_FILES: usize = 500;
+
+fn impact_tool(root: &Path, args: &Args<'_>) -> ToolResult {
+    let files = args.strings("files")?;
+    let diff = args.optional_str("diff")?;
+    let source = match (files.is_empty(), diff) {
+        (false, Some(_)) => return Err(ToolError::args("use `files` ou `diff`, não os dois")),
+        (false, None) if files.len() > MAX_IMPACT_FILES => {
+            return Err(ToolError::args(format!("`files` passa de {MAX_IMPACT_FILES} arquivos; use `diff`")));
+        }
+        // Relativos à raiz do projeto, não à pasta em que o servidor roda.
+        (false, None) => {
+            crate::impact::Source::Files(files.iter().map(|f| root.join(f).to_string_lossy().into_owned()).collect())
+        }
+        (true, reference) => crate::impact::Source::Diff(reference.unwrap_or("HEAD").to_owned()),
+    };
+    let changed = crate::impact::changed_files(root, &source).map_err(|e| ToolError::args(e.to_string()))?;
+    let report = crate::impact::analyze(root, changed).map_err(|e| ToolError::args(e.to_string()))?;
+    Ok(serde_json::to_value(report).map_err(anyhow::Error::from)?)
 }
 
 fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {

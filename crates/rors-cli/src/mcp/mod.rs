@@ -881,6 +881,38 @@ mod tests {
     }
 
     #[test]
+    fn impact_tool_maps_files_relative_to_the_root_to_slices_and_rejects_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/features/orders")).unwrap();
+        std::fs::write(root.join("src/features/mod.rs"), "pub mod orders;\n").unwrap();
+        std::fs::write(
+            root.join("src/features/orders/mod.rs"),
+            "#[action(GET \"/orders\")]\npub async fn index() {}\n",
+        )
+        .unwrap();
+        let mut s = Server::without_audit(Some(root.to_path_buf()), Profile::Read);
+        let call = |s: &mut Server, args: Value| {
+            rpc(
+                s,
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "impact", "arguments": args } }),
+            )
+        };
+        let r = call(&mut s, json!({ "files": ["src/features/orders/mod.rs"] }));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let report = &r["result"]["structuredContent"];
+        assert_eq!(report["slices"][0]["name"], "orders", "{report}");
+        assert_eq!(report["changed"][0], "src/features/orders/mod.rs");
+
+        let escape = call(&mut s, json!({ "files": ["../../etc/passwd"] }));
+        assert_eq!(escape["result"]["isError"], true, "{escape}");
+        let both = call(&mut s, json!({ "files": ["src/x.rs"], "diff": "HEAD" }));
+        assert!(both.to_string().contains("não os dois"), "{both}");
+        let option = call(&mut s, json!({ "diff": "--output=/tmp/x" }));
+        assert!(option.to_string().contains("referência Git inválida"), "{option}");
+    }
+
+    #[test]
     fn disabled_tools_leave_the_list_and_are_denied_with_audit() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Server::new(Some(dir.path().to_path_buf()), Profile::Develop, true).with_disabled(vec!["explain"]);
