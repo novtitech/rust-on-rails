@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `generate` do `rors mcp` com `apply: true` recusa gravar em zona protegida (`[ai.protected]`) com `RORS-AI-019`; a simulação continua disponível.
 - `ai.memory.dirs` no `rors.toml`: os ADRs do projeto (padrão `docs/decisions/`) entram na busca de memórias do `memory_search` e do `rors ai context` como resultados do tipo `decision`, só depois de revisados; `[".rors/ai/memory"]` os tira da busca.
 - `extends: <skill>` no cabeçalho das skills do projeto: o conteúdo é anexado ao fim da skill citada (oficial ou do projeto), que é a instalada pelo `rors ai sync` e servida como prompt.
 - `ai.budgets.max_complexity` (padrão 15): a etapa `budgets` do `rors verify` avisa com `RORS-AI-018` sobre funções com complexidade ciclomática acima do orçamento. A etapa só sai como `skipped` com as três chaves de `[ai.budgets]` em `0`.
