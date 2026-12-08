@@ -190,6 +190,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0144-db-query-somente-leitura",
     "decisoes/0145-previews-de-email",
     "decisoes/0146-assunto-de-email-traduzido",
+    "decisoes/0147-docker-compose-de-desenvolvimento",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

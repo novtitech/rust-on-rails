@@ -71,7 +71,11 @@ Os segredos são referenciados, nunca copiados: `secret://aws-sm/…`, `secret:/
 > - **`.dockerignore`:** deixa de fora `.env*`, chaves, bancos locais, `target` e `node_modules`.
 > - **Avisos:** dependências com `path` fora do projeto, que o build não enxerga, e a falta do `Cargo.lock`.
 >
-> O `rors build --docker`, musl, multi-arch, SBOM, assinatura e o `deploy/docker-compose.yml` continuam planejados.
+> O `rors build --docker` roda o build e o `docker build` com esse `Dockerfile` ([ADR 0031](decisoes/0031-rors-build.md)). O `rors generate compose` cria o `deploy/docker-compose.yml` de desenvolvimento ([ADR 0147](decisoes/0147-docker-compose-de-desenvolvimento.md)):
+> - **Mailpit:** sempre, no `127.0.0.1:1025` (SMTP) e `127.0.0.1:8025` (interface);
+> - **PostgreSQL 17:** quando `config/development.toml` aponta para um PostgreSQL local, com o banco da URL. Usuário e senha vêm de `PGUSER` e `PGPASSWORD` do shell, e sem elas o compose não sobe.
+>
+> Redis e a stack de observabilidade entram quando o framework tiver o que ligar a eles. Continuam planejados musl, multi-arch, SBOM e assinatura.
 
 `rors build --docker` (ou `rors g dockerfile` para personalizar):
 - multi-stage com `cargo-chef`, que cacheia dependências e reduz builds incrementais de minutos para segundos;

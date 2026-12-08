@@ -951,6 +951,23 @@ docker run -d -e RORS__DATABASE__URL=… loja worker   # com .jobs() no App::bui
 
 Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` roda o build e, em seguida, o `docker build` com esse `Dockerfile`.
 
+### `rors generate compose`
+
+Cria o `deploy/docker-compose.yml` de desenvolvimento ([ADR 0147](decisoes/0147-docker-compose-de-desenvolvimento.md)). Se ele já existe, nada é gravado. `--dry-run` mostra o arquivo e `--json` devolve o mesmo plano dos outros geradores.
+- **`mailpit`:** sempre (`axllent/mailpit:v1.34`), com SMTP em `127.0.0.1:1025` e interface em `127.0.0.1:8025`. O topo do arquivo mostra o `[mailer]` de `config/development.toml` que leva os e-mails até ele (`tls = "none"` só vale em development e test).
+- **`postgres`:** `postgres:17-alpine`, quando `config/development.toml` aponta para um PostgreSQL em `localhost`. O banco é o da URL, com volume nomeado e `healthcheck`.
+- **Credenciais:** usuário e senha vêm de `PGUSER` e `PGPASSWORD` do shell, as mesmas que o app e o `psql` leem. Sem elas, o compose se recusa a subir, e não há senha padrão. Uma URL de desenvolvimento com usuário ou senha faz o gerador recusar.
+- **Portas:** todas em `127.0.0.1`.
+
+```text
+$ rors generate compose
+  create  deploy/docker-compose.yml
+
+  ✔ Próximo passo: docker compose -f deploy/docker-compose.yml up -d (veja o topo do arquivo)
+$ docker compose -f deploy/docker-compose.yml config
+error while interpolating services.postgres.environment.POSTGRES_USER: required variable PGUSER is missing a value: defina PGUSER no shell
+```
+
 ### `rors generate systemd`
 
 Cria as unidades systemd de `serve`, `worker` e `db migrate` para um servidor Linux ([ADR 0032](decisoes/0032-unidades-systemd.md)). Se uma das três existe, nada é gravado. `--path` muda a pasta de instalação (padrão `/srv/<app>`).
