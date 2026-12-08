@@ -26,7 +26,14 @@ O caso é comum o bastante para o gerador saber fazer: "cada registro é do usu�
    - `403` ao apontar para um registro com dono de outro usuário.
 
    As referências obrigatórias são criadas pelas factories (ADR 0067) dos alvos; quando um alvo não tem factory com só `n` (e o dono), o teste do CRUD não é gerado e fica o de referência inexistente.
-7. **Fora deste incremento:** o `rors g api` para um Record com dono (recusado com mensagem, até gerar as actions da mesma forma) e um dono que não seja `User` (`--owner team`).
+7. **A API com dono.** O `rors g api <Record>` de um Record com dono (a policy `manage_<record>` recebe o registro) gera as cinco actions com as mesmas regras:
+   - a lista exige login e filtra por `user_id`;
+   - `show`, `update` e `delete` carregam o registro e chamam `authorize!` com ele antes de ler o corpo;
+   - as escritas recebem o `Body<<Record>Input>` de `actions.rs`, com o dono vindo da sessão no cadastro e mantido na alteração;
+   - as referências a Records com dono são conferidas como no item 5.
+
+   O teste `tests/api_<versão>_<tabela>.rs` cobre o `401`, o `422` para um `user_id` no corpo, o isolamento entre usuários e, quando há, o `403` ao apontar para o registro de outro usuário. O aviso da CLI deixa de dizer que as leituras são públicas. Um Record cuja policy recebe o registro, mas sem o `user_id` no changeset ou sem o `<Record>Input` em `actions.rs` (escrito à mão, fora do `--owner`), é recusado com mensagem.
+8. **Fora deste incremento:** um dono que não seja `User` (`--owner team`).
 
 ## Alternativas
 
@@ -39,6 +46,6 @@ O caso é comum o bastante para o gerador saber fazer: "cada registro é do usu�
 ## Consequências
 
 - Um CRUD de dados do usuário sai seguro do gerador, sem structs escritas à mão.
-- O `rors verify` passa num projeto novo com `auth` e dois scaffolds com dono, um deles com outra referência.
-- A lacuna 7 do ADR 0066 fica corrigida para o `scaffold`; a API com dono continua a decidir.
+- O `rors verify` passa num projeto novo com `auth` e dois scaffolds com dono, um deles com outra referência, e com a API `v1` de cada um.
+- A lacuna 7 do ADR 0066 fica corrigida para o `scaffold` e para a API.
 - A revisão de segurança do incremento encontrou as referências a registros de terceiros, o dono trocado numa alteração com a policy ampliada e a falta do teste de isolamento com referências; os três estão corrigidos acima, com testes gerados que falhariam sem a correção.
