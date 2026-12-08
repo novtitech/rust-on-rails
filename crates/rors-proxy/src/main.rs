@@ -176,6 +176,9 @@ mod cli {
                 None
             }
         };
+        // Também antes do "iniciado": um `systemctl stop` logo depois da partida precisa do
+        // encerramento gracioso, não da ação padrão do sinal (que sai com falha).
+        let stop = StopSignals::install();
         let config = match ProxyConfig::load(path) {
             Ok(cfg) => cfg,
             Err(e) => {
@@ -195,7 +198,7 @@ mod cli {
         if let Some(hangup) = hangup {
             tokio::spawn(reload_on_sighup(hangup, proxy.cert_reloader()));
         }
-        proxy.run(shutdown_signal()).await;
+        proxy.run(stop.wait()).await;
         tracing::info!("rors-proxy encerrado");
         ExitCode::SUCCESS
     }
@@ -214,22 +217,41 @@ mod cli {
         }
     }
 
-    async fn shutdown_signal() {
-        let ctrl_c = async {
-            // Sem o sinal, o SIGTERM abaixo continua valendo.
-            let _ = tokio::signal::ctrl_c().await;
-        };
-        let term = async {
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(mut s) => {
-                    s.recv().await;
+    /// `SIGTERM` e `SIGINT`, registrados na partida.
+    struct StopSignals {
+        term: Option<tokio::signal::unix::Signal>,
+        interrupt: Option<tokio::signal::unix::Signal>,
+    }
+
+    impl StopSignals {
+        fn install() -> Self {
+            let install = |kind| match tokio::signal::unix::signal(kind) {
+                Ok(signal) => Some(signal),
+                Err(error) => {
+                    tracing::warn!(%error, "sem um tratador de sinal de parada: o sinal encerra o proxy sem esperar");
+                    None
                 }
-                Err(_) => std::future::pending::<()>().await,
+            };
+            Self {
+                term: install(tokio::signal::unix::SignalKind::terminate()),
+                interrupt: install(tokio::signal::unix::SignalKind::interrupt()),
             }
-        };
-        tokio::select! {
-            () = ctrl_c => {},
-            () = term => {},
+        }
+
+        /// Termina no primeiro dos dois sinais (sem um deles, só o outro vale).
+        async fn wait(self) {
+            async fn recv(signal: Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(mut s) => {
+                        s.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            }
+            tokio::select! {
+                () = recv(self.term) => {},
+                () = recv(self.interrupt) => {},
+            }
         }
     }
 }
