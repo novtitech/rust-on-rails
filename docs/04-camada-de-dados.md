@@ -251,6 +251,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Combinação | `a.and(b)`, `a.or(b)`, `a.not()`; `.filter(..)` repetido soma com `AND` |
 | Ordem | `.order(col.asc())`, `.order(col.desc())`; o `id` sempre desempata; `NULL` por último em `asc` e primeiro em `desc`, nos dois bancos |
 | Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
+| Agregação | `.sum(col, &db)` (`i64` em colunas inteiras, `f64` nas fracionárias), `.avg(col, &db)` (`f64`), `.min(col, &db)` e `.max(col, &db)` (no tipo da coluna); `None` sem linhas, `NULL` ignorado; os filtros valem, ordem e limite não ([ADR 0086](decisoes/0086-agregacoes-simples.md)) |
 | Alteração em massa | `.update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` num só `UPDATE`, devolve as linhas alteradas; sem filtro, `RORS-DB-028`; `.update_all_rows` (a tabela inteira, explícito); sem atribuições, coluna repetida ou `id`, `RORS-DB-029` ([ADR 0085](decisoes/0085-update-all.md)) |
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
 | Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
@@ -263,6 +264,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 - **Mesmo comportamento nos dois bancos:** `contains` e `starts_with` diferenciam maiúsculas no SQLite e no PostgreSQL. `icontains` compara em minúsculas; no SQLite, só para letras ASCII. Essas buscas não usam índice. No SQLite, `Timestamp` e o `DEFAULT` de `t.timestamps()` são gravados com largura fixa, para comparar em ordem cronológica.
 - **Módulo de colunas:** o nome é o da tabela. Para dois Records da mesma tabela no mesmo módulo, use `#[record(columns = "outro_nome")]`. Os tipos dos campos são resolvidos com `use super::*`, então escreva-os importados ou com caminho absoluto.
 - **Duas consultas no `paginate`:** total e página. Numa transação (`&mut tx`), os dois ficam consistentes.
+- **Agregações tipadas:** `sum` e `avg` só existem em colunas numéricas (trait `Numeric`); `min` e `max` em números, texto, `Timestamp`, `Date` e `Id<T>` (trait `Ordered`), não em `bool` nem bytes. A soma de inteiros vira `i64` nos dois bancos (`CAST(SUM(..) AS BIGINT)`); no PostgreSQL, uma soma acima de `i64` é erro (`RORS-DB-003`), não um valor truncado.
 - **`update_all` não passa pelo changeset:** sem validações, sem `prepare` e sem tocar `updated_at` (inclua `col.set(Timestamp::now())` se quiser). `set` recebe o tipo da coluna (numa `Option<T>`, `None` grava `NULL`); `increment` e `decrement` só existem em colunas numéricas e somam no próprio SQL (`"views" = "views" + ?`), então incrementos concorrentes não se perdem. Uma restrição violada é `409` (`RORS-DB-013`/`014`), e nada muda.
 
 ```rust
@@ -277,7 +279,7 @@ let changed = Author::query()
     .unwrap();
 ```
 
-Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações, upsert, cursor por outra coluna que não o `id`, `stream` e `explain`.
+Ainda não disponível: joins, projeções em tupla (`select`), `group_by`, `count(col)` e `count_distinct`, upsert, cursor por outra coluna que não o `id`, `stream` e `explain`.
 
 ### Design completo (planejado)
 
@@ -362,7 +364,7 @@ let rows: Vec<CategoryStats> = sql!(
 | Lotes | `.find_in_batches(1000, |batch| async { … })` | iteração por chave primária |
 | Insert em massa | `Product::insert_all(forms, &tx)` | `INSERT … VALUES (…),(…)` em chunks por limite de binds |
 | Upsert | `Product::upsert(form).on_conflict(products::slug).update([products::price])` | `ON CONFLICT … DO UPDATE` / `MERGE` |
-| Update em massa | `Product::query().filter(…).update_all(|c| c.published(false), &tx)` | `UPDATE … WHERE …` (validações não rodam e o tipo `BulkUpdate` deixa isso explícito) |
+| Update em massa | `Product::query().filter(…).update_all([products::published.set(false)], &tx)` (existe: §4.4, [ADR 0085](decisoes/0085-update-all.md)) | `UPDATE … WHERE …` (validações não rodam) |
 | Explain | `.explain(&db)` (dev) | `EXPLAIN ANALYZE` mostrado no painel `/_rors` |
 
 ## 4.7 Relacionamentos
