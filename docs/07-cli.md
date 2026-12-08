@@ -819,6 +819,10 @@ $ rors check i18n
 
 Com erro, sai com código 1; só com avisos, com 0. O `--json` traz `status` (`ok`, `warning` ou `error`), `locales`, `keys`, `errors`, `missing` (com `key` e `missing_in`) e `unused`.
 
+### `rors db data`
+
+Disponível desde o [ADR 0103](decisoes/0103-migrations-de-dados.md). `rors db data [--json] [--env <ambiente>]` (ou `<app> db data`) roda até o fim as migrations de dados pendentes, declaradas com `#[data_migration]`, um lote por transação; `rors db data status` só mostra onde cada uma parou. Um lote que falha é desfeito (`RORS-DB-033`), e a próxima execução retoma do mesmo cursor. As migrations de dados são separadas das de schema: o `db migrate` não as roda, e o deploy não espera por elas. Detalhes na [docs/04 §4.11](04-camada-de-dados.md#411-migrations).
+
 ### `rors db console`
 
 Disponível desde o [ADR 0069](decisoes/0069-db-console.md). `rors db console [--write] [--env <ambiente>]` (ou `<app> db console`) abre o `psql` ou o `sqlite3` com a conexão de `database.url`, no terminal do usuário. A senha vai em `PGPASSWORD`, nunca na linha de comando. Fora de `development` e `test`, o console abre somente leitura, salvo `--write`; a trava evita engano, não substitui permissões no banco. Sem o cliente no `PATH`, ou com SQLite em memória, a saída é `RORS-DB-025`.

@@ -716,7 +716,29 @@ Planejado para os próximos incrementos:
   - `NOT NULL` adicionado depois a uma coluna existente (com `change_column`);
   - coluna apagada ainda lida por um `sql!` (verificada contra o schema).
 
-**Migrations de dados** ficam separadas das de schema (`db/data_migrations/`). Elas rodam em lotes (`find_in_batches`), podem ser retomadas após falha e não bloqueiam o deploy (`rors g data_migration BackfillProductSlugs`).
+**Migrations de dados** ([ADR 0103](decisoes/0103-migrations-de-dados.md)) ficam separadas das de schema: o `db migrate` não as roda, e o deploy não espera por elas. Cada uma é uma função que processa **um lote** e diz onde parou; `rors db data` a chama até ela terminar, um lote por transação, que também grava o cursor em `rors_data_migrations`. Um lote vale uma vez só, e uma falha desfaz só ele (`RORS-DB-033`): a próxima execução retoma do mesmo cursor. O exemplo é o teste `data_migrations_run_in_resumable_batches_exactly_once`:
+
+```rust
+// crates/rors/tests/records.rs
+#[rors::data_migration("20261208120000_score_authors")]
+async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<rors::record::DataStep, DbError> {
+    let batch = Author::query()
+        .filter(authors::id.gt(Id::new(after.unwrap_or(0))))
+        .order(authors::id.asc())
+        .limit(2)
+        .all(&mut *tx)
+        .await?;
+    let Some(last) = batch.last().map(|a| a.id) else { return Ok(rors::record::DataStep::Done) };
+    let ids: Vec<_> = batch.iter().map(|a| a.id).collect();
+    Author::query().filter(authors::id.eq_any(ids)).update_all([authors::score.increment(10.0)], &mut *tx).await?;
+    Ok(rors::record::DataStep::Next(last.get()))
+}
+```
+
+- O cursor (`DataStep::Next(n)`) precisa crescer a cada lote; um cursor que não avança é erro (`RORS-DB-034`), não um laço infinito.
+- No PostgreSQL, a linha de progresso fica travada durante o lote, então dois processos não rodam o mesmo lote.
+- `rors db data status [--json]` mostra o cursor de cada uma.
+- Planejado: o gerador `rors g data_migration backfill_product_slugs`, que cria o arquivo em `db/data_migrations/`.
 
 **Zero downtime (expand/contract).** Mudanças destrutivas são divididas em fases que o gerador produz e o lint verifica:
 

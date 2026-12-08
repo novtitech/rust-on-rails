@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Migrations de dados ([ADR 0103](docs/decisoes/0103-migrations-de-dados.md)): `#[data_migration("AAAAMMDDhhmmss_nome")]` processa um lote por chamada, numa transação que também grava o cursor em `rors_data_migrations`; `db data` (e `rors db data`) roda as pendentes, retomando do cursor após uma falha (`RORS-DB-033`), e `db data status` mostra o progresso. Um cursor que não avança é `RORS-DB-034`.
 - `rors db lint` confere as migrations contra os Records ([ADR 0102](docs/decisoes/0102-lint-de-records.md)): um Record que ainda lê uma coluna ou tabela apagada ou renomeada pelas migrations é erro (`record_reads_removed_column`).
 - `m.add_index_concurrently` e `m.add_unique_index_concurrently` ([ADR 0101](docs/decisoes/0101-indice-concorrente.md)): `CREATE INDEX CONCURRENTLY` no PostgreSQL, sem bloquear as escritas, numa migration que roda fora de transação; se a criação falha, o índice inválido é apagado. O lint deixa de apontar esses índices como risco.
 - `.with(authors::posts.limit_per(n))` ([ADR 0100](docs/decisoes/0100-limit-per.md)): no máximo N linhas associadas por Record, na ordem e no escopo da associação, numa consulta só (`ROW_NUMBER() OVER (PARTITION BY …)`). O `with` de `has_one` passa a trazer do banco só a primeira linha de cada Record.
