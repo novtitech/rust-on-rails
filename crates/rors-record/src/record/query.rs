@@ -1048,6 +1048,34 @@ impl<R: Record> QueryOf<R> {
         Ok(row.is_some())
     }
 
+    /// O plano que o banco escolheria para [`QueryOf::all`], um passo por linha (ADR 0096).
+    ///
+    /// Não executa a consulta: é `EXPLAIN QUERY PLAN` no SQLite e `EXPLAIN` no PostgreSQL, com os
+    /// mesmos filtros, ordem e limites. O texto é do banco e muda entre versões: serve para ler
+    /// em desenvolvimento (um índice faltando aparece como varredura da tabela), não para
+    /// comparar em teste.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn explain<'e>(self, exec: impl Executor<'e>) -> Result<String, DbError> {
+        let conn = exec.conn();
+        let dialect = conn.dialect();
+        let mut query = self.select_sql(dialect, self.limit, self.offset);
+        let (prefix, column) = match dialect {
+            Dialect::Sqlite => ("EXPLAIN QUERY PLAN ", "detail"),
+            Dialect::Postgres => ("EXPLAIN ", "QUERY PLAN"),
+        };
+        query.text.insert_str(0, prefix);
+        query.check::<R>()?;
+        let rows = conn
+            .fetch_all(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(format!("plano da consulta em `{}`", R::TABLE), e))?;
+        let steps = rows.iter().map(|row| row.get::<String>(R::TABLE, column)).collect::<Result<Vec<_>, _>>()?;
+        Ok(steps.join("\n"))
+    }
+
     /// As colunas da ordem pedida.
     pub(crate) fn order_columns(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.order.iter().map(|(c, _)| *c)

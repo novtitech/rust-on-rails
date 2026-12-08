@@ -1559,6 +1559,28 @@ async fn in_query_filters_by_the_values_of_another_query() {
 }
 
 #[tokio::test]
+async fn explain_shows_the_plan_without_running_the_query() {
+    both("explain", |db| async move {
+        people(&db).await;
+        let plan = Author::query()
+            .filter(authors::name.eq("Ana"))
+            .order(authors::age.desc())
+            .limit(2)
+            .explain(&db)
+            .await
+            .unwrap();
+        assert!(plan.contains("authors"), "o plano cita a tabela: {plan}");
+        assert!(!plan.contains("Souza"), "é o plano, não as linhas: {plan}");
+        if db.dialect() == rors::record::Dialect::Sqlite {
+            assert!(plan.contains("SCAN authors"), "sem índice em `name`, varre a tabela: {plan}");
+        } else {
+            assert!(plan.contains("Limit"), "o limite entra no plano: {plan}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();
