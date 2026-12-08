@@ -7,7 +7,8 @@ url = "sqlite::memory:"
 memory_kib = 64
 iterations = 1
 
-# Prazo curto para o teste de job que estoura o tempo.
+# Prazo folgado: com a suíte inteira rodando em paralelo, um job comum pode passar de algumas
+# centenas de milissegundos. Os testes de prazo estourado pedem o seu (`jobs.timeout`).
 [jobs]
-timeout = "300ms"
+timeout = "10s"
 lock_timeout = "1m"

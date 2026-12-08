@@ -43,6 +43,12 @@ async fn on_postgres(builder: rors::AppBuilder) -> Option<rors::AppBuilder> {
     Some(builder.set("database.url", format!("{base}{separator}options=-c%20search_path%3D{schema}")))
 }
 
+/// O app com `jobs.timeout` curto, para os testes de prazo estourado.
+async fn app_with_short_timeout() -> TestApp {
+    let builder = || hello::app().set("jobs.timeout", "300ms");
+    migrated(TestApp::new(on_postgres(builder()).await.unwrap_or_else(builder))).await
+}
+
 async fn migrated(app: TestApp) -> TestApp {
     let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração");
     admin.migrate().await.expect("migrations do exemplo aplicam");
@@ -184,7 +190,7 @@ async fn a_failing_job_is_retried_until_max_attempts_then_kept_as_failed() {
 
 #[tokio::test]
 async fn a_panic_or_a_timeout_fails_the_attempt_without_stopping_the_worker() {
-    let app = app().await;
+    let app = app_with_short_timeout().await;
     enqueue(&app, "entrar em pânico").await;
     enqueue(&app, "demorar").await;
     enqueue(&app, "segue normal").await;
@@ -231,7 +237,7 @@ async fn unreadable_payload_fails_the_attempt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocking_job_keeps_its_lock_until_it_really_stops() {
-    let app = app().await;
+    let app = app_with_short_timeout().await;
     let id = enqueue(&app, "bloquear").await;
     let started = std::time::Instant::now();
     let run = app.perform_jobs().await;
@@ -296,8 +302,8 @@ async fn competing_workers_run_each_job_once_until_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("worker.sqlite3").display());
     let builder = on_postgres(hello::app()).await.unwrap_or_else(|| hello::app().set("database.url", url));
-    // O prazo curto do `config/test.toml` estouraria enquanto as conexões abrem. Um job que
-    // estoura o prazo depois de gravar roda de novo (entrega "pelo menos uma vez").
+    // Prazo bem acima do tempo de abrir as conexões: um job que estoura o prazo depois de
+    // gravar roda de novo (entrega "pelo menos uma vez") e duplicaria a contagem.
     let builder = builder.set("jobs.timeout", "30s");
     let app = migrated(TestApp::new(builder)).await;
     // Os jobs entram antes: os dois workers disputam a mesma fila desde a primeira consulta.
