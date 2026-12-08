@@ -230,6 +230,10 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     for (rel, template) in files {
         write_new(dir, rel, &render(template), &mut changes)?;
     }
+    if web {
+        // Gerado depois das páginas, que ele lista (ADR 0128).
+        write_new(dir, "web/AGENTS.md", &crate::slice_agents::new_web_file(dir), &mut changes)?;
+    }
     // Skills oficiais e o registro do que foi instalado (para o `rors ai sync` atualizar depois).
     let (synced, _) = crate::skills::sync(dir, false)?;
     changes.extend(synced.into_iter().map(|s| Change { action: "create", path: PathBuf::from(s.path) }));
@@ -481,8 +485,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 40 + crate::skills::official().len());
-        assert!(crate::slice_agents::drift(&dir).0.is_empty(), "o AGENTS.md da fatia home está em dia");
+        assert_eq!(changes.len(), 41 + crate::skills::official().len());
+        assert!(crate::slice_agents::drift(&dir).0.is_empty(), "os AGENTS.md da fatia home e de web/ estão em dia");
+        assert!(fs::read_to_string(dir.join("web/AGENTS.md")).unwrap().contains("**Páginas**"));
         assert!(
             fs::read_to_string(dir.join("src/features/home/slice.toml"))
                 .unwrap()

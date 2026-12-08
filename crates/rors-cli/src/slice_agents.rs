@@ -1,6 +1,7 @@
-//! `AGENTS.md` de cada fatia (docs/14 §14.4): um bloco gerado do `slice.toml`, entre
-//! marcadores, e o resto livre para o time. `rors ai sync` atualiza o bloco, e a etapa
-//! `context` do `rors verify` avisa com `RORS-AI-010` quando ele ficou para trás.
+//! `AGENTS.md` de cada fatia e de `web/` (docs/14 §14.4): um bloco gerado (do `slice.toml`, ou
+//! das páginas e componentes de `web/src`), entre marcadores, e o resto livre para o time.
+//! `rors ai sync` atualiza o bloco, e a etapa `context` do `rors verify` avisa com
+//! `RORS-AI-010` quando ele ficou para trás.
 
 use std::path::Path;
 
@@ -11,6 +12,10 @@ use crate::skills::{Origin, Synced};
 
 const BEGIN: &str = "<!-- rors:begin slice -->";
 const END: &str = "<!-- rors:end slice -->";
+const WEB_BEGIN: &str = "<!-- rors:begin web -->";
+const WEB_END: &str = "<!-- rors:end web -->";
+/// Mais páginas ou componentes listados no `web/AGENTS.md`.
+const MAX_WEB_NAMES: usize = 200;
 /// Mais fatias conferidas.
 const MAX_SLICES: usize = 500;
 /// Maior `AGENTS.md` ou `slice.toml` lido.
@@ -71,6 +76,100 @@ pub(crate) fn new_file(name: &str, slice_toml: &str) -> Option<String> {
     Some(block(name, slice_toml)? + NOTES)
 }
 
+const WEB_NOTES: &str = "\n## Design system do time\n\n\
+Tokens, componentes permitidos, regras de acessibilidade e referências de design. O `rors ai sync` só altera o bloco \
+gerado acima.\n";
+
+/// Um `AGENTS.md` com bloco gerado.
+struct Target {
+    rel: String,
+    /// Bloco esperado, com os marcadores.
+    block: String,
+    begin: &'static str,
+    end: &'static str,
+    /// Seção livre de um arquivo novo.
+    notes: &'static str,
+}
+
+/// `.tsx` de `dir` (sem seguir links), como `sub/Nome`, em ordem; no máximo `MAX_WEB_NAMES`.
+fn tsx_names(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if meta.is_dir() && depth < 8 {
+            tsx_names(&path, &format!("{prefix}{name}/"), depth + 1, out);
+        } else if meta.is_file()
+            && let Some(stem) = name.strip_suffix(".tsx")
+            && out.len() < MAX_WEB_NAMES
+        {
+            out.push(format!("{prefix}{stem}"));
+        }
+    }
+}
+
+fn listed(names: &[String], empty: &str) -> String {
+    if names.is_empty() {
+        return empty.to_owned();
+    }
+    let mut text = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    if names.len() >= MAX_WEB_NAMES {
+        text.push_str(" e outros");
+    }
+    text
+}
+
+/// O bloco gerado do `web/AGENTS.md`, a partir das páginas e componentes em `web/src`.
+pub(crate) fn web_block(root: &Path) -> String {
+    let (mut pages, mut components) = (Vec::new(), Vec::new());
+    if let Ok(web) = confined(root, "web/src") {
+        tsx_names(&web.join("pages"), "", 0, &mut pages);
+        tsx_names(&web.join("components"), "", 0, &mut components);
+    }
+    format!(
+        "{WEB_BEGIN}\n<!-- Gerado de web/src por `rors ai sync`: não edite este bloco. -->\n\
+         # Frontend (`web/`)\n\n\
+         - **Páginas** (`web/src/pages/`, uma por `Page::new(\"Nome\", props)`): {}\n\
+         - **Componentes** (`web/src/components/`): {}\n\
+         - **Tipos gerados** (não edite): `web/src/generated/contracts.ts`, `routes.ts` e `i18n.ts`; \
+         atualize com `rors contracts`.\n\
+         - **Formulários e app:** `useForm` e `createBridgeApp` de `@rors/react` (`web/src/rors/`).\n{WEB_END}\n",
+        listed(&pages, "nenhuma ainda"),
+        listed(&components, "nenhum ainda"),
+    )
+}
+
+/// `web/AGENTS.md` novo: o bloco gerado e a seção livre do time de design.
+pub(crate) fn new_web_file(root: &Path) -> String {
+    web_block(root) + WEB_NOTES
+}
+
+/// Todos os `AGENTS.md` com bloco gerado: o de cada fatia e, com `web/package.json`, o de `web/`.
+fn targets(root: &Path, warnings: &mut Vec<String>) -> Vec<Target> {
+    let mut out: Vec<Target> = slices(root, warnings)
+        .into_iter()
+        .map(|(name, block)| Target {
+            rel: format!("src/features/{name}/AGENTS.md"),
+            block,
+            begin: BEGIN,
+            end: END,
+            notes: NOTES,
+        })
+        .collect();
+    if root.join("web/package.json").is_file() {
+        out.push(Target {
+            rel: "web/AGENTS.md".to_owned(),
+            block: web_block(root),
+            begin: WEB_BEGIN,
+            end: WEB_END,
+            notes: WEB_NOTES,
+        });
+    }
+    out
+}
+
 /// Situação do `AGENTS.md` de uma fatia.
 #[derive(Debug, PartialEq, Eq)]
 enum State {
@@ -82,10 +181,11 @@ enum State {
 }
 
 /// `text` com o bloco trocado por `wanted`; `None` sem os marcadores.
-fn replaced(text: &str, wanted: &str) -> Option<String> {
-    let start = text.find(BEGIN)?;
-    let end_at = start + text.get(start..)?.find(END)?;
-    let mut end = end_at + END.len();
+fn replaced(text: &str, target: &Target) -> Option<String> {
+    let wanted = &target.block;
+    let start = text.find(target.begin)?;
+    let end_at = start + text.get(start..)?.find(target.end)?;
+    let mut end = end_at + target.end.len();
     if text.get(end..end + 1) == Some("\n") {
         end += 1;
     }
@@ -125,30 +225,26 @@ fn slices(root: &Path, warnings: &mut Vec<String>) -> Vec<(String, String)> {
     out
 }
 
-fn state(root: &Path, rel: &str, wanted: &str) -> State {
-    let Some(text) = read_small(&root.join(rel)) else { return State::Missing };
+fn state(root: &Path, target: &Target) -> State {
+    let Some(text) = read_small(&root.join(&target.rel)) else { return State::Missing };
     let text = text.replace("\r\n", "\n");
-    match replaced(&text, wanted) {
+    match replaced(&text, target) {
         None => State::NoMarkers,
         Some(updated) if updated == text => State::Current,
         Some(_) => State::Stale,
     }
 }
 
-/// `AGENTS.md` de fatia ausentes, desatualizados ou sem marcadores (caminhos relativos).
+/// `AGENTS.md` (de fatia ou de `web/`) ausentes, desatualizados ou sem marcadores.
 pub(crate) fn drift(root: &Path) -> (Vec<String>, Vec<String>) {
     let mut warnings = Vec::new();
-    let stale = slices(root, &mut warnings)
-        .into_iter()
-        .map(|(name, wanted)| (format!("src/features/{name}/AGENTS.md"), wanted))
-        .filter(|(rel, wanted)| state(root, rel, wanted) != State::Current)
-        .map(|(rel, _)| rel)
-        .collect();
+    let stale =
+        targets(root, &mut warnings).into_iter().filter(|t| state(root, t) != State::Current).map(|t| t.rel).collect();
     (stale, warnings)
 }
 
-/// Cria ou atualiza o bloco gerado do `AGENTS.md` de cada fatia com `slice.toml`. Um
-/// `AGENTS.md` sem os marcadores fica como está (`skipped`, com aviso `RORS-AI-010`).
+/// Cria ou atualiza o bloco gerado do `AGENTS.md` de cada fatia com `slice.toml` e de `web/`.
+/// Um `AGENTS.md` sem os marcadores fica como está (`skipped`, com aviso `RORS-AI-010`).
 ///
 /// # Errors
 ///
@@ -156,30 +252,32 @@ pub(crate) fn drift(root: &Path) -> (Vec<String>, Vec<String>) {
 pub(crate) fn sync(root: &Path) -> Result<(Vec<Synced>, Vec<String>)> {
     let mut warnings = Vec::new();
     let mut out = Vec::new();
-    for (name, wanted) in slices(root, &mut warnings) {
-        let rel = format!("src/features/{name}/AGENTS.md");
+    for target in targets(root, &mut warnings) {
+        let rel = target.rel.clone();
         let path = confined(root, &rel).with_context(|| format!("gravando {rel}"))?;
-        let action = match state(root, &rel, &wanted) {
+        let action = match state(root, &target) {
             State::Current => "unchanged",
             State::Missing => {
                 if path.exists() {
                     warnings.push(format!("[RORS-AI-010] {rel} ilegível ou grande demais; mantido"));
                     "skipped"
                 } else {
-                    std::fs::write(&path, wanted.clone() + NOTES).with_context(|| format!("escrevendo {rel}"))?;
+                    std::fs::write(&path, target.block.clone() + target.notes)
+                        .with_context(|| format!("escrevendo {rel}"))?;
                     "create"
                 }
             }
             State::Stale => {
                 let text = read_small(&path).unwrap_or_default().replace("\r\n", "\n");
-                let updated = replaced(&text, &wanted).unwrap_or(text);
+                let updated = replaced(&text, &target).unwrap_or(text);
                 std::fs::write(&path, updated).with_context(|| format!("escrevendo {rel}"))?;
                 "update"
             }
             State::NoMarkers => {
                 warnings.push(format!(
-                    "[RORS-AI-010] {rel} não tem os marcadores `{BEGIN}`/`{END}`; acrescente-os onde o bloco \
-                     gerado deve ficar e rode `rors ai sync` de novo"
+                    "[RORS-AI-010] {rel} não tem os marcadores `{}`/`{}`; acrescente-os onde o bloco \
+                     gerado deve ficar e rode `rors ai sync` de novo",
+                    target.begin, target.end
                 ));
                 "skipped"
             }
@@ -210,6 +308,30 @@ mod tests {
         assert!(open.contains("não declarado") && open.contains("qualquer fatia"), "{open}");
         assert!(block("x", "[slice]\nlevel = 9\n").is_none());
         assert!(block("x", "quebrado = [").is_none());
+    }
+
+    #[test]
+    fn web_agents_md_lists_pages_and_components_and_follows_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "src/main.rs", "");
+        let (none, _) = sync(root).unwrap();
+        assert!(none.is_empty(), "sem web/package.json não há web/AGENTS.md");
+
+        write(root, "web/package.json", "{}");
+        write(root, "web/src/pages/Home.tsx", "");
+        write(root, "web/src/pages/accounts/SignIn.tsx", "");
+        let (first, _) = sync(root).unwrap();
+        assert_eq!((first[0].path.as_str(), first[0].action), ("web/AGENTS.md", "create"));
+        let text = std::fs::read_to_string(root.join("web/AGENTS.md")).unwrap();
+        assert!(text.contains("`Home`, `accounts/SignIn`") && text.contains("nenhum ainda"), "{text}");
+        assert!(text.contains("## Design system do time"), "{text}");
+
+        write(root, "web/src/components/Button.tsx", "");
+        assert_eq!(drift(root).0, ["web/AGENTS.md"]);
+        assert_eq!(sync(root).unwrap().0[0].action, "update");
+        assert!(std::fs::read_to_string(root.join("web/AGENTS.md")).unwrap().contains("`Button`"));
+        assert!(drift(root).0.is_empty());
     }
 
     #[test]
