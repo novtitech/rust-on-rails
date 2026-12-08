@@ -73,6 +73,7 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 | Props do Bridge | O JSON embutido no HTML é escapado contra `</script>`, `<!--` e U+2028 |
 | CSP | **CSP estrita com nonce** + `strict-dynamic`, sem `unsafe-inline`. Violações são reportadas em `/_rors/csp-report` (métricas e alerta) |
 | Trusted Types | `require-trusted-types-for 'script'` opcional (`security.headers.trusted_types = true`) |
+| COEP | `Cross-Origin-Embedder-Policy` opcional (`security.headers.coep = "require-corp"` ou `"credentialless"`) |
 | Uploads | `Content-Type` verificado por magic bytes. SVG servido com `Content-Disposition: attachment` ou sanitizado. Downloads de domínio separado opcional |
 
 > **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** toda resposta, inclusive as de erro, recebe estes cabeçalhos:
@@ -80,11 +81,13 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 > - `X-Content-Type-Options: nosniff`, `Referrer-Policy` e `Cross-Origin-Opener-Policy: same-origin`;
 > - HSTS, fora de `development` e `test`.
 >
-> A política é configurável em `security.headers.csp`. Desligar os cabeçalhos ou a CSP fora de `development` e `test` exige um motivo em `[security.allow_insecure]`, num arquivo versionado (`RORS-SEC-003`). O COEP é planejado.
+> A política é configurável em `security.headers.csp`. Desligar os cabeçalhos ou a CSP fora de `development` e `test` exige um motivo em `[security.allow_insecure]`, num arquivo versionado (`RORS-SEC-003`).
 >
 > **Estado ([ADR 0117](decisoes/0117-permissions-policy.md)):** toda resposta também recebe `Permissions-Policy`, que por padrão nega `accelerometer`, `camera`, `geolocation`, `gyroscope`, `magnetometer`, `microphone`, `payment` e `usb`: uma página injetada não consegue pedir esses recursos ao navegador. Para usar um, troque o valor em `security.headers.permissions_policy` (ex.: `geolocation=(self)`); vazio desliga o cabeçalho. Um valor inválido impede o boot com `RORS-SEC-004`, em qualquer ambiente.
 >
 > **Estado ([ADR 0118](decisoes/0118-trusted-types.md)):** `security.headers.trusted_types = true` acrescenta `require-trusted-types-for 'script'` à CSP. O navegador passa a recusar texto em `innerHTML`, `eval` e afins que não venha de uma política de Trusted Types. É desligado por padrão: bibliotecas do frontend que escrevem HTML direto param de funcionar, então confira antes de ligar. Ligado sem CSP, o boot falha com `RORS-SEC-004`.
+>
+> **Estado ([ADR 0138](decisoes/0138-coep.md)):** `security.headers.coep` envia o `Cross-Origin-Embedder-Policy` em toda resposta: `require-corp` (recurso de outra origem só carrega com CORP ou CORS) ou `credentialless` (sem CORS, é pedido sem cookies). Com o `Cross-Origin-Opener-Policy: same-origin`, que já vai em toda resposta, a página fica isolada entre origens (`crossOriginIsolated`). É desligado por padrão (vazio), porque imagens, fontes e scripts de outra origem sem esses cabeçalhos param de carregar. Outro valor impede o boot com `RORS-SEC-004`.
 >
 > **Estado ([ADR 0119](decisoes/0119-relatorio-de-violacoes-da-csp.md)):** a CSP leva `report-uri /_rors/csp-report`, e o navegador envia ali cada violação.
 > - O endpoint aceita `POST` com até 16 KiB, nos formatos `application/csp-report` e `application/reports+json` (até 10 relatórios por requisição), e responde sempre `204`.
