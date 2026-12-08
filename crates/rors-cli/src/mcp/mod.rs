@@ -5,6 +5,7 @@
 
 mod audit;
 pub(crate) mod docs;
+mod mail;
 mod resources;
 pub(crate) mod tools;
 
