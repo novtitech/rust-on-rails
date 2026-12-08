@@ -189,6 +189,17 @@ impl HttpMetrics {
             escape(&info.app),
             escape(&info.env)
         );
+        let csp = crate::csp_report::counts();
+        if !csp.is_empty() {
+            let _ = writeln!(
+                out,
+                "# HELP rors_csp_violations_total Violações da CSP relatadas pelos navegadores, por diretiva."
+            );
+            let _ = writeln!(out, "# TYPE rors_csp_violations_total counter");
+            for (directive, count) in csp {
+                let _ = writeln!(out, "rors_csp_violations_total{{directive=\"{directive}\"}} {count}");
+            }
+        }
         out
     }
 }

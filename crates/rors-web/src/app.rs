@@ -91,6 +91,32 @@ impl From<ConfigError> for BootError {
     }
 }
 
+/// O caminho dos relatórios da CSP (ADR 0119), se a CSP e o relatório estão ligados: põe o
+/// `report-uri` na política e isenta o caminho do CSRF, porque o navegador envia o relatório
+/// com os cookies e sem token.
+fn csp_report_route(cfg: &mut rors_core::config::SecuritySection) -> Result<Option<String>, BootError> {
+    let path = cfg.headers.csp_report_path.trim().to_owned();
+    if path.is_empty() || !cfg.headers.enabled || cfg.headers.csp.trim().is_empty() {
+        return Ok(None);
+    }
+    let valid = path.starts_with('/')
+        && path.len() > 1
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c))
+        && !path.contains("..");
+    if !valid {
+        return Err(BootError::Security(format!(
+            "[RORS-SEC-004] `security.headers.csp_report_path`: `{path}` precisa ser um caminho como `/_rors/csp-report` (letras, dígitos, `/`, `-`, `_` e `.`)"
+        )));
+    }
+    if !cfg.headers.csp.contains("report-uri") {
+        cfg.headers.csp = format!("{}; report-uri {path}", cfg.headers.csp.trim().trim_end_matches(';').trim_end());
+    }
+    cfg.csrf
+        .skip
+        .push(rors_core::config::CsrfSkip::new(&path, "relatórios de violação da CSP, enviados pelo navegador"));
+    Ok(Some(path))
+}
+
 /// Construtor da aplicação.
 #[must_use]
 pub struct AppBuilder {
@@ -262,6 +288,7 @@ impl AppBuilder {
             // fontes e o WebSocket do HMR de outra origem.
             security_cfg.headers.csp = csp_with_dev_server(&security_cfg.headers.csp, &origin);
         }
+        let csp_report = csp_report_route(&mut security_cfg)?;
         for warning in reasons_from_versioned_sources(&mut security_cfg, &config) {
             tracing::warn!(code = "RORS-SEC-003", "{warning}");
         }
@@ -325,6 +352,9 @@ impl AppBuilder {
             && crate::action::ACTIONS.iter().any(|d| crate::contracts::is_api_path(d.path));
         if serve_openapi {
             reserved.push(("GET", web.openapi_path.as_str()));
+        }
+        if let Some(path) = &csp_report {
+            reserved.push(("POST", path.as_str()));
         }
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
         let exposed = crate::security::csrf_exemption_problems(&security_cfg.csrf, table.actions());
@@ -399,6 +429,9 @@ impl AppBuilder {
         } else {
             None
         };
+        if let Some(path) = &csp_report {
+            router = router.route(path, axum::routing::post(crate::csp_report::receive));
+        }
         let readiness = Arc::new(crate::ready::Readiness::new(web.ready_timeout.as_duration()));
         {
             let (readiness, ctx) = (Arc::clone(&readiness), ctx.clone());

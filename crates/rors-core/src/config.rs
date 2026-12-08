@@ -375,6 +375,9 @@ pub struct HeadersSection {
     pub permissions_policy: String,
     /// Trusted Types (ADR 0118): acrescenta `require-trusted-types-for 'script'` à CSP.
     pub trusted_types: bool,
+    /// Caminho que recebe os relatórios de violação da CSP (ADR 0119), posto no `report-uri`
+    /// da política. Vazio desliga.
+    pub csp_report_path: String,
 }
 
 /// `Permissions-Policy` padrão: nega câmera, microfone, localização, sensores de movimento,
@@ -394,6 +397,7 @@ impl Default for HeadersSection {
             referrer_policy: "strict-origin-when-cross-origin".into(),
             permissions_policy: DEFAULT_PERMISSIONS_POLICY.into(),
             trusted_types: false,
+            csp_report_path: "/_rors/csp-report".into(),
         }
     }
 }
@@ -1620,6 +1624,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "security.headers.referrer_policy",
         description: "Valor de `Referrer-Policy`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.csp_report_path",
+        description: "Caminho que recebe os relatórios de violação da CSP (padrão `/_rors/csp-report`), acrescentado à política como `report-uri`. O endpoint aceita `POST` com até 16 KiB, responde sempre `204`, registra no log `rors.csp` só a diretiva, a origem bloqueada e o path da página (no máximo 10 linhas por segundo) e conta `rors_csp_violations_total{directive}` no `/metrics`. Fica isento de CSRF, porque o navegador envia o relatório com os cookies. Vazio desliga; sem CSP, não é montado.",
         kind: "string",
         reloadable: false,
         sensitive: false,

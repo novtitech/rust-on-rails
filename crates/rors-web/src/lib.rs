@@ -5,6 +5,7 @@ pub mod action;
 mod app;
 mod bridge;
 mod contracts;
+mod csp_report;
 mod db_console;
 mod db_lifecycle;
 mod error;

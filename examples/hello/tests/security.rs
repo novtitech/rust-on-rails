@@ -167,3 +167,38 @@ async fn trusted_types_are_opt_in_and_need_the_csp() {
         .unwrap_err();
     assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("trusted_types"), "{err}");
 }
+
+#[tokio::test]
+async fn the_browser_reports_csp_violations_to_a_csrf_exempt_endpoint() {
+    let app = TestApp::new(hello::app().set("metrics.token", "token-de-teste-com-mais-de-32-caracteres"));
+    let csp = app.get("/").await.header("content-security-policy").expect("CSP").to_owned();
+    assert!(csp.ends_with("; report-uri /_rors/csp-report"), "{csp}");
+
+    // Como o navegador envia: mesma origem, com o cookie da sessão e sem token.
+    let page = app.get("/").await;
+    let cookie = page.header("set-cookie").map(|c| c.split(';').next().unwrap_or("").to_owned()).unwrap_or_default();
+    let report = r#"{"csp-report": {"document-uri": "https://loja.test/conta?token=segredo",
+        "effective-directive": "frame-src", "blocked-uri": "https://mal.test/x"}}"#;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/_rors/csp-report")
+        .header("content-type", "application/csp-report")
+        .header("sec-fetch-site", "same-origin")
+        .header("cookie", cookie)
+        .body(Body::from(report))
+        .expect("requisição");
+    app.request(req).await.assert_status(StatusCode::NO_CONTENT);
+
+    let req = Request::builder()
+        .uri("/metrics")
+        .header("authorization", "Bearer token-de-teste-com-mais-de-32-caracteres")
+        .body(Body::empty())
+        .expect("requisição");
+    let metrics = app.request(req).await.assert_status(StatusCode::OK).text();
+    assert!(metrics.contains(r#"rors_csp_violations_total{directive="frame-src"} "#), "{metrics}");
+
+    let off = TestApp::new(hello::app().set("security.headers.csp_report_path", ""));
+    assert!(!off.get("/").await.header("content-security-policy").unwrap_or("").contains("report-uri"));
+    let err = hello::app().set("security.headers.csp_report_path", "/../x").build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("csp_report_path"), "{err}");
+}
