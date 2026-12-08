@@ -123,4 +123,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0118](0118-trusted-types.md) | `security.headers.trusted_types` acrescenta `require-trusted-types-for 'script'` à CSP; desligado por padrão | Proposta |
 | [0119](0119-relatorio-de-violacoes-da-csp.md) | `report-uri /_rors/csp-report` na CSP, endpoint que guarda só diretiva, origem e path, log limitado e `rors_csp_violations_total` | Proposta |
 | [0120](0120-penalidade-exponencial.md) | `penalty = "exponential"` nas regras de limite: bloqueio de uma janela que dobra a cada estouro, até 24 h | Proposta |
+| [0121](0121-limite-por-action.md) | `action = ".."` nas regras de limite: vale para o método e a rota da action, com a precedência do roteador | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
