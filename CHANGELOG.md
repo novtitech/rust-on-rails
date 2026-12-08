@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `ai.budgets.context_default_tokens` no `rors.toml`: orçamento padrão do `rors ai context` e do `context_pack` (padrão 30k) ([ADR 0131](docs/decisoes/0131-pacote-de-contexto.md)).
 - `rors ai report [--since <ref>] [--json]`: resumo de proveniência pelos trailers dos commits (com IA, revisados e aprovados, por agente, e os sem revisão) ([ADR 0132](docs/decisoes/0132-relatorio-de-proveniencia.md)).
 - `rors ai context "<tarefa>" [--budget 30k] [--json]` e a ferramenta MCP `context_pack` ([ADR 0131](docs/decisoes/0131-pacote-de-contexto.md)): o pacote mínimo de contexto para uma tarefa, com as fatias escolhidas pelos termos dela, convenções, rotas, o recorte do schema e dos contratos TypeScript, memórias revisadas, código e skills sugeridas, dentro do orçamento de tokens.
 - `ai.protected.owners` ([ADR 0130](docs/decisoes/0130-codeowners-das-zonas-protegidas.md)): o `rors ai sync` mantém em `.github/CODEOWNERS` um bloco com o `rors.toml` e as zonas de `ai.protected.paths` para esses revisores, e a etapa `context` do `rors verify` avisa com `RORS-AI-017` quando ele fica para trás.
