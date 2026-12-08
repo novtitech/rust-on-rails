@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `security.cors.expose_headers` ([ADR 0149](docs/decisoes/0149-cors-expose-headers.md)): os cabeçalhos de resposta que o JavaScript de uma origem aceita pode ler (`Access-Control-Expose-Headers`). Padrão vazio; `*` e `set-cookie` impedem o boot (`RORS-SEC-004`).
 - Soft delete com `#[record(soft_delete)]` ([ADR 0148](docs/decisoes/0148-soft-delete.md)): com o campo `deleted_at: Option<Timestamp>`, `delete` e `delete_all` marcam a linha em vez de apagá-la, e as consultas, a navegação, `with`, `join_load`, `has` e `exists` (inclusive no `through`) deixam de vê-la. `with_deleted()` e `only_deleted()` no builder, `restore` e `hard_delete` no Record e `hard_delete_all` no builder.
 - `rors generate compose` ([ADR 0147](docs/decisoes/0147-docker-compose-de-desenvolvimento.md)): cria `deploy/docker-compose.yml` de desenvolvimento com o Mailpit e, quando `config/development.toml` aponta para um PostgreSQL local, o PostgreSQL 17 com o banco da URL. Usuário e senha vêm de `PGUSER` e `PGPASSWORD` do shell (sem elas, o compose não sobe), e as portas ficam em `127.0.0.1`.
 - Assunto traduzido no `rors g mailer` ([ADR 0146](docs/decisoes/0146-assunto-de-email-traduzido.md)): com `.i18n(..)` no app, o assunto vem de `t!(locale, "<fatia>-mail-<email>-subject")`, a chave entra em `config/locales/<idioma>/mailers.ftl` de cada idioma (nos que não são o padrão, marcada para tradução) e `to_mail` recebe o `Locale`. Sem I18n, o gerador continua com `SUBJECT`.
