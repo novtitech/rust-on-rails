@@ -100,4 +100,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0095](0095-sql-por-dialeto.md) | `m.sql_for(Dialect::Postgres, up, down)`: SQL de migration que só roda num dialeto | Proposta |
 | [0096](0096-explain.md) | `query.explain(&db)`: o plano do banco para a consulta, sem executá-la | Proposta |
 | [0097](0097-for-update.md) | `for_update` e `skip_locked`: travar as linhas lidas, só dentro de transação (`RORS-DB-032`) | Proposta |
+| [0098](0098-exists-por-has-e-in-query.md) | `EXISTS` correlacionado pelo `has` e pelo `in_query`, sem `exists(..)` à parte | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

@@ -395,12 +395,12 @@ let rows: Vec<CategoryStats> = sql!(
 | NULL | `.filter(products::deleted_at.is_null())` | `WHERE deleted_at IS NULL` |
 | Agregações | `.select((products::category_id, count_star(), avg(products::price))).group_by(products::category_id)` (existe: §4.4, [ADR 0091](decisoes/0091-group-by.md)) | `GROUP BY … ` → `Vec<(CategoryId, i64, Option<f64>)>` |
 | HAVING | `.having(count_star().gt(10))` (existe: §4.4, [ADR 0092](decisoes/0092-having.md)) | `HAVING COUNT(*) > $1` |
-| EXISTS | `.filter(exists(Review::query().filter(reviews::product_id.eq(products::id))))` | subquery correlacionada |
+| EXISTS | `.filter(products::reviews.has(reviews::rating.ge(4)))` com associação, ou `.filter(products::id.in_query(Review::query().filter(..), reviews::product_id))` sem ela; não há `exists(..)` à parte ([ADR 0098](decisoes/0098-exists-por-has-e-in-query.md)) | `id IN (SELECT product_id …)`, equivalente ao `EXISTS` correlacionado |
 | CTE | `with_cte("top", |q| …).from("top")` | `WITH top AS (…)` |
 | Window | `.select((products::name, row_number().over(partition_by(products::category_id).order(products::price.desc()))))` | `ROW_NUMBER() OVER (…)` |
 | Locking | `.for_update()` ou `.skip_locked()` (existe: §4.4, [ADR 0097](decisoes/0097-for-update.md)) | `FOR UPDATE [SKIP LOCKED]` no PostgreSQL; no SQLite, a trava do banco inteiro |
-| Paginação por offset | `.paginate(page, 24)` | `LIMIT/OFFSET` + contagem opcional |
-| Paginação por cursor | `.cursor_after(products::created_at, cursor, 24)` | keyset pagination (estável para APIs) |
+| Paginação por offset | `.paginate(page, 24)` (existe: §4.4) | `LIMIT/OFFSET` + contagem |
+| Paginação por cursor | `.cursor_page(after, 24)` pelo `id` (existe: §4.4, [ADR 0072](decisoes/0072-paginacao-por-cursor.md)); planejado: por outra coluna, `.cursor_after(products::created_at, cursor, 24)` | keyset pagination (estável para APIs) |
 | Streaming | `.stream(&db)` → `impl Stream<Item = Result<Product>>` | cursor do servidor, memória constante |
 | Lotes | `.batches(1000)` e `lotes.next(&db)` (existe: §4.4, [ADR 0087](decisoes/0087-lotes.md)) | iteração por chave primária |
 | Insert em massa | `Product::insert_all(forms, &tx)` (existe: §4.4, [ADR 0089](decisoes/0089-insert-all.md)) | `INSERT … VALUES (…),(…)` em lotes pelo limite de parâmetros |
