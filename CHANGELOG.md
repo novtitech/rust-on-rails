@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors verify --impact[=ref]` ([ADR 0110](docs/decisoes/0110-verify-impact.md)): a etapa `test` roda só os testes afetados desde a referência Git, pelas regras do `rors impact`; também no argumento `impact` da ferramenta `verify` do MCP.
 - Token contra CSRF em formulários HTML ([ADR 0109](docs/decisoes/0109-token-csrf-em-formularios.md)): o extrator `rors::CsrfField` gera o campo oculto `_csrf_token`, que o middleware aceita num corpo `application/x-www-form-urlencoded` e tira do corpo antes da action; formulário acima de 2 MiB é `413` com `RORS-SEC-008`.
 - Funções de janela na projeção ([ADR 0108](docs/decisoes/0108-funcoes-de-janela.md)): `row_number()`, `rank()`, `dense_rank()` e agregações com `.over(partition_by(..).order(..))` ou `.over(order_by(..))`, sem agrupar as linhas.
 - `QueryOf::join_load(belongs_to)` ([ADR 0107](docs/decisoes/0107-join-load.md)): carrega o alvo de um `belongs_to` no mesmo `SELECT`, com `LEFT JOIN`, e devolve o mesmo `With<R, T>` do `with`, com `all`, `first` e `paginate`.

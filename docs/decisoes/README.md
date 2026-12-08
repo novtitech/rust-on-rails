@@ -112,4 +112,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0107](0107-join-load.md) | `join_load`: `belongs_to` no mesmo `SELECT` com `LEFT JOIN` sobre a consulta como subconsulta | Proposta |
 | [0108](0108-funcoes-de-janela.md) | Funções de janela na projeção: `row_number`, `rank`, `dense_rank` e agregações com `.over(partition_by(..).order(..))` | Proposta |
 | [0109](0109-token-csrf-em-formularios.md) | Token contra CSRF em formulários HTML: extrator `CsrfField` e o campo `_csrf_token`, lido e retirado do corpo pelo middleware | Proposta |
+| [0110](0110-verify-impact.md) | `rors verify --impact[=ref]`: a etapa `test` só com os testes afetados, pelas regras do `rors impact` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

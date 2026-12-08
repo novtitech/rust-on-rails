@@ -703,7 +703,7 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 > - Um arquivo em `src/features/<fatia>` afeta a fatia e, pelo grafo do `rors check boundaries`, as fatias que a usam. `tests/<nome>.rs` afeta esse teste; `web/`, os testes do frontend; `docs/` e `*.md`, nada. Qualquer outro arquivo (`src/lib.rs`, `config/`, `db/`, `Cargo.toml`) afeta todas as fatias.
 > - Para cada fatia, mostra as rotas (`#[action(..)]`) e os testes `tests/<fatia>.rs` e `tests/<fatia>_*.rs`, e termina com os comandos que rodam os testes afetados. O `--json` traz `changed`, `all`, `global`, `slices`, `tests`, `web`, `ignored` e `commands`.
 >
-> `rors test --impact[=ref]` roda só esses testes (`HEAD` por padrão). A etapa no `rors verify` é planejada.
+> `rors test --impact[=ref]` roda só esses testes (`HEAD` por padrão). `rors verify --impact[=ref]` faz o mesmo na etapa `test` ([ADR 0110](decisoes/0110-verify-impact.md)), e as demais etapas continuam inteiras. Sem nenhum teste afetado, a etapa fica `skipped`. O `reason` da etapa lista os comandos que rodaram. Uma referência inválida faz a etapa falhar. A ferramenta `verify` do MCP aceita o mesmo filtro no argumento `impact`.
 
 ```text
 $ rors impact src/features/catalog/mod.rs README.md
