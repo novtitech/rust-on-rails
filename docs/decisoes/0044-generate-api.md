@@ -29,7 +29,7 @@ Cada um desses itens é um incremento próprio. O primeiro passo útil é a base
 
        | Action | Rota | Resposta |
        |--------|------|----------|
-       | `index` | `GET /api/<versão>/<tabela>` | `Paginated<Resource>` por `?page=` e `?per_page=` |
+       | `index` | `GET /api/<versão>/<tabela>` | `Paginated<Resource>` por `?page=` e `?per_page=` (por cursor desde o [ADR 0072](0072-paginacao-por-cursor.md)) |
        | `show` | `GET /api/<versão>/<tabela>/{id}` | Resource |
        | `create` | `POST /api/<versão>/<tabela>` | `201` com o Resource |
        | `update` | `PATCH /api/<versão>/<tabela>/{id}` | Resource |

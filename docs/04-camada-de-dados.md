@@ -234,6 +234,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
 | Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
+| Paginação por cursor | `.cursor_page(after, tamanho)` → `CursorPage<T>`: `{"items", "limit", "next_cursor"}`, na ordem do `id`, sem total nem `OFFSET` ([ADR 0072](decisoes/0072-paginacao-por-cursor.md)); cursor inválido é `422` (`RORS-DB-026`), e uma consulta com `order` é recusada (`RORS-DB-027`) |
 | Busca única | `Record::find_by(expr, &db)` → o Record ou `404` (`RORS-DB-012`); `query().filter(..).first(..)` para `Option` |
 
 - **Tipos verificados na compilação:** o operando tem o tipo da coluna (`&str` vale em colunas de texto; referências, como `eq_any(&ids)`, também). Numa coluna `Option<T>`, `eq` recebe `T`, e `= NULL` não compila. Uma condição de `Product` não entra numa consulta de `Category`.
@@ -243,7 +244,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 - **Módulo de colunas:** o nome é o da tabela. Para dois Records da mesma tabela no mesmo módulo, use `#[record(columns = "outro_nome")]`. Os tipos dos campos são resolvidos com `use super::*`, então escreva-os importados ou com caminho absoluto.
 - **Duas consultas no `paginate`:** total e página. Numa transação (`&mut tx`), os dois ficam consistentes.
 
-Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações, upsert, `update_all`, paginação por cursor, `stream` e `explain`.
+Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações, upsert, `update_all`, cursor por outra coluna que não o `id`, `stream` e `explain`.
 
 ### Design completo (planejado)
 
@@ -582,6 +583,8 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-022` | `db drop` ou `db reset` fora de `development`/`test`, num build de release ou com banco remoto, sem `RORS__DATABASE__ALLOW_DROP=true` |
 | `RORS-DB-023` | `db create` ou `db drop` não conseguiu criar ou apagar o banco (banco em memória, URL sem nome, sem `CREATEDB`, conexões abertas) |
 | `RORS-DB-024` | A função de seeds devolveu erro |
+| `RORS-DB-026` | Cursor de `cursor_page` que não veio de um `next_cursor` (`422` no campo `cursor`) |
+| `RORS-DB-027` | `cursor_page` numa consulta com `order` (a ordem do cursor é a do `id`) |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
