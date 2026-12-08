@@ -130,7 +130,10 @@ impl Stack {
                             format!("regras: {} (`429 RORS-SEC-005` acima do limite)", rules.join(", "))
                         }
                     }
-                    Layer::Timeout => format!("`503` depois de {} (`web.timeout`)", fw.web.timeout),
+                    Layer::Timeout => match def.timeout {
+                        Some(t) => format!("`503` depois de {} (`#[action(timeout)]`)", rors_core::HumanDuration(t)),
+                        None => format!("`503` depois de {} (`web.timeout`)", fw.web.timeout),
+                    },
                     Layer::Session => {
                         let (cookie, token) = self.sessions.describe();
                         let token = if token && !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {

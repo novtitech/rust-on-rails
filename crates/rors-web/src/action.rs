@@ -115,6 +115,8 @@ pub struct ActionDef {
     /// Limite do corpo em bytes de `#[action(.., body_limit = "10MB")]` (ADR 0139); `None` usa
     /// o padrão de 2 MiB dos extratores.
     pub body_limit: Option<usize>,
+    /// Prazo de `#[action(.., timeout = "60s")]` (ADR 0140); `None` usa `web.timeout`.
+    pub timeout: Option<std::time::Duration>,
     /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
     pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
@@ -147,6 +149,9 @@ pub struct RouteInfo {
     /// Limite do corpo em bytes, quando a action declara `body_limit`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body_limit: Option<usize>,
+    /// Prazo em milissegundos, quando a action declara `timeout`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 impl From<&ActionDef> for RouteInfo {
@@ -162,6 +167,7 @@ impl From<&ActionDef> for RouteInfo {
             authz: def.authz,
             skip_authz: def.skip_authz,
             body_limit: def.body_limit,
+            timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
         }
     }
 }
@@ -261,6 +267,17 @@ impl RouteTable {
 
     pub fn find(&self, name: &str) -> Option<&'static ActionDef> {
         self.actions.iter().copied().find(|d| d.name == name)
+    }
+
+    /// Os prazos declarados por `#[action(.., timeout = "…")]`, por path modelo e método.
+    pub(crate) fn timeouts(&self) -> crate::middleware::RouteTimeouts {
+        let mut out = crate::middleware::RouteTimeouts::default();
+        for def in &self.actions {
+            if let Some(timeout) = def.timeout {
+                out.insert(def.path, def.method.as_str(), timeout);
+            }
+        }
+        out
     }
 
     /// Monta o roteador agrupando os métodos de cada path.
@@ -363,6 +380,7 @@ mod tests {
             authz: crate::policy::Authz::Unchecked,
             skip_authz: None,
             body_limit: None,
+            timeout: None,
             api: rors_contract::openapi::Shape::EMPTY,
             route: noop,
         })

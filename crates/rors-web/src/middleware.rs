@@ -40,6 +40,8 @@ use crate::session::Sessions;
 /// Camadas da pilha padrão, montadas pelo boot.
 pub(crate) struct DefaultStack {
     pub(crate) timeout: Duration,
+    /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
+    pub(crate) route_timeouts: RouteTimeouts,
     pub(crate) request_id_header: HeaderName,
     pub(crate) security: Arc<Security>,
     pub(crate) rate_limiter: Option<Arc<RateLimiter>>,
@@ -61,8 +63,18 @@ pub(crate) struct DefaultStack {
 /// para dentro: painel, consultas, métricas, request id, trace, segurança, limite, prazo, sessão,
 /// catch panic e Bridge.
 pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router {
-    let DefaultStack { timeout, request_id_header, security, rate_limiter, bridge, sessions, metrics, queries, panel } =
-        stack;
+    let DefaultStack {
+        timeout,
+        route_timeouts,
+        request_id_header,
+        security,
+        rate_limiter,
+        bridge,
+        sessions,
+        metrics,
+        queries,
+        panel,
+    } = stack;
     let layers = ServiceBuilder::new()
         .option_layer(panel.map(MiddlewareLayer))
         .option_layer(queries.map(MiddlewareLayer))
@@ -79,7 +91,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         }))
         .layer(MiddlewareLayer(security))
         .option_layer(rate_limiter.map(MiddlewareLayer))
-        .layer(MiddlewareLayer(TimeoutLayer { timeout }))
+        .layer(MiddlewareLayer(TimeoutLayer { timeout, routes: Arc::new(route_timeouts) }))
         // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
         // por dentro do prazo (o armazenamento lento também é cortado).
         .layer(MiddlewareLayer(sessions))
@@ -207,15 +219,40 @@ impl Middleware for RequestIdLayer {
     }
 }
 
-/// Responde `503` em problem+json quando `web.timeout` estoura.
+/// Prazos de `#[action(.., timeout = "…")]` por path modelo (o `MatchedPath`) e método.
+#[derive(Debug, Default)]
+pub(crate) struct RouteTimeouts(std::collections::HashMap<&'static str, Vec<(&'static str, Duration)>>);
+
+impl RouteTimeouts {
+    pub(crate) fn insert(&mut self, path: &'static str, method: &'static str, timeout: Duration) {
+        self.0.entry(path).or_default().push((method, timeout));
+    }
+
+    /// O prazo da action de `method` em `path`, se ela declarou um.
+    /// `HEAD` sem action própria usa o prazo do `GET`, como o roteador.
+    pub(crate) fn get(&self, path: &str, method: &str) -> Option<Duration> {
+        let routes = self.0.get(path)?;
+        let find = |wanted: &str| routes.iter().find(|(m, _)| *m == wanted).map(|(_, t)| *t);
+        find(method).or_else(|| if method == "HEAD" { find("GET") } else { None })
+    }
+}
+
+/// Responde `503` em problem+json quando o prazo estoura: o da action, se ela declarou
+/// `timeout`, ou `web.timeout`.
 #[derive(Clone)]
 struct TimeoutLayer {
     timeout: Duration,
+    routes: Arc<RouteTimeouts>,
 }
 
 impl Middleware for TimeoutLayer {
     fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
-        let timeout = self.timeout;
+        // O `Router::layer` envolve cada rota já casada: o path modelo está nas extensões.
+        let timeout = req
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .and_then(|matched| self.routes.get(matched.as_str(), req.method().as_str()))
+            .unwrap_or(self.timeout);
         async move {
             match tokio::time::timeout(timeout, next.run(req)).await {
                 Ok(response) => response,
@@ -236,4 +273,21 @@ fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or("panic sem mensagem");
     AppError::internal(format!("panic: {message}")).with_code("RORS-WEB-PANIC").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_timeouts_match_path_and_method_and_head_follows_get() {
+        let mut t = RouteTimeouts::default();
+        t.insert("/reports/{id}", "GET", Duration::from_secs(60));
+        t.insert("/reports/{id}", "DELETE", Duration::from_secs(2));
+        assert_eq!(t.get("/reports/{id}", "GET"), Some(Duration::from_secs(60)));
+        assert_eq!(t.get("/reports/{id}", "DELETE"), Some(Duration::from_secs(2)));
+        assert_eq!(t.get("/reports/{id}", "HEAD"), Some(Duration::from_secs(60)), "HEAD usa o GET");
+        assert_eq!(t.get("/reports/{id}", "POST"), None);
+        assert_eq!(t.get("/reports/42", "GET"), None, "só o path modelo casa");
+    }
 }

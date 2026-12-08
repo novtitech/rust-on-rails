@@ -477,6 +477,7 @@ impl AppBuilder {
             router,
             DefaultStack {
                 timeout: web.timeout.as_duration(),
+                route_timeouts: table.timeouts(),
                 request_id_header: header,
                 security,
                 rate_limiter,

@@ -31,6 +31,30 @@ struct ActionArgs {
     skip_authz: Option<LitStr>,
     /// `body_limit = "10MB"`: limite do corpo desta action, em bytes (ADR 0139).
     body_limit: Option<usize>,
+    /// `timeout = "60s"`: prazo desta action, em milissegundos (ADR 0140).
+    timeout_ms: Option<u64>,
+}
+
+/// Maior `timeout` aceito: trabalho mais longo vai para um job.
+const MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+
+/// `"500ms"`, `"30s"`, `"2m"`: milissegundos, de 1 ms a 10 min.
+fn parse_timeout(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let multiplier: u64 = match unit.trim() {
+        "ms" => 1,
+        "s" => 1_000,
+        "m" => 60_000,
+        "" => return Err("falta a unidade; use ms, s ou m".to_owned()),
+        other => return Err(format!("unidade desconhecida `{other}`; use ms, s ou m")),
+    };
+    let number: u64 = digits.parse().map_err(|_| "esperado um número inteiro antes da unidade".to_owned())?;
+    number
+        .checked_mul(multiplier)
+        .filter(|ms| (1..=MAX_TIMEOUT_MS).contains(ms))
+        .ok_or_else(|| "o prazo precisa estar entre 1ms e 10m; trabalho mais longo vai para um job".to_owned())
 }
 
 /// Maior `body_limit` aceito: acima disso, o corpo deve ir por streaming, não para a memória.
@@ -91,6 +115,7 @@ impl Parse for ActionArgs {
         let mut name = None;
         let mut skip_authz = None;
         let mut body_limit = None;
+        let mut timeout_ms = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
@@ -135,17 +160,25 @@ impl Parse for ActionArgs {
                         return Err(syn::Error::new(key.span(), "`body_limit` repetido"));
                     }
                 }
+                "timeout" => {
+                    let lit: LitStr = input.parse()?;
+                    let ms = parse_timeout(&lit.value())
+                        .map_err(|e| syn::Error::new(lit.span(), format!("`timeout` inválido: {e} (ex.: \"60s\")")))?;
+                    if timeout_ms.replace(ms).is_some() {
+                        return Err(syn::Error::new(key.span(), "`timeout` repetido"));
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\" e body_limit = \"10MB\""
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", body_limit = \"10MB\" e timeout = \"60s\""
                         ),
                     ));
                 }
             }
         }
-        Ok(Self { method, path, name, skip_authz, body_limit })
+        Ok(Self { method, path, name, skip_authz, body_limit, timeout_ms })
     }
 }
 
@@ -223,6 +256,10 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
         Some(bytes) => quote!(::core::option::Option::Some(#bytes)),
         None => quote!(::core::option::Option::None),
     };
+    let timeout = match args.timeout_ms {
+        Some(ms) => quote!(::core::option::Option::Some(::core::time::Duration::from_millis(#ms))),
+        None => quote!(::core::option::Option::None),
+    };
 
     Ok(quote! {
         #func
@@ -241,6 +278,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             authz: ::rors::__private::Authz::#authz,
             skip_authz: #skip_reason,
             body_limit: #body_limit,
+            timeout: #timeout,
             api: #api,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
@@ -794,7 +832,7 @@ mod migration_id_tests {
 mod action_tests {
     use quote::quote;
 
-    use super::{ActionArgs, expand_action, parse_body_limit};
+    use super::{ActionArgs, expand_action, parse_body_limit, parse_timeout};
 
     fn expand(args: proc_macro2::TokenStream, body: proc_macro2::TokenStream) -> Result<String, String> {
         let args: ActionArgs = syn::parse2(args).map_err(|e| e.to_string())?;
@@ -887,6 +925,22 @@ mod action_tests {
         for args in [quote!(POST "/x", body_limit = "1TB"), quote!(POST "/x", body_limit = "1KB", body_limit = "2KB")] {
             let err = expand(args, quote!({ Ok(1) })).unwrap_err();
             assert!(err.contains("body_limit"), "{err}");
+        }
+    }
+
+    #[test]
+    fn timeout_accepts_ms_s_and_m_up_to_ten_minutes() {
+        assert_eq!(parse_timeout("500ms"), Ok(500));
+        assert_eq!(parse_timeout("60s"), Ok(60_000));
+        assert_eq!(parse_timeout("10m"), Ok(600_000));
+        for bad in ["0s", "11m", "60", "1h", "1.5s", "s", "99999999999999999999m"] {
+            assert!(parse_timeout(bad).is_err(), "{bad}");
+        }
+        let out = expand(quote!(GET "/x", timeout = "2s"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("Duration :: from_millis (2000u64)"), "{out}");
+        for args in [quote!(GET "/x", timeout = "1h"), quote!(GET "/x", timeout = "1s", timeout = "2s")] {
+            let err = expand(args, quote!({ Ok(1) })).unwrap_err();
+            assert!(err.contains("timeout"), "{err}");
         }
     }
 
