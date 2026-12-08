@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `having` nas consultas agrupadas ([ADR 0092](docs/decisoes/0092-having.md)): `.having(count_star().ge(2))` filtra os grupos, com `eq`, `ne`, `gt`, `ge`, `lt` e `le` nas agregações e condições somadas com `AND`.
 - `group_by` e agregações na projeção ([ADR 0091](docs/decisoes/0091-group-by.md)): `query.select((col, count_star(), sum(c), avg(c), min(c), max(c))).group_by(col)` devolve uma linha por grupo, com tipos conferidos na compilação; uma coluna solta fora do grupo é recusada nos dois bancos (`RORS-DB-031`).
 - Projeções tipadas ([ADR 0090](docs/decisoes/0090-projecoes-tipadas.md)): `query.select(col)` → `Vec<T>` e `query.select((a, b))` (até 4 colunas) → `Vec<(A, B)>`, com `.all` e `.first` e os filtros, a ordem e os limites da consulta.
 - `Record::insert_all(changesets, &db)` ([ADR 0089](docs/decisoes/0089-insert-all.md)): inclusão em massa que valida todos antes (erros por posição, `"2.email"`), grava em lotes de até 1000 linhas com `RETURNING` e, com o pool, numa transação própria (tudo ou nada).
