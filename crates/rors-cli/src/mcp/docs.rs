@@ -151,6 +151,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0105-cursor-por-outra-coluna",
     "decisoes/0106-preload-filtrado",
     "decisoes/0107-join-load",
+    "decisoes/0108-funcoes-de-janela",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
