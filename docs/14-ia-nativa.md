@@ -119,7 +119,7 @@ Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para 
 ### Recursos e prompts MCP
 
 - **Recursos:** `rors://schema`, `rors://routes`, `rors://slices/{nome}`, `rors://conventions`, `rors://decisions/{id}`, `rors://errors/{código}`.
-- **Prompts:** cada skill efetiva (oficial ou do projeto) é um prompt de mesmo nome, com o argumento opcional `task` (hoje: `rors-feature`, `rors-crud`, `rors-migration`, `rors-debug` e `rors-security-review`). Os atalhos `/rors-fix-test` e `/rors-review` são planejados.
+- **Prompts:** cada skill efetiva (oficial ou do projeto) é um prompt de mesmo nome, com o argumento opcional `task` (hoje: `rors-feature`, `rors-crud`, `rors-migration`, `rors-debug`, `rors-security-review`, `rors-page` e os atalhos `rors-fix-test` e `rors-review`). Os atalhos são skills oficiais como as outras: `rors new` e `rors ai sync` os instalam, e o projeto pode substituí-los ou desligá-los com `ai.skills.disable`.
 
 ### Exemplo de resposta estruturada
 
@@ -153,7 +153,7 @@ Todo projeto RoRs **já nasce com um servidor MCP** que expõe o framework para 
 
 ### Biblioteca oficial de skills
 
-> **Estado (M3.2, [ADR 0010](decisoes/0010-skills-essenciais.md)):** já disponíveis `rors-feature`, `rors-crud`, `rors-migration`, `rors-debug` e `rors-security-review`. `rors new` as instala em `.claude/skills/`, e o `rors mcp` as oferece como prompts (`prompts/get` com o argumento `task`). A personalização em `.rors/ai/skills/<nome>/SKILL.md` também funciona: mesmo nome substitui a oficial, e `rors ai sync` instala o conjunto efetivo. Também está pronto o `rors ai skills [--json]`, que o plano abaixo chama de `rors ai skills list`. O `rors ai sync` registra em `.rors/ai/skills.lock` o que instalou, para atualizar as próprias cópias sem sobrescrever edições à mão, e uma skill de projeto inválida é ignorada com aviso `RORS-AI-011`. A `rors-page` chegou no M4.6 ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)), com o `web/` do preset `fullstack`. `extends`, os níveis de organização e de fatia e as demais skills da tabela são planejados.
+> **Estado (M3.2, [ADR 0010](decisoes/0010-skills-essenciais.md)):** já disponíveis `rors-feature`, `rors-crud`, `rors-migration`, `rors-debug` e `rors-security-review`. `rors new` as instala em `.claude/skills/`, e o `rors mcp` as oferece como prompts (`prompts/get` com o argumento `task`). A personalização em `.rors/ai/skills/<nome>/SKILL.md` também funciona: mesmo nome substitui a oficial, e `rors ai sync` instala o conjunto efetivo. Também está pronto o `rors ai skills [--json]`, que o plano abaixo chama de `rors ai skills list`. O `rors ai sync` registra em `.rors/ai/skills.lock` o que instalou, para atualizar as próprias cópias sem sobrescrever edições à mão, e uma skill de projeto inválida é ignorada com aviso `RORS-AI-011`. A `rors-page` chegou no M4.6 ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)), com o `web/` do preset `fullstack`. Os atalhos `rors-fix-test` (corrigir um teste que já falha) e `rors-review` (revisar o diff antes do PR com `verify --impact`, testes afetados, fronteiras e a `rors-security-review`) chegaram depois. `extends`, os níveis de organização e de fatia e as demais skills da tabela são planejados.
 
 As skills seguem o formato aberto **Agent Skills** (pasta com `SKILL.md` + scripts e referências) e vêm instaladas com o framework, versionadas junto com ele:
 
@@ -168,8 +168,10 @@ As skills seguem o formato aberto **Agent Skills** (pasta com `SKILL.md` + scrip
 | `rors-realtime` | Atualização ao vivo | SSE vs. Cable, canais tipados, autorização no `join` |
 | `rors-page` | Tela nova | Página Bridge, props tipadas, componentes do design system do projeto |
 | `rors-debug` | Teste falhando ou bug | Reproduzir → `traces.search`/`logs.tail` → hipótese → teste de regressão → correção |
+| `rors-fix-test` | Um teste específico falha | Rodar só o teste → `explain` → `impact` → corrigir o código, não o teste → `verify --impact` |
 | `rors-performance` | Lentidão | N+1, `explain`, índices, cache, orçamento de bundle |
 | `rors-security-review` | Antes do PR | Checklist ASVS, `check security/authz/crypto`, segredos |
+| `rors-review` | Antes do PR | `verify --impact` etapa por etapa, testes afetados, fronteiras entre fatias e a `rors-security-review` |
 | `rors-i18n` | Textos novos | Chaves Fluent, pluralização, todos os locales |
 | `rors-observability` | Nova métrica ou alerta | `#[metric]`, SLOs, dashboards |
 | `rors-pqc` | Criptografia | Perfis, `rors crypto audit/migrate` |

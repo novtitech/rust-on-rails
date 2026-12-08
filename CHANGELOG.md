@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Skills oficiais `rors-fix-test` (corrigir um teste que já falha) e `rors-review` (revisar o diff antes do PR), instaladas pelo `rors new` e pelo `rors ai sync` e servidas como prompts do `rors mcp`; o `AGENTS.md` gerado as cita.
 - `rors ai memory compact [--json]`: sugere fundir memórias parecidas do mesmo tipo e escopo e remover as obsoletas, sem alterar arquivos ([ADR 0133](docs/decisoes/0133-consolidacao-de-memorias.md)).
 - `ai.memory.stale_check` no `rors.toml`: `false` tira a obsolescência (`RORS-AI-012`) da etapa `memory` do `rors verify`, que passa a avisar só sobre memórias inválidas (padrão `true`).
 - `ai.budgets.context_default_tokens` no `rors.toml`: orçamento padrão do `rors ai context` e do `context_pack` (padrão 30k) ([ADR 0131](docs/decisoes/0131-pacote-de-contexto.md)).
