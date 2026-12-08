@@ -48,6 +48,12 @@ pub(crate) struct Skill {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) origin: Origin,
+    /// `extends: <skill>` do cabeçalho: esta skill complementa outra em vez de existir sozinha.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) extends: Option<String>,
+    /// As skills do projeto anexadas ao fim desta (`extends`), na ordem do nome.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) extended_by: Vec<String>,
     /// Conteúdo completo do `SKILL.md`, com o cabeçalho.
     #[serde(skip)]
     pub(crate) text: String,
@@ -127,7 +133,11 @@ pub(crate) fn parse(text: &str, origin: Origin) -> Result<Skill, String> {
     if description.chars().count() > 1024 {
         return Err("`description` passa de 1024 caracteres".into());
     }
-    Ok(Skill { name, description, origin, text: text.to_owned() })
+    let extends = field("extends")?.filter(|e| !e.is_empty());
+    if let Some(base) = extends.as_deref().filter(|b| !valid_name(b)) {
+        return Err(format!("`extends: {base}` inválido; use o nome de uma skill"));
+    }
+    Ok(Skill { name, description, origin, extends, extended_by: Vec::new(), text: text.to_owned() })
 }
 
 /// As skills oficiais desta versão.
@@ -199,17 +209,43 @@ pub(crate) fn project(root: &Path) -> (Vec<Skill>, Vec<String>) {
     (skills, warnings)
 }
 
-/// Oficiais e do projeto, em ordem de nome; a do projeto vence. Inclui as desligadas.
+/// Oficiais e do projeto, em ordem de nome; a do projeto vence. Uma skill do projeto com
+/// `extends` é anexada ao fim da skill citada (que fica com o nome, a descrição e a origem
+/// dela) e não aparece sozinha. Inclui as desligadas.
 fn available(root: Option<&Path>) -> (Vec<Skill>, Vec<String>) {
     let mut skills = official();
     let mut warnings = Vec::new();
+    let mut extensions = Vec::new();
     if let Some(root) = root {
         let (local, w) = project(root);
         warnings = w;
         for skill in local {
+            // Mesmo nome com `extends` do próprio nome: complementa a oficial em vez de trocá-la.
+            if skill.extends.is_some() {
+                extensions.push(skill);
+                continue;
+            }
             skills.retain(|s| s.name != skill.name);
             skills.push(skill);
         }
+    }
+    for ext in extensions {
+        let base_name = ext.extends.clone().unwrap_or_default();
+        let Some(base) = skills.iter_mut().find(|s| s.name == base_name) else {
+            warnings.push(format!(
+                "[RORS-AI-011] {PROJECT_DIR}/{}/SKILL.md: `extends: {base_name}` cita uma skill que não existe \
+                 (ou que também usa `extends`); skill ignorada",
+                ext.name
+            ));
+            continue;
+        };
+        base.text = format!(
+            "{}\n\n## Complemento do projeto: {}\n\n{}\n",
+            base.text.trim_end(),
+            ext.name,
+            ext.body().trim_end()
+        );
+        base.extended_by.push(ext.name);
     }
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     (skills, warnings)
@@ -530,6 +566,48 @@ mod tests {
         assert_eq!(skills.len(), OFFICIAL.len() + 1);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings.iter().all(|w| w.contains("RORS-AI-011")));
+    }
+
+    #[test]
+    fn extends_appends_a_project_skill_to_the_one_it_complements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            ".rors/ai/skills/design-system/SKILL.md",
+            "---\nname: design-system\ndescription: Tokens do time\nextends: rors-page\n---\n# Design system\n\nUse só os componentes de `web/src/ui`.\n",
+        );
+        write(
+            root,
+            ".rors/ai/skills/rors-crud/SKILL.md",
+            "---\nname: rors-crud\ndescription: Regras do time\nextends: rors-crud\n---\n# Regra\n\nToda tabela tem `tenant_id`.\n",
+        );
+        write(
+            root,
+            ".rors/ai/skills/orfa/SKILL.md",
+            "---\nname: orfa\ndescription: x\nextends: rors-nao-existe\n---\n# x\n",
+        );
+        write(
+            root,
+            ".rors/ai/skills/dupla/SKILL.md",
+            "---\nname: dupla\ndescription: x\nextends: design-system\n---\n# x\n",
+        );
+        let (skills, warnings) = effective(Some(root));
+        assert_eq!(skills.len(), OFFICIAL.len(), "as extensões não aparecem sozinhas");
+        let page = skills.iter().find(|s| s.name == "rors-page").unwrap();
+        assert_eq!((page.origin, page.extended_by.as_slice()), (Origin::Framework, &["design-system".to_owned()][..]));
+        assert!(page.body().starts_with("# "), "o corpo oficial vem primeiro");
+        assert!(page.text.ends_with("## Complemento do projeto: design-system\n\n# Design system\n\nUse só os componentes de `web/src/ui`.\n"), "{}", page.text);
+        let crud = skills.iter().find(|s| s.name == "rors-crud").unwrap();
+        assert!(
+            crud.text.contains("CRUD") && crud.text.contains("Toda tabela tem `tenant_id`."),
+            "a oficial fica e ganha o complemento"
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("orfa") && w.contains("RORS-AI-011")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("dupla")), "extensão de extensão não vale: {warnings:?}");
+        let bad = parse("---\nname: x\ndescription: y\nextends: Errada\n---\n", Origin::Project).unwrap_err();
+        assert!(bad.contains("`extends: Errada` inválido"), "{bad}");
     }
 
     #[test]

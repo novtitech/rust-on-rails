@@ -997,6 +997,9 @@ fn cmd_ai_skills(json: bool) -> Result<ExitCode> {
             skills::Origin::Project => "projeto",
         };
         println!("  {:<22} {:<9} {}", s.name, origin, s.description);
+        if !s.extended_by.is_empty() {
+            println!("  {:<22} {:<9} + complemento do projeto: {}", "", "", s.extended_by.join(", "));
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
