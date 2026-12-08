@@ -1520,6 +1520,45 @@ async fn count_of_a_column_skips_nulls_and_count_distinct_skips_repeats() {
 }
 
 #[tokio::test]
+async fn in_query_filters_by_the_values_of_another_query() {
+    both("in_query", |db| async move {
+        let all = people(&db).await;
+        for (author, title) in [(&all[0], "a"), (&all[1], "b"), (&all[2], "c"), (&all[3], "d")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let titles = |posts: Vec<Post>| posts.into_iter().map(|p| p.title).collect::<Vec<_>>();
+
+        // posts de autores ativos com idade informada
+        let active = Author::query().filter(authors::active.eq(true)).filter(authors::age.is_not_null());
+        let posts =
+            Post::query().filter(posts::author_id.in_query(active.clone(), authors::id)).all(&db).await.unwrap();
+        assert_eq!(titles(posts), ["a", "c"]);
+        // a negação e a ordem/limite da subconsulta, que não contam
+        let posts = Post::query()
+            .filter(posts::author_id.in_query(active.order(authors::name.desc()).limit(1), authors::id).not())
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(titles(posts), ["b", "d"]);
+
+        // pela coluna anulável dos dois lados: idade de autores que têm a mesma idade de algum ativo
+        let same_age = Author::query()
+            .filter(authors::age.in_query(Author::query().filter(authors::active.eq(true)), authors::age))
+            .count(&db)
+            .await
+            .unwrap();
+        assert_eq!(same_age, 2, "Bia (NULL) não casa");
+        let other_age = Author::query()
+            .filter(authors::age.in_query(Author::query().filter(authors::active.eq(true)), authors::age).not())
+            .count(&db)
+            .await
+            .unwrap();
+        assert_eq!(other_age, 2, "Real (40) e Bia (NULL) estão fora do conjunto");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

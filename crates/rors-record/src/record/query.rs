@@ -124,6 +124,23 @@ impl<R: Record, T: FieldType> TypedColumn<R, T> {
         Expr::new(Node::Compare { column: self.name, op, value: value.into_param() })
     }
 
+    /// `coluna IN (SELECT <coluna_da_outra> FROM <outra> WHERE <filtros>)`: as linhas cujo
+    /// valor aparece na coluna de outra consulta (ADR 0094). Só os filtros da subconsulta
+    /// contam; ordem, limite e deslocamento são ignorados. `NULL` nunca está no conjunto: com
+    /// `.not()`, uma linha com a coluna `NULL` entra no resultado (lógica de dois valores, sem
+    /// a armadilha do `NOT IN` com `NULL`).
+    ///
+    /// ```ignore
+    /// Product::query().filter(products::category_id.in_query(Category::query().filter(categories::featured.eq(true)), categories::id))
+    /// ```
+    pub fn in_query<S: Record, U: FieldType<Base = T::Base>>(
+        self,
+        query: QueryOf<S>,
+        column: TypedColumn<S, U>,
+    ) -> Expr<R> {
+        Expr::subquery((self.name, true), S::TABLE, column.name, true, query.into_filter())
+    }
+
     /// `coluna = valor`.
     pub fn eq(self, value: impl Operand<T::Base>) -> Expr<R> {
         self.compare("=", value)
