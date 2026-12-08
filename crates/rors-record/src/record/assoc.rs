@@ -464,6 +464,146 @@ tuple_load!((A, a, ia, 0), (B, b, ib, 1));
 tuple_load!((A, a, ia, 0), (B, b, ib, 1), (C, c, ic, 2));
 tuple_load!((A, a, ia, 0), (B, b, ib, 1), (C, c, ic, 2), (D, d, id, 3));
 
+/// Formato do que uma associação carrega em cada Record (`T`, `Option<T>` ou `Vec<T>`), para
+/// o carregamento aninhado com `then` (ADR 0099).
+pub trait Nest: nest_sealed::Sealed + Send + Sized {
+    /// O Record carregado.
+    type Item: Record;
+    /// O mesmo formato, com cada Record acompanhado do que foi carregado nele.
+    type Mapped<L: Send>: Send;
+
+    #[doc(hidden)]
+    fn into_items(self) -> Vec<Self::Item>;
+
+    #[doc(hidden)]
+    fn rebuild<L: Send>(rows: Vec<With<Self::Item, L>>) -> Option<Self::Mapped<L>>;
+}
+
+mod nest_sealed {
+    pub trait Sealed {}
+}
+
+impl<T: super::Record> nest_sealed::Sealed for T {}
+impl<T: super::Record> nest_sealed::Sealed for Option<T> {}
+impl<T: super::Record> nest_sealed::Sealed for Vec<T> {}
+
+impl<T: Record> Nest for T {
+    type Item = T;
+    type Mapped<L: Send> = With<T, L>;
+
+    fn into_items(self) -> Vec<T> {
+        vec![self]
+    }
+
+    fn rebuild<L: Send>(rows: Vec<With<T, L>>) -> Option<With<T, L>> {
+        rows.into_iter().next()
+    }
+}
+
+impl<T: Record> Nest for Option<T> {
+    type Item = T;
+    type Mapped<L: Send> = Option<With<T, L>>;
+
+    fn into_items(self) -> Vec<T> {
+        self.into_iter().collect()
+    }
+
+    fn rebuild<L: Send>(rows: Vec<With<T, L>>) -> Option<Option<With<T, L>>> {
+        Some(rows.into_iter().next())
+    }
+}
+
+impl<T: Record> Nest for Vec<T> {
+    type Item = T;
+    type Mapped<L: Send> = Vec<With<T, L>>;
+
+    fn into_items(self) -> Vec<T> {
+        self
+    }
+
+    fn rebuild<L: Send>(rows: Vec<With<T, L>>) -> Option<Vec<With<T, L>>> {
+        Some(rows)
+    }
+}
+
+/// Uma associação seguida das associações dos Records que ela carrega:
+/// `posts::author.then(authors::posts)` (ADR 0099).
+#[derive(Debug, Clone, Copy)]
+pub struct Then<A, N> {
+    first: A,
+    next: N,
+}
+
+impl<A, N> sealed::Sealed for Then<A, N> {}
+
+impl<R: Record, A, N> Load<R> for Then<A, N>
+where
+    A: Load<R>,
+    A::Output: Nest,
+    <A::Output as Nest>::Item: Clone,
+    N: Load<<A::Output as Nest>::Item>,
+    N::Output: Clone,
+{
+    type Output = <A::Output as Nest>::Mapped<N::Output>;
+
+    /// Uma consulta por nível: os alvos de todos os Records juntos recebem a associação seguinte.
+    /// Um alvo repetido (o mesmo autor de vários posts) é carregado uma vez e copiado.
+    async fn load<'a>(&'a self, parents: &'a [R], mut conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
+        let outputs = self.first.load(parents, conn.reborrow()).await?;
+        let mut counts = Vec::with_capacity(outputs.len());
+        let mut flat = Vec::new();
+        for output in outputs {
+            let items = output.into_items();
+            counts.push(items.len());
+            flat.extend(items);
+        }
+        let mut position: HashMap<i64, usize> = HashMap::new();
+        let mut unique = Vec::new();
+        let slots: Vec<usize> = flat
+            .iter()
+            .map(|item| {
+                *position.entry(item.id().get()).or_insert_with(|| {
+                    unique.push(item.clone());
+                    unique.len() - 1
+                })
+            })
+            .collect();
+        let nested = self.next.load(&unique, conn).await?;
+        let missing = || DbError::driver("carregamento aninhado", "faltou o carregado de um Record");
+        let mut rows = Vec::with_capacity(flat.len());
+        for (record, slot) in flat.into_iter().zip(slots) {
+            rows.push(With { record, loaded: nested.get(slot).cloned().ok_or_else(missing)? });
+        }
+        let mut rows = rows.into_iter();
+        counts
+            .into_iter()
+            .map(|n| {
+                <A::Output as Nest>::rebuild(rows.by_ref().take(n).collect()).ok_or_else(|| {
+                    DbError::driver("carregamento aninhado", "a associação obrigatória não trouxe o Record")
+                })
+            })
+            .collect()
+    }
+}
+
+macro_rules! then_method {
+    ($name:ident < $($param:ident),+ >) => {
+        impl<$($param),+> $name<$($param),+> {
+            /// Carrega também `next`, uma associação (ou tupla delas) dos Records que esta
+            /// carrega: `.with(posts::author.then(authors::posts))`. Uma consulta a mais por
+            /// nível (ADR 0099).
+            pub fn then<N>(self, next: N) -> Then<Self, N> {
+                Then { first: self, next }
+            }
+        }
+    };
+}
+
+then_method!(BelongsTo<R, T, F>);
+then_method!(HasMany<R, T>);
+then_method!(HasOne<R, T>);
+then_method!(HasManyThrough<R, T, J>);
+
 /// Um Record com as associações carregadas por [`QueryOf::with`]: o tipo prova o
 /// carregamento, então o acesso não tem `Result`.
 ///

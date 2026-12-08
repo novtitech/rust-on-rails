@@ -1923,6 +1923,76 @@ async fn queries_filter_by_their_associations() {
 }
 
 #[tokio::test]
+async fn then_loads_the_associations_of_the_loaded_records() {
+    both("assoc_then", |db| async move {
+        let node = |name: &str, parent: Option<NodeId>| NewNode { name: name.into(), parent_id: parent };
+        let root = Node::create(node("raiz", None), &db).await.unwrap();
+        let a = Node::create(node("a", Some(root.id)), &db).await.unwrap();
+        let b = Node::create(node("b", Some(root.id)), &db).await.unwrap();
+        Node::create(node("a1", Some(a.id)), &db).await.unwrap();
+        Node::create(node("a2", Some(a.id)), &db).await.unwrap();
+        Node::create(node("b1", Some(b.id)), &db).await.unwrap();
+
+        // has_many → has_many: netos, agrupados por filho
+        let rows = Node::query()
+            .filter(nodes::parent_id.is_null())
+            .with(nodes::children.then(nodes::children))
+            .all(&db)
+            .await
+            .unwrap();
+        let tree: Vec<(&str, Vec<&str>)> = rows[0]
+            .loaded()
+            .iter()
+            .map(|child| (child.name.as_str(), child.loaded().iter().map(|g| g.name.as_str()).collect()))
+            .collect();
+        assert_eq!(tree, [("a", vec!["a1", "a2"]), ("b", vec!["b1"])]);
+
+        // belongs_to opcional → belongs_to opcional: avó, com `None` no meio do caminho
+        let rows =
+            Node::query().order(nodes::name.asc()).with(nodes::parent.then(nodes::parent)).all(&db).await.unwrap();
+        let grand: Vec<(&str, Option<&str>)> = rows
+            .iter()
+            .map(|r| {
+                let grandparent = r.loaded().as_ref().and_then(|p| p.loaded().as_ref()).map(|g| g.name.as_str());
+                (r.name.as_str(), grandparent)
+            })
+            .collect();
+        assert_eq!(
+            grand,
+            [
+                ("a", None),
+                ("a1", Some("raiz")),
+                ("a2", Some("raiz")),
+                ("b", None),
+                ("b1", Some("raiz")),
+                ("raiz", None)
+            ]
+        );
+
+        // belongs_to obrigatório → has_many, e uma tupla no segundo nível
+        let ana = Author::create(ana(), &db).await.unwrap();
+        for title in ["p1", "p2"] {
+            Post::create(NewPost { author_id: ana.id, title: title.into() }, &db).await.unwrap();
+        }
+        let posts = Post::query()
+            .order(posts::title.asc())
+            .with(posts::author.then((authors::posts, authors::sample)))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(posts.len(), 2);
+        for post in &posts {
+            let author = post.loaded();
+            assert_eq!(author.name, "Ana Souza");
+            let (their_posts, sample) = author.loaded();
+            assert_eq!(their_posts.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["p1", "p2"]);
+            assert!(sample.is_none());
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn self_references_use_explicit_names_and_keys() {
     both("assoc_tree", |db| async move {
         let node = |name: &str, parent: Option<NodeId>| NewNode { name: name.into(), parent_id: parent };
