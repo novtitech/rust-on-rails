@@ -33,6 +33,21 @@ struct ActionArgs {
     body_limit: Option<usize>,
     /// `timeout = "60s"`: prazo desta action, em milissegundos (ADR 0140).
     timeout_ms: Option<u64>,
+    /// `rate_limit = "5/min"`: limite por IP só nesta action (ADR 0141).
+    rate_limit: Option<LitStr>,
+}
+
+/// `N/s`, `N/min`, `N/h` ou `N/d`, com N de 1 a 1.000.000 (a mesma forma de
+/// `security.rate_limit.rules`).
+fn check_rate_limit(text: &str) -> Result<(), String> {
+    let (n, unit) = text.split_once('/').ok_or_else(|| "use `N/s`, `N/min`, `N/h` ou `N/d`".to_owned())?;
+    if !matches!(unit, "s" | "min" | "h" | "d") {
+        return Err(format!("unidade desconhecida `{unit}`; use s, min, h ou d"));
+    }
+    match n.parse::<u64>() {
+        Ok(n) if (1..=1_000_000).contains(&n) => Ok(()),
+        _ => Err("a quantidade precisa ser um inteiro de 1 a 1000000".to_owned()),
+    }
 }
 
 /// Maior `timeout` aceito: trabalho mais longo vai para um job.
@@ -116,6 +131,7 @@ impl Parse for ActionArgs {
         let mut skip_authz = None;
         let mut body_limit = None;
         let mut timeout_ms = None;
+        let mut rate_limit = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
@@ -168,17 +184,26 @@ impl Parse for ActionArgs {
                         return Err(syn::Error::new(key.span(), "`timeout` repetido"));
                     }
                 }
+                "rate_limit" => {
+                    let lit: LitStr = input.parse()?;
+                    check_rate_limit(&lit.value()).map_err(|e| {
+                        syn::Error::new(lit.span(), format!("`rate_limit` inválido: {e} (ex.: \"5/min\")"))
+                    })?;
+                    if rate_limit.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), "`rate_limit` repetido"));
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", body_limit = \"10MB\" e timeout = \"60s\""
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", body_limit = \"10MB\", timeout = \"60s\" e rate_limit = \"5/min\""
                         ),
                     ));
                 }
             }
         }
-        Ok(Self { method, path, name, skip_authz, body_limit, timeout_ms })
+        Ok(Self { method, path, name, skip_authz, body_limit, timeout_ms, rate_limit })
     }
 }
 
@@ -256,6 +281,10 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
         Some(bytes) => quote!(::core::option::Option::Some(#bytes)),
         None => quote!(::core::option::Option::None),
     };
+    let rate_limit = match &args.rate_limit {
+        Some(limit) => quote!(::core::option::Option::Some(#limit)),
+        None => quote!(::core::option::Option::None),
+    };
     let timeout = match args.timeout_ms {
         Some(ms) => quote!(::core::option::Option::Some(::core::time::Duration::from_millis(#ms))),
         None => quote!(::core::option::Option::None),
@@ -279,6 +308,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             skip_authz: #skip_reason,
             body_limit: #body_limit,
             timeout: #timeout,
+            rate_limit: #rate_limit,
             api: #api,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
@@ -832,7 +862,7 @@ mod migration_id_tests {
 mod action_tests {
     use quote::quote;
 
-    use super::{ActionArgs, expand_action, parse_body_limit, parse_timeout};
+    use super::{ActionArgs, check_rate_limit, expand_action, parse_body_limit, parse_timeout};
 
     fn expand(args: proc_macro2::TokenStream, body: proc_macro2::TokenStream) -> Result<String, String> {
         let args: ActionArgs = syn::parse2(args).map_err(|e| e.to_string())?;
@@ -941,6 +971,22 @@ mod action_tests {
         for args in [quote!(GET "/x", timeout = "1h"), quote!(GET "/x", timeout = "1s", timeout = "2s")] {
             let err = expand(args, quote!({ Ok(1) })).unwrap_err();
             assert!(err.contains("timeout"), "{err}");
+        }
+    }
+
+    #[test]
+    fn rate_limit_accepts_the_same_rates_as_the_configuration() {
+        for ok in ["5/min", "1/s", "100/h", "1000000/d"] {
+            assert_eq!(check_rate_limit(ok), Ok(()), "{ok}");
+        }
+        for bad in ["0/min", "5", "5/minute", "5/m", "-1/s", "1000001/d", " 5/min", "5/min "] {
+            assert!(check_rate_limit(bad).is_err(), "{bad}");
+        }
+        let out = expand(quote!(POST "/x", rate_limit = "5/min"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("rate_limit : :: core :: option :: Option :: Some (\"5/min\")"), "{out}");
+        for args in [quote!(POST "/x", rate_limit = "5"), quote!(POST "/x", rate_limit = "1/s", rate_limit = "2/s")] {
+            let err = expand(args, quote!({ Ok(1) })).unwrap_err();
+            assert!(err.contains("rate_limit"), "{err}");
         }
     }
 

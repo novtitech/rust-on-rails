@@ -326,6 +326,15 @@ impl RateLimiter {
     ///
     /// `RORS-SEC-004` se a action não existe.
     pub(crate) fn resolve_actions(&mut self, actions: &[&crate::action::ActionDef]) -> Result<(), SecurityConfigError> {
+        // `#[action(.., rate_limit = "5/min")]` (ADR 0141): uma regra por IP só na rota dela,
+        // resolvida abaixo como as regras `action = ".."` da configuração.
+        for def in actions {
+            let Some(limit) = def.rate_limit else { continue };
+            let mut rule = RateLimitRule::new(format!("action.{}", def.name), limit);
+            rule.action = def.name.to_owned();
+            rule.path = "/".to_owned();
+            self.rules.push(Rule::from_config(&rule)?);
+        }
         for rule in &mut self.rules {
             let Some(action) = &mut rule.action else { continue };
             let def = actions.iter().find(|d| d.name == action.name).ok_or_else(|| {

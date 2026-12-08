@@ -117,6 +117,9 @@ pub struct ActionDef {
     pub body_limit: Option<usize>,
     /// Prazo de `#[action(.., timeout = "60s")]` (ADR 0140); `None` usa `web.timeout`.
     pub timeout: Option<std::time::Duration>,
+    /// Taxa de `#[action(.., rate_limit = "5/min")]` (ADR 0141): vira a regra `action.<nome>`,
+    /// por IP, só nesta rota.
+    pub rate_limit: Option<&'static str>,
     /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
     pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
@@ -152,6 +155,9 @@ pub struct RouteInfo {
     /// Prazo em milissegundos, quando a action declara `timeout`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// Taxa por IP, quando a action declara `rate_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<&'static str>,
 }
 
 impl From<&ActionDef> for RouteInfo {
@@ -168,6 +174,7 @@ impl From<&ActionDef> for RouteInfo {
             skip_authz: def.skip_authz,
             body_limit: def.body_limit,
             timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
+            rate_limit: def.rate_limit,
         }
     }
 }
@@ -381,6 +388,7 @@ mod tests {
             skip_authz: None,
             body_limit: None,
             timeout: None,
+            rate_limit: None,
             api: rors_contract::openapi::Shape::EMPTY,
             route: noop,
         })

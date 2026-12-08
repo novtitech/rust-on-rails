@@ -9,6 +9,12 @@ use rors::axum::http::{Request, StatusCode};
 use rors::testing::TestApp;
 use toml::Value;
 
+/// Uma action com o próprio limite (ADR 0141).
+#[rors::action(GET "/limitada", name = "test.limited", rate_limit = "2/min")]
+pub async fn limited() -> rors::Json<&'static str> {
+    rors::Json("ok")
+}
+
 fn rule(name: &str, path: &str, limit: &str) -> Value {
     let mut t = toml::Table::new();
     t.insert("name".into(), name.into());
@@ -177,4 +183,30 @@ async fn a_rule_can_target_one_action_by_name() {
     unknown.insert("path".into(), "/categories".into());
     let err = hello::app().set("security.rate_limit.rules", vec![Value::Table(unknown)]).build().unwrap_err();
     assert!(err.to_string().contains("tire `path` e `methods`"), "{err}");
+}
+
+#[tokio::test]
+async fn an_action_rate_limit_applies_per_ip_only_to_its_route() {
+    let app = TestApp::new(hello::app());
+    for _ in 0..2 {
+        app.request(get_from("/limitada", "203.0.113.30", None)).await.assert_status(StatusCode::OK);
+    }
+    let res = app.request(get_from("/limitada", "203.0.113.30", None)).await;
+    let res = res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.header("ratelimit-policy"), Some("\"action.test.limited\";q=2;w=60"));
+    assert!(res.text().contains("RORS-SEC-005"), "{}", res.text());
+    // Outro IP tem a própria cota; outra rota segue só a regra global.
+    app.request(get_from("/limitada", "203.0.113.31", None)).await.assert_status(StatusCode::OK);
+    for _ in 0..3 {
+        let res = app.request(get_from("/products", "203.0.113.30", None)).await;
+        assert_ne!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let route = app.app().routes().find("test.limited").map(rors::RouteInfo::from).expect("rota");
+    assert_eq!(route.rate_limit, Some("2/min"));
+
+    // `security.rate_limit.enabled = false` desliga todos os limites, também os das actions.
+    let off = TestApp::new(hello::app().set("security.rate_limit.enabled", false));
+    for _ in 0..3 {
+        off.request(get_from("/limitada", "203.0.113.32", None)).await.assert_status(StatusCode::OK);
+    }
 }
