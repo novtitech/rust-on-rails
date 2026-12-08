@@ -259,6 +259,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
 | Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
 | Paginação por cursor | `.cursor_page(after, tamanho)` → `CursorPage<T>`: `{"items", "limit", "next_cursor"}`, na ordem do `id`, sem total nem `OFFSET` ([ADR 0072](decisoes/0072-paginacao-por-cursor.md)); cursor inválido é `422` (`RORS-DB-026`), e uma consulta com `order` é recusada (`RORS-DB-027`) |
+| Cursor por outra coluna | `.cursor_page_by(products::created_at, Sort::Desc, after, tamanho)` → `CursorPage<T>`, na ordem da coluna e, no empate, do `id` ([ADR 0105](decisoes/0105-cursor-por-outra-coluna.md)); a coluna é de texto, inteiro, `Timestamp`, `Date` ou `Id`, sem `Option`, e o cursor leva o valor dela e o `id` da última linha; cursor inválido é `422` (`RORS-DB-026`), e uma consulta com `order` é recusada (`RORS-DB-036`) |
 | Inclusão em massa | `Record::insert_all(changesets, &db)` → `Vec<Record>` na ordem dada: valida todos antes (erros por posição, `"2.email"`), um `INSERT` por lote de até 1000 linhas e, com o pool, numa transação própria (tudo ou nada) ([ADR 0089](decisoes/0089-insert-all.md)) |
 | Upsert | `Record::upsert(changeset).on_conflict(col ou (a, b)).save(&db)`, com `.update(col ou (a, b))` opcional: `INSERT … ON CONFLICT … DO UPDATE` num só comando, com o changeset validado; `RORS-DB-030` para chave ausente ou fora do changeset ([ADR 0088](decisoes/0088-upsert.md)) |
 | Lotes | `.batches(tamanho)` → `Batches<T>`; `while let Some(lote) = lotes.next(&db).await? { … }` percorre na ordem do `id`, sem `OFFSET`, até `tamanho` linhas por consulta (entre 1 e 1000); ordem e limite da consulta não contam ([ADR 0087](decisoes/0087-lotes.md)) |
@@ -400,7 +401,7 @@ let rows: Vec<CategoryStats> = sql!(
 | Window | `.select((products::name, row_number().over(partition_by(products::category_id).order(products::price.desc()))))` | `ROW_NUMBER() OVER (…)` |
 | Locking | `.for_update()` ou `.skip_locked()` (existe: §4.4, [ADR 0097](decisoes/0097-for-update.md)) | `FOR UPDATE [SKIP LOCKED]` no PostgreSQL; no SQLite, a trava do banco inteiro |
 | Paginação por offset | `.paginate(page, 24)` (existe: §4.4) | `LIMIT/OFFSET` + contagem |
-| Paginação por cursor | `.cursor_page(after, 24)` pelo `id` (existe: §4.4, [ADR 0072](decisoes/0072-paginacao-por-cursor.md)); planejado: por outra coluna, `.cursor_after(products::created_at, cursor, 24)` | keyset pagination (estável para APIs) |
+| Paginação por cursor | `.cursor_page(after, 24)` pelo `id` (existe: §4.4, [ADR 0072](decisoes/0072-paginacao-por-cursor.md)) ou `.cursor_page_by(products::created_at, Sort::Desc, after, 24)` por outra coluna (existe: §4.4, [ADR 0105](decisoes/0105-cursor-por-outra-coluna.md)) | keyset pagination (estável para APIs) |
 | Streaming | `.stream(&db)` → `impl Stream<Item = Result<Product>>` | cursor do servidor, memória constante |
 | Lotes | `.batches(1000)` e `lotes.next(&db)` (existe: §4.4, [ADR 0087](decisoes/0087-lotes.md)) | iteração por chave primária |
 | Insert em massa | `Product::insert_all(forms, &tx)` (existe: §4.4, [ADR 0089](decisoes/0089-insert-all.md)) | `INSERT … VALUES (…),(…)` em lotes pelo limite de parâmetros |
@@ -700,7 +701,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-022` | `db drop` ou `db reset` fora de `development`/`test`, num build de release ou com banco remoto, sem `RORS__DATABASE__ALLOW_DROP=true` |
 | `RORS-DB-023` | `db create` ou `db drop` não conseguiu criar ou apagar o banco (banco em memória, URL sem nome, sem `CREATEDB`, conexões abertas) |
 | `RORS-DB-024` | A função de seeds devolveu erro |
-| `RORS-DB-026` | Cursor de `cursor_page` que não veio de um `next_cursor` (`422` no campo `cursor`) |
+| `RORS-DB-026` | Cursor de `cursor_page` ou `cursor_page_by` que não veio de um `next_cursor` da mesma paginação (`422` no campo `cursor`) |
 | `RORS-DB-027` | `cursor_page` numa consulta com `order` (a ordem do cursor é a do `id`) |
 | `RORS-DB-028` | `update_all` numa consulta sem filtro (use `update_all_rows` para a tabela inteira) |
 | `RORS-DB-029` | `update_all` sem atribuições, com a mesma coluna duas vezes ou atribuindo o `id` |
@@ -710,6 +711,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-033` | lote de uma migration de dados que falhou; só ele foi desfeito, e o `db data` seguinte retoma do mesmo cursor |
 | `RORS-DB-034` | migration de dados que devolveu `DataStep::Next` com um cursor que não cresce |
 | `RORS-DB-035` | migration de dados gerada e ainda não escrita |
+| `RORS-DB-036` | `cursor_page_by` numa consulta com `order` (a ordem é a da coluna do cursor e do `id`) |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:

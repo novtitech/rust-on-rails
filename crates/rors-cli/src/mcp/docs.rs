@@ -148,6 +148,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0102-lint-de-records",
     "decisoes/0103-migrations-de-dados",
     "decisoes/0104-generate-data-migration",
+    "decisoes/0105-cursor-por-outra-coluna",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
