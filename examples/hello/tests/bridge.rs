@@ -194,7 +194,9 @@ async fn built_assets_come_from_the_manifest_and_only_assets_are_served() {
     assert!(!html.contains("@vite/client"));
     let version = data_page(&html)["version"].as_str().expect("versão").to_owned();
     assert_eq!(version.len(), 16);
-    assert!(!res.header("content-security-policy").expect("CSP").contains("5173"));
+    // A origem inteira: o nonce é hexadecimal aleatório e às vezes contém os dígitos `5173`.
+    let csp = res.header("content-security-policy").expect("CSP");
+    assert!(!csp.contains("localhost:5173"), "{csp}");
 
     let asset = app.get("/build/assets/main-abc.js").await.assert_status(StatusCode::OK);
     assert_eq!(asset.text(), "console.log('rors')");
