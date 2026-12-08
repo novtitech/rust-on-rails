@@ -891,6 +891,88 @@ async fn belongs_to_poly_navigates_filters_and_keys_by_the_type_and_id_pair() {
 }
 
 #[tokio::test]
+async fn join_filters_orders_and_projects_columns_of_both_tables() {
+    both("join", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia, caio) = (&people[0], &people[1], &people[2]);
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL"), (caio, "Zig")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+
+        // Filtro nas duas tabelas, ordem pela tabela ligada e projeção com colunas das duas.
+        let rows = Post::query()
+            .filter(posts::title.ne("SQL"))
+            .join(posts::author)
+            .filter(authors::name.contains("Souza"))
+            .order(authors::name.desc())
+            .order(posts::title.asc())
+            .select((posts::title, authors::name))
+            .all(&db)
+            .await
+            .unwrap();
+        let expected = [("Zig", "Caio Souza"), ("Rust", "Ana Souza")];
+        assert_eq!(rows, expected.map(|(t, n)| (t.to_owned(), n.to_owned())));
+
+        // Sem projeção: os pares. A ordem e o limite pedidos antes do join continuam valendo.
+        let pairs = Post::query().order(posts::title.asc()).limit(2).join(posts::author).all(&db).await.unwrap();
+        let pairs: Vec<(&str, &str)> = pairs.iter().map(|(p, a)| (p.title.as_str(), a.name.as_str())).collect();
+        assert_eq!(pairs, [("Axum", "Bia Lima"), ("Rust", "Ana Souza")]);
+
+        let joined = Post::query().join(posts::author).filter(authors::id.eq(ana.id));
+        assert_eq!(joined.clone().count(&db).await.unwrap(), 2);
+        let (post, author) = joined.clone().order(posts::title.desc()).first(&db).await.unwrap().unwrap();
+        assert_eq!((post.title.as_str(), &author), ("SQL", ana));
+        let emails = joined.offset(1).select(authors::email).all(&db).await.unwrap();
+        assert_eq!(emails, ["ana@exemplo.com"]);
+        let sql = format!("{:?}", Post::query().join(posts::author));
+        assert!(sql.contains("INNER JOIN (SELECT"), "{sql}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
+    use rors::record::{OnBase, OnJoined};
+    both("join_self", |db| async move {
+        let root = Node::create(NewNode { name: "raiz".into(), parent_id: None }, &db).await.unwrap();
+        let docs = Node::create(NewNode { name: "docs".into(), parent_id: Some(root.id) }, &db).await.unwrap();
+        Node::create(NewNode { name: "src".into(), parent_id: Some(root.id) }, &db).await.unwrap();
+        Node::create(NewNode { name: "adr".into(), parent_id: Some(docs.id) }, &db).await.unwrap();
+
+        // Com `R == T`, o lado não sai do tipo: a marca vem explícita. A raiz não tem pai e
+        // fica de fora do `INNER JOIN`.
+        let rows = Node::query()
+            .join(nodes::parent)
+            .filter::<OnJoined>(nodes::name.eq("raiz"))
+            .order::<OnBase>(nodes::name.desc())
+            .select::<(OnBase, OnJoined), _>((nodes::name, nodes::name))
+            .all(&db)
+            .await
+            .unwrap();
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(c, p)| (c.as_str(), p.as_str())).collect();
+        assert_eq!(rows, [("src", "raiz"), ("docs", "raiz")]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn join_leaves_out_records_whose_target_was_soft_deleted() {
+    both("join_soft", |db| async move {
+        let kept = Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();
+        let gone = Shelf::create(NewShelf { name: "Poesia".into() }, &db).await.unwrap();
+        for (shelf, title) in [(&kept, "Duna"), (&gone, "Lira"), (&kept, "Solaris")] {
+            Book::create(NewBook { shelf_id: shelf.id, title: title.into() }, &db).await.unwrap();
+        }
+        gone.delete(&db).await.unwrap();
+        let titles = Book::query().join(books::shelf).select((books::title, shelves::name)).all(&db).await.unwrap();
+        let titles: Vec<(&str, &str)> = titles.iter().map(|(t, n)| (t.as_str(), n.as_str())).collect();
+        assert_eq!(titles, [("Duna", "Ficção"), ("Solaris", "Ficção")]);
+        assert_eq!(Book::query().join(books::shelf).count(&db).await.unwrap(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn records_work_inside_transactions() {
     both("tx", |db| async move {
         let mut tx = db.begin().await.unwrap();

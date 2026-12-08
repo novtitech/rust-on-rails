@@ -516,7 +516,7 @@ pub(crate) struct HavingCond {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Direction {
+pub(crate) enum Direction {
     Asc,
     Desc,
 }
@@ -546,6 +546,11 @@ impl<R> Order<R> {
     fn new(column: &'static str, direction: Direction) -> Self {
         Self { column, direction, _record: PhantomData }
     }
+
+    /// A coluna e a direção (para o join, ADR 0155).
+    pub(crate) fn parts(&self) -> (&'static str, Direction) {
+        (self.column, self.direction)
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -561,19 +566,19 @@ pub(crate) fn max_params(dialect: Dialect) -> usize {
     }
 }
 
-struct SqlBuf {
+pub(crate) struct SqlBuf {
     dialect: Dialect,
-    text: String,
-    params: Vec<Param>,
+    pub(crate) text: String,
+    pub(crate) params: Vec<Param>,
     too_deep: bool,
 }
 
 impl SqlBuf {
-    fn new(dialect: Dialect) -> Self {
+    pub(crate) fn new(dialect: Dialect) -> Self {
         Self { dialect, text: String::new(), params: Vec::new(), too_deep: false }
     }
 
-    fn push(&mut self, s: &str) {
+    pub(crate) fn push(&mut self, s: &str) {
         self.text.push_str(s);
     }
 
@@ -695,7 +700,7 @@ impl SqlBuf {
         }
     }
 
-    fn check<R: Record>(&self) -> Result<(), DbError> {
+    pub(crate) fn check<R: Record>(&self) -> Result<(), DbError> {
         if self.too_deep {
             return Err(DbError::TooDeep { table: R::TABLE, max: MAX_DEPTH });
         }
@@ -951,16 +956,32 @@ impl<R: Record> QueryOf<R> {
             }
         }
         out.push(&order_sql(&order));
-        // Números do próprio framework (`u32`/`u64`), não texto externo: seguros no SQL.
-        match (limit, offset) {
-            (Some(limit), Some(offset)) => out.push(&format!(" LIMIT {limit} OFFSET {offset}")),
-            (Some(limit), None) => out.push(&format!(" LIMIT {limit}")),
-            // O SQLite só aceita OFFSET depois de LIMIT; -1 é "sem limite".
-            (None, Some(offset)) if dialect == Dialect::Sqlite => out.push(&format!(" LIMIT -1 OFFSET {offset}")),
-            (None, Some(offset)) => out.push(&format!(" OFFSET {offset}")),
-            (None, None) => {}
-        }
+        out.push(&limit_sql(dialect, limit, offset));
         out
+    }
+
+    /// `SELECT <colunas> FROM <tabela> WHERE <filtros e soft delete>`, sem ordem nem limites,
+    /// no fim de `out`: um lado do join (ADR 0155). A trava, se houver, vai junto.
+    pub(crate) fn write_source(&self, out: &mut SqlBuf) {
+        let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
+        out.push(&format!("SELECT {} FROM {}", columns.join(", "), sql::quote(R::TABLE)));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
+        match (self.lock, out.dialect) {
+            (None, _) | (_, Dialect::Sqlite) => {}
+            (Some(Lock::Wait), Dialect::Postgres) => out.push(" FOR UPDATE"),
+            (Some(Lock::SkipLocked), Dialect::Postgres) => out.push(" FOR UPDATE SKIP LOCKED"),
+        }
+    }
+
+    /// Tira da consulta a ordem e os limites pedidos, que o join passa a aplicar por fora.
+    pub(crate) fn take_order_and_limits(&mut self) -> (Vec<(&'static str, Direction)>, Option<u32>, Option<u64>) {
+        (std::mem::take(&mut self.order), self.limit.take(), self.offset.take())
+    }
+
+    /// Se a consulta trava as linhas lidas (`for_update`).
+    pub(crate) fn locks(&self) -> bool {
+        self.lock.is_some()
     }
 
     /// As linhas com no máximo `per` por valor de `partition`, cada grupo na ordem da consulta
@@ -1773,18 +1794,39 @@ fn order_sql_in(table: Option<&str>, order: &[(&str, Direction)]) -> String {
     let mut out = String::new();
     for (i, (column, direction)) in order.iter().enumerate() {
         out.push_str(if i == 0 { " ORDER BY " } else { ", " });
-        if let Some(table) = table {
-            out.push_str(&sql::quote(table));
-            out.push('.');
-        }
-        out.push_str(&sql::quote(column));
-        out.push_str(match direction {
-            Direction::Asc if *column == "id" => " ASC",
-            Direction::Asc => " ASC NULLS LAST",
-            Direction::Desc => " DESC NULLS FIRST",
-        });
+        out.push_str(&order_term(table, column, *direction));
     }
     out
+}
+
+/// Um critério do `ORDER BY`: a coluna (qualificada por `table` quando há um) e a direção,
+/// com os nulos no fim na ordem crescente e no começo na decrescente, nos dois bancos.
+pub(crate) fn order_term(table: Option<&str>, column: &str, direction: Direction) -> String {
+    let mut out = String::new();
+    if let Some(table) = table {
+        out.push_str(&sql::quote(table));
+        out.push('.');
+    }
+    out.push_str(&sql::quote(column));
+    out.push_str(match direction {
+        Direction::Asc if column == "id" => " ASC",
+        Direction::Asc => " ASC NULLS LAST",
+        Direction::Desc => " DESC NULLS FIRST",
+    });
+    out
+}
+
+/// `LIMIT`/`OFFSET`. São números do próprio framework (`u32`/`u64`), não texto externo:
+/// seguros no SQL.
+pub(crate) fn limit_sql(dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> String {
+    match (limit, offset) {
+        (Some(limit), Some(offset)) => format!(" LIMIT {limit} OFFSET {offset}"),
+        (Some(limit), None) => format!(" LIMIT {limit}"),
+        // O SQLite só aceita OFFSET depois de LIMIT; -1 é "sem limite".
+        (None, Some(offset)) if dialect == Dialect::Sqlite => format!(" LIMIT -1 OFFSET {offset}"),
+        (None, Some(offset)) => format!(" OFFSET {offset}"),
+        (None, None) => String::new(),
+    }
 }
 
 /// Coluna tipada, para o código gerado por `#[derive(Record)]` (fica em `__private`: criar uma

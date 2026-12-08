@@ -36,6 +36,7 @@ mod assoc;
 mod datetime;
 mod exec;
 mod id;
+mod join;
 mod query;
 mod raw;
 pub(crate) mod select;
@@ -53,6 +54,7 @@ pub use assoc::{
 pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
 pub use id::Id;
+pub use join::{JoinColumn, JoinFilter, JoinOrder, JoinProjection, Joined, JoinedSelect, OnBase, OnJoined};
 pub use query::{
     Assign, Batches, CursorKey, CursorPage, Expr, Numeric, Operand, Order, Ordered, Paginated, QueryOf, Sort,
     TypedColumn,
