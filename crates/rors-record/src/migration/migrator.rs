@@ -12,6 +12,10 @@ use crate::error::DbError;
 #[cfg(feature = "postgres")]
 const PG_LOCK_KEY: i64 = 0x0072_6f72_736d_6967; // "rorsmig" em ASCII
 
+/// Intervalo entre tentativas de pegar o lock de migrations no PostgreSQL.
+#[cfg(feature = "postgres")]
+const PG_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// Aplica e desfaz migrations, uma transação por migration.
 ///
 /// Antes de alterar o banco, todo o SQL do lote é gerado e validado: uma definição inválida
@@ -119,12 +123,20 @@ impl Migrator {
             if status.iter().any(|m| m.version == def.version && m.state == MigrationState::Applied) {
                 continue;
             }
-            let statements = sql::up(&def.build(), dialect).map_err(|message| invalid(def, message))?;
-            plan.push((def, statements));
+            let migration = def.build();
+            let statements = sql::up(&migration, dialect).map_err(|message| invalid(def, message))?;
+            plan.push((def, statements, sql::concurrent_cleanup(&migration), migration.concurrent()));
         }
 
         let mut done = Vec::with_capacity(plan.len());
-        for (def, statements) in plan {
+        for (def, statements, cleanup, concurrent) in plan {
+            if let Some(ran) = self.outside_transaction(def, concurrent, &statements, &cleanup, Step::Up).await? {
+                if ran {
+                    tracing::info!(version = def.version, name = def.name, "migration aplicada fora de transação");
+                    done.push(info(def, MigrationState::Applied));
+                }
+                continue;
+            }
             let mut tx = self.begin_locked().await?;
             if is_applied(&mut tx, def.version).await.map_err(|e| failed(def, e))? {
                 continue; // outro processo aplicou enquanto esperávamos o lock
@@ -167,17 +179,25 @@ impl Migrator {
             let Some(def) = self.migrations.iter().find(|d| d.version == target.version) else {
                 continue; // inalcançável: estados sem código já foram rejeitados acima
             };
-            let statements = match sql::down(&def.build(), dialect) {
+            let migration = def.build();
+            let statements = match sql::down(&migration, dialect) {
                 Ok(rendered) => rendered.map_err(|message| invalid(def, message))?,
                 Err(operation) => {
                     return Err(DbError::Irreversible { version: def.version, name: def.name.to_owned(), operation });
                 }
             };
-            plan.push((def, statements));
+            plan.push((def, statements, migration.concurrent()));
         }
 
         let mut done = Vec::with_capacity(plan.len());
-        for (def, statements) in plan {
+        for (def, statements, concurrent) in plan {
+            if let Some(ran) = self.outside_transaction(def, concurrent, &statements, &[], Step::Down).await? {
+                if ran {
+                    tracing::info!(version = def.version, name = def.name, "migration desfeita fora de transação");
+                    done.push(info(def, MigrationState::Pending));
+                }
+                continue;
+            }
             let mut tx = self.begin_locked().await?;
             if !is_applied(&mut tx, def.version).await.map_err(|e| failed(def, e))? {
                 continue; // outro processo já desfez
@@ -191,6 +211,27 @@ impl Migrator {
             done.push(info(def, MigrationState::Pending));
         }
         Ok(done)
+    }
+
+    /// Roda fora de transação a migration com índices concorrentes, no PostgreSQL (ADR 0101).
+    /// `None` quando ela roda numa transação, como as demais; `Some(false)` quando outro
+    /// processo já a aplicou (ou desfez).
+    async fn outside_transaction(
+        &self,
+        def: &MigrationDef,
+        concurrent: bool,
+        statements: &[String],
+        cleanup: &[String],
+        step: Step,
+    ) -> Result<Option<bool>, DbError> {
+        match &self.db.pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(pool) if concurrent => concurrent::run(pool, def, statements, cleanup, step).await.map(Some),
+            _ => {
+                let _ = (def, concurrent, statements, cleanup, step);
+                Ok(None)
+            }
+        }
     }
 
     /// Cria a tabela de controle se ainda não existir.
@@ -224,23 +265,34 @@ impl Migrator {
     }
 
     /// Transação que exclui outros migrators: `BEGIN IMMEDIATE` no SQLite e
-    /// `pg_advisory_xact_lock` no PostgreSQL (liberado no commit ou rollback).
+    /// `pg_try_advisory_xact_lock` no PostgreSQL (liberado no commit ou rollback).
+    ///
+    /// No PostgreSQL, a espera não fica dentro de uma transação aberta: cada tentativa sem o lock
+    /// é desfeita na hora. Um `CREATE INDEX CONCURRENTLY` de outro migrator espera as transações
+    /// abertas terminarem, e esperar o lock dentro de uma seria um deadlock (ADR 0101).
     async fn begin_locked(&self) -> Result<Tx, DbError> {
         let inner = match &self.db.pool {
             #[cfg(feature = "sqlite")]
             Pool::Sqlite(p) => p.begin_with("BEGIN IMMEDIATE").await.map(TxInner::Sqlite),
             #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => match p.begin().await {
-                Ok(mut tx) => sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                    .bind(PG_LOCK_KEY)
-                    .execute(&mut *tx)
-                    .await
-                    .map(|_| TxInner::Postgres(tx)),
-                Err(e) => Err(e),
-            },
+            Pool::Postgres(p) => pg_begin_locked(p).await.map(TxInner::Postgres),
         }
         .map_err(|e| DbError::driver(format!("transação de migration em {}", self.db.masked_url()), e))?;
         Ok(Tx { inner })
+    }
+}
+
+#[cfg(feature = "postgres")]
+async fn pg_begin_locked(pool: &sqlx::PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    loop {
+        let mut tx = pool.begin().await?;
+        let locked: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)").bind(PG_LOCK_KEY).fetch_one(&mut *tx).await?;
+        if locked {
+            return Ok(tx);
+        }
+        tx.rollback().await?;
+        tokio::time::sleep(PG_LOCK_RETRY).await;
     }
 }
 
@@ -301,6 +353,94 @@ async fn unrecord(tx: &mut Tx, version: i64) -> Result<(), sqlx::Error> {
             .execute(&mut **t)
             .await
             .map(drop),
+    }
+}
+
+/// Sentido da migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Up,
+    Down,
+}
+
+/// Migrations fora de transação no PostgreSQL (`CREATE INDEX CONCURRENTLY`, ADR 0101).
+#[cfg(feature = "postgres")]
+mod concurrent {
+    use sqlx::PgConnection;
+
+    use super::{MigrationDef, PG_LOCK_KEY, PG_LOCK_RETRY, Step, failed};
+    use crate::error::DbError;
+
+    /// Com o *advisory lock* de sessão (o mesmo número do de transação, então exclui os outros
+    /// migrators), roda cada instrução sozinha e registra a versão. Se uma instrução falha, roda
+    /// a limpeza (`DROP INDEX CONCURRENTLY IF EXISTS`) antes de devolver o erro.
+    pub(super) async fn run(
+        pool: &sqlx::PgPool,
+        def: &MigrationDef,
+        statements: &[String],
+        cleanup: &[String],
+        step: Step,
+    ) -> Result<bool, DbError> {
+        let mut conn = pool.acquire().await.map_err(|e| failed(def, e))?;
+        // Lock de sessão, fora de transação, pelo mesmo motivo do `begin_locked`.
+        loop {
+            let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+                .bind(PG_LOCK_KEY)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|e| failed(def, e))?;
+            if locked {
+                break;
+            }
+            tokio::time::sleep(PG_LOCK_RETRY).await;
+        }
+        let result = locked(&mut conn, def, statements, cleanup, step).await;
+        let unlocked = sqlx::query("SELECT pg_advisory_unlock($1)").bind(PG_LOCK_KEY).execute(&mut *conn).await;
+        if let Err(error) = unlocked {
+            // A conexão volta ao pool com o lock: fechá-la o libera.
+            tracing::warn!(%error, "não foi possível liberar o lock de migrations; a conexão será fechada");
+            let _closed = conn.detach();
+        }
+        result
+    }
+
+    async fn locked(
+        conn: &mut PgConnection,
+        def: &MigrationDef,
+        statements: &[String],
+        cleanup: &[String],
+        step: Step,
+    ) -> Result<bool, DbError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM \"rors_schema_migrations\" WHERE \"version\" = $1")
+            .bind(def.version)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| failed(def, e))?;
+        if (count > 0) == (step == Step::Up) {
+            return Ok(false); // outro processo já fez
+        }
+        for statement in statements {
+            let sql = sqlx::AssertSqlSafe(statement.clone());
+            if let Err(error) = sqlx::raw_sql(sql).execute(&mut *conn).await {
+                for drop in cleanup {
+                    let sql = sqlx::AssertSqlSafe(drop.clone());
+                    if let Err(cleanup_error) = sqlx::raw_sql(sql).execute(&mut *conn).await {
+                        tracing::warn!(%cleanup_error, statement = %drop, "limpeza do índice concorrente falhou");
+                    }
+                }
+                return Err(failed(def, error));
+            }
+        }
+        let record = match step {
+            Step::Up => sqlx::query("INSERT INTO \"rors_schema_migrations\" (\"version\", \"name\") VALUES ($1, $2)")
+                .bind(def.version)
+                .bind(def.name),
+            Step::Down => {
+                sqlx::query("DELETE FROM \"rors_schema_migrations\" WHERE \"version\" = $1").bind(def.version)
+            }
+        };
+        record.execute(&mut *conn).await.map_err(|e| failed(def, e))?;
+        Ok(true)
     }
 }
 

@@ -131,7 +131,7 @@ pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<Migrati
                     ),
                     "tire a coluna do Record e de todo SQL num deploy e só então a apague".to_owned(),
                 )),
-                Op::AddIndex(index) if !new_tables.contains(index.table.as_str()) => Some((
+                Op::AddIndex(index) if !index.concurrently && !new_tables.contains(index.table.as_str()) => Some((
                     Lint::IndexOnExistingTable,
                     format!(
                         "o índice `{}` em `{}` bloqueia as escritas na tabela enquanto é criado no PostgreSQL{}",
@@ -139,8 +139,8 @@ pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<Migrati
                         index.table,
                         if index.unique { ", e falha se já houver valores repetidos" } else { "" }
                     ),
-                    "numa tabela pequena, aceite com `m.allow(rors::record::Lint::IndexOnExistingTable, \"motivo\")`; numa grande, \
-                     crie-o fora do horário de pico"
+                    "use `m.add_index_concurrently(..)`, que não bloqueia as escritas, numa migration só para ele; numa \
+                     tabela pequena, aceite com `m.allow(rors::record::Lint::IndexOnExistingTable, \"motivo\")`"
                         .to_owned(),
                 )),
                 _ => None,
@@ -225,6 +225,22 @@ mod tests {
         assert!(first.message.contains(".nullable()") && first.fix.contains("RORS-DB-009"));
         assert!(findings.get(2).unwrap().message.contains("falha se já houver valores repetidos"));
         assert!(findings.iter().skip(1).all(|f| f.severity == LintSeverity::Warning));
+    }
+
+    #[test]
+    fn a_concurrent_index_is_not_a_risk_but_must_be_alone() {
+        fn concurrent(m: &mut Migration) {
+            m.add_index_concurrently("products", &["name"]);
+        }
+        fn mixed(m: &mut Migration) {
+            m.add_index_concurrently("products", &["name"]);
+            m.drop_column("products", "stock");
+        }
+        let findings = lint(&[def(1, "create_products", create), def(2, "index_name", concurrent)], Dialect::Postgres);
+        assert!(findings.is_empty(), "{findings:?}");
+        let findings = lint(&[def(1, "create_products", create), def(2, "mixed", mixed)], Dialect::Postgres);
+        assert_eq!(rules(&findings).first().map(|r| r.1), Some("invalid_definition"));
+        assert!(findings.first().unwrap().message.contains("sozinho"));
     }
 
     #[test]

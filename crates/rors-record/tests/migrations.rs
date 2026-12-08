@@ -58,6 +58,10 @@ fn invalid_name(m: &mut Migration) {
     });
 }
 
+fn index_sku(m: &mut Migration) {
+    m.add_unique_index_concurrently("products", &["sku"]);
+}
+
 const fn def(version: i64, name: &'static str, define: fn(&mut Migration)) -> MigrationDef {
     MigrationDef { version, name, file: file!(), define }
 }
@@ -235,6 +239,58 @@ async fn irreversible_migration_blocks_rollback_without_changes() {
         // nada foi desfeito, nem a migration reversível
         assert!(table_exists(&db, "categories").await);
         assert!(migrator.status().await.unwrap().iter().all(|m| m.state == MigrationState::Applied));
+    })
+    .await;
+}
+
+async fn index_exists(db: &Db, index: &str) -> bool {
+    let n: i64 = match db.dialect() {
+        Dialect::Sqlite => sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?")
+            .bind(index)
+            .fetch_one(db.as_sqlite().unwrap())
+            .await
+            .unwrap(),
+        _ => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1")
+                .bind(index)
+                .fetch_one(db.as_postgres().unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    n > 0
+}
+
+async fn run(db: &Db, sql: &str) {
+    match db.dialect() {
+        Dialect::Sqlite => sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(db.as_sqlite().unwrap()).await.map(drop),
+        _ => sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(db.as_postgres().unwrap()).await.map(drop),
+    }
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_concurrent_index_cleans_up_after_failure_and_rolls_back() {
+    both("concurrent_index", |db| async move {
+        let migrations = [BASE[0], BASE[1], BASE[2], def(20261205130000, "index_sku", index_sku)];
+        let migrator = Migrator::with_migrations(db.clone(), migrations).unwrap();
+        Migrator::with_migrations(db.clone(), BASE).unwrap().migrate().await.unwrap();
+        run(&db, "INSERT INTO products (name, sku) VALUES ('a', 'X'), ('b', 'X')").await;
+
+        // valores repetidos: falha, o índice inválido não fica e a migration segue pendente
+        let err = migrator.migrate().await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-007]") && err.contains("index_sku"), "{err}");
+        assert!(!index_exists(&db, "idx_products_sku").await, "sem índice inválido");
+        assert_eq!(states(&migrator.status().await.unwrap()).last(), Some(&(20261205130000, MigrationState::Pending)));
+
+        // corrigidos os dados, aplica, e o rollback apaga o índice
+        run(&db, "UPDATE products SET sku = 'Y' WHERE name = 'b'").await;
+        assert_eq!(migrator.migrate().await.unwrap().len(), 1);
+        assert!(index_exists(&db, "idx_products_sku").await);
+        assert!(migrator.migrate().await.unwrap().is_empty(), "idempotente");
+        assert_eq!(migrator.rollback(1).await.unwrap().len(), 1);
+        assert!(!index_exists(&db, "idx_products_sku").await);
+        assert!(migrator.rollback(0).await.unwrap().is_empty());
     })
     .await;
 }

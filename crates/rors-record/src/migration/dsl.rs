@@ -83,12 +83,47 @@ impl Migration {
         self.push_index(table, columns, true);
     }
 
+    /// Cria um índice `idx_<tabela>_<colunas>` sem bloquear as escritas na tabela: no
+    /// PostgreSQL, `CREATE INDEX CONCURRENTLY`, fora de transação (ADR 0101).
+    ///
+    /// Roda fora de transação, então precisa ficar sozinho na migration (só com outros índices
+    /// concorrentes); senão o `db migrate` recusa a definição (`RORS-DB-009`). Se a criação
+    /// falhar, o índice inválido que sobra é apagado antes do erro. No SQLite, é um índice comum.
+    ///
+    /// ```
+    /// use rors_record::Migration;
+    ///
+    /// fn index_orders_by_customer(m: &mut Migration) {
+    ///     m.add_index_concurrently("orders", &["customer_id"]);
+    /// }
+    /// # index_orders_by_customer(&mut Migration::default());
+    /// ```
+    pub fn add_index_concurrently(&mut self, table: &str, columns: &[&str]) {
+        self.push_index_with(table, columns, false, true);
+    }
+
+    /// Como [`Migration::add_index_concurrently`], com índice único: a criação falha se já
+    /// houver valores repetidos, e o índice inválido é apagado.
+    pub fn add_unique_index_concurrently(&mut self, table: &str, columns: &[&str]) {
+        self.push_index_with(table, columns, true, true);
+    }
+
     fn push_index(&mut self, table: &str, columns: &[&str], unique: bool) {
+        self.push_index_with(table, columns, unique, false);
+    }
+
+    fn push_index_with(&mut self, table: &str, columns: &[&str], unique: bool, concurrently: bool) {
         self.ops.push(Op::AddIndex(Index {
             table: table.to_owned(),
             columns: columns.iter().map(|c| (*c).to_owned()).collect(),
             unique,
+            concurrently,
         }));
+    }
+
+    /// Se a migration tem índices concorrentes, que rodam fora de transação no PostgreSQL.
+    pub(crate) fn concurrent(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::AddIndex(i) | Op::DropIndex(i) if i.concurrently))
     }
 
     /// SQL escrito à mão, com o SQL que o desfaz (`down`). Pode conter várias instruções.
@@ -380,6 +415,8 @@ pub(crate) struct Index {
     pub(crate) table: String,
     pub(crate) columns: Vec<String>,
     pub(crate) unique: bool,
+    /// `CONCURRENTLY` no PostgreSQL (ADR 0101).
+    pub(crate) concurrently: bool,
 }
 
 impl Index {
