@@ -39,7 +39,11 @@ impl Migration {
     pub fn create_table(&mut self, name: &str, define: impl FnOnce(&mut TableBuilder)) {
         let mut table = TableBuilder { columns: Vec::new(), with_id: true };
         define(&mut table);
+        let indexed = indexed(&table.columns);
         self.ops.push(Op::CreateTable { name: name.to_owned(), columns: table.columns, with_id: table.with_id });
+        for column in indexed {
+            self.push_index(name, &[column.as_str()], false);
+        }
     }
 
     /// Adiciona colunas a uma tabela existente (desfeito removendo-as).
@@ -48,8 +52,12 @@ impl Migration {
     pub fn alter_table(&mut self, name: &str, define: impl FnOnce(&mut TableBuilder)) {
         let mut table = TableBuilder { columns: Vec::new(), with_id: false };
         define(&mut table);
+        let indexed = indexed(&table.columns);
         for column in table.columns {
             self.ops.push(Op::AddColumn { table: name.to_owned(), column });
+        }
+        for column in indexed {
+            self.push_index(name, &[column.as_str()], false);
         }
     }
 
@@ -179,6 +187,12 @@ impl Migration {
     }
 }
 
+/// As colunas marcadas com [`Column::index`] que ainda precisam de um índice: uma coluna
+/// `unique` já tem o dela.
+fn indexed(columns: &[Column]) -> Vec<String> {
+    columns.iter().filter(|c| c.index && !c.unique).map(|c| c.name.clone()).collect()
+}
+
 /// Colunas de uma tabela em criação ou alteração.
 #[derive(Debug)]
 pub struct TableBuilder {
@@ -263,6 +277,8 @@ pub struct Column {
     pub(crate) nullable: bool,
     pub(crate) default: Option<DefaultValue>,
     pub(crate) unique: bool,
+    /// Ganha o índice `idx_<tabela>_<coluna>` depois de criada ([`Column::index`]).
+    pub(crate) index: bool,
     pub(crate) references: Option<ForeignKey>,
     /// Máximo de caracteres de uma coluna `string` (`VARCHAR(n)` no PostgreSQL).
     pub(crate) limit: Option<u32>,
@@ -273,7 +289,16 @@ pub(crate) const MAX_STRING_LIMIT: u32 = 10_485_760;
 
 impl Column {
     fn new(name: &str, ty: ColumnType) -> Self {
-        Self { name: name.to_owned(), ty, nullable: false, default: None, unique: false, references: None, limit: None }
+        Self {
+            name: name.to_owned(),
+            ty,
+            nullable: false,
+            default: None,
+            unique: false,
+            index: false,
+            references: None,
+            limit: None,
+        }
     }
 
     /// Máximo de caracteres de uma coluna `string`: `VARCHAR(chars)` no PostgreSQL (o padrão é
@@ -312,6 +337,30 @@ impl Column {
     /// Valores únicos na tabela.
     pub fn unique(&mut self) -> &mut Self {
         self.unique = true;
+        self
+    }
+
+    /// Cria o índice `idx_<tabela>_<coluna>` logo depois da coluna, como um
+    /// [`Migration::add_index`] na mesma migration: o rollback o apaga antes da coluna ou da
+    /// tabela. Numa coluna `unique`, não faz nada (ela já tem índice).
+    ///
+    /// Use em chaves estrangeiras e colunas filtradas com frequência; para índices de várias
+    /// colunas, use o `add_index`. Numa tabela que já existe (`alter_table`), o `rors db lint`
+    /// aponta o risco de bloquear as escritas, como no `add_index`.
+    ///
+    /// ```
+    /// use rors_record::Migration;
+    ///
+    /// fn create_posts(m: &mut Migration) {
+    ///     m.create_table("posts", |t| {
+    ///         t.references("author_id", "authors").index();
+    ///         t.string("title");
+    ///     });
+    /// }
+    /// # create_posts(&mut Migration::default());
+    /// ```
+    pub fn index(&mut self) -> &mut Self {
+        self.index = true;
         self
     }
 

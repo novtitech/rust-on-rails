@@ -331,6 +331,46 @@ async fn a_concurrent_index_cleans_up_after_failure_and_rolls_back() {
     .await;
 }
 
+fn create_reviews(m: &mut Migration) {
+    m.create_table("reviews", |t| {
+        t.references("product_id", "products").index();
+        t.string("code").unique().index();
+        t.integer("stars");
+    });
+}
+
+fn add_review_author(m: &mut Migration) {
+    m.alter_table("reviews", |t| {
+        t.string("author").nullable().index();
+    });
+}
+
+#[tokio::test]
+async fn a_column_index_is_created_with_the_column_and_dropped_before_it_on_rollback() {
+    both("column_index", |db| async move {
+        let migrations = [
+            def(20261205100000, "create_categories", create_categories),
+            def(20261205110000, "create_products", create_products),
+            def(20261205130000, "create_reviews", create_reviews),
+            def(20261205140000, "add_review_author", add_review_author),
+        ];
+        let migrator = Migrator::with_migrations(db.clone(), migrations).unwrap();
+        migrator.migrate().await.unwrap();
+        assert!(index_exists(&db, "idx_reviews_product_id").await);
+        assert!(index_exists(&db, "idx_reviews_author").await);
+        assert!(!index_exists(&db, "idx_reviews_code").await, "a coluna `unique` já tem o próprio índice");
+
+        // O SQLite não apaga uma coluna com índice: o rollback apaga o índice antes.
+        migrator.rollback(1).await.unwrap();
+        assert!(!index_exists(&db, "idx_reviews_author").await);
+        assert_eq!(columns(&db, "reviews").await, ["id", "product_id", "code", "stars"]);
+        migrator.rollback(1).await.unwrap();
+        assert!(!table_exists(&db, "reviews").await);
+        assert!(!index_exists(&db, "idx_reviews_product_id").await);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn failing_migration_is_rolled_back_and_not_recorded() {
     both("failing", |db| async move {
