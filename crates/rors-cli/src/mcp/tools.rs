@@ -481,6 +481,22 @@ pub(crate) const TOOLS: &[Tool] = &[
         schema: || json!({ "type": "object", "properties": {}, "additionalProperties": false }),
     },
     Tool {
+        name: "fix",
+        title: "Aplicar correções automáticas",
+        description: "Aplica as correções que a ferramenta marca como seguras para máquina: `cargo fmt --all` e as sugestões `MachineApplicable` do clippy (`cargo clippy --fix`; exige git, para que o diff possa ser revisado). Devolve o resultado de cada correção e os `.rs` alterados; `protected` lista os alterados em zona protegida (`[ai.protected]`), que precisam de aprovação humana. `only` roda só `fmt` ou só `clippy`. Exige o perfil `develop`; compila código do projeto.",
+        read_only: false,
+        runs_code: true,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "only": { "type": "string", "enum": ["fmt", "clippy"], "description": "Só esta correção" }
+                },
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
         name: "memory_propose",
         title: "Propor memória",
         description: "Cria uma memória (convenção ou armadilha) como arquivo novo em .rors/ai/memory/. Ela só entra na busca depois de revisada no PR (commit). Exige o perfil `develop`; `refs` (arquivos ou `arquivo#símbolo`) precisam existir e não podem citar arquivos ocultos, chaves ou credenciais.",
@@ -565,6 +581,7 @@ pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
         }
         "impact" => impact_tool(env.root()?, &args),
         "check" => check_tool(env.root()?, args.required_str("kind")?),
+        "fix" => fix_tool(env, args.optional_str("only")?),
         "lint" => {
             let report = crate::lint::collect(env.root()?).map_err(|e| ToolError::args(e.to_string()))?;
             Ok(serde_json::to_value(report).map_err(anyhow::Error::from)?)
@@ -1053,6 +1070,33 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
     }))
 }
 
+/// `fix`: as correções automáticas, com os alterados em zona protegida à parte.
+fn fix_tool(env: &Env, only: Option<&str>) -> ToolResult {
+    env.require(Profile::Develop, "`fix`")?;
+    let root = env.root()?;
+    let steps = match only {
+        None => crate::fix::Step::ALL.to_vec(),
+        Some(name) => vec![
+            crate::fix::Step::parse(name)
+                .ok_or_else(|| ToolError::args(format!("`only` desconhecido `{name}`; use fmt ou clippy")))?,
+        ],
+    };
+    let report = crate::fix::collect(root, &steps)?;
+    // Avisos da seção já saem no `rors verify`; aqui só importam as regras válidas.
+    let mut ignored = Vec::new();
+    let protected: Vec<&String> = match crate::protected::config(root, &mut ignored) {
+        Some(config) => {
+            report.changed.iter().filter(|p| config.paths.iter().any(|g| crate::protected::glob_match(g, p))).collect()
+        }
+        None => Vec::new(),
+    };
+    let mut value = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
+    if let Some(map) = value.as_object_mut() {
+        map.insert("protected".to_owned(), json!(protected));
+    }
+    Ok(value)
+}
+
 /// `generate` com `apply: true` não grava em zona protegida (`[ai.protected]`, docs/14 §14.7):
 /// o agente propõe pela simulação e uma pessoa aplica e aprova.
 fn refuse_protected(root: &Path, preview: &[(String, String)]) -> Result<(), ToolError> {
@@ -1298,6 +1342,7 @@ mod tests {
             "verify",
             "test_run",
             "lint",
+            "fix",
             "jobs_status",
             "routes_list",
             "db_status",
@@ -1369,6 +1414,30 @@ mod tests {
         let err = call(&e, "generate", &json!({ "kind": "migration", "name": "CreateX", "apply": true })).unwrap_err();
         assert_eq!(err.code, "RORS-AI-002");
         assert!(err.message.contains("develop"));
+    }
+
+    #[test]
+    fn fix_needs_develop_and_flags_protected_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"fixmcp\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "mod policies;\nfn main(){policies::ok();}\n").unwrap();
+        std::fs::write(dir.path().join("src/policies.rs"), "pub fn ok(){}\n").unwrap();
+        std::fs::write(dir.path().join("rors.toml"), "[ai.protected]\npaths = [\"**/policies.rs\"]\n").unwrap();
+
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        assert_eq!(call(&read, "fix", &json!({})).unwrap_err().code, "RORS-AI-002");
+        let dev = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Develop, client: String::new() };
+        assert_eq!(call(&dev, "fix", &json!({ "only": "prettier" })).unwrap_err().code, "RORS-AI-008");
+
+        let out = call(&dev, "fix", &json!({ "only": "fmt" })).unwrap();
+        assert_eq!(out["status"], "ok", "{out}");
+        assert_eq!(out["changed"], json!(["src/main.rs", "src/policies.rs"]));
+        assert_eq!(out["protected"], json!(["src/policies.rs"]));
     }
 
     #[test]

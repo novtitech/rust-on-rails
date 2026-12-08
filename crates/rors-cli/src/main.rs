@@ -9,6 +9,7 @@ mod data;
 mod deploy;
 mod devserver;
 mod firewall;
+mod fix;
 mod generate;
 mod i18n_check;
 mod impact;
@@ -83,6 +84,15 @@ enum Cmd {
     },
     /// Clippy e regras do RoRs (fronteiras entre fatias) como diagnósticos com arquivo e linha
     Lint {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Aplica as correções automáticas (rustfmt e sugestões do clippy marcadas como seguras) e lista os arquivos alterados
+    Fix {
+        /// Só uma correção: `fmt` ou `clippy`
+        #[arg(long)]
+        only: Option<String>,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
@@ -675,6 +685,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run_with(&root, &args, false, worker.env())
         }
         Cmd::Lint { json } => lint::run(&project_root()?, json),
+        Cmd::Fix { only, json } => fix::run(&project_root()?, only.as_deref(), json),
         Cmd::Impact { files, diff, json } => {
             let source = if files.is_empty() {
                 impact::Source::Diff(diff.unwrap_or_else(|| "HEAD".to_owned()))
