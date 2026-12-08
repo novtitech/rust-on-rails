@@ -1838,6 +1838,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "ai.memory.stale_check",
+        description: "Confere, na etapa `memory` do `rors verify`, se as `refs` das memórias ainda existem (`RORS-AI-012`). `false` deixa na etapa só as memórias inválidas; o `rors ai memory check` e a busca continuam marcando e escondendo as obsoletas. Lida só do `rors.toml`; valor que não é booleano usa o padrão com aviso `RORS-AI-003`. Padrão `true`.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "ai.adapters",
         description: "Ferramentas de IA para as quais o `rors ai sync` instala adaptadores: `agents-md` e `claude` estão sempre ativos; `copilot` grava `.github/copilot-instructions.md` e `cursor` grava `.cursor/rules/rors.mdc`, ambos apontando para o `AGENTS.md`. Lida só do `rors.toml`; nome desconhecido gera aviso `RORS-AI-003`. Padrão: nenhum adaptador extra.",
         kind: "array de string",

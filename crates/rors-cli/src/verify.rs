@@ -225,29 +225,40 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
     }
     steps.push(step);
 
-    // Memória do projeto: obsoleta ou inválida é aviso, não bloqueia (docs/14 §14.7).
-    let memory = crate::memory::check(root);
-    let stale = memory.memories.iter().filter(|m| m.status != "ok").count();
-    let warned = stale > 0 || !memory.invalid.is_empty();
-    let reason = warned.then(|| {
-        format!("{stale} memória(s) obsoleta(s) e {} inválida(s); rode `rors ai memory check`", memory.invalid.len())
-    });
+    let step = memory_step(root);
     if !json {
-        match &reason {
-            Some(r) => println!("  ▸ {:<10}⚠ {r}", "memory"),
-            None => println!("  ▸ {:<10}✔", "memory"),
-        }
+        print_step(&step);
     }
-    steps.push(Step {
-        name: "memory",
-        status: if warned { "warning" } else { "passed" },
-        seconds: 0.0,
-        reason,
-        output: None,
-    });
+    steps.push(step);
 
     let status = if failed { "failed" } else { "passed" };
     Ok(Report { tool: "verify", status, steps })
+}
+
+/// Memória do projeto: obsoleta ou inválida é aviso, não bloqueia (docs/14 §14.8). Com
+/// `ai.memory.stale_check = false`, só as inválidas contam.
+fn memory_step(root: &Path) -> Step {
+    let mut warnings = Vec::new();
+    let stale_check = crate::memory::stale_check(root, &mut warnings);
+    let memory = crate::memory::check(root);
+    let stale = if stale_check { memory.memories.iter().filter(|m| m.status != "ok").count() } else { 0 };
+    let mut reasons = warnings;
+    if stale > 0 || !memory.invalid.is_empty() {
+        let invalid = memory.invalid.len();
+        reasons.push(if stale_check {
+            format!("{stale} memória(s) obsoleta(s) e {invalid} inválida(s); rode `rors ai memory check`")
+        } else {
+            format!("{invalid} memória(s) inválida(s); rode `rors ai memory check`")
+        });
+    }
+    let warned = !reasons.is_empty();
+    Step {
+        name: "memory",
+        status: if warned { "warning" } else { "passed" },
+        seconds: 0.0,
+        reason: warned.then(|| reasons.join("; ")),
+        output: None,
+    }
 }
 
 /// A etapa `test` só com os testes afetados desde `reference` (ADR 0110). Sem nenhum afetado,
@@ -710,6 +721,25 @@ fn typecheck(web: &Path, ci: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_step_skips_staleness_when_stale_check_is_false() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".rors/ai/memory/gotchas")).unwrap();
+        std::fs::write(
+            root.join(".rors/ai/memory/gotchas/gotcha-0001-sumiu.md"),
+            "---\nid: gotcha-0001\ntype: gotcha\nscope: project\nrefs: [\"src/sumiu.rs\"]\n---\n# Sumiu\n\nO arquivo citado não existe mais.\n",
+        )
+        .unwrap();
+        let step = memory_step(root);
+        assert_eq!(step.status, "warning");
+        assert!(step.reason.as_deref().unwrap_or_default().contains("1 memória(s) obsoleta(s)"), "{step:?}");
+
+        std::fs::write(root.join("rors.toml"), "[ai.memory]\nstale_check = false\n").unwrap();
+        let step = memory_step(root);
+        assert_eq!((step.status, step.reason.as_deref()), ("passed", None));
+    }
 
     #[test]
     fn impact_limits_the_test_step_to_what_changed_since_the_reference() {

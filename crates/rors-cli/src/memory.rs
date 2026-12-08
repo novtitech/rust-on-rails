@@ -439,6 +439,24 @@ pub(crate) struct Report {
     pub(crate) invalid: Vec<Issue>,
 }
 
+/// `ai.memory.stale_check` do `rors.toml` (só dele, como as demais chaves de `[ai]`): `false` tira a
+/// obsolescência da etapa `memory` do `rors verify`. Padrão `true`; valor que não é booleano vale
+/// `true`, com aviso `RORS-AI-003`.
+pub(crate) fn stale_check(root: &Path, warnings: &mut Vec<String>) -> bool {
+    // `rors.toml` inválido ou ausente: vale o padrão (a etapa `config` do verify aponta o erro).
+    let table = std::fs::read_to_string(root.join("rors.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok());
+    let value =
+        table.as_ref().and_then(|t| t.get("ai")).and_then(|v| v.get("memory")).and_then(|v| v.get("stale_check"));
+    match value {
+        None => true,
+        Some(v) => v.as_bool().unwrap_or_else(|| {
+            warnings
+                .push(format!("[RORS-AI-003] `ai.memory.stale_check = {v}` inválido; use true ou false. Usando true"));
+            true
+        }),
+    }
+}
+
 /// `rors ai memory check`: obsolescência (`RORS-AI-012`) e validade (`RORS-AI-013`).
 pub(crate) fn check(root: &Path) -> Report {
     let (memories, invalid) = load(root);
@@ -1046,5 +1064,18 @@ mod tests {
         let hits = search(dir.path(), "centavos", None, 5, Include::default());
         assert!(hits.iter().all(|h| h.memory.path != rel), "{hits:?}");
         assert!(search(dir.path(), "centavos", None, 5, all).iter().any(|h| h.memory.path == rel && !h.reviewed));
+    }
+
+    #[test]
+    fn stale_check_comes_from_rors_toml_and_defaults_to_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut warnings = Vec::new();
+        assert!(stale_check(dir.path(), &mut warnings));
+        std::fs::write(dir.path().join("rors.toml"), "[ai.memory]\nstale_check = false\n").unwrap();
+        assert!(!stale_check(dir.path(), &mut warnings));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        std::fs::write(dir.path().join("rors.toml"), "[ai.memory]\nstale_check = \"não\"\n").unwrap();
+        assert!(stale_check(dir.path(), &mut warnings));
+        assert!(warnings[0].contains("RORS-AI-003"), "{warnings:?}");
     }
 }
