@@ -12,7 +12,6 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Type};
 /// Atributos de `#[record(...)]` previstos para marcos seguintes: erro claro em vez de
 /// serem ignorados (a macro não mente sobre o que faz).
 const PLANNED: &[(&str, &str)] = &[
-    ("many_to_many", "`many_to_many` ainda não está disponível"),
     ("belongs_to_poly", "associações polimórficas ainda não estão disponíveis"),
     ("audited", "auditoria ainda não está disponível"),
     ("database", "múltiplos bancos ainda não estão disponíveis"),
@@ -93,14 +92,12 @@ const RESERVED_METHODS: &[&str] = &[
     "into_parts",
 ];
 
-/// Opções de associação previstas para marcos seguintes (docs/04 §4.7).
-const PLANNED_ASSOC_OPTIONS: &[&str] = &["join_table"];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AssocKind {
     BelongsTo,
     HasMany,
     HasOne,
+    ManyToMany,
 }
 
 impl AssocKind {
@@ -109,6 +106,7 @@ impl AssocKind {
             Self::BelongsTo => "belongs_to",
             Self::HasMany => "has_many",
             Self::HasOne => "has_one",
+            Self::ManyToMany => "many_to_many",
         }
     }
 }
@@ -122,6 +120,9 @@ struct Assoc {
     fk_span: Span,
     /// `through = J` (só `has_many`): o Record de junção e a chave nele que aponta para o alvo.
     through: Option<Through>,
+    /// `join_table = ".."` (só `many_to_many`): a tabela de junção e a chave nela que aponta
+    /// para o alvo.
+    join: Option<(String, String)>,
     /// `scope = "fn"` (só `has_many`/`has_one`): função `fn(QueryOf<Alvo>) -> QueryOf<Alvo>` do alvo.
     scope: Option<(Ident, Span)>,
     /// `order = "coluna [asc|desc], .."` (só `has_many`/`has_one`).
@@ -194,6 +195,7 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
         ));
     }
     let (mut name, mut fk, mut target_fk): (Option<LitStr>, Option<LitStr>, Option<LitStr>) = (None, None, None);
+    let mut join_table: Option<LitStr> = None;
     let mut through: Option<Path> = None;
     let (mut scope, mut order): (Option<LitStr>, Option<LitStr>) = (None, None);
     while !content.is_empty() {
@@ -208,9 +210,6 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
                 key.span(),
                 "a opcionalidade vem do tipo da chave: declare o campo como `Option<Id<...>>`",
             ));
-        }
-        if PLANNED_ASSOC_OPTIONS.contains(&option.as_str()) {
-            return Err(syn::Error::new(key.span(), format!("a opção `{option}` ainda não está disponível")));
         }
         content.parse::<syn::Token![=]>()?;
         if option == "through" {
@@ -237,7 +236,14 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
             "name" => name = Some(value),
             "fk" => fk = Some(value),
             "target_fk" => target_fk = Some(value),
-            "scope" | "order" if kind == AssocKind::BelongsTo => {
+            "join_table" if kind == AssocKind::ManyToMany => join_table = Some(value),
+            "join_table" => {
+                return Err(syn::Error::new(
+                    key.span(),
+                    "`join_table` só vale em `many_to_many(..)`; com um Record de junção, use `has_many(.., through = Juncao)`",
+                ));
+            }
+            "scope" | "order" if matches!(kind, AssocKind::BelongsTo | AssocKind::ManyToMany) => {
                 return Err(syn::Error::new(
                     key.span(),
                     format!("`{option}` só vale em `has_many(..)` e `has_one(..)`"),
@@ -250,7 +256,7 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
                 return Err(syn::Error::new(
                     key.span(),
                     format!(
-                        "opção desconhecida `{other}` em `{}(...)`; use `name = \"...\"`, `fk = \"...\"` e, em `has_many`, `through = Juncao` com `target_fk = \"...\"`",
+                        "opção desconhecida `{other}` em `{}(...)`; use `name = \"...\"`, `fk = \"...\"`, em `has_many`, `through = Juncao` com `target_fk = \"...\"` e, em `many_to_many`, `join_table = \"...\"` com `target_fk = \"...\"`",
                         kind.label()
                     ),
                 ));
@@ -262,7 +268,7 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
     let target_span = target.span();
     let (name, name_span) = match name {
         Some(lit) => (lit.value(), lit.span()),
-        None if kind == AssocKind::HasMany => (plural(&type_name), target_span),
+        None if matches!(kind, AssocKind::HasMany | AssocKind::ManyToMany) => (plural(&type_name), target_span),
         None => (type_name, target_span),
     };
     check_sql_name(&name, name_span, "nome de associação")?;
@@ -272,9 +278,35 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
         None => (format!("{}_id", snake_case(&record.unraw().to_string())), target_span),
     };
     check_sql_name(&fk, fk_span, "nome de chave estrangeira")?;
+    let join = if kind == AssocKind::ManyToMany {
+        let Some(table) = join_table else {
+            return Err(syn::Error::new(
+                target_span,
+                "`many_to_many` exige a tabela de junção: `many_to_many(Alvo, join_table = \"...\")`",
+            ));
+        };
+        check_sql_name(&table.value(), table.span(), "nome de tabela")?;
+        let (target_fk, target_fk_span) = match target_fk.take() {
+            Some(lit) => (lit.value(), lit.span()),
+            None => (target_key.clone(), target_span),
+        };
+        check_sql_name(&target_fk, target_fk_span, "nome de chave estrangeira")?;
+        if target_fk == fk {
+            return Err(syn::Error::new(
+                target_fk_span,
+                format!("`fk` e `target_fk` são a mesma coluna (`{fk}`): indique as duas chaves da junção"),
+            ));
+        }
+        Some((table.value(), target_fk))
+    } else {
+        None
+    };
     let through = match (through, target_fk) {
         (None, Some(lit)) => {
-            return Err(syn::Error::new(lit.span(), "`target_fk` só vale com `through = Juncao`"));
+            return Err(syn::Error::new(
+                lit.span(),
+                "`target_fk` só vale com `through = Juncao` ou em `many_to_many(..)`",
+            ));
         }
         (None, None) => None,
         (Some(join), target_fk) => {
@@ -309,7 +341,7 @@ fn parse_assoc(meta: &syn::meta::ParseNestedMeta<'_>, kind: AssocKind, record: &
         Some(lit) => parse_order(&lit)?,
         None => Vec::new(),
     };
-    Ok(Assoc { kind, target, name, name_span, fk, fk_span, through, scope, order })
+    Ok(Assoc { kind, target, name, name_span, fk, fk_span, through, join, scope, order })
 }
 
 /// `order = "created_at desc, id"`: colunas do alvo, cada uma com `asc` (padrão) ou `desc`.
@@ -410,6 +442,35 @@ fn expand_assoc(
                     ::rors::record::DbError,
                 > {
                     ::rors::__private::record::parent::<#target, #key_ty>(self.#key_ident, exec).await
+                }
+            };
+            Ok((descriptor, method))
+        }
+        AssocKind::ManyToMany => {
+            let (table, target_fk) = assoc
+                .join
+                .as_ref()
+                .ok_or_else(|| syn::Error::new(span, "`many_to_many` sem `join_table` (invariante da macro)"))?;
+            let doc = format!(
+                "Associação `many_to_many`: a tabela `{table}` liga este Record (`{fk}`) ao alvo (`{target_fk}`)."
+            );
+            let descriptor = quote_spanned! {span=>
+                #[doc = #doc]
+                pub const #name: ::rors::record::ManyToMany<super::#record, #target> =
+                    ::rors::__private::record::many_to_many::<super::#record, #target>(
+                        #name_str,
+                        #table,
+                        #fk,
+                        #target_fk
+                    );
+            };
+            let doc = format!(
+                "Consulta dos alvos ligados a este Record pela tabela `{table}`, cada um uma vez, na ordem de `id`."
+            );
+            let method = quote_spanned! {span=>
+                #[doc = #doc]
+                pub fn #name(&self) -> ::rors::record::QueryOf<#target> {
+                    ::rors::__private::record::linked(#module::#name, ::rors::record::Record::id(self))
                 }
             };
             Ok((descriptor, method))
@@ -599,6 +660,7 @@ fn registry_entry(
     });
     let associations = assocs.iter().map(|a| {
         // `has_many(.., through = J)`: a chave é a de `J` que aponta para este Record.
+        // `many_to_many`: a chave é a da tabela de junção que aponta para este Record.
         let kind = if a.through.is_some() { "has_many_through" } else { a.kind.label() };
         let target = a.target.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         let (assoc_name, fk) = (&a.name, &a.fk);
@@ -647,10 +709,11 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     columns_name = Some(meta.value()?.parse()?);
                     Ok(())
                 }
-                "belongs_to" | "has_many" | "has_one" => {
+                "belongs_to" | "has_many" | "has_one" | "many_to_many" => {
                     let kind = match key.as_str() {
                         "belongs_to" => AssocKind::BelongsTo,
                         "has_many" => AssocKind::HasMany,
+                        "many_to_many" => AssocKind::ManyToMany,
                         _ => AssocKind::HasOne,
                     };
                     assocs.push(parse_assoc(&meta, kind, &input.ident)?);
@@ -660,7 +723,8 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
                         "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
-                         `soft_delete`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)` e `has_one(...)`"
+                         `soft_delete`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)` e \
+                         `many_to_many(...)`"
                     ))),
                 },
             }
@@ -1246,13 +1310,25 @@ mod tests {
     }
 
     #[test]
+    fn many_to_many_generates_the_descriptor_navigation_and_registry_entry() {
+        let src =
+            "#[record(table = \"posts\", many_to_many(Tag, join_table = \"post_tags\"))] struct Post { id: PostId }";
+        let out = expand_record(&syn::parse_str(src).unwrap()).unwrap().to_string();
+        let descriptor =
+            "many_to_many :: < super :: Post , Tag > (\"tags\" , \"post_tags\" , \"post_id\" , \"tag_id\")";
+        assert!(out.contains(descriptor), "{out}");
+        assert!(out.contains("pub fn tags (& self) -> :: rors :: record :: QueryOf < Tag >"), "{out}");
+        assert!(out.contains("(\"many_to_many\" , \"tags\" , \"Tag\" , \"post_id\")"), "{out}");
+    }
+
+    #[test]
     fn planned_and_unknown_attributes_are_errors() {
-        assert!(record_err("#[record(table = \"p\", many_to_many(C))] struct P { id: PId }").contains("planejado"));
+        assert!(record_err("#[record(table = \"p\", belongs_to_poly(C))] struct P { id: PId }").contains("planejado"));
         let e = record_err("#[record(table = \"p\", soft_delete)] struct P { id: PId }");
         assert!(e.contains("exige o campo `deleted_at"), "{e}");
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
             "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `columns = \"...\"`, \
-             `belongs_to(...)`, `has_many(...)` e `has_one(...)`"
+             `belongs_to(...)`, `has_many(...)`, `has_one(...)` e `many_to_many(...)`"
         ));
         let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");
         assert!(e.contains("não se aplica a campos"), "{e}");
@@ -1330,7 +1406,23 @@ mod tests {
         let e = record_err("#[record(table = \"p\", belongs_to(B, optional))] struct P { id: PId, b_id: BId }");
         assert!(e.contains("`Option<Id<...>>`"), "{e}");
         let e = record_err("#[record(table = \"p\", has_many(T, join_table = \"x\"))] struct P { id: PId }");
-        assert!(e.contains("a opção `join_table` ainda não está disponível"), "{e}");
+        assert!(e.contains("`join_table` só vale em `many_to_many(..)`"), "{e}");
+        let e = record_err("#[record(table = \"p\", many_to_many(T))] struct P { id: PId }");
+        assert!(e.contains("exige a tabela de junção"), "{e}");
+        let e = record_err("#[record(table = \"p\", many_to_many(T, join_table = \"P T\"))] struct P { id: PId }");
+        assert!(e.contains("nome de tabela `P T` inválido"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", many_to_many(T, join_table = \"pt\", fk = \"x_id\", target_fk = \"x_id\"))] struct P { id: PId }",
+        );
+        assert!(e.contains("são a mesma coluna"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", many_to_many(T, join_table = \"pt\", order = \"id\"))] struct P { id: PId }",
+        );
+        assert!(e.contains("só vale em `has_many(..)` e `has_one(..)`"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", many_to_many(T, join_table = \"pt\", through = PT))] struct P { id: PId }",
+        );
+        assert!(e.contains("`through` só vale em `has_many(..)`"), "{e}");
         let e = record_err("#[record(table = \"p\", belongs_to(T, order = \"id\"))] struct P { id: PId, t_id: TId }");
         assert!(e.contains("`order` só vale em `has_many(..)` e `has_one(..)`"), "{e}");
         for bad in ["", "created_at sideways", "a desc desc", "Bad"] {

@@ -661,8 +661,8 @@ impl RecordColumn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct RecordAssociation {
-    /// `belongs_to`, `has_many`, `has_one` ou `has_many_through` (com `foreign_key` no Record de
-    /// junção).
+    /// `belongs_to`, `has_many`, `has_one`, `has_many_through` (com `foreign_key` no Record de
+    /// junção) ou `many_to_many` (com `foreign_key` na tabela de junção).
     pub kind: String,
     pub name: String,
     /// Record do outro lado.

@@ -47,8 +47,8 @@ mod value;
 use rors_core::{ErrorClass, FieldErrors};
 
 pub use assoc::{
-    BelongsTo, Filtered, HasMany, HasManyThrough, HasOne, JoinLoad, JoinQuery, JoinWithQuery, LimitPer, Load, Nest,
-    References, Then, With, WithQuery,
+    BelongsTo, Filtered, HasMany, HasManyThrough, HasOne, JoinLoad, JoinQuery, JoinWithQuery, LimitPer, Load,
+    ManyToMany, Nest, References, Then, With, WithQuery,
 };
 pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
@@ -143,7 +143,9 @@ pub mod ops {
         }
     }
 
-    pub use super::assoc::{Refine, belongs_to, child, children, has_many, has_many_through, has_one, parent, through};
+    pub use super::assoc::{
+        Refine, belongs_to, child, children, has_many, has_many_through, has_one, linked, many_to_many, parent, through,
+    };
     pub use super::query::{column, find_by, query};
     pub use super::upsert::upsert;
 

@@ -298,7 +298,11 @@ pub struct NewBook {
 
 /// Soft delete numa junção: `readers` ↔ `books` por `loans`.
 #[derive(Record, Debug, Clone, PartialEq)]
-#[record(table = "readers", has_many(Book, through = Loan))]
+#[record(
+    table = "readers",
+    has_many(Book, through = Loan),
+    many_to_many(Book, name = "wishlist", join_table = "wishes")
+)]
 pub struct Reader {
     pub id: ReaderId,
     pub name: String,
@@ -385,6 +389,11 @@ fn schema(m: &mut Migration) {
         t.references("book_id", "books");
         t.timestamp("deleted_at").nullable();
     });
+    m.create_table("wishes", |t| {
+        t.references("reader_id", "readers");
+        t.references("book_id", "books");
+    });
+    m.add_unique_index("wishes", &["reader_id", "book_id"]);
 }
 
 const SCHEMA: MigrationDef = MigrationDef { version: 20261205100000, name: "schema", file: file!(), define: schema };
@@ -762,6 +771,55 @@ async fn soft_delete_applies_to_the_join_and_the_target_of_has_many_through() {
         loans[0].clone().delete(&db).await.unwrap();
         loans[2].clone().delete(&db).await.unwrap();
         assert_eq!(Reader::query().filter(readers::books.exists()).count(&db).await.unwrap(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn many_to_many_links_navigates_filters_and_loads_by_a_join_table() {
+    both("many_to_many", |db| async move {
+        let shelf = Shelf::create(NewShelf { name: "Geral".into() }, &db).await.unwrap();
+        let book = |title: &str| NewBook { shelf_id: shelf.id, title: title.into() };
+        let a = Book::create(book("A"), &db).await.unwrap();
+        let b = Book::create(book("B"), &db).await.unwrap();
+        let rui = Reader::create(NewReader { name: "Rui".into() }, &db).await.unwrap();
+        let eva = Reader::create(NewReader { name: "Eva".into() }, &db).await.unwrap();
+
+        // Ligar: `false` quando já estavam ligados; alvo inexistente é 409 pela FK.
+        assert!(readers::wishlist.link(rui.id, b.id, &db).await.unwrap());
+        assert!(readers::wishlist.link(rui.id, a.id, &db).await.unwrap());
+        assert!(!readers::wishlist.link(rui.id, a.id, &db).await.unwrap());
+        let err = readers::wishlist.link(rui.id, Id::new(9_999), &db).await.unwrap_err();
+        assert!(matches!(err, DbError::Conflict { .. }) && err.to_string().contains("RORS-DB-014"), "{err}");
+
+        // Navegação na ordem de `id`, cada alvo uma vez.
+        assert_eq!(rui.wishlist().all(&db).await.unwrap(), [a.clone(), b.clone()]);
+        assert!(eva.wishlist().all(&db).await.unwrap().is_empty());
+
+        // Filtros.
+        let with_b = Reader::query().filter(readers::wishlist.has(books::title.eq("B"))).all(&db).await.unwrap();
+        assert_eq!(with_b, std::slice::from_ref(&rui));
+        let none = Reader::query().filter(readers::wishlist.exists().not()).all(&db).await.unwrap();
+        assert_eq!(none, std::slice::from_ref(&eva));
+
+        // Carregamento antecipado, também em cadeia.
+        let rows = Reader::query().with(readers::wishlist.then(books::shelf)).all(&db).await.unwrap();
+        let shape: Vec<(&str, Vec<&str>)> =
+            rows.iter().map(|r| (r.name.as_str(), r.loaded().iter().map(|w| w.title.as_str()).collect())).collect();
+        assert_eq!(shape, [("Rui", vec!["A", "B"]), ("Eva", vec![])]);
+        assert_eq!(rows[0].loaded()[0].loaded(), &shelf);
+
+        // O alvo apagado (soft delete) some da navegação, do `with` e dos filtros.
+        b.clone().delete(&db).await.unwrap();
+        assert_eq!(rui.wishlist().all(&db).await.unwrap(), std::slice::from_ref(&a));
+        let rows = Reader::query().with(readers::wishlist).all(&db).await.unwrap();
+        assert_eq!(rows[0].loaded(), std::slice::from_ref(&a));
+        assert_eq!(Reader::query().filter(readers::wishlist.has(books::title.eq("B"))).count(&db).await.unwrap(), 0);
+
+        // Desligar: `false` quando não estavam ligados.
+        assert!(readers::wishlist.unlink(rui.id, a.id, &db).await.unwrap());
+        assert!(!readers::wishlist.unlink(rui.id, a.id, &db).await.unwrap());
+        assert_eq!(Reader::query().filter(readers::wishlist.exists()).count(&db).await.unwrap(), 0);
     })
     .await;
 }

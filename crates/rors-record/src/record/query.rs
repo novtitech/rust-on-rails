@@ -1629,6 +1629,83 @@ impl<R: Record> QueryOf<R> {
     }
 }
 
+/// Os pares `(chave, alvo)` da tabela de junção de um `many_to_many` (ADR 0150) com `fk`
+/// em `keys`, sem os de alvo nulo. `keys` já vem em blocos abaixo do limite de parâmetros.
+pub(crate) async fn fetch_links(
+    conn: Conn<'_>,
+    table: &'static str,
+    fk: &'static str,
+    target_fk: &'static str,
+    keys: &[i64],
+) -> Result<Vec<(i64, i64)>, DbError> {
+    let mut query = SqlBuf::new(conn.dialect());
+    query.push("SELECT ");
+    query.column(fk);
+    query.push(", ");
+    query.column(target_fk);
+    query.push(" FROM ");
+    query.column(table);
+    let values = keys.iter().map(|key| Param::I64(*key)).collect();
+    let condition = Expr::<()>::key_in(fk, values).and(Expr::new(Node::Null { column: target_fk, negated: true }));
+    query.filter(Some(&condition.node));
+    let rows = conn
+        .fetch_all(query.text, query.params)
+        .await
+        .map_err(|e| DbError::driver(format!("consulta em `{table}`"), e))?;
+    rows.iter().map(|row| Ok((row.get::<i64>(table, fk)?, row.get::<i64>(table, target_fk)?))).collect()
+}
+
+/// Liga ou desliga `from` e `to` na tabela de junção de um `many_to_many` (ADR 0150).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// `INSERT … ON CONFLICT DO NOTHING`.
+    Insert,
+    /// `DELETE … WHERE fk = from AND target_fk = to`.
+    Delete,
+}
+
+/// Executa o [`Link`]; devolve se alguma linha mudou.
+pub(crate) async fn write_link<'e>(
+    exec: impl Executor<'e>,
+    link: Link,
+    (table, fk, target_fk): (&'static str, &'static str, &'static str),
+    (from, to): (i64, i64),
+) -> Result<bool, DbError> {
+    let conn = exec.conn();
+    let mut query = SqlBuf::new(conn.dialect());
+    let write = match link {
+        Link::Insert => {
+            query.push("INSERT INTO ");
+            query.column(table);
+            query.push(" (");
+            query.column(fk);
+            query.push(", ");
+            query.column(target_fk);
+            query.push(") VALUES (");
+            query.param(Param::I64(from));
+            query.push(", ");
+            query.param(Param::I64(to));
+            // Com o índice único `(fk, target_fk)`, ligar de novo não é erro nem duplica.
+            query.push(") ON CONFLICT DO NOTHING");
+            Write::Insert
+        }
+        Link::Delete => {
+            query.push("DELETE FROM ");
+            query.column(table);
+            query.push(" WHERE ");
+            query.column(fk);
+            query.push(" = ");
+            query.param(Param::I64(from));
+            query.push(" AND ");
+            query.column(target_fk);
+            query.push(" = ");
+            query.param(Param::I64(to));
+            Write::Delete
+        }
+    };
+    conn.execute(query.text, query.params).await.map(|n| n > 0).map_err(|e| write_error(write, table, &[], &[], e))
+}
+
 /// Lotes de uma consulta, criados por [`QueryOf::batches`] (ADR 0087).
 pub struct Batches<R> {
     query: QueryOf<R>,

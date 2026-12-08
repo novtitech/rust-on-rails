@@ -25,7 +25,7 @@ use std::ops::Deref;
 
 use crate::error::DbError;
 use crate::record::exec::{Conn, Executor};
-use crate::record::query::{Expr, Order, Paginated, QueryOf, TypedColumn};
+use crate::record::query::{Expr, Link, Order, Paginated, QueryOf, TypedColumn, fetch_links, write_link};
 use crate::record::value::{FieldType, Param};
 use crate::record::{Id, MAX_PAGE_SIZE, Record, ops};
 
@@ -349,6 +349,79 @@ impl<R: Record, T: Record, J: Record> HasManyThrough<R, T, J> {
     }
 }
 
+/// `many_to_many(T, join_table = "..")`: este Record (`R`) chega a `T` por uma tabela de
+/// junção sem Record, só com as duas chaves (`posts::tags`, por `post_tags`). ADR 0150.
+pub struct ManyToMany<R, T> {
+    name: &'static str,
+    /// Tabela de junção.
+    join_table: &'static str,
+    /// Chave na junção que aponta para `R`.
+    fk: &'static str,
+    /// Chave na junção que aponta para `T`.
+    target_fk: &'static str,
+    _types: Types<(R, T)>,
+}
+
+descriptor_common!(ManyToMany<R, T>);
+
+impl<R, T> ManyToMany<R, T> {
+    /// Tabela de junção.
+    pub const fn join_table(self) -> &'static str {
+        self.join_table
+    }
+
+    /// Coluna da chave, na tabela de junção, que aponta para o alvo.
+    pub const fn target_key(self) -> &'static str {
+        self.target_fk
+    }
+
+    fn columns(self) -> (&'static str, &'static str, &'static str) {
+        (self.join_table, self.fk, self.target_fk)
+    }
+}
+
+impl<R: Record, T: Record> ManyToMany<R, T> {
+    /// Records ligados a ao menos um alvo que passa na condição:
+    /// `posts::tags.has(tags::name.eq("rust"))` gera
+    /// `"id" IN (SELECT "post_id" FROM "post_tags" WHERE "post_id" IS NOT NULL AND
+    /// ("tag_id" IS NOT NULL AND "tag_id" IN (SELECT "id" FROM "tags" WHERE ...)))`.
+    pub fn has(self, condition: Expr<T>) -> Expr<R> {
+        self.linked_to(QueryOf::<T>::new().filter(condition).into_filter())
+    }
+
+    /// Records com ao menos um alvo ligado. `.not()` dá os que não têm nenhum.
+    pub fn exists(self) -> Expr<R> {
+        self.linked_to(QueryOf::<T>::new().into_filter())
+    }
+
+    /// Ligados a um alvo que passa em `target` (ou a qualquer linha da junção, sem condição).
+    fn linked_to(self, target: Option<Expr<T>>) -> Expr<R> {
+        let links = target.map(|t| Expr::<T>::subquery((self.target_fk, true), T::TABLE, "id", false, Some(t)));
+        Expr::subquery(("id", false), self.join_table, self.fk, true, links)
+    }
+
+    /// Liga `from` a `to` com uma linha na tabela de junção. Devolve `false` se já estavam
+    /// ligados (com o índice único em `(fk, target_fk)`, que a migration deve criar).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-014` (`409`) se um dos dois não existir (pela chave estrangeira da junção);
+    /// `RORS-DB-003` em falha do banco.
+    pub async fn link<'e>(self, from: Id<R>, to: Id<T>, exec: impl Executor<'e>) -> Result<bool, DbError> {
+        write_link(exec, Link::Insert, self.columns(), (from.get(), to.get())).await
+    }
+
+    /// Desliga `from` de `to`, apagando a linha da junção. Devolve `false` se não estavam
+    /// ligados.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` em falha do banco.
+    pub async fn unlink<'e>(self, from: Id<R>, to: Id<T>, exec: impl Executor<'e>) -> Result<bool, DbError> {
+        write_link(exec, Link::Delete, self.columns(), (from.get(), to.get())).await
+    }
+}
+
 /// Descritor de `belongs_to`, para o código gerado (`key` é a coluna tipada da chave).
 pub const fn belongs_to<R, T, F: References<T>>(name: &'static str, key: TypedColumn<R, F>) -> BelongsTo<R, T, F> {
     BelongsTo { name, fk: key.name(), _types: PhantomData }
@@ -371,6 +444,16 @@ pub const fn has_many_through<R, T, J, F: References<R>, G: References<T>>(
     target_key: TypedColumn<J, G>,
 ) -> HasManyThrough<R, T, J> {
     HasManyThrough { name, fk: key.name(), target_fk: target_key.name(), _types: PhantomData }
+}
+
+/// Descritor de `many_to_many`, para o código gerado (nomes já validados na compilação).
+pub const fn many_to_many<R, T>(
+    name: &'static str,
+    join_table: &'static str,
+    fk: &'static str,
+    target_fk: &'static str,
+) -> ManyToMany<R, T> {
+    ManyToMany { name, join_table, fk, target_fk, _types: PhantomData }
 }
 
 /// Descritor de `has_one`, para o código gerado.
@@ -409,6 +492,13 @@ pub fn through<R: Record, T: Record, J: Record>(assoc: HasManyThrough<R, T, J>, 
     // Pelo `QueryOf` de `J`, as linhas de junção apagadas (soft delete) não ligam nada.
     let links = QueryOf::<J>::new().filter(Expr::key_eq(assoc.fk, Param::I64(id.get()))).into_filter();
     QueryOf::new().filter(Expr::subquery(("id", false), J::TABLE, assoc.target_fk, true, links))
+}
+
+/// Navegação de `many_to_many`: a consulta das linhas de `T` ligadas a `id` pela tabela de
+/// junção, cada uma uma vez, na ordem de `id`.
+pub fn linked<R: Record, T: Record>(assoc: ManyToMany<R, T>, id: Id<R>) -> QueryOf<T> {
+    let links = Expr::<T>::key_eq(assoc.fk, Param::I64(id.get()));
+    QueryOf::new().filter(Expr::subquery(("id", false), assoc.join_table, assoc.target_fk, true, Some(links)))
 }
 
 /// Navegação de `has_one`: a primeira linha de `T` que aponta para `id`, na ordem de `order`
@@ -565,6 +655,37 @@ impl<R: Record, T: Record + Clone, J: Record> Load<R> for HasManyThrough<R, T, J
                     .filter(|key| seen.insert(*key))
                     .filter_map(|key| found.get(&key).cloned())
                     .collect()
+            })
+            .collect())
+    }
+}
+
+impl<R: Record, T: Record + Clone> Load<R> for ManyToMany<R, T> {
+    type Output = Vec<T>;
+
+    /// Duas consultas: os pares da tabela de junção e os alvos deles. Cada Record recebe os
+    /// alvos na ordem de `id`, como na navegação, sem repetir um alvo.
+    async fn load<'a>(&'a self, parents: &'a [R], mut conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
+        let ids = distinct(parents.iter().map(|p| p.id().get()));
+        let mut links: HashMap<i64, Vec<i64>> = HashMap::new();
+        for chunk in ids.chunks(LOAD_CHUNK) {
+            for (from, to) in fetch_links(conn.reborrow(), self.join_table, self.fk, self.target_fk, chunk).await? {
+                links.entry(from).or_default().push(to);
+            }
+        }
+        let targets = distinct(links.values().flatten().copied());
+        let found: HashMap<i64, T> = fetch_by::<T>("id", targets, &QueryOf::new(), None, conn)
+            .await?
+            .into_iter()
+            .map(|t| (t.id().get(), t))
+            .collect();
+        Ok(parents
+            .iter()
+            .map(|p| {
+                let mut keys = links.get(&p.id().get()).cloned().unwrap_or_default();
+                keys.sort_unstable();
+                keys.dedup();
+                keys.into_iter().filter_map(|key| found.get(&key).cloned()).collect()
             })
             .collect())
     }
@@ -737,6 +858,7 @@ then_method!(BelongsTo<R, T, F>);
 then_method!(HasMany<R, T>);
 then_method!(HasOne<R, T>);
 then_method!(HasManyThrough<R, T, J>);
+then_method!(ManyToMany<R, T>);
 then_method!(LimitPer<R, T>);
 then_method!(Filtered<R, T>);
 
