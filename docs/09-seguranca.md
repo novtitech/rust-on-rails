@@ -46,7 +46,13 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 > - Os cookies levam `Secure`, `SameSite=Lax` e o prefixo `__Host-`. `security.session.secure = false` só vale em `development` e `test`.
 > - Desligar o token (`security.csrf.token = false`) fora desses ambientes exige `security.allow_insecure.csrf`.
 >
-> Planejados: o campo do token em formulários HTML e o `RORS-SEC-001`.
+> **Estado ([ADR 0109](decisoes/0109-token-csrf-em-formularios.md)):** formulários HTML sem JavaScript levam o token num campo.
+> - O extrator `rors::CsrfField` dá `hidden_input()`, o `<input type="hidden" name="_csrf_token" value="…">` com o token mascarado, novo a cada chamada. Sem o segredo no cookie, a página cria um, gravado com a resposta.
+> - Num corpo `application/x-www-form-urlencoded` sem o cabeçalho, o middleware lê o campo `_csrf_token` e o tira do corpo antes da action: o `Form<T>` com `deny_unknown_fields` não o vê. Outros tipos de corpo (JSON, `multipart/form-data`) continuam com o cabeçalho.
+> - O corpo só é lido quando o token é exigido, com até 2 MiB (o limite padrão dos extratores; acima disso, `413` com `RORS-SEC-008`) e com o prazo de `web.timeout` (`503`).
+> - Depois do login ou do logout o segredo troca: responda com um redirecionamento, e a página seguinte traz o campo novo.
+>
+> Planejado: o `RORS-SEC-001`.
 
 ## 9.4 XSS
 
