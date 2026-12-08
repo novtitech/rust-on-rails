@@ -4,6 +4,9 @@
 //! Sem `--slice`, roda `cargo test` e, se `web/package.json` tiver o script `test`, o `npm test`.
 //! Com `--slice <fatia>`, roda os testes unitários de `features::<fatia>::` e os testes de
 //! integração `tests/<fatia>.rs` e `tests/<fatia>_*.rs`.
+//!
+//! Com `src/features`, a etapa `boundaries` confere as fronteiras entre fatias sem compilar,
+//! como o `rors check boundaries`, e segue `architecture.enforce_boundaries`.
 
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -244,12 +247,57 @@ fn run_all(root: &Path, runs: &[Run], mode: Output) -> Result<ReportJson> {
             output: if ok { None } else { output },
         });
     }
+    if let Some(step) = boundaries_step(root, crate::verify::in_ci()) {
+        if !json {
+            match (step.status, &step.output) {
+                ("passed", _) => println!("  ✔ boundaries em {}s", step.seconds),
+                ("warning", Some(reason)) => println!("  ⚠ boundaries: {reason}"),
+                (_, Some(reason)) => println!("  ✗ boundaries: {reason}"),
+                (_, None) => println!("  ✗ boundaries falhou"),
+            }
+        }
+        steps.push(step);
+    }
     let failed = steps.iter().any(|s| s.status == "failed");
     let report = ReportJson { tool: "test", status: if failed { "failed" } else { "passed" }, steps };
     if mode == Output::Json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     }
     Ok(report)
+}
+
+/// Fronteiras entre fatias (ADR 0055), sem compilar: violação falha conforme
+/// `architecture.enforce_boundaries` (no CI, por padrão) e, fora disso, é aviso. Sem
+/// `src/features`, não há etapa.
+fn boundaries_step(root: &Path, ci: bool) -> Option<StepJson> {
+    use crate::boundaries::Enforce;
+    if !root.join("src/features").is_dir() {
+        return None;
+    }
+    let start = Instant::now();
+    let (arch, _) = crate::boundaries::architecture(root);
+    let fail = match arch.enforce {
+        Enforce::Always => true,
+        Enforce::InCi => ci,
+        Enforce::Never => false,
+    };
+    let (status, output) = match crate::boundaries::check(root) {
+        Ok(report) if report.violations.is_empty() => ("passed", None),
+        Ok(report) => {
+            let lines: Vec<String> =
+                report.violations.iter().map(|v| format!("[{}] {}:{} {}", v.code, v.file, v.line, v.message)).collect();
+            (if fail { "failed" } else { "warning" }, Some(lines.join("\n")))
+        }
+        Err(e) => ("failed", Some(format!("{e:#}"))),
+    };
+    let seconds = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    Some(StepJson {
+        name: "boundaries".to_owned(),
+        command: "rors check boundaries".to_owned(),
+        status,
+        seconds,
+        output,
+    })
 }
 
 /// Roda os testes de `opts` sem imprimir nada e devolve o relatório (ferramenta MCP `test_run`).
@@ -301,6 +349,28 @@ mod tests {
 
     fn args(runs: &[Run]) -> Vec<String> {
         runs.iter().map(|r| format!("{} [{}] {}", r.name, r.dir, r.args.join(" "))).collect()
+    }
+
+    #[test]
+    fn boundaries_step_warns_locally_fails_in_ci_and_follows_enforce_boundaries() {
+        let tmp = project();
+        let root = tmp.path();
+        assert_eq!(boundaries_step(root, true).unwrap().status, "passed");
+
+        std::fs::write(root.join("src/features/orders/mod.rs"), "use crate::infra::smtp;\n").unwrap();
+        let local = boundaries_step(root, false).unwrap();
+        assert_eq!(local.status, "warning", "{local:?}");
+        assert!(local.output.as_deref().unwrap().contains("[RORS-ARCH-004] src/features/orders/mod.rs:1"), "{local:?}");
+        assert_eq!(local.command, "rors check boundaries");
+        assert_eq!(boundaries_step(root, true).unwrap().status, "failed");
+
+        std::fs::write(root.join("rors.toml"), "[architecture]\nenforce_boundaries = true\n").unwrap();
+        assert_eq!(boundaries_step(root, false).unwrap().status, "failed");
+        std::fs::write(root.join("rors.toml"), "[architecture]\nenforce_boundaries = false\n").unwrap();
+        assert_eq!(boundaries_step(root, true).unwrap().status, "warning");
+
+        let empty = tempfile::tempdir().unwrap();
+        assert!(boundaries_step(empty.path(), true).is_none(), "sem src/features, sem etapa");
     }
 
     #[test]

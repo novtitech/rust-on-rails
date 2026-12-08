@@ -909,7 +909,7 @@ fn classify_contracts(ok: bool, stdout: &str, stderr: &str) -> Outcome {
 /// backend continue verificável numa máquina sem Node; no CI (`CI` definida), é falha, para que
 /// o typecheck não seja pulado em silêncio.
 /// `CI` definida (e diferente de `false`/`0`).
-fn in_ci() -> bool {
+pub(crate) fn in_ci() -> bool {
     std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false" && v != "0")
 }
 
