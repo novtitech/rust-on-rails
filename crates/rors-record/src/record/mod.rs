@@ -204,6 +204,93 @@ pub mod ops {
         C::Record::__decode(&row)
     }
 
+    /// Inclui todos os changesets num só comando por lote (ADR 0089): valida todos antes, e
+    /// nada é gravado se algum for inválido. Com o pool, abre uma transação: tudo ou nada.
+    pub async fn insert_all<'e, C: Changeset>(
+        changesets: impl IntoIterator<Item = C>,
+        exec: impl Executor<'e>,
+    ) -> Result<Vec<C::Record>, DbError> {
+        let now = now();
+        let mut errors = FieldErrors::new();
+        let mut rows: Vec<Vec<(&'static str, Param)>> = Vec::new();
+        for (index, mut changeset) in changesets.into_iter().enumerate() {
+            changeset.__prepare();
+            match changeset.validate() {
+                Ok(()) => {}
+                Err(DbError::Validation(class)) => {
+                    for (field, messages) in class.fields {
+                        errors.insert(format!("{index}.{field}"), messages);
+                    }
+                    continue;
+                }
+                Err(other) => return Err(other),
+            }
+            let mut params = changeset.__into_params();
+            if C::Record::TIMESTAMPS {
+                for column in ["created_at", "updated_at"] {
+                    if !params.iter().any(|(c, _)| *c == column) {
+                        params.push((column, Param::Timestamp(now)));
+                    }
+                }
+            }
+            rows.push(params);
+        }
+        if !errors.is_empty() {
+            return Err(validate::validation_error(errors));
+        }
+        let Some(first) = rows.first() else { return Ok(Vec::new()) };
+        let columns: Vec<&'static str> = first.iter().map(|(c, _)| *c).collect();
+        if columns.is_empty() {
+            return Err(DbError::driver(
+                format!("inclusão em massa em `{}`", C::Record::TABLE),
+                "o changeset não grava nenhuma coluna",
+            ));
+        }
+        match exec.conn() {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(pool) => {
+                let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
+                let out = insert_chunks::<C>(Conn::Sqlite(&mut tx), &columns, rows).await?;
+                tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
+                Ok(out)
+            }
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(pool) => {
+                let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
+                let out = insert_chunks::<C>(Conn::Postgres(&mut tx), &columns, rows).await?;
+                tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
+                Ok(out)
+            }
+            conn => insert_chunks::<C>(conn, &columns, rows).await,
+        }
+    }
+
+    async fn insert_chunks<C: Changeset>(
+        mut conn: Conn<'_>,
+        columns: &[&'static str],
+        rows: Vec<Vec<(&'static str, Param)>>,
+    ) -> Result<Vec<C::Record>, DbError> {
+        let table = C::Record::TABLE;
+        let per_chunk = (query::max_params(conn.dialect()) / columns.len()).clamp(1, 1000);
+        let mut out = Vec::with_capacity(rows.len());
+        let mut rows = rows.into_iter().peekable();
+        while rows.peek().is_some() {
+            let chunk: Vec<Vec<(&'static str, Param)>> = rows.by_ref().take(per_chunk).collect();
+            let sql = sql::insert_rows(conn.dialect(), table, columns, chunk.len(), C::Record::COLUMNS);
+            let values: Vec<Param> = chunk.into_iter().flatten().map(|(_, value)| value).collect();
+            let fetched = conn
+                .reborrow()
+                .fetch_all(sql, values)
+                .await
+                .map_err(|e| write_error(Write::Insert, table, C::__FIELDS, C::__ERRORS_ON, e))?;
+            let mut records = fetched.iter().map(C::Record::__decode).collect::<Result<Vec<_>, _>>()?;
+            // O `RETURNING` não garante a ordem: os `id` crescem na ordem da inclusão.
+            records.sort_by_key(|r| r.id().get());
+            out.extend(records);
+        }
+        Ok(out)
+    }
+
     pub async fn update<'e, C: Changeset>(
         id: Id<C::Record>,
         mut changeset: C,

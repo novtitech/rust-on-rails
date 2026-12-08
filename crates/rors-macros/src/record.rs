@@ -891,6 +891,23 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::rors::__private::record::create(changeset, exec).await
             }
 
+            /// Inclui todos os changesets num só comando por lote, validados antes; com o pool,
+            /// tudo ou nada (ADR 0089). Os erros de validação vêm por posição (`"2.email"`).
+            ///
+            /// # Errors
+            ///
+            /// `RORS-VAL-001` (`422`) se algum changeset for inválido (nada é gravado) ou
+            /// violar uma coluna única; `RORS-DB-003` em falha do banco.
+            pub async fn insert_all<'e, C>(
+                changesets: impl ::core::iter::IntoIterator<Item = C>,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rors::record::DbError>
+            where
+                C: ::rors::record::Changeset<Record = Self>,
+            {
+                ::rors::__private::record::insert_all(changesets, exec).await
+            }
+
             /// Inclui ou, se a chave de `on_conflict` já existe, altera num só comando
             /// (`INSERT … ON CONFLICT … DO UPDATE`), com o changeset validado (ADR 0088).
             pub fn upsert<C>(changeset: C) -> ::rors::record::Upsert<C>

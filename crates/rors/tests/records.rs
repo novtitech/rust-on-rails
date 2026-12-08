@@ -1311,6 +1311,44 @@ async fn upsert_inserts_or_updates_by_the_unique_key() {
 }
 
 #[tokio::test]
+async fn insert_all_validates_everything_and_inserts_in_order() {
+    both("insert_all", |db| async move {
+        assert!(Author::insert_all(Vec::<NewAuthor>::new(), &db).await.unwrap().is_empty());
+
+        let forms = (0..5).map(|n| author(&format!(" Pessoa {n} "), &format!("P{n}@Exemplo.com")));
+        let created = Author::insert_all(forms, &db).await.unwrap();
+        assert_eq!(names(&created), ["Pessoa 0", "Pessoa 1", "Pessoa 2", "Pessoa 3", "Pessoa 4"], "prepare e ordem");
+        assert_eq!(created[0].email, "p0@exemplo.com");
+        assert!(created.windows(2).all(|w| w[0].id < w[1].id));
+        assert_eq!(created[0].created_at, created[4].created_at, "o mesmo instante para o lote");
+
+        // um inválido: nada é gravado, e o erro diz a posição
+        let forms = vec![author("Ok", "ok@exemplo.com"), author("", "x@exemplo.com"), author("Ruim", "sem-arroba")];
+        let err = Author::insert_all(forms, &db).await.unwrap_err();
+        let errors = fields(&err);
+        assert_eq!(errors.keys().collect::<Vec<_>>(), ["1.name", "2.email"], "{err}");
+        assert_eq!(Author::count(&db).await.unwrap(), 5);
+
+        // uma coluna única violada no meio: tudo ou nada, também no pool
+        let forms = vec![author("Nova", "nova@exemplo.com"), author("Repetida", "p1@exemplo.com")];
+        let err = Author::insert_all(forms, &db).await.unwrap_err();
+        assert!(fields(&err).contains_key("email"), "{err}");
+        assert_eq!(Author::count(&db).await.unwrap(), 5);
+
+        // muitos registros: vários lotes, numa transação de quem chama
+        let mut tx = db.begin().await.unwrap();
+        let author_id = created[0].id;
+        let posts = (0..2500).map(|n| NewPost { author_id, title: format!("Post {n:04}") });
+        let posts = Post::insert_all(posts, &mut tx).await.unwrap();
+        assert_eq!(posts.len(), 2500);
+        assert_eq!((posts[0].title.as_str(), posts[2499].title.as_str()), ("Post 0000", "Post 2499"));
+        tx.rollback().await.unwrap();
+        assert_eq!(Post::count(&db).await.unwrap(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

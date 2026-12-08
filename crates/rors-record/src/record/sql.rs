@@ -45,6 +45,24 @@ pub(crate) fn insert(dialect: Dialect, table: &str, set: &[&str], returning: &[&
     format!("{} RETURNING {}", insert_values(dialect, table, set), list(returning))
 }
 
+/// `INSERT INTO t (a, b) VALUES (?, ?), (?, ?) RETURNING …`, com `rows` linhas.
+pub(crate) fn insert_rows(dialect: Dialect, table: &str, set: &[&str], rows: usize, returning: &[&str]) -> String {
+    let mut n = 0;
+    let tuples: Vec<String> = (0..rows)
+        .map(|_| {
+            let values: Vec<String> = set
+                .iter()
+                .map(|_| {
+                    n += 1;
+                    placeholder(dialect, n)
+                })
+                .collect();
+            format!("({})", values.join(", "))
+        })
+        .collect();
+    format!("INSERT INTO {} ({}) VALUES {} RETURNING {}", quote(table), list(set), tuples.join(", "), list(returning))
+}
+
 /// `INSERT INTO t (a, b) VALUES (?, ?)`, sem `RETURNING` (o upsert acrescenta o `ON CONFLICT`).
 pub(crate) fn insert_values(dialect: Dialect, table: &str, set: &[&str]) -> String {
     let values: Vec<String> = (1..=set.len()).map(|n| placeholder(dialect, n)).collect();

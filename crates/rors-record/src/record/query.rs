@@ -528,7 +528,7 @@ impl<R> Order<R> {
 
 /// Maior número de parâmetros por consulta: `SQLITE_MAX_VARIABLE_NUMBER` (32766) e o limite
 /// do protocolo do PostgreSQL (65535).
-fn max_params(dialect: Dialect) -> usize {
+pub(crate) fn max_params(dialect: Dialect) -> usize {
     match dialect {
         Dialect::Postgres => 65_535,
         _ => 32_766,
