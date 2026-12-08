@@ -45,7 +45,8 @@ use rors_core::{Config, Ctx, Services};
 pub use db::{Db, Dialect, Tx};
 pub use error::DbError;
 pub use migration::{
-    Column, ColumnType, DefaultValue, Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
+    Column, ColumnType, DATA_MIGRATIONS, DataMigrationDef, DataMigrationInfo, DataMigrator, DataStep, DefaultValue,
+    Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, StepFuture, TableBuilder,
 };
 pub use record::{
     Aggregate, Assign, Batches, BelongsTo, Changeset, Columns, CursorPage, Date, DbEnum, Executor, Expr, FieldType,
@@ -190,6 +191,18 @@ impl DatabaseAdmin for Admin {
             }
             Ok(out)
         })
+    }
+
+    fn data_migrate(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
+        Box::pin(
+            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.run().await.map_err(boxed) },
+        )
+    }
+
+    fn data_status(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
+        Box::pin(
+            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.status().await.map_err(boxed) },
+        )
     }
 
     fn pool_stats(&self) -> Option<rors_core::PoolStats> {

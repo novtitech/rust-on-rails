@@ -83,6 +83,17 @@ pub trait DatabaseAdmin: Send + Sync {
         None
     }
 
+    /// Roda as migrations de dados pendentes até o fim (`db data`, ADR 0103); devolve as que
+    /// rodaram algum lote agora. A implementação padrão responde que a operação não é suportada.
+    fn data_migrate(&self) -> AdminFuture<'_, Vec<DataMigrationInfo>> {
+        Box::pin(async { Err("esta camada de dados não tem migrations de dados".into()) })
+    }
+
+    /// Progresso de cada migration de dados (`db data status`, ADR 0103).
+    fn data_status(&self) -> AdminFuture<'_, Vec<DataMigrationInfo>> {
+        Box::pin(async { Err("esta camada de dados não tem migrations de dados".into()) })
+    }
+
     /// Prepara no banco, sem executar, cada consulta `sql!` do binário (`check sql`, ADR 0068).
     ///
     /// A implementação padrão responde que a operação não é suportada.
@@ -181,6 +192,29 @@ impl MigrationLint {
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.allowed.is_none()
+    }
+}
+
+/// Uma migration de dados e o seu progresso (`db data`, ADR 0103).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct DataMigrationInfo {
+    /// Versão `AAAAMMDDhhmmss`.
+    pub version: i64,
+    /// Nome em snake_case.
+    pub name: String,
+    /// Onde o último lote gravado parou; `None` antes do primeiro.
+    pub cursor: Option<i64>,
+    /// Se já terminou.
+    pub done: bool,
+    /// Lotes gravados nesta execução (zero em `db data status`).
+    pub batches: u64,
+}
+
+impl DataMigrationInfo {
+    /// Cria a informação de uma migration de dados.
+    pub fn new(version: i64, name: impl Into<String>, cursor: Option<i64>, done: bool, batches: u64) -> Self {
+        Self { version, name: name.into(), cursor, done, batches }
     }
 }
 

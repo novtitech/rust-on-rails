@@ -754,6 +754,8 @@ Comandos:
   db status [--json]        estado de cada migration
   db schema [--check]       regenera db/schema.rs a partir do banco (--check: só confere)
   db lint [--json]          riscos das migrations para o deploy, sem consultar o banco
+  db data [--json]          roda as migrations de dados pendentes, em lotes retomáveis
+  db data status [--json]   progresso de cada migration de dados
   db console [--write]      abre o psql ou o sqlite3 no banco do app (fora de development/test: só leitura, salvo --write)
   worker                    processa os jobs em segundo plano até Ctrl+C (e roda o agendador)
   scheduler                 só o agendador: enfileira os jobs com `cron` no horário, até Ctrl+C
@@ -847,6 +849,7 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
             return crate::db_lifecycle::run(app, admin.as_ref(), action, cli).await;
         }
         "lint" => return run_db_lint(admin.as_ref(), cli.json),
+        "data" => return run_db_data(admin.as_ref(), cli).await,
         "console" => {
             let config = app.ctx().config();
             let access = crate::db_console::Access::for_env(config.env(), cli.write);
@@ -861,7 +864,7 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
         }
         other => {
             eprintln!(
-                "subcomando desconhecido `db {other}`; use `db create`, `db drop`, `db migrate`, `db rollback`, `db redo`, `db seed`, `db setup`, `db reset`, `db status`, `db schema`, `db lint` ou `db console`
+                "subcomando desconhecido `db {other}`; use `db create`, `db drop`, `db migrate`, `db rollback`, `db redo`, `db seed`, `db setup`, `db reset`, `db status`, `db schema`, `db lint`, `db data` ou `db console`
 
 {HELP}"
             );
@@ -981,6 +984,60 @@ async fn write_schema(root: std::path::PathBuf, admin: &dyn DatabaseAdmin) -> Re
 
 /// `db lint`: riscos das migrations (ADR 0043). Falha (`RORS-DB-021`) com um erro não aceito por
 /// `m.allow(..)`; avisos não falham.
+/// `db data` e `db data status` (ADR 0103).
+async fn run_db_data(admin: &dyn DatabaseAdmin, cli: &Cli) -> ExitCode {
+    let status = match cli.positional.get(2).map(String::as_str) {
+        None => false,
+        Some("status") => true,
+        Some(other) => {
+            eprintln!("subcomando desconhecido `db data {other}`; use `db data` ou `db data status`");
+            return ExitCode::from(2);
+        }
+    };
+    let result = if status { admin.data_status().await } else { admin.data_migrate().await };
+    let list = match result {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("✗ {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if cli.json {
+        let command = if status { "data status" } else { "data" };
+        let report = serde_json::json!({ "command": command, "database": admin.describe(), "data_migrations": list });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        println!("  banco: {}", admin.describe());
+        print!("{}", data_report(&list, status));
+    }
+    ExitCode::SUCCESS
+}
+
+fn data_report(list: &[rors_core::admin::DataMigrationInfo], status: bool) -> String {
+    let mut out = String::new();
+    if list.is_empty() {
+        out.push_str(if status {
+            "  nenhuma migration de dados declarada\n"
+        } else {
+            "✔ nenhuma migration de dados pendente\n"
+        });
+        return out;
+    }
+    for m in list {
+        let cursor = m.cursor.map(|c| format!("cursor {c}")).unwrap_or_else(|| "não começou".to_owned());
+        let line = match (status, m.done) {
+            (true, true) => format!("  ✔ {}_{} concluída\n", m.version, m.name),
+            (true, false) => format!("  · {}_{} pendente ({cursor})\n", m.version, m.name),
+            (false, _) => format!("  ▸ {}_{} concluída em {} lote(s)\n", m.version, m.name, m.batches),
+        };
+        out.push_str(&line);
+    }
+    if !status {
+        out.push_str(&format!("✔ {} migration(s) de dados concluída(s)\n", list.len()));
+    }
+    out
+}
+
 fn run_db_lint(admin: &dyn DatabaseAdmin, json: bool) -> ExitCode {
     let Some(findings) = admin.lint() else {
         eprintln!("✗ esta camada de dados não tem lint de migrations");
@@ -1254,7 +1311,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        ["db", action] => run_db(&app, action, &cli).await,
+        ["db", action] | ["db", action @ "data", _] => run_db(&app, action, &cli).await,
         ["worker"] => crate::jobs::run_worker(&app).await,
         ["scheduler"] => crate::jobs::run_scheduler(&app).await,
         ["jobs", rest @ ..] => crate::jobs::run_jobs(&app, rest, &cli).await,
@@ -1322,6 +1379,27 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_report_says_what_ran_and_where_each_migration_stopped() {
+        use rors_core::admin::DataMigrationInfo;
+        let ran = [DataMigrationInfo::new(20261208120000, "backfill_slugs", Some(42), true, 3)];
+        assert_eq!(
+            data_report(&ran, false),
+            "  ▸ 20261208120000_backfill_slugs concluída em 3 lote(s)\n✔ 1 migration(s) de dados concluída(s)\n"
+        );
+        assert_eq!(data_report(&[], false), "✔ nenhuma migration de dados pendente\n");
+        let status = [
+            DataMigrationInfo::new(20261208120000, "backfill_slugs", Some(42), true, 0),
+            DataMigrationInfo::new(20261208130000, "copy_stock", Some(7), false, 0),
+            DataMigrationInfo::new(20261208140000, "fill_names", None, false, 0),
+        ];
+        assert_eq!(
+            data_report(&status, true),
+            "  ✔ 20261208120000_backfill_slugs concluída\n  · 20261208130000_copy_stock pendente (cursor 7)\n  · \
+             20261208140000_fill_names pendente (não começou)\n"
+        );
+    }
+
     #[test]
     fn lint_report_counts_only_open_findings_and_says_how_to_fix() {
         use rors_core::admin::{LintSeverity, MigrationLint};

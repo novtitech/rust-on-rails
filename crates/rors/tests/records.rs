@@ -1682,6 +1682,113 @@ async fn for_update_locks_rows_inside_a_transaction_and_skip_locked_skips_them()
     .await;
 }
 
+/// Soma 10 ao `score` de cada autor, dois por lote (ADR 0103).
+#[rors::data_migration("20261208120000_score_authors")]
+async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<rors::record::DataStep, DbError> {
+    let batch = Author::query()
+        .filter(authors::id.gt(Id::new(after.unwrap_or(0))))
+        .order(authors::id.asc())
+        .limit(2)
+        .all(&mut *tx)
+        .await?;
+    let Some(last) = batch.last().map(|a| a.id) else { return Ok(rors::record::DataStep::Done) };
+    let ids: Vec<_> = batch.iter().map(|a| a.id).collect();
+    Author::query().filter(authors::id.eq_any(ids)).update_all([authors::score.increment(10.0)], &mut *tx).await?;
+    Ok(rors::record::DataStep::Next(last.get()))
+}
+
+static FAIL_SECOND_BATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marca a bio, um autor por lote; falha no segundo lote enquanto a flag estiver ligada.
+async fn mark_bios(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<rors::record::DataStep, DbError> {
+    let Some(author) = Author::query()
+        .filter(authors::id.gt(Id::new(after.unwrap_or(0))))
+        .order(authors::id.asc())
+        .first(&mut *tx)
+        .await?
+    else {
+        return Ok(rors::record::DataStep::Done);
+    };
+    let bio = Some("migrada".to_owned());
+    Author::query().filter(authors::id.eq(author.id)).update_all([authors::bio.set(bio)], &mut *tx).await?;
+    if after.is_some() && FAIL_SECOND_BATCH.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(DbError::Url("falha simulada".into()));
+    }
+    Ok(rors::record::DataStep::Next(author.id.get()))
+}
+
+fn mark_bios_step(tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__private::StepFuture<'_> {
+    Box::pin(mark_bios(tx, after))
+}
+
+fn stuck_step(_tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__private::StepFuture<'_> {
+    Box::pin(async move { Ok(rors::record::DataStep::Next(after.unwrap_or(7))) })
+}
+
+#[tokio::test]
+async fn data_migrations_run_in_resumable_batches_exactly_once() {
+    use rors::record::DataMigrator;
+    both("data_migrations", |db| async move {
+        people(&db).await;
+        let scores = || async {
+            Author::query()
+                .order(authors::id.asc())
+                .all(&db)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|a| a.score)
+                .collect::<Vec<_>>()
+        };
+
+        // a registrada pela macro: 2 + 2 + o lote vazio que termina
+        let migrator = DataMigrator::new(db.clone()).unwrap();
+        let ran = migrator.run().await.unwrap();
+        assert_eq!(
+            ran.iter().map(|m| (m.name.as_str(), m.batches, m.done)).collect::<Vec<_>>(),
+            [("score_authors", 3, true)]
+        );
+        assert_eq!(scores().await, [17.5, 19.0, 15.0, 11.0]);
+        // terminada, não roda de novo
+        assert!(migrator.run().await.unwrap().is_empty());
+        assert_eq!(scores().await, [17.5, 19.0, 15.0, 11.0], "cada lote vale uma vez só");
+        let status = migrator.status().await.unwrap();
+        assert!(status.iter().all(|m| m.done && m.batches == 0), "{status:?}");
+
+        // falha no segundo lote: só ele é desfeito, e a próxima execução retoma do cursor
+        let def = rors::__private::DataMigrationDef {
+            version: 20261208130000,
+            name: "mark_bios",
+            file: file!(),
+            step: mark_bios_step,
+        };
+        let migrator = DataMigrator::with_data_migrations(db.clone(), [def]).unwrap();
+        FAIL_SECOND_BATCH.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = migrator.run().await.unwrap_err().to_string();
+        let first = Author::query().order(authors::id.asc()).first(&db).await.unwrap().unwrap();
+        assert!(err.starts_with("[RORS-DB-033]") && err.contains(&format!("cursor {}", first.id.get())), "{err}");
+        let bios = || async { Author::query().filter(authors::bio.eq("migrada")).count(&db).await.unwrap() };
+        assert_eq!(bios().await, 1, "o primeiro lote ficou; o segundo foi desfeito");
+        let status = migrator.status().await.unwrap();
+        assert_eq!(status.first().map(|m| (m.cursor, m.done)), Some((Some(first.id.get()), false)));
+        FAIL_SECOND_BATCH.store(false, std::sync::atomic::Ordering::SeqCst);
+        let ran = migrator.run().await.unwrap();
+        assert_eq!(ran.first().map(|m| m.batches), Some(4), "3 autores restantes e o lote vazio");
+        assert_eq!(bios().await, 4);
+
+        // cursor que não avança: erro em vez de laço infinito
+        let def = rors::__private::DataMigrationDef {
+            version: 20261208140000,
+            name: "stuck",
+            file: file!(),
+            step: stuck_step,
+        };
+        let err = DataMigrator::with_data_migrations(db.clone(), [def]).unwrap().run().await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-034]") && err.contains("Next(7)"), "{err}");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {

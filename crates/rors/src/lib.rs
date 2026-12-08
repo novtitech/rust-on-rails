@@ -19,7 +19,7 @@
 pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
 pub use rors_macros::{Contract, action, locales, t};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub use rors_macros::{migration, schema, sql};
+pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
     ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, CspNonce, FieldErrors,
     HttpMethod, Json, MAX_BEARER_TOKEN_BYTES, Page, Path, Query, RequestId, Result, RouteInfo, RouteTable, SeedError,
@@ -187,11 +187,11 @@ pub mod record {
     pub use rors_macros::{Changeset, DbEnum, Record, Row, scopes};
     pub use rors_record::{
         Aggregate, Assign, Batches, BelongsTo, Changeset, Column, ColumnDef, ColumnType, Columns, CtxDbExt, CursorPage,
-        Date, Db, DbEnum, DbError, DefaultValue, Dialect, Executor, Expr, FieldType, FromRow, HasMany, HasManyThrough,
-        HasOne, Having, Id, Item, LimitPer, Lint, Load, MAX_PAGE_SIZE, Migration, Migrator, Nest, OnDelete, Operand,
-        Order, Paginated, ParseError, Projection, QueryOf, Record, References, Schema, Selected, Sql, SqlType,
-        TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn, Upsert, With, WithQuery, avg, count,
-        count_distinct, count_star, max, min, sqlx, sum,
+        DataMigrationInfo, DataMigrator, DataStep, Date, Db, DbEnum, DbError, DefaultValue, Dialect, Executor, Expr,
+        FieldType, FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, LimitPer, Lint, Load, MAX_PAGE_SIZE,
+        Migration, Migrator, Nest, OnDelete, Operand, Order, Paginated, ParseError, Projection, QueryOf, Record,
+        References, Schema, Selected, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn,
+        Upsert, With, WithQuery, avg, count, count_distinct, count_star, max, min, sqlx, sum,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -380,7 +380,7 @@ pub mod prelude {
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
-        migration,
+        data_migration, migration,
         record::{
             Changeset, CtxDbExt as _, CursorPage, DatabaseExt as _, DbEnum, Id, Migration, Paginated, QueryOf, Record,
             Row, Timestamp, scopes,
@@ -404,7 +404,10 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::__private as record;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub use rors_record::{MIGRATIONS, MigrationDef, RECORDS, RecordDef, SQL_QUERIES, SqlDef};
+    pub use rors_record::{
+        DATA_MIGRATIONS, DataMigrationDef, MIGRATIONS, MigrationDef, RECORDS, RecordDef, SQL_QUERIES, SqlDef,
+        StepFuture,
+    };
     /// Itens usados por `#[derive(Job)]`.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub mod jobs {

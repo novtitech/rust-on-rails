@@ -635,6 +635,80 @@ pub fn t(input: TokenStream) -> TokenStream {
     i18n::expand_t(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
+/// Registra uma migration de dados (ADR 0103), rodada por `db data`, separada das de schema.
+///
+/// A função processa **um lote** a partir do cursor (`None` no primeiro) e diz onde parou:
+/// `DataStep::Next(cursor)` para continuar ou `DataStep::Done`. Cada lote roda numa transação que
+/// também grava o cursor, então vale uma vez só; uma falha desfaz só o lote.
+///
+/// ```ignore
+/// use rors::prelude::*;
+/// use rors::record::{DataStep, DbError, Id, Tx};
+///
+/// #[rors::data_migration("20261208120000_backfill_slugs")]
+/// async fn backfill_slugs(tx: &mut Tx, after: Option<i64>) -> Result<DataStep, DbError> {
+///     let batch = Product::query()
+///         .filter(products::id.gt(Id::new(after.unwrap_or(0))))
+///         .order(products::id.asc())
+///         .limit(500)
+///         .all(&mut *tx)
+///         .await?;
+///     let Some(last) = batch.last().map(|p| p.id.get()) else { return Ok(DataStep::Done) };
+///     for product in batch { /* … */ }
+///     Ok(DataStep::Next(last))
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn data_migration(args: TokenStream, item: TokenStream) -> TokenStream {
+    let id = parse_macro_input!(args as LitStr);
+    let func = parse_macro_input!(item as ItemFn);
+    expand_data_migration(&id, func).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+fn expand_data_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
+    let (version, name) = parse_migration_id(&id.value()).map_err(|reason| {
+        syn::Error::new(
+            id.span(),
+            format!(
+                "[RORS-DB-005] identificador de migration de dados inválido: {reason}. Use \"AAAAMMDDhhmmss_nome_em_snake_case\""
+            ),
+        )
+    })?;
+    let sig = &func.sig;
+    if sig.asyncness.is_none() || !sig.generics.params.is_empty() || sig.receiver().is_some() || sig.inputs.len() != 2 {
+        return Err(syn::Error::new_spanned(
+            sig,
+            "assinatura esperada: `async fn nome(tx: &mut Tx, after: Option<i64>) -> Result<DataStep, DbError>`",
+        ));
+    }
+    let fn_name = &sig.ident;
+    let step_name = format_ident!("__rors_data_step_{}", version.to_string());
+    let static_name = format_ident!("__RORS_DATA_MIGRATION_{}", version.to_string());
+    let version = proc_macro2::Literal::i64_unsuffixed(version);
+    Ok(quote! {
+        #func
+
+        #[doc(hidden)]
+        fn #step_name(
+            tx: &mut ::rors::record::Tx,
+            after: ::core::option::Option<i64>,
+        ) -> ::rors::__private::StepFuture<'_> {
+            ::std::boxed::Box::pin(#fn_name(tx, after))
+        }
+
+        #[::rors::__private::linkme::distributed_slice(::rors::__private::DATA_MIGRATIONS)]
+        #[linkme(crate = ::rors::__private::linkme)]
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals, reason = "nome gerado a partir da versão")]
+        static #static_name: ::rors::__private::DataMigrationDef = ::rors::__private::DataMigrationDef {
+            version: #version,
+            name: #name,
+            file: ::core::file!(),
+            step: #step_name,
+        };
+    })
+}
+
 /// Mesmas regras de `rors_record::migration::parse_id`, aplicadas na compilação.
 fn parse_migration_id(id: &str) -> Result<(i64, String), &'static str> {
     let (version, name) = id.split_once('_').ok_or("falta o `_` entre a versão e o nome")?;

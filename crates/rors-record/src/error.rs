@@ -123,6 +123,28 @@ pub enum DbError {
     )]
     UnfilteredUpdate { table: &'static str },
 
+    /// Um lote de migration de dados falhou; só ele foi desfeito (ADR 0103).
+    #[error(
+        "[RORS-DB-033] a migration de dados {id} falhou no lote depois do cursor {}: {source}. \
+         O lote foi desfeito; corrija e rode `db data` de novo, que ela retoma do mesmo ponto",
+        cursor.map_or_else(|| "inicial".to_owned(), |c| c.to_string())
+    )]
+    DataMigrationFailed {
+        id: String,
+        cursor: Option<i64>,
+        #[source]
+        source: Source,
+    },
+
+    /// Uma migration de dados devolveu um cursor que não avança (ADR 0103).
+    #[error(
+        "[RORS-DB-034] a migration de dados {id} devolveu `DataStep::Next({next})` depois do cursor {}: o cursor \
+         precisa crescer a cada lote, senão ela nunca termina. Devolva o maior `id` processado no lote, ou \
+         `DataStep::Done` quando não houver mais linhas",
+        previous.map_or_else(|| "inicial".to_owned(), |c| c.to_string())
+    )]
+    CursorNotAdvancing { id: String, previous: Option<i64>, next: i64 },
+
     /// `for_update` executado no pool, fora de uma transação (ADR 0097).
     #[error(
         "[RORS-DB-032] `for_update` em `{table}` fora de uma transação: a trava acabaria junto com a consulta. \

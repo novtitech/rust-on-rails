@@ -513,6 +513,16 @@ enum DbCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Roda as migrations de dados pendentes em lotes retomáveis (`status`: só o progresso)
+    Data {
+        /// `status` mostra o progresso sem rodar nada
+        #[arg(value_parser = ["status"])]
+        action: Option<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Abre o psql ou o sqlite3 no banco do app; fora de development e test, só leitura (RORS-DB-025)
     Console {
         /// Permite gravar fora de development e test
@@ -705,6 +715,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if json {
                         a.push("--json".into());
                     }
+                    a
+                }
+                DbCmd::Data { action, json, env } => {
+                    let mut a = vec!["db".to_owned(), "data".to_owned()];
+                    a.extend(action);
+                    if json {
+                        a.push("--json".into());
+                    }
+                    push_opt(&mut a, "--env", env);
                     a
                 }
                 DbCmd::Console { write, env } => {
