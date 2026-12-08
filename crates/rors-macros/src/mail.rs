@@ -12,6 +12,39 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{DeriveInput, GenericParam, Lifetime, LifetimeParam, LitStr};
 
+/// `#[mail_preview]`: mantém a função e a registra em `MAIL_PREVIEWS` (ADR 0145).
+pub(crate) fn expand_preview(args: TokenStream, func: syn::ItemFn) -> syn::Result<TokenStream> {
+    if !args.is_empty() {
+        return Err(syn::Error::new_spanned(args, "`#[mail_preview]` não recebe argumentos"));
+    }
+    let sig = &func.sig;
+    if sig.asyncness.is_some() {
+        return Err(syn::Error::new_spanned(sig.asyncness, "um preview é `fn`, não `async fn`: ele só monta o `Mail`"));
+    }
+    if !sig.generics.params.is_empty() || !sig.inputs.is_empty() {
+        return Err(syn::Error::new_spanned(
+            sig,
+            "assinatura esperada: `fn nome() -> Result<Mail, MailError>`, sem argumentos",
+        ));
+    }
+    let fn_name = &sig.ident;
+    let name = fn_name.to_string();
+    let static_name = format_ident!("__RORS_MAIL_PREVIEW_{}", name.to_uppercase());
+    Ok(quote! {
+        #func
+
+        #[::rors::__private::mailer::linkme::distributed_slice(::rors::__private::mailer::MAIL_PREVIEWS)]
+        #[linkme(crate = ::rors::__private::mailer::linkme)]
+        #[doc(hidden)]
+        static #static_name: ::rors::__private::mailer::MailPreviewDef = ::rors::__private::mailer::MailPreviewDef {
+            name: ::core::concat!(::core::module_path!(), "::", #name),
+            file: ::core::file!(),
+            line: ::core::line!(),
+            build: #fn_name,
+        };
+    })
+}
+
 struct Opts {
     text: LitStr,
     html: Option<LitStr>,
@@ -160,6 +193,80 @@ fn import_askama() -> TokenStream {
     quote!(
         use ::rors::__private::askama;
     )
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use quote::quote;
+
+    use super::expand_preview;
+
+    fn expand(args: proc_macro2::TokenStream, item: proc_macro2::TokenStream) -> Result<String, String> {
+        let func = syn::parse2(item).unwrap();
+        expand_preview(args, func).map(|t| t.to_string()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn registers_the_function_under_its_module_path() {
+        let out = expand(
+            quote!(),
+            quote!(
+                pub fn preview_oi() -> Result<Mail, MailError> {
+                    todo!()
+                }
+            ),
+        )
+        .unwrap();
+        assert!(out.contains("MAIL_PREVIEWS") && out.contains("__RORS_MAIL_PREVIEW_PREVIEW_OI"), "{out}");
+        assert!(
+            out.contains("module_path") && out.contains("\"preview_oi\"") && out.contains("build : preview_oi"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn refuses_arguments_async_and_parameters() {
+        assert!(
+            expand(
+                quote!(x),
+                quote!(
+                    fn p() {}
+                )
+            )
+            .unwrap_err()
+            .contains("não recebe argumentos")
+        );
+        assert!(
+            expand(
+                quote!(),
+                quote!(
+                    async fn p() {}
+                )
+            )
+            .unwrap_err()
+            .contains("async fn")
+        );
+        assert!(
+            expand(
+                quote!(),
+                quote!(
+                    fn p(x: u8) {}
+                )
+            )
+            .unwrap_err()
+            .contains("sem argumentos")
+        );
+        assert!(
+            expand(
+                quote!(),
+                quote!(
+                    fn p<T>() {}
+                )
+            )
+            .unwrap_err()
+            .contains("sem argumentos")
+        );
+    }
 }
 
 #[cfg(test)]

@@ -14,7 +14,9 @@ use axum::extract::{ConnectInfo, MatchedPath, Request};
 use axum::http::{HeaderMap, HeaderName, Method, header};
 use axum::response::{Html, IntoResponse, Response};
 use rors_core::query_log::QuerySummary;
-use rors_core::{CapturedMail, Ctx, DatabaseAdmin, FailedJob, JobsAdmin, MailOutbox, MigrationInfo, QueueStatus};
+use rors_core::{
+    CapturedMail, Ctx, DatabaseAdmin, FailedJob, JobsAdmin, MailOutbox, MailPreview, MigrationInfo, QueueStatus,
+};
 use serde::Serialize;
 
 use crate::html::escape;
@@ -214,15 +216,47 @@ struct MailView {
     #[serde(skip_serializing_if = "Option::is_none")]
     transport: Option<&'static str>,
     mails: Vec<CapturedMail>,
+    /// Os previews de `#[mail_preview]` (ADR 0145).
+    previews: Vec<MailPreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
-/// O `id` da query string: `None` sem `id`, `Some(None)` com um `id` que não tem o formato de
-/// um id de e-mail.
-fn mail_id(req: &Request) -> Option<Option<String>> {
-    let id = req.uri().query()?.split('&').find_map(|pair| pair.strip_prefix("id="))?;
-    Some(CapturedMail::is_valid_id(id).then(|| id.to_owned()))
+/// O que `?id=` ou `?preview=` pede na página de e-mails.
+#[derive(Debug, PartialEq, Eq)]
+enum MailQuery {
+    /// Sem parâmetro: a lista.
+    List,
+    /// Um e-mail capturado.
+    Captured(String),
+    /// Um preview pelo nome.
+    Preview(String),
+    /// Parâmetro com formato inválido.
+    Invalid,
+}
+
+impl MailQuery {
+    fn parse(req: &Request) -> Self {
+        let Some(query) = req.uri().query() else { return Self::List };
+        for pair in query.split('&') {
+            if let Some(id) = pair.strip_prefix("id=") {
+                return if CapturedMail::is_valid_id(id) { Self::Captured(id.to_owned()) } else { Self::Invalid };
+            }
+            if let Some(name) = pair.strip_prefix("preview=") {
+                return if MailPreview::is_valid_name(name) { Self::Preview(name.to_owned()) } else { Self::Invalid };
+            }
+        }
+        Self::List
+    }
+
+    /// O parâmetro para os links da página (o `<iframe>` do HTML).
+    fn param(&self) -> String {
+        match self {
+            Self::Captured(id) => format!("id={id}"),
+            Self::Preview(name) => format!("preview={name}"),
+            Self::List | Self::Invalid => String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -272,16 +306,20 @@ impl Panel {
 
     async fn mails(&self) -> MailView {
         let Some(outbox) = self.ctx.try_get::<dyn MailOutbox>() else {
-            return MailView { enabled: false, transport: None, mails: Vec::new(), error: None };
+            return MailView { enabled: false, transport: None, mails: Vec::new(), previews: Vec::new(), error: None };
         };
         let transport = Some(outbox.transport());
+        let previews = outbox.previews();
         match tokio::time::timeout(self.timeout, outbox.captured(MAILS_SHOWN)).await {
-            Ok(Ok(mails)) => MailView { enabled: true, transport, mails, error: None },
-            Ok(Err(e)) => MailView { enabled: true, transport, mails: Vec::new(), error: Some(e.to_string()) },
+            Ok(Ok(mails)) => MailView { enabled: true, transport, mails, previews, error: None },
+            Ok(Err(e)) => {
+                MailView { enabled: true, transport, mails: Vec::new(), previews, error: Some(e.to_string()) }
+            }
             Err(_) => MailView {
                 enabled: true,
                 transport,
                 mails: Vec::new(),
+                previews,
                 error: Some(format!("a leitura passou de {}", rors_core::HumanDuration(self.timeout))),
             },
         }
@@ -290,6 +328,15 @@ impl Panel {
     async fn mail(&self, id: &str) -> Option<CapturedMail> {
         let outbox = self.ctx.try_get::<dyn MailOutbox>()?;
         tokio::time::timeout(self.timeout, outbox.captured_mail(id)).await.ok()?.ok()?
+    }
+
+    /// O e-mail que `query` pede: `None` se não existe; `Some(Err(..))` se o preview falhou.
+    async fn requested(&self, query: &MailQuery) -> Option<Result<CapturedMail, String>> {
+        match query {
+            MailQuery::Captured(id) => self.mail(id).await.map(Ok),
+            MailQuery::Preview(name) => self.ctx.try_get::<dyn MailOutbox>()?.preview(name),
+            MailQuery::List | MailQuery::Invalid => None,
+        }
     }
 
     async fn migrations(&self) -> MigrationsView {
@@ -332,28 +379,31 @@ impl Panel {
             View::ApiMail => axum::Json(self.mails().await).into_response(),
             View::Mail => {
                 let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
-                match mail_id(&req) {
-                    None => Html(self.mail_list_page(nonce.as_deref(), &self.mails().await)).into_response(),
-                    Some(None) => AppError::not_found("E-mail não encontrado.").into_response(),
-                    Some(Some(id)) => match self.mail(&id).await {
-                        Some(mail) => Html(self.mail_page(nonce.as_deref(), &mail)).into_response(),
+                let query = MailQuery::parse(&req);
+                if query == MailQuery::List {
+                    Html(self.mail_list_page(nonce.as_deref(), &self.mails().await)).into_response()
+                } else {
+                    match self.requested(&query).await {
+                        Some(Ok(mail)) => Html(self.mail_page(nonce.as_deref(), &mail, &query)).into_response(),
+                        Some(Err(error)) => {
+                            let mut response = Html(self.preview_error_page(nonce.as_deref(), &error)).into_response();
+                            *response.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                            response
+                        }
                         None => AppError::not_found("E-mail não encontrado.").into_response(),
-                    },
+                    }
                 }
             }
-            View::MailHtml => match mail_id(&req).flatten() {
-                Some(id) => match self.mail(&id).await.and_then(|m| m.html) {
-                    Some(html) => {
-                        let mut response = Html(html).into_response();
-                        response.headers_mut().insert(
-                            header::CONTENT_SECURITY_POLICY,
-                            axum::http::HeaderValue::from_static(MAIL_HTML_CSP),
-                        );
-                        response
-                    }
-                    None => AppError::not_found("E-mail sem HTML.").into_response(),
-                },
-                None => AppError::not_found("E-mail não encontrado.").into_response(),
+            View::MailHtml => match self.requested(&MailQuery::parse(&req)).await {
+                Some(Ok(CapturedMail { html: Some(html), .. })) => {
+                    let mut response = Html(html).into_response();
+                    response
+                        .headers_mut()
+                        .insert(header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_static(MAIL_HTML_CSP));
+                    response
+                }
+                Some(Ok(_)) => AppError::not_found("E-mail sem HTML.").into_response(),
+                Some(Err(_)) | None => AppError::not_found("E-mail não encontrado.").into_response(),
             },
         };
         // Dados do app e do banco: nunca em cache.
@@ -412,11 +462,52 @@ impl Panel {
             }
             out.push_str("</tbody></table>");
         }
-        out.push_str("</section></main></body></html>\n");
+        out.push_str("</section>");
+        if view.enabled {
+            self.previews_section(&mut out, &view.previews);
+        }
+        out.push_str("</main></body></html>\n");
         out
     }
 
-    fn mail_page(&self, nonce: Option<&str>, mail: &CapturedMail) -> String {
+    /// Os previews de `#[mail_preview]`: renderizados ao abrir, sem enviar nada (ADR 0145).
+    fn previews_section(&self, out: &mut String, previews: &[MailPreview]) {
+        out.push_str(
+            "<section><h2>Previews</h2><p class=\"hint\">Funções <code>#[mail_preview]</code> com dados fictícios; \
+             abrir um preview só renderiza o e-mail, nada é enviado.</p>",
+        );
+        if previews.is_empty() {
+            out.push_str(
+                "<p class=\"empty\">Nenhum preview declarado. O <code>rors g mailer</code> gera um por e-mail.</p>",
+            );
+        } else {
+            out.push_str("<table><thead><tr><th>Preview</th><th>Arquivo</th></tr></thead><tbody>");
+            for p in previews {
+                let _ = write!(
+                    out,
+                    "<tr><td><a href=\"{link}?preview={name}\">{name}</a></td><td><code>{file}:{line}</code></td></tr>",
+                    link = escape(&View::Mail.path(&self.base)),
+                    name = escape(&p.name),
+                    file = escape(&p.file),
+                    line = p.line,
+                );
+            }
+            out.push_str("</tbody></table>");
+        }
+        out.push_str("</section>");
+    }
+
+    fn preview_error_page(&self, nonce: Option<&str>, error: &str) -> String {
+        let mut out = self.head(nonce, "Preview com erro");
+        let _ = writeln!(
+            out,
+            "<section><h2>Preview com erro</h2><p class=\"error\">A função do preview falhou: {}</p></section></main></body></html>",
+            escape(error)
+        );
+        out
+    }
+
+    fn mail_page(&self, nonce: Option<&str>, mail: &CapturedMail, query: &MailQuery) -> String {
         let mut out = self.head(nonce, &mail.subject);
         let _ = write!(
             out,
@@ -437,9 +528,9 @@ impl Panel {
         if mail.html.is_some() {
             let _ = write!(
                 out,
-                "<h3>HTML</h3><iframe class=\"mail\" sandbox title=\"HTML do e-mail\" src=\"{src}?id={id}\"></iframe>",
+                "<h3>HTML</h3><iframe class=\"mail\" sandbox title=\"HTML do e-mail\" src=\"{src}?{param}\"></iframe>",
                 src = escape(&View::MailHtml.path(&self.base)),
-                id = escape(&mail.id),
+                param = escape(&query.param()),
             );
         }
         let _ = write!(out, "<h3>Texto</h3><pre class=\"mail\">{}</pre>", escape(&mail.text));

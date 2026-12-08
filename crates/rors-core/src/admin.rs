@@ -521,6 +521,44 @@ pub trait MailOutbox: Send + Sync {
 
     /// Um capturado pelo `id`; `None` se não existe ou se o id não tem o formato esperado.
     fn captured_mail<'a>(&'a self, id: &'a str) -> AdminFuture<'a, Option<CapturedMail>>;
+
+    /// Os previews declarados com `#[mail_preview]`, em ordem de nome (ADR 0145).
+    fn previews(&self) -> Vec<MailPreview> {
+        Vec::new()
+    }
+
+    /// Renderiza o preview `name` sem enviar nada: `None` se ele não existe, `Some(Err(..))` se a
+    /// função do preview falhou (ADR 0145).
+    fn preview(&self, name: &str) -> Option<Result<CapturedMail, String>> {
+        let _ = name; // Sem previews registrados, nenhum nome existe.
+        None
+    }
+}
+
+/// Um preview de e-mail declarado com `#[mail_preview]` (ADR 0145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct MailPreview {
+    /// Caminho da função (`loja::features::accounts::mailers::preview_boas_vindas`): é o nome do preview.
+    pub name: String,
+    /// Arquivo da função, como `file!()` o dá.
+    pub file: String,
+    /// Linha da função.
+    pub line: u32,
+}
+
+impl MailPreview {
+    /// O preview `name`, declarado em `file:line`.
+    pub fn new(name: impl Into<String>, file: impl Into<String>, line: u32) -> Self {
+        Self { name: name.into(), file: file.into(), line }
+    }
+
+    /// Se `name` pode ser o nome de um preview: caminho Rust (letras, dígitos, `_` e `::`), até 256 bytes.
+    pub fn is_valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 256
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
+    }
 }
 
 impl fmt::Debug for dyn MailOutbox {

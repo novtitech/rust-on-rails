@@ -278,6 +278,14 @@ impl MailOutbox for Mailer {
             }
         })
     }
+
+    fn previews(&self) -> Vec<rors_core::MailPreview> {
+        crate::preview::list(&crate::MAIL_PREVIEWS)
+    }
+
+    fn preview(&self, name: &str) -> Option<Result<CapturedMail, String>> {
+        crate::preview::render(&crate::MAIL_PREVIEWS, name, &self.from_raw)
+    }
 }
 
 /// Erro de entrega sem o texto do servidor: a resposta SMTP costuma repetir o endereço do

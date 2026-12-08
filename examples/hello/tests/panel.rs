@@ -193,6 +193,67 @@ async fn captured_mails_are_listed_and_shown_with_the_html_isolated() {
     assert!(!csp.contains("script-src"), "nenhum script executa: {csp}");
 }
 
+/// Preview que falha, registrado só neste binário de teste.
+#[rors::mailer::mail_preview]
+fn preview_quebrado() -> Result<rors::mailer::Mail, rors::mailer::MailError> {
+    rors::mailer::Mail::new("ana@example.com", "Oi").with_template(&Quebrado)
+}
+
+struct Quebrado;
+
+impl rors::mailer::MailTemplate for Quebrado {
+    fn render_text(&self) -> Result<String, rors::mailer::MailError> {
+        Err(rors::mailer::MailError::Render("valor <ausente>".into()))
+    }
+
+    fn render_html(&self) -> Result<Option<String>, rors::mailer::MailError> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn mail_previews_render_without_sending() {
+    let app = TestApp::new(hello::app());
+    let name = "hello::features::contact::preview_contact_message";
+
+    let body: Value = panel(&app, "/_rors/api/mail", Some(LOOPBACK), None).await.assert_status(StatusCode::OK).json();
+    let previews = body["previews"].as_array().expect("lista");
+    let contact = previews.iter().find(|p| p["name"] == name).expect("o preview do hello");
+    assert!(contact["file"].as_str().expect("arquivo").ends_with("src/features/contact.rs"), "{contact}");
+    assert!(previews.iter().any(|p| p["name"] == "panel::preview_quebrado"), "{body}");
+
+    let list = panel(&app, "/_rors/mail", Some(LOOPBACK), None).await.assert_status(StatusCode::OK).text();
+    assert!(list.contains(&format!("/_rors/mail?preview={name}")), "{list}");
+
+    let page =
+        panel(&app, &format!("/_rors/mail?preview={name}"), Some(LOOPBACK), None).await.assert_status(StatusCode::OK);
+    let text = page.text();
+    assert!(text.contains("Contato pelo site") && text.contains("Atendimento &lt;contato@loja.exemplo&gt;"), "{text}");
+    assert!(text.contains(&format!("src=\"/_rors/mail/html?preview={name}\"")), "{text}");
+
+    let res = panel(&app, &format!("/_rors/mail/html?preview={name}"), Some(LOOPBACK), None)
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(res.text().contains("&#60;b&#62;Obrigada!&#60;/b&#62;"), "o template escapa: {}", res.text());
+    assert!(res.header("content-security-policy").expect("CSP própria").contains("sandbox"));
+
+    // Nada foi enviado nem capturado.
+    let body: Value = panel(&app, "/_rors/api/mail", Some(LOOPBACK), None).await.json();
+    assert_eq!(body["mails"], serde_json::json!([]));
+
+    // Preview que falha: 500 com o erro escapado; inexistente ou malformado: 404.
+    let res = panel(&app, "/_rors/mail?preview=panel::preview_quebrado", Some(LOOPBACK), None).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(res.text().contains("RORS-MAIL-005") && res.text().contains("valor &lt;ausente&gt;"), "{}", res.text());
+    for uri in [
+        "/_rors/mail?preview=nada::aqui",
+        "/_rors/mail?preview=../x",
+        "/_rors/mail/html?preview=panel::preview_quebrado",
+    ] {
+        assert_eq!(panel(&app, uri, Some(LOOPBACK), None).await.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn unknown_or_malformed_mail_ids_are_404() {
     let app = TestApp::new(hello::app());

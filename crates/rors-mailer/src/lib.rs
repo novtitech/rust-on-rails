@@ -11,6 +11,7 @@
 //! ```
 
 mod message;
+mod preview;
 mod template;
 mod transport;
 
@@ -24,6 +25,7 @@ use rors_core::{Config, Ctx, Services};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use job::DeliverMail;
 pub use message::{MAX_BODY_BYTES, MAX_RECIPIENTS, Mail};
+pub use preview::{MAIL_PREVIEWS, MailPreviewDef};
 pub use template::MailTemplate;
 pub use transport::Mailer;
 

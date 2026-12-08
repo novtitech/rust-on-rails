@@ -53,3 +53,16 @@ pub async fn create(ctx: Ctx, Json(form): Json<ContactForm>) -> Result<StatusCod
     tx.commit().await?;
     Ok(StatusCode::ACCEPTED)
 }
+
+/// Preview do e-mail de contato no painel (`/_rors/mail`), com dados fictícios (ADR 0145).
+///
+/// # Errors
+///
+/// `RORS-MAIL-005` se um template não renderizar.
+#[rors::mailer::mail_preview]
+pub fn preview_contact_message() -> Result<Mail, rors::mailer::MailError> {
+    let message = "Vocês entregam no sábado? <b>Obrigada!</b>";
+    Mail::new(STORE_INBOX, "Contato pelo site")
+        .with_reply_to("ana@example.com")
+        .with_template(&ContactMessage { email: "ana@example.com", message })
+}

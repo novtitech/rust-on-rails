@@ -13,7 +13,7 @@ pub mod query_log;
 
 pub use admin::{
     CapturedMail, DatabaseAdmin, FailedJob, I18nTypeScript, JobSchedule, JobsAdmin, JobsRun, LintSeverity, MailOutbox,
-    MigrationInfo, MigrationLint, MigrationState, PoolStats, QueueStatus,
+    MailPreview, MigrationInfo, MigrationLint, MigrationState, PoolStats, QueueStatus,
 };
 pub use config::{
     Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,

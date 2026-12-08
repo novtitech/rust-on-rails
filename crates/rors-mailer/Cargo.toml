@@ -9,7 +9,8 @@ rust-version.workspace = true
 
 [dependencies]
 lettre.workspace = true
-linkme = { workspace = true, optional = true }
+# Registro dos previews de `#[mail_preview]` (ADR 0145).
+linkme.workspace = true
 rors-core.workspace = true
 rors-jobs = { workspace = true, optional = true }
 rors-record = { workspace = true, optional = true }
@@ -29,8 +30,8 @@ tokio = { workspace = true, features = ["io-util"] }
 [features]
 default = []
 # `deliver_later`: envio por job (`rors-jobs`); o dialeto vem da aplicação.
-sqlite = ["dep:rors-jobs", "dep:rors-record", "dep:linkme", "rors-jobs/sqlite", "rors-record/sqlite"]
-postgres = ["dep:rors-jobs", "dep:rors-record", "dep:linkme", "rors-jobs/postgres", "rors-record/postgres"]
+sqlite = ["dep:rors-jobs", "dep:rors-record", "rors-jobs/sqlite", "rors-record/sqlite"]
+postgres = ["dep:rors-jobs", "dep:rors-record", "rors-jobs/postgres", "rors-record/postgres"]
 
 [lints]
 workspace = true

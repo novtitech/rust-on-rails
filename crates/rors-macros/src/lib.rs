@@ -669,6 +669,27 @@ pub fn derive_mail_template(input: TokenStream) -> TokenStream {
     mail::expand(&input, source_dir().as_deref()).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
+/// Registra um preview de e-mail para o painel `/_rors/mail` (ADR 0145).
+///
+/// A função não recebe argumentos e devolve `Result<Mail, MailError>`, montado com dados
+/// fictícios; o painel a chama quando alguém abre o preview e mostra o texto e o HTML sem enviar
+/// nada. O nome do preview é o caminho da função (`module_path!()` e o nome), único por
+/// construção.
+///
+/// ```ignore
+/// use rors::mailer::{Mail, MailError, mail_preview};
+///
+/// #[mail_preview]
+/// pub fn preview_boas_vindas() -> Result<Mail, MailError> {
+///     BoasVindasMail { name: "Ana".to_owned() }.to_mail("ana@example.com")
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn mail_preview(args: TokenStream, item: TokenStream) -> TokenStream {
+    let func = parse_macro_input!(item as ItemFn);
+    mail::expand_preview(args.into(), func).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
 /// A pasta do arquivo que chamou a macro, absoluta (o `rustc` recebe caminhos relativos à raiz do
 /// workspace, que é a pasta em que roda).
 fn source_dir() -> Option<std::path::PathBuf> {

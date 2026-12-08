@@ -309,6 +309,8 @@ pub mod jobs {
 /// ```
 pub mod mailer {
     pub use rors_macros::MailTemplate;
+    /// Registra um preview de e-mail para o painel `/_rors/mail` (ADR 0145).
+    pub use rors_macros::mail_preview;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_mailer::DeliverMail;
     pub use rors_mailer::{CtxMailerExt, MAX_BODY_BYTES, MAX_RECIPIENTS, Mail, MailError, MailTemplate, Mailer};
@@ -418,6 +420,11 @@ pub mod __private {
     }
     pub use rors_web::action::{ACTIONS, ActionDef, ActionFuture, ActionRoute, HttpMethod, erased_route};
     pub use rors_web::policy::{Authz, authorize};
+    /// Itens usados por `#[mail_preview]`.
+    pub mod mailer {
+        pub use linkme;
+        pub use rors_mailer::{MAIL_PREVIEWS, MailPreviewDef};
+    }
     /// Itens usados por `locales!()` e `t!`.
     pub mod i18n {
         pub use rors_i18n::{Arg, Locale, LocaleFile};
