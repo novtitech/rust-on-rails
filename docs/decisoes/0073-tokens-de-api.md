@@ -45,4 +45,4 @@ Um token de API é uma credencial de longa duração. Os erros comuns são guard
 - Integrações chamam as APIs geradas com `Authorization: Bearer`, sem cookie.
 - A revisão de segurança do incremento não encontrou falha explorável; os três ajustes que apontou (gravação do último uso só quando vencida e sem negar acesso, `no-store` na criação e limpeza dos tokens que não valem antes do limite) estão acima.
 - O banco nunca tem um token utilizável, e cada token tem dono, nome, vencimento e último uso visíveis para a pessoa.
-- Continuam planejados: escopos por token, limite de requisições por token (`rate_limit` por chave `token`), a página de gerenciamento no frontend e OAuth.
+- O limite de requisições por token veio no [ADR 0151](0151-rate-limit-por-token.md) (`key = ["token"]`). Continuam planejados: escopos por token, a página de gerenciamento no frontend e OAuth.
