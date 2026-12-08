@@ -26,4 +26,4 @@ O docs/08 §8.2 traz a camada `Timeout` com "timeout global e por rota (`#[actio
 
 - O prazo fica junto da action, visível na revisão e no `explain action`.
 - O `web.timeout` também limita a leitura do corpo (`with_body_timeout`) e a leitura do token contra CSRF; esses prazos continuam globais.
-- O `rate_limit` por action, do mesmo exemplo do docs/17, continua planejado.
+- O `rate_limit` por action, do mesmo exemplo do docs/17, veio no [ADR 0141](0141-rate-limit-por-action.md).

@@ -27,4 +27,4 @@ O docs/08 §8.2 traz a camada `BodyLimit` ("limite de payload por rota", `#[acti
 - Uploads e importações declaram o limite junto da action, e o revisor vê o valor no código.
 - Quem conferia `code == "RORS-WEB-400"` numa resposta `413` precisa trocar para `RORS-WEB-413` (mudança incompatível registrada no CHANGELOG).
 - A leitura do token contra CSRF de um formulário (`RORS-SEC-008`) mantém o próprio limite de 2 MiB, independente do `body_limit`.
-- O `timeout` e o `rate_limit` por action, do mesmo exemplo do docs/17, continuam planejados.
+- O `timeout` e o `rate_limit` por action, do mesmo exemplo do docs/17, vieram nos [ADR 0140](0140-timeout-por-action.md) e [ADR 0141](0141-rate-limit-por-action.md).
