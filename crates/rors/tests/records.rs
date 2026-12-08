@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
     has_many(Post),
     has_one(Sample),
     has_many(Post, name = "drafts", scope = "drafts", order = "title desc"),
-    has_one(Post, name = "latest_post", order = "id desc")
+    has_one(Post, name = "latest_post", order = "id desc"),
+    has_one(Post, name = "first_draft", scope = "drafts")
 )]
 pub struct Author {
     pub id: AuthorId,
@@ -2259,6 +2260,50 @@ async fn join_load_brings_the_belongs_to_target_in_the_same_select() {
         let mut tx = db.begin().await.unwrap();
         assert_eq!(Post::query().for_update().join_load(posts::author).all(&mut tx).await.unwrap().len(), 3);
         tx.commit().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn join_load_brings_the_has_one_target_with_its_order_and_scope() {
+    both("join_load_has_one", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia, caio) = (&people[0], &people[1], &people[2]);
+        for (who, title) in [(ana, "A1"), (ana, "Rascunho X"), (bia, "Rascunho Y"), (ana, "Rascunho Z"), (ana, "A2")] {
+            post(&db, who, title).await;
+        }
+
+        // `order = "id desc"`: a linha mais nova de cada autor; sem linha, `None`
+        let rows = Author::query()
+            .filter(authors::name.ne("100%_real"))
+            .order(authors::name.asc())
+            .join_load(authors::latest_post)
+            .all(&db)
+            .await
+            .unwrap();
+        let shape: Vec<(&str, Option<&str>)> =
+            rows.iter().map(|r| (r.name.as_str(), r.loaded().as_ref().map(|p| p.title.as_str()))).collect();
+        assert_eq!(shape, [("Ana Souza", Some("A2")), ("Bia Lima", Some("Rascunho Y")), ("Caio Souza", None)]);
+
+        // `scope = "drafts"`: o filtro da associação tem parâmetro próprio, depois dos da
+        // consulta principal; a primeira em ordem de `id`
+        let rows = Author::query()
+            .filter(authors::email.contains("@exemplo.com"))
+            .filter(authors::id.ne(caio.id))
+            .join_load(authors::first_draft)
+            .all(&db)
+            .await
+            .unwrap();
+        let shape: Vec<(&str, Option<&str>)> =
+            rows.iter().map(|r| (r.name.as_str(), r.loaded().as_ref().map(|p| p.title.as_str()))).collect();
+        assert_eq!(shape, [("Ana Souza", Some("Rascunho X")), ("Bia Lima", Some("Rascunho Y")), ("100%_real", None)]);
+        assert_eq!(rows[0].loaded().as_ref().map(|p| p.author_id), Some(ana.id));
+
+        // `first` e `paginate` limitam os Records, uma linha de cada
+        let first = Author::query().join_load(authors::latest_post).first(&db).await.unwrap().unwrap();
+        assert_eq!((first.id, first.loaded().as_ref().map(|p| p.title.as_str())), (ana.id, Some("A2")));
+        let page = Author::query().join_load(authors::first_draft).paginate(1, 2, &db).await.unwrap();
+        assert_eq!((page.total, page.items.len()), (4, 2));
     })
     .await;
 }

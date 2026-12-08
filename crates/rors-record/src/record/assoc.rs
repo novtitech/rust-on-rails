@@ -872,82 +872,137 @@ impl<R: Record, L: Load<R>> WithQuery<R, L> {
     }
 }
 
-/// Consulta que carrega um `belongs_to` no mesmo `SELECT`, com `LEFT JOIN` (ADR 0107), criada
-/// por [`QueryOf::join_load`]. Termina em `all`, `first` ou `paginate`, como [`WithQuery`].
-pub struct JoinQuery<R, T, F> {
-    query: QueryOf<R>,
-    association: BelongsTo<R, T, F>,
+/// Como o alvo de um [`JoinLoad`] se liga à consulta principal: pela chave do Record
+/// (`belongs_to`) ou pela primeira linha que aponta para ele (`has_one`).
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum JoinOn<T: Record> {
+    /// `"j"."id" = "p".<fk>`.
+    Key(&'static str),
+    /// `"j"."id"` = a primeira linha de `T` com `<fk> = "p"."id"`, na ordem e no escopo da base.
+    FirstChild(&'static str, QueryOf<T>),
 }
 
-impl<R, T, F> Clone for JoinQuery<R, T, F> {
+/// Associação que o [`QueryOf::join_load`] traz no mesmo `SELECT`: `belongs_to` (ADR 0107) ou
+/// `has_one` (ADR 0115).
+pub trait JoinLoad<R: Record>: Copy + fmt::Debug + sealed::Sealed {
+    /// O Record do outro lado.
+    type Target: Record;
+    /// O que vem em `With<R, _>`: `T`, ou `Option<T>` com a chave opcional e no `has_one`.
+    type Loaded;
+
+    #[doc(hidden)]
+    fn __on(&self) -> JoinOn<Self::Target>;
+
+    #[doc(hidden)]
+    fn __resolve(&self, record: &R, found: Option<Self::Target>) -> Result<Self::Loaded, DbError>;
+}
+
+impl<R: Record, T: Record, F: References<T>> JoinLoad<R> for BelongsTo<R, T, F> {
+    type Target = T;
+    type Loaded = F::Loaded;
+
+    fn __on(&self) -> JoinOn<T> {
+        JoinOn::Key(self.fk)
+    }
+
+    fn __resolve(&self, record: &R, found: Option<T>) -> Result<F::Loaded, DbError> {
+        F::resolve(record.__key(self.fk), found)
+    }
+}
+
+impl<R: Record, T: Record> JoinLoad<R> for HasOne<R, T> {
+    type Target = T;
+    type Loaded = Option<T>;
+
+    fn __on(&self) -> JoinOn<T> {
+        JoinOn::FirstChild(self.fk, base(self.refine))
+    }
+
+    fn __resolve(&self, _record: &R, found: Option<T>) -> Result<Option<T>, DbError> {
+        Ok(found)
+    }
+}
+
+/// Consulta que carrega um `belongs_to` ou um `has_one` no mesmo `SELECT`, com `LEFT JOIN`
+/// (ADRs 0107 e 0115), criada por [`QueryOf::join_load`]. Termina em `all`, `first` ou
+/// `paginate`, como [`WithQuery`].
+pub struct JoinQuery<R, A> {
+    query: QueryOf<R>,
+    association: A,
+}
+
+impl<R, A: Copy> Clone for JoinQuery<R, A> {
     fn clone(&self) -> Self {
         Self { query: self.query.clone(), association: self.association }
     }
 }
 
-impl<R: Record, T, F> fmt::Debug for JoinQuery<R, T, F> {
+impl<R: Record, A: fmt::Debug> fmt::Debug for JoinQuery<R, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "JoinQuery({:?}, {:?})", self.query, self.association)
     }
 }
 
 impl<R: Record> QueryOf<R> {
-    /// Carrega um `belongs_to` na mesma consulta, com `LEFT JOIN`, em vez de uma consulta a
-    /// mais como o [`QueryOf::with`] (ADR 0107): `Post::query().join_load(posts::author)`.
-    /// Devolve o mesmo `With<R, T>` (ou `With<R, Option<T>>` com a chave opcional).
+    /// Carrega um `belongs_to` ou um `has_one` na mesma consulta, com `LEFT JOIN`, em vez de
+    /// uma consulta a mais como o [`QueryOf::with`] (ADRs 0107 e 0115):
+    /// `Post::query().join_load(posts::author)`, `Author::query().join_load(authors::profile)`.
+    /// Devolve o mesmo `With<R, _>` do `with`: `T` ou `Option<T>` no `belongs_to`, conforme a
+    /// chave, e `Option<T>` no `has_one`, com a primeira linha na ordem e no escopo da associação.
     ///
     /// Vale a pena quando cada Record aponta para um alvo diferente; com muitos Records
     /// apontando para poucos alvos, o `with` traz cada alvo uma vez só.
-    pub fn join_load<T: Record, F: References<T>>(self, association: BelongsTo<R, T, F>) -> JoinQuery<R, T, F> {
+    pub fn join_load<A: JoinLoad<R>>(self, association: A) -> JoinQuery<R, A> {
         JoinQuery { query: self, association }
     }
 }
 
-impl<R: Record, T: Record, F: References<T>> JoinQuery<R, T, F> {
+impl<R: Record, A: JoinLoad<R>> JoinQuery<R, A> {
     async fn run(
         &self,
         conn: Conn<'_>,
         limit: Option<u32>,
         offset: Option<u64>,
-    ) -> Result<Vec<With<R, F::Loaded>>, DbError> {
-        let fk = self.association.fk;
-        let rows = self.query.fetch_joined::<T>(conn, fk, limit, offset).await?;
+    ) -> Result<Vec<With<R, A::Loaded>>, DbError> {
+        let target = A::Target::TABLE;
+        let rows = self.query.fetch_joined::<A::Target>(conn, &self.association.__on(), limit, offset).await?;
         rows.into_iter()
             .map(|mut row| {
                 let record = R::__decode(&row)?;
                 let missing = row
                     .is_null("j.id")
-                    .map_err(|e| DbError::driver(format!("leitura de `{}` no `join_load`", T::TABLE), e))?;
+                    .map_err(|e| DbError::driver(format!("leitura de `{target}` no `join_load`"), e))?;
                 row.1 = Some("j.");
-                let found = if missing { None } else { Some(T::__decode(&row)?) };
-                let loaded = F::resolve(record.__key(fk), found)?;
+                let found = if missing { None } else { Some(A::Target::__decode(&row)?) };
+                let loaded = self.association.__resolve(&record, found)?;
                 Ok(With { record, loaded })
             })
             .collect()
     }
 
-    /// Os Records, na ordem pedida, com o alvo do `belongs_to`.
+    /// Os Records, na ordem pedida, com o alvo da associação.
     ///
     /// # Errors
     ///
     /// `RORS-DB-012` (`404`) se um `belongs_to` obrigatório apontar para uma linha que não
     /// existe; os mesmos de [`QueryOf::all`].
-    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<With<R, F::Loaded>>, DbError> {
+    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<With<R, A::Loaded>>, DbError> {
         let (limit, offset) = self.query.limits();
         self.run(exec.conn(), limit, offset).await
     }
 
-    /// O primeiro Record, com o alvo do `belongs_to`, ou `None`.
+    /// O primeiro Record, com o alvo da associação, ou `None`.
     ///
     /// # Errors
     ///
     /// Os mesmos de [`JoinQuery::all`].
-    pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<With<R, F::Loaded>>, DbError> {
+    pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<With<R, A::Loaded>>, DbError> {
         let (_, offset) = self.query.limits();
         Ok(self.run(exec.conn(), Some(1), offset).await?.into_iter().next())
     }
 
-    /// Uma página com o alvo do `belongs_to` e o total, como em [`QueryOf::paginate`].
+    /// Uma página com o alvo da associação e o total, como em [`QueryOf::paginate`].
     ///
     /// # Errors
     ///
@@ -957,7 +1012,7 @@ impl<R: Record, T: Record, F: References<T>> JoinQuery<R, T, F> {
         page: u32,
         per_page: u32,
         exec: impl Executor<'e>,
-    ) -> Result<Paginated<With<R, F::Loaded>>, DbError> {
+    ) -> Result<Paginated<With<R, A::Loaded>>, DbError> {
         let page = page.max(1);
         let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
         let mut conn = exec.conn();

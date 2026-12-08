@@ -906,7 +906,7 @@ impl<R: Record> QueryOf<R> {
     pub(crate) async fn fetch_joined<T: Record>(
         &self,
         conn: Conn<'_>,
-        fk: &'static str,
+        on: &crate::record::assoc::JoinOn<T>,
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<crate::record::value::Row>, DbError> {
@@ -914,24 +914,43 @@ impl<R: Record> QueryOf<R> {
             return Err(DbError::LockOutsideTransaction { table: R::TABLE });
         }
         let mut out = self.select_sql(conn.dialect(), limit, offset);
-        out.check::<R>()?;
         let parent: Vec<String> = R::COLUMNS.iter().map(|c| format!("\"p\".{}", sql::quote(c))).collect();
         let joined: Vec<String> = T::COLUMNS
             .iter()
             .map(|c| format!("\"j\".{} AS {}", sql::quote(c), sql::quote(&format!("j.{c}"))))
             .collect();
-        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
-        order.push(("id", Direction::Asc));
-        // Nomes de colunas e tabelas dos Records (do derive), não texto externo.
+        // Nomes de colunas e tabelas dos Records (do derive), não texto externo. Os parâmetros
+        // da consulta principal vêm antes dos da subconsulta do `has_one`, na ordem do texto.
         out.text = format!(
-            "SELECT {}, {} FROM ({}) AS \"p\" LEFT JOIN {} AS \"j\" ON \"j\".\"id\" = \"p\".{}{}",
+            "SELECT {}, {} FROM ({}) AS \"p\" LEFT JOIN {} AS \"j\" ON \"j\".\"id\" = ",
             parent.join(", "),
             joined.join(", "),
             out.text,
             sql::quote(T::TABLE),
-            sql::quote(fk),
-            order_sql_in(Some("p"), &order)
         );
+        match on {
+            crate::record::assoc::JoinOn::Key(fk) => out.push(&format!("\"p\".{}", sql::quote(fk))),
+            crate::record::assoc::JoinOn::FirstChild(fk, base) => {
+                // A primeira linha associada, na ordem da associação, entre as do escopo: o
+                // mesmo `has_one` do `with` (ADR 0100), numa subconsulta correlacionada.
+                out.push(&format!("(SELECT \"id\" FROM {} WHERE ", sql::quote(T::TABLE)));
+                out.column(fk);
+                out.push(" = \"p\".\"id\"");
+                if let Some(filter) = &base.filter {
+                    out.push(" AND (");
+                    out.node(&filter.node);
+                    out.push(")");
+                }
+                let mut order: Vec<(&str, Direction)> = base.order.iter().map(|(c, d)| (*c, *d)).collect();
+                order.push(("id", Direction::Asc));
+                out.push(&order_sql_in(None, &order));
+                out.push(" LIMIT 1)");
+            }
+        }
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        order.push(("id", Direction::Asc));
+        out.push(&order_sql_in(Some("p"), &order));
+        out.check::<R>()?;
         conn.fetch_all(out.text, out.params)
             .await
             .map_err(|e| DbError::driver(format!("consulta em `{}` com `{}`", R::TABLE, T::TABLE), e))
