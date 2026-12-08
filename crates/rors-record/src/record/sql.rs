@@ -82,6 +82,16 @@ pub(crate) fn update(dialect: Dialect, table: &str, set: &[&str], returning: &[&
     )
 }
 
+/// `UPDATE … SET deleted_at = NULL` da linha apagada por soft delete, devolvendo-a (ADR 0148).
+pub(crate) fn restore(dialect: Dialect, table: &str, returning: &[&str]) -> String {
+    format!(
+        "UPDATE {} SET \"deleted_at\" = NULL WHERE \"id\" = {} AND \"deleted_at\" IS NOT NULL RETURNING {}",
+        quote(table),
+        placeholder(dialect, 1),
+        list(returning)
+    )
+}
+
 pub(crate) fn delete(dialect: Dialect, table: &str) -> String {
     format!("DELETE FROM {} WHERE \"id\" = {}", quote(table), placeholder(dialect, 1))
 }

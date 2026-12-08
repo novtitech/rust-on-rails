@@ -83,6 +83,10 @@ pub trait Record: Sized + Send + Sync + 'static {
     const COLUMNS: &'static [&'static str];
     #[doc(hidden)]
     const TIMESTAMPS: bool;
+    /// `#[record(soft_delete)]`: a coluna `deleted_at` marca as linhas apagadas, e as consultas
+    /// as escondem (ADR 0148).
+    #[doc(hidden)]
+    const SOFT_DELETE: bool = false;
 
     /// A chave primária.
     fn id(&self) -> Id<Self>;
@@ -152,6 +156,9 @@ pub mod ops {
     }
 
     pub async fn find<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
+        if R::SOFT_DELETE {
+            return query::<R>().filter(by_id(id)).first(exec).await?.ok_or_else(|| not_found::<R>(Some(id.get())));
+        }
         let conn = exec.conn();
         let sql = sql::select_by_id(conn.dialect(), R::TABLE, R::COLUMNS);
         let row = conn
@@ -162,12 +169,18 @@ pub mod ops {
     }
 
     pub async fn all<'e, R: Record>(exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
+        if R::SOFT_DELETE {
+            return query::<R>().all(exec).await;
+        }
         fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, None)).await
     }
 
     pub async fn page<'e, R: Record>(number: u32, size: u32, exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
         let size = size.clamp(1, MAX_PAGE_SIZE);
         let offset = u64::from(number.max(1) - 1) * u64::from(size);
+        if R::SOFT_DELETE {
+            return query::<R>().limit(size).offset(offset).all(exec).await;
+        }
         fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, Some((size, offset)))).await
     }
 
@@ -181,6 +194,9 @@ pub mod ops {
     }
 
     pub async fn count<'e, R: Record>(exec: impl Executor<'e>) -> Result<i64, DbError> {
+        if R::SOFT_DELETE {
+            return query::<R>().count(exec).await;
+        }
         let row = exec
             .conn()
             .fetch_optional(sql::count(R::TABLE), Vec::new())
@@ -328,7 +344,21 @@ pub mod ops {
         decode_one(row, id.get())
     }
 
+    /// `id = <id>`, para as operações por chave de um Record com soft delete.
+    fn by_id<R: Record>(id: Id<R>) -> Expr<R> {
+        super::query::column::<R, i64>("id").eq(id.get())
+    }
+
     pub async fn delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
+        if R::SOFT_DELETE {
+            let affected = query::<R>().filter(by_id(id)).delete_all(exec).await?;
+            return if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) };
+        }
+        hard_delete(id, exec).await
+    }
+
+    /// Apaga a linha de vez, mesmo com soft delete (ADR 0148).
+    pub async fn hard_delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
         let conn = exec.conn();
         let sql = sql::delete(conn.dialect(), R::TABLE);
         let affected = conn
@@ -336,6 +366,17 @@ pub mod ops {
             .await
             .map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))?;
         if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) }
+    }
+
+    /// Desfaz o soft delete da linha e a devolve (ADR 0148).
+    pub async fn restore<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
+        let conn = exec.conn();
+        let sql = sql::restore(conn.dialect(), R::TABLE, R::COLUMNS);
+        let row = conn
+            .fetch_optional(sql, vec![Param::I64(id.get())])
+            .await
+            .map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))?;
+        decode_one(row, id.get())
     }
 
     fn now() -> Timestamp {

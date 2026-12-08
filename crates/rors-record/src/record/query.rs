@@ -13,6 +13,7 @@
 //!     .await?;
 //! ```
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -721,7 +722,20 @@ pub struct QueryOf<R> {
     limit: Option<u32>,
     offset: Option<u64>,
     lock: Option<Lock>,
+    deleted: Deleted,
     _record: PhantomData<fn() -> R>,
+}
+
+/// Quais linhas de um Record com `#[record(soft_delete)]` a consulta vê (ADR 0148). Sem soft
+/// delete, não muda nada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deleted {
+    /// Só as que não foram apagadas (`deleted_at IS NULL`): o padrão.
+    Hidden,
+    /// Todas.
+    Included,
+    /// Só as apagadas (`deleted_at IS NOT NULL`).
+    Only,
 }
 
 /// Trava das linhas lidas (ADR 0097).
@@ -741,6 +755,7 @@ impl<R> Clone for QueryOf<R> {
             limit: self.limit,
             offset: self.offset,
             lock: self.lock,
+            deleted: self.deleted,
             _record: PhantomData,
         }
     }
@@ -755,12 +770,62 @@ impl<R: Record> fmt::Debug for QueryOf<R> {
 
 impl<R: Record> QueryOf<R> {
     pub(crate) fn new() -> Self {
-        Self { filter: None, order: Vec::new(), limit: None, offset: None, lock: None, _record: PhantomData }
+        Self {
+            filter: None,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            lock: None,
+            deleted: Deleted::Hidden,
+            _record: PhantomData,
+        }
     }
 
-    /// Só a condição (para as subconsultas das associações com `scope`).
+    /// A condição de soft delete deste modo, se o Record a tem (ADR 0148).
+    fn deleted_condition(&self) -> Option<Expr<R>> {
+        if !R::SOFT_DELETE {
+            return None;
+        }
+        match self.deleted {
+            Deleted::Hidden => Some(Expr::new(Node::Null { column: "deleted_at", negated: false })),
+            Deleted::Only => Some(Expr::new(Node::Null { column: "deleted_at", negated: true })),
+            Deleted::Included => None,
+        }
+    }
+
+    /// Os filtros com a condição de soft delete: o `WHERE` de toda consulta. Sem soft delete,
+    /// empresta os filtros sem copiar.
+    fn scoped(&self) -> Option<Cow<'_, Expr<R>>> {
+        match (self.deleted_condition(), &self.filter) {
+            (None, filter) => filter.as_ref().map(Cow::Borrowed),
+            (Some(cond), None) => Some(Cow::Owned(cond)),
+            (Some(cond), Some(filter)) => Some(Cow::Owned(cond.and(filter.clone()))),
+        }
+    }
+
+    /// Só a condição, com a de soft delete (para as subconsultas das associações e de `in_query`).
     pub(crate) fn into_filter(self) -> Option<Expr<R>> {
-        self.filter
+        match (self.deleted_condition(), self.filter) {
+            (None, filter) => filter,
+            (Some(cond), None) => Some(cond),
+            (Some(cond), Some(filter)) => Some(cond.and(filter)),
+        }
+    }
+
+    /// Inclui as linhas apagadas por soft delete (ADR 0148); sem `#[record(soft_delete)]`, não
+    /// muda nada.
+    #[must_use]
+    pub fn with_deleted(mut self) -> Self {
+        self.deleted = Deleted::Included;
+        self
+    }
+
+    /// Só as linhas apagadas por soft delete (ADR 0148); sem `#[record(soft_delete)]`, não muda
+    /// nada.
+    #[must_use]
+    pub fn only_deleted(mut self) -> Self {
+        self.deleted = Deleted::Only;
+        self
     }
 
     /// Acrescenta uma condição (com `AND` às anteriores).
@@ -862,7 +927,8 @@ impl<R: Record> QueryOf<R> {
     ) -> SqlBuf {
         let mut out = SqlBuf::new(dialect);
         out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
-        out.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
         let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
         match grouped {
             None => order.push(("id", Direction::Asc)),
@@ -936,7 +1002,7 @@ impl<R: Record> QueryOf<R> {
                 out.push(&format!("(SELECT \"id\" FROM {} WHERE ", sql::quote(T::TABLE)));
                 out.column(fk);
                 out.push(" = \"p\".\"id\"");
-                if let Some(filter) = &base.filter {
+                if let Some(filter) = base.scoped() {
                     out.push(" AND (");
                     out.node(&filter.node);
                     out.push(")");
@@ -968,7 +1034,8 @@ impl<R: Record> QueryOf<R> {
         );
         let mut out = SqlBuf::new(conn.dialect());
         out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
-        out.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
         // `per` é um `u32` do próprio framework, não texto externo.
         out.text = format!(
             "SELECT {columns} FROM ({}) AS \"rors_ranked\" WHERE \"rors_rank\" <= {per} ORDER BY {}, \"rors_rank\"",
@@ -986,7 +1053,8 @@ impl<R: Record> QueryOf<R> {
     fn count_sql(&self, dialect: Dialect) -> SqlBuf {
         let mut out = SqlBuf::new(dialect);
         out.push(&format!("SELECT COUNT(*) AS \"count\" FROM {}", sql::quote(R::TABLE)));
-        out.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
         out
     }
 
@@ -999,7 +1067,8 @@ impl<R: Record> QueryOf<R> {
         let conn = exec.conn();
         let mut query = SqlBuf::new(conn.dialect());
         query.push(&format!("SELECT {expression} AS \"value\" FROM {}", sql::quote(R::TABLE)));
-        query.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
         query.check::<R>()?;
         let context = || format!("agregação em `{}`", R::TABLE);
         let row = conn
@@ -1186,7 +1255,8 @@ impl<R: Record> QueryOf<R> {
         let conn = exec.conn();
         let mut query = SqlBuf::new(conn.dialect());
         query.push(&format!("SELECT 1 AS \"found\" FROM {}", sql::quote(R::TABLE)));
-        query.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
         query.push(" LIMIT 1");
         query.check::<R>()?;
         let row = conn
@@ -1498,16 +1568,56 @@ impl<R: Record> QueryOf<R> {
             }
             query.param(a.value);
         }
-        query.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
         query.check::<R>()?;
         conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))
     }
 
+    /// Apaga de vez as linhas que passam nos filtros, mesmo num Record com
+    /// `#[record(soft_delete)]` (ADR 0148), e devolve quantas foram apagadas. Combine com
+    /// `only_deleted()` para limpar as apagadas há muito tempo.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::delete_all`].
+    pub async fn hard_delete_all<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        if self.filter.is_none() {
+            return Err(DbError::UnfilteredDelete { table: R::TABLE });
+        }
+        self.remove(exec).await
+    }
+
+    /// Num Record com `#[record(soft_delete)]`, marca as linhas em `deleted_at` (só as que ainda
+    /// não estavam apagadas); nos demais, apaga.
     async fn delete<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        if !R::SOFT_DELETE {
+            return self.remove(exec).await;
+        }
+        let now = Param::Timestamp(crate::record::Timestamp::now());
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("UPDATE {} SET ", sql::quote(R::TABLE)));
+        query.column("deleted_at");
+        query.push(" = ");
+        query.param(now);
+        let alive = Expr::<R>::new(Node::Null { column: "deleted_at", negated: false });
+        let condition = match self.scoped() {
+            Some(scoped) => alive.and(scoped.into_owned()),
+            None => alive,
+        };
+        query.filter(Some(&condition.node));
+        query.check::<R>()?;
+        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))
+    }
+
+    /// `DELETE` das linhas que passam nos filtros (com a condição de soft delete do modo).
+    async fn remove<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
         let conn = exec.conn();
         let mut query = SqlBuf::new(conn.dialect());
         query.push(&format!("DELETE FROM {}", sql::quote(R::TABLE)));
-        query.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
         query.check::<R>()?;
         conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))
     }

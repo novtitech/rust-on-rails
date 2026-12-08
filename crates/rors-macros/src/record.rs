@@ -14,7 +14,6 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Type};
 const PLANNED: &[(&str, &str)] = &[
     ("many_to_many", "`many_to_many` ainda não está disponível"),
     ("belongs_to_poly", "associações polimórficas ainda não estão disponíveis"),
-    ("soft_delete", "soft delete ainda não está disponível"),
     ("audited", "auditoria ainda não está disponível"),
     ("database", "múltiplos bancos ainda não estão disponíveis"),
 ];
@@ -626,6 +625,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut table: Option<LitStr> = None;
     let mut columns_name: Option<LitStr> = None;
     let mut timestamps = false;
+    let mut soft_delete = false;
     let mut assocs: Vec<Assoc> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("record")) {
         attr.parse_nested_meta(|meta| {
@@ -637,6 +637,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
                 "timestamps" => {
                     timestamps = true;
+                    Ok(())
+                }
+                "soft_delete" => {
+                    soft_delete = true;
                     Ok(())
                 }
                 "columns" => {
@@ -656,7 +660,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
                         "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
-                         `columns = \"...\"`, `belongs_to(...)`, `has_many(...)` e `has_one(...)`"
+                         `soft_delete`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)` e `has_one(...)`"
                     ))),
                 },
             }
@@ -697,6 +701,14 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
+    if soft_delete && !fields.iter().any(|f| f.column == "deleted_at") {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "`#[record(soft_delete)]` exige o campo `deleted_at: Option<Timestamp>` (e a coluna, com \
+             `t.timestamp(\"deleted_at\").nullable()` na migration)",
+        ));
+    }
+
     let name = &input.ident;
     let vis = &input.vis;
     let alias = format_ident!("{}Id", name);
@@ -715,6 +727,49 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     } else {
         quote! {}
+    };
+    let soft_delete_check = if soft_delete {
+        quote! { let _: fn(&Self) -> &::core::option::Option<::rors::record::Timestamp> = |r| &r.deleted_at; }
+    } else {
+        quote! {}
+    };
+    let soft_delete_methods = if soft_delete {
+        quote! {
+            /// Desfaz o soft delete: `deleted_at` volta a `NULL`, e a linha aparece de novo nas
+            /// consultas (ADR 0148).
+            ///
+            /// # Errors
+            ///
+            /// `RORS-DB-012` (`404`) se a linha não existir ou não estiver apagada; `RORS-DB-003`
+            /// em falha do banco.
+            pub async fn restore<'e>(
+                self,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<Self, ::rors::record::DbError> {
+                ::rors::__private::record::restore(::rors::record::Record::id(&self), exec).await
+            }
+
+            /// Apaga a linha de vez, sem soft delete (ADR 0148).
+            ///
+            /// # Errors
+            ///
+            /// `RORS-DB-012` (`404`) se ela já não existir; `RORS-DB-014` (`409`) se ainda for
+            /// referenciada; `RORS-DB-003` em falha do banco.
+            pub async fn hard_delete<'e>(
+                self,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<(), ::rors::record::DbError> {
+                ::rors::__private::record::hard_delete(::rors::record::Record::id(&self), exec).await
+            }
+        }
+    } else {
+        quote! {}
+    };
+    let delete_doc = if soft_delete {
+        "Soft delete: marca `deleted_at` com o instante atual, e a linha some das consultas \
+         (`with_deleted()` a inclui). Para apagar de vez, use `hard_delete` (ADR 0148)."
+    } else {
+        "Remove a linha."
     };
     let doc_alias = format!("Chave primária de [`{name}`].");
 
@@ -776,10 +831,12 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             const TABLE: &'static str = #table;
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
             const TIMESTAMPS: bool = #timestamps;
+            const SOFT_DELETE: bool = #soft_delete;
 
             fn id(&self) -> ::rors::record::Id<Self> {
                 #id_check
                 #timestamp_checks
+                #soft_delete_check
                 self.id
             }
 
@@ -936,7 +993,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::core::result::Result::Ok(())
             }
 
-            /// Remove a linha.
+            #[doc = #delete_doc]
             ///
             /// # Errors
             ///
@@ -947,6 +1004,8 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             ) -> ::core::result::Result<(), ::rors::record::DbError> {
                 ::rors::__private::record::delete(::rors::record::Record::id(&self), exec).await
             }
+
+            #soft_delete_methods
         }
     })
 }
@@ -1189,8 +1248,10 @@ mod tests {
     #[test]
     fn planned_and_unknown_attributes_are_errors() {
         assert!(record_err("#[record(table = \"p\", many_to_many(C))] struct P { id: PId }").contains("planejado"));
+        let e = record_err("#[record(table = \"p\", soft_delete)] struct P { id: PId }");
+        assert!(e.contains("exige o campo `deleted_at"), "{e}");
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
-            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `columns = \"...\"`, \
+            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `columns = \"...\"`, \
              `belongs_to(...)`, `has_many(...)` e `has_one(...)`"
         ));
         let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");

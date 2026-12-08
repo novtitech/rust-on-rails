@@ -151,13 +151,13 @@ impl<R: Record, T: Record, F: References<T>> BelongsTo<R, T, F> {
     /// `("author_id" IS NOT NULL AND "author_id" IN (SELECT "id" FROM "authors" WHERE ...))`.
     /// Negada (`.not()`), inclui os Records de chave nula.
     pub fn has(self, condition: Expr<T>) -> Expr<R> {
-        Expr::subquery((self.fk, true), T::TABLE, "id", false, Some(condition))
+        Expr::subquery((self.fk, true), T::TABLE, "id", false, QueryOf::<T>::new().filter(condition).into_filter())
     }
 
-    /// Records com a chave preenchida e o alvo existente. `.not()` dá os que não têm alvo,
-    /// inclusive os de chave nula.
+    /// Records com a chave preenchida e o alvo existente (e não apagado por soft delete).
+    /// `.not()` dá os que não têm alvo, inclusive os de chave nula.
     pub fn exists(self) -> Expr<R> {
-        Expr::subquery::<T>((self.fk, true), T::TABLE, "id", false, None)
+        Expr::subquery::<T>((self.fk, true), T::TABLE, "id", false, QueryOf::<T>::new().into_filter())
     }
 }
 

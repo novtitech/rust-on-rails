@@ -265,6 +265,37 @@ pub struct NewTicket {
     pub previous: Option<TicketState>,
 }
 
+/// Soft delete (ADR 0148): as duas pontas de uma associação.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "shelves", soft_delete, has_many(Book))]
+pub struct Shelf {
+    pub id: ShelfId,
+    pub name: String,
+    pub deleted_at: Option<Timestamp>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Shelf)]
+pub struct NewShelf {
+    pub name: String,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "books", soft_delete, belongs_to(Shelf))]
+pub struct Book {
+    pub id: BookId,
+    pub shelf_id: ShelfId,
+    pub title: String,
+    pub deleted_at: Option<Timestamp>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Book)]
+pub struct NewBook {
+    pub shelf_id: ShelfId,
+    pub title: String,
+}
+
 fn schema(m: &mut Migration) {
     m.create_table("authors", |t| {
         t.string("name");
@@ -306,6 +337,15 @@ fn schema(m: &mut Migration) {
     m.create_table("tickets", |t| {
         t.string("state").limit(20);
         t.string("previous").limit(20).nullable();
+    });
+    m.create_table("shelves", |t| {
+        t.string("name");
+        t.timestamp("deleted_at").nullable();
+    });
+    m.create_table("books", |t| {
+        t.references("shelf_id", "shelves");
+        t.string("title");
+        t.timestamp("deleted_at").nullable();
     });
 }
 
@@ -561,6 +601,88 @@ async fn delete_removes_the_row_once() {
         assert!(matches!(a.clone().delete(&db).await, Err(DbError::NotFound { .. })));
         let mut a = a;
         assert!(matches!(a.update(Rename { name: "X".into() }, &db).await, Err(DbError::NotFound { .. })));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn soft_delete_hides_the_row_until_it_is_restored_or_hard_deleted() {
+    both("soft_delete", |db| async move {
+        let kept = Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();
+        let gone = Shelf::create(NewShelf { name: "Poesia".into() }, &db).await.unwrap();
+        let id = gone.id;
+        gone.clone().delete(&db).await.unwrap();
+
+        // Some de todas as leituras padrão.
+        assert!(matches!(Shelf::find(id, &db).await, Err(DbError::NotFound { .. })));
+        assert_eq!(Shelf::all(&db).await.unwrap(), std::slice::from_ref(&kept));
+        assert_eq!(Shelf::page(1, 10, &db).await.unwrap(), std::slice::from_ref(&kept));
+        assert_eq!(Shelf::count(&db).await.unwrap(), 1);
+        assert!(matches!(Shelf::find_by(shelves::name.eq("Poesia"), &db).await, Err(DbError::NotFound { .. })));
+        assert!(!Shelf::query().filter(shelves::id.eq(id)).exists(&db).await.unwrap());
+        // Apagar de novo: não existe mais para o app.
+        assert!(matches!(gone.clone().delete(&db).await, Err(DbError::NotFound { .. })));
+
+        // Continua no banco, com `deleted_at`.
+        assert_eq!(Shelf::query().with_deleted().count(&db).await.unwrap(), 2);
+        let deleted = Shelf::query().only_deleted().all(&db).await.unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].id, id);
+        assert!(deleted[0].deleted_at.is_some());
+
+        // `update_all` não toca as apagadas.
+        let changed =
+            Shelf::query().filter(shelves::name.contains("o")).update_all([shelves::name.set("X")], &db).await;
+        assert_eq!(changed.unwrap(), 1);
+
+        // Restaurada, volta a aparecer; restaurar de novo é 404.
+        let restored = deleted[0].clone().restore(&db).await.unwrap();
+        assert_eq!(restored.deleted_at, None);
+        assert_eq!(Shelf::find(id, &db).await.unwrap().name, "Poesia");
+        assert!(matches!(restored.clone().restore(&db).await, Err(DbError::NotFound { .. })));
+
+        // `hard_delete` apaga de vez.
+        restored.hard_delete(&db).await.unwrap();
+        assert_eq!(Shelf::query().with_deleted().count(&db).await.unwrap(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn soft_delete_applies_to_bulk_deletes_and_associations() {
+    both("soft_delete_assoc", |db| async move {
+        let open = Shelf::create(NewShelf { name: "Aberta".into() }, &db).await.unwrap();
+        let closed = Shelf::create(NewShelf { name: "Fechada".into() }, &db).await.unwrap();
+        let book = |shelf: ShelfId, title: &str| NewBook { shelf_id: shelf, title: title.into() };
+        let a = Book::create(book(open.id, "A"), &db).await.unwrap();
+        Book::create(book(open.id, "B"), &db).await.unwrap();
+        Book::create(book(closed.id, "C"), &db).await.unwrap();
+
+        // `delete_all` marca, só uma vez.
+        assert_eq!(Book::query().filter(books::title.eq("B")).delete_all(&db).await.unwrap(), 1);
+        assert_eq!(Book::query().with_deleted().filter(books::title.eq("B")).delete_all(&db).await.unwrap(), 0);
+        assert_eq!(Book::query().with_deleted().count(&db).await.unwrap(), 3);
+
+        // `has_many`: a navegação e os filtros ignoram os filhos apagados.
+        assert_eq!(open.books().all(&db).await.unwrap(), std::slice::from_ref(&a));
+        let with_b = Shelf::query().filter(shelves::books.has(books::title.eq("B"))).count(&db).await.unwrap();
+        assert_eq!(with_b, 0);
+
+        // `belongs_to`: livros de estante apagada não passam em `has` nem em `exists`.
+        closed.clone().delete(&db).await.unwrap();
+        let in_live_shelf = Book::query().filter(books::shelf.exists()).all(&db).await.unwrap();
+        assert_eq!(in_live_shelf, std::slice::from_ref(&a));
+        let named = Book::query().filter(books::shelf.has(shelves::name.eq("Fechada"))).count(&db).await.unwrap();
+        assert_eq!(named, 0);
+
+        // `hard_delete_all` apaga de vez (exige filtro, como `delete_all`).
+        assert!(matches!(
+            Book::query().only_deleted().hard_delete_all(&db).await,
+            Err(DbError::UnfilteredDelete { .. })
+        ));
+        let purged = Book::query().only_deleted().filter(books::title.eq("B")).hard_delete_all(&db).await.unwrap();
+        assert_eq!(purged, 1);
+        assert_eq!(Book::query().with_deleted().count(&db).await.unwrap(), 2);
     })
     .await;
 }
