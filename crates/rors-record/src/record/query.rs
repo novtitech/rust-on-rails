@@ -780,6 +780,12 @@ impl<R: Record> QueryOf<R> {
         self
     }
 
+    /// A mesma consulta sem a ordem pedida (o `id` continua desempatando).
+    pub(crate) fn without_order(mut self) -> Self {
+        self.order.clear();
+        self
+    }
+
     /// No máximo `n` linhas.
     #[must_use]
     pub fn limit(mut self, n: u32) -> Self {

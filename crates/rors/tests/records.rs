@@ -598,6 +598,73 @@ async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
 }
 
 #[tokio::test]
+async fn with_filters_orders_and_limits_the_loaded_rows() {
+    both("assoc_filtered", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let bia = Author::create(author("Bia", "bia@exemplo.com"), &db).await.unwrap();
+        let post = |author: &Author, title: &str| NewPost { author_id: author.id, title: title.into() };
+        for title in ["Rascunho A", "Publicado 1", "Rascunho B", "Publicado 2", "Rascunho C"] {
+            Post::create(post(&ana, title), &db).await.unwrap();
+        }
+        Post::create(post(&bia, "Rascunho X"), &db).await.unwrap();
+        fn titles(posts: &[Post]) -> Vec<&str> {
+            posts.iter().map(|p| p.title.as_str()).collect()
+        }
+        let shape = |rows: &[rors::record::With<Author, Vec<Post>>]| -> Vec<Vec<String>> {
+            rows.iter().map(|r| r.loaded().iter().map(|p| p.title.clone()).collect()).collect()
+        };
+
+        // só as linhas que passam no filtro, na ordem do `id`; os autores não são filtrados
+        let rows = Author::query()
+            .order(authors::id.asc())
+            .with(authors::posts.filter(posts::title.starts_with("Publicado")))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(shape(&rows), [vec!["Publicado 1", "Publicado 2"], vec![]]);
+
+        // filtros encadeados, ordem própria e limite por autor
+        let rows = Author::query()
+            .order(authors::id.asc())
+            .with(
+                authors::posts
+                    .filter(posts::title.starts_with("Rascunho"))
+                    .filter(posts::title.ne("Rascunho B"))
+                    .order(posts::title.desc())
+                    .limit_per(1),
+            )
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(shape(&rows), [vec!["Rascunho C"], vec!["Rascunho X"]]);
+
+        // o escopo da associação continua valendo, e a ordem pedida substitui a declarada
+        let rows = Author::query()
+            .filter(authors::id.eq(ana.id))
+            .with(authors::drafts.filter(posts::title.ne("Rascunho A")).order(posts::title.asc()))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(titles(rows[0].loaded()), ["Rascunho B", "Rascunho C"]);
+
+        // numa tupla e seguido de `then`
+        let rows = Author::query()
+            .filter(authors::id.eq(bia.id))
+            .with((
+                authors::posts.filter(posts::title.eq("Nada")),
+                authors::posts.filter(posts::id.gt(Id::new(0))).then(posts::author),
+            ))
+            .all(&db)
+            .await
+            .unwrap();
+        let (none, some) = rows[0].loaded();
+        assert!(none.is_empty());
+        assert_eq!((some[0].title.as_str(), some[0].loaded().name.as_str()), ("Rascunho X", "Bia"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn limit_per_loads_at_most_n_rows_for_each_record() {
     both("assoc_limit_per", |db| async move {
         let ana = Author::create(ana(), &db).await.unwrap();

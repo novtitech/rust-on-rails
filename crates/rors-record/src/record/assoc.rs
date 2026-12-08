@@ -25,7 +25,7 @@ use std::ops::Deref;
 
 use crate::error::DbError;
 use crate::record::exec::{Conn, Executor};
-use crate::record::query::{Expr, Paginated, QueryOf, TypedColumn};
+use crate::record::query::{Expr, Order, Paginated, QueryOf, TypedColumn};
 use crate::record::value::{FieldType, Param};
 use crate::record::{Id, MAX_PAGE_SIZE, Record, ops};
 
@@ -217,6 +217,77 @@ impl<R, T> HasMany<R, T> {
     pub const fn limit_per(self, n: u32) -> LimitPer<R, T> {
         LimitPer { association: self, per: n }
     }
+
+    /// No carregamento com `with`, só as linhas associadas que passam na condição, além do
+    /// escopo da associação: `.with(authors::posts.filter(posts::title.contains("rust")))`
+    /// (ADR 0106). Encadeia com [`Filtered::order`] e [`Filtered::limit_per`].
+    pub fn filter(self, condition: Expr<T>) -> Filtered<R, T> {
+        Filtered { association: self, filter: condition, order: Vec::new(), per: None }
+    }
+}
+
+/// Uma associação `has_many` carregada no `with` com filtro, ordem e limite próprios
+/// (ADR 0106), criada por [`HasMany::filter`].
+pub struct Filtered<R, T> {
+    association: HasMany<R, T>,
+    filter: Expr<T>,
+    order: Vec<Order<T>>,
+    per: Option<u32>,
+}
+
+impl<R, T> Clone for Filtered<R, T> {
+    fn clone(&self) -> Self {
+        Self { association: self.association, filter: self.filter.clone(), order: self.order.clone(), per: self.per }
+    }
+}
+
+/// Mostra o filtro com `?` no lugar dos valores, como [`Expr`].
+impl<R, T> fmt::Debug for Filtered<R, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}.filter({:?})", self.association, self.filter)?;
+        for order in &self.order {
+            write!(f, ".order({order:?})")?;
+        }
+        match self.per {
+            Some(per) => write!(f, ".limit_per({per})"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<R, T> sealed::Sealed for Filtered<R, T> {}
+
+impl<R, T: Record> Filtered<R, T> {
+    /// Mais uma condição, junto (`AND`) com as anteriores.
+    #[must_use]
+    pub fn filter(mut self, condition: Expr<T>) -> Self {
+        self.filter = self.filter.and(condition);
+        self
+    }
+
+    /// A ordem das linhas de cada Record. Substitui o `order = ".."` da associação; o `id`
+    /// continua desempatando no fim. Chamadas seguidas acrescentam critérios.
+    #[must_use]
+    pub fn order(mut self, order: Order<T>) -> Self {
+        self.order.push(order);
+        self
+    }
+
+    /// No máximo `n` linhas por Record, as primeiras na ordem pedida (ADR 0100).
+    #[must_use]
+    pub const fn limit_per(mut self, n: u32) -> Self {
+        self.per = Some(n);
+        self
+    }
+
+    /// A consulta das linhas associadas: escopo da associação, filtro e ordem.
+    fn query(&self) -> QueryOf<T> {
+        let query = base(self.association.refine).filter(self.filter.clone());
+        if self.order.is_empty() {
+            return query;
+        }
+        self.order.iter().fold(query.without_order(), |query, order| query.order(*order))
+    }
 }
 
 /// Uma associação `has_many` com no máximo `per` linhas por Record no `with` (ADR 0100).
@@ -374,19 +445,19 @@ fn distinct(keys: impl Iterator<Item = i64>) -> Vec<i64> {
 }
 
 /// As linhas de `T` com `column` em `keys`, em blocos de [`LOAD_CHUNK`]. Dentro de cada
-/// bloco, na ordem de `refine` (padrão: `id`); o `limit` de um escopo não vale aqui.
+/// bloco, na ordem de `base` (padrão: `id`); o `limit` de um escopo não vale aqui.
 /// Com `per`, no máximo `per` linhas por valor de `column` (ADR 0100).
 async fn fetch_by<T: Record>(
     column: &'static str,
     keys: Vec<i64>,
-    refine: Option<Refine<T>>,
+    base: &QueryOf<T>,
     per: Option<u32>,
     mut conn: Conn<'_>,
 ) -> Result<Vec<T>, DbError> {
     let mut rows = Vec::new();
     for chunk in keys.chunks(LOAD_CHUNK) {
         let values = chunk.iter().map(|key| Param::I64(*key)).collect();
-        let query = base(refine).filter(Expr::key_in(column, values));
+        let query = base.clone().filter(Expr::key_in(column, values));
         rows.extend(match per {
             Some(per) => query.fetch_per(conn.reborrow(), column, per).await?,
             None => query.fetch(conn.reborrow(), None, None).await?,
@@ -399,14 +470,14 @@ async fn fetch_by<T: Record>(
 async fn fetch_children<R: Record, T: Record>(
     fk: &'static str,
     parents: &[R],
-    refine: Option<Refine<T>>,
+    base: &QueryOf<T>,
     per: Option<u32>,
     conn: Conn<'_>,
 ) -> Result<HashMap<i64, Vec<T>>, DbError> {
     let ids = distinct(parents.iter().map(|p| p.id().get()));
     let mut groups: HashMap<i64, Vec<T>> = HashMap::new();
     // Os filhos de um pai vêm todos do bloco do id dele, já na ordem da associação.
-    for child in fetch_by::<T>(fk, ids, refine, per, conn).await? {
+    for child in fetch_by::<T>(fk, ids, base, per, conn).await? {
         if let Some(key) = child.__key(fk) {
             groups.entry(key).or_default().push(child);
         }
@@ -419,11 +490,12 @@ impl<R: Record, T: Record + Clone, F: References<T>> Load<R> for BelongsTo<R, T,
 
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
         let keys: Vec<Option<i64>> = parents.iter().map(|p| p.__key(self.fk)).collect();
-        let found: HashMap<i64, T> = fetch_by::<T>("id", distinct(keys.iter().flatten().copied()), None, None, conn)
-            .await?
-            .into_iter()
-            .map(|t| (t.id().get(), t))
-            .collect();
+        let found: HashMap<i64, T> =
+            fetch_by::<T>("id", distinct(keys.iter().flatten().copied()), &QueryOf::new(), None, conn)
+                .await?
+                .into_iter()
+                .map(|t| (t.id().get(), t))
+                .collect();
         keys.into_iter().map(|key| F::resolve(key, key.and_then(|k| found.get(&k).cloned()))).collect()
     }
 }
@@ -432,7 +504,7 @@ impl<R: Record, T: Record> Load<R> for HasMany<R, T> {
     type Output = Vec<T>;
 
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
-        let mut groups = fetch_children::<R, T>(self.fk, parents, self.refine, None, conn).await?;
+        let mut groups = fetch_children::<R, T>(self.fk, parents, &base(self.refine), None, conn).await?;
         Ok(parents.iter().map(|p| groups.remove(&p.id().get()).unwrap_or_default()).collect())
     }
 }
@@ -442,7 +514,16 @@ impl<R: Record, T: Record> Load<R> for LimitPer<R, T> {
 
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
         let HasMany { fk, refine, .. } = self.association;
-        let mut groups = fetch_children::<R, T>(fk, parents, refine, Some(self.per), conn).await?;
+        let mut groups = fetch_children::<R, T>(fk, parents, &base(refine), Some(self.per), conn).await?;
+        Ok(parents.iter().map(|p| groups.remove(&p.id().get()).unwrap_or_default()).collect())
+    }
+}
+
+impl<R: Record, T: Record> Load<R> for Filtered<R, T> {
+    type Output = Vec<T>;
+
+    async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
+        let mut groups = fetch_children::<R, T>(self.association.fk, parents, &self.query(), self.per, conn).await?;
         Ok(parents.iter().map(|p| groups.remove(&p.id().get()).unwrap_or_default()).collect())
     }
 }
@@ -452,7 +533,7 @@ impl<R: Record, T: Record> Load<R> for HasOne<R, T> {
 
     async fn load<'a>(&'a self, parents: &'a [R], conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
         // Só a primeira linha de cada Record sai do banco.
-        let mut groups = fetch_children::<R, T>(self.fk, parents, self.refine, Some(1), conn).await?;
+        let mut groups = fetch_children::<R, T>(self.fk, parents, &base(self.refine), Some(1), conn).await?;
         Ok(parents.iter().map(|p| groups.remove(&p.id().get()).and_then(|g| g.into_iter().next())).collect())
     }
 }
@@ -463,10 +544,13 @@ impl<R: Record, T: Record + Clone, J: Record> Load<R> for HasManyThrough<R, T, J
     /// Duas consultas: as linhas de junção dos Records e os alvos delas. Cada Record recebe os
     /// alvos na ordem das linhas de junção (`id` de `J`), sem repetir um alvo.
     async fn load<'a>(&'a self, parents: &'a [R], mut conn: Conn<'a>) -> Result<Vec<Self::Output>, DbError> {
-        let links = fetch_children::<R, J>(self.fk, parents, None, None, conn.reborrow()).await?;
+        let links = fetch_children::<R, J>(self.fk, parents, &QueryOf::new(), None, conn.reborrow()).await?;
         let targets = distinct(links.values().flatten().filter_map(|link| link.__key(self.target_fk)));
-        let found: HashMap<i64, T> =
-            fetch_by::<T>("id", targets, None, None, conn).await?.into_iter().map(|t| (t.id().get(), t)).collect();
+        let found: HashMap<i64, T> = fetch_by::<T>("id", targets, &QueryOf::new(), None, conn)
+            .await?
+            .into_iter()
+            .map(|t| (t.id().get(), t))
+            .collect();
         Ok(parents
             .iter()
             .map(|p| {
@@ -652,6 +736,7 @@ then_method!(HasMany<R, T>);
 then_method!(HasOne<R, T>);
 then_method!(HasManyThrough<R, T, J>);
 then_method!(LimitPer<R, T>);
+then_method!(Filtered<R, T>);
 
 /// Um Record com as associações carregadas por [`QueryOf::with`]: o tipo prova o
 /// carregamento, então o acesso não tem `Result`.
