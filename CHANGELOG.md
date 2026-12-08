@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `traces_search` no MCP ([ADR 0153](docs/decisoes/0153-traces-search.md)): as requisições recentes do app em desenvolvimento, filtradas por `request_id`, `path`, `status_min` e `min_duration_ms`, cada uma com as consultas e as linhas de log dela; as linhas de `/api/logs` emitidas numa requisição trazem o `request_id`.
 - `logs_tail` no MCP e `<panel.path>/api/logs` no painel ([ADR 0152](docs/decisoes/0152-logs-tail.md)): as últimas 500 linhas de log do app em desenvolvimento, guardadas em memória só com o painel ligado; a ferramenta filtra por `level` e `contains`.
 - Chave `token` em `[[security.rate_limit.rules]]` ([ADR 0151](docs/decisoes/0151-rate-limit-por-token.md)): limita cada token de `Authorization: Bearer`, ao lado da regra por IP. O token e os cabeçalhos de credenciais (`authorization`, `proxy-authorization`, `cookie`, `x-api-key`) entram na chave só como hash SHA-256.
 - `many_to_many(Alvo, join_table = "..")` no `#[record(...)]` ([ADR 0150](docs/decisoes/0150-many-to-many.md)): muitos-para-muitos por tabela de junção sem Record, com navegação, `has`/`exists`, `with` e `then`, e `link`/`unlink` idempotentes no descritor (`posts::tags.link(post.id, tag.id, &db)`).

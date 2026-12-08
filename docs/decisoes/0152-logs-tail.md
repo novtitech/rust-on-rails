@@ -29,4 +29,4 @@ O docs/14 §14.5 prevê `logs_tail` entre as ferramentas de runtime do MCP, ao l
 - Os logs ficam acessíveis ao agente sem sair do MCP, com os mesmos cuidados do painel: loopback e só em desenvolvimento.
 - Eventos emitidos antes do boot do app, ou num processo sem o painel (o worker separado), não aparecem.
 - A skill `rors-debug` dos projetos gerados passa a indicar o `logs_tail`.
-- `traces_search` continua planejado.
+- O `traces_search` veio no [ADR 0153](0153-traces-search.md), ligando as linhas de log às requisições pelo `request_id`.
