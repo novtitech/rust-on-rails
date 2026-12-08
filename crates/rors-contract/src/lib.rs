@@ -14,6 +14,9 @@ use std::sync::Arc;
 mod i18n;
 
 pub use i18n::{FtlSource, i18n_ts};
+pub use serde_json;
+
+pub mod schema;
 pub use linkme;
 
 /// Cabeçalho dos arquivos gerados.
@@ -32,6 +35,13 @@ pub const GENERATED_HEADER: &str =
 pub trait TsType {
     /// A expressão TypeScript do tipo (`string`, `number[]`, `ProductCard | null`…).
     fn ts_type() -> String;
+
+    /// O JSON Schema (2020-12, o do OpenAPI 3.1) do tipo como o serde o escreve (ADR 0074). Um
+    /// contrato devolve `{"$ref": "#/components/schemas/<Nome>"}`. O padrão, `{}`, aceita qualquer
+    /// valor: implemente-o junto com o `ts_type` num tipo próprio.
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({})
+    }
 }
 
 /// Tipo com declaração própria em `contracts.ts`, gerada pelo `#[derive(Contract)]`.
@@ -41,6 +51,9 @@ pub trait Contract: TsType {
 
     /// A declaração (`export interface …` ou `export type …`).
     fn declaration() -> String;
+
+    /// O JSON Schema completo do tipo, para `components.schemas` do OpenAPI (ADR 0074).
+    fn schema() -> serde_json::Value;
 }
 
 /// Um contrato registrado pelo derive.
@@ -52,6 +65,8 @@ pub struct ContractDef {
     pub rust_path: &'static str,
     /// Gera a declaração.
     pub declaration: fn() -> String,
+    /// Gera o JSON Schema (ADR 0074).
+    pub schema: fn() -> serde_json::Value,
 }
 
 /// Todos os contratos do binário, registrados em tempo de link pelo `#[derive(Contract)]`.
@@ -76,26 +91,38 @@ pub enum ContractError {
 }
 
 macro_rules! ts_primitive {
-    ($ts:literal: $($t:ty),*) => {
+    ($ts:literal, $schema:expr; $($t:ty),*) => {
         $(impl TsType for $t {
             fn ts_type() -> String {
                 $ts.to_owned()
+            }
+
+            fn json_schema() -> serde_json::Value {
+                $schema
             }
         })*
     };
 }
 
-ts_primitive!("string": String, str, char);
-ts_primitive!("boolean": bool);
-ts_primitive!("number": u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+ts_primitive!("string", serde_json::json!({ "type": "string" }); String, str);
+ts_primitive!("string", serde_json::json!({ "type": "string", "minLength": 1, "maxLength": 1 }); char);
+ts_primitive!("boolean", serde_json::json!({ "type": "boolean" }); bool);
+ts_primitive!("number", schema::integer("int32", true); u8, u16);
+ts_primitive!("number", schema::integer("int64", true); u32, u64, u128, usize);
+ts_primitive!("number", schema::integer("int32", false); i8, i16, i32);
+ts_primitive!("number", schema::integer("int64", false); i64, i128, isize);
 // O serde_json escreve `NaN` e `±Infinity` como `null`.
-ts_primitive!("number | null": f32, f64);
-ts_primitive!("null": ());
-ts_primitive!("unknown": serde_json::Value);
+ts_primitive!("number | null", serde_json::json!({ "type": ["number", "null"] }); f32, f64);
+ts_primitive!("null", serde_json::json!({ "type": "null" }); ());
+ts_primitive!("unknown", serde_json::json!({}); serde_json::Value);
 
 impl<T: TsType + ?Sized> TsType for &T {
     fn ts_type() -> String {
         T::ts_type()
+    }
+
+    fn json_schema() -> serde_json::Value {
+        T::json_schema()
     }
 }
 
@@ -103,11 +130,19 @@ impl<T: TsType + ?Sized> TsType for Box<T> {
     fn ts_type() -> String {
         T::ts_type()
     }
+
+    fn json_schema() -> serde_json::Value {
+        T::json_schema()
+    }
 }
 
 impl<T: TsType + ?Sized> TsType for Arc<T> {
     fn ts_type() -> String {
         T::ts_type()
+    }
+
+    fn json_schema() -> serde_json::Value {
+        T::json_schema()
     }
 }
 
@@ -115,12 +150,20 @@ impl<T: TsType + ?Sized> TsType for Rc<T> {
     fn ts_type() -> String {
         T::ts_type()
     }
+
+    fn json_schema() -> serde_json::Value {
+        T::json_schema()
+    }
 }
 
 impl<T: TsType> TsType for Option<T> {
     fn ts_type() -> String {
         let inner = T::ts_type();
         if inner == "null" || inner.ends_with(" | null") { inner } else { format!("{inner} | null") }
+    }
+
+    fn json_schema() -> serde_json::Value {
+        schema::nullable(T::json_schema())
     }
 }
 
@@ -135,6 +178,10 @@ macro_rules! ts_list {
             fn ts_type() -> String {
                 array_of(&T::ts_type())
             }
+
+            fn json_schema() -> serde_json::Value {
+                schema::array(T::json_schema())
+            }
         })*
     };
 }
@@ -145,17 +192,34 @@ impl<T: TsType, S> TsType for HashSet<T, S> {
     fn ts_type() -> String {
         array_of(&T::ts_type())
     }
+
+    fn json_schema() -> serde_json::Value {
+        schema::array(T::json_schema())
+    }
 }
 
 impl<T: TsType> TsType for [T] {
     fn ts_type() -> String {
         array_of(&T::ts_type())
     }
+
+    fn json_schema() -> serde_json::Value {
+        schema::array(T::json_schema())
+    }
 }
 
 impl<T: TsType, const N: usize> TsType for [T; N] {
     fn ts_type() -> String {
         array_of(&T::ts_type())
+    }
+
+    fn json_schema() -> serde_json::Value {
+        let mut out = schema::array(T::json_schema());
+        if let Some(object) = out.as_object_mut() {
+            object.insert("minItems".to_owned(), N.into());
+            object.insert("maxItems".to_owned(), N.into());
+        }
+        out
     }
 }
 
@@ -168,11 +232,19 @@ impl<K: TsKey, V: TsType, S> TsType for HashMap<K, V, S> {
     fn ts_type() -> String {
         format!("Record<string, {}>", V::ts_type())
     }
+
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({ "type": "object", "additionalProperties": V::json_schema() })
+    }
 }
 
 impl<K: TsKey, V: TsType> TsType for BTreeMap<K, V> {
     fn ts_type() -> String {
         format!("Record<string, {}>", V::ts_type())
+    }
+
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({ "type": "object", "additionalProperties": V::json_schema() })
     }
 }
 
@@ -181,6 +253,10 @@ macro_rules! ts_tuple {
         impl<$($n: TsType),+> TsType for ($($n,)+) {
             fn ts_type() -> String {
                 format!("[{}]", [$($n::ts_type()),+].join(", "))
+            }
+
+            fn json_schema() -> serde_json::Value {
+                schema::tuple(vec![$($n::json_schema()),+])
             }
         }
     };
@@ -419,14 +495,23 @@ mod tests {
         "export interface A {}".into()
     }
 
+    fn no_schema() -> serde_json::Value {
+        serde_json::json!({})
+    }
+
     #[test]
     fn contracts_are_sorted_and_names_are_unique() {
-        let b = ContractDef { name: "B", rust_path: "x::B", declaration: || "export interface B {}".into() };
-        let a = ContractDef { name: "A", rust_path: "x::A", declaration: decl_a };
+        let b = ContractDef {
+            name: "B",
+            rust_path: "x::B",
+            declaration: || "export interface B {}".into(),
+            schema: no_schema,
+        };
+        let a = ContractDef { name: "A", rust_path: "x::A", declaration: decl_a, schema: no_schema };
         let ts = contracts_ts(&[b, a]).unwrap();
         assert!(ts.starts_with(GENERATED_HEADER));
         assert!(ts.find("interface A").unwrap() < ts.find("interface B").unwrap());
-        let dup = ContractDef { name: "A", rust_path: "y::A", declaration: decl_a };
+        let dup = ContractDef { name: "A", rust_path: "y::A", declaration: decl_a, schema: no_schema };
         let err = contracts_ts(&[a, dup]).unwrap_err().to_string();
         assert!(err.contains("RORS-CONTRACT-001") && err.contains("`x::A`") && err.contains("`y::A`"), "{err}");
     }

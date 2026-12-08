@@ -92,7 +92,7 @@ pub mod auth {
 /// }
 /// ```
 pub mod contract {
-    pub use rors_contract::{Contract, ContractDef, ContractError, TsType};
+    pub use rors_contract::{Contract, ContractDef, ContractError, TsType, schema, serde_json};
 }
 
 /// Autorização (ADR 0025): policies são funções que devolvem [`Decision`](policy::Decision) (ou

@@ -243,6 +243,8 @@ fn initial_typescript() -> Result<(String, String, String)> {
         name: t::HOME_PROPS,
         rust_path: "features::home::actions::HomeProps",
         declaration: || t::HOME_PROPS_TS.to_owned(),
+        // Só o `contracts.ts` sai daqui; o esquema não é usado.
+        schema: || rors_contract::serde_json::json!({}),
     }])?;
     let routes =
         rors_contract::routes_ts(&[rors_contract::RouteSpec { name: "home.index", method: "GET", path: "/" }])?;

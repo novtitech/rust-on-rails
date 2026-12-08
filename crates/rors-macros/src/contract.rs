@@ -49,10 +49,14 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let plain = syn::ext::IdentExt::unraw(ident).to_string();
     let name = container.ts_name.clone().unwrap_or_else(|| plain.clone());
     let docs = doc_comment(&input.attrs, "");
-    let body = match &input.data {
-        Data::Struct(data) => struct_body(&name, &data.fields, &container, &docs)?,
+    let description = opt_str(doc_text(&input.attrs));
+    let (body, schema) = match &input.data {
+        Data::Struct(data) => {
+            (struct_body(&name, &data.fields, &container, &docs)?, struct_schema(&data.fields, &container)?)
+        }
         Data::Enum(data) => {
             let mut variants = Vec::new();
+            let mut values = Vec::new();
             for v in &data.variants {
                 if !matches!(v.fields, Fields::Unit) {
                     return Err(syn::Error::new_spanned(
@@ -69,10 +73,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 let variant = syn::ext::IdentExt::unraw(&v.ident).to_string();
                 let rendered = opts.rename.unwrap_or_else(|| rename_variant(&variant, container.rename_all.as_deref()));
                 variants.push(ts_string(&rendered));
+                values.push(rendered);
             }
             let union = if variants.is_empty() { "never".to_owned() } else { variants.join(" | ") };
             let decl = format!("{docs}export type {name} = {union};");
-            quote! { #decl.to_owned() }
+            let schema = if values.is_empty() {
+                quote! { ::rors::__private::contract::serde_json::json!({ "not": {} }) }
+            } else {
+                quote! { ::rors::__private::contract::schema::string_enum(&[#(#values),*]) }
+            };
+            (quote! { #decl.to_owned() }, schema)
         }
         Data::Union(u) => {
             return Err(syn::Error::new_spanned(
@@ -89,6 +99,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn ts_type() -> ::std::string::String {
                 ::std::borrow::ToOwned::to_owned(#name)
             }
+
+            fn json_schema() -> ::rors::__private::contract::serde_json::Value {
+                ::rors::__private::contract::schema::reference(#name)
+            }
         }
 
         impl ::rors::__private::contract::Contract for #ident {
@@ -96,6 +110,14 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
             fn declaration() -> ::std::string::String {
                 #body
+            }
+
+            fn schema() -> ::rors::__private::contract::serde_json::Value {
+                let schema = #schema;
+                match #description {
+                    ::core::option::Option::Some(text) => ::rors::__private::contract::schema::describe(schema, text),
+                    ::core::option::Option::None => schema,
+                }
             }
         }
 
@@ -107,7 +129,56 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             name: #name,
             rust_path: ::core::concat!(::core::module_path!(), "::", #ident_str),
             declaration: <#ident as ::rors::__private::contract::Contract>::declaration,
+            schema: <#ident as ::rors::__private::contract::Contract>::schema,
         };
+    })
+}
+
+/// A expressão (`serde_json::Value`) que monta o JSON Schema de uma struct, como o serde a escreve.
+fn struct_schema(fields: &Fields, container: &Container) -> syn::Result<TokenStream> {
+    let schema_of = |ty: &syn::Type| quote! { <#ty as ::rors::__private::contract::TsType>::json_schema() };
+    let mut kept = Vec::new();
+    for field in fields {
+        let opts = field_opts(&field.attrs, Place::Field)?;
+        if !opts.skip {
+            kept.push((field, opts));
+        }
+    }
+    let tuple = |types: Vec<&syn::Type>| {
+        let schemas = types.into_iter().map(schema_of);
+        quote! { ::rors::__private::contract::schema::tuple(::std::vec![#(#schemas),*]) }
+    };
+    Ok(match fields {
+        // O erro de `transparent` com mais de um campo sai do `struct_body`.
+        _ if container.transparent => match kept.as_slice() {
+            [(field, _)] => schema_of(&field.ty),
+            _ => quote! { ::rors::__private::contract::serde_json::json!({}) },
+        },
+        Fields::Unit => quote! { ::rors::__private::contract::serde_json::json!({ "type": "null" }) },
+        Fields::Unnamed(_) => match kept.as_slice() {
+            [(field, _)] => schema_of(&field.ty),
+            _ => tuple(kept.iter().map(|(f, _)| &f.ty).collect()),
+        },
+        Fields::Named(_) => {
+            let mut props = Vec::new();
+            for (field, opts) in kept {
+                let Some(ident) = &field.ident else { continue };
+                let raw = syn::ext::IdentExt::unraw(ident).to_string();
+                let key = opts.rename.clone().unwrap_or_else(|| rename_field(&raw, container.rename_all.as_deref()));
+                let schema = schema_of(&field.ty);
+                let required = !opts.optional;
+                let description = opt_str(doc_text(&field.attrs));
+                props.push(quote! {
+                    ::rors::__private::contract::schema::Property {
+                        name: #key,
+                        schema: #schema,
+                        required: #required,
+                        description: #description,
+                    }
+                });
+            }
+            quote! { ::rors::__private::contract::schema::object(::std::vec![#(#props),*], ::core::option::Option::None) }
+        }
     })
 }
 
@@ -316,6 +387,31 @@ fn doc_comment(attrs: &[Attribute], indent: &str) -> String {
     }
     out.push_str(&format!("{indent} */\n"));
     out
+}
+
+/// O texto da documentação (`///`), para o `description` do JSON Schema.
+fn doc_text(attrs: &[Attribute]) -> Option<String> {
+    let lines: Vec<String> = attrs
+        .iter()
+        .filter(|a| a.path().is_ident("doc"))
+        .filter_map(|a| match &a.meta {
+            syn::Meta::NameValue(nv) => match &nv.value {
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value().trim().to_owned()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let text = lines.join("\n").trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// `Some("texto")` ou `None`, como expressão.
+fn opt_str(text: Option<String>) -> TokenStream {
+    match text {
+        Some(t) => quote! { ::core::option::Option::Some(#t) },
+        None => quote! { ::core::option::Option::None },
+    }
 }
 
 fn is_ts_ident(s: &str) -> bool {

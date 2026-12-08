@@ -131,3 +131,36 @@ async fn i18n_ts_types_the_keys_and_arguments_of_the_ftl_files() {
     assert!(i18n.contains("  \"home-products\": { readonly \"count\": Value };"), "{i18n}");
     assert!(i18n.contains("export function t<K extends MessageKey>("), "{i18n}");
 }
+
+#[test]
+fn contracts_have_a_json_schema_with_the_json_keys() {
+    use rors::contract::{Contract as _, TsType as _};
+    use serde_json::json;
+
+    let summary = OrderSummary::schema();
+    assert_eq!(summary["description"], "Resumo de um pedido.");
+    assert_eq!(summary["type"], "object");
+    let keys: Vec<&str> = summary["properties"].as_object().expect("propriedades").keys().map(String::as_str).collect();
+    assert_eq!(keys, ["coupon", "id", "placedAt", "status", "tags", "tem-brinde", "totalCents"], "os nomes do JSON");
+    assert_eq!(
+        summary["required"],
+        json!(["id", "totalCents", "status", "placedAt", "tem-brinde", "tags"]),
+        "o `coupon` pode faltar"
+    );
+    assert_eq!(
+        summary["properties"]["totalCents"],
+        json!({ "type": "integer", "format": "int64", "description": "Total em centavos." })
+    );
+    assert_eq!(summary["properties"]["status"], json!({ "$ref": "#/components/schemas/OrderStatus" }));
+    assert_eq!(summary["properties"]["placedAt"], json!({ "type": ["string", "null"], "format": "date-time" }));
+    assert_eq!(summary["properties"]["tags"]["additionalProperties"]["items"], json!({ "type": "string" }));
+
+    let status = OrderStatus::schema();
+    assert_eq!(status["enum"], json!(["awaiting_payment", "shipped", "cancelado"]));
+    assert_eq!(OrdersIndex::json_schema(), json!({ "$ref": "#/components/schemas/OrdersPage" }), "o nome do contrato");
+    assert_eq!(
+        OrdersIndex::schema()["properties"]["orders"]["properties"]["items"]["items"]["$ref"],
+        "#/components/schemas/OrderSummary"
+    );
+    assert_eq!(Cents::schema(), json!({ "type": "integer", "format": "int64" }), "newtype: o valor de dentro");
+}
