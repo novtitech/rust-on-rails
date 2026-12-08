@@ -5,6 +5,7 @@
 
 mod audit;
 pub(crate) mod docs;
+mod resources;
 pub(crate) mod tools;
 
 use std::io::{BufRead, Write};
@@ -270,7 +271,8 @@ impl Server {
             "resources/list" => Ok(json!({ "resources": resource_list() })),
             "resources/templates/list" => Ok(json!({ "resourceTemplates": [
                 { "uriTemplate": "rors://errors/{code}", "name": "error", "title": "Código de erro RORS-*", "mimeType": "application/json" },
-                { "uriTemplate": "rors://docs/{id}", "name": "doc", "title": "Documento do RoRs", "mimeType": "text/markdown" }
+                { "uriTemplate": "rors://docs/{id}", "name": "doc", "title": "Documento do RoRs", "mimeType": "text/markdown" },
+                { "uriTemplate": "rors://slices/{name}", "name": "slice", "title": "Fatia: AGENTS.md, slice.toml, rotas e arquivos", "mimeType": "text/markdown" }
             ] })),
             "resources/read" => self.read_resource(params),
             "prompts/list" => Ok(self.prompt_list()),
@@ -432,6 +434,14 @@ impl Server {
                 .map_err(not_found)?
                 .ok_or_else(|| (RESOURCE_NOT_FOUND, "db/schema.rs não existe; rode `rors db migrate`".to_owned()))?;
             ("text/x-rust", text)
+        } else if uri == "rors://routes" {
+            let root =
+                self.env.root.as_deref().ok_or_else(|| (RESOURCE_NOT_FOUND, "nenhum projeto RoRs".to_owned()))?;
+            ("application/json", serde_json::to_string_pretty(&resources::routes(root)).unwrap_or_default())
+        } else if let Some(name) = uri.strip_prefix("rors://slices/") {
+            let root =
+                self.env.root.as_deref().ok_or_else(|| (RESOURCE_NOT_FOUND, "nenhum projeto RoRs".to_owned()))?;
+            ("text/markdown", resources::slice(root, name).map_err(not_found)?)
         } else if let Some(code) = uri.strip_prefix("rors://errors/") {
             let value = tools::explain(code).map_err(not_found)?;
             ("application/json", serde_json::to_string_pretty(&value).unwrap_or_default())
@@ -449,6 +459,7 @@ fn resource_list() -> Vec<Value> {
     let mut list = vec![
         json!({ "uri": "rors://conventions", "name": "conventions", "title": "Convenções do projeto (AGENTS.md)", "mimeType": "text/markdown" }),
         json!({ "uri": "rors://schema", "name": "schema", "title": "Schema do banco (db/schema.rs)", "mimeType": "text/x-rust" }),
+        json!({ "uri": "rors://routes", "name": "routes", "title": "Rotas das fatias (#[action], sem compilar)", "mimeType": "application/json" }),
     ];
     list.extend(docs::DOCS.iter().map(|d| {
         json!({ "uri": format!("rors://docs/{}", d.id), "name": d.id, "title": d.title(), "mimeType": "text/markdown" })
@@ -670,6 +681,29 @@ mod tests {
             "params": { "name": "rors-crud", "arguments": { "task": "x".repeat(MAX_TASK + 1) } } }),
         );
         assert_eq!(big["error"]["code"], INVALID_PARAMS);
+    }
+
+    #[test]
+    fn project_resources_routes_and_slices_are_served() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/features/orders")).unwrap();
+        std::fs::write(
+            dir.path().join("src/features/orders/actions.rs"),
+            "#[action(GET \"/orders\")]\npub async fn index() {}\n",
+        )
+        .unwrap();
+        let mut s = Server::without_audit(Some(dir.path().to_path_buf()), Profile::Read);
+        let templates = rpc(&mut s, json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/templates/list" }));
+        assert!(templates.to_string().contains("rors://slices/{name}"));
+        let read = |s: &mut Server, uri: &str| {
+            rpc(s, json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": uri } }))
+        };
+        let routes = read(&mut s, "rors://routes");
+        assert!(routes["result"]["contents"][0]["text"].as_str().unwrap().contains("\"/orders\""), "{routes}");
+        let slice = read(&mut s, "rors://slices/orders");
+        assert!(slice["result"]["contents"][0]["text"].as_str().unwrap().contains("`GET /orders`"), "{slice}");
+        let outside = read(&mut s, "rors://slices/../../etc");
+        assert_eq!(outside["error"]["code"], RESOURCE_NOT_FOUND);
     }
 
     #[test]

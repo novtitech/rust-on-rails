@@ -48,7 +48,7 @@ impl ToolError {
         Self { code, message: message.into() }
     }
 
-    fn args(message: impl Into<String>) -> Self {
+    pub(crate) fn args(message: impl Into<String>) -> Self {
         Self::new("RORS-AI-008", message)
     }
 
