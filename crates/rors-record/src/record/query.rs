@@ -1547,6 +1547,15 @@ fn order_sql(order: &[(&str, Direction)]) -> String {
     order_sql_in(None, order)
 }
 
+/// O `ORDER BY` de uma janela (ADR 0108), com o `id` no fim quando `tie_break`.
+pub(crate) fn window_order_sql<R>(orders: &[Order<R>], tie_break: bool) -> String {
+    let mut order: Vec<(&str, Direction)> = orders.iter().map(|o| (o.column, o.direction)).collect();
+    if tie_break && !order.iter().any(|(c, _)| *c == "id") {
+        order.push(("id", Direction::Asc));
+    }
+    order_sql(&order)
+}
+
 /// `ORDER BY`, com as colunas qualificadas por `table` quando há um.
 fn order_sql_in(table: Option<&str>, order: &[(&str, Direction)]) -> String {
     let mut out = String::new();

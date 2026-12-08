@@ -1584,6 +1584,75 @@ async fn select_returns_only_the_typed_columns() {
 }
 
 #[tokio::test]
+async fn window_functions_number_and_rank_rows_without_grouping_them() {
+    use rors::record::{count_star, dense_rank, order_by, partition_by, rank, row_number, sum};
+    both("window", |db| async move {
+        let all = people(&db).await;
+        let (ana, bia) = (&all[0], &all[1]);
+        for (who, title) in [(ana, "b"), (bia, "x"), (ana, "a"), (ana, "c"), (bia, "y")] {
+            Post::create(NewPost { author_id: who.id, title: title.into() }, &db).await.unwrap();
+        }
+
+        // posição de cada post entre os do autor, em ordem de título; os posts não são agrupados
+        let rows = Post::query()
+            .order(posts::id.asc())
+            .select((
+                posts::title,
+                row_number().over(partition_by(posts::author_id).order(posts::title.asc())),
+                count_star().over(partition_by(posts::author_id)),
+            ))
+            .all(&db)
+            .await
+            .unwrap();
+        let expected: Vec<(String, i64, i64)> =
+            [("b", 2, 3), ("x", 1, 2), ("a", 1, 3), ("c", 3, 3), ("y", 2, 2)].map(|(t, n, c)| (t.into(), n, c)).into();
+        assert_eq!(rows, expected);
+
+        // empates: `rank` salta, `dense_rank` não, `row_number` desempata pelo `id`
+        let rows = Author::query()
+            .order(authors::id.asc())
+            .select((
+                authors::active,
+                rank().over(order_by(authors::active.desc())),
+                dense_rank().over(order_by(authors::active.desc())),
+                row_number().over(order_by(authors::active.desc())),
+            ))
+            .all(&db)
+            .await
+            .unwrap();
+        let expected: Vec<(bool, i64, i64, i64)> =
+            vec![(true, 1, 1, 1), (false, 3, 2, 3), (true, 1, 1, 2), (false, 3, 2, 4)];
+        assert_eq!(rows, expected);
+
+        // soma acumulada: agregação com ordem na janela
+        let rows = Author::query()
+            .filter(authors::age.is_not_null())
+            .order(authors::id.asc())
+            .select(sum(authors::age).over(order_by(authors::id.asc())))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, [Some(34), Some(54), Some(94)]);
+
+        // janela com agregação comum, `group_by` ou `having` é recusada antes de ir ao banco
+        let err = Post::query()
+            .select((count_star(), row_number().over(order_by(posts::id.asc()))))
+            .all(&db)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-031]"), "{err}");
+        let err = Post::query()
+            .select((posts::author_id, row_number().over(partition_by(posts::author_id))))
+            .group_by(posts::author_id)
+            .all(&db)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("função de janela"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn group_by_aggregates_each_group_with_the_same_rules_in_both_databases() {
     use rors::record::{avg, count_star, max, min, sum};
     both("group_by", |db| async move {

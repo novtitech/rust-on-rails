@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 
 use crate::error::DbError;
 use crate::record::exec::Executor;
-use crate::record::query::{HavingCond, Numeric, Operand, Ordered, QueryOf, TypedColumn};
+use crate::record::query::{HavingCond, Numeric, Operand, Order, Ordered, QueryOf, TypedColumn, window_order_sql};
 use crate::record::upsert::Columns;
 use crate::record::value::{FieldType, Row};
 use crate::record::{Record, sql};
@@ -26,6 +26,11 @@ pub trait Item<R>: sealed::Sealed + Send {
     fn plain(&self) -> Option<&'static str>;
     #[doc(hidden)]
     fn decode(row: &Row, table: &str, alias: &str) -> Result<Self::Output, DbError>;
+    /// Se o item é uma função de janela (ADR 0108), que não agrupa as linhas.
+    #[doc(hidden)]
+    fn windowed(&self) -> bool {
+        false
+    }
 }
 
 impl<R, T> sealed::Sealed for TypedColumn<R, T> {}
@@ -49,19 +54,115 @@ impl<R: Record, T: FieldType> Item<R> for TypedColumn<R, T> {
 /// Uma agregação na projeção, criada por [`count_star`], [`count`], [`count_distinct`], [`sum`], [`avg`], [`min`] ou
 /// [`max`] (ADR 0091).
 pub struct Aggregate<R, O> {
+    /// A função (`SUM("coluna")`), sem o `CAST`.
     expression: String,
+    /// O tipo do `CAST` que fixa o resultado nos dois bancos (`sum`, `avg`).
+    cast: Option<&'static str>,
     _types: PhantomData<fn() -> (R, O)>,
 }
 
 impl<R, O> fmt::Debug for Aggregate<R, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Aggregate({})", self.expression)
+        write!(f, "Aggregate({})", self.wrapped(&self.expression))
     }
 }
 
 impl<R, O> sealed::Sealed for Aggregate<R, O> {}
 
 impl<R: Record, O: FieldType> Item<R> for Aggregate<R, O> {
+    type Output = O;
+
+    fn expression(&self) -> String {
+        self.wrapped(&self.expression)
+    }
+
+    fn plain(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn decode(row: &Row, table: &str, alias: &str) -> Result<O, DbError> {
+        row.get(table, alias)
+    }
+}
+
+impl<R, O> Aggregate<R, O> {
+    fn wrapped(&self, inner: &str) -> String {
+        match self.cast {
+            Some(cast) => format!("CAST({inner} AS {cast})"),
+            None => inner.to_owned(),
+        }
+    }
+
+    /// A agregação como função de janela: calculada sobre a partição de cada linha, sem
+    /// agrupar (ADR 0108). `count_star().over(partition_by(posts::author_id))` dá, em cada
+    /// post, quantos posts o autor tem.
+    pub fn over(self, over: Over<R>) -> Window<R, O> {
+        let windowed = format!("{} OVER ({})", self.expression, over.sql(false));
+        Window { expression: self.wrapped(&windowed), _types: PhantomData }
+    }
+}
+
+/// A partição e a ordem de uma função de janela, criadas por [`partition_by`] ou
+/// [`order_by`] (ADR 0108).
+pub struct Over<R> {
+    partition: Vec<&'static str>,
+    order: Vec<Order<R>>,
+}
+
+impl<R> fmt::Debug for Over<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Over").field("partition", &self.partition).field("order", &self.order).finish()
+    }
+}
+
+/// Janela que reinicia a cada valor das colunas (`posts::author_id` ou `(a, b)`).
+pub fn partition_by<R>(columns: impl Columns<R>) -> Over<R> {
+    Over { partition: columns.names(), order: Vec::new() }
+}
+
+/// Janela sobre todas as linhas, na ordem pedida.
+pub fn order_by<R>(order: Order<R>) -> Over<R> {
+    Over { partition: Vec::new(), order: vec![order] }
+}
+
+impl<R> Over<R> {
+    /// Mais um critério de ordem dentro da janela.
+    #[must_use]
+    pub fn order(mut self, order: Order<R>) -> Self {
+        self.order.push(order);
+        self
+    }
+
+    /// `PARTITION BY … ORDER BY …`; com `tie_break`, o `id` desempata no fim.
+    fn sql(&self, tie_break: bool) -> String {
+        let mut out = String::new();
+        if !self.partition.is_empty() {
+            let columns: Vec<String> = self.partition.iter().map(|c| sql::quote(c)).collect();
+            out.push_str(&format!("PARTITION BY {}", columns.join(", ")));
+        }
+        if !self.order.is_empty() || tie_break {
+            out.push_str(&window_order_sql(&self.order, tie_break));
+        }
+        out.trim_start().to_owned()
+    }
+}
+
+/// Uma função de janela na projeção (ADR 0108), criada por [`row_number`], [`rank`],
+/// [`dense_rank`] ou `agregação.over(..)`. Não agrupa: cada linha continua na resposta.
+pub struct Window<R, O> {
+    expression: String,
+    _types: PhantomData<fn() -> (R, O)>,
+}
+
+impl<R, O> fmt::Debug for Window<R, O> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Window({})", self.expression)
+    }
+}
+
+impl<R, O> sealed::Sealed for Window<R, O> {}
+
+impl<R: Record, O: FieldType> Item<R> for Window<R, O> {
     type Output = O;
 
     fn expression(&self) -> String {
@@ -75,6 +176,47 @@ impl<R: Record, O: FieldType> Item<R> for Aggregate<R, O> {
     fn decode(row: &Row, table: &str, alias: &str) -> Result<O, DbError> {
         row.get(table, alias)
     }
+
+    fn windowed(&self) -> bool {
+        true
+    }
+}
+
+/// Uma função de janela sem argumentos, à espera do `over`.
+pub struct Ranking<R> {
+    function: &'static str,
+    tie_break: bool,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> fmt::Debug for Ranking<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}()", self.function)
+    }
+}
+
+impl<R> Ranking<R> {
+    /// A janela da função: `row_number().over(partition_by(..).order(..))`.
+    pub fn over(self, over: Over<R>) -> Window<R, i64> {
+        Window { expression: format!("{}() OVER ({})", self.function, over.sql(self.tie_break)), _types: PhantomData }
+    }
+}
+
+/// `ROW_NUMBER()`: a posição da linha na janela, a partir de 1. Empates na ordem pedida são
+/// desfeitos pelo `id`, para o número não mudar entre execuções.
+pub fn row_number<R>() -> Ranking<R> {
+    Ranking { function: "ROW_NUMBER", tie_break: true, _record: PhantomData }
+}
+
+/// `RANK()`: a posição na janela, com empates na mesma posição e saltos depois deles
+/// (1, 1, 3).
+pub fn rank<R>() -> Ranking<R> {
+    Ranking { function: "RANK", tie_break: false, _record: PhantomData }
+}
+
+/// `DENSE_RANK()`: como [`rank`], sem saltos depois dos empates (1, 1, 2).
+pub fn dense_rank<R>() -> Ranking<R> {
+    Ranking { function: "DENSE_RANK", tie_break: false, _record: PhantomData }
 }
 
 /// Condição de `HAVING` sobre uma agregação, criada por `count_star().gt(10)` (ADR 0092).
@@ -93,7 +235,7 @@ impl<R> fmt::Debug for Having<R> {
 impl<R, O: FieldType> Aggregate<R, O> {
     fn compare(&self, op: &'static str, value: impl Operand<O::Base>) -> Having<R> {
         Having {
-            cond: HavingCond { expression: self.expression.clone(), op, value: value.into_param() },
+            cond: HavingCond { expression: self.wrapped(&self.expression), op, value: value.into_param() },
             _record: PhantomData,
         }
     }
@@ -130,7 +272,11 @@ impl<R, O: FieldType> Aggregate<R, O> {
 }
 
 fn aggregate<R, O>(expression: String) -> Aggregate<R, O> {
-    Aggregate { expression, _types: PhantomData }
+    Aggregate { expression, cast: None, _types: PhantomData }
+}
+
+fn cast_aggregate<R, O>(expression: String, cast: &'static str) -> Aggregate<R, O> {
+    Aggregate { expression, cast: Some(cast), _types: PhantomData }
 }
 
 /// `COUNT(*)`: as linhas de cada grupo, como `i64`.
@@ -158,7 +304,7 @@ where
     T::Base: Numeric,
 {
     let cast = <T::Base as Numeric>::SUM_CAST;
-    aggregate(format!("CAST(SUM({}) AS {cast})", sql::quote(column.name())))
+    cast_aggregate(format!("SUM({})", sql::quote(column.name())), cast)
 }
 
 /// `AVG(coluna)` como `Option<f64>`.
@@ -167,7 +313,7 @@ where
     T: FieldType,
     T::Base: Numeric,
 {
-    aggregate(format!("CAST(AVG({}) AS DOUBLE PRECISION)", sql::quote(column.name())))
+    cast_aggregate(format!("AVG({})", sql::quote(column.name())), "DOUBLE PRECISION")
 }
 
 /// `MIN(coluna)`, no tipo dela.
@@ -199,6 +345,9 @@ pub trait Projection<R>: sealed::Sealed + Send {
     fn plain(&self) -> Vec<Option<&'static str>>;
     #[doc(hidden)]
     fn decode(row: &Row, table: &str) -> Result<Self::Output, DbError>;
+    /// Quais itens são funções de janela.
+    #[doc(hidden)]
+    fn windowed(&self) -> Vec<bool>;
 }
 
 macro_rules! single {
@@ -217,11 +366,15 @@ macro_rules! single {
             fn decode(row: &Row, table: &str) -> Result<Self::Output, DbError> {
                 <Self as Item<R>>::decode(row, table, "p0")
             }
+
+            fn windowed(&self) -> Vec<bool> {
+                vec![Item::<R>::windowed(self)]
+            }
         }
     )*};
 }
 
-single!(TypedColumn<T> => T, Aggregate<O> => O);
+single!(TypedColumn<T> => T, Aggregate<O> => O, Window<O> => O);
 
 macro_rules! tuples {
     ($(($($t:ident $v:ident $alias:literal),+)),* $(,)?) => {$(
@@ -242,6 +395,11 @@ macro_rules! tuples {
 
             fn decode(row: &Row, table: &str) -> Result<Self::Output, DbError> {
                 Ok(($($t::decode(row, table, $alias)?,)+))
+            }
+
+            fn windowed(&self) -> Vec<bool> {
+                let ($($v,)+) = self;
+                vec![$($v.windowed()),+]
             }
         }
     )*};
@@ -291,9 +449,21 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
     /// `None` sem agrupamento nem agregação; senão, as colunas do grupo, depois de conferir
     /// que toda coluna solta da projeção e da ordem está nele.
     fn grouping(&self) -> Result<Option<&[&'static str]>, DbError> {
+        let windowed = self.projection.windowed();
         let plain = self.projection.plain();
-        let aggregated = plain.iter().any(Option::is_none);
         let invalid = |problem: String| DbError::InvalidGrouping { table: R::TABLE, problem };
+        let aggregated = plain.iter().zip(&windowed).any(|(column, window)| column.is_none() && !window);
+        if windowed.contains(&true) {
+            // Uma janela não agrupa: as colunas soltas ficam como estão (ADR 0108).
+            if aggregated || !self.group.is_empty() || !self.having.is_empty() {
+                return Err(invalid(
+                    "função de janela com agregação, `group_by` ou `having`; agrupe numa consulta e calcule a \
+                     janela em outra"
+                        .to_owned(),
+                ));
+            }
+            return Ok(None);
+        }
         if self.group.is_empty() && !aggregated {
             if !self.having.is_empty() {
                 return Err(invalid("`having` sem `group_by` nem agregação na projeção".to_owned()));

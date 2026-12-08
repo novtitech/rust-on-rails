@@ -61,7 +61,8 @@ pub use query::{
 pub use raw::{BindTo, bind, param, types};
 pub use raw::{FromRow, Sql, ToParam};
 pub use select::{
-    Aggregate, Having, Item, Projection, Selected, avg, count, count_distinct, count_star, max, min, sum,
+    Aggregate, Having, Item, Over, Projection, Ranking, Selected, Window, avg, count, count_distinct, count_star,
+    dense_rank, max, min, order_by, partition_by, rank, row_number, sum,
 };
 pub use upsert::{Columns, Upsert};
 pub use value::{DbEnum, FieldType, Param, Row, enum_field};
