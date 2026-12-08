@@ -78,7 +78,7 @@ O MVP pede "rate limit local". Até aqui a aplicação aceitava qualquer volume,
    - `ipv6_prefix` fora de 32 a 128.
 7. **Fora deste incremento:**
    - armazenamento em Redis ou banco (vários nós);
-   - chaves por usuário, tenant e `param:`;
+   - chaves por usuário, tenant e `param:` (a chave `token` veio no [ADR 0151](0151-rate-limit-por-token.md));
    - regra por nome de action (`match = { action = … }`);
    - penalidade exponencial;
    - cabeçalhos `RateLimit` também nas respostas aceitas.
