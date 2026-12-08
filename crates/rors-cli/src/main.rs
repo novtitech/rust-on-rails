@@ -130,6 +130,9 @@ enum Cmd {
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
+        /// Na etapa `test`, só os testes afetados desde a referência Git (`HEAD` por padrão; `--impact=develop`)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "HEAD")]
+        impact: Option<String>,
     },
     /// Build de release: verify, frontend, `cargo build --release` e o pacote em target/rors/<app>
     Build {
@@ -766,7 +769,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             cargo_run(&root, &args, true)
         }
-        Cmd::Verify { json } => verify::run(&project_root()?, json),
+        Cmd::Verify { json, impact } => verify::run(&project_root()?, json, impact.as_deref()),
         Cmd::Deploy(DeployCmd::Onprem {
             bootstrap: true, admin, dry_run, accept_units, accept_firewall, json, ..
         }) => bootstrap::run(

@@ -169,7 +169,7 @@ fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
         bail!("--docker precisa de um Dockerfile na raiz do projeto: crie com `rors generate dockerfile`");
     }
     if !opts.skip_verify {
-        let verify = crate::verify::collect(root, progress)?;
+        let verify = crate::verify::collect(root, progress, None)?;
         let failed = verify.failed();
         report.verify = Some(verify);
         if failed {

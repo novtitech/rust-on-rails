@@ -58,8 +58,8 @@ fn tail(text: &str, lines: usize) -> String {
     text.lines().skip(total.saturating_sub(lines)).collect::<Vec<_>>().join("\n")
 }
 
-pub fn run(root: &Path, json: bool) -> Result<ExitCode> {
-    let report = collect(root, !json)?;
+pub fn run(root: &Path, json: bool, impact: Option<&str>) -> Result<ExitCode> {
+    let report = collect(root, !json, impact)?;
     let failed = report.status == "failed";
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -72,12 +72,25 @@ pub fn run(root: &Path, json: bool) -> Result<ExitCode> {
 }
 
 /// Executa as etapas e devolve o relatório; com `progress`, mostra cada etapa no terminal.
-pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
+/// Com `impact`, a etapa `test` roda só os testes afetados desde essa referência Git
+/// (ADR 0110), pelas regras do `rors test --impact`.
+pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Result<Report> {
     let json = !progress;
     let mut steps = Vec::new();
     let mut failed = false;
 
     for spec in STEPS {
+        if spec.name == "test"
+            && let Some(reference) = impact
+        {
+            let step = impact_test_step(root, reference);
+            failed |= step.status == "failed";
+            if !json {
+                print_step(&step);
+            }
+            steps.push(step);
+            continue;
+        }
         if !json {
             print!("  ▸ {:<10}", spec.name);
             use std::io::Write as _;
@@ -207,6 +220,73 @@ pub(crate) fn collect(root: &Path, progress: bool) -> Result<Report> {
 
     let status = if failed { "failed" } else { "passed" };
     Ok(Report { tool: "verify", status, steps })
+}
+
+/// A etapa `test` só com os testes afetados desde `reference` (ADR 0110). Sem nenhum afetado,
+/// é pulada; o `npm test` fica de fora, como no `verify` sem impacto.
+fn impact_test_step(root: &Path, reference: &str) -> Step {
+    let start = Instant::now();
+    let opts = crate::testcmd::Options {
+        impact: Some(reference.to_owned()),
+        no_web: true,
+        ..crate::testcmd::Options::default()
+    };
+    let runs = match crate::testcmd::plan(root, &opts) {
+        Ok(runs) => runs,
+        Err(e) => {
+            return Step {
+                name: "test",
+                status: "failed",
+                seconds: rounded(start),
+                reason: Some(format!("impacto desde `{reference}` indisponível: {e}")),
+                output: None,
+            };
+        }
+    };
+    if runs.is_empty() {
+        return Step {
+            name: "test",
+            status: "skipped",
+            seconds: rounded(start),
+            reason: Some(format!("nenhum teste afetado desde `{reference}` (rors impact)")),
+            output: None,
+        };
+    }
+    let mut ok = true;
+    let mut output = String::new();
+    for run in &runs {
+        let command = format!("{} {}", run.program, run.args.join(" "));
+        let mut cmd = Command::new(&run.program);
+        cmd.current_dir(root.join(&run.dir)).args(&run.args);
+        match run_step(cmd) {
+            Ran::Done(true, _, _) => {}
+            Ran::Done(false, stdout, stderr) => {
+                ok = false;
+                output.push_str(&format!("$ {command}\n{stdout}{stderr}\n"));
+            }
+            Ran::TimedOut(reason) | Ran::NotStarted(reason) => {
+                ok = false;
+                output.push_str(&format!("$ {command}\n{reason}\n"));
+            }
+        }
+    }
+    let commands: Vec<String> = runs.iter().map(|r| format!("`{} {}`", r.program, r.args.join(" "))).collect();
+    let mut reason = format!("só os afetados desde `{reference}`: {}", commands.join(", "));
+    let database = crate::testcmd::database_url_warning(std::env::var_os("RORS__DATABASE__URL").as_deref());
+    if let Some(warning) = database {
+        reason = format!("{reason}; {warning}");
+    }
+    Step {
+        name: "test",
+        status: match (ok, database) {
+            (false, _) => "failed",
+            (true, Some(_)) => "warning",
+            (true, None) => "passed",
+        },
+        seconds: rounded(start),
+        reason: Some(reason),
+        output: (!ok).then(|| tail(&output, 60)),
+    }
 }
 
 fn print_step(step: &Step) {
@@ -481,6 +561,45 @@ fn typecheck(web: &Path, ci: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impact_limits_the_test_step_to_what_changed_since_the_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("src/features/orders")).unwrap();
+        std::fs::write(root.join("src/features/mod.rs"), "pub mod orders;\n").unwrap();
+        std::fs::write(root.join("src/features/orders/mod.rs"), "").unwrap();
+        // Sem alvo para compilar: o `cargo test` planejado falha logo, sem compilar nada.
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"loja\"\nversion = \"0.1.0\"\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .current_dir(root)
+                .args(["-c", "user.name=Teste", "-c", "user.email=teste@exemplo.invalid", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+
+        let step = impact_test_step(root, "HEAD");
+        assert_eq!(step.status, "skipped");
+        assert!(step.reason.as_deref().unwrap().contains("nenhum teste afetado desde `HEAD`"), "{step:?}");
+
+        let step = impact_test_step(root, "--output=x");
+        assert_eq!(step.status, "failed");
+        assert!(step.reason.as_deref().unwrap().contains("referência Git inválida"), "{step:?}");
+
+        std::fs::write(root.join("src/features/orders/mod.rs"), "// mudou\n").unwrap();
+        let step = impact_test_step(root, "HEAD");
+        assert_eq!(step.status, "failed", "{step:?}");
+        assert!(step.reason.as_deref().unwrap().contains("`cargo test --lib features::orders::`"), "{step:?}");
+        assert!(step.output.as_deref().unwrap().contains("$ cargo test --lib features::orders::"), "{step:?}");
+    }
 
     #[test]
     fn boundary_violations_are_a_warning_locally_and_fail_in_ci() {
