@@ -1024,6 +1024,9 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
     };
     let preview = plan.preview();
+    if apply {
+        refuse_protected(root, &preview)?;
+    }
     let changes = plan.apply(root, !apply)?;
     if apply {
         crate::format_rust(root, &changes, true);
@@ -1048,6 +1051,27 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         "warnings": warnings,
         "next": if apply { "db_migrate" } else { "repita com `apply: true` para gravar" }
     }))
+}
+
+/// `generate` com `apply: true` não grava em zona protegida (`[ai.protected]`, docs/14 §14.7):
+/// o agente propõe pela simulação e uma pessoa aplica e aprova.
+fn refuse_protected(root: &Path, preview: &[(String, String)]) -> Result<(), ToolError> {
+    // Avisos da seção já saem no `rors verify`; aqui só importam as regras válidas.
+    let mut ignored = Vec::new();
+    let Some(config) = crate::protected::config(root, &mut ignored) else { return Ok(()) };
+    let hits = crate::protected::planned(root, &config, preview);
+    if hits.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = hits.iter().map(|(path, why)| format!("{path} ({why})")).collect();
+    Err(ToolError::new(
+        "RORS-AI-019",
+        format!(
+            "`generate` com `apply: true` gravaria em zona protegida: {}. Nada foi gravado; mostre a \
+             simulação (sem `apply`) e deixe uma pessoa rodar o gerador e aprovar a mudança",
+            list.join(", ")
+        ),
+    ))
 }
 
 /// As ferramentas que escrevem no banco só rodam no perfil `develop` e só no banco de
@@ -1345,6 +1369,41 @@ mod tests {
         let err = call(&e, "generate", &json!({ "kind": "migration", "name": "CreateX", "apply": true })).unwrap_err();
         assert_eq!(err.code, "RORS-AI-002");
         assert!(err.message.contains("develop"));
+    }
+
+    #[test]
+    fn generate_does_not_apply_into_protected_zones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("db/migrations")).unwrap();
+        std::fs::write(dir.path().join("db/migrations/mod.rs"), "").unwrap();
+        let toml =
+            |rules: &str| std::fs::write(dir.path().join("rors.toml"), format!("[ai.protected]\n{rules}\n")).unwrap();
+        let dev = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Develop, client: String::new() };
+        let args = json!({ "kind": "migration", "name": "CreateWidgets", "fields": ["name:string"] });
+        let mut apply = args.clone();
+        apply["apply"] = json!(true);
+
+        toml("paths = [\"db/migrations/**\"]");
+        assert_eq!(call(&dev, "generate", &args).unwrap()["dry_run"], true, "a simulação continua livre");
+        let err = call(&dev, "generate", &apply).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-019");
+        assert!(
+            err.message.contains("db/migrations/mod.rs") && err.message.contains("db/migrations/**"),
+            "{}",
+            err.message
+        );
+        assert_eq!(std::fs::read_to_string(dir.path().join("db/migrations/mod.rs")).unwrap(), "", "nada gravado");
+
+        // Trecho protegido numa linha nova.
+        toml("patterns = [\"widgets\"]");
+        let err = call(&dev, "generate", &apply).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-019");
+        assert!(err.message.contains("trecho `widgets`"), "{}", err.message);
+
+        // Regras que o plano não toca: grava.
+        toml("paths = [\"config/**\"]\npatterns = [\"sql_unsafe!\"]");
+        assert_eq!(call(&dev, "generate", &apply).unwrap()["dry_run"], false);
+        assert!(std::fs::read_to_string(dir.path().join("db/migrations/mod.rs")).unwrap().contains("create_widgets"));
     }
 
     #[test]

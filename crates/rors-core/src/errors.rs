@@ -65,6 +65,8 @@ catalog! {
         "Rode `rors ai sync`: ele troca só o bloco entre `# rors:begin protected` e `# rors:end protected`. Não edite o bloco à mão.";
     "RORS-AI-018", "docs/14-ia-nativa.md", "Função de `src/` com complexidade ciclomática acima do orçamento (`[ai.budgets] max_complexity`, 15 por padrão): 1 + cada `if`, laço, braço de `match` além do primeiro, `&&` e `||`; testes não contam.",
         "Separe os caminhos em funções com nome próprio (validação, cada caso do `match`) ou ajuste `max_complexity` no `rors.toml` (0 desliga). É aviso do `rors verify`, não falha.";
+    "RORS-AI-019", "docs/14-ia-nativa.md", "O `generate` do `rors mcp` com `apply: true` gravaria em zona protegida (`[ai.protected]` no `rors.toml`: um caminho de `paths`, o próprio `rors.toml` ou uma linha nova com um trecho de `patterns`).",
+        "Use o `generate` sem `apply` para mostrar a simulação e deixe uma pessoa rodar o gerador (`rors g …`) e aprovar a mudança no commit (`Approved-By:`). Nada foi gravado.";
     "RORS-ARCH-001", "docs/02-analise-arquitetural.md", "Uma fatia usa algo de outra fora da API pública: um submódulo (`catalog::records::Product`) ou um nome fora de `public` no `slice.toml` da outra.",
         "Reexporte o item no `mod.rs` da outra fatia (`pub use records::Product;`) e use `crate::features::<fatia>::<Item>`; com `slice.toml`, acrescente o nome a `public`.";
     "RORS-ARCH-002", "docs/02-analise-arquitetural.md", "A fatia tem `slice.toml` e usa outra que não está em `depends_on`.",

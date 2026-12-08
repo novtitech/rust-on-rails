@@ -123,6 +123,45 @@ fn approved_in_commits(root: &Path, base: &str, path: &str) -> Result<bool> {
     Ok(!lines.is_empty() && lines.iter().all(|l| l.trim() != "x"))
 }
 
+/// Por que mudar `path` é protegido, ou `None`. `added` (as linhas acrescentadas) só é chamada
+/// quando há `patterns` e o caminho não é protegido por si.
+fn reason(config: &Config, path: &str, added: impl FnOnce() -> Result<Vec<String>>) -> Result<Option<String>> {
+    if path == "rors.toml" {
+        return Ok(Some("o rors.toml (decide as zonas protegidas)".to_owned()));
+    }
+    if let Some(glob) = config.paths.iter().find(|g| glob_match(g, path)) {
+        return Ok(Some(format!("caminho `{glob}`")));
+    }
+    if config.patterns.is_empty() {
+        return Ok(None);
+    }
+    let lines = added()?;
+    Ok(config.patterns.iter().find(|p| lines.iter().any(|l| l.contains(p.as_str()))).map(|p| format!("trecho `{p}`")))
+}
+
+/// Arquivos que um gerador gravaria (`(caminho, conteúdo novo)`) em zona protegida, com o motivo.
+/// As linhas acrescentadas são as do conteúdo novo que não existem no arquivo atual.
+pub(crate) fn planned(root: &Path, config: &Config, files: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (path, content) in files {
+        let added = || -> Result<Vec<String>> {
+            // Arquivo atual ilegível ou grande demais conta como vazio: tudo é acrescentado
+            // (falha fechado).
+            let current = crate::mcp::confined(root, path)
+                .ok()
+                .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_UNTRACKED_BYTES))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default();
+            let old: std::collections::BTreeSet<&str> = current.lines().collect();
+            Ok(content.lines().filter(|l| !old.contains(l)).map(str::to_owned).collect())
+        };
+        if let Ok(Some(why)) = reason(config, path, added) {
+            out.push((path.clone(), why));
+        }
+    }
+    out
+}
+
 /// Alterações protegidas desde `base` (commit, branch ou tag), com a situação da aprovação.
 ///
 /// # Errors
@@ -137,21 +176,7 @@ pub(crate) fn check(root: &Path, config: &Config, base: &str) -> Result<Vec<Find
     let uncommitted: Vec<String> = git(root, &["diff", "--name-only", "--relative", "HEAD", "--"])?;
     let mut findings = Vec::new();
     for (path, is_new) in changed.iter().map(|p| (p, false)).chain(untracked.iter().map(|p| (p, true))) {
-        let reason = if path == "rors.toml" {
-            Some("o rors.toml (decide as zonas protegidas)".to_owned())
-        } else if let Some(glob) = config.paths.iter().find(|g| glob_match(g, path)) {
-            Some(format!("caminho `{glob}`"))
-        } else if config.patterns.is_empty() {
-            None
-        } else {
-            let lines = added_lines(root, base, path, is_new)?;
-            config
-                .patterns
-                .iter()
-                .find(|p| lines.iter().any(|l| l.contains(p.as_str())))
-                .map(|p| format!("trecho `{p}`"))
-        };
-        let Some(reason) = reason else { continue };
+        let Some(reason) = reason(config, path, || added_lines(root, base, path, is_new))? else { continue };
         let pending = is_new || uncommitted.contains(path);
         let approved = !pending && approved_in_commits(root, base, path)?;
         findings.push(Finding { path: path.clone(), reason, approved });
