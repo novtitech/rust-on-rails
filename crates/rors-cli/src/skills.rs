@@ -19,6 +19,7 @@ const OFFICIAL: &[(&str, &str)] = &[
     ("rors-debug", include_str!("skills/rors-debug.md")),
     ("rors-feature", include_str!("skills/rors-feature.md")),
     ("rors-fix-test", include_str!("skills/rors-fix-test.md")),
+    ("rors-job", include_str!("skills/rors-job.md")),
     ("rors-migration", include_str!("skills/rors-migration.md")),
     ("rors-page", include_str!("skills/rors-page.md")),
     ("rors-review", include_str!("skills/rors-review.md")),
@@ -487,6 +488,12 @@ mod tests {
         let names: Vec<&str> = OFFICIAL.iter().map(|(n, _)| *n).collect();
         for shortcut in ["rors-fix-test", "rors-review"] {
             assert!(names.contains(&shortcut), "{shortcut} é um atalho do docs/14 §14.5");
+        }
+        // Skills da tabela do docs/14 §14.6 cujos recursos já existem.
+        const DOCUMENTED: &[&str] = &["rors-job"];
+        for documented in DOCUMENTED {
+            assert!(names.contains(documented), "{documented} está na tabela do docs/14 §14.6");
+            assert!(crate::templates::AGENTS_MD.contains(&format!("`{documented}`")), "o AGENTS.md cita {documented}");
         }
         for (name, text) in OFFICIAL {
             for cited in text.split('`').filter(|t| t.starts_with("rors-") && !t.contains(' ')) {
