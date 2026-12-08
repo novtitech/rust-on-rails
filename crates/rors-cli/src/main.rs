@@ -511,9 +511,9 @@ enum AiCmd {
     Context {
         /// A tarefa, nas palavras do domínio (ex.: "cupom de desconto no checkout")
         task: String,
-        /// Orçamento de tokens (ex.: 30k)
-        #[arg(long, default_value = "30k")]
-        budget: String,
+        /// Orçamento de tokens (ex.: 30k); sem ele, `ai.budgets.context_default_tokens` ou 30k
+        #[arg(long)]
+        budget: Option<String>,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
@@ -836,7 +836,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
         Cmd::Ai(AiCmd::Sync { force, json }) => cmd_ai_sync(force, json),
         Cmd::Ai(AiCmd::Skills { json }) => cmd_ai_skills(json),
-        Cmd::Ai(AiCmd::Context { task, budget, json }) => cmd_ai_context(&task, &budget, json),
+        Cmd::Ai(AiCmd::Context { task, budget, json }) => cmd_ai_context(&task, budget.as_deref(), json),
         Cmd::Ai(AiCmd::Report { since, json }) => cmd_ai_report(since.as_deref(), json),
         Cmd::Ai(AiCmd::Memory(MemoryCmd::Check { json })) => cmd_memory_check(json),
     }
@@ -907,12 +907,15 @@ fn cmd_memory_check(json: bool) -> Result<ExitCode> {
     Ok(code)
 }
 
-fn cmd_ai_context(task: &str, budget: &str, json: bool) -> Result<ExitCode> {
+fn cmd_ai_context(task: &str, budget: Option<&str>, json: bool) -> Result<ExitCode> {
     let root = project_root()?;
-    let pack = context::pack(&root, task, context::parse_budget(budget)?)?;
+    let pack = context::pack(&root, task, budget.map(context::parse_budget).transpose()?)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&pack)?);
     } else {
+        for w in &pack.warnings {
+            eprintln!("⚠ {w}");
+        }
         print!("{}", context::markdown(&pack));
     }
     Ok(ExitCode::SUCCESS)

@@ -1830,6 +1830,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "ai.budgets.context_default_tokens",
+        description: "Orçamento padrão, em tokens, do pacote de contexto (`rors ai context` sem `--budget` e `context_pack` sem `budget`). Lida só do `rors.toml`; valor fora de 1000 a 400000 usa o padrão com aviso `RORS-AI-003`. Padrão `30000`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "ai.adapters",
         description: "Ferramentas de IA para as quais o `rors ai sync` instala adaptadores: `agents-md` e `claude` estão sempre ativos; `copilot` grava `.github/copilot-instructions.md` e `cursor` grava `.cursor/rules/rors.mdc`, ambos apontando para o `AGENTS.md`. Lida só do `rors.toml`; nome desconhecido gera aviso `RORS-AI-003`. Padrão: nenhum adaptador extra.",
         kind: "array de string",

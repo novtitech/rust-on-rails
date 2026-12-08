@@ -330,7 +330,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                 "type": "object",
                 "properties": {
                     "task": { "type": "string", "description": "A tarefa, nas palavras do domínio" },
-                    "budget": { "type": "integer", "minimum": 1000, "maximum": 400000, "default": 30000, "description": "Orçamento em tokens" }
+                    "budget": { "type": "integer", "minimum": 1000, "maximum": 400000, "description": "Orçamento em tokens; sem ele, `ai.budgets.context_default_tokens` do rors.toml ou 30000" }
                 },
                 "required": ["task"],
                 "additionalProperties": false
@@ -413,9 +413,10 @@ pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
         }
         "docs_get" => docs_get(args.required_str("id")?, args.optional_str("section")?),
         "context_pack" => {
-            let budget =
-                args.optional_u64("budget")?.map_or(crate::context::DEFAULT_BUDGET.to_string(), |b| b.to_string());
-            let budget = crate::context::parse_budget(&budget)?;
+            let budget = match args.optional_u64("budget")? {
+                Some(b) => Some(crate::context::parse_budget(&b.to_string())?),
+                None => None,
+            };
             let pack = crate::context::pack(env.root()?, args.required_str("task")?, budget)?;
             Ok(serde_json::to_value(pack).map_err(anyhow::Error::from)?)
         }

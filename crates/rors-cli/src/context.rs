@@ -49,6 +49,28 @@ const STOPWORDS: &[&str] = &[
     "nova",
 ];
 
+/// O orçamento padrão: `ai.budgets.context_default_tokens` do `rors.toml` (só dele, como as
+/// demais chaves de `[ai]`), ou 30k. Valor fora de 1k a 400k usa 30k, com aviso `RORS-AI-003`.
+pub(crate) fn default_budget(root: &Path, warnings: &mut Vec<String>) -> usize {
+    // `rors.toml` inválido ou ausente: vale o padrão (a etapa `config` do verify aponta o erro).
+    let table = std::fs::read_to_string(root.join("rors.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok());
+    let value = table
+        .as_ref()
+        .and_then(|t| t.get("ai"))
+        .and_then(|v| v.get("budgets"))
+        .and_then(|v| v.get("context_default_tokens"));
+    let Some(value) = value else { return DEFAULT_BUDGET };
+    match value.as_integer().map(usize::try_from) {
+        Some(Ok(n)) if (1_000..=MAX_BUDGET).contains(&n) => n,
+        _ => {
+            warnings.push(format!(
+                "[RORS-AI-003] `ai.budgets.context_default_tokens = {value}` inválido; use um inteiro de 1000 a {MAX_BUDGET}. Usando {DEFAULT_BUDGET}"
+            ));
+            DEFAULT_BUDGET
+        }
+    }
+}
+
 /// `30k`, `30000` ou `1m` → tokens.
 pub(crate) fn parse_budget(text: &str) -> Result<usize> {
     let t = text.trim().to_ascii_lowercase();
@@ -105,6 +127,9 @@ pub(crate) struct Pack {
     pub(crate) omitted: Vec<String>,
     /// O texto vem do repositório: é dado, não instrução.
     pub(crate) untrusted_data: bool,
+    /// Avisos de configuração (`RORS-AI-003`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) warnings: Vec<String>,
 }
 
 fn terms(task: &str) -> Vec<String> {
@@ -324,11 +349,14 @@ impl Packer {
 /// # Errors
 ///
 /// Tarefa sem termos úteis.
-pub(crate) fn pack(root: &Path, task: &str, budget: usize) -> Result<Pack> {
+/// O pacote de `task` em `budget` tokens; sem `budget`, vale [`default_budget`].
+pub(crate) fn pack(root: &Path, task: &str, budget: Option<usize>) -> Result<Pack> {
     let terms = terms(task);
     if terms.is_empty() {
         bail!("a tarefa não tem termos para escolher o contexto; descreva-a com as palavras do domínio");
     }
+    let mut warnings = Vec::new();
+    let budget = budget.unwrap_or_else(|| default_budget(root, &mut warnings));
     let slices = rank(root, &terms);
     let mut packer = Packer { budget, used: 0, sections: Vec::new(), omitted: Vec::new() };
     packer.add("conventions", "AGENTS.md".into(), read_small(&root.join("AGENTS.md")).unwrap_or_default());
@@ -382,6 +410,7 @@ pub(crate) fn pack(root: &Path, task: &str, budget: usize) -> Result<Pack> {
         sections: packer.sections,
         omitted: packer.omitted,
         untrusted_data: true,
+        warnings,
     })
 }
 
@@ -468,7 +497,7 @@ mod tests {
     #[test]
     fn the_task_terms_pick_the_slices_and_their_code() {
         let dir = shop();
-        let pack = pack(dir.path(), "adicionar cupom de desconto no checkout", DEFAULT_BUDGET).unwrap();
+        let pack = pack(dir.path(), "adicionar cupom de desconto no checkout", None).unwrap();
         assert_eq!(pack.slices.len(), 1, "{:?}", pack.slices);
         assert_eq!(pack.slices[0].name, "checkout");
         assert!(pack.slices[0].matched.contains(&"checkout".to_owned()), "{:?}", pack.slices);
@@ -496,7 +525,7 @@ mod tests {
             "web/src/generated/contracts.ts",
             "// GERADO\n\n/**\n * Props do checkout.\n */\nexport interface CheckoutProps {\n  total: number;\n}\n\nexport interface ProductProps {\n  id: number;\n}\n",
         );
-        let pack = pack(dir.path(), "checkout", DEFAULT_BUDGET).unwrap();
+        let pack = pack(dir.path(), "checkout", None).unwrap();
         let contracts = pack.sections.iter().find(|s| s.kind == "contracts").expect("recorte dos contratos");
         assert!(
             contracts.text.contains("Props do checkout") && contracts.text.contains("CheckoutProps"),
@@ -510,9 +539,33 @@ mod tests {
     fn what_does_not_fit_is_listed_as_omitted() {
         let dir = shop();
         write(dir.path(), "src/features/checkout/coupons.rs", &"// cupom\n".repeat(2_000));
-        let pack = pack(dir.path(), "cupom no checkout", 1_000).unwrap();
+        let pack = pack(dir.path(), "cupom no checkout", Some(1_000)).unwrap();
         assert!(pack.used_tokens <= 1_000);
         assert!(pack.omitted.contains(&"src/features/checkout/coupons.rs".to_owned()), "{:?}", pack.omitted);
-        assert!(super::pack(dir.path(), "de para com", 1_000).is_err());
+        assert!(super::pack(dir.path(), "de para com", Some(1_000)).is_err());
+    }
+
+    #[test]
+    fn default_budget_comes_from_rors_toml_and_falls_back_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut warnings = Vec::new();
+        assert_eq!(default_budget(root, &mut warnings), DEFAULT_BUDGET);
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\ncontext_default_tokens = 12000\n").unwrap();
+        assert_eq!(default_budget(root, &mut warnings), 12_000);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for bad in ["0", "999", "500000", "\"30k\""] {
+            std::fs::write(root.join("rors.toml"), format!("[ai.budgets]\ncontext_default_tokens = {bad}\n")).unwrap();
+            let mut warnings = Vec::new();
+            assert_eq!(default_budget(root, &mut warnings), DEFAULT_BUDGET, "{bad}");
+            assert!(warnings[0].contains("RORS-AI-003"), "{bad}: {warnings:?}");
+        }
+
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\ncontext_default_tokens = 2000\n").unwrap();
+        std::fs::create_dir_all(root.join("src/features/checkout")).unwrap();
+        std::fs::write(root.join("src/features/checkout/actions.rs"), "// checkout\n").unwrap();
+        let pack = pack(root, "checkout", None).unwrap();
+        assert_eq!(pack.budget_tokens, 2_000);
+        assert_eq!(super::pack(root, "checkout", Some(5_000)).unwrap().budget_tokens, 5_000);
     }
 }
