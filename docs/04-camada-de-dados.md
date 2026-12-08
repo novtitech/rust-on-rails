@@ -251,6 +251,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Combinação | `a.and(b)`, `a.or(b)`, `a.not()`; `.filter(..)` repetido soma com `AND` |
 | Ordem | `.order(col.asc())`, `.order(col.desc())`; o `id` sempre desempata; `NULL` por último em `asc` e primeiro em `desc`, nos dois bancos |
 | Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
+| Alteração em massa | `.update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` num só `UPDATE`, devolve as linhas alteradas; sem filtro, `RORS-DB-028`; `.update_all_rows` (a tabela inteira, explícito); sem atribuições, coluna repetida ou `id`, `RORS-DB-029` ([ADR 0085](decisoes/0085-update-all.md)) |
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
 | Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
 | Paginação por cursor | `.cursor_page(after, tamanho)` → `CursorPage<T>`: `{"items", "limit", "next_cursor"}`, na ordem do `id`, sem total nem `OFFSET` ([ADR 0072](decisoes/0072-paginacao-por-cursor.md)); cursor inválido é `422` (`RORS-DB-026`), e uma consulta com `order` é recusada (`RORS-DB-027`) |
@@ -262,8 +263,21 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 - **Mesmo comportamento nos dois bancos:** `contains` e `starts_with` diferenciam maiúsculas no SQLite e no PostgreSQL. `icontains` compara em minúsculas; no SQLite, só para letras ASCII. Essas buscas não usam índice. No SQLite, `Timestamp` e o `DEFAULT` de `t.timestamps()` são gravados com largura fixa, para comparar em ordem cronológica.
 - **Módulo de colunas:** o nome é o da tabela. Para dois Records da mesma tabela no mesmo módulo, use `#[record(columns = "outro_nome")]`. Os tipos dos campos são resolvidos com `use super::*`, então escreva-os importados ou com caminho absoluto.
 - **Duas consultas no `paginate`:** total e página. Numa transação (`&mut tx`), os dois ficam consistentes.
+- **`update_all` não passa pelo changeset:** sem validações, sem `prepare` e sem tocar `updated_at` (inclua `col.set(Timestamp::now())` se quiser). `set` recebe o tipo da coluna (numa `Option<T>`, `None` grava `NULL`); `increment` e `decrement` só existem em colunas numéricas e somam no próprio SQL (`"views" = "views" + ?`), então incrementos concorrentes não se perdem. Uma restrição violada é `409` (`RORS-DB-013`/`014`), e nada muda.
 
-Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações, upsert, `update_all`, cursor por outra coluna que não o `id`, `stream` e `explain`.
+```rust
+// crates/rors/tests/records.rs
+let changed = Author::query()
+    .filter(authors::active.eq(true))
+    .update_all(
+        [authors::score.increment(1.5), authors::age.increment(1), authors::bio.set(Some("ativo".to_owned()))],
+        &db,
+    )
+    .await
+    .unwrap();
+```
+
+Ainda não disponível: joins, projeções em tupla (`select`), `group_by` e agregações, upsert, cursor por outra coluna que não o `id`, `stream` e `explain`.
 
 ### Design completo (planejado)
 
@@ -445,7 +459,7 @@ let rows = Author::query().with((authors::drafts, authors::latest_post)).all(&db
 O `has_many(.., through = ..)` e as opções `scope` e `order` já existem (acima). Hoje, as demais declarações (e a opção `join_table`) dão erro de compilação que diz que ainda não estão disponíveis. Também estão previstos:
 
 - **Join tipado** no query builder (`.join(products::category)`), com projeção (§4.4);
-- **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`.increment(products::reviews_count)`) ou uma view materializada;
+- **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`update_all([products::reviews_count.increment(1)], ..)`, que já existe: §4.4) ou uma view materializada;
 - **Escrita aninhada explícita:** `accepts_nested_attributes_for` vira um changeset composto (`OrderForm { items: Vec<OrderItemForm> }`) com `insert_all` dentro da transação.
 
 ## 4.8 Navegação (explícita e visível)
@@ -641,6 +655,8 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-024` | A função de seeds devolveu erro |
 | `RORS-DB-026` | Cursor de `cursor_page` que não veio de um `next_cursor` (`422` no campo `cursor`) |
 | `RORS-DB-027` | `cursor_page` numa consulta com `order` (a ordem do cursor é a do `id`) |
+| `RORS-DB-028` | `update_all` numa consulta sem filtro (use `update_all_rows` para a tabela inteira) |
+| `RORS-DB-029` | `update_all` sem atribuições, com a mesma coluna duas vezes ou atribuindo o `id` |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
