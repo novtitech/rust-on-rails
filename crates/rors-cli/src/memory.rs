@@ -470,7 +470,7 @@ pub(crate) struct Hit {
     pub(crate) memory: Memory,
 }
 
-fn tokens(text: &str) -> Vec<String> {
+pub(crate) fn tokens(text: &str) -> Vec<String> {
     fold(text)
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|t| t.chars().count() >= 2)

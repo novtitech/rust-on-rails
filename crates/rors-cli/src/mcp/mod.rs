@@ -820,6 +820,24 @@ mod tests {
     }
 
     #[test]
+    fn context_pack_returns_the_slices_of_the_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/features/checkout")).unwrap();
+        std::fs::write(root.join("src/features/checkout/mod.rs"), "pub fn total() -> i64 { 0 }\n").unwrap();
+        let mut s = Server::without_audit(Some(root.to_path_buf()), Profile::Read);
+        let r = rpc(
+            &mut s,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "context_pack", "arguments": { "task": "total do checkout", "budget": 5000 } } }),
+        );
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let pack = &r["result"]["structuredContent"];
+        assert_eq!(pack["slices"][0]["name"], "checkout", "{pack}");
+        assert_eq!(pack["untrusted_data"], true);
+        assert_eq!(pack["budget_tokens"], 5000);
+    }
+
+    #[test]
     fn disabled_tools_leave_the_list_and_are_denied_with_audit() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Server::new(Some(dir.path().to_path_buf()), Profile::Develop, true).with_disabled(vec!["explain"]);

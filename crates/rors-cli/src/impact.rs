@@ -265,7 +265,7 @@ pub(crate) fn analyze(root: &Path, changed: Vec<String>) -> Result<Report> {
 }
 
 /// As rotas de cada fatia, de `#[action(MÉTODO "/caminho", …)]`.
-fn routes(root: &Path) -> BTreeMap<String, Vec<Route>> {
+pub(crate) fn routes(root: &Path) -> BTreeMap<String, Vec<Route>> {
     let features = root.join("src/features");
     let mut files = Vec::new();
     collect(&features, &mut files);
