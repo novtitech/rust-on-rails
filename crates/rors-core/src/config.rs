@@ -373,6 +373,8 @@ pub struct HeadersSection {
     /// `Permissions-Policy` (ADR 0117): os recursos do navegador que a página pode pedir.
     /// Vazio desliga.
     pub permissions_policy: String,
+    /// Trusted Types (ADR 0118): acrescenta `require-trusted-types-for 'script'` à CSP.
+    pub trusted_types: bool,
 }
 
 /// `Permissions-Policy` padrão: nega câmera, microfone, localização, sensores de movimento,
@@ -391,6 +393,7 @@ impl Default for HeadersSection {
             hsts: "max-age=63072000; includeSubDomains".into(),
             referrer_policy: "strict-origin-when-cross-origin".into(),
             permissions_policy: DEFAULT_PERMISSIONS_POLICY.into(),
+            trusted_types: false,
         }
     }
 }
@@ -1618,6 +1621,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "security.headers.referrer_policy",
         description: "Valor de `Referrer-Policy`.",
         kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.trusted_types",
+        description: "Trusted Types (padrão `false`): acrescenta `require-trusted-types-for 'script'` à CSP, e o navegador recusa atribuir texto a `innerHTML`, `eval` e afins sem passar por uma política. Exige a CSP ligada (`RORS-SEC-004`). Confira antes as bibliotecas do frontend: as que escrevem HTML direto param de funcionar.",
+        kind: "bool",
         reloadable: false,
         sensitive: false,
         since: "0.5",

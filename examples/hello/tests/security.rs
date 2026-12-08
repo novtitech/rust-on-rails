@@ -149,3 +149,21 @@ async fn permissions_policy_denies_powerful_features_by_default_and_is_configura
     let err = hello::app().set("security.headers.permissions_policy", "camera=()\nx").build().unwrap_err();
     assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("permissions_policy"), "{err}");
 }
+
+#[tokio::test]
+async fn trusted_types_are_opt_in_and_need_the_csp() {
+    let csp =
+        |app: TestApp| async move { app.get("/").await.header("content-security-policy").unwrap_or("").to_owned() };
+    assert!(!csp(app()).await.contains("trusted-types"), "desligado por padrão");
+    let on = csp(TestApp::new(hello::app().set("security.headers.trusted_types", true))).await;
+    assert!(on.ends_with("; require-trusted-types-for 'script'"), "{on}");
+    assert!(on.contains("'strict-dynamic'"), "o resto da CSP continua: {on}");
+
+    let err = hello::app()
+        .set("security.headers.trusted_types", true)
+        .set("security.headers.csp", "")
+        .set("security.allow_insecure.csp", "teste")
+        .build()
+        .unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("trusted_types"), "{err}");
+}

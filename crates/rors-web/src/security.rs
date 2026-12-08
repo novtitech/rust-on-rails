@@ -236,6 +236,17 @@ impl Security {
                     .map_err(|_| invalid(format!("`security.headers.{key}` não é um valor de cabeçalho válido")))
             };
             let csp = cfg.headers.csp.trim();
+            if cfg.headers.trusted_types && csp.is_empty() {
+                return Err(invalid(
+                    "`security.headers.trusted_types = true` exige a CSP: preencha `security.headers.csp` ou desligue os Trusted Types",
+                ));
+            }
+            let csp = if cfg.headers.trusted_types && !csp.contains("require-trusted-types-for") {
+                format!("{}; require-trusted-types-for 'script'", csp.trim_end_matches(';').trim_end())
+            } else {
+                csp.to_owned()
+            };
+            let csp = csp.as_str();
             let csp = if csp.is_empty() {
                 None
             } else {
