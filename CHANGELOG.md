@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `#[action(.., timeout = "60s")]` ([ADR 0140](docs/decisoes/0140-timeout-por-action.md)): prazo da action, maior ou menor que o `web.timeout` (`ms`, `s` ou `m`, de 1 ms a 10 min, conferido na compilação), também em `rors routes --json` (`timeout_ms`) e no `rors explain action`.
 - `#[action(.., body_limit = "10MB")]` ([ADR 0139](docs/decisoes/0139-body-limit-por-action.md)): limite do corpo por action, conferido na compilação (até 1 GiB), também em `rors routes --json`; acima dele, `413` com o código novo `RORS-WEB-413`.
 - `security.headers.coep` ([ADR 0138](docs/decisoes/0138-coep.md)): `Cross-Origin-Embedder-Policy` opcional (`require-corp` ou `credentialless`) em toda resposta; desligado por padrão, e outro valor impede o boot com `RORS-SEC-004`.
 - `rors check security [--json]` ([ADR 0137](docs/decisoes/0137-check-security.md)): lista sem compilar as exceções de segurança com o motivo (`allow_insecure`, `csrf_skip`, `skip_authz` com a linha); `[[security.csrf.skip]]` sem `reason` falha com `RORS-SEC-004`. Também na ferramenta MCP `check` (`kind: "security"`) e na skill `rors-security-review`.
