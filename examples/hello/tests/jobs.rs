@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use hello::features::audit::{RecordAudit, RecordAuditOnce};
+use hello::features::audit::{RecordAudit, RecordAuditOnce, RecordAuditUrgent};
 use rors::axum::http::StatusCode;
 use rors::jobs::{Job as _, JobsAdmin};
 use rors::record::{CtxDbExt as _, DatabaseAdmin};
@@ -440,6 +440,36 @@ async fn a_unique_job_without_the_uniqueness_columns_says_which_migration_is_mis
     let err = RecordAuditOnce { message: "sem coluna".into() }.enqueue(&app.ctx().db()).await.unwrap_err().to_string();
     assert!(err.contains("RORS-JOB-005") && err.contains("rors::jobs::add_job_uniqueness(m)"), "{err}");
     enqueue(&app, "jobs sem unicidade seguem funcionando").await;
+}
+
+#[tokio::test]
+async fn higher_priority_jobs_run_first_within_their_queue() {
+    let app = app().await;
+    enqueue(&app, "comum 1").await;
+    enqueue(&app, "comum 2").await;
+    RecordAuditUrgent { message: "urgente".into() }.enqueue(&app.ctx().db()).await.expect("enfileira");
+    assert_eq!(app.perform_jobs().await.performed, 3);
+    assert_eq!(audit_messages(&app).await, ["urgente", "comum 1", "comum 2"], "maior prioridade, depois a chegada");
+}
+
+#[tokio::test]
+async fn priorities_without_the_column_say_which_migration_is_missing() {
+    let app = app().await;
+    // a tabela como numa aplicação que ainda não rodou a migration da prioridade
+    let rename = rors::record::sqlx::AssertSqlSafe("ALTER TABLE rors_jobs RENAME COLUMN priority TO old_priority");
+    let db = app.ctx().db();
+    match db.as_postgres() {
+        Some(pool) => rors::record::sqlx::raw_sql(rename).execute(pool).await.map(|_| ()),
+        None => rors::record::sqlx::raw_sql(rename).execute(db.as_sqlite().unwrap()).await.map(|_| ()),
+    }
+    .unwrap();
+    let err = RecordAuditUrgent { message: "sem coluna".into() }.enqueue(&db).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-JOB-005") && err.contains("rors::jobs::add_job_priority(m)"), "{err}");
+    enqueue(&app, "jobs sem prioridade seguem enfileirando").await;
+    // O worker não começa: o job com prioridade rodaria fora de ordem sem a coluna.
+    let err = jobs(&app).run_due(app.ctx().clone(), 10).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-JOB-008") && err.contains("RecordAuditUrgent"), "{err}");
+    assert_eq!(rows(&app).await, 1, "nada foi reservado");
 }
 
 #[tokio::test]

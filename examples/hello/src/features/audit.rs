@@ -53,6 +53,20 @@ impl Perform for RecordAuditOnce {
     }
 }
 
+/// Registro urgente: na fila `audit`, sai antes dos registros comuns já prontos (ADR 0080).
+#[derive(Debug, Job, Serialize, Deserialize)]
+#[serde(crate = "rors::serde", deny_unknown_fields)]
+#[job(queue = "audit", priority = 10)]
+pub struct RecordAuditUrgent {
+    pub message: String,
+}
+
+impl Perform for RecordAuditUrgent {
+    async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+        RecordAudit { message: self.message }.perform(ctx).await
+    }
+}
+
 /// Fechamento diário da auditoria, enfileirado pelo agendador às 03:00 UTC (ADR 0046).
 #[derive(Debug, Default, Job, Serialize, Deserialize)]
 #[serde(crate = "rors::serde")]

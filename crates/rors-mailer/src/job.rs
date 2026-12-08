@@ -37,6 +37,7 @@ static DELIVER_MAIL: JobDef = JobDef {
     name: DeliverMail::NAME,
     queue: DeliverMail::QUEUE,
     perform: rors_jobs::__perform::<DeliverMail>,
+    priority: DeliverMail::PRIORITY,
     recurring: None,
 };
 

@@ -12,6 +12,8 @@ struct Opts {
     unique_for: Option<u64>,
     /// `cron`, já conferido.
     cron: Option<LitStr>,
+    /// `priority`, de -100 a 100.
+    priority: i16,
 }
 
 /// Maior `unique_for`: 30 dias.
@@ -34,8 +36,18 @@ fn parse_unique_for(text: &str) -> Option<u64> {
     (1..=MAX_UNIQUE_FOR_SECS).contains(&secs).then_some(secs)
 }
 
+/// Um literal inteiro, com sinal de menos opcional.
+fn priority(expr: &syn::Expr) -> Option<i16> {
+    match expr {
+        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }) => n.base10_parse::<i16>().ok(),
+        syn::Expr::Unary(syn::ExprUnary { op: syn::UnOp::Neg(_), expr, .. }) => priority(expr)?.checked_neg(),
+        _ => None,
+    }
+}
+
 fn opts(input: &DeriveInput) -> syn::Result<Opts> {
-    let mut opts = Opts { name: None, queue: "default".into(), max_attempts: 5, unique_for: None, cron: None };
+    let mut opts =
+        Opts { name: None, queue: "default".into(), max_attempts: 5, unique_for: None, cron: None, priority: 0 };
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("job")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -74,6 +86,12 @@ fn opts(input: &DeriveInput) -> syn::Result<Opts> {
                     ));
                 };
                 opts.unique_for = Some(secs);
+            } else if meta.path.is_ident("priority") {
+                let value: syn::Expr = meta.value()?.parse()?;
+                let n = priority(&value).filter(|n| (-100..=100).contains(n)).ok_or_else(|| {
+                    syn::Error::new_spanned(&value, "`priority` é um inteiro de -100 a 100 (maior roda antes; padrão 0)")
+                })?;
+                opts.priority = n;
             } else if meta.path.is_ident("cron") {
                 let value: LitStr = meta.value()?.parse()?;
                 if let Err(e) = rors_cron::Schedule::parse(&value.value()) {
@@ -82,7 +100,7 @@ fn opts(input: &DeriveInput) -> syn::Result<Opts> {
                 opts.cron = Some(value);
             } else {
                 return Err(meta.error(
-                    "opção desconhecida em `#[job(..)]`; use `name`, `queue`, `max_attempts`, `unique_for` ou `cron`",
+                    "opção desconhecida em `#[job(..)]`; use `name`, `queue`, `max_attempts`, `unique_for`, `priority` ou `cron`",
                 ));
             }
             Ok(())
@@ -103,6 +121,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let name = opts.name.unwrap_or_else(|| syn::ext::IdentExt::unraw(ident).to_string());
     let queue = &opts.queue;
     let max_attempts = opts.max_attempts;
+    let priority = opts.priority;
+    let priority_const = (priority != 0).then(|| quote! { const PRIORITY: i16 = #priority; });
     let unique_for = opts.unique_for.map(|secs| {
         quote! { const UNIQUE_FOR: ::core::option::Option<::core::time::Duration> =
         ::core::option::Option::Some(::core::time::Duration::from_secs(#secs)); }
@@ -132,6 +152,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             const QUEUE: &'static str = #queue;
             const MAX_ATTEMPTS: u32 = #max_attempts;
             #unique_for
+            #priority_const
         }
 
         #[::rors::__private::jobs::linkme::distributed_slice(::rors::__private::jobs::JOBS)]
@@ -142,6 +163,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             name: #name,
             queue: #queue,
             perform: ::rors::__private::jobs::__perform::<#ident>,
+            priority: #priority,
             recurring: #recurring,
         };
 
@@ -170,6 +192,20 @@ mod tests {
         assert!(out.contains("__RORS_JOB_SendWelcome"), "{out}");
         assert!(!out.contains("UNIQUE_FOR"), "{out}");
         assert!(out.contains("recurring : :: core :: option :: Option :: None"), "{out}");
+    }
+
+    #[test]
+    fn priority_is_a_small_signed_integer() {
+        let out = expand_str("#[job(priority = -20)] struct Cleanup;").unwrap().to_string();
+        assert!(out.contains("const PRIORITY : i16 = - 20i16"), "{out}");
+        assert!(out.contains("priority : - 20i16"), "{out}");
+        let out = expand_str("#[job(priority = 100)] struct Urgent;").unwrap().to_string();
+        assert!(out.contains("const PRIORITY : i16 = 100i16"), "{out}");
+        assert!(!expand_str("struct Plain;").unwrap().to_string().contains("const PRIORITY"));
+        for bad in ["101", "-101", "\"alta\"", "1.5", "99999999"] {
+            let e = err(&format!("#[job(priority = {bad})] struct W;"));
+            assert!(e.contains("`priority` é um inteiro de -100 a 100"), "{bad}: {e}");
+        }
     }
 
     #[test]

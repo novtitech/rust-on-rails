@@ -7,8 +7,6 @@ use rors_record::__private::sql::{Sql, param};
 use rors_record::__private::{Param, Row};
 use rors_record::{Db, DbError, Executor, FromRow, Migration};
 
-use crate::EnqueueError;
-
 /// Tabela dos jobs.
 pub const JOBS_TABLE: &str = "rors_jobs";
 
@@ -71,6 +69,24 @@ pub fn add_job_uniqueness(m: &mut Migration) {
     m.add_unique_index(JOBS_TABLE, &["unique_key"]);
 }
 
+/// Acrescenta à tabela `rors_jobs` a coluna `priority` (`#[job(priority = N)]`, ADR 0080), numa
+/// migration nova da aplicação:
+///
+/// ```ignore
+/// #[migration("20261208110000_add_job_priority")]
+/// fn add_job_priority(m: &mut Migration) {
+///     rors::jobs::add_job_priority(m);
+/// }
+/// ```
+///
+/// Com a coluna, o worker reserva primeiro os jobs de maior prioridade de cada fila; sem ela,
+/// na ordem de chegada, e um job com prioridade diferente de zero não é gravado.
+pub fn add_job_priority(m: &mut Migration) {
+    m.alter_table(JOBS_TABLE, |t| {
+        t.big_integer("priority").default(0);
+    });
+}
+
 /// Cria a tabela `rors_job_schedules` do agendador (`#[job(cron = "…")]`, ADR 0046), numa
 /// migration da aplicação:
 ///
@@ -114,30 +130,50 @@ pub(crate) fn ms(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
-pub(crate) async fn insert<'e>(
-    exec: impl Executor<'e>,
-    queue: &str,
-    name: &str,
-    payload: &str,
-    max_attempts: u32,
-    delay: Duration,
-) -> Result<i64, EnqueueError> {
-    let now = now_ms();
-    let id = query(
-        "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at) VALUES (?, ?, ?, 0, ?, ?, ?) RETURNING id",
-        "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at) VALUES ($1, $2, $3, 0, $4, $5, $6) RETURNING id",
-        vec![
-            param(queue),
-            param(name),
-            param(payload),
-            param(&i64::from(max_attempts)),
-            param(&now.saturating_add(ms(delay))),
+/// O que todo job grava: fila, nome, dados, tentativas, espera e prioridade.
+pub(crate) struct NewJob<'a> {
+    pub(crate) queue: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) payload: &'a str,
+    pub(crate) max_attempts: u32,
+    pub(crate) delay: Duration,
+    /// `0` não toca a coluna `priority`: funciona sem a migration de [`add_job_priority`].
+    pub(crate) priority: i16,
+}
+
+impl NewJob<'_> {
+    fn params(&self, now: i64) -> Vec<Param> {
+        let mut params = vec![
+            param(self.queue),
+            param(self.name),
+            param(self.payload),
+            param(&i64::from(self.max_attempts)),
+            param(&now.saturating_add(ms(self.delay))),
             param(&(now / 1000)),
-        ],
-    )
-    .fetch_scalar::<i64>(exec)
-    .await?;
-    Ok(id)
+        ];
+        if self.priority != 0 {
+            params.push(param(&i64::from(self.priority)));
+        }
+        params
+    }
+}
+
+pub(crate) async fn insert<'e>(exec: impl Executor<'e>, job: &NewJob<'_>) -> Result<i64, DbError> {
+    let now = now_ms();
+    let sql = if job.priority == 0 {
+        query(
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at) VALUES (?, ?, ?, 0, ?, ?, ?) RETURNING id",
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at) VALUES ($1, $2, $3, 0, $4, $5, $6) RETURNING id",
+            job.params(now),
+        )
+    } else {
+        query(
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority) VALUES (?, ?, ?, 0, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority) VALUES ($1, $2, $3, 0, $4, $5, $6, $7) RETURNING id",
+            job.params(now),
+        )
+    };
+    sql.fetch_scalar::<i64>(exec).await
 }
 
 struct JobId(i64);
@@ -153,14 +189,11 @@ impl FromRow for JobId {
 /// disso quando o job termina (a linha sai da tabela) ou é dado como falho.
 pub(crate) async fn insert_unique<'e>(
     exec: impl Executor<'e>,
-    queue: &str,
-    name: &str,
-    payload: &str,
-    max_attempts: u32,
-    delay: Duration,
+    job: &NewJob<'_>,
     unique_for: Duration,
 ) -> Result<Option<i64>, DbError> {
-    let key = unique_key(name, payload);
+    let name = job.name;
+    let key = unique_key(name, job.payload);
     let mut conn = exec.conn();
     // Em algumas voltas: a cópia que bloqueou a inserção pode terminar (e sair da tabela)
     // antes da consulta do id.
@@ -173,22 +206,23 @@ pub(crate) async fn insert_unique<'e>(
         )
         .execute(conn.__reborrow())
         .await?;
-        let inserted: Option<JobId> = query(
-            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
-            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
-            vec![
-                param(queue),
-                param(name),
-                param(payload),
-                param(&i64::from(max_attempts)),
-                param(&now.saturating_add(ms(delay))),
-                param(&(now / 1000)),
-                param(key.as_str()),
-                param(&now.saturating_add(ms(unique_for))),
-            ],
-        )
-        .fetch_optional(conn.__reborrow())
-        .await?;
+        let mut params = job.params(now);
+        params.push(param(key.as_str()));
+        params.push(param(&now.saturating_add(ms(unique_for))));
+        let sql = if job.priority == 0 {
+            query(
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                params,
+            )
+        } else {
+            query(
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                params,
+            )
+        };
+        let inserted: Option<JobId> = sql.fetch_optional(conn.__reborrow()).await?;
         if let Some(JobId(id)) = inserted {
             return Ok(Some(id));
         }
@@ -276,6 +310,28 @@ impl FromRow for Claimed {
     }
 }
 
+/// Ordem em que o worker reserva os jobs prontos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// Maior `priority` primeiro, depois a ordem de chegada (com [`add_job_priority`]).
+    Priority,
+    /// Só a ordem de chegada (tabela sem a coluna `priority`).
+    Arrival,
+}
+
+/// A tabela tem a coluna `priority`? Uma falha do banco, ou a tabela ausente, é erro (e não
+/// "sem coluna"), para não ser guardada como resposta.
+pub(crate) async fn has_priority_column(db: &Db) -> Result<bool, DbError> {
+    let probe =
+        query("SELECT priority FROM rors_jobs WHERE 1 = 0", "SELECT priority FROM rors_jobs WHERE 1 = 0", vec![]);
+    if probe.execute(db).await.is_ok() {
+        return Ok(true);
+    }
+    // Sem a coluna, a tabela ainda responde; uma falha aqui é do banco ou da tabela.
+    query("SELECT id FROM rors_jobs WHERE 1 = 0", "SELECT id FROM rors_jobs WHERE 1 = 0", vec![]).execute(db).await?;
+    Ok(false)
+}
+
 /// Reserva o próximo job pronto da fila `queue` (ou de qualquer fila, com `None`). Um job
 /// reservado há mais de `lock_timeout` é de um worker que caiu e pode ser reservado de novo.
 pub(crate) async fn claim(
@@ -283,16 +339,27 @@ pub(crate) async fn claim(
     queue: Option<&str>,
     worker: &str,
     lock_timeout: Duration,
+    order: Order,
 ) -> Result<Option<Claimed>, DbError> {
     let now = now_ms();
     let stale = now.saturating_sub(ms(lock_timeout));
-    let sql = match queue {
-        Some(queue) => query(
+    let sql = match (queue, order) {
+        (Some(queue), Order::Priority) => query(
+            "UPDATE rors_jobs SET locked_at = ?, locked_by = ?, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE queue = ? AND failed_at IS NULL AND run_at <= ? AND (locked_at IS NULL OR locked_at < ?) ORDER BY priority DESC, run_at, id LIMIT 1) RETURNING id, name, payload, attempts, max_attempts",
+            "UPDATE rors_jobs SET locked_at = $1, locked_by = $2, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE queue = $3 AND failed_at IS NULL AND run_at <= $4 AND (locked_at IS NULL OR locked_at < $5) ORDER BY priority DESC, run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, name, payload, attempts, max_attempts",
+            vec![param(&now), param(worker), param(queue), param(&now), param(&stale)],
+        ),
+        (None, Order::Priority) => query(
+            "UPDATE rors_jobs SET locked_at = ?, locked_by = ?, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE failed_at IS NULL AND run_at <= ? AND (locked_at IS NULL OR locked_at < ?) ORDER BY priority DESC, run_at, id LIMIT 1) RETURNING id, name, payload, attempts, max_attempts",
+            "UPDATE rors_jobs SET locked_at = $1, locked_by = $2, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE failed_at IS NULL AND run_at <= $3 AND (locked_at IS NULL OR locked_at < $4) ORDER BY priority DESC, run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, name, payload, attempts, max_attempts",
+            vec![param(&now), param(worker), param(&now), param(&stale)],
+        ),
+        (Some(queue), Order::Arrival) => query(
             "UPDATE rors_jobs SET locked_at = ?, locked_by = ?, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE queue = ? AND failed_at IS NULL AND run_at <= ? AND (locked_at IS NULL OR locked_at < ?) ORDER BY run_at, id LIMIT 1) RETURNING id, name, payload, attempts, max_attempts",
             "UPDATE rors_jobs SET locked_at = $1, locked_by = $2, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE queue = $3 AND failed_at IS NULL AND run_at <= $4 AND (locked_at IS NULL OR locked_at < $5) ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, name, payload, attempts, max_attempts",
             vec![param(&now), param(worker), param(queue), param(&now), param(&stale)],
         ),
-        None => query(
+        (None, Order::Arrival) => query(
             "UPDATE rors_jobs SET locked_at = ?, locked_by = ?, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE failed_at IS NULL AND run_at <= ? AND (locked_at IS NULL OR locked_at < ?) ORDER BY run_at, id LIMIT 1) RETURNING id, name, payload, attempts, max_attempts",
             "UPDATE rors_jobs SET locked_at = $1, locked_by = $2, attempts = attempts + 1 WHERE id = (SELECT id FROM rors_jobs WHERE failed_at IS NULL AND run_at <= $3 AND (locked_at IS NULL OR locked_at < $4) ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, name, payload, attempts, max_attempts",
             vec![param(&now), param(worker), param(&now), param(&stale)],

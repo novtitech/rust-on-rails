@@ -36,7 +36,9 @@ use rors_record::{Db, DbError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use store::{JOBS_TABLE, SCHEDULES_TABLE, add_job_uniqueness, create_job_schedules_table, create_jobs_table};
+pub use store::{
+    JOBS_TABLE, SCHEDULES_TABLE, add_job_priority, add_job_uniqueness, create_job_schedules_table, create_jobs_table,
+};
 
 /// Maior payload de um job em JSON. Jobs carregam identificadores, não documentos inteiros.
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -55,6 +57,10 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
     /// enfileiramento, um job com o mesmo nome e os mesmos dados não ganha cópia na fila.
     /// `None` (padrão): toda chamada a `enqueue` cria um job.
     const UNIQUE_FOR: Option<Duration> = None;
+    /// Prioridade dentro da fila (`#[job(priority = 10)]`, ADR 0080), de -100 a 100: o worker
+    /// reserva primeiro os jobs de maior prioridade entre os prontos. `0` (padrão) dispensa a
+    /// coluna de [`add_job_priority`]; outro valor precisa dela.
+    const PRIORITY: i16 = 0;
 
     /// Enfileira o job para rodar assim que um worker estiver livre. Com `&mut tx`, o job só
     /// fica visível se a transação fizer commit. Devolve o id do job.
@@ -84,10 +90,20 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
         let payload = encode(self);
         async move {
             let payload = payload?;
-            let Some(unique_for) = Self::UNIQUE_FOR else {
-                return store::insert(exec, Self::QUEUE, Self::NAME, &payload, Self::MAX_ATTEMPTS, delay).await;
+            let job = store::NewJob {
+                queue: Self::QUEUE,
+                name: Self::NAME,
+                payload: &payload,
+                max_attempts: Self::MAX_ATTEMPTS,
+                delay,
+                priority: Self::PRIORITY,
             };
-            store::insert_unique(exec, Self::QUEUE, Self::NAME, &payload, Self::MAX_ATTEMPTS, delay, unique_for)
+            let Some(unique_for) = Self::UNIQUE_FOR else {
+                return store::insert(exec, &job)
+                    .await
+                    .map_err(|e| if Self::PRIORITY == 0 { EnqueueError::Db(e) } else { EnqueueError::Priority(e) });
+            };
+            store::insert_unique(exec, &job, unique_for)
                 .await
                 .map_err(EnqueueError::Unique)?
                 .ok_or(EnqueueError::Contended)
@@ -154,6 +170,12 @@ pub enum EnqueueError {
          colunas de unicidade, crie uma migration com `rors::jobs::add_job_uniqueness(m)` e rode `db migrate`"
     )]
     Unique(DbError),
+    /// Falha do banco ao gravar um job com `priority`.
+    #[error(
+        "[RORS-JOB-005] não foi possível gravar o job com prioridade: {0}. Se a tabela `rors_jobs` ainda não tem \
+         a coluna `priority`, crie uma migration com `rors::jobs::add_job_priority(m)` e rode `db migrate`"
+    )]
+    Priority(DbError),
     /// Cópias iguais enfileiradas e concluídas ao mesmo tempo, sem uma decisão em três voltas.
     #[error("[RORS-JOB-005] o job único disputou a fila com cópias iguais e não foi gravado; tente de novo")]
     Contended,
@@ -180,6 +202,9 @@ pub struct JobDef {
     pub queue: &'static str,
     /// Desserializa o payload e chama [`Perform::perform`].
     pub perform: fn(Ctx, String) -> PerformFuture,
+    /// [`Job::PRIORITY`]: o worker recusa começar com um job de prioridade diferente de zero
+    /// numa tabela sem a coluna `priority` (`RORS-JOB-008`).
+    pub priority: i16,
     /// `#[job(cron = "…")]`: o agendador enfileira o job no horário (ADR 0046).
     pub recurring: Option<Recurring>,
 }
@@ -340,9 +365,9 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         let defs = [
-            JobDef { name: "A", queue: "default", perform: noop, recurring: None },
-            JobDef { name: "B", queue: "default", perform: noop, recurring: None },
-            JobDef { name: "A", queue: "other", perform: noop, recurring: None },
+            JobDef { name: "A", queue: "default", perform: noop, priority: 0, recurring: None },
+            JobDef { name: "B", queue: "default", perform: noop, priority: 0, recurring: None },
+            JobDef { name: "A", queue: "other", perform: noop, priority: 0, recurring: None },
         ];
         assert!(check_names(&defs).unwrap_err().to_string().contains("RORS-JOB-002"));
         assert!(check_names(defs.get(..2).unwrap()).is_ok());

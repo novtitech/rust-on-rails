@@ -260,7 +260,7 @@ pub mod jobs {
     pub use rors_core::admin::{FailedJob, JobSchedule, JobsAdmin, JobsRun, QueueStatus};
     pub use rors_jobs::{
         EnqueueError, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform, SCHEDULES_TABLE,
-        add_job_uniqueness, create_job_schedules_table, create_jobs_table,
+        add_job_priority, add_job_uniqueness, create_job_schedules_table, create_jobs_table,
     };
     pub use rors_macros::Job;
 

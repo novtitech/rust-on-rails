@@ -163,9 +163,10 @@ mod tests {
                 name: "B",
                 queue: "default",
                 perform: noop,
+                priority: 0,
                 recurring: Some(Recurring { cron: "@daily", enqueue: never }),
             },
-            JobDef { name: "A", queue: "default", perform: noop, recurring: None },
+            JobDef { name: "A", queue: "default", perform: noop, priority: 0, recurring: None },
         ];
         let plans = plans(&DEFS).unwrap();
         assert_eq!(plans.iter().map(|p| p.def.name).collect::<Vec<_>>(), ["B"]);
@@ -177,6 +178,7 @@ mod tests {
             name: "Ruim",
             queue: "default",
             perform: noop,
+            priority: 0,
             recurring: Some(Recurring { cron: "* * *", enqueue: never }),
         }];
         let err = plans_err(&BAD);

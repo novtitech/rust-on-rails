@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 
 use crate::JobDef;
 use crate::scheduler::{self, Plan};
-use crate::store::{self, Claimed};
+use crate::store::{self, Claimed, Order};
 
 /// Maior espera entre tentativas.
 const MAX_BACKOFF: Duration = Duration::from_secs(3600);
@@ -60,19 +60,48 @@ pub(crate) struct Admin {
     plans: Vec<Plan>,
     /// `database.pool.max_connections`, para avisar de concorrência que esgota o pool.
     pool_size: u32,
+    /// A ordem de reserva, conferida na primeira reserva (a tabela tem `priority`?).
+    order: tokio::sync::OnceCell<Order>,
 }
 
 impl Admin {
     pub(crate) fn new(db: Db, section: JobsSection, defs: &'static [JobDef], plans: Vec<Plan>, pool_size: u32) -> Self {
         let defs = defs.iter().map(|d| (d.name, d)).collect();
-        Self { db, section, defs: Arc::new(defs), plans, pool_size }
+        Self { db, section, defs: Arc::new(defs), plans, pool_size, order: tokio::sync::OnceCell::new() }
     }
 
-    /// Reserva o próximo job das filas configuradas, na ordem de prioridade.
-    async fn claim_next(&self, worker: &str) -> Result<Option<Claimed>, AdminError> {
+    /// Com a coluna `priority`, os jobs de maior prioridade saem primeiro; sem ela, a ordem de
+    /// chegada, desde que nenhum job registrado peça prioridade (`RORS-JOB-008`).
+    async fn order(&self) -> Result<Order, AdminError> {
+        let order = self
+            .order
+            .get_or_try_init(|| async {
+                Ok::<_, AdminError>(if store::has_priority_column(&self.db).await? {
+                    Order::Priority
+                } else {
+                    Order::Arrival
+                })
+            })
+            .await?;
+        if *order == Order::Arrival {
+            let mut prioritized: Vec<&str> = self.defs.values().filter(|d| d.priority != 0).map(|d| d.name).collect();
+            if !prioritized.is_empty() {
+                prioritized.sort_unstable();
+                return Err(format!(
+                    "[RORS-JOB-008] {} pede(m) `priority`, mas a tabela `rors_jobs` não tem a coluna: crie uma migration com `rors::jobs::add_job_priority(m)` e rode `db migrate`",
+                    prioritized.join(", ")
+                )
+                .into());
+            }
+        }
+        Ok(*order)
+    }
+
+    /// Reserva o próximo job das filas configuradas, na ordem de `jobs.queues`.
+    async fn claim_next(&self, worker: &str, order: Order) -> Result<Option<Claimed>, AdminError> {
         for queue in &self.section.queues {
             if let Some(job) =
-                store::claim(&self.db, Some(queue), worker, self.section.lock_timeout.as_duration()).await?
+                store::claim(&self.db, Some(queue), worker, self.section.lock_timeout.as_duration(), order).await?
             {
                 return Ok(Some(job));
             }
@@ -197,7 +226,10 @@ impl JobsAdmin for Admin {
             let timeout = self.section.timeout.as_duration();
             let mut running = JoinSet::new();
             let mut shutdown = shutdown;
-            tracing::info!(worker = %worker, queues = ?self.section.queues, concurrency, "worker de jobs iniciado");
+            // Antes de reservar qualquer job: um job com prioridade numa tabela sem a coluna para
+            // o worker aqui, com a migration que falta.
+            let order = self.order().await?;
+            tracing::info!(worker = %worker, queues = ?self.section.queues, concurrency, ?order, "worker de jobs iniciado");
             // O agendador para junto com o worker: a tarefa é cancelada quando `work` volta, e
             // uma transação aberta é desfeita.
             let _scheduler = self.section.scheduler_in_worker.then(|| {
@@ -229,7 +261,7 @@ impl JobsAdmin for Admin {
                 let Ok(permit) = permit else { break };
                 let claimed = tokio::select! {
                     () = &mut shutdown => break,
-                    claimed = self.claim_next(&worker) => claimed,
+                    claimed = self.claim_next(&worker, order) => claimed,
                 };
                 match claimed {
                     Ok(Some(job)) => {
@@ -285,8 +317,10 @@ impl JobsAdmin for Admin {
             let worker = worker_id();
             let timeout = self.section.timeout.as_duration();
             let (mut performed, mut failed) = (0, 0);
+            let order = self.order().await?;
             while performed + failed < limit {
-                let Some(job) = store::claim(&self.db, None, &worker, self.section.lock_timeout.as_duration()).await?
+                let Some(job) =
+                    store::claim(&self.db, None, &worker, self.section.lock_timeout.as_duration(), order).await?
                 else {
                     break;
                 };
@@ -386,8 +420,8 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         let defs = [
-            JobDef { name: "A", queue: "default", perform: noop, recurring: None },
-            JobDef { name: "B", queue: "mailers", perform: noop, recurring: None },
+            JobDef { name: "A", queue: "default", perform: noop, priority: 0, recurring: None },
+            JobDef { name: "B", queue: "mailers", perform: noop, priority: 0, recurring: None },
         ];
         assert_eq!(unserved(defs.iter(), &["default".into()]), ["B (fila `mailers`)"]);
         assert!(unserved(defs.iter(), &["mailers".into(), "default".into()]).is_empty());

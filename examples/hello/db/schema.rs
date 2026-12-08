@@ -48,6 +48,7 @@ rors::schema! {
         created_at -> BigInt,
         unique_key -> Text [null, unique],
         unique_until -> BigInt [null],
+        priority -> BigInt,
     }
 
     rors_sessions {
