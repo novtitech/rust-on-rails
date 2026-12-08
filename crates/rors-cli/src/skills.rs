@@ -19,6 +19,7 @@ const OFFICIAL: &[(&str, &str)] = &[
     ("rors-debug", include_str!("skills/rors-debug.md")),
     ("rors-feature", include_str!("skills/rors-feature.md")),
     ("rors-fix-test", include_str!("skills/rors-fix-test.md")),
+    ("rors-i18n", include_str!("skills/rors-i18n.md")),
     ("rors-job", include_str!("skills/rors-job.md")),
     ("rors-migration", include_str!("skills/rors-migration.md")),
     ("rors-page", include_str!("skills/rors-page.md")),
@@ -490,7 +491,7 @@ mod tests {
             assert!(names.contains(&shortcut), "{shortcut} é um atalho do docs/14 §14.5");
         }
         // Skills da tabela do docs/14 §14.6 cujos recursos já existem.
-        const DOCUMENTED: &[&str] = &["rors-job"];
+        const DOCUMENTED: &[&str] = &["rors-job", "rors-i18n"];
         for documented in DOCUMENTED {
             assert!(names.contains(documented), "{documented} está na tabela do docs/14 §14.6");
             assert!(crate::templates::AGENTS_MD.contains(&format!("`{documented}`")), "o AGENTS.md cita {documented}");
