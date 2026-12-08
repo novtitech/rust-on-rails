@@ -12,12 +12,12 @@ A docs/14 §14.4 prevê `rors ai context "<tarefa>" --budget 30k` e a ferramenta
 ## Decisão
 
 1. **Escolha das fatias pelos termos da tarefa,** sem embeddings: os termos (sem acento, com três letras ou mais, fora de uma lista curta de palavras comuns) são comparados com o nome da fatia (3 pontos), as rotas e os nomes de arquivo (2) e o texto do `AGENTS.md` e do código (1). Um termo casa quando um começa pelo outro ou quando dividem seis letras iniciais, o que aproxima português e inglês (`categorias` e `categories`). Entram até três fatias, e só as que têm pelo menos metade da pontuação da melhor.
-2. **Ordem do pacote, que é a ordem de corte do orçamento:** o `AGENTS.md` da raiz, o `AGENTS.md` e as rotas de cada fatia, as memórias revisadas pela busca da [ADR 0011](0011-memoria-versionada.md), e por último o código das fatias (`mod.rs` primeiro). O que não cabe vai para `omitted`, com o caminho, para o agente ler depois. Tokens são estimados em quatro caracteres.
+2. **Ordem do pacote, que é a ordem de corte do orçamento:** o `AGENTS.md` da raiz, o `AGENTS.md` e as rotas de cada fatia, o recorte do `db/schema.rs` (as tabelas citadas no código das fatias ou casadas pelos termos), o recorte do `web/src/generated/contracts.ts` (os tipos cujos nomes aparecem no código das fatias), as memórias revisadas pela busca da [ADR 0011](0011-memoria-versionada.md), e por último o código das fatias (`mod.rs` primeiro). O que não cabe vai para `omitted`, com o caminho, para o agente ler depois. Tokens são estimados em quatro caracteres.
 3. **Skills sugeridas** pelos mesmos termos, só os nomes (o conteúdo está nos prompts do `rors mcp`).
 4. **Saídas:** Markdown para colar numa conversa, `--json` estável (`tool: "ai.context"`, `slices` com os termos que casaram, `sections`, `omitted`, `used_tokens`, `untrusted_data: true`) e a ferramenta MCP `context_pack` (`task`, `budget`), somente leitura. O nome segue o `_` das demais ferramentas.
 5. **Limites:** orçamento de 1k a 400k tokens, arquivos acima de 512 KiB e links simbólicos ficam de fora, no máximo 200 arquivos por fatia.
 
-O subconjunto do schema e os contratos TypeScript seguem planejados.
+A escolha por embeddings e o grafo de impacto como complemento seguem planejados.
 
 ## Alternativas consideradas
 

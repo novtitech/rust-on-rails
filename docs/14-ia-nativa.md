@@ -83,7 +83,7 @@ rors ai context "adicionar cupom de desconto no checkout" --budget 30k
 
 O comando seleciona as fatias relevantes (por glossário, rotas e símbolos), o subconjunto do schema, as rotas, os contratos, as memórias aplicáveis e as skills sugeridas, e entrega um pacote dentro do orçamento de tokens. O mesmo recurso está disponível como ferramenta MCP (`context.pack`).
 
-> **Estado ([ADR 0131](decisoes/0131-pacote-de-contexto.md)):** `rors ai context "<tarefa>" [--budget 30k] [--json]` e a ferramenta MCP `context_pack` já existem. As fatias (até três) são escolhidas pelos termos da tarefa no nome, nas rotas, nos arquivos, no `AGENTS.md` e no código, com prefixos comuns aproximando português e inglês. O pacote traz, nesta ordem e até o orçamento, o `AGENTS.md` da raiz, o `AGENTS.md` e as rotas das fatias, as memórias revisadas e o código; o que não cabe sai em `omitted`, e as skills sugeridas vêm pelo nome. O subconjunto do schema e os contratos são planejados.
+> **Estado ([ADR 0131](decisoes/0131-pacote-de-contexto.md)):** `rors ai context "<tarefa>" [--budget 30k] [--json]` e a ferramenta MCP `context_pack` já existem. As fatias (até três) são escolhidas pelos termos da tarefa no nome, nas rotas, nos arquivos, no `AGENTS.md` e no código, com prefixos comuns aproximando português e inglês. O pacote traz, nesta ordem e até o orçamento, o `AGENTS.md` da raiz, o `AGENTS.md` e as rotas das fatias, as tabelas do `db/schema.rs` e os tipos do `contracts.ts` que o código das fatias usa, as memórias revisadas e o código; o que não cabe sai em `omitted`, e as skills sugeridas vêm pelo nome.
 
 ## 14.5 Servidor MCP do projeto (`rors mcp`)
 
