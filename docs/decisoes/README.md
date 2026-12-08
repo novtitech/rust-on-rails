@@ -143,4 +143,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0138](0138-coep.md) | `security.headers.coep`: `Cross-Origin-Embedder-Policy` opcional (`require-corp` ou `credentialless`), desligado por padrão; outro valor é `RORS-SEC-004` | Proposta |
 | [0139](0139-body-limit-por-action.md) | `#[action(.., body_limit = "10MB")]`: limite do corpo por action, conferido na compilação (até 1 GiB); acima dele, `413` com o novo `RORS-WEB-413` | Proposta |
 | [0140](0140-timeout-por-action.md) | `#[action(.., timeout = "60s")]`: prazo da action, maior ou menor que o `web.timeout`, conferido na compilação (1 ms a 10 min) | Proposta |
+| [0141](0141-rate-limit-por-action.md) | `#[action(.., rate_limit = "5/min")]`: limite por IP só na rota da action, como a regra `action = ".."` da configuração, conferido na compilação | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

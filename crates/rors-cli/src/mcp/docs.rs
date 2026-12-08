@@ -184,6 +184,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0138-coep",
     "decisoes/0139-body-limit-por-action",
     "decisoes/0140-timeout-por-action",
+    "decisoes/0141-rate-limit-por-action",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
