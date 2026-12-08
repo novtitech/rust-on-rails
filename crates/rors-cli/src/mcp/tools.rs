@@ -355,6 +355,25 @@ pub(crate) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "test_run",
+        title: "Rodar testes",
+        description: "Roda os testes do projeto (como `rors test --json`) e devolve o resultado por comando, com o fim da saída dos que falharam. `filter` limita pelo nome do teste, `slice` aos testes de uma fatia e `impacted_only` aos afetados pelo que mudou desde `base` (padrão `HEAD`). Compila e executa código do projeto; cada comando tem prazo de 30 minutos.",
+        read_only: true,
+        runs_code: true,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string", "description": "Trecho do nome do teste (letras, dígitos, `_` e `::`)" },
+                    "slice": { "type": "string", "description": "Só os testes desta fatia" },
+                    "impacted_only": { "type": "boolean", "default": false, "description": "Só os testes afetados pelo que mudou desde `base`" },
+                    "base": { "type": "string", "description": "Referência Git de `impacted_only` (padrão `HEAD`)" }
+                },
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
         name: "memory_propose",
         title: "Propor memória",
         description: "Cria uma memória (convenção ou armadilha) como arquivo novo em .rors/ai/memory/. Ela só entra na busca depois de revisada no PR (commit). Exige o perfil `develop`; `refs` (arquivos ou `arquivo#símbolo`) precisam existir e não podem citar arquivos ocultos, chaves ou credenciais.",
@@ -438,6 +457,7 @@ pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
             Ok(serde_json::to_value(pack).map_err(anyhow::Error::from)?)
         }
         "impact" => impact_tool(env.root()?, &args),
+        "test_run" => test_run(env.root()?, &args),
         "verify" => {
             let report = verify::collect(env.root()?, false, args.optional_str("impact")?)?;
             Ok(serde_json::to_value(report).map_err(anyhow::Error::from)?)
@@ -663,6 +683,36 @@ fn docs_get(id: &str, section: Option<&str>) -> ToolResult {
     Ok(
         json!({ "status": "ok", "id": doc.id, "title": doc.title(), "uri": format!("rors://docs/{}", doc.id), "text": text }),
     )
+}
+
+/// O filtro vai para a linha de comando do `cargo test`: só nomes de teste, nunca opções.
+fn valid_test_filter(filter: &str) -> bool {
+    !filter.is_empty()
+        && filter.len() <= 200
+        && filter.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+}
+
+fn test_run(root: &Path, args: &Args<'_>) -> ToolResult {
+    let filter = args.optional_str("filter")?;
+    if let Some(f) = filter.filter(|f| !valid_test_filter(f)) {
+        return Err(ToolError::args(format!(
+            "`filter` inválido: `{f}`; use só letras, dígitos, `_` e `::` (o trecho do nome do teste)"
+        )));
+    }
+    let impacted_only = args.bool("impacted_only")?;
+    let base = args.optional_str("base")?;
+    if base.is_some() && !impacted_only {
+        return Err(ToolError::args("`base` só vale com `impacted_only: true`"));
+    }
+    let opts = crate::testcmd::Options {
+        slice: args.optional_str("slice")?.map(str::to_owned),
+        filter: filter.map(str::to_owned),
+        json: true,
+        impact: impacted_only.then(|| base.unwrap_or("HEAD").to_owned()),
+        ..crate::testcmd::Options::default()
+    };
+    let report = crate::testcmd::collect(root, &opts).map_err(|e| ToolError::args(e.to_string()))?;
+    Ok(serde_json::to_value(report).map_err(anyhow::Error::from)?)
 }
 
 /// Mais arquivos aceitos em `impact` (`files`).
@@ -1026,7 +1076,7 @@ mod tests {
 
     #[test]
     fn annotations_do_not_claim_read_only_for_tools_that_run_code() {
-        for name in ["verify", "routes_list", "db_status", "db_migrate", "db_setup", "db_seed"] {
+        for name in ["verify", "test_run", "routes_list", "db_status", "db_migrate", "db_setup", "db_seed"] {
             let j = find(name).unwrap().to_json();
             assert_eq!(j["annotations"]["readOnlyHint"], false, "{name}");
             assert_eq!(j["annotations"]["openWorldHint"], true, "{name}");

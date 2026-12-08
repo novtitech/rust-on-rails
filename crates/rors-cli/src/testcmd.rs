@@ -138,7 +138,7 @@ fn has_web_tests(root: &Path) -> bool {
 }
 
 #[derive(Debug, Serialize)]
-struct StepJson {
+pub(crate) struct StepJson {
     name: String,
     command: String,
     status: &'static str,
@@ -147,10 +147,11 @@ struct StepJson {
     output: Option<String>,
 }
 
+/// O resultado de `rors test --json` e da ferramenta MCP `test_run`.
 #[derive(Debug, Serialize)]
-struct ReportJson {
+pub(crate) struct ReportJson {
     tool: &'static str,
-    status: &'static str,
+    pub(crate) status: &'static str,
     steps: Vec<StepJson>,
 }
 
@@ -199,7 +200,8 @@ pub(crate) fn run(root: &Path, opts: &Options) -> Result<ExitCode> {
     }
 }
 
-fn execute(root: &Path, runs: &[Run], json: bool) -> Result<ExitCode> {
+fn run_all(root: &Path, runs: &[Run], mode: Output) -> Result<ReportJson> {
+    let json = mode != Output::Terminal;
     let mut steps = Vec::new();
     for run in runs {
         let command = format!("{} {}", run.program, run.args.join(" "));
@@ -243,11 +245,34 @@ fn execute(root: &Path, runs: &[Run], json: bool) -> Result<ExitCode> {
         });
     }
     let failed = steps.iter().any(|s| s.status == "failed");
-    if json {
-        let report = ReportJson { tool: "test", status: if failed { "failed" } else { "passed" }, steps };
+    let report = ReportJson { tool: "test", status: if failed { "failed" } else { "passed" }, steps };
+    if mode == Output::Json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     }
-    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    Ok(report)
+}
+
+/// Roda os testes de `opts` sem imprimir nada e devolve o relatório (ferramenta MCP `test_run`).
+/// Cada comando tem o prazo de 30 minutos do modo `--json`.
+pub(crate) fn collect(root: &Path, opts: &Options) -> Result<ReportJson> {
+    let runs = plan(root, opts)?;
+    run_all(root, &runs, Output::Collect)
+}
+
+/// Onde vai o resultado de cada comando.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Output {
+    /// Saída dos comandos no terminal, com resumo por linha.
+    Terminal,
+    /// Saída capturada e relatório JSON impresso no fim.
+    Json,
+    /// Saída capturada e relatório devolvido, sem imprimir.
+    Collect,
+}
+
+fn execute(root: &Path, runs: &[Run], json: bool) -> Result<ExitCode> {
+    let report = run_all(root, runs, if json { Output::Json } else { Output::Terminal })?;
+    Ok(if report.status == "failed" { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
 /// Prazo de cada comando no modo `--json` (agentes e CI): um teste travado não prende quem chamou.

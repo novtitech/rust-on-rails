@@ -913,6 +913,29 @@ mod tests {
     }
 
     #[test]
+    fn test_run_rejects_filters_that_could_be_cargo_options_before_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Server::without_audit(Some(dir.path().to_path_buf()), Profile::Read);
+        let call = |s: &mut Server, args: Value| {
+            rpc(
+                s,
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "test_run", "arguments": args } }),
+            )
+        };
+        for bad in ["--config=x", "-q", "a b", "a;b", ""] {
+            let r = call(&mut s, json!({ "filter": bad }));
+            assert_eq!(r["result"]["isError"], true, "{bad}: {r}");
+            assert!(r.to_string().contains("`filter` inválido"), "{bad}: {r}");
+        }
+        let r = call(&mut s, json!({ "base": "develop" }));
+        assert!(r.to_string().contains("só vale com `impacted_only: true`"), "{r}");
+        let r = call(&mut s, json!({ "slice": "../x" }));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let r = call(&mut s, json!({ "slice": "billing" }));
+        assert!(r.to_string().contains("não existe"), "{r}");
+    }
+
+    #[test]
     fn disabled_tools_leave_the_list_and_are_denied_with_audit() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Server::new(Some(dir.path().to_path_buf()), Profile::Develop, true).with_disabled(vec!["explain"]);
