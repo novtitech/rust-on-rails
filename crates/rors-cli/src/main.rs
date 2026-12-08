@@ -97,6 +97,9 @@ enum Cmd {
         /// Resultado estruturado para agentes e CI
         #[arg(long, conflicts_with = "watch")]
         json: bool,
+        /// Só os testes afetados pelo que mudou desde a referência Git (`HEAD` por padrão; `--impact=develop`)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "HEAD", conflicts_with_all = ["slice", "watch"])]
+        impact: Option<String>,
     },
     /// Lista as rotas da aplicação
     Routes {
@@ -610,8 +613,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             impact::run(&project_root()?, &source, json)
         }
-        Cmd::Test { slice, filter, watch, no_web, json } => {
-            testcmd::run(&project_root()?, &testcmd::Options { slice, filter, watch, json, no_web })
+        Cmd::Test { slice, filter, watch, no_web, json, impact } => {
+            testcmd::run(&project_root()?, &testcmd::Options { slice, filter, watch, json, no_web, impact })
         }
         Cmd::Contracts { check, json, env } => {
             let root = project_root()?;

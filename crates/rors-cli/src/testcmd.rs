@@ -33,6 +33,8 @@ pub(crate) struct Options {
     pub watch: bool,
     pub json: bool,
     pub no_web: bool,
+    /// Só os testes afetados pelo que mudou desde esta referência Git (ADR 0083).
+    pub impact: Option<String>,
 }
 
 /// Os comandos que `opts` pede, sem executá-los.
@@ -44,19 +46,29 @@ pub(crate) fn plan(root: &Path, opts: &Options) -> Result<Vec<Run>> {
         dir: ".".to_owned(),
     };
     let mut runs = Vec::new();
+    if let Some(reference) = &opts.impact {
+        let changed = crate::impact::changed_files(root, &crate::impact::Source::Diff(reference.clone()))?;
+        let report = crate::impact::analyze(root, changed)?;
+        if !report.all {
+            for slice in &report.slices {
+                runs.push(cargo(&format!("unit {}", slice.name), unit_args(&slice.name, opts.filter.as_ref())));
+            }
+            if !report.tests.is_empty() {
+                runs.push(cargo("integration", integration_args(&report.tests, opts.filter.as_ref())));
+            }
+            if report.web && !opts.no_web && has_web_tests(root) {
+                runs.push(web());
+            }
+            return Ok(runs);
+        }
+    }
     match &opts.slice {
         None => {
             let mut args = vec!["test".to_owned()];
             args.extend(opts.filter.clone());
             runs.push(cargo("rust", args));
             if !opts.no_web && has_web_tests(root) {
-                let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-                runs.push(Run {
-                    name: "web".to_owned(),
-                    program: npm.to_owned(),
-                    args: vec!["test".to_owned()],
-                    dir: "web".to_owned(),
-                });
+                runs.push(web());
             }
         }
         Some(slice) => {
@@ -64,24 +76,37 @@ pub(crate) fn plan(root: &Path, opts: &Options) -> Result<Vec<Run>> {
             if !root.join("src/features").join(slice).join("mod.rs").is_file() {
                 bail!("a fatia `{slice}` não existe (src/features/{slice}/mod.rs)");
             }
-            let unit = opts
-                .filter
-                .as_ref()
-                .map_or_else(|| format!("features::{slice}::"), |filter| format!("features::{slice}::{filter}"));
-            runs.push(cargo("unit", vec!["test".into(), "--lib".into(), unit]));
+            runs.push(cargo("unit", unit_args(slice, opts.filter.as_ref())));
             let files = integration_tests(root, slice);
             if !files.is_empty() {
-                let mut args = vec!["test".to_owned()];
-                for file in &files {
-                    args.push("--test".to_owned());
-                    args.push(file.clone());
-                }
-                args.extend(opts.filter.clone());
-                runs.push(cargo("integration", args));
+                runs.push(cargo("integration", integration_args(&files, opts.filter.as_ref())));
             }
         }
     }
     Ok(runs)
+}
+
+/// `cargo test --lib features::<fatia>::[filtro]`.
+fn unit_args(slice: &str, filter: Option<&String>) -> Vec<String> {
+    let unit = filter.map_or_else(|| format!("features::{slice}::"), |filter| format!("features::{slice}::{filter}"));
+    vec!["test".into(), "--lib".into(), unit]
+}
+
+/// `cargo test --test a --test b [filtro]`.
+fn integration_args(files: &[String], filter: Option<&String>) -> Vec<String> {
+    let mut args = vec!["test".to_owned()];
+    for file in files {
+        args.push("--test".to_owned());
+        args.push(file.clone());
+    }
+    args.extend(filter.cloned());
+    args
+}
+
+/// `npm test` em `web/`.
+fn web() -> Run {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    Run { name: "web".to_owned(), program: npm.to_owned(), args: vec!["test".to_owned()], dir: "web".to_owned() }
 }
 
 /// `tests/<fatia>.rs` e `tests/<fatia>_*.rs`, em ordem.
@@ -146,6 +171,15 @@ pub(crate) fn database_url_warning(var: Option<&std::ffi::OsStr>) -> Option<&'st
 /// Roda o plano uma vez; com `--watch`, de novo a cada mudança.
 pub(crate) fn run(root: &Path, opts: &Options) -> Result<ExitCode> {
     let runs = plan(root, opts)?;
+    if runs.is_empty() {
+        if opts.json {
+            let report = ReportJson { tool: "test", status: "passed", steps: Vec::new() };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!("  ✔ nenhum teste afetado pelo que mudou (rors impact)");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if !opts.json
         && let Some(warning) = database_url_warning(std::env::var_os("RORS__DATABASE__URL").as_deref())
     {
@@ -295,6 +329,45 @@ mod tests {
         let warning = database_url_warning(Some(std::ffi::OsStr::new("postgres://x/y"))).expect("avisa");
         assert!(warning.contains("RORS__DATABASE__URL") && warning.contains("PGPASSWORD"), "{warning}");
         assert!(!warning.contains("postgres://x/y"), "o aviso não repete a URL, que pode ter senha");
+    }
+
+    #[test]
+    fn impact_runs_only_the_tests_of_the_slices_the_change_reaches() {
+        let tmp = project();
+        let root = tmp.path();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"loja\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(root.join("src/features/mod.rs"), "pub mod orders;\npub mod billing;\n").unwrap();
+        std::fs::create_dir_all(root.join("src/features/billing")).unwrap();
+        std::fs::write(root.join("src/features/billing/mod.rs"), "").unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .current_dir(root)
+                .args(["-c", "user.name=Teste", "-c", "user.email=teste@exemplo.invalid", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let opts = Options { impact: Some("HEAD".into()), ..Options::default() };
+        assert!(plan(root, &opts).unwrap().is_empty(), "nada mudou");
+
+        std::fs::write(root.join("src/features/orders/mod.rs"), "// mudou\n").unwrap();
+        std::fs::write(root.join("tests/accounts.rs"), "// mudou\n").unwrap();
+        assert_eq!(
+            args(&plan(root, &opts).unwrap()),
+            [
+                "unit orders [.] test --lib features::orders::",
+                "integration [.] test --test accounts --test orders --test orders_api"
+            ]
+        );
+
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"loja\"\nversion = \"0.2.0\"\n").unwrap();
+        assert_eq!(args(&plan(root, &opts).unwrap()), ["rust [.] test"], "arquivo compartilhado roda tudo");
     }
 
     #[test]
