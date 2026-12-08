@@ -44,6 +44,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 **Proteções:**
 - **Redação:** campos configurados (`password`, `token`, `authorization`, `cpf`, `card_number`…) e tipos marcados com `#[sensitive]` são substituídos por `[FILTERED]` **no tipo**: o `Debug` gerado já omite o valor.
 - **Amostragem de logs** de alto volume (`debug` amostrado em produção) e limite de taxa por callsite para evitar tempestades de logs.
+- **Log de auditoria:** eventos com o alvo `rors.audit` e o campo `event` com o tipo ([ADR 0136](decisoes/0136-log-de-auditoria.md)). Hoje existe `security.insecure`: no boot, fora de `development` e `test`, cada proteção desligada em `[security.allow_insecure]`, com `env`, `protection` e `reason`. O coletor o separa filtrando pelo alvo.
 - **Nível dinâmico:** `rors ops log-level catalog=debug --for 10m` altera o filtro em tempo de execução, sem restart, com expiração automática.
 
 ## 10.3 Métricas
