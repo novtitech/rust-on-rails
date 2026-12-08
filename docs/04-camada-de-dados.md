@@ -513,13 +513,38 @@ let rows = Author::query().with((authors::drafts, authors::latest_post)).all(&db
   Duas associações com o mesmo alvo disparam o `clippy::duplicated_attributes` (falso positivo): silencie com `#[expect(clippy::duplicated_attributes, reason = "…")]` no struct.
 - **Integridade no banco, não no ORM.** Não existe `dependent: :destroy`: a exclusão segue o `ON DELETE` da chave estrangeira (`t.references(..).on_delete(OnDelete::SetNull)` na migration). Quando a linha de um `belongs_to` obrigatório não existe mais (banco sem a FK), a navegação e o `with` devolvem `RORS-DB-012` (`404`).
 
-### Design completo (planejado)
+### Associação polimórfica
 
-| Tipo | Declaração prevista |
-|------|---------------------|
-| **Polimórfica** | `belongs_to_poly(commentable: [Product, Order])`, com `commentable_type` + `commentable_id` e um **enum gerado** (`enum Commentable { Product(Product), Order(Order) }`), então o `match` é exaustivo |
+`belongs_to_poly(nome: [A, B])` aponta para um de vários Records ([ADR 0154](decisoes/0154-belongs-to-poly.md)). O struct tem as colunas `<nome>_type` (`String`, com a `TABLE` do alvo) e `<nome>_id` (`i64`); a macro confere os dois tipos. Ela gera:
 
-O `has_many(.., through = ..)` e as opções `scope` e `order` já existem (acima). O `many_to_many` também já existe (acima, [ADR 0150](decisoes/0150-many-to-many.md)). Hoje, a declaração polimórfica dá erro de compilação que diz que ainda não está disponível. Também estão previstos:
+- o **enum** dos alvos, com o nome em CamelCase (`subject` vira `Subject`), uma variante por alvo e `key()`, para o `match` exaustivo;
+- a **navegação** `note.subject(&db).await?`, que devolve o enum. Um `<nome>_type` que não é de nenhum alvo, ou um alvo que não existe mais, dá `RORS-DB-012` (`404`);
+- o **descritor** `notes::subject`, com `is(id)` (filtro pelo par tipo e id; o alvo precisa estar na lista, senão não compila), `of_type::<T>()` (só o tipo) e `key(&alvo)`, o par para preencher o changeset.
+
+```rust
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "notes", belongs_to_poly(subject: [Author, Post]))]
+pub struct Note {
+    pub id: NoteId,
+    pub subject_type: String,
+    pub subject_id: i64,
+    pub body: String,
+}
+
+let (subject_type, subject_id) = notes::subject.key(&ana);
+let note = Note::create(NewNote { subject_type, subject_id, body: "sobre a Ana".into() }, &db).await?;
+match note.subject(&db).await? {
+    Subject::Author(author) => { /* .. */ }
+    Subject::Post(post) => { /* .. */ }
+}
+let about_ana = Note::query().filter(notes::subject.is(ana.id)).all(&db).await?;
+```
+
+Não há chave estrangeira no banco (a coluna aponta para tabelas diferentes): a integridade fica com a aplicação, e o índice em (`<nome>_type`, `<nome>_id`) fica com a migration.
+
+### Ainda planejado
+
+O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)) e o `belongs_to_poly` já existem (acima). Estão previstos:
 
 - **Join tipado** no query builder (`.join(products::category)`), com projeção (§4.4);
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`update_all([products::reviews_count.increment(1)], ..)`, que já existe: §4.4) ou uma view materializada;

@@ -156,4 +156,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0151](0151-rate-limit-por-token.md) | Chave `token` no rate limit (o Bearer, ao lado da regra por IP) e credenciais (`authorization`, `cookie`, `x-api-key`) só como hash na chave | Proposta |
 | [0152](0152-logs-tail.md) | Últimas 500 linhas de log em memória no painel (`<panel.path>/api/logs`, só com o painel ligado) e a ferramenta MCP `logs_tail`, com `level` e `contains` | Proposta |
 | [0153](0153-traces-search.md) | `traces_search` no MCP: requisições recentes do painel com as consultas e os logs de cada uma, ligados pelo `request_id` do span `request` | Proposta |
+| [0154](0154-belongs-to-poly.md) | `belongs_to_poly(nome: [A, B])`: colunas `<nome>_type` e `<nome>_id`, enum gerado dos alvos com `match` exaustivo, navegação e filtros `is`/`of_type` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
