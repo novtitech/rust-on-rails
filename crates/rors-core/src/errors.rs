@@ -159,7 +159,7 @@ catalog! {
         "Tire o `order` da consulta ou, para outra ordem, use `paginate`.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
-    "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma ou `i18n.default_locale` sem pasta; a aplicação não sobe.",
+    "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",
         "Crie `config/locales/<idioma>/app.ftl` (por exemplo, `config/locales/pt-BR/app.ftl`) e use em `i18n.default_locale` um dos idiomas que existem.";
     "RORS-I18N-002", "docs/03-arquitetura-interna.md", "Arquivo `.ftl` com erro de sintaxe Fluent, ou mensagem definida duas vezes no mesmo idioma.",
         "Corrija a sintaxe no arquivo indicado (`chave = texto`, variáveis como `{ $nome }`) e deixe cada chave em um só arquivo por idioma.";
@@ -167,6 +167,8 @@ catalog! {
         "Chame `.i18n(rors::locales!())` em `App::builder()`.";
     "RORS-I18N-004", "docs/03-arquitetura-interna.md", "Erro de compilação do `t!` ou do `locales!`: chave que falta em algum idioma, argumento que a mensagem não usa ou que falta, ou `.ftl` inválido.",
         "Adicione a chave em todos os `config/locales/<idioma>/*.ftl` e passe exatamente as variáveis que as mensagens usam (`t!(locale, \"chave\", nome = valor)`).";
+    "RORS-I18N-005", "docs/08-sistema-web.md", "`locale.remember(&session)` com a preferência de idioma na sessão desligada (`i18n.session_key` vazio).",
+        "Defina `i18n.session_key` (padrão `locale`) ou deixe de chamar `remember`; `?locale=` e o `Accept-Language` continuam valendo.";
     "RORS-JOB-001", "docs/16-mensageria.md", "Configuração `[jobs]` inválida (fila sem nome válido, `concurrency` ou prazos fora da faixa); a aplicação não sobe.",
         "Ajuste a chave indicada; `rors config explain jobs.<chave>` mostra a faixa aceita. `jobs.lock_timeout` precisa ser maior que `jobs.timeout`.";
     "RORS-JOB-002", "docs/16-mensageria.md", "Dois tipos com `#[derive(Job)]` usam o mesmo nome; a aplicação não sobe.",

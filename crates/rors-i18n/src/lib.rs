@@ -14,6 +14,7 @@ use std::sync::Arc;
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource, FluentValue};
 use rors_core::{Config, Ctx, Services};
+use rors_web::Session;
 use unic_langid::LanguageIdentifier;
 
 /// Pasta dos arquivos `.ftl`, relativa à raiz do projeto (convenção fixa: o `t!` a lê na
@@ -25,6 +26,15 @@ const MAX_ACCEPT_LANGUAGE: usize = 512;
 
 /// Mais idiomas considerados num `Accept-Language`.
 const MAX_LANGUAGE_RANGES: usize = 16;
+
+/// Maior identificador de idioma aceito em `?locale=` ou na sessão, em bytes.
+const MAX_LOCALE_TAG: usize = 35;
+
+/// Mais pares `chave=valor` da query examinados atrás de `?locale=`.
+const MAX_QUERY_PAIRS: usize = 32;
+
+/// Padrão de `i18n.query_param` e `i18n.session_key`.
+const DEFAULT_SELECTOR: &str = "locale";
 
 /// Um arquivo `.ftl` embutido por `rors::locales!()`.
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +119,10 @@ struct Language {
 pub struct I18n {
     languages: Vec<Language>,
     default: usize,
+    /// `i18n.query_param`; `None` desliga.
+    query_param: Option<String>,
+    /// `i18n.session_key`; `None` desliga.
+    session_key: Option<String>,
 }
 
 impl fmt::Debug for I18n {
@@ -178,7 +192,12 @@ impl I18n {
                 languages.iter().map(|l| l.tag.as_str()).collect::<Vec<_>>().join(", ")
             ))
         })?;
-        Ok(Self { languages, default })
+        Ok(Self {
+            languages,
+            default,
+            query_param: Some(DEFAULT_SELECTOR.to_owned()),
+            session_key: Some(DEFAULT_SELECTOR.to_owned()),
+        })
     }
 
     /// Monta pelo `i18n.default_locale` da configuração.
@@ -187,7 +206,11 @@ impl I18n {
     ///
     /// Os de [`I18n::new`].
     pub fn from_config(config: &Config, files: &[LocaleFile]) -> Result<Self, I18nError> {
-        Self::new(files, &config.framework().i18n.default_locale)
+        let section = &config.framework().i18n;
+        let mut i18n = Self::new(files, &section.default_locale)?;
+        i18n.query_param = selector("i18n.query_param", &section.query_param)?;
+        i18n.session_key = selector("i18n.session_key", &section.session_key)?;
+        Ok(i18n)
     }
 
     /// Idiomas carregados (`["en", "pt-BR"]`, na ordem dos arquivos).
@@ -233,6 +256,32 @@ impl I18n {
         Locale { i18n: Arc::clone(self), index }
     }
 
+    /// O idioma da requisição: `?locale=`, depois a preferência guardada na sessão, depois o
+    /// `Accept-Language`, depois o padrão. Valores que não são idiomas carregados são ignorados.
+    fn select(self: &Arc<Self>, query: Option<&str>, session: Option<&Session>, accept_language: &str) -> Locale {
+        let from_query = self
+            .query_param
+            .as_deref()
+            .zip(query)
+            .and_then(|(name, query)| query_value(query, name))
+            .and_then(|tag| self.find_bounded(tag));
+        let from_session = || {
+            let key = self.session_key.as_deref()?;
+            let tag = session?.get::<String>(key)?;
+            self.find_bounded(&tag)
+        };
+        match from_query.or_else(from_session) {
+            Some(index) => Locale { i18n: Arc::clone(self), index },
+            None => self.negotiate(accept_language),
+        }
+    }
+
+    /// Como [`I18n::find`], só para valores curtos (um identificador de idioma tem bem menos de
+    /// [`MAX_LOCALE_TAG`] bytes): entrada externa não chega ao parser sem limite.
+    fn find_bounded(&self, tag: &str) -> Option<usize> {
+        (!tag.is_empty() && tag.len() <= MAX_LOCALE_TAG).then(|| self.find(tag)).flatten()
+    }
+
     fn find(&self, tag: &str) -> Option<usize> {
         let id: LanguageIdentifier = tag.parse().ok()?;
         self.languages
@@ -268,6 +317,31 @@ impl I18n {
     }
 }
 
+/// Nome do parâmetro de query e da chave da sessão: vazio desliga; senão de 1 a 32 caracteres
+/// `[A-Za-z0-9_.-]`, para caber sem escape numa URL.
+fn selector(key: &str, value: &str) -> Result<Option<String>, I18nError> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let valid =
+        value.len() <= 32 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    if !valid {
+        return Err(I18nError::Config(format!(
+            "`{key}` ({value:?}) precisa ter de 1 a 32 caracteres entre letras, dígitos, `_`, `.` e `-` (vazio desliga)"
+        )));
+    }
+    Ok(Some(value.to_owned()))
+}
+
+/// O valor do primeiro `name=` da query, sem decodificar: um identificador de idioma não
+/// precisa de escape, e um valor com `%` não é um idioma.
+fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').take(MAX_QUERY_PAIRS).find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == name).then_some(value)
+    })
+}
+
 /// Controles bidirecionais explícitos (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C).
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
@@ -283,8 +357,12 @@ fn without_bidi_controls(text: &str) -> String {
     }
 }
 
-/// O idioma de uma requisição (pelo `Accept-Language`) ou escolhido com `ctx.i18n().locale(..)`.
-/// Formate mensagens com `t!(locale, "chave", arg = valor)`.
+/// O idioma de uma requisição ou escolhido com `ctx.i18n().locale(..)`. Formate mensagens com
+/// `t!(locale, "chave", arg = valor)`.
+///
+/// Como extrator, segue a ordem: `?locale=en` (`i18n.query_param`), a preferência gravada na
+/// sessão por [`Locale::remember`] (`i18n.session_key`), o `Accept-Language` e, por fim,
+/// `i18n.default_locale`. Um valor que não é um idioma carregado passa para o próximo.
 #[derive(Clone)]
 pub struct Locale {
     i18n: Arc<I18n>,
@@ -312,6 +390,32 @@ impl Locale {
         self.i18n.format(self.index, key, args)
     }
 
+    /// Guarda este idioma na sessão como a preferência do usuário: as próximas requisições dele
+    /// usam este idioma, salvo `?locale=`. Para uma escolha vinda do usuário, use
+    /// `ctx.i18n().locale(tag)`: só idiomas carregados chegam aqui.
+    ///
+    /// ```ignore
+    /// #[action(POST "/idioma", skip_authz = "preferência da própria sessão")]
+    /// async fn choose(ctx: Ctx, session: Session, Json(form): Json<LocaleForm>) -> Result<StatusCode> {
+    ///     ctx.i18n().locale(&form.locale).remember(&session)?;
+    ///     Ok(StatusCode::NO_CONTENT)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `RORS-I18N-005` com `i18n.session_key` vazio (a preferência foi desligada); os de
+    /// [`Session::insert`].
+    pub fn remember(&self, session: &Session) -> Result<(), rors_web::AppError> {
+        let key = self.i18n.session_key.as_deref().ok_or_else(|| {
+            rors_web::AppError::internal(
+                "[RORS-I18N-005] a preferência de idioma na sessão está desligada: defina `i18n.session_key` (padrão `locale`)",
+            )
+            .with_code("RORS-I18N-005")
+        })?;
+        session.insert(key, self.as_str())
+    }
+
     /// Usado pelo `t!`, que já conferiu a chave e os argumentos na compilação. Se o binário e os
     /// arquivos divergirem, devolve a própria chave.
     #[doc(hidden)]
@@ -328,7 +432,7 @@ impl axum::extract::FromRequestParts<Ctx> for Locale {
             ctx.try_get::<I18n>().ok_or_else(|| rors_web::AppError::internal(MISSING).with_code("RORS-I18N-003"))?;
         let header =
             parts.headers.get(axum::http::header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        Ok(i18n.negotiate(header))
+        Ok(i18n.select(parts.uri.query(), parts.extensions.get::<Session>(), header))
     }
 }
 
@@ -413,6 +517,31 @@ mod tests {
         assert_eq!(en.__t("rank", &[("n", 22.into())]), "22nd", "NUMBER ordinal");
         let spoof = pt.__t("home-greeting", &[("name", "Ana\u{202E}\u{2066}!".into())]);
         assert_eq!(spoof, "Olá, Ana!!", "controles bidi removidos dos argumentos");
+    }
+
+    #[test]
+    fn the_query_wins_over_the_header_and_bad_values_are_ignored() {
+        let i18n = i18n();
+        let pick = |query: &str, header: &str| i18n.select(Some(query), None, header).as_str().to_owned();
+        assert_eq!(pick("page=2&locale=en", "pt-BR"), "en");
+        assert_eq!(pick("locale=pt", "en"), "pt-BR", "mesmo idioma sem região");
+        assert_eq!(pick("locale=de", "en"), "en", "idioma não carregado: segue para o cabeçalho");
+        assert_eq!(pick("locale=en%2D", "en"), "en");
+        assert_eq!(pick("locale=", ""), "pt-BR");
+        assert_eq!(pick(&format!("locale=en{}", "-x".repeat(40)), "pt-BR"), "pt-BR", "valor longo é ignorado");
+        let far = format!("{}locale=en", "a=1&".repeat(40));
+        assert_eq!(pick(&far, "pt-BR"), "pt-BR", "só os primeiros pares da query");
+        assert_eq!(pick("lang=en", "pt-BR"), "pt-BR", "outro parâmetro");
+    }
+
+    #[test]
+    fn selector_names_are_checked_and_empty_turns_them_off() {
+        assert_eq!(selector("i18n.query_param", "").unwrap(), None);
+        assert_eq!(selector("i18n.query_param", "lang").unwrap().as_deref(), Some("lang"));
+        for bad in ["a b", "lang&x", "ç", &"x".repeat(33)] {
+            let e = selector("i18n.query_param", bad).unwrap_err().to_string();
+            assert!(e.contains("RORS-I18N-001") && e.contains("i18n.query_param"), "{bad}: {e}");
+        }
     }
 
     #[test]

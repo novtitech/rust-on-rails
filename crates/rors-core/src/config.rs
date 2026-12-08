@@ -131,11 +131,16 @@ pub struct I18nSection {
     /// Idioma usado quando a requisição não pede nenhum disponível; precisa existir em
     /// `config/locales/`.
     pub default_locale: String,
+    /// Parâmetro de query que escolhe o idioma da requisição (`?locale=en`); vazio desliga.
+    pub query_param: String,
+    /// Chave da sessão com o idioma preferido do usuário (gravado por `Locale::remember`);
+    /// vazio desliga.
+    pub session_key: String,
 }
 
 impl Default for I18nSection {
     fn default() -> Self {
-        Self { default_locale: "pt-BR".into() }
+        Self { default_locale: "pt-BR".into(), query_param: "locale".into(), session_key: "locale".into() }
     }
 }
 
@@ -1121,8 +1126,24 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "i18n.default_locale",
-        description: "Idioma padrão das mensagens (padrão `pt-BR`): usado quando o `Accept-Language` não pede nenhum idioma disponível e quando falta uma chave. Com `.i18n(..)`, precisa existir em `config/locales/<idioma>/`, ou o boot falha (`RORS-I18N-001`).",
+        description: "Idioma padrão das mensagens (padrão `pt-BR`): usado quando nem `?locale`, nem a sessão, nem o `Accept-Language` pedem um idioma disponível, e quando falta uma chave. Com `.i18n(..)`, precisa existir em `config/locales/<idioma>/`, ou o boot falha (`RORS-I18N-001`).",
         kind: "string (idioma)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "i18n.query_param",
+        description: "Parâmetro de query que escolhe o idioma da requisição (padrão `locale`: `?locale=en`), antes da sessão e do `Accept-Language`. Um valor que não é um idioma carregado é ignorado. Vazio desliga.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "i18n.session_key",
+        description: "Chave da sessão com o idioma preferido do usuário (padrão `locale`), gravado por `locale.remember(&session)`; vale depois de `?locale` e antes do `Accept-Language`. Vazio desliga, e `remember` responde `RORS-I18N-005`.",
+        kind: "string",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -2453,6 +2474,15 @@ mod tests {
         // Desligado, o caminho não é conferido.
         let dir = project(&[("rors.toml", "[panel]\nenabled = false\npath = \"/metrics\"\n")]);
         assert!(loader(&dir).load().is_ok());
+    }
+
+    #[test]
+    fn the_locale_comes_from_the_query_and_the_session_unless_turned_off() {
+        let i18n = I18nSection::default();
+        assert_eq!((i18n.query_param.as_str(), i18n.session_key.as_str()), ("locale", "locale"));
+        let dir = project(&[("rors.toml", "[i18n]\nquery_param = \"lang\"\nsession_key = \"\"\n")]);
+        let i18n = loader(&dir).load().unwrap().framework().i18n.clone();
+        assert_eq!((i18n.query_param.as_str(), i18n.session_key.as_str()), ("lang", ""), "vazio desliga");
     }
 
     #[test]
