@@ -18,6 +18,7 @@ mod onprem;
 mod process;
 mod protected;
 mod release;
+mod report;
 mod skills;
 mod slice_agents;
 mod templates;
@@ -497,6 +498,15 @@ enum AiCmd {
     /// Memória versionada do projeto (.rors/ai/memory/)
     #[command(subcommand)]
     Memory(MemoryCmd),
+    /// Resume a proveniência pelos trailers: commits com IA, revisados e aprovados
+    Report {
+        /// Só os commits depois desta referência (ex.: origin/develop); sem ela, todo o histórico
+        #[arg(long)]
+        since: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Monta o pacote mínimo de contexto para uma tarefa (fatias, rotas, código, memórias)
     Context {
         /// A tarefa, nas palavras do domínio (ex.: "cupom de desconto no checkout")
@@ -827,6 +837,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Ai(AiCmd::Sync { force, json }) => cmd_ai_sync(force, json),
         Cmd::Ai(AiCmd::Skills { json }) => cmd_ai_skills(json),
         Cmd::Ai(AiCmd::Context { task, budget, json }) => cmd_ai_context(&task, &budget, json),
+        Cmd::Ai(AiCmd::Report { since, json }) => cmd_ai_report(since.as_deref(), json),
         Cmd::Ai(AiCmd::Memory(MemoryCmd::Check { json })) => cmd_memory_check(json),
     }
 }
@@ -903,6 +914,18 @@ fn cmd_ai_context(task: &str, budget: &str, json: bool) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&pack)?);
     } else {
         print!("{}", context::markdown(&pack));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_report(since: Option<&str>, json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let report = report::report(&root, since)?;
+    if json {
+        let value = serde_json::json!({ "tool": "ai.report", "status": "ok", "report": report });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        print!("{}", report::text(&report));
     }
     Ok(ExitCode::SUCCESS)
 }
