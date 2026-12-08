@@ -1,4 +1,5 @@
-//! Recursos MCP do projeto lidos sem compilar: `rors://routes` e `rors://slices/{nome}`
+//! Recursos MCP do projeto lidos sem compilar: `rors://routes`, `rors://slices/{nome}` e
+//! `rors://decisions/{id}`
 //! (docs/14 §14.5). As rotas vêm de `#[action(…)]` no código; `routes_list` compila e dá a
 //! tabela registrada no boot.
 
@@ -83,6 +84,44 @@ pub(crate) fn slice(root: &Path, name: &str) -> Result<String, ToolError> {
     Ok(out)
 }
 
+/// Pasta dos ADRs do projeto (docs/14 §14.8).
+const DECISIONS_DIR: &str = "docs/decisions";
+
+/// `rors://decisions/{id}`: o ADR do projeto em `docs/decisions/`, pelo número (`0007`) ou pelo
+/// nome do arquivo sem `.md` (`0007-cedar-no-reembolso`).
+pub(crate) fn decision(root: &Path, id: &str) -> Result<String, ToolError> {
+    let valid = !id.is_empty()
+        && id.len() <= 120
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && id.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if !valid {
+        return Err(ToolError::args(format!(
+            "decisão `{id}` inválida; use o número (ex.: 0007) ou o nome do arquivo em {DECISIONS_DIR}/ sem `.md`"
+        )));
+    }
+    let dir = super::confined(root, DECISIONS_DIR).map_err(|e| ToolError::args(e.to_string()))?;
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|_| ToolError::args(format!("o projeto não tem {DECISIONS_DIR}/")))?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".md")).map(str::to_owned))
+        .filter(|stem| stem == id || stem.strip_prefix(id).is_some_and(|rest| rest.starts_with('-')))
+        .collect();
+    names.sort();
+    // O nome exato vence o prefixo (`0012-filas` diante de `0012-filas-v2`).
+    if names.iter().any(|n| n == id) {
+        names.retain(|n| n == id);
+    }
+    let stem = match names.as_slice() {
+        [one] => one,
+        [] => return Err(ToolError::args(format!("a decisão `{id}` não existe em {DECISIONS_DIR}/"))),
+        many => {
+            return Err(ToolError::args(format!("`{id}` casa com mais de uma decisão: {}", many.join(", "))));
+        }
+    };
+    read_project_file(root, &format!("{DECISIONS_DIR}/{stem}.md"))?
+        .ok_or_else(|| ToolError::args(format!("a decisão `{id}` não é um arquivo legível")))
+}
+
 /// Arquivos da fatia, sem seguir links simbólicos e sem descer mais de 8 pastas.
 fn list_files(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
     if depth > 8 || out.len() > MAX_LISTED * 2 {
@@ -141,5 +180,24 @@ mod tests {
             assert!(slice(dir.path(), bad).unwrap_err().message.contains("inválida"), "{bad}");
         }
         assert!(slice(dir.path(), "billing").unwrap_err().message.contains("não existe"));
+    }
+
+    #[test]
+    fn decisions_are_found_by_number_or_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "docs/decisions/0007-cedar-no-reembolso.md", "# 0007: Cedar no reembolso\n");
+        write(root, "docs/decisions/0012-filas.md", "# 0012: Filas\n");
+        write(root, "docs/decisions/0012-filas-v2.md", "# 0012: Filas v2\n");
+        assert!(decision(root, "0007").unwrap().starts_with("# 0007"));
+        assert!(decision(root, "0007-cedar-no-reembolso").unwrap().starts_with("# 0007"));
+        assert!(decision(root, "0012").unwrap_err().message.contains("mais de uma"));
+        assert!(decision(root, "0012-filas").unwrap().contains("Filas\n"));
+        assert!(decision(root, "0099").unwrap_err().message.contains("não existe"));
+        for bad in ["../x", "0007/../../etc", "abc", "", "0007.md"] {
+            assert!(decision(root, bad).unwrap_err().message.contains("inválida"), "{bad}");
+        }
+        let empty = tempfile::tempdir().unwrap();
+        assert!(decision(empty.path(), "0001").unwrap_err().message.contains("não tem"));
     }
 }

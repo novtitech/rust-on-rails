@@ -272,6 +272,7 @@ impl Server {
             "resources/templates/list" => Ok(json!({ "resourceTemplates": [
                 { "uriTemplate": "rors://errors/{code}", "name": "error", "title": "Código de erro RORS-*", "mimeType": "application/json" },
                 { "uriTemplate": "rors://docs/{id}", "name": "doc", "title": "Documento do RoRs", "mimeType": "text/markdown" },
+                { "uriTemplate": "rors://decisions/{id}", "name": "decision", "title": "Decisão (ADR) do projeto em docs/decisions/", "mimeType": "text/markdown" },
                 { "uriTemplate": "rors://slices/{name}", "name": "slice", "title": "Fatia: AGENTS.md, slice.toml, rotas e arquivos", "mimeType": "text/markdown" }
             ] })),
             "resources/read" => self.read_resource(params),
@@ -442,6 +443,10 @@ impl Server {
             let root =
                 self.env.root.as_deref().ok_or_else(|| (RESOURCE_NOT_FOUND, "nenhum projeto RoRs".to_owned()))?;
             ("text/markdown", resources::slice(root, name).map_err(not_found)?)
+        } else if let Some(id) = uri.strip_prefix("rors://decisions/") {
+            let root =
+                self.env.root.as_deref().ok_or_else(|| (RESOURCE_NOT_FOUND, "nenhum projeto RoRs".to_owned()))?;
+            ("text/markdown", resources::decision(root, id).map_err(not_found)?)
         } else if let Some(code) = uri.strip_prefix("rors://errors/") {
             let value = tools::explain(code).map_err(not_found)?;
             ("application/json", serde_json::to_string_pretty(&value).unwrap_or_default())
@@ -704,6 +709,10 @@ mod tests {
         assert!(slice["result"]["contents"][0]["text"].as_str().unwrap().contains("`GET /orders`"), "{slice}");
         let outside = read(&mut s, "rors://slices/../../etc");
         assert_eq!(outside["error"]["code"], RESOURCE_NOT_FOUND);
+        std::fs::create_dir_all(dir.path().join("docs/decisions")).unwrap();
+        std::fs::write(dir.path().join("docs/decisions/0001-filas.md"), "# 0001: Filas\n").unwrap();
+        let adr = read(&mut s, "rors://decisions/0001");
+        assert_eq!(adr["result"]["contents"][0]["text"], "# 0001: Filas\n");
     }
 
     #[test]
