@@ -1023,6 +1023,95 @@ impl<R: Record, A: JoinLoad<R>> JoinQuery<R, A> {
     }
 }
 
+impl<R: Record, A: JoinLoad<R>> JoinQuery<R, A> {
+    /// Carrega também associações de [`QueryOf::with`] para os Records da consulta com join:
+    /// `Author::query().join_load(authors::latest_post).with(authors::posts)`. Cada `with` é
+    /// uma consulta a mais, depois da do join; `loaded()` devolve `(alvo do join, carregado)`.
+    pub fn with<L: Load<R>>(self, associations: L) -> JoinWithQuery<R, A, L> {
+        JoinWithQuery { join: self, associations }
+    }
+}
+
+/// Consulta com um `join_load` e associações de `with`, criada por [`JoinQuery::with`]
+/// (ADR 0116). Termina em `all`, `first` ou `paginate`.
+pub struct JoinWithQuery<R, A, L> {
+    join: JoinQuery<R, A>,
+    associations: L,
+}
+
+impl<R, A: Copy, L: Clone> Clone for JoinWithQuery<R, A, L> {
+    fn clone(&self) -> Self {
+        Self { join: self.join.clone(), associations: self.associations.clone() }
+    }
+}
+
+impl<R: Record, A: fmt::Debug, L> fmt::Debug for JoinWithQuery<R, A, L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JoinWithQuery({:?}, {})", self.join, std::any::type_name::<L>())
+    }
+}
+
+impl<R: Record, A: JoinLoad<R>, L: Load<R>> JoinWithQuery<R, A, L> {
+    async fn run(
+        &self,
+        mut conn: Conn<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<With<R, (A::Loaded, L::Output)>>, DbError> {
+        let rows = self.join.run(conn.reborrow(), limit, offset).await?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (records, joined): (Vec<R>, Vec<A::Loaded>) = rows.into_iter().map(With::into_parts).unzip();
+        let loaded = self.associations.load(&records, conn).await?;
+        Ok(records
+            .into_iter()
+            .zip(joined.into_iter().zip(loaded))
+            .map(|(record, loaded)| With { record, loaded })
+            .collect())
+    }
+
+    /// Os Records, na ordem pedida, com o alvo do join e as associações.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`JoinQuery::all`] e de [`WithQuery::all`].
+    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<With<R, (A::Loaded, L::Output)>>, DbError> {
+        let (limit, offset) = self.join.query.limits();
+        self.run(exec.conn(), limit, offset).await
+    }
+
+    /// O primeiro Record, com o alvo do join e as associações, ou `None`.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`JoinWithQuery::all`].
+    pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<With<R, (A::Loaded, L::Output)>>, DbError> {
+        let (_, offset) = self.join.query.limits();
+        Ok(self.run(exec.conn(), Some(1), offset).await?.into_iter().next())
+    }
+
+    /// Uma página com o alvo do join, as associações e o total, como em [`QueryOf::paginate`].
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`JoinWithQuery::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<With<R, (A::Loaded, L::Output)>>, DbError> {
+        let page = page.max(1);
+        let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.join.query.count_rows(conn.reborrow()).await?).unwrap_or(0);
+        let offset = u64::from(page - 1) * u64::from(per_page);
+        let items = self.run(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

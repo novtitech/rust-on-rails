@@ -2309,6 +2309,60 @@ async fn join_load_brings_the_has_one_target_with_its_order_and_scope() {
 }
 
 #[tokio::test]
+async fn join_load_combines_with_with_for_the_same_records() {
+    both("join_load_with", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        for (who, title) in [(ana, "A1"), (ana, "Rascunho X"), (bia, "B1"), (ana, "Rascunho Z")] {
+            post(&db, who, title).await;
+        }
+        Sample::create(sample_of(Some(bia.id)), &db).await.unwrap();
+
+        // o join traz a linha mais nova; o `with` carrega o resto para os mesmos Records
+        let rows = Author::query()
+            .filter(authors::id.eq_any([ana.id, bia.id]))
+            .order(authors::name.asc())
+            .join_load(authors::latest_post)
+            .with((authors::drafts, authors::sample))
+            .all(&db)
+            .await
+            .unwrap();
+        let shape: Vec<(&str, Option<&str>, Vec<&str>, bool)> = rows
+            .iter()
+            .map(|r| {
+                let (latest, (drafts, sample)) = r.loaded();
+                (r.name.as_str(), latest.as_ref().map(|p| p.title.as_str()), titles(drafts), sample.is_some())
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("Ana Souza", Some("Rascunho Z"), vec!["Rascunho Z", "Rascunho X"], false),
+                ("Bia Lima", Some("B1"), vec![], true)
+            ]
+        );
+
+        // `first` e `paginate` limitam os Records antes do `with`
+        let first = Author::query().join_load(authors::latest_post).with(authors::posts).first(&db).await.unwrap();
+        let (record, (latest, posts)) = first.unwrap().into_parts();
+        assert_eq!((record.id, latest.map(|p| p.title), posts.len()), (ana.id, Some("Rascunho Z".into()), 3));
+        let page =
+            Author::query().join_load(authors::latest_post).with(authors::posts).paginate(2, 3, &db).await.unwrap();
+        assert_eq!((page.total, page.items.len()), (4, 1));
+        assert!(page.items[0].loaded().1.is_empty());
+        let none = Author::query()
+            .filter(authors::id.lt(Id::new(0)))
+            .join_load(authors::latest_post)
+            .with(authors::posts)
+            .all(&db)
+            .await
+            .unwrap();
+        assert!(none.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn with_loads_associations_for_the_whole_list() {
     both("assoc_with", |db| async move {
         let people = people(&db).await;
