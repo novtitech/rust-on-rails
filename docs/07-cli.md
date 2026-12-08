@@ -252,15 +252,16 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 > - `preview_<email>()` com `#[rors::mailer::mail_preview]`, que monta o e-mail com dados fictícios para o painel `/_rors/mail` ([ADR 0145](decisoes/0145-previews-de-email.md));
 > - `pub mod mailers;` no `mod.rs` da fatia.
 >
-> Um e-mail ou template que já existe faz o gerador recusar tudo, sem gravar nada. Sem `.mailer()` no `src/lib.rs`, o gerador avisa. Também pela ferramenta MCP `generate` (`kind: "mailer"`, com `slice` e `name`). O assunto traduzido é planejado.
+> Um e-mail ou template que já existe faz o gerador recusar tudo, sem gravar nada. Sem `.mailer()` no `src/lib.rs`, o gerador avisa. Também pela ferramenta MCP `generate` (`kind: "mailer"`, com `slice` e `name`). Com I18n no app (`.i18n(` no `src/lib.rs` e idiomas em `config/locales/`), o assunto vem de `t!(locale, "<fatia>-mail-<email>-subject")` em vez de `SUBJECT`. A chave entra em `config/locales/<idioma>/mailers.ftl` de cada idioma; nos que não são o padrão, com o comentário `# Traduza`. `to_mail` recebe o `Locale`, e o teste e o preview usam o idioma padrão ([ADR 0146](decisoes/0146-assunto-de-email-traduzido.md)).
 
 ```bash
 rors g mailer accounts boas_vindas pedido_enviado
 ```
 
 ```rust
-// numa action ou job da aplicação
-BoasVindasMail { name: user.name.clone() }.to_mail(&user.email)?.deliver_later(&mut tx).await?;
+// numa action ou job da aplicação com I18n (sem I18n: `.to_mail(&user.email)`)
+let locale = ctx.i18n().locale(&user.locale);
+BoasVindasMail { name: user.name.clone() }.to_mail(&locale, &user.email)?.deliver_later(&mut tx).await?;
 ```
 
 ### `rors generate job orders SendInvoice`
