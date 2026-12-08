@@ -390,6 +390,7 @@ Siga a skill da tarefa antes de começar:
 |--------|-------|
 | Funcionalidade nova | `rors-feature` |
 | Cadastro com banco | `rors-crud` |
+| API JSON para terceiros | `rors-api` |
 | Mudança de schema | `rors-migration` |
 | Job em segundo plano ou agendado | `rors-job` |
 | Texto que o usuário lê (traduções) | `rors-i18n` |
