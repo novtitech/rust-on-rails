@@ -303,7 +303,7 @@ enfileirar `AwaitCustomerAction` e notificar via OrderChannel.
 
 - **Escrita controlada:** agentes usam `memory.propose`, que cria o arquivo **no diff**. A memória só passa a valer após revisão no PR, e humanos podem editá-la como qualquer código.
 - **Escopo:** `project`, `slice:<nome>` ou `path:<glob>`. O `context.pack` só inclui memórias do escopo da tarefa, economizando tokens.
-- **Detecção de obsolescência:** `rors ai memory check` (parte do `verify`) verifica se os `refs` ainda existem. Se o arquivo ou símbolo sumiu, a memória é marcada como `stale` e sai do contexto até ser revisada.
+- **Detecção de obsolescência:** `rors ai memory check` (parte do `verify`) verifica se os `refs` ainda existem. Se o arquivo ou símbolo sumiu, a memória é marcada como `stale` e sai do contexto até ser revisada. Já implementado: `[ai.memory] stale_check = false` no `rors.toml` tira a obsolescência da etapa `memory` do `rors verify`, que passa a avisar só sobre memórias inválidas; o `rors ai memory check` e a busca continuam marcando e escondendo as obsoletas. A chave `dirs` é planejada.
 - **Consolidação:** `rors ai memory compact` sugere a fusão de duplicatas e a remoção de memórias antigas, também via PR.
 - **Busca:** índice local (BM25) sem dependências externas, com embeddings opcionais.
 

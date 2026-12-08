@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `ai.memory.stale_check` no `rors.toml`: `false` tira a obsolescência (`RORS-AI-012`) da etapa `memory` do `rors verify`, que passa a avisar só sobre memórias inválidas (padrão `true`).
 - `ai.budgets.context_default_tokens` no `rors.toml`: orçamento padrão do `rors ai context` e do `context_pack` (padrão 30k) ([ADR 0131](docs/decisoes/0131-pacote-de-contexto.md)).
 - `rors ai report [--since <ref>] [--json]`: resumo de proveniência pelos trailers dos commits (com IA, revisados e aprovados, por agente, e os sem revisão) ([ADR 0132](docs/decisoes/0132-relatorio-de-proveniencia.md)).
 - `rors ai context "<tarefa>" [--budget 30k] [--json]` e a ferramenta MCP `context_pack` ([ADR 0131](docs/decisoes/0131-pacote-de-contexto.md)): o pacote mínimo de contexto para uma tarefa, com as fatias escolhidas pelos termos dela, convenções, rotas, o recorte do schema e dos contratos TypeScript, memórias revisadas, código e skills sugeridas, dentro do orçamento de tokens.
