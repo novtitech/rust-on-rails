@@ -27,7 +27,7 @@ Esta é a etapa 1 do OpenAPI: o JSON Schema de cada contrato. As operações vê
 4. **`ContractDef`** ganha o campo `schema: fn() -> Value`, e **`rors_contract::schema::components(defs)`** monta o objeto `components.schemas` com todos os contratos, com o mesmo erro `RORS-CONTRACT-001` do TypeScript para dois tipos com o mesmo nome.
 5. Os blocos usados pelo derive (`integer`, `nullable`, `array`, `tuple`, `reference`, `string_enum`, `object`, `Property`, `describe`) ficam em `rors_contract::schema`, também chamado por `rors::__private::contract::schema`.
 
-**Planejado (etapa 2):** registrar o tipo da entrada e da saída de cada action de API e montar o documento OpenAPI 3.1 (`paths`, `components`), servido pelo app e gravado pelo `rors contracts`.
+**Etapa 2:** o documento OpenAPI 3.1 com as operações está no [ADR 0075](0075-documento-openapi.md).
 
 ## Alternativas consideradas
 

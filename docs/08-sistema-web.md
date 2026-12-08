@@ -149,7 +149,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 
 ## 8.4 APIs REST
 
-> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** o `rors g api Product` já gera o prefixo `/api/v1`, o `ProductResource` separado do Record, os erros em problem+json, a paginação por cursor (`?cursor=`/`?limit=`, com `next_cursor` no corpo, [ADR 0072](decisoes/0072-paginacao-por-cursor.md)) e o cliente tipado pelo `rors contracts`. Com `rors g api-tokens`, as actions com login aceitam `Authorization: Bearer` ([ADR 0073](decisoes/0073-tokens-de-api.md)). O restante da tabela abaixo é planejado.
+> **Estado (M5.7, [ADR 0044](decisoes/0044-generate-api.md)):** o `rors g api Product` já gera o prefixo `/api/v1`, o `ProductResource` separado do Record, os erros em problem+json, a paginação por cursor (`?cursor=`/`?limit=`, com `next_cursor` no corpo, [ADR 0072](decisoes/0072-paginacao-por-cursor.md)) e o cliente tipado pelo `rors contracts`. Com `rors g api-tokens`, as actions com login aceitam `Authorization: Bearer` ([ADR 0073](decisoes/0073-tokens-de-api.md)). O documento OpenAPI 3.1 sai da assinatura das actions em `/api` e dos tipos com `Contract` ([ADR 0074](decisoes/0074-json-schema-dos-contratos.md), [ADR 0075](decisoes/0075-documento-openapi.md)): servido em `GET /api/openapi.json` (`web.openapi_path`; vazio desliga) em `development` e `test`, e nos demais ambientes só com `web.openapi_public = true`, e gravado como `openapi.json` pelo `rors contracts`, cujo `--check` acusa o snapshot desatualizado. O restante da tabela abaixo (incluindo a UI em `/api/docs` e a falha por quebra de compatibilidade) é planejado.
 
 `rors g api Product` gera uma API com as seguintes convenções, todas configuráveis:
 
