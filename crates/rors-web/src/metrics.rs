@@ -56,6 +56,9 @@ impl Histogram {
     }
 }
 
+/// Método e rota modelo (`None` sem rota) de um contador.
+type RouteKey = (&'static str, Option<Arc<str>>);
+
 /// Registro das métricas do processo.
 #[derive(Debug, Default)]
 pub(crate) struct HttpMetrics {
@@ -64,6 +67,8 @@ pub(crate) struct HttpMetrics {
     /// rotas registradas (`MatchedPath`), um conjunto finito.
     routes: Mutex<HashSet<Arc<str>>>,
     active: AtomicI64,
+    /// N+1 detectados por método e rota (ADR 0084); rota `None` para requisição sem rota.
+    n_plus_one: Mutex<HashMap<RouteKey, u64>>,
 }
 
 /// Método conhecido, ou `_OTHER` (convenção do OpenTelemetry contra cardinalidade).
@@ -100,6 +105,20 @@ impl HttpMetrics {
             key.route = Some(Arc::from(OTHER_ROUTE));
         }
         series.entry(key).or_default().observe(seconds);
+    }
+
+    /// Conta `found` N+1 detectados numa requisição a `route` (ADR 0084).
+    pub(crate) fn record_n_plus_one(&self, method: &'static str, route: Option<&str>, found: u64) {
+        let route = route.map(|r| {
+            self.routes.lock().unwrap_or_else(PoisonError::into_inner).get(r).cloned().unwrap_or_else(|| Arc::from(r))
+        });
+        let mut counts = self.n_plus_one.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut key = (method, route);
+        if !counts.contains_key(&key) && counts.len() >= MAX_SERIES {
+            key.1 = Some(Arc::from(OTHER_ROUTE));
+        }
+        let count = counts.entry(key).or_default();
+        *count = count.saturating_add(found);
     }
 
     /// Camada que mede cada requisição.
@@ -147,6 +166,20 @@ impl HttpMetrics {
         let _ = writeln!(out, "# HELP http_server_active_requests Requisições HTTP em andamento.");
         let _ = writeln!(out, "# TYPE http_server_active_requests gauge");
         let _ = writeln!(out, "http_server_active_requests {}", self.active.load(Ordering::Relaxed));
+        let _ = writeln!(out, "# HELP rors_db_n_plus_one_total Prováveis N+1 detectados nas requisições.");
+        let _ = writeln!(out, "# TYPE rors_db_n_plus_one_total counter");
+        let counts = self.n_plus_one.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut keys: Vec<_> = counts.keys().collect();
+        keys.sort();
+        for key in keys {
+            let Some(count) = counts.get(key) else { continue };
+            let mut labels = format!("http_request_method=\"{}\"", key.0);
+            if let Some(route) = &key.1 {
+                let _ = write!(labels, ",http_route=\"{}\"", escape(route));
+            }
+            let _ = writeln!(out, "rors_db_n_plus_one_total{{{labels}}} {count}");
+        }
+        drop(counts);
         let _ = writeln!(out, "# HELP rors_build_info Versão do framework, aplicação e ambiente.");
         let _ = writeln!(out, "# TYPE rors_build_info gauge");
         let _ = writeln!(

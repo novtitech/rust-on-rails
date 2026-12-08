@@ -108,3 +108,37 @@ async fn requests_without_queries_show_zero() {
     assert_eq!(requests[0]["queries"]["count"], 0);
     assert_eq!(requests[0]["queries"]["templates"], json!([]));
 }
+
+#[tokio::test]
+async fn each_detected_n_plus_one_is_counted_in_the_metrics() {
+    const TOKEN: &str = "token-de-teste-com-mais-de-32-caracteres";
+    let app = app_with_loop(hello::app().set("database.n_plus_one", "warn").set("metrics.token", TOKEN)).await;
+    app.get("/demo/uma-a-uma/6").await.assert_status(StatusCode::OK);
+    app.get("/demo/uma-a-uma/7").await.assert_status(StatusCode::OK);
+    app.get("/demo/uma-a-uma/2").await.assert_status(StatusCode::OK);
+
+    let req = Request::builder()
+        .uri("/metrics")
+        .header(rors::axum::http::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .expect("requisição");
+    let text = app.request(req).await.assert_status(StatusCode::OK).text();
+    assert!(text.contains("# TYPE rors_db_n_plus_one_total counter"), "{text}");
+    let line = r#"rors_db_n_plus_one_total{http_request_method="GET",http_route="/demo/uma-a-uma/{n}"} 2"#;
+    assert!(text.contains(line), "abaixo do limite não conta, e a rota vai pelo modelo: {text}");
+    assert!(!text.contains("uma-a-uma/6"), "nunca o caminho real");
+}
+
+#[tokio::test]
+async fn with_the_detector_off_nothing_is_counted() {
+    const TOKEN: &str = "token-de-teste-com-mais-de-32-caracteres";
+    let app = app_with_loop(hello::app().set("database.n_plus_one", "off").set("metrics.token", TOKEN)).await;
+    app.get("/demo/uma-a-uma/6").await.assert_status(StatusCode::OK);
+    let req = Request::builder()
+        .uri("/metrics")
+        .header(rors::axum::http::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .expect("requisição");
+    let text = app.request(req).await.assert_status(StatusCode::OK).text();
+    assert!(!text.contains("rors_db_n_plus_one_total{"), "{text}");
+}

@@ -427,6 +427,7 @@ impl AppBuilder {
             Arc::new(crate::queries::QueryTracking::new(
                 n_plus_one,
                 ctx.config().framework().database.n_plus_one_threshold,
+                metrics.as_ref().map(|(registry, _, _)| Arc::clone(registry)),
             ))
         });
         if recorder.is_some() {
