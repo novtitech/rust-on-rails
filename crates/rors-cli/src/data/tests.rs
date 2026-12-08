@@ -1340,6 +1340,12 @@ fn mailer_plans_the_structs_templates_and_module_in_an_existing_slice() {
         );
         assert!(code.contains(&format!("pub const SUBJECT: &str = \"{subject}\";")), "{code}");
         assert!(code.contains(&format!("mod {email}_tests {{")), "{code}");
+        assert!(
+            code.contains(&format!(
+                "#[rors::mailer::mail_preview]\npub fn preview_{email}() -> Result<Mail, MailError> {{"
+            )),
+            "{code}"
+        );
         assert!(plan.content(&format!("src/features/accounts/templates/{email}.txt")).unwrap().contains("{{ name }}"));
     }
     assert!(plan.content("src/features/accounts/mod.rs").unwrap().contains("pub mod mailers;"));

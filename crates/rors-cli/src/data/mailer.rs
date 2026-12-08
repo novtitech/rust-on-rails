@@ -122,6 +122,16 @@ impl {ty} {{
     }}
 }}
 
+/// Preview de `{email}` no painel (`/_rors/mail`), com dados fictícios: nada é enviado.
+///
+/// # Errors
+///
+/// `RORS-MAIL-005` se um template não renderizar.
+#[rors::mailer::mail_preview]
+pub fn preview_{email}() -> Result<Mail, MailError> {{
+    {ty} {{ name: "Ana".to_owned() }}.to_mail("ana@example.com")
+}}
+
 #[cfg(test)]
 mod {email}_tests {{
     use super::*;
