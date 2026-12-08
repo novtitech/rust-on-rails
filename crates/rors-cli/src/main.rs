@@ -825,6 +825,8 @@ fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
     let (slices, slice_warnings) = slice_agents::sync(&root)?;
     synced.extend(slices);
     warnings.extend(slice_warnings);
+    // Revisores obrigatórios das zonas protegidas no `.github/CODEOWNERS` (ADR 0130).
+    synced.extend(protected::sync_codeowners(&root)?);
     if json {
         // `partial`: alguma skill instalada foi alterada à mão e ficou desatualizada.
         let status = if synced.iter().any(|s| s.action == "skipped") { "partial" } else { "ok" };

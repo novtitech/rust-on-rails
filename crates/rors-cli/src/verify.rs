@@ -479,6 +479,12 @@ fn context_step(root: &Path) -> Step {
     let start = Instant::now();
     let (drift, warnings) = crate::slice_agents::drift(root);
     let mut reasons: Vec<String> = Vec::new();
+    if crate::protected::codeowners_drift(root) {
+        reasons.push(format!(
+            "[RORS-AI-017] {} fora de sincronia com `[ai.protected] owners`; rode `rors ai sync`",
+            crate::protected::CODEOWNERS
+        ));
+    }
     if let Some(first) = drift.first() {
         reasons.push(format!(
             "[RORS-AI-010] {} AGENTS.md de fatia ausente(s) ou fora de sincronia com o slice.toml (primeiro: {first}); \
@@ -785,6 +791,11 @@ mod tests {
         let reason = step.reason.unwrap();
         assert!(reason.contains("RORS-AI-010") && reason.contains("src/features/orders/AGENTS.md"), "{reason}");
         crate::slice_agents::sync(root).unwrap();
+        assert_eq!(context_step(root).status, "passed");
+        std::fs::write(root.join("rors.toml"), "[ai.protected]\nowners = [\"@acme/seguranca\"]\n").unwrap();
+        let reason = context_step(root).reason.unwrap();
+        assert!(reason.contains("RORS-AI-017") && reason.contains(".github/CODEOWNERS"), "{reason}");
+        crate::protected::sync_codeowners(root).unwrap();
         assert_eq!(context_step(root).status, "passed");
     }
 

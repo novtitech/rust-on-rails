@@ -22,6 +22,8 @@ pub(crate) struct Config {
     pub(crate) paths: Vec<String>,
     /// Trechos que, numa linha acrescentada, tornam a alteração protegida.
     pub(crate) patterns: Vec<String>,
+    /// Revisores obrigatórios (`@pessoa`, `@org/time` ou e-mail) gravados no `.github/CODEOWNERS`.
+    pub(crate) owners: Vec<String>,
 }
 
 /// `None` sem a seção `[ai.protected]`. Valor inválido vira aviso `RORS-AI-003` e a lista fica
@@ -44,7 +46,16 @@ pub(crate) fn config(root: &Path, warnings: &mut Vec<String>) -> Option<Config> 
             }
         }
     };
-    Some(Config { paths: list("paths"), patterns: list("patterns") })
+    let (paths, patterns) = (list("paths"), list("patterns"));
+    let mut owners = list("owners");
+    if owners.iter().any(|o| !o.contains('@') || o.chars().any(|c| c.is_whitespace() || c == '#')) {
+        warnings.push(
+            "[RORS-AI-003] `ai.protected.owners` inválido; use `@pessoa`, `@org/time` ou e-mails, sem espaços"
+                .to_owned(),
+        );
+        owners.clear();
+    }
+    Some(Config { paths, patterns, owners })
 }
 
 /// `path` casa com `glob`: `**` é qualquer sequência de pastas (inclusive nenhuma), `*` é
@@ -148,6 +159,88 @@ pub(crate) fn check(root: &Path, config: &Config, base: &str) -> Result<Vec<Find
     Ok(findings)
 }
 
+const BEGIN: &str = "# rors:begin protected";
+const END: &str = "# rors:end protected";
+/// Onde fica o `CODEOWNERS` gerado (o GitHub também lê da raiz e de `docs/`).
+pub(crate) const CODEOWNERS: &str = ".github/CODEOWNERS";
+
+/// O bloco do `CODEOWNERS` para as zonas, ou `None` sem `owners`. Vai ao fim do arquivo: no
+/// `CODEOWNERS` vale a última regra que casa, então as zonas prevalecem sobre as do time.
+pub(crate) fn codeowners_block(config: &Config) -> Option<String> {
+    if config.owners.is_empty() {
+        return None;
+    }
+    let owners = config.owners.join(" ");
+    let mut out = format!(
+        "{BEGIN}\n# Gerado de [ai.protected] no rors.toml por `rors ai sync`: mude o rors.toml, não este bloco.\n"
+    );
+    for path in std::iter::once("rors.toml").chain(config.paths.iter().map(String::as_str)) {
+        // Sem `/` inicial, o padrão casaria em qualquer pasta; o glob do rors.toml é da raiz.
+        let anchored = if path.starts_with("**/") { path.to_owned() } else { format!("/{path}") };
+        out.push_str(&format!("{anchored} {owners}\n"));
+    }
+    out.push_str(END);
+    out.push('\n');
+    Some(out)
+}
+
+/// `text` com o bloco trocado por `block` (ou retirado, com `None`); sem os marcadores, o
+/// bloco vai ao fim.
+fn with_block(text: &str, block: Option<&str>) -> String {
+    let block = block.unwrap_or_default();
+    if let Some(start) = text.find(BEGIN)
+        && let Some(end_at) = text.get(start..).and_then(|t| t.find(END)).map(|i| start + i)
+    {
+        let mut end = end_at + END.len();
+        if text.get(end..end + 1) == Some("\n") {
+            end += 1;
+        }
+        return format!("{}{block}{}", text.get(..start).unwrap_or_default(), text.get(end..).unwrap_or_default());
+    }
+    if block.is_empty() {
+        return text.to_owned();
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    format!("{text}{sep}{block}")
+}
+
+/// O `CODEOWNERS` desejado, ou `None` se já está em dia (ou não há o que gravar).
+fn wanted_codeowners(root: &Path) -> Option<(String, bool)> {
+    let config = config(root, &mut Vec::new());
+    let block = config.as_ref().and_then(codeowners_block);
+    let current = std::fs::read_to_string(root.join(CODEOWNERS)).ok();
+    let exists = current.is_some();
+    let current = current.unwrap_or_default().replace("\r\n", "\n");
+    let wanted = with_block(&current, block.as_deref());
+    (wanted != current).then_some((wanted, exists))
+}
+
+/// O `CODEOWNERS` está fora de sincronia com `[ai.protected] owners`.
+pub(crate) fn codeowners_drift(root: &Path) -> bool {
+    wanted_codeowners(root).is_some()
+}
+
+/// Grava o bloco das zonas no `.github/CODEOWNERS` (cria o arquivo, troca o bloco ou o
+/// acrescenta ao fim); sem `owners`, retira o bloco. O resto do arquivo não é tocado.
+///
+/// # Errors
+///
+/// Falha de escrita ou caminho com link simbólico.
+pub(crate) fn sync_codeowners(root: &Path) -> Result<Option<crate::skills::Synced>> {
+    let Some((text, exists)) = wanted_codeowners(root) else { return Ok(None) };
+    let path = crate::mcp::confined(root, CODEOWNERS)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let path = crate::mcp::confined(root, CODEOWNERS)?;
+    std::fs::write(path, text)?;
+    Ok(Some(crate::skills::Synced {
+        path: CODEOWNERS.to_owned(),
+        action: if exists { "update" } else { "create" },
+        origin: crate::skills::Origin::Project,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +311,38 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert!(findings[0].path == "rors.toml" && !findings[0].approved, "{findings:?}");
         assert!(check(root, &config, "--output=x").is_err());
+    }
+
+    #[test]
+    fn codeowners_gets_a_block_for_the_zones_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "rors.toml",
+            "[ai.protected]\npaths = [\"**/policies.rs\", \"src/features/accounts/**\"]\nowners = [\"@acme/seguranca\"]\n",
+        );
+        write(root, ".github/CODEOWNERS", "* @acme/dev");
+        assert!(codeowners_drift(root));
+        let synced = sync_codeowners(root).unwrap().unwrap();
+        assert_eq!(synced.action, "update");
+        let text = std::fs::read_to_string(root.join(CODEOWNERS)).unwrap();
+        assert!(text.starts_with("* @acme/dev\n# rors:begin protected\n"), "{text}");
+        assert!(text.contains("/rors.toml @acme/seguranca\n"), "{text}");
+        assert!(text.contains("**/policies.rs @acme/seguranca\n"), "{text}");
+        assert!(text.contains("/src/features/accounts/** @acme/seguranca\n"), "{text}");
+        assert!(!codeowners_drift(root));
+        assert!(sync_codeowners(root).unwrap().is_none());
+
+        // Sem `owners`, o bloco sai e o resto fica.
+        write(root, "rors.toml", "[ai.protected]\npaths = [\"**/policies.rs\"]\n");
+        sync_codeowners(root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(CODEOWNERS)).unwrap(), "* @acme/dev\n");
+
+        let mut warnings = Vec::new();
+        write(root, "rors.toml", "[ai.protected]\nowners = [\"time seguranca\"]\n");
+        assert!(config(root, &mut warnings).unwrap().owners.is_empty());
+        assert!(warnings[0].contains("RORS-AI-003"), "{warnings:?}");
     }
 
     #[test]

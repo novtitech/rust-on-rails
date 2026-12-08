@@ -1853,6 +1853,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         sensitive: false,
         since: "0.5",
     },
+    KeyDoc {
+        key: "ai.protected.owners",
+        description: "Revisores obrigatórios das zonas protegidas (`@pessoa`, `@org/time` ou e-mail). Com a lista, o `rors ai sync` mantém em `.github/CODEOWNERS` um bloco com o `rors.toml` e cada `ai.protected.paths` para esses revisores, ao fim do arquivo (vale a última regra), e a etapa `context` do `rors verify` avisa com `RORS-AI-017` quando o bloco fica para trás. Lida só do `rors.toml`. Padrão: sem revisores, sem bloco.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------
