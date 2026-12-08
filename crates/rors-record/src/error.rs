@@ -195,6 +195,13 @@ pub enum DbError {
     )]
     CursorWithOrder { table: &'static str },
 
+    /// `cursor_page_by` numa consulta com `order` (ADR 0105).
+    #[error(
+        "[RORS-DB-036] `cursor_page_by` em `{table}` ordena pela coluna e pelo `id` que recebe e não aceita \
+         `order`; tire o `order` da consulta e passe a direção em `Sort::Asc` ou `Sort::Desc`"
+    )]
+    CursorByWithOrder { table: &'static str },
+
     /// Falha ao gravar `db/schema.rs` depois de `db migrate`, `db rollback` ou `db schema`.
     #[error("[RORS-DB-018] não foi possível gravar `{path}`: {source}; confira as permissões da pasta `db/`")]
     SchemaWrite {

@@ -1055,16 +1055,25 @@ impl<R: Record> QueryOf<R> {
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<R>, DbError> {
+        let rows = self.fetch_rows(conn, limit, offset).await?;
+        rows.iter().map(R::__decode).collect()
+    }
+
+    /// As linhas da consulta, sem decodificar.
+    async fn fetch_rows(
+        &self,
+        conn: Conn<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<crate::record::value::Row>, DbError> {
         if self.lock.is_some() && conn.is_pool() {
             return Err(DbError::LockOutsideTransaction { table: R::TABLE });
         }
         let query = self.select_sql(conn.dialect(), limit, offset);
         query.check::<R>()?;
-        let rows = conn
-            .fetch_all(query.text, query.params)
+        conn.fetch_all(query.text, query.params)
             .await
-            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
-        rows.iter().map(R::__decode).collect()
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))
     }
 
     pub(crate) async fn count_rows(&self, conn: Conn<'_>) -> Result<i64, DbError> {
@@ -1222,6 +1231,72 @@ impl<R: Record> QueryOf<R> {
             items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
         let next_cursor = if more { items.last().map(|last| last.id().get().to_string()) } else { None };
+        Ok(CursorPage { items, limit, next_cursor })
+    }
+
+    /// Uma página por cursor na ordem de outra coluna (ADR 0105): como o
+    /// [`QueryOf::cursor_page`], mas ordenada por `column` na direção `sort` e, no empate, pelo
+    /// `id` na mesma direção. A coluna é de texto, inteiro, [`Timestamp`](crate::record::Timestamp),
+    /// [`Date`](crate::record::Date) ou [`Id`](crate::record::Id), sem `Option`.
+    ///
+    /// ```ignore
+    /// Product::query().cursor_page_by(products::created_at, Sort::Desc, params.cursor.as_deref(), 24, &db).await?
+    /// ```
+    ///
+    /// O `next_cursor` leva o valor da coluna e o `id` da última linha, e só vale para a mesma
+    /// coluna e direção. Uma linha alterada entre duas páginas pode mudar de posição na ordem,
+    /// como em qualquer paginação por uma coluna que muda; prefira colunas que não mudam.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-026` (`422` no campo `cursor`) se `after` não for um cursor desta paginação;
+    /// `RORS-DB-036` se a consulta tiver `order`; os mesmos de [`QueryOf::all`].
+    pub async fn cursor_page_by<'e, T: CursorKey>(
+        self,
+        column: TypedColumn<R, T>,
+        sort: Sort,
+        after: Option<&str>,
+        limit: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<CursorPage<R>, DbError> {
+        if !self.order.is_empty() {
+            return Err(DbError::CursorByWithOrder { table: R::TABLE });
+        }
+        let limit = limit.clamp(1, MAX_PAGE_SIZE);
+        let direction = match sort {
+            Sort::Asc => Direction::Asc,
+            Sort::Desc => Direction::Desc,
+        };
+        let mut query = self;
+        if let Some(after) = after {
+            let (value, id) = parse_keyed_cursor::<T>(after).ok_or_else(|| invalid_cursor(R::TABLE))?;
+            let past = match sort {
+                Sort::Asc => ">",
+                Sort::Desc => "<",
+            };
+            let compare = |column, op, value| Expr::new(Node::Compare { column, op, value });
+            let value = FieldType::into_param(value);
+            let ahead = compare(column.name, past, value.clone()).or(compare(column.name, "=", value).and(compare(
+                "id",
+                past,
+                Param::I64(id),
+            )));
+            query = query.filter(ahead);
+        }
+        query.order = vec![(column.name, direction), ("id", direction)];
+        // Uma linha a mais diz se há página seguinte, sem contar o total.
+        let rows = query.fetch_rows(exec.conn(), Some(limit.saturating_add(1)), None).await?;
+        let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = rows.len() > keep;
+        let rows = rows.get(..keep.min(rows.len())).unwrap_or_default();
+        let items = rows.iter().map(R::__decode).collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = match (more, rows.last(), items.last()) {
+            (true, Some(row), Some(last)) => {
+                let value: T = row.get(R::TABLE, column.name)?;
+                Some(format!("{}_{}", value.to_cursor(), last.id().get()))
+            }
+            _ => None,
+        };
         Ok(CursorPage { items, limit, next_cursor })
     }
 
@@ -1515,6 +1590,119 @@ fn parse_cursor(cursor: &str) -> Option<i64> {
         && !cursor.starts_with('0')
         && cursor.bytes().all(|b| b.is_ascii_digit());
     if valid { cursor.parse().ok() } else { None }
+}
+
+/// Maior cursor aceito pelo [`QueryOf::cursor_page_by`]: lê-lo custa pouco, e um texto
+/// longo vindo do cliente é recusado antes de qualquer decodificação.
+const MAX_CURSOR_LEN: usize = 4096;
+
+/// O valor e o id de um cursor do `cursor_page_by`: `<valor>_<id>`.
+fn parse_keyed_cursor<T: CursorKey>(cursor: &str) -> Option<(T, i64)> {
+    if cursor.len() > MAX_CURSOR_LEN {
+        return None;
+    }
+    let (value, id) = cursor.rsplit_once('_')?;
+    Some((T::from_cursor(value)?, parse_cursor(id)?))
+}
+
+/// Direção do [`QueryOf::cursor_page_by`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sort {
+    /// Do menor para o maior (`ASC`).
+    Asc,
+    /// Do maior para o menor (`DESC`), como "os mais recentes primeiro".
+    Desc,
+}
+
+/// Tipo de coluna que pode ordenar um [`QueryOf::cursor_page_by`]: `String`, `i16`, `i32`,
+/// `i64`, [`Timestamp`](crate::record::Timestamp), [`Date`](crate::record::Date) e
+/// [`Id`](crate::record::Id). Colunas `Option` ficam de fora, porque `NULL` não entra numa
+/// comparação; `f32` e `f64`, porque o valor no cursor precisaria ser exato.
+#[diagnostic::on_unimplemented(
+    message = "uma coluna `{Self}` não pode ordenar o `cursor_page_by`",
+    note = "use uma coluna de texto, inteiro, `Timestamp`, `Date` ou `Id`, sem `Option`"
+)]
+pub trait CursorKey: FieldType + sealed::Sealed {
+    #[doc(hidden)]
+    fn to_cursor(&self) -> String;
+
+    #[doc(hidden)]
+    fn from_cursor(text: &str) -> Option<Self>;
+}
+
+macro_rules! integer_cursor_key {
+    ($($ty:ty),*) => {$(
+        impl CursorKey for $ty {
+            fn to_cursor(&self) -> String {
+                self.to_string()
+            }
+
+            fn from_cursor(text: &str) -> Option<Self> {
+                let value: Self = text.parse().ok()?;
+                (value.to_string() == text).then_some(value)
+            }
+        }
+    )*};
+}
+
+integer_cursor_key!(i16, i32, i64);
+
+impl<T: 'static> CursorKey for crate::record::Id<T> {
+    fn to_cursor(&self) -> String {
+        self.get().to_string()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        i64::from_cursor(text).map(crate::record::Id::new)
+    }
+}
+
+impl CursorKey for crate::record::Timestamp {
+    fn to_cursor(&self) -> String {
+        self.unix_micros().to_string()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        i64::from_cursor(text).and_then(Self::from_unix_micros)
+    }
+}
+
+impl CursorKey for crate::record::Date {
+    fn to_cursor(&self) -> String {
+        self.to_string()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        let value: Self = text.parse().ok()?;
+        (value.to_string() == text).then_some(value)
+    }
+}
+
+/// Texto em hexadecimal minúsculo: o cursor fica só com `[0-9a-f_-]`, sem escape na URL.
+impl CursorKey for String {
+    fn to_cursor(&self) -> String {
+        use std::fmt::Write as _;
+        self.bytes().fold(String::with_capacity(self.len() * 2), |mut out, b| {
+            // escrever numa `String` não falha
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        };
+        let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let bytes =
+            pairs.iter().map(|[high, low]| Some(digit(*high)? << 4 | digit(*low)?)).collect::<Option<Vec<u8>>>()?;
+        String::from_utf8(bytes).ok()
+    }
 }
 
 fn invalid_cursor(table: &'static str) -> DbError {

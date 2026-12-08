@@ -1138,6 +1138,82 @@ async fn cursor_page_refuses_a_forged_cursor_and_an_order() {
 }
 
 #[tokio::test]
+async fn cursor_page_by_walks_another_column_with_ties_broken_by_id() {
+    use rors::record::Sort;
+    both("cursor_page_by", |db| async move {
+        let all = people(&db).await;
+        // títulos repetidos entre autores, um deles com `_` e acento (o cursor leva o texto)
+        for (author, title) in [(0, "b"), (1, "Olá_x"), (0, "a"), (2, "Olá_x"), (1, "c"), (2, "a")] {
+            Post::create(NewPost { author_id: all[author].id, title: title.into() }, &db).await.unwrap();
+        }
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = Post::query().cursor_page_by(posts::title, Sort::Asc, cursor.as_deref(), 2, &db).await.unwrap();
+            seen.extend(page.items.iter().map(|p| (p.title.clone(), p.id)));
+            cursor = page.next_cursor;
+            let Some(next) = &cursor else { break };
+            assert!(next.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_'), "{next}");
+        }
+        let mut expected = seen.clone();
+        expected.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.get().cmp(&b.1.get())));
+        assert_eq!(seen, expected, "título e, no empate, o id");
+        assert_eq!(seen.len(), 6, "nenhuma linha repetida nem perdida");
+
+        // decrescente por instante, com empate desfeito pelo id também decrescente
+        let same = Timestamp::from_unix_micros(1_800_000_000_000_000).unwrap();
+        Author::query()
+            .filter(authors::id.eq_any(all.iter().map(|a| a.id).collect::<Vec<_>>()))
+            .update_all([authors::created_at.set(same)], &db)
+            .await
+            .unwrap();
+        let first = Author::query().cursor_page_by(authors::created_at, Sort::Desc, None, 2, &db).await.unwrap();
+        let ids = |items: &[Author]| items.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(&first.items), [all[3].id, all[2].id]);
+        let second = Author::query()
+            .cursor_page_by(authors::created_at, Sort::Desc, first.next_cursor.as_deref(), 2, &db)
+            .await
+            .unwrap();
+        assert_eq!(ids(&second.items), [all[1].id, all[0].id]);
+        assert_eq!(second.next_cursor, None);
+
+        // os filtros continuam valendo, e o `id` desempata os iguais
+        let active = Author::query()
+            .filter(authors::active.eq(true))
+            .cursor_page_by(authors::created_at, Sort::Asc, None, 10, &db)
+            .await
+            .unwrap();
+        assert!(active.items.iter().all(|a| a.active));
+        assert!(active.items.windows(2).all(|w| w[0].id.get() < w[1].id.get()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cursor_page_by_refuses_a_forged_cursor_and_an_order() {
+    use rors::record::Sort;
+    both("cursor_page_by_errors", |db| async move {
+        let long = format!("{}_1", "61".repeat(3000));
+        for bad in ["", "1", "61", "61_", "61_0", "6_1", "6g_1", "6A_1", "ff_1", "61_-1", long.as_str()] {
+            let err = Post::query().cursor_page_by(posts::title, Sort::Asc, Some(bad), 10, &db).await.unwrap_err();
+            assert!(matches!(err, DbError::InvalidCursor { .. }), "{bad:?}: {err}");
+        }
+        for bad in ["01_1", "+1_1", "x_1", "99999999999999999999_1"] {
+            let err =
+                Author::query().cursor_page_by(authors::created_at, Sort::Asc, Some(bad), 10, &db).await.unwrap_err();
+            assert!(matches!(err, DbError::InvalidCursor { .. }), "{bad:?}: {err}");
+        }
+        let err = Post::query()
+            .order(posts::id.desc())
+            .cursor_page_by(posts::title, Sort::Asc, None, 10, &db)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-036]"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn delete_all_removes_only_the_matching_rows() {
     both("delete_all", |db| async move {
         let all = people(&db).await;
