@@ -396,6 +396,7 @@ Siga a skill da tarefa antes de começar:
 | Texto que o usuário lê (traduções) | `rors-i18n` |
 | Página React (preset `fullstack`) | `rors-page` |
 | Lentidão ou consultas demais | `rors-performance` |
+| Login, papéis e permissões | `rors-auth-policy` |
 | Bug ou teste falhando | `rors-debug` (teste já existente: `rors-fix-test`) |
 | Antes do PR | `rors-review` e `rors-security-review` |
 

@@ -16,6 +16,7 @@ use crate::mcp::confined;
 /// Skills oficiais: (nome, conteúdo do `SKILL.md`).
 const OFFICIAL: &[(&str, &str)] = &[
     ("rors-api", include_str!("skills/rors-api.md")),
+    ("rors-auth-policy", include_str!("skills/rors-auth-policy.md")),
     ("rors-crud", include_str!("skills/rors-crud.md")),
     ("rors-debug", include_str!("skills/rors-debug.md")),
     ("rors-feature", include_str!("skills/rors-feature.md")),
@@ -493,7 +494,7 @@ mod tests {
             assert!(names.contains(&shortcut), "{shortcut} é um atalho do docs/14 §14.5");
         }
         // Skills da tabela do docs/14 §14.6 cujos recursos já existem.
-        const DOCUMENTED: &[&str] = &["rors-api", "rors-job", "rors-i18n", "rors-performance"];
+        const DOCUMENTED: &[&str] = &["rors-api", "rors-auth-policy", "rors-job", "rors-i18n", "rors-performance"];
         for documented in DOCUMENTED {
             assert!(names.contains(documented), "{documented} está na tabela do docs/14 §14.6");
             assert!(crate::templates::AGENTS_MD.contains(&format!("`{documented}`")), "o AGENTS.md cita {documented}");
