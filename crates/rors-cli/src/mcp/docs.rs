@@ -138,6 +138,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0092-having",
     "decisoes/0093-count-distinct",
     "decisoes/0094-in-query",
+    "decisoes/0095-sql-por-dialeto",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -662,6 +662,7 @@ pub fn app() -> rors::AppBuilder {
 
 - **Registro:** `#[migration("AAAAMMDDhhmmss_nome")]` valida o identificador na compilação e registra a função em tempo de link (como `#[action]`). As migrations ficam embutidas no binário; a ordem é a da versão.
 - **Reversível por construção:** a mesma função serve para aplicar e desfazer. `create_table`, `alter_table` (adiciona colunas), `rename_table`, `rename_column`, `add_index`/`add_unique_index` e `m.sql(up, down)` sabem a sua inversa. `drop_table`, `drop_column` e `m.irreversible_sql(up)` tornam a migration irreversível: o rollback dela falha com `RORS-DB-006` sem alterar nada.
+- **SQL de um dialeto** ([ADR 0095](decisoes/0095-sql-por-dialeto.md)): `m.sql_for(Dialect::Postgres, up, down)` roda só naquele banco, na aplicação e no rollback; nos outros é ignorado. Serve para extensões, índices de expressão e tipos próprios, em par com outro `sql_for` quando o outro banco tem alternativa.
 - **Tipos:** `string`, `text`, `integer`, `big_integer`, `boolean`, `float`, `decimal(p, s)`, `date`, `timestamp`, `uuid`, `json`, `binary` e `references(coluna, tabela)`, traduzidos para cada dialeto (`JSONB`, `TIMESTAMPTZ` e `UUID` no PostgreSQL; `TEXT`, `TIMESTAMP` e `BLOB` no SQLite).
 - **Validação antes de executar:** identificadores precisam ser `snake_case` (até 63 caracteres) e são sempre citados; coluna `NOT NULL` adicionada sem `default` a uma tabela existente é recusada. Todo o SQL do lote é gerado antes da primeira instrução (`RORS-DB-009`).
 - **Execução:** uma transação por migration, registrada em `rors_schema_migrations`. Migrations concorrentes são serializadas (`BEGIN IMMEDIATE` no SQLite, *advisory lock* no PostgreSQL). Se uma falha, só ela é desfeita (`RORS-DB-007`); as anteriores do lote ficam aplicadas.
@@ -705,7 +706,6 @@ pub fn app() -> rors::AppBuilder {
 Planejado para os próximos incrementos:
 
 - chave primária UUIDv7 configurável em `[conventions]` e índices declarados na coluna;
-- `m.sql_for(Dialect::Postgres, "...")` para trechos específicos de um dialeto;
 - **Lint de migrations**, além das regras do [ADR 0043](decisoes/0043-lint-de-migrations.md):
   - `CREATE INDEX CONCURRENTLY` no PostgreSQL, com migration fora de transação;
   - `NOT NULL` adicionado depois a uma coluna existente (com `change_column`);
