@@ -1846,6 +1846,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "ai.memory.dirs",
+        description: "Pastas lidas pela busca de memórias (`memory_search` e `rors ai context`). A pasta `.rors/ai/memory` é lida sempre; as demais trazem ADRs (`.md`, fora o `README.md`) como resultados do tipo `decision`, que também só entram por padrão depois de revisados. `[\".rors/ai/memory\"]` desliga os ADRs. Caminhos relativos à raiz, sem `..`, `\\` nem glob, até 8; entrada inválida é ignorada com aviso `RORS-AI-003`. Lida só do `rors.toml`. Padrão `[\".rors/ai/memory\", \"docs/decisions\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "ai.memory.stale_check",
         description: "Confere, na etapa `memory` do `rors verify`, se as `refs` das memórias ainda existem (`RORS-AI-012`). `false` deixa na etapa só as memórias inválidas; o `rors ai memory check` e a busca continuam marcando e escondendo as obsoletas. Lida só do `rors.toml`; valor que não é booleano usa o padrão com aviso `RORS-AI-003`. Padrão `true`.",
         kind: "booleano",

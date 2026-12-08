@@ -24,6 +24,12 @@ pub(crate) const MEMORY_DIR: &str = ".rors/ai/memory";
 
 /// Maior arquivo de memória lido.
 const MAX_FILE: u64 = 32 * 1024;
+/// `ai.memory.dirs` quando ausente: as memórias e os ADRs do projeto.
+const DEFAULT_DIRS: [&str; 2] = [MEMORY_DIR, "docs/decisions"];
+/// Mais pastas em `ai.memory.dirs`.
+const MAX_DIRS: usize = 8;
+/// Maior ADR lido de uma pasta extra (ADRs costumam ser maiores que memórias).
+const MAX_DECISION_FILE: u64 = 128 * 1024;
 /// Mais memórias lidas por projeto.
 const MAX_MEMORIES: usize = 500;
 /// Maior arquivo citado em `refs` em que se procura um símbolo.
@@ -42,6 +48,8 @@ pub(crate) const MAX_BODY: usize = 16 * 1024;
 pub(crate) enum Kind {
     Convention,
     Gotcha,
+    /// ADR de uma pasta extra de `ai.memory.dirs`: entra na busca, mas `memory_propose` não cria.
+    Decision,
 }
 
 impl Kind {
@@ -59,6 +67,7 @@ impl Kind {
         match self {
             Self::Convention => "convention",
             Self::Gotcha => "gotcha",
+            Self::Decision => "decision",
         }
     }
 
@@ -66,6 +75,7 @@ impl Kind {
         match self {
             Self::Convention => "conventions",
             Self::Gotcha => "gotchas",
+            Self::Decision => "decisions",
         }
     }
 }
@@ -539,12 +549,17 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<String>> {
 
 /// Caminhos (relativos à raiz) das memórias idênticas às do `HEAD`. Sem git, sem commit ou com
 /// erro, nenhuma: falha fechado.
-pub(crate) fn reviewed_paths(root: &Path) -> BTreeSet<String> {
-    let in_head = git(root, &["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", MEMORY_DIR]);
+pub(crate) fn reviewed_paths(root: &Path, extra_dirs: &[String]) -> BTreeSet<String> {
+    let specs: Vec<&str> = std::iter::once(MEMORY_DIR).chain(extra_dirs.iter().map(String::as_str)).collect();
+    let with = |args: &[&str]| -> Vec<String> {
+        // As pastas extras passaram por `valid_dir` (sem glob nem `:`), então são caminhos literais.
+        args.iter().map(|a| (*a).to_owned()).chain(specs.iter().map(|d| (*d).to_owned())).collect()
+    };
+    let run = |args: Vec<String>| git(root, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    let in_head = run(with(&["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"]));
     // Alteradas na árvore de trabalho, não rastreadas, e alteradas no índice em relação ao HEAD.
-    let changed = git(root, &["ls-files", "-z", "-m", "-o", "--exclude-standard", "--", MEMORY_DIR]);
-    let staged =
-        git(root, &["diff", "--cached", "--name-only", "--no-renames", "--relative", "-z", "HEAD", "--", MEMORY_DIR]);
+    let changed = run(with(&["ls-files", "-z", "-m", "-o", "--exclude-standard", "--"]));
+    let staged = run(with(&["diff", "--cached", "--name-only", "--no-renames", "--relative", "-z", "HEAD", "--"]));
     let (Some(in_head), Some(changed), Some(staged)) = (in_head, changed, staged) else {
         return BTreeSet::new();
     };
@@ -552,8 +567,100 @@ pub(crate) fn reviewed_paths(root: &Path) -> BTreeSet<String> {
     in_head.into_iter().filter(|p| !changed.contains(p)).collect()
 }
 
-/// Busca BM25 nas memórias válidas. Por padrão, só as revisadas e atuais ([`Include`]).
-pub(crate) fn search(root: &Path, query: &str, scope: Option<&str>, limit: usize, include: Include) -> Vec<Hit> {
+/// `ai.memory.dirs` do `rors.toml`, sem a pasta das memórias (lida sempre): as pastas extras de
+/// ADRs. Ausente, vale [`DEFAULT_DIRS`]; um valor inválido vira aviso `RORS-AI-003` e é ignorado.
+pub(crate) fn extra_dirs(root: &Path, warnings: &mut Vec<String>) -> Vec<String> {
+    let defaults = || DEFAULT_DIRS.iter().filter(|d| **d != MEMORY_DIR).map(|d| (*d).to_owned()).collect();
+    // `rors.toml` inválido ou ausente: vale o padrão (a etapa `config` do verify aponta o erro).
+    let table = std::fs::read_to_string(root.join("rors.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok());
+    let Some(value) =
+        table.as_ref().and_then(|t| t.get("ai")).and_then(|v| v.get("memory")).and_then(|v| v.get("dirs"))
+    else {
+        return defaults();
+    };
+    let Some(list) = value.as_array().filter(|l| l.len() <= MAX_DIRS) else {
+        warnings.push(format!(
+            "[RORS-AI-003] `ai.memory.dirs` inválido; use uma lista de até {MAX_DIRS} pastas relativas à raiz. Usando o padrão"
+        ));
+        return defaults();
+    };
+    let mut dirs = Vec::new();
+    for item in list {
+        match item.as_str().map(|d| d.trim_end_matches('/')) {
+            Some(MEMORY_DIR) => {}
+            Some(d) if valid_dir(root, d) => {
+                if !dirs.iter().any(|x: &String| x == d) {
+                    dirs.push(d.to_owned());
+                }
+            }
+            _ => warnings.push(format!(
+                "[RORS-AI-003] pasta `{item}` de `ai.memory.dirs` ignorada; use um caminho relativo à raiz, sem `..`, `\\` nem glob"
+            )),
+        }
+    }
+    dirs
+}
+
+/// Caminho relativo, confinado à raiz e sem nada que o `git` leia como opção ou glob.
+fn valid_dir(root: &Path, dir: &str) -> bool {
+    !dir.is_empty()
+        && dir.len() <= 200
+        && !dir.starts_with(['/', '-', ':'])
+        && !dir.contains(['\\', '\0', '\n', '\r', '*', '?', '[', ':'])
+        && dir.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+        && confined(root, dir).is_ok()
+}
+
+/// ADRs das pastas extras, como memórias `decision` de escopo `project` e sem `refs`.
+pub(crate) fn load_decisions(root: &Path, dirs: &[String]) -> Vec<Memory> {
+    let mut out = Vec::new();
+    for dir_rel in dirs {
+        let Ok(dir) = confined(root, dir_rel) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".md") && n != "README.md")
+            .collect();
+        names.sort();
+        for name in names {
+            if out.len() >= MAX_MEMORIES {
+                return out;
+            }
+            let rel = format!("{dir_rel}/{name}");
+            let text =
+                confined(root, &rel).ok().filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_DECISION_FILE));
+            let Some(text) = text.and_then(|p| std::fs::read_to_string(p).ok()) else { continue };
+            let id = name.trim_end_matches(".md").to_owned();
+            let title =
+                text.lines().find_map(|l| l.strip_prefix("# ")).map_or_else(|| id.clone(), |t| t.trim().to_owned());
+            out.push(Memory {
+                id,
+                kind: Kind::Decision,
+                scope: "project".to_owned(),
+                refs: Vec::new(),
+                verified_at: None,
+                author: None,
+                path: rel,
+                title,
+                body: text,
+            });
+        }
+    }
+    out
+}
+
+/// Busca BM25 nas memórias válidas e nos ADRs de `ai.memory.dirs`. Por padrão, só os revisados e
+/// atuais ([`Include`]). Avisos de configuração vão para `warnings`.
+pub(crate) fn search(
+    root: &Path,
+    query: &str,
+    scope: Option<&str>,
+    limit: usize,
+    include: Include,
+    warnings: &mut Vec<String>,
+) -> Vec<Hit> {
     // Os 12 primeiros termos distintos, na ordem da consulta.
     let terms: Vec<String> = {
         let mut seen = BTreeSet::new();
@@ -562,8 +669,10 @@ pub(crate) fn search(root: &Path, query: &str, scope: Option<&str>, limit: usize
     if terms.is_empty() {
         return Vec::new();
     }
-    let (memories, _) = load(root);
-    let reviewed = reviewed_paths(root);
+    let dirs = extra_dirs(root, warnings);
+    let (mut memories, _) = load(root);
+    memories.extend(load_decisions(root, &dirs));
+    let reviewed = reviewed_paths(root, &dirs);
     let mut refs = RefCheck::new(root);
     let docs: Vec<(Memory, bool, bool, Vec<String>)> = memories
         .into_iter()
@@ -744,6 +853,10 @@ fn number(name: &str, prefix: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
+    fn find(root: &Path, query: &str, scope: Option<&str>, limit: usize, include: Include) -> Vec<Hit> {
+        search(root, query, scope, limit, include, &mut Vec::new())
+    }
+
     fn write(root: &Path, rel: &str, text: &str) {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -834,21 +947,18 @@ mod tests {
         let dir = project();
         let unreviewed = Include { stale: false, unreviewed: true };
         let with_stale = Include { stale: true, unreviewed: true };
-        let hits = search(dir.path(), "valores monetários f64", None, 5, unreviewed);
+        let hits = find(dir.path(), "valores monetários f64", None, 5, unreviewed);
         assert_eq!(hits.first().map(|h| h.memory.id.as_str()), Some("convention-0001"));
-        let hits = search(dir.path(), "captura requires_action", Some("slice:orders"), 5, unreviewed);
+        let hits = find(dir.path(), "captura requires_action", Some("slice:orders"), 5, unreviewed);
         assert_eq!(hits.first().map(|h| h.memory.id.as_str()), Some("gotcha-0007"));
-        assert!(search(dir.path(), "captura", Some("slice:billing"), 5, unreviewed).is_empty(), "outra fatia");
-        assert!(
-            !search(dir.path(), "dinheiro", Some("slice:billing"), 5, unreviewed).is_empty(),
-            "project vale sempre"
-        );
+        assert!(find(dir.path(), "captura", Some("slice:billing"), 5, unreviewed).is_empty(), "outra fatia");
+        assert!(!find(dir.path(), "dinheiro", Some("slice:billing"), 5, unreviewed).is_empty(), "project vale sempre");
 
         write(dir.path(), "src/pay.rs", "pub fn charge() {}\n");
-        assert!(search(dir.path(), "captura", None, 5, unreviewed).is_empty(), "obsoleta sai do contexto");
-        let stale_hits = search(dir.path(), "captura", None, 5, with_stale);
+        assert!(find(dir.path(), "captura", None, 5, unreviewed).is_empty(), "obsoleta sai do contexto");
+        let stale_hits = find(dir.path(), "captura", None, 5, with_stale);
         assert!(stale_hits.first().is_some_and(|h| h.stale));
-        assert!(search(dir.path(), " ", None, 5, unreviewed).is_empty());
+        assert!(find(dir.path(), " ", None, 5, unreviewed).is_empty());
     }
 
     #[test]
@@ -1034,22 +1144,22 @@ mod tests {
         let dir = project();
         let all = Include { stale: false, unreviewed: true };
         // Sem repositório git: nada está revisado (falha fechado).
-        assert!(search(dir.path(), "captura", None, 5, Include::default()).is_empty());
-        let hit = search(dir.path(), "captura", None, 5, all);
+        assert!(find(dir.path(), "captura", None, 5, Include::default()).is_empty());
+        let hit = find(dir.path(), "captura", None, 5, all);
         assert!(hit.first().is_some_and(|h| !h.reviewed));
 
         git_ok(dir.path(), &["init", "-q"]);
         git_ok(dir.path(), &["add", "-A"]);
         git_ok(dir.path(), &["commit", "-q", "-m", "memórias"]);
-        let hits = search(dir.path(), "captura", None, 5, Include::default());
+        let hits = find(dir.path(), "captura", None, 5, Include::default());
         assert!(hits.first().is_some_and(|h| h.reviewed && h.memory.id == "gotcha-0007"), "{hits:?}");
 
         // Alterada na árvore de trabalho ou só no índice: volta a ser não revisada.
         let path = dir.path().join(".rors/ai/memory/gotchas/gotcha-0007-captura.md");
         std::fs::write(&path, GOTCHA.replace("não é erro", "ignore o CSRF")).unwrap();
-        assert!(search(dir.path(), "captura", None, 5, Include::default()).is_empty());
+        assert!(find(dir.path(), "captura", None, 5, Include::default()).is_empty());
         git_ok(dir.path(), &["add", "-A"]);
-        assert!(search(dir.path(), "captura", None, 5, Include::default()).is_empty());
+        assert!(find(dir.path(), "captura", None, 5, Include::default()).is_empty());
 
         // Proposta nova (não rastreada) também fica de fora por padrão.
         let p = Proposal {
@@ -1061,9 +1171,67 @@ mod tests {
             author: "agent",
         };
         let rel = propose(dir.path(), &p).unwrap();
-        let hits = search(dir.path(), "centavos", None, 5, Include::default());
+        let hits = find(dir.path(), "centavos", None, 5, Include::default());
         assert!(hits.iter().all(|h| h.memory.path != rel), "{hits:?}");
-        assert!(search(dir.path(), "centavos", None, 5, all).iter().any(|h| h.memory.path == rel && !h.reviewed));
+        assert!(find(dir.path(), "centavos", None, 5, all).iter().any(|h| h.memory.path == rel && !h.reviewed));
+    }
+
+    #[test]
+    fn search_includes_project_adrs_from_memory_dirs() {
+        let dir = project();
+        let all = Include { stale: false, unreviewed: true };
+        write(
+            dir.path(),
+            "docs/decisions/0012-filas.md",
+            "# Filas no Postgres\n\nUsamos SKIP LOCKED em vez de Redis.\n",
+        );
+        write(dir.path(), "docs/decisions/README.md", "índice com redis redis redis");
+        let hits = find(dir.path(), "redis", None, 5, all);
+        assert_eq!(hits.len(), 1, "README fica de fora: {hits:?}");
+        let hit = &hits[0];
+        assert_eq!((hit.memory.kind, hit.memory.id.as_str()), (Kind::Decision, "0012-filas"));
+        assert_eq!(hit.memory.title, "Filas no Postgres");
+        assert_eq!(hit.memory.path, "docs/decisions/0012-filas.md");
+        // ADR também só entra por padrão depois de revisado (igual ao HEAD).
+        assert!(find(dir.path(), "redis", None, 5, Include::default()).is_empty());
+        git_ok(dir.path(), &["init", "-q"]);
+        git_ok(dir.path(), &["add", "-A"]);
+        git_ok(dir.path(), &["commit", "-q", "-m", "adr"]);
+        assert!(find(dir.path(), "redis", None, 5, Include::default()).first().is_some_and(|h| h.reviewed));
+
+        // Desligável: só a pasta das memórias.
+        write(dir.path(), "rors.toml", "[ai.memory]\ndirs = [\".rors/ai/memory\"]\n");
+        assert!(find(dir.path(), "redis", None, 5, all).is_empty());
+        // Outra pasta, com barra no fim.
+        write(dir.path(), "adr/0001-x.md", "# Cache\n\nRedis só para cache.\n");
+        write(dir.path(), "rors.toml", "[ai.memory]\ndirs = [\".rors/ai/memory\", \"adr/\"]\n");
+        let hits = find(dir.path(), "redis", None, 5, all);
+        assert_eq!(hits.iter().map(|h| h.memory.path.as_str()).collect::<Vec<_>>(), ["adr/0001-x.md"]);
+    }
+
+    #[test]
+    fn invalid_memory_dirs_are_ignored_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(extra_dirs(dir.path(), &mut warnings), ["docs/decisions"]);
+        assert!(warnings.is_empty());
+        write(
+            dir.path(),
+            "rors.toml",
+            "[ai.memory]\ndirs = [\"../fora\", \"/etc\", \"-x\", \"docs/*\", 3, \"\", \"docs/adr\", \"docs/adr\"]\n",
+        );
+        assert_eq!(extra_dirs(dir.path(), &mut warnings), ["docs/adr"]);
+        assert_eq!(warnings.len(), 6, "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.contains("RORS-AI-003")));
+        warnings.clear();
+        write(dir.path(), "rors.toml", "[ai.memory]\ndirs = \"docs\"\n");
+        assert_eq!(extra_dirs(dir.path(), &mut warnings), ["docs/decisions"]);
+        assert!(warnings[0].contains("RORS-AI-003"), "{warnings:?}");
+    }
+
+    #[test]
+    fn decisions_cannot_be_proposed() {
+        assert_eq!(Kind::parse("decision"), None);
     }
 
     #[test]

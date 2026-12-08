@@ -378,8 +378,7 @@ pub(crate) fn pack(root: &Path, task: &str, budget: Option<usize>) -> Result<Pac
     packer.add("schema", "db/schema.rs".into(), schema_slice(root, &code, &terms));
     packer.add("contracts", "web/src/generated/contracts.ts".into(), contracts_slice(root, &code));
     let query = terms.join(" ");
-    let memories =
-        crate::memory::search(root, &query, None, 5, crate::memory::Include { stale: false, unreviewed: false });
+    let memories = crate::memory::search(root, &query, None, 5, crate::memory::Include::default(), &mut warnings);
     for hit in memories {
         let m = hit.memory;
         packer.add("memory", m.path.clone(), format!("{}\n\n{}", m.title, m.body));
