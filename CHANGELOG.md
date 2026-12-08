@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `QueryOf::batches(n)` ([ADR 0087](docs/decisoes/0087-lotes.md)): `while let Some(lote) = lotes.next(&db).await? { … }` percorre a consulta em lotes de até `n` linhas pelo `id`, sem `OFFSET`, com `&db` ou `&mut tx`.
 - Agregações no query builder ([ADR 0086](docs/decisoes/0086-agregacoes-simples.md)): `sum` (`i64` ou `f64`), `avg` (`f64`), `min` e `max` (no tipo da coluna), com os filtros da consulta e `None` sem linhas; as traits seladas `Numeric` e `Ordered` conferem a coluna na compilação.
 - `QueryOf::update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` ([ADR 0085](docs/decisoes/0085-update-all.md)): alteração em massa num só `UPDATE`, com atribuições tipadas e contadores somados no banco; sem filtro é recusado (`RORS-DB-028`, use `update_all_rows`), e atribuições vazias, repetidas ou no `id` dão `RORS-DB-029`.
 - `rors_db_n_plus_one_total{http_request_method,http_route}` no `/metrics` ([ADR 0084](docs/decisoes/0084-contador-de-n-mais-1.md)): conta os N+1 que o detector marca por rota modelo, quando `database.n_plus_one` está em `warn` ou `raise`.

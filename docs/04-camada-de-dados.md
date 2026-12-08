@@ -256,6 +256,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
 | Paginação | `.paginate(página, tamanho)` → `Paginated<T>`: `{"items", "page", "per_page", "total", "total_pages"}`, tamanho entre 1 e 1000; `Paginated::new` monta o mesmo envelope fora do banco |
 | Paginação por cursor | `.cursor_page(after, tamanho)` → `CursorPage<T>`: `{"items", "limit", "next_cursor"}`, na ordem do `id`, sem total nem `OFFSET` ([ADR 0072](decisoes/0072-paginacao-por-cursor.md)); cursor inválido é `422` (`RORS-DB-026`), e uma consulta com `order` é recusada (`RORS-DB-027`) |
+| Lotes | `.batches(tamanho)` → `Batches<T>`; `while let Some(lote) = lotes.next(&db).await? { … }` percorre na ordem do `id`, sem `OFFSET`, até `tamanho` linhas por consulta (entre 1 e 1000); ordem e limite da consulta não contam ([ADR 0087](decisoes/0087-lotes.md)) |
 | Busca única | `Record::find_by(expr, &db)` → o Record ou `404` (`RORS-DB-012`); `query().filter(..).first(..)` para `Option` |
 
 - **Tipos verificados na compilação:** o operando tem o tipo da coluna (`&str` vale em colunas de texto; referências, como `eq_any(&ids)`, também). Numa coluna `Option<T>`, `eq` recebe `T`, e `= NULL` não compila. Uma condição de `Product` não entra numa consulta de `Category`.
@@ -361,7 +362,7 @@ let rows: Vec<CategoryStats> = sql!(
 | Paginação por offset | `.paginate(page, 24)` | `LIMIT/OFFSET` + contagem opcional |
 | Paginação por cursor | `.cursor_after(products::created_at, cursor, 24)` | keyset pagination (estável para APIs) |
 | Streaming | `.stream(&db)` → `impl Stream<Item = Result<Product>>` | cursor do servidor, memória constante |
-| Lotes | `.find_in_batches(1000, |batch| async { … })` | iteração por chave primária |
+| Lotes | `.batches(1000)` e `lotes.next(&db)` (existe: §4.4, [ADR 0087](decisoes/0087-lotes.md)) | iteração por chave primária |
 | Insert em massa | `Product::insert_all(forms, &tx)` | `INSERT … VALUES (…),(…)` em chunks por limite de binds |
 | Upsert | `Product::upsert(form).on_conflict(products::slug).update([products::price])` | `ON CONFLICT … DO UPDATE` / `MERGE` |
 | Update em massa | `Product::query().filter(…).update_all([products::published.set(false)], &tx)` (existe: §4.4, [ADR 0085](decisoes/0085-update-all.md)) | `UPDATE … WHERE …` (validações não rodam) |

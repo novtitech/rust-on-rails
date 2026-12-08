@@ -130,6 +130,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0084-contador-de-n-mais-1",
     "decisoes/0085-update-all",
     "decisoes/0086-agregacoes-simples",
+    "decisoes/0087-lotes",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
