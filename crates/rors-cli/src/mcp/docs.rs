@@ -124,6 +124,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0078-check-i18n",
     "decisoes/0079-escopos-encadeaveis",
     "decisoes/0080-prioridade-de-jobs",
+    "decisoes/0081-has-many-through",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

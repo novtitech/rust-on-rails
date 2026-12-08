@@ -138,7 +138,7 @@ As associações (`belongs_to`, `has_one`, `has_many`) estão disponíveis desde
     table = "products",
     belongs_to(Category),
     has_many(Review),
-    has_many(Tag, through = ProductTag),     // planejado (§4.7)
+    has_many(Tag, through = ProductTag),     // §4.7, ADR 0081
     timestamps,
     audited,
 )]
@@ -394,18 +394,33 @@ pub struct Category {
 - **Conferido na compilação:** a chave de `belongs_to` precisa ser campo deste Record com tipo `Id<Alvo>` ou `Option<Id<Alvo>>`. A de `has_many` e `has_one` precisa ser campo do outro Record com tipo `Id<Este>` ou `Option<Id<Este>>`. O outro lado não precisa declarar a associação inversa.
 - **Alvo:** escreva o nome do Record importado com `use` ou um caminho `crate::...`. `self::` e `super::` são recusados, porque o descritor vive no módulo de colunas.
 - **Nomes reservados:** uma associação não pode ter o nome de um campo, de outra associação, de um método gerado (`find`, `query`, `find_by`, `all`, `page`, `count`, `create`, `update`, `delete`, `id`), dos previstos (`reload`, `exists`, `preload`) nem dos métodos de `With` (`record`, `loaded`, `into_parts`).
+- **Muitos-para-muitos por um Record de junção** ([ADR 0081](decisoes/0081-has-many-through.md)): `has_many(Tag, through = Tagging)` usa as chaves de `Tagging` que apontam para este Record (`fk`, padrão `<este Record>_id`) e para o alvo (`target_fk`, padrão `<alvo>_id`), ambas conferidas na compilação. Geram a navegação `post.tags() -> QueryOf<Tag>` (cada alvo uma vez), o filtro `posts::tags.has(..)`/`exists()` e o `.with(posts::tags)`, que carrega os alvos na ordem das linhas de junção em duas consultas. Ligar e desligar são `Tagging::create(..)` e `tagging.delete(..)`. O exemplo vem de `crates/rors/tests/records.rs`:
+
+```rust
+#[derive(Record, Debug, Clone, PartialEq, Serialize)]
+#[record(table = "posts", belongs_to(Author), has_many(Tag, through = Tagging))]
+pub struct Post { pub id: PostId, pub author_id: AuthorId, pub title: String }
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "taggings")]
+pub struct Tagging { pub id: TaggingId, pub post_id: PostId, pub tag_id: TagId }
+
+let tags = first.tags().order(tags::name.asc()).all(&db).await?;
+let with_web = Post::query().filter(posts::tags.has(tags::name.eq("web"))).all(&db).await?;
+let rows = Post::query().with(posts::tags).all(&db).await?;
+```
+
 - **Integridade no banco, não no ORM.** Não existe `dependent: :destroy`: a exclusão segue o `ON DELETE` da chave estrangeira (`t.references(..).on_delete(OnDelete::SetNull)` na migration). Quando a linha de um `belongs_to` obrigatório não existe mais (banco sem a FK), a navegação e o `with` devolvem `RORS-DB-012` (`404`).
 
 ### Design completo (planejado)
 
 | Tipo | Declaração prevista |
 |------|---------------------|
-| **has_many through** | `has_many(Tag, through = ProductTag)`, tabela de junção com Record próprio |
 | **many_to_many simples** | `many_to_many(Tag, join_table = "product_tags")`, tabela de junção sem Record |
 | **Polimórfica** | `belongs_to_poly(commentable: [Product, Order])`, com `commentable_type` + `commentable_id` e um **enum gerado** (`enum Commentable { Product(Product), Order(Order) }`), então o `match` é exaustivo |
 | **Ordenada / filtrada** | `has_many(Review, scope = "approved", order = "created_at desc")` |
 
-Hoje, essas declarações (e as opções `through`, `scope`, `order` e `join_table`) dão erro de compilação que diz que ainda não estão disponíveis. Também estão previstos:
+O `has_many(.., through = ..)` já existe (acima). Hoje, as demais declarações (e as opções `scope`, `order` e `join_table`) dão erro de compilação que diz que ainda não estão disponíveis. Também estão previstos:
 
 - **Join tipado** no query builder (`.join(products::category)`), com projeção (§4.4);
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`.increment(products::reviews_count)`) ou uma view materializada;
