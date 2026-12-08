@@ -2,6 +2,7 @@
 
 mod bootstrap;
 mod boundaries;
+mod budgets;
 mod data;
 mod deploy;
 mod devserver;

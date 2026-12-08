@@ -1,0 +1,160 @@
+//! Orçamento de tamanho de arquivo (`[ai.budgets] max_file_lines`, docs/14 §14.2 e §14.7):
+//! arquivos grandes degradam a precisão dos agentes. A etapa `budgets` do `rors verify` só avisa.
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+/// Padrão de `ai.budgets.max_file_lines`.
+pub(crate) const DEFAULT_MAX_FILE_LINES: u64 = 400;
+/// Mais arquivos lidos em `src/`; acima disso a etapa para e avisa.
+const MAX_FILES: usize = 20_000;
+/// Mais linhas contadas por arquivo (o relatório mostra no máximo isso).
+const MAX_COUNTED: usize = 1_000_000;
+/// Mais níveis de pasta percorridos.
+const MAX_DEPTH: usize = 32;
+
+/// Um arquivo acima do orçamento.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Oversized {
+    /// Caminho relativo à raiz do projeto, com `/`.
+    pub(crate) path: String,
+    pub(crate) lines: u64,
+}
+
+/// Resultado da conferência.
+#[derive(Debug, Default)]
+pub(crate) struct Report {
+    /// Limite em vigor; `None` quando desligado (`max_file_lines = 0`).
+    pub(crate) limit: Option<u64>,
+    /// Acima do limite, do maior para o menor.
+    pub(crate) oversized: Vec<Oversized>,
+    /// Avisos de configuração ou de leitura (`RORS-AI-003`, pasta grande demais).
+    pub(crate) warnings: Vec<String>,
+}
+
+/// `ai.budgets.max_file_lines` do `rors.toml` (só dele, como as demais chaves de `[ai]`).
+/// Valor inválido usa o padrão, com aviso `RORS-AI-003`.
+fn max_file_lines(root: &Path, warnings: &mut Vec<String>) -> Option<u64> {
+    let Ok(text) = std::fs::read_to_string(root.join("rors.toml")) else { return Some(DEFAULT_MAX_FILE_LINES) };
+    // `rors.toml` inválido é apontado pela etapa `config`.
+    let Ok(table) = text.parse::<toml::Table>() else { return Some(DEFAULT_MAX_FILE_LINES) };
+    let Some(value) = table.get("ai").and_then(|v| v.get("budgets")).and_then(|v| v.get("max_file_lines")) else {
+        return Some(DEFAULT_MAX_FILE_LINES);
+    };
+    match value.as_integer().map(u64::try_from) {
+        Some(Ok(0)) => None,
+        Some(Ok(n)) => Some(n),
+        _ => {
+            warnings.push(format!(
+                "[RORS-AI-003] `ai.budgets.max_file_lines = {value}` inválido; use um inteiro (0 desliga). \
+                 Usando {DEFAULT_MAX_FILE_LINES}"
+            ));
+            Some(DEFAULT_MAX_FILE_LINES)
+        }
+    }
+}
+
+/// Confere os `.rs` de `src/` contra o orçamento de linhas.
+pub(crate) fn check(root: &Path) -> Report {
+    let mut report = Report::default();
+    report.limit = max_file_lines(root, &mut report.warnings);
+    let Some(limit) = report.limit else { return report };
+    let mut files = Vec::new();
+    if let Err(why) = collect_rs(&root.join("src"), 0, &mut files) {
+        report.warnings.push(why);
+    }
+    for path in files {
+        let Ok(file) = std::fs::File::open(&path) else { continue };
+        // Lido em blocos, sem guardar o arquivo; a contagem para em `MAX_COUNTED` linhas.
+        let lines = BufReader::new(file).split(b'\n').take_while(Result::is_ok).take(MAX_COUNTED).count();
+        let lines = u64::try_from(lines).unwrap_or(u64::MAX);
+        if lines > limit {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            report.oversized.push(Oversized { path: rel, lines });
+        }
+    }
+    report.oversized.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.path.cmp(&b.path)));
+    report
+}
+
+fn collect_rs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err(format!("pastas com mais de {MAX_DEPTH} níveis em src/ não foram conferidas"));
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if out.len() >= MAX_FILES {
+            return Err(format!("mais de {MAX_FILES} arquivos em src/; só os primeiros foram conferidos"));
+        }
+        // Links simbólicos podem sair do projeto ou formar ciclos: não são seguidos.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() {
+            collect_rs(&path, depth + 1, out)?;
+        } else if meta.is_file() && path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, lines: usize) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "// linha\n".repeat(lines)).unwrap();
+    }
+
+    #[test]
+    fn files_over_the_budget_are_listed_largest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "src/main.rs", 400);
+        write(root, "src/features/orders/actions.rs", 401);
+        write(root, "src/features/orders/records.rs", 900);
+        write(root, "src/notas.txt", 2000);
+        let report = check(root);
+        assert_eq!(report.limit, Some(DEFAULT_MAX_FILE_LINES));
+        assert_eq!(
+            report.oversized,
+            [
+                Oversized { path: "src/features/orders/records.rs".into(), lines: 900 },
+                Oversized { path: "src/features/orders/actions.rs".into(), lines: 401 },
+            ]
+        );
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn the_budget_comes_from_rors_toml_and_zero_turns_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "src/main.rs", 120);
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_file_lines = 100\n").unwrap();
+        assert_eq!(check(root).oversized.len(), 1);
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_file_lines = 0\n").unwrap();
+        let off = check(root);
+        assert_eq!(off.limit, None);
+        assert!(off.oversized.is_empty());
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_file_lines = -5\n").unwrap();
+        let invalid = check(root);
+        assert_eq!(invalid.limit, Some(DEFAULT_MAX_FILE_LINES));
+        assert!(invalid.warnings[0].contains("RORS-AI-003"), "{:?}", invalid.warnings);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "grande.rs", 1000);
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("src/fora")).unwrap();
+        assert!(check(dir.path()).oversized.is_empty());
+    }
+}

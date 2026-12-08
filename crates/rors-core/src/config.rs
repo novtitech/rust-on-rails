@@ -1813,6 +1813,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         sensitive: false,
         since: "0.5",
     },
+    KeyDoc {
+        key: "ai.budgets.max_file_lines",
+        description: "Orçamento de linhas por arquivo `.rs` de `src/`: acima dele, a etapa `budgets` do `rors verify` avisa com `RORS-AI-015` (nunca falha). Lida só do `rors.toml`; `0` desliga; valor inválido usa o padrão com aviso `RORS-AI-003`. Padrão `400`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------

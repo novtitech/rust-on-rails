@@ -197,6 +197,13 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
         }
     }
 
+    // Orçamento de tamanho de arquivo (ADR 0124): só aviso, como na docs/14 §14.7.
+    let step = budgets_step(root);
+    if !json {
+        print_step(&step);
+    }
+    steps.push(step);
+
     // Memória do projeto: obsoleta ou inválida é aviso, não bloqueia (docs/14 §14.7).
     let memory = crate::memory::check(root);
     let stale = memory.memories.iter().filter(|m| m.status != "ok").count();
@@ -399,6 +406,38 @@ fn boundaries_step(root: &Path, ci: bool, arch: &(crate::boundaries::Architectur
     Step { name: "boundaries", status, seconds: rounded(start), reason, output: None }
 }
 
+/// Etapa `budgets`: arquivos de `src/` acima de `ai.budgets.max_file_lines` (aviso
+/// `RORS-AI-015`). Nunca falha: o orçamento orienta, não bloqueia.
+fn budgets_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let report = crate::budgets::check(root);
+    let mut reasons = Vec::new();
+    if let (Some(limit), Some(first)) = (report.limit, report.oversized.first()) {
+        reasons.push(format!(
+            "[RORS-AI-015] {} arquivo(s) acima de {limit} linhas (maior: {}, {} linhas); divida-os por \
+             responsabilidade ou ajuste `[ai.budgets] max_file_lines` no rors.toml",
+            report.oversized.len(),
+            first.path,
+            first.lines
+        ));
+    }
+    reasons.extend(report.warnings);
+    let output = (report.oversized.len() > 1).then(|| {
+        report.oversized.iter().map(|o| format!("{}: {} linhas", o.path, o.lines)).collect::<Vec<_>>().join("\n")
+    });
+    let status = match (report.limit, reasons.is_empty()) {
+        (None, true) => "skipped",
+        (_, true) => "passed",
+        (_, false) => "warning",
+    };
+    let reason = if reasons.is_empty() {
+        report.limit.is_none().then(|| "desligado (`ai.budgets.max_file_lines = 0`)".to_owned())
+    } else {
+        Some(reasons.join("; "))
+    };
+    Step { name: "budgets", status, seconds: rounded(start), reason, output }
+}
+
 /// Marcador da policy que o `generate scaffold` deixa para você escrever (ADR 0042).
 const PENDING_POLICY: &str = "_policy_not_written\"";
 
@@ -599,6 +638,22 @@ mod tests {
         assert_eq!(step.status, "failed", "{step:?}");
         assert!(step.reason.as_deref().unwrap().contains("`cargo test --lib features::orders::`"), "{step:?}");
         assert!(step.output.as_deref().unwrap().contains("$ cargo test --lib features::orders::"), "{step:?}");
+    }
+
+    #[test]
+    fn oversized_files_are_a_warning_that_never_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        assert_eq!(budgets_step(root).status, "passed");
+        std::fs::write(root.join("src/lib.rs"), "//\n".repeat(450)).unwrap();
+        let step = budgets_step(root);
+        assert_eq!(step.status, "warning");
+        let reason = step.reason.unwrap();
+        assert!(reason.contains("RORS-AI-015") && reason.contains("src/lib.rs, 450 linhas"), "{reason}");
+        std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_file_lines = 0\n").unwrap();
+        assert_eq!(budgets_step(root).status, "skipped");
     }
 
     #[test]
