@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `penalty = "exponential"` nas regras de `[[security.rate_limit.rules]]` ([ADR 0120](docs/decisoes/0120-penalidade-exponencial.md)): o estouro bloqueia a chave por uma janela, e cada novo estouro dobra o bloqueio, até 24 h.
 - Relatório de violações da CSP ([ADR 0119](docs/decisoes/0119-relatorio-de-violacoes-da-csp.md)): a CSP leva `report-uri /_rors/csp-report`, e o endpoint registra a diretiva, a origem bloqueada e o path da página no log `rors.csp` e em `rors_csp_violations_total{directive}`. `security.headers.csp_report_path` muda o caminho; vazio desliga.
 - `security.headers.trusted_types` ([ADR 0118](docs/decisoes/0118-trusted-types.md)): acrescenta `require-trusted-types-for 'script'` à CSP; desligado por padrão.
 - `Permissions-Policy` em toda resposta ([ADR 0117](docs/decisoes/0117-permissions-policy.md)), negando câmera, microfone, localização, sensores, pagamento e USB por padrão; configurável em `security.headers.permissions_policy`. **Incompatível** para quem usa esses recursos: libere-os na chave (ex.: `geolocation=(self)`).

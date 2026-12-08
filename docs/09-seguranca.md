@@ -134,7 +134,8 @@ As respostas usam 429 com `Retry-After` e os headers `RateLimit-Policy` / `RateL
 > - **Configuração:** fica em `[security.rate_limit]`, e não em `config/security.toml`. As regras `[[security.rate_limit.rules]]` têm `name`, `path` (prefixo), `methods`, `key` (`ip`, `path`, `header:<nome>`), `limit` e `burst`.
 > - **Recusa:** `429` com `RORS-SEC-005`, `Retry-After`, `RateLimit-Policy` e `RateLimit`.
 > - **IP do cliente:** o `X-Forwarded-For` só conta quando a conexão vem de `trusted_proxies`. O IPv6 conta por `/64` (`ipv6_prefix`), e o health check é isento.
-> - **Planejados:** Redis ou banco como armazenamento, chaves por usuário, tenant e parâmetro, regra por action e penalidade exponencial.
+> - **Penalidade exponencial ([ADR 0120](decisoes/0120-penalidade-exponencial.md)):** `penalty = "exponential"` numa regra bloqueia a chave que estoura o limite por uma janela inteira do `limit` (em `5/min`, 60 s), e cada novo estouro dobra o bloqueio, até 24 h. Requisições durante o bloqueio são recusadas sem contar outro estouro, e um período sem estouros do tamanho do último bloqueio zera a contagem. O `Retry-After` traz o tempo que falta. O padrão é `none`.
+> - **Planejados:** Redis ou banco como armazenamento, chaves por usuário, tenant e parâmetro, e regra por action.
 
 ## 9.7 Autenticação: sessões, JWT, OAuth2 e OpenID Connect
 

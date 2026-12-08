@@ -163,6 +163,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0117-permissions-policy",
     "decisoes/0118-trusted-types",
     "decisoes/0119-relatorio-de-violacoes-da-csp",
+    "decisoes/0120-penalidade-exponencial",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
