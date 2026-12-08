@@ -69,6 +69,13 @@ pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
 
     let mut plan = Plan::default();
     let access = access(&plan, root, &names)?;
+    if access == Access::Owned {
+        bail!(
+            "`{}` tem dono (`scaffold --owner`): a API com dono ainda não é gerada (ADR 0071). Escreva as actions à \
+             mão a partir das do scaffold, com o dono vindo da sessão",
+            names.record
+        );
+    }
     let dir = format!("src/features/{slice}/api");
     add_module(
         &mut plan,

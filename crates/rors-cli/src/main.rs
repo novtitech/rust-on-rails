@@ -325,6 +325,10 @@ enum GenerateCmd {
         /// Fatia de destino (padrão: a tabela, como `products`)
         #[arg(long = "in")]
         slice: Option<String>,
+        /// Cada registro é do usuário logado: `user:references`, dono vindo da sessão, lista só dele e
+        /// policy pelo dono (exige `rors generate auth`)
+        #[arg(long)]
+        owner: bool,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1128,9 +1132,14 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let next = "copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
-        GenerateCmd::Scaffold { name, fields, slice, dry_run, json } => {
+        GenerateCmd::Scaffold { name, fields, slice, owner, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            if owner {
+                let plan = data::scaffold_with(&root, &opts, now_secs(), data::Owner::SignedInUser)?;
+                let next = "rors db migrate && rors contracts";
+                return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_OWNER_WARNING]);
+            }
             let plan = data::scaffold(&root, &opts, now_secs())?;
             let next = "rors db migrate && rors contracts (e escreva a policy em policies.rs antes de publicar)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_WARNING]);

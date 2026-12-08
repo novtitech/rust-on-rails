@@ -20,12 +20,32 @@ const TS_NAMES: [&str; 3] = ["Route", "Props", "Errors"];
 pub const WARNING: &str = "as páginas e leituras (`GET`) geradas são públicas, e as escritas só valem em development e \
      test (build de depuração) até você escrever a policy em policies.rs; o `rors verify` avisa enquanto ela estiver pendente";
 
+/// Aviso da CLI a cada `scaffold --owner`.
+pub const OWNER_WARNING: &str = "cada registro é do usuário logado: a lista mostra só os dele, e ver, alterar ou apagar o \
+     de outro usuário dá `403`. Uma referência a um Record com dono só aceita um registro do próprio usuário. A \
+     página `new` continua pública; confira em policies.rs se o dono é mesmo a regra certa. Uma referência impede \
+     apagar o registro apontado (`RESTRICT`): decida o que fazer com ele antes de oferecer a remoção";
+
 /// Quantas colunas a tabela da lista mostra, além do id.
 const INDEX_COLUMNS: usize = 4;
 
 /// `generate scaffold`: migration, Record e changeset com `Contract`, as sete actions (quatro
 /// páginas e três comandos JSON com `authorize!`), a policy, as páginas React e o teste HTTP.
 pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
+    scaffold_with(root, opts, now, Owner::Nobody)
+}
+
+/// De quem são os registros do scaffold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// Sem dono: a policy `manage_<record>` decide (padrão).
+    Nobody,
+    /// `--owner`: cada registro pertence ao usuário logado (ADR 0071).
+    SignedInUser,
+}
+
+/// `generate scaffold [--owner]`.
+pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -> Result<Plan> {
     if !root.join(RORS_REACT).is_file() {
         bail!(
             "este projeto não tem frontend ({RORS_REACT} não existe), e o scaffold gera páginas React. \
@@ -45,17 +65,45 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
             TS_NAMES.join("`, `")
         );
     }
+    let mut with_owner = opts.fields.to_vec();
+    if owner == Owner::SignedInUser {
+        with_owner = owner_fields(root, opts.fields)?;
+    }
+    let opts = &DataOpts { fields: &with_owner, ..*opts };
     let (mut plan, names, fields) = plan_record(root, opts, now, "scaffold")?;
-    let access = access(&plan, root, &names)?;
+    let access = match owner {
+        Owner::Nobody => access(&plan, root, &names)?,
+        Owner::SignedInUser => Access::Owned,
+    };
+    // O formulário e o corpo das escritas: sem o dono, que vem da sessão.
+    let form_fields: Vec<Field> = match access {
+        Access::Owned => fields.iter().filter(|f| f.name != super::owned::OWNER_FIELD).cloned().collect(),
+        _ => fields.clone(),
+    };
 
+    let refs = match access {
+        Access::Owned => super::owned::references(root, &names, &form_fields)?,
+        _ => Vec::new(),
+    };
     let actions_rel = format!("src/features/{}/actions.rs", names.slice);
     let current = plan.current(root, &actions_rel)?;
     if let Some(existing) = &current {
         check_conflicts(existing, &names, &actions_rel)?;
     }
-    let mut content = merge(current.as_deref(), &action_imports(&names, access), &actions(&names, access));
+    let (imports, code) = match access {
+        Access::Owned => {
+            let targets = reference_targets(root, &form_fields)?;
+            (
+                super::owned::action_imports(&names, &form_fields, &targets, &refs),
+                super::owned::actions(&names, &form_fields, &refs, &functions(&names)),
+            )
+        }
+        _ => (action_imports(&names, access), actions(&names, access)),
+    };
+    let mut content = merge(current.as_deref(), &imports, &code);
     if current.is_none() {
-        content = format!("{ACTIONS_NOTE}\n{content}");
+        let note = if access == Access::Owned { super::owned::ACTIONS_NOTE } else { ACTIONS_NOTE };
+        content = format!("{note}\n{content}");
     }
     plan.put(root, &actions_rel, content);
 
@@ -67,10 +115,45 @@ pub fn scaffold(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     plan.create(root, &format!("{dir}/Show.tsx"), show_page(&names, &fields))?;
     plan.create(root, &format!("{dir}/New.tsx"), new_page(&names))?;
     plan.create(root, &format!("{dir}/Edit.tsx"), edit_page(&names))?;
-    plan.create(root, &form_rel(&names), form_component(&names, &fields))?;
+    plan.create(root, &form_rel(&names), form_component(&names, &form_fields, access))?;
 
-    plan_test(&mut plan, root, &names, test(&names, &fields, opts.crate_name, access))?;
+    let test = match access {
+        Access::Owned => super::owned::test(&names, &form_fields, &refs, opts.crate_name),
+        _ => test(&names, &fields, opts.crate_name, access),
+    };
+    plan_test(&mut plan, root, &names, test)?;
     Ok(plan)
+}
+
+/// Os campos com o dono (`user:references`) no começo, se ainda não estiver lá. Exige a fatia
+/// `accounts` do `rors generate auth`.
+fn owner_fields(root: &Path, fields: &[String]) -> Result<Vec<String>> {
+    let accounts = std::fs::read_to_string(root.join("src/features/accounts/mod.rs")).unwrap_or_default();
+    if !accounts.contains("current_user") {
+        bail!("`--owner` liga cada registro ao usuário logado e exige contas: rode `rors generate auth` antes");
+    }
+    let owner = super::owned::OWNER_FIELD;
+    match fields.iter().find(|f| f.split(':').next() == Some(owner)) {
+        Some(field) if field.split(':').nth(1) == Some("references") && !field.contains(":null") => Ok(fields.to_vec()),
+        Some(field) => bail!(
+            "com `--owner`, o campo `{owner}` é o dono (`{owner}:references`, obrigatório); `{field}` não serve. \
+             Tire-o dos argumentos ou renomeie-o"
+        ),
+        None => Ok(std::iter::once(format!("{owner}:references")).chain(fields.iter().cloned()).collect()),
+    }
+}
+
+/// `(Record, fatia)` de cada referência.
+fn reference_targets(root: &Path, fields: &[Field]) -> Result<Vec<(String, String)>> {
+    let mut targets = Vec::new();
+    for field in fields {
+        if let Kind::References { target, .. } = &field.kind
+            && let Some(slice) = super::find_record(root, target)?
+        {
+            targets.push((target.clone(), slice));
+        }
+    }
+    Ok(targets)
 }
 
 /// O que fazer quando a fatia já tem a policy `manage_<record>`.
@@ -90,6 +173,9 @@ pub(super) enum Access {
     /// Projeto com a fatia `accounts`: a action exige login (`current_user`, `401` sem ele) e a
     /// policy recebe o `User` (ADR 0066, lacuna 3).
     SignedIn,
+    /// `scaffold --owner`: login, e cada registro é do usuário logado; a policy recebe o `User`
+    /// e o registro (ADR 0071).
+    Owned,
 }
 
 impl Access {
@@ -97,7 +183,7 @@ impl Access {
     pub(super) fn session_param(self) -> &'static str {
         match self {
             Self::Anyone => "",
-            Self::SignedIn => "session: Session, ",
+            Self::SignedIn | Self::Owned => "session: Session, ",
         }
     }
 
@@ -105,7 +191,7 @@ impl Access {
     pub(super) fn guard(self, policy: &str) -> String {
         match self {
             Self::Anyone => format!("authorize!({policy}(&ctx))?;"),
-            Self::SignedIn => {
+            Self::SignedIn | Self::Owned => {
                 format!("let user = current_user(&ctx, &session).await?;\n    authorize!({policy}(&ctx, &user))?;")
             }
         }
@@ -115,7 +201,7 @@ impl Access {
     pub(super) fn action_imports(self) -> Vec<String> {
         match self {
             Self::Anyone => Vec::new(),
-            Self::SignedIn => vec![ACCOUNTS_CURRENT_USER.to_owned()],
+            Self::SignedIn | Self::Owned => vec![ACCOUNTS_CURRENT_USER.to_owned()],
         }
     }
 }
@@ -132,7 +218,13 @@ pub(super) fn access(plan: &Plan, root: &Path, names: &Names) -> Result<Access> 
         && let Some(at) = current.find(&head)
     {
         let signature = current.get(at..).and_then(|rest| rest.split(')').next()).unwrap_or_default();
-        return Ok(if signature.contains("User") { Access::SignedIn } else { Access::Anyone });
+        return Ok(if signature.contains(&format!("&{}", names.record)) {
+            Access::Owned
+        } else if signature.contains("User") {
+            Access::SignedIn
+        } else {
+            Access::Anyone
+        });
     }
     let accounts = plan.current(root, "src/features/accounts/mod.rs")?;
     Ok(if accounts.is_some_and(|m| m.contains("current_user")) { Access::SignedIn } else { Access::Anyone })
@@ -153,7 +245,11 @@ pub(super) fn plan_policy(
             bail!("a função `{}` já existe em {policies_rel}", policy_fn(names));
         }
     } else {
-        plan.put(root, &policies_rel, add_policy(current.as_deref(), &policy(names, access), access));
+        let text = match access {
+            Access::Owned => super::owned::policy(names),
+            _ => policy(names, access),
+        };
+        plan.put(root, &policies_rel, add_policy(current.as_deref(), &text, names, access));
     }
     declare_modules(plan, root, &names.slice, &["mod policies;"])
 }
@@ -183,12 +279,19 @@ mod generated_policy_tests {
 
 /// `policies.rs` com a policy nova: antes do primeiro módulo de teste (o clippy recusa itens
 /// depois dele) e, na primeira vez, com `local_development` e o teste dela.
-fn add_policy(current: Option<&str>, policy: &str, access: Access) -> String {
+fn add_policy(current: Option<&str>, policy: &str, names: &Names, access: Access) -> String {
     let mut imports = vec!["use rors::prelude::*;".to_owned()];
-    if access == Access::SignedIn {
+    if matches!(access, Access::SignedIn | Access::Owned) {
         imports.push(ACCOUNTS_USER.to_owned());
     }
+    if access == Access::Owned {
+        imports.push(format!("use super::records::{};", names.record));
+    }
     let Some(current) = current else {
+        if access == Access::Owned {
+            // A regra do dono já está escrita: sem `local_development`, que ficaria sem uso.
+            return format!("{POLICIES_NOTE}\n{}", merge(None, &imports, policy));
+        }
         return format!(
             "{POLICIES_NOTE}\n{}\n{LOCAL_DEVELOPMENT}\n{LOCAL_DEVELOPMENT_TEST}",
             merge(None, &imports, policy)
@@ -196,7 +299,7 @@ fn add_policy(current: Option<&str>, policy: &str, access: Access) -> String {
     };
     let with_imports = merge(Some(current), &imports, "");
     let with_imports = with_imports.trim_end();
-    let has_helper = with_imports.contains("fn local_development(");
+    let has_helper = with_imports.contains("fn local_development(") || access == Access::Owned;
     let items = if has_helper { policy.to_owned() } else { format!("{policy}\n{LOCAL_DEVELOPMENT}") };
     let tests = if has_helper { "" } else { LOCAL_DEVELOPMENT_TEST };
     match with_imports.find("#[cfg(test)]") {
@@ -244,7 +347,7 @@ fn check_conflicts(existing: &str, names: &Names, rel: &str) -> Result<()> {
 }
 
 /// Nomes das sete funções, na ordem da tabela REST do docs/08.
-fn functions(names: &Names) -> [String; 7] {
+pub(super) fn functions(names: &Names) -> [String; 7] {
     let Names { table, var, .. } = names;
     [
         format!("list_{table}"),
@@ -257,15 +360,15 @@ fn functions(names: &Names) -> [String; 7] {
     ]
 }
 
-fn index_props(names: &Names) -> String {
+pub(super) fn index_props(names: &Names) -> String {
     format!("{}IndexProps", names.table.to_upper_camel_case())
 }
 
-fn record_props(names: &Names) -> String {
+pub(super) fn record_props(names: &Names) -> String {
     format!("{}Props", names.record)
 }
 
-fn new_props(names: &Names) -> String {
+pub(super) fn new_props(names: &Names) -> String {
     format!("New{}Props", names.record)
 }
 
@@ -417,7 +520,8 @@ pub fn {function}(ctx: &Ctx) -> Decision {{
 }}
 "#
         ),
-        Access::SignedIn => format!(
+        // `Owned` usa `owned::policy`; o braço só mantém o `match` completo.
+        Access::SignedIn | Access::Owned => format!(
             r#"{common} As
 /// actions já exigem login (`401` sem ele): decida pelo dono ou pelo papel de `user`.
 pub fn {function}(ctx: &Ctx, _user: &User) -> Decision {{
@@ -689,14 +793,16 @@ fn input(field: &Field) -> String {
     )
 }
 
-fn form_component(names: &Names, fields: &[Field]) -> String {
+fn form_component(names: &Names, fields: &[Field], access: Access) -> String {
     let Names { record, var, table, .. } = names;
+    // Com dono, o corpo é o `<Record>Input`, sem o `user_id`.
+    let body = if access == Access::Owned { "Input" } else { "Form" };
     let empty: String = fields.iter().map(|f| format!("  {}: {},\n", f.column(), empty_value(f))).collect();
     let from: String = fields.iter().map(|f| format!("    {0}: {var}.{0},\n", f.column())).collect();
     let inputs: String = fields.iter().map(input).collect();
     format!(
         r#"import {{ type Route, router, useForm }} from "@rors/react";
-import type {{ {record}, {record}Form as {record}FormData }} from "@/generated/contracts";
+import type {{ {record}, {record}{body} as {record}FormData }} from "@/generated/contracts";
 import {{ routes }} from "@/generated/routes";
 
 /** Formulário vazio de `{record}`. */
@@ -894,7 +1000,7 @@ pub(super) fn test_access(access: Access, base: &str, table: &str) -> TestAccess
             writer: "app",
             login_test: String::new(),
         },
-        Access::SignedIn => TestAccess {
+        Access::SignedIn | Access::Owned => TestAccess {
             testing: "use rors::testing::{TestApp, TestClient};",
             helper: SIGNED_IN_HELPER,
             setup: "\n    let client = signed_in(&app).await;",

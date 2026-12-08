@@ -250,6 +250,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                     "version": { "type": "string", "description": "Só em `api`: versão no caminho, como `v1` (padrão)" },
                     "queue": { "type": "string", "description": "Só em `job`: a fila (padrão `default`)" },
                     "cron": { "type": "string", "description": "Só em `job`: expressão cron em UTC, como `30 3 * * *`; o job vira agendado" },
+                    "owner": { "type": "boolean", "default": false, "description": "Só em `scaffold`: cada registro é do usuário logado (`user:references`, dono vindo da sessão, policy pelo dono; exige `auth`)" },
                     "apply": { "type": "boolean", "default": false }
                 },
                 "required": ["kind"],
@@ -673,11 +674,19 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             data::api(root, &data::ApiOpts { record: args.required_str("name")?, version, crate_name: &krate })?
         }
         "model" | "resource" | "scaffold" => {
+            let owner = args.bool("owner")?;
+            if owner && kind != "scaffold" {
+                return Err(ToolError::args("`owner` só vale em `scaffold`"));
+            }
             let name = args.required_str("name")?;
             let krate = generate::crate_name(root)?;
             let opts = data::DataOpts { record: name, fields: &fields, slice, crate_name: &krate };
             match kind {
                 "model" => data::model(root, &opts, now)?,
+                "scaffold" if owner => {
+                    warnings.push(data::SCAFFOLD_OWNER_WARNING.to_owned());
+                    data::scaffold_with(root, &opts, now, data::Owner::SignedInUser)?
+                }
                 "scaffold" => {
                     warnings.push(data::SCAFFOLD_WARNING.to_owned());
                     data::scaffold(root, &opts, now)?
@@ -1064,6 +1073,10 @@ mod tests {
         let err =
             call(&read, "generate", &json!({ "kind": "api", "name": "Product", "fields": ["x:string"] })).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008");
+        let owned = json!({ "kind": "model", "name": "Note", "fields": ["title:string"], "owner": true });
+        let err = call(&read, "generate", &owned).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008");
+        assert!(err.message.contains("`owner` só vale em `scaffold`"), "{}", err.message);
     }
 
     #[test]

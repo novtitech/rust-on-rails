@@ -1530,3 +1530,64 @@ fn models_get_a_factory_with_valid_fictitious_data_shared_by_tests_and_seeds() {
     assert!(factories.contains("`loja::seeds::factories::create_category(1, &db).await?`"), "{factories}");
     assert!(!factories.contains("category_id: category_id"), "clippy::redundant_field_names");
 }
+
+#[test]
+fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_policy() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["title:string"]);
+    let message = err(scaffold_with(root, &opts("Note", &fields, None), NOW, Owner::SignedInUser));
+    assert!(message.contains("rors generate auth"), "{message}");
+
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let wrong = args(&["user:string"]);
+    let message = err(scaffold_with(root, &opts("Note", &wrong, None), NOW, Owner::SignedInUser));
+    assert!(message.contains("`user` é o dono"), "{message}");
+    scaffold_with(root, &opts("Note", &fields, None), NOW, Owner::SignedInUser).unwrap().apply(root, false).unwrap();
+
+    let records = read(root, "src/features/notes/records.rs");
+    assert!(records.contains("pub user_id: UserId,"), "o dono entra no Record:\n{records}");
+    let actions = read(root, "src/features/notes/actions.rs");
+    assert!(
+        actions.contains("pub struct NoteInput {\n    pub title: String,\n}"),
+        "o corpo não tem o dono:\n{actions}"
+    );
+    assert!(actions.contains("NoteForm { user_id, title: self.title }"), "{actions}");
+    assert!(actions.contains("Note::create(input.into_form(user.id), &db)"), "o cadastro grava o usuário logado");
+    assert!(
+        actions.contains("let owner = note.user_id;\n    note.update(input.into_form(owner), &db)"),
+        "a alteração mantém o dono"
+    );
+    assert!(actions.contains(".filter(notes::user_id.eq(user.id))"), "a lista é só do usuário:\n{actions}");
+    assert!(actions.contains("skip_authz = \"o dono é o usuário logado\""), "{actions}");
+    assert_eq!(actions.matches("authorize!(manage_note(&user, &note))?;").count(), 4, "{actions}");
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert!(policies.contains("pub fn manage_note(user: &User, note: &Note) -> Decision {"), "{policies}");
+    assert!(policies.contains("Decision::from(note.user_id == user.id).with_reason(\"owner_only\")"), "{policies}");
+    assert!(!policies.contains("local_development"), "a regra já está escrita:\n{policies}");
+    let form = read(root, "web/src/components/notes/NoteForm.tsx");
+    assert!(form.contains("NoteInput as NoteFormData") && !form.contains("user_id"), "{form}");
+    let test = read(root, "tests/notes.rs");
+    assert!(test.contains("async fn only_the_owner_sees_edits_and_deletes_a_note()"), "{test}");
+    assert!(test.contains("async fn the_owner_comes_from_the_session_never_from_the_body()"), "{test}");
+
+    let message = err(api(root, &api_opts("Note", "v1")));
+    assert!(message.contains("a API com dono ainda não é gerada"), "{message}");
+
+    // Uma referência a um Record com dono só aceita um registro do próprio usuário (achado da
+    // revisão de segurança): a action o carrega e aplica a policy dele antes de gravar.
+    let comment = args(&["note:references", "text:string"]);
+    let message = err(scaffold_with(root, &opts("Comment", &comment, None), NOW + 1, Owner::SignedInUser));
+    assert!(message.contains("Gere `Comment` com `--in notes`"), "{message}");
+    scaffold_with(root, &opts("Comment", &comment, Some("notes")), NOW + 1, Owner::SignedInUser)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    let actions = read(root, "src/features/notes/actions.rs");
+    let check = "let note = Note::find(input.note_id, &db).await?;\n    authorize!(manage_note(&user, &note))?;";
+    assert_eq!(actions.matches(check).count(), 2, "no cadastro e na alteração:\n{actions}");
+    assert!(!actions.contains("name = \"comments.create\", skip_authz"), "o cadastro decide acesso:\n{actions}");
+    let test = read(root, "tests/comments.rs");
+    assert!(test.contains("async fn a_comment_cannot_point_to_a_note_of_another_user()"), "{test}");
+    assert!(test.contains("loja::seeds::factories::create_note(1, rors::record::Id::new(ana_id), &db)"), "{test}");
+}

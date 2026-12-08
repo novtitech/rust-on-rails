@@ -9,6 +9,7 @@ mod factory;
 mod fields;
 mod job;
 mod mailer;
+mod owned;
 mod render;
 mod scaffold;
 #[cfg(test)]
@@ -28,7 +29,9 @@ pub use fields::{
 };
 pub use job::{JobOpts, JobPlan, job};
 pub use mailer::{MailerPlan, mailer};
-pub use scaffold::{WARNING as SCAFFOLD_WARNING, scaffold};
+pub use scaffold::{
+    OWNER_WARNING as SCAFFOLD_OWNER_WARNING, Owner, WARNING as SCAFFOLD_WARNING, scaffold, scaffold_with,
+};
 
 use crate::generate::Change;
 
@@ -418,7 +421,7 @@ impl Names {
 }
 
 /// Fatias e Records existentes: procura `pub struct <Nome>` em `src/features/*/records.rs`.
-fn find_record(root: &Path, record: &str) -> Result<Option<String>> {
+pub(super) fn find_record(root: &Path, record: &str) -> Result<Option<String>> {
     let features = root.join("src/features");
     let Ok(dirs) = fs::read_dir(&features) else { return Ok(None) };
     let mut slices: Vec<String> = Vec::new();
