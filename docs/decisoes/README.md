@@ -147,4 +147,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0142](0142-limite-de-requisicoes-simultaneas.md) | `web.max_concurrent_requests` (padrão 1024): acima do limite, `503` com `Retry-After: 1` na hora; o health check não conta | Proposta |
 | [0143](0143-cors.md) | CORS em `[security.cors]`, desligado sem `origins`; `*` com credenciais e credenciais com origem fora de `csrf.trusted_origins` impedem o boot | Proposta |
 | [0144](0144-db-query-somente-leitura.md) | `db query` e a ferramenta MCP `db_query`: SQL somente leitura (texto conferido, transação `READ ONLY` ou `query_only`, cursor), só em development/test, até 1000 linhas e colunas sensíveis mascaradas | Proposta |
+| [0145](0145-previews-de-email.md) | Previews de e-mail com `#[mail_preview]`: função com dados fictícios, nome pelo caminho da função, renderizada no painel `/_rors/mail` sem enviar; o `rors g mailer` gera um por e-mail | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

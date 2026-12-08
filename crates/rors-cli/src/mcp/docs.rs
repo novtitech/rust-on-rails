@@ -188,6 +188,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0142-limite-de-requisicoes-simultaneas",
     "decisoes/0143-cors",
     "decisoes/0144-db-query-somente-leitura",
+    "decisoes/0145-previews-de-email",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

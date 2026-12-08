@@ -247,9 +247,9 @@ O painel só existe em `development` e `test`. Em outro ambiente não há rota n
 | `/_rors/api/routes` | As rotas, no formato do `rors routes --json` |
 | `/_rors/api/jobs` | As filas (`ready`, `scheduled`, `running`, `failed`) e os 20 últimos jobs que falharam; `enabled: false` sem `.jobs()` |
 | `/_rors/api/migrations` | O estado das migrations, como no `db status`; `enabled: false` sem banco |
-| `/_rors/mail` | Os 50 e-mails capturados mais recentes (`mailer.delivery` = `file` ou `memory`), inclusive os enviados por um worker em outro processo; `?id=<id>` mostra um deles, com o texto e o HTML num `<iframe sandbox>` |
-| `/_rors/mail/html?id=<id>` | O HTML do e-mail, com CSP própria: nenhum script, nenhum formulário, origem opaca |
-| `/_rors/api/mail` | Os mesmos e-mails em JSON, com os corpos; `enabled: false` sem `.mailer()` |
+| `/_rors/mail` | Os 50 e-mails capturados mais recentes (`mailer.delivery` = `file` ou `memory`), inclusive os enviados por um worker em outro processo; `?id=<id>` mostra um deles, com o texto e o HTML num `<iframe sandbox>`. A seção "Previews" lista as funções `#[mail_preview]`, e `?preview=<nome>` renderiza uma sem enviar nada ([ADR 0145](decisoes/0145-previews-de-email.md)); preview que falha responde `500` com o erro |
+| `/_rors/mail/html?id=<id>` ou `?preview=<nome>` | O HTML do e-mail, com CSP própria: nenhum script, nenhum formulário, origem opaca |
+| `/_rors/api/mail` | Os mesmos e-mails em JSON, com os corpos, e os `previews` (nome, arquivo e linha); `enabled: false` sem `.mailer()` |
 
 ```toml
 [panel]

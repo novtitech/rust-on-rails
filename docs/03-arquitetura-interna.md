@@ -286,7 +286,7 @@ struct OrderConfirmation { number: i64 }
 SendOrderConfirmation { order_id: order.id.get() }.enqueue(&mut tx).await?;
 ```
 
-Os templates de e-mail são conferidos na compilação: uma variável que não é campo do struct não compila, e o HTML escapa os valores. O texto (`.txt`) é obrigatório, e o HTML (`.html`) é opcional ([ADR 0048](decisoes/0048-templates-de-email.md)).
+Os templates de e-mail são conferidos na compilação: uma variável que não é campo do struct não compila, e o HTML escapa os valores. O texto (`.txt`) é obrigatório, e o HTML (`.html`) é opcional ([ADR 0048](decisoes/0048-templates-de-email.md)). Uma função `#[rors::mailer::mail_preview]` que monta o e-mail com dados fictícios aparece no painel `/_rors/mail`, renderizada sem enviar ([ADR 0145](decisoes/0145-previews-de-email.md)).
 
 Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Um job com `#[job(cron = "30 3 * * *")]` (e `Default`) é enfileirado pelo agendador no horário, em UTC, uma vez por horário mesmo com vários workers ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). Um job com `#[job(priority = 10)]` (de -100 a 100, padrão 0) sai antes dos jobs de menor prioridade já prontos na mesma fila; a coluna vem de `rors::jobs::add_job_priority(m)` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)).
 

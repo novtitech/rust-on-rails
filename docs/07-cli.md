@@ -249,9 +249,10 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 > - em `src/features/<fatia>/mailers.rs` (criado ou acrescentado), o struct `<Email>Mail` com `#[derive(MailTemplate)]`, um campo `name` de exemplo, o assunto em `SUBJECT` e `to_mail(to)`, que devolve o `Mail` pronto para `deliver_later` ou `ctx.mailer().deliver(..)`;
 > - os templates `templates/<email>.txt` e `templates/<email>.html` ([ADR 0048](decisoes/0048-templates-de-email.md));
 > - um teste no próprio `mailers.rs` que renderiza os dois corpos e confere o escape do HTML;
+> - `preview_<email>()` com `#[rors::mailer::mail_preview]`, que monta o e-mail com dados fictícios para o painel `/_rors/mail` ([ADR 0145](decisoes/0145-previews-de-email.md));
 > - `pub mod mailers;` no `mod.rs` da fatia.
 >
-> Um e-mail ou template que já existe faz o gerador recusar tudo, sem gravar nada. Sem `.mailer()` no `src/lib.rs`, o gerador avisa. Também pela ferramenta MCP `generate` (`kind: "mailer"`, com `slice` e `name`). Previews de templates e assunto traduzido são planejados.
+> Um e-mail ou template que já existe faz o gerador recusar tudo, sem gravar nada. Sem `.mailer()` no `src/lib.rs`, o gerador avisa. Também pela ferramenta MCP `generate` (`kind: "mailer"`, com `slice` e `name`). O assunto traduzido é planejado.
 
 ```bash
 rors g mailer accounts boas_vindas pedido_enviado
