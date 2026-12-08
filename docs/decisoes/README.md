@@ -133,4 +133,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0128](0128-agents-md-do-frontend.md) | `web/AGENTS.md` com bloco gerado das páginas e componentes de `web/src`, no mesmo ciclo do `AGENTS.md` da fatia | Proposta |
 | [0129](0129-zonas-protegidas.md) | `[ai.protected]`: a etapa `protected` do `rors verify` falha com `RORS-AI-001` sem `Approved-By:` nos commits | Proposta |
 | [0130](0130-codeowners-das-zonas-protegidas.md) | `ai.protected.owners`: o `rors ai sync` mantém um bloco das zonas no `.github/CODEOWNERS` (aviso `RORS-AI-017`) | Proposta |
+| [0131](0131-pacote-de-contexto.md) | `rors ai context` e `context_pack`: fatias escolhidas pelos termos da tarefa, com convenções, rotas, memórias e código dentro do orçamento | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
