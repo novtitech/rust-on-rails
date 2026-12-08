@@ -1493,6 +1493,33 @@ async fn having_filters_the_groups_by_their_aggregates() {
 }
 
 #[tokio::test]
+async fn count_of_a_column_skips_nulls_and_count_distinct_skips_repeats() {
+    use rors::record::{count, count_distinct, count_star};
+    both("count_distinct", |db| async move {
+        let all = people(&db).await;
+        // idades: 34, NULL, 20, 40; ativo: sim, não, sim, não
+        assert_eq!(Author::query().count_distinct(authors::active, &db).await.unwrap(), 2);
+        assert_eq!(Author::query().count_distinct(authors::age, &db).await.unwrap(), 3, "NULL não conta");
+        let nobody = Author::query().filter(authors::name.eq("Zé"));
+        assert_eq!(nobody.count_distinct(authors::age, &db).await.unwrap(), 0);
+
+        for (author, title) in [(&all[0], "a"), (&all[0], "b"), (&all[2], "c")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        assert_eq!(Post::query().count_distinct(posts::author_id, &db).await.unwrap(), 2);
+
+        let per_active: Vec<(bool, i64, i64, i64)> = Author::query()
+            .select((authors::active, count_star(), count(authors::age), count_distinct(authors::score)))
+            .group_by(authors::active)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(per_active, [(false, 2, 1, 2), (true, 2, 2, 2)]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

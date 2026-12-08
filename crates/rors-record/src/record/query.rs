@@ -857,6 +857,21 @@ impl<R: Record> QueryOf<R> {
         row.get::<Option<V>>(R::TABLE, "value")
     }
 
+    /// Quantos valores diferentes a coluna tem nas linhas que passam nos filtros (ordem,
+    /// limite e deslocamento não contam); `NULL` não conta (ADR 0093).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn count_distinct<'e, T: FieldType>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<i64, DbError> {
+        let value: Option<i64> = self.aggregate(format!("COUNT(DISTINCT {})", sql::quote(column.name)), exec).await?;
+        Ok(value.unwrap_or(0))
+    }
+
     /// A soma da coluna nas linhas que passam nos filtros (ordem, limite e deslocamento não
     /// contam), como `i64` em colunas inteiras e `f64` nas fracionárias; `None` sem linhas.
     /// `NULL` é ignorado.

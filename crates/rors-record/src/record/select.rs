@@ -46,7 +46,7 @@ impl<R: Record, T: FieldType> Item<R> for TypedColumn<R, T> {
     }
 }
 
-/// Uma agregação na projeção, criada por [`count_star`], [`sum`], [`avg`], [`min`] ou
+/// Uma agregação na projeção, criada por [`count_star`], [`count`], [`count_distinct`], [`sum`], [`avg`], [`min`] ou
 /// [`max`] (ADR 0091).
 pub struct Aggregate<R, O> {
     expression: String,
@@ -136,6 +136,18 @@ fn aggregate<R, O>(expression: String) -> Aggregate<R, O> {
 /// `COUNT(*)`: as linhas de cada grupo, como `i64`.
 pub fn count_star<R>() -> Aggregate<R, i64> {
     aggregate("COUNT(*)".to_owned())
+}
+
+/// `COUNT(coluna)`: as linhas do grupo com a coluna preenchida (sem `NULL`), como `i64`
+/// (ADR 0093).
+pub fn count<R, T: FieldType>(column: TypedColumn<R, T>) -> Aggregate<R, i64> {
+    aggregate(format!("COUNT({})", sql::quote(column.name())))
+}
+
+/// `COUNT(DISTINCT coluna)`: os valores diferentes do grupo, sem `NULL`, como `i64`
+/// (ADR 0093).
+pub fn count_distinct<R, T: FieldType>(column: TypedColumn<R, T>) -> Aggregate<R, i64> {
+    aggregate(format!("COUNT(DISTINCT {})", sql::quote(column.name())))
 }
 
 /// `SUM(coluna)`: `Option<i64>` em colunas inteiras, `Option<f64>` nas fracionárias; `None`

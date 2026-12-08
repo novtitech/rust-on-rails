@@ -51,7 +51,7 @@ pub use record::{
     Aggregate, Assign, Batches, BelongsTo, Changeset, Columns, CursorPage, Date, DbEnum, Executor, Expr, FieldType,
     FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, Load, MAX_PAGE_SIZE, Numeric, Operand, Order, Ordered,
     Paginated, ParseError, Projection, QueryOf, Record, References, Selected, Sql, Timestamp, ToParam, TypedColumn,
-    Upsert, With, WithQuery, avg, count_star, max, min, sum,
+    Upsert, With, WithQuery, avg, count, count_distinct, count_star, max, min, sum,
 };
 #[doc(hidden)]
 pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};

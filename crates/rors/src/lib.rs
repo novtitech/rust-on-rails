@@ -190,7 +190,8 @@ pub mod record {
         Date, Db, DbEnum, DbError, DefaultValue, Dialect, Executor, Expr, FieldType, FromRow, HasMany, HasManyThrough,
         HasOne, Having, Id, Item, Lint, Load, MAX_PAGE_SIZE, Migration, Migrator, OnDelete, Operand, Order, Paginated,
         ParseError, Projection, QueryOf, Record, References, Schema, Selected, Sql, SqlType, TableBuilder, TableDef,
-        Timestamp, ToParam, Tx, TypedColumn, Upsert, With, WithQuery, avg, count_star, max, min, sqlx, sum,
+        Timestamp, ToParam, Tx, TypedColumn, Upsert, With, WithQuery, avg, count, count_distinct, count_star, max, min,
+        sqlx, sum,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
