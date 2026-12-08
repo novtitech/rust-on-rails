@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `col.in_query(consulta, coluna)` ([ADR 0094](docs/decisoes/0094-in-query.md)): filtra pelos valores de outra consulta numa só ida ao banco (`IN (SELECT …)`), com os tipos conferidos na compilação e `NULL` fora do conjunto, também com `.not()`.
 - `count(col)` e `count_distinct(col)` ([ADR 0093](docs/decisoes/0093-count-distinct.md)): agregações da projeção e do `having`, e `query.count_distinct(col, &db)` para a consulta inteira; `NULL` não conta.
 - `having` nas consultas agrupadas ([ADR 0092](docs/decisoes/0092-having.md)): `.having(count_star().ge(2))` filtra os grupos, com `eq`, `ne`, `gt`, `ge`, `lt` e `le` nas agregações e condições somadas com `AND`.
 - `group_by` e agregações na projeção ([ADR 0091](docs/decisoes/0091-group-by.md)): `query.select((col, count_star(), sum(c), avg(c), min(c), max(c))).group_by(col)` devolve uma linha por grupo, com tipos conferidos na compilação; uma coluna solta fora do grupo é recusada nos dois bancos (`RORS-DB-031`).

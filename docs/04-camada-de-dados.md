@@ -246,6 +246,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 |---------|---------|
 | Comparação | `col.eq(v)`, `ne`, `gt`, `ge`, `lt`, `le`, `between(min, max)` |
 | Lista | `col.eq_any(valores)` (vazia é falsa; acima do limite do banco, `RORS-DB-015`) |
+| Subconsulta | `col.in_query(Outra::query().filter(..), outras::coluna)`: `IN (SELECT …)` com os filtros da outra consulta, colunas do mesmo tipo; `NULL` nunca está no conjunto ([ADR 0094](decisoes/0094-in-query.md)) |
 | `NULL` | `col.is_null()`, `col.is_not_null()` (só em colunas `Option<T>`) |
 | Texto | `col.contains(t)`, `col.starts_with(t)`, `col.icontains(t)` (sem curingas; `%` e `_` são literais) |
 | Combinação | `a.and(b)`, `a.or(b)`, `a.not()`; `.filter(..)` repetido soma com `AND` |
@@ -388,7 +389,7 @@ let rows: Vec<CategoryStats> = sql!(
 |-------------|---------|-------------------------|
 | Filtros | `.filter(products::stock.gt(0).and(products::published.eq(true)))` | `WHERE stock > $1 AND published = $2` |
 | OR / NOT | `.filter(products::stock.eq(0).or(products::published.not()))` | `WHERE stock = $1 OR NOT published` |
-| IN / subquery | `.filter(products::category_id.eq_any(Category::query().featured().select(categories::id)))` | `WHERE category_id IN (SELECT id …)` |
+| IN / subquery | `.filter(products::category_id.in_query(Category::query().featured(), categories::id))` (existe: §4.4, [ADR 0094](decisoes/0094-in-query.md)) | `WHERE category_id IN (SELECT id …)` |
 | NULL | `.filter(products::deleted_at.is_null())` | `WHERE deleted_at IS NULL` |
 | Agregações | `.select((products::category_id, count_star(), avg(products::price))).group_by(products::category_id)` (existe: §4.4, [ADR 0091](decisoes/0091-group-by.md)) | `GROUP BY … ` → `Vec<(CategoryId, i64, Option<f64>)>` |
 | HAVING | `.having(count_star().gt(10))` (existe: §4.4, [ADR 0092](decisoes/0092-having.md)) | `HAVING COUNT(*) > $1` |

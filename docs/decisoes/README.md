@@ -96,4 +96,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0091](0091-group-by.md) | `select((col, count_star(), sum(c))).group_by(col)`: uma linha por grupo, coluna solta fora do grupo é `RORS-DB-031` | Proposta |
 | [0092](0092-having.md) | `.having(count_star().ge(2))`: filtra os grupos pelas agregações, condições somadas com `AND` | Proposta |
 | [0093](0093-count-distinct.md) | `count(col)` e `count_distinct(col)` na projeção e `query.count_distinct(col, &db)`, sem `NULL` | Proposta |
+| [0094](0094-in-query.md) | `col.in_query(Outra::query().filter(..), outras::col)`: `IN (SELECT …)` tipado, `NULL` nunca no conjunto | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
