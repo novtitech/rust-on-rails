@@ -52,6 +52,47 @@ struct Report {
     manifest: Option<Manifest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    /// Proteções de segurança desligadas fora de `development`/`test` (`[security.allow_insecure]`,
+    /// docs/17 §17.6): o build avisa sempre.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    insecure: Vec<String>,
+}
+
+/// Arquivos de configuração que não valem fora de `development` e `test`.
+const DEV_ONLY_CONFIG: [&str; 2] = ["config/development.toml", "config/test.toml"];
+
+/// As isenções de `[security.allow_insecure]` que podem valer em produção: as do `rors.toml` e
+/// as de `config/*.toml`, menos `development.toml` e `test.toml`. Cada item diz o arquivo, a
+/// proteção e o motivo escrito no arquivo.
+fn insecure_exemptions(root: &Path) -> Vec<String> {
+    let mut files = vec!["rors.toml".to_owned()];
+    let mut configs: Vec<String> = fs::read_dir(root.join("config"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        // Credenciais nunca são lidas aqui.
+        .filter(|n| n.ends_with(".toml") && !n.starts_with("credentials"))
+        .map(|n| format!("config/{n}"))
+        .filter(|rel| !DEV_ONLY_CONFIG.contains(&rel.as_str()))
+        .collect();
+    configs.sort();
+    files.extend(configs);
+    let mut out = Vec::new();
+    for rel in files {
+        let Some(table) = fs::read_to_string(root.join(&rel)).ok().and_then(|t| t.parse::<toml::Table>().ok()) else {
+            continue; // ausente ou inválido: a etapa `config` do verify aponta o erro
+        };
+        let Some(allow) = table.get("security").and_then(|s| s.get("allow_insecure")).and_then(toml::Value::as_table)
+        else {
+            continue;
+        };
+        for (protection, reason) in allow {
+            let reason = reason.as_str().map_or_else(|| reason.to_string(), str::to_owned);
+            out.push(format!("{rel}: `{protection}` desligada (motivo: {reason})"));
+        }
+    }
+    out
 }
 
 /// Conteúdo de `build-manifest.json`.
@@ -94,6 +135,7 @@ pub fn run(root: &Path, opts: BuildOpts) -> Result<ExitCode> {
         bundle_dir: None,
         manifest: None,
         image: None,
+        insecure: Vec::new(),
     };
     let result = pipeline(root, opts, &mut report);
     let ok = result.is_ok();
@@ -137,6 +179,7 @@ pub fn build_for_deploy(root: &Path, skip_verify: bool) -> Result<(PathBuf, Mani
         bundle_dir: None,
         manifest: None,
         image: None,
+        insecure: Vec::new(),
     };
     pipeline(root, BuildOpts { skip_verify, docker: false, json: false }, &mut report)?;
     let dir = report.bundle_dir.context("o build não gerou o pacote")?;
@@ -167,6 +210,12 @@ fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
     let progress = !opts.json;
     if opts.docker && !root.join("Dockerfile").is_file() {
         bail!("--docker precisa de um Dockerfile na raiz do projeto: crie com `rors generate dockerfile`");
+    }
+    report.insecure = insecure_exemptions(root);
+    if progress {
+        for item in &report.insecure {
+            println!("  ⚠ proteção de segurança desligada fora de development/test: {item}");
+        }
     }
     if !opts.skip_verify {
         let verify = crate::verify::collect(root, progress, None)?;
@@ -542,6 +591,30 @@ mod tests {
         assert!(!dest.join("public").exists());
         assert!(manifest.files.iter().all(|f| !f.path.starts_with("public/")));
         assert!(!root.join("target/rors/.loja.tmp").exists());
+    }
+
+    #[test]
+    fn build_lists_security_protections_turned_off_outside_dev_and_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(insecure_exemptions(root).is_empty());
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(root.join("rors.toml"), "[app]\nname = \"x\"\n").unwrap();
+        fs::write(root.join("config/development.toml"), "[security.allow_insecure]\ncsrf = \"dev\"\n").unwrap();
+        fs::write(
+            root.join("config/production.toml"),
+            "[security.allow_insecure]\ncsp = \"widget legado fictício\"\nrate_limit = \"atrás do proxy\"\n",
+        )
+        .unwrap();
+        let found = insecure_exemptions(root);
+        assert_eq!(
+            found,
+            [
+                "config/production.toml: `csp` desligada (motivo: widget legado fictício)",
+                "config/production.toml: `rate_limit` desligada (motivo: atrás do proxy)",
+            ],
+            "development.toml fica de fora"
+        );
     }
 
     #[test]
