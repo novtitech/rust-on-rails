@@ -30,7 +30,7 @@ pub(crate) struct Report {
 
 /// Etapas que `[verify] skip` pode desligar. A `protected` fica de fora: é ela que exige a
 /// aprovação humana, e pulá-la tiraria a garantia das zonas protegidas.
-const SKIPPABLE: [&str; 13] = [
+const SKIPPABLE: [&str; 14] = [
     "fmt",
     "clippy",
     "test",
@@ -38,6 +38,7 @@ const SKIPPABLE: [&str; 13] = [
     "authz",
     "boundaries",
     "migrations",
+    "i18n",
     "contracts",
     "web",
     "quality",
@@ -264,6 +265,17 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
     // Migrations (ADR 0043): risco que falha no deploy é falha; os outros, aviso.
     if root.join("db/migrations").is_dir() {
         let step = gate("migrations", &|| migrations_step(root));
+        failed |= step.status == "failed";
+        if !json {
+            print_step(&step);
+        }
+        steps.push(step);
+    }
+
+    // Traduções (docs/14): chave faltando num idioma ou `.ftl` inválido é aviso aqui e falha
+    // no CI, como a autorização; chave sem uso é sempre aviso.
+    if root.join("config/locales").is_dir() {
+        let step = gate("i18n", &|| i18n_step(root, in_ci()));
         failed |= step.status == "failed";
         if !json {
             print_step(&step);
@@ -531,6 +543,38 @@ fn boundaries_step(root: &Path, ci: bool, arch: &(crate::boundaries::Architectur
     }
     let status = if status == "passed" && !warnings.is_empty() { "warning" } else { status };
     Step { name: "boundaries", status, seconds: rounded(start), reason, output: None }
+}
+
+/// `i18n`: o `rors check i18n` sem compilar. `.ftl` inválido (`RORS-I18N-002`) e chave
+/// ausente em algum idioma (`RORS-I18N-006`) são aviso, com a dica de rodar o comando; no CI,
+/// falha. Chave sem uso (`RORS-I18N-007`) é sempre aviso: pode ser montada em tempo de execução.
+fn i18n_step(root: &Path, ci: bool) -> Step {
+    let start = Instant::now();
+    let report = crate::i18n_check::check(root);
+    let mut reasons = Vec::new();
+    if let Some(first) = report.errors.first() {
+        reasons
+            .push(format!("[RORS-I18N-002] {} arquivo(s) `.ftl` inválido(s) (primeiro: {first})", report.errors.len()));
+    }
+    if let Some(first) = report.missing.first() {
+        reasons.push(format!(
+            "[RORS-I18N-006] {} chave(s) ausente(s) em algum idioma (primeira: `{}` falta em {})",
+            report.missing.len(),
+            first.key,
+            first.missing_in.join(", ")
+        ));
+    }
+    let broken = !reasons.is_empty();
+    if let Some(first) = report.unused.first() {
+        reasons.push(format!("[RORS-I18N-007] {} chave(s) sem uso (primeira: `{first}`)", report.unused.len()));
+    }
+    let status = match (broken, reasons.is_empty()) {
+        (true, _) if ci => "failed",
+        (_, false) => "warning",
+        _ => "passed",
+    };
+    let reason = (!reasons.is_empty()).then(|| format!("{}: rode `rors check i18n`", reasons.join("; ")));
+    Step { name: "i18n", status, seconds: rounded(start), reason, output: None }
 }
 
 /// Etapa `protected`: alterações desde `base` em `[ai.protected]` precisam de `Approved-By:`
@@ -933,6 +977,33 @@ mod tests {
         let mut warnings = Vec::new();
         assert!(skipped_steps(root, &mut warnings).is_empty(), "valor inválido não pula nada");
         assert!(warnings[0].contains("RORS-CFG-002"));
+    }
+
+    #[test]
+    fn i18n_step_warns_locally_and_fails_in_ci_on_missing_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (locale, body) in [("pt-BR", "ola = Olá\nsobra = Sobra\n"), ("en", "ola = Hello\n")] {
+            std::fs::create_dir_all(root.join("config/locales").join(locale)).unwrap();
+            std::fs::write(root.join("config/locales").join(locale).join("app.ftl"), body).unwrap();
+        }
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() { t!(\"ola\"); t!(\"sobra\"); }\n").unwrap();
+
+        let local = i18n_step(root, false);
+        assert_eq!(local.status, "warning", "{local:?}");
+        let reason = local.reason.as_deref().unwrap();
+        assert!(reason.contains("RORS-I18N-006") && reason.contains("`sobra` falta em en"), "{reason}");
+        assert_eq!(i18n_step(root, true).status, "failed");
+
+        std::fs::write(root.join("config/locales/en/app.ftl"), "ola = Hello\nsobra = Extra\n").unwrap();
+        assert_eq!(i18n_step(root, true).status, "passed");
+
+        // Chave sem uso é só aviso, mesmo no CI.
+        std::fs::write(root.join("src/main.rs"), "fn main() { t!(\"ola\"); }\n").unwrap();
+        let unused = i18n_step(root, true);
+        assert_eq!(unused.status, "warning", "{unused:?}");
+        assert!(unused.reason.as_deref().unwrap().contains("RORS-I18N-007"));
     }
 
     #[test]

@@ -1847,7 +1847,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "verify.skip",
-        description: "Etapas do `rors verify` desligadas: saem como `skipped` com o motivo no relatório, e o `rors ai report` lista quais são (docs/17 §17.6). Nomes: `fmt`, `clippy`, `test`, `config`, `authz`, `boundaries`, `migrations`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`. A `protected` não pode ser pulada. Nome desconhecido é ignorado com aviso `RORS-CFG-002`. Lida só do `rors.toml`. Padrão `[]`.",
+        description: "Etapas do `rors verify` desligadas: saem como `skipped` com o motivo no relatório, e o `rors ai report` lista quais são (docs/17 §17.6). Nomes: `fmt`, `clippy`, `test`, `config`, `authz`, `boundaries`, `migrations`, `i18n`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`. A `protected` não pode ser pulada. Nome desconhecido é ignorado com aviso `RORS-CFG-002`. Lida só do `rors.toml`. Padrão `[]`.",
         kind: "array de string",
         reloadable: false,
         sensitive: false,
