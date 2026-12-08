@@ -24,7 +24,10 @@ O extrator `Locale` ([ADR 0026](0026-i18n-fluent.md)) escolhe o idioma só pelo 
    ```
    Como `remember` recebe um `Locale`, só um idioma carregado é gravado (um valor desconhecido vira o padrão). A sessão já tem cookie `HttpOnly`, `Secure` e `SameSite`, limite de tamanho e expiração; um cookie novo teria de repetir tudo isso.
 4. **Configuração.** `i18n.query_param` e `i18n.session_key` aceitam de 1 a 32 caracteres entre letras, dígitos, `_`, `.` e `-`; outro valor faz o boot falhar com `RORS-I18N-001`. Vazio desliga o passo. `remember` com `i18n.session_key` vazio responde `RORS-I18N-005` (`500`): o app chama uma API que a configuração desligou.
-5. **Fora deste incremento:** `Vary` automático. Uma resposta que usa `Locale` varia com o `Accept-Language` e, com a preferência, com o `Cookie`; a query já faz parte da URL. Até lá, continua valendo o aviso do ADR 0026: não deixe um cache compartilhado guardar essas respostas.
+5. **`Vary` automático.** Uma resposta que usa `Locale` varia com o `Accept-Language` e, com a preferência, com o `Cookie`; a query já faz parte da URL.
+   - O extrator registra o `Accept-Language` na sessão da requisição (o método oculto `Session::vary_on`, sem alocação a mais nas requisições que não usam `Locale`), e a camada de sessão o acrescenta ao `Vary` da resposta sem repetir um nome que a action ou o Bridge já puseram, e sem mexer num `Vary: *`.
+   - O `Vary: Cookie` já vem da camada de sessão sempre que a requisição traz uma sessão.
+   - Uma action que não pede `Locale` não ganha `Vary`.
 
 ## Alternativas consideradas
 
@@ -39,7 +42,8 @@ O extrator `Locale` ([ADR 0026](0026-i18n-fluent.md)) escolhe o idioma só pelo 
 
 - **Positivas:**
   - um seletor de idioma funciona com um link (`?locale=en`) ou com uma action que grava a preferência;
-  - nada novo a proteger: a preferência usa a sessão existente, e a entrada é limitada e conferida contra os idiomas carregados.
+  - nada novo a proteger: a preferência usa a sessão existente, e a entrada é limitada e conferida contra os idiomas carregados;
+  - um cache compartilhado (CDN, proxy) guarda uma versão por idioma, sem servir a página em inglês a quem pediu português.
 - **Negativas e riscos:**
   - uma action que pede `Locale` agora responde em outro idioma para quem tem a preferência na sessão, mesmo com o `Accept-Language` igual;
   - `?locale=` e `locale` na sessão ficam reservados por padrão. Um app que já os usa para outra coisa troca o nome nas chaves ou desliga.
