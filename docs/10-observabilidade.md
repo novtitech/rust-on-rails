@@ -86,6 +86,13 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > db_client_connection_max 10
 > ```
 >
+> **Estado ([ADR 0084](decisoes/0084-contador-de-n-mais-1.md)):** `rors_db_n_plus_one_total{http_request_method,http_route}` conta os N+1 que o detector marca ([§10.10](#1010-painel-de-desenvolvimento-_rors)), por rota modelo. Só conta com `database.n_plus_one` em `warn` ou `raise`; em produção, o `auto` desliga o detector, e é preciso escolher `warn` para ter o contador.
+>
+> ```text
+> # TYPE rors_db_n_plus_one_total counter
+> rors_db_n_plus_one_total{http_request_method="GET",http_route="/demo/uma-a-uma/{n}"} 2
+> ```
+>
 > As demais métricas da tabela (duração das consultas, contadores de jobs, runtime, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).

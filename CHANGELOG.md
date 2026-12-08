@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors_db_n_plus_one_total{http_request_method,http_route}` no `/metrics` ([ADR 0084](docs/decisoes/0084-contador-de-n-mais-1.md)): conta os N+1 que o detector marca por rota modelo, quando `database.n_plus_one` está em `warn` ou `raise`.
 - `rors impact [arquivos…] [--diff [ref]] [--json]` ([ADR 0083](docs/decisoes/0083-rors-impact.md)): mostra, sem compilar, as fatias alteradas e as que dependem delas (pelo grafo do `rors check boundaries`), suas rotas, os testes de integração e os comandos que os rodam; arquivos compartilhados afetam todas as fatias e documentação não afeta nenhuma. `rors test --impact[=ref]` roda só esses testes.
 - `scope` e `order` em `has_many` e `has_one` ([ADR 0082](docs/decisoes/0082-escopo-e-ordem-de-associacoes.md)): `has_many(Post, name = "drafts", scope = "drafts", order = "title desc")` aplica o escopo (função `fn(QueryOf<T>) -> QueryOf<T>` do alvo) e a ordem, conferidos na compilação, na navegação, no `.with(..)` e, o escopo, em `has`/`exists`.
 - `has_many(Tag, through = Tagging)` ([ADR 0081](docs/decisoes/0081-has-many-through.md)): associação muitos-para-muitos por um Record de junção, com as chaves `fk` e `target_fk` conferidas na compilação. Gera a navegação `post.tags()` (uma `QueryOf<Tag>`, cada alvo uma vez), o descritor `posts::tags` (`HasManyThrough`) com `has`, `exists` e o `.with(posts::tags)` em duas consultas. A introspecção mostra `kind = "has_many_through"`.
