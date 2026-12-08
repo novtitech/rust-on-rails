@@ -11,11 +11,8 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Type};
 
 /// Atributos de `#[record(...)]` previstos para marcos seguintes: erro claro em vez de
 /// serem ignorados (a macro não mente sobre o que faz).
-const PLANNED: &[(&str, &str)] = &[
-    ("belongs_to_poly", "associações polimórficas ainda não estão disponíveis"),
-    ("audited", "auditoria ainda não está disponível"),
-    ("database", "múltiplos bancos ainda não estão disponíveis"),
-];
+const PLANNED: &[(&str, &str)] =
+    &[("audited", "auditoria ainda não está disponível"), ("database", "múltiplos bancos ainda não estão disponíveis")];
 
 /// Nome SQL válido: `[a-z_][a-z0-9_]*`, até 63 caracteres (as mesmas regras das migrations).
 fn check_sql_name(name: &str, span: Span, what: &str) -> syn::Result<()> {
@@ -562,6 +559,173 @@ fn expand_assoc(
     }
 }
 
+/// `belongs_to_poly(commentable: [Product, Order])` (ADR 0154).
+struct Poly {
+    name: String,
+    name_span: Span,
+    targets: Vec<Path>,
+}
+
+/// `commentable` → `Commentable`, `parent_item` → `ParentItem`.
+fn camel_case(name: &str) -> String {
+    name.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+        })
+        .collect()
+}
+
+fn parse_poly(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<Poly> {
+    let usage = "use `belongs_to_poly(nome: [RecordA, RecordB])`";
+    if !meta.input.peek(syn::token::Paren) {
+        return Err(meta.error(usage));
+    }
+    let content;
+    syn::parenthesized!(content in meta.input);
+    let name: Ident = content.call(Ident::parse_any).map_err(|e| syn::Error::new(e.span(), usage))?;
+    content.parse::<syn::Token![:]>().map_err(|e| syn::Error::new(e.span(), usage))?;
+    let list;
+    syn::bracketed!(list in content);
+    let targets: Vec<Path> =
+        syn::punctuated::Punctuated::<Path, syn::Token![,]>::parse_terminated(&list)?.into_iter().collect();
+    if !content.is_empty() {
+        return Err(content.error(format!("depois da lista de alvos não há opções; {usage}")));
+    }
+    let name_text = name.unraw().to_string();
+    check_sql_name(&name_text, name.span(), "nome de associação")?;
+    if targets.is_empty() {
+        return Err(syn::Error::new(name.span(), format!("a lista de alvos está vazia; {usage}")));
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for target in &targets {
+        let Some(last) = target.segments.last() else {
+            return Err(syn::Error::new(target.span(), usage));
+        };
+        if let Some(first) = target.segments.first()
+            && (first.ident == "self" || first.ident == "super")
+        {
+            return Err(syn::Error::new(
+                first.ident.span(),
+                format!(
+                    "use o nome do Record (importado com `use`) ou um caminho `crate::...`, não `{}::`",
+                    first.ident
+                ),
+            ));
+        }
+        let variant = last.ident.unraw().to_string();
+        if seen.contains(&variant) {
+            return Err(syn::Error::new(last.ident.span(), format!("o alvo `{variant}` aparece duas vezes")));
+        }
+        seen.push(variant);
+    }
+    Ok(Poly { name: name_text, name_span: name.span(), targets })
+}
+
+/// O que um `belongs_to_poly` gera: o descritor (no módulo de colunas), o enum e as marcas de
+/// alvo (ao lado do Record), a navegação (no Record) e a checagem dos tipos das colunas.
+struct PolyItems {
+    descriptor: TokenStream,
+    items: TokenStream,
+    method: TokenStream,
+    check: TokenStream,
+}
+
+fn expand_poly(
+    poly: &Poly,
+    record: &Ident,
+    vis: &syn::Visibility,
+    fields: &[NamedField<'_>],
+) -> syn::Result<PolyItems> {
+    let name = rust_ident(&poly.name, poly.name_span, "nome de associação")?;
+    let name_str = &poly.name;
+    let (type_col, id_col) = (format!("{}_type", poly.name), format!("{}_id", poly.name));
+    let field = |column: &str, ty: &str| {
+        fields.iter().find(|f| f.column == column).map(|f| f.ident).ok_or_else(|| {
+            syn::Error::new(
+                poly.name_span,
+                format!(
+                    "`belongs_to_poly({name_str}: ..)` usa o campo `{column}: {ty}`, que não existe em `{record}`: \
+                     declare `{name_str}_type: String` (a tabela do alvo) e `{name_str}_id: i64`"
+                ),
+            )
+        })
+    };
+    let type_field = field(&type_col, "String")?;
+    let id_field = field(&id_col, "i64")?;
+    let enum_ident = Ident::new(&camel_case(&poly.name), poly.name_span);
+    let variants: Vec<Ident> = poly
+        .targets
+        .iter()
+        .filter_map(|t| t.segments.last().map(|s| Ident::new(&s.ident.unraw().to_string(), s.ident.span())))
+        .collect();
+    let targets = &poly.targets;
+
+    let doc = format!(
+        "Associação `belongs_to_poly`: `{type_col}` (a tabela do alvo) e `{id_col}` apontam para um dos alvos de [`{enum_ident}`]."
+    );
+    let descriptor = quote_spanned! {poly.name_span=>
+        #[doc = #doc]
+        pub const #name: ::rors::record::BelongsToPoly<super::#record, super::#enum_ident> =
+            ::rors::__private::record::belongs_to_poly::<super::#record, super::#enum_ident>(#name_str, #type_col, #id_col);
+    };
+    let enum_doc = format!("O alvo de `{record}::{name_str}`: um dos Records de `belongs_to_poly` (ADR 0154).");
+    let items = quote_spanned! {poly.name_span=>
+        #[doc = #enum_doc]
+        #[derive(Debug, Clone)]
+        #vis enum #enum_ident {
+            #(
+                #[allow(missing_docs, reason = "uma variante por alvo, com o nome do Record")]
+                #variants(#targets),
+            )*
+        }
+
+        #(impl ::rors::record::PolyTarget<#targets> for #enum_ident {})*
+
+        impl #enum_ident {
+            /// A tabela e o `id` do alvo, os valores das colunas `_type` e `_id`.
+            pub fn key(&self) -> (&'static str, i64) {
+                match self {
+                    #(Self::#variants(target) => (
+                        <#targets as ::rors::record::Record>::TABLE,
+                        ::rors::record::Record::id(target).get(),
+                    ),)*
+                }
+            }
+        }
+    };
+    let doc = format!(
+        "Navega pelo par `{type_col}`/`{id_col}` até o alvo (uma consulta), como uma variante de [`{enum_ident}`]."
+    );
+    let method = quote_spanned! {poly.name_span=>
+        #[doc = #doc]
+        ///
+        /// # Errors
+        ///
+        /// `RORS-DB-012` (`404`) se a linha do alvo não existir ou se o tipo não for de nenhum
+        /// alvo; `RORS-DB-003` em falha do banco.
+        pub async fn #name<'e>(
+            &self,
+            exec: impl ::rors::record::Executor<'e>,
+        ) -> ::core::result::Result<#enum_ident, ::rors::record::DbError> {
+            let id = self.#id_field;
+            let kind = self.#type_field.as_str();
+            #(
+                if kind == <#targets as ::rors::record::Record>::TABLE {
+                    let found = ::rors::__private::record::find::<#targets>(::rors::record::Id::new(id), exec).await?;
+                    return ::core::result::Result::Ok(#enum_ident::#variants(found));
+                }
+            )*
+            ::core::result::Result::Err(::rors::__private::record::poly_unknown(#name_str, id))
+        }
+    };
+    let check = quote! {
+        let _: fn(&Self) -> (&::std::string::String, &i64) = |r| (&r.#type_field, &r.#id_field);
+    };
+    Ok(PolyItems { descriptor, items, method, check })
+}
+
 /// Nomes de associação únicos, sem coincidir com campos nem com os métodos gerados.
 fn check_assoc_names(assocs: &[Assoc], fields: &[NamedField<'_>]) -> syn::Result<()> {
     for (i, assoc) in assocs.iter().enumerate() {
@@ -651,6 +815,7 @@ fn registry_entry(
     fields: &[NamedField<'_>],
     timestamps: bool,
     assocs: &[Assoc],
+    polys: &[Poly],
 ) -> TokenStream {
     let static_name = format_ident!("__RORS_RECORD_{}", name);
     let name_text = name.to_string();
@@ -666,6 +831,14 @@ fn registry_entry(
         let (assoc_name, fk) = (&a.name, &a.fk);
         quote! { (#kind, #assoc_name, #target, #fk) }
     });
+    // `belongs_to_poly`: os alvos separados por `|`, e a chave é a coluna `_id`.
+    let polys = polys.iter().map(|p| {
+        let targets: Vec<String> =
+            p.targets.iter().filter_map(|t| t.segments.last().map(|s| s.ident.to_string())).collect();
+        let (assoc_name, target, fk) = (&p.name, targets.join("|"), format!("{}_id", p.name));
+        quote! { ("belongs_to_poly", #assoc_name, #target, #fk) }
+    });
+    let associations = associations.chain(polys);
     quote! {
         #[::rors::__private::linkme::distributed_slice(::rors::__private::RECORDS)]
         #[linkme(crate = ::rors::__private::linkme)]
@@ -689,6 +862,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut timestamps = false;
     let mut soft_delete = false;
     let mut assocs: Vec<Assoc> = Vec::new();
+    let mut polys: Vec<Poly> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("record")) {
         attr.parse_nested_meta(|meta| {
             let key = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
@@ -709,6 +883,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     columns_name = Some(meta.value()?.parse()?);
                     Ok(())
                 }
+                "belongs_to_poly" => {
+                    polys.push(parse_poly(&meta)?);
+                    Ok(())
+                }
                 "belongs_to" | "has_many" | "has_one" | "many_to_many" => {
                     let kind = match key.as_str() {
                         "belongs_to" => AssocKind::BelongsTo,
@@ -723,8 +901,8 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
                         "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
-                         `soft_delete`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)` e \
-                         `many_to_many(...)`"
+                         `soft_delete`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
+                         `many_to_many(...)` e `belongs_to_poly(...)`"
                     ))),
                 },
             }
@@ -850,6 +1028,30 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         descriptors.push(descriptor);
         nav_methods.push(method);
     }
+    let mut poly_items = Vec::new();
+    let mut poly_checks = Vec::new();
+    for (i, poly) in polys.iter().enumerate() {
+        let clash = if polys.iter().take(i).any(|p| p.name == poly.name) || assocs.iter().any(|a| a.name == poly.name) {
+            Some("outra associação")
+        } else if fields.iter().any(|f| f.column == poly.name) {
+            Some("um campo")
+        } else if RESERVED_METHODS.contains(&poly.name.as_str()) {
+            Some("um método gerado ou reservado pelo `#[derive(Record)]`")
+        } else {
+            None
+        };
+        if let Some(what) = clash {
+            return Err(syn::Error::new(
+                poly.name_span,
+                format!("a associação `{}` tem o mesmo nome que {what}", poly.name),
+            ));
+        }
+        let PolyItems { descriptor, items, method, check } = expand_poly(poly, name, vis, &fields)?;
+        descriptors.push(descriptor);
+        nav_methods.push(method);
+        poly_items.push(items);
+        poly_checks.push(check);
+    }
     let field_idents: Vec<&Ident> = fields.iter().map(|f| f.ident).collect();
     let field_tys: Vec<&Type> = fields.iter().map(|f| f.ty).collect();
     let keys = fields.iter().map(|f| {
@@ -865,10 +1067,12 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    let registry = registry_entry(name, &table, &fields, timestamps, &assocs);
+    let registry = registry_entry(name, &table, &fields, timestamps, &assocs, &polys);
 
     Ok(quote! {
         #registry
+
+        #(#poly_items)*
 
         #[doc = #doc_alias]
         #vis type #alias = ::rors::record::Id<#name>;
@@ -901,6 +1105,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #id_check
                 #timestamp_checks
                 #soft_delete_check
+                #(#poly_checks)*
                 self.id
             }
 
@@ -1310,6 +1515,41 @@ mod tests {
     }
 
     #[test]
+    fn belongs_to_poly_generates_the_enum_descriptor_navigation_and_checks() {
+        let src = "#[record(table = \"comments\", belongs_to_poly(commentable: [Product, crate::Order]))] \
+                   pub struct Comment { id: CommentId, commentable_type: String, commentable_id: i64 }";
+        let out = expand_record(&syn::parse_str(src).unwrap()).unwrap().to_string();
+        assert!(out.contains("pub enum Commentable { # [allow"), "{out}");
+        assert!(out.contains("Product (Product)") && out.contains("Order (crate :: Order)"), "{out}");
+        assert!(out.contains("impl :: rors :: record :: PolyTarget < crate :: Order > for Commentable { }"), "{out}");
+        assert!(out.contains("belongs_to_poly :: < super :: Comment , super :: Commentable > (\"commentable\" , \"commentable_type\" , \"commentable_id\")"), "{out}");
+        assert!(out.contains("pub async fn commentable < 'e >"), "{out}");
+        assert!(
+            out.contains("(\"belongs_to_poly\" , \"commentable\" , \"Product|Order\" , \"commentable_id\")"),
+            "{out}"
+        );
+
+        let err = |src: &str| record_err(src);
+        let e = err(
+            "#[record(table = \"c\", belongs_to_poly(commentable: [P]))] struct C { id: CId, commentable_id: i64 }",
+        );
+        assert!(e.contains("usa o campo `commentable_type: String`"), "{e}");
+        let e = err("#[record(table = \"c\", belongs_to_poly(commentable: []))] struct C { id: CId }");
+        assert!(e.contains("lista de alvos está vazia"), "{e}");
+        let e = err("#[record(table = \"c\", belongs_to_poly(commentable: [P, x::P]))] struct C { id: CId }");
+        assert!(e.contains("aparece duas vezes"), "{e}");
+        let e = err("#[record(table = \"c\", belongs_to_poly(commentable: [super::P]))] struct C { id: CId }");
+        assert!(e.contains("não `super::`"), "{e}");
+        let e = err("#[record(table = \"c\", belongs_to_poly(commentable))] struct C { id: CId }");
+        assert!(e.contains("use `belongs_to_poly(nome: [RecordA, RecordB])`"), "{e}");
+        let e = err(
+            "#[record(table = \"c\", belongs_to_poly(find: [P]))] struct C { id: CId, find_type: String, find_id: i64 }",
+        );
+        assert!(e.contains("mesmo nome que um método gerado"), "{e}");
+        assert_eq!(camel_case("parent_item"), "ParentItem");
+    }
+
+    #[test]
     fn many_to_many_generates_the_descriptor_navigation_and_registry_entry() {
         let src =
             "#[record(table = \"posts\", many_to_many(Tag, join_table = \"post_tags\"))] struct Post { id: PostId }";
@@ -1323,12 +1563,12 @@ mod tests {
 
     #[test]
     fn planned_and_unknown_attributes_are_errors() {
-        assert!(record_err("#[record(table = \"p\", belongs_to_poly(C))] struct P { id: PId }").contains("planejado"));
+        assert!(record_err("#[record(table = \"p\", audited)] struct P { id: PId }").contains("planejado"));
         let e = record_err("#[record(table = \"p\", soft_delete)] struct P { id: PId }");
         assert!(e.contains("exige o campo `deleted_at"), "{e}");
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
             "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `columns = \"...\"`, \
-             `belongs_to(...)`, `has_many(...)`, `has_one(...)` e `many_to_many(...)`"
+             `belongs_to(...)`, `has_many(...)`, `has_one(...)`, `many_to_many(...)` e `belongs_to_poly(...)`"
         ));
         let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");
         assert!(e.contains("não se aplica a campos"), "{e}");

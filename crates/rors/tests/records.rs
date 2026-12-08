@@ -296,6 +296,24 @@ pub struct NewBook {
     pub title: String,
 }
 
+/// Associação polimórfica (ADR 0154): uma nota sobre um autor ou um post.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "notes", belongs_to_poly(subject: [Author, Post]))]
+pub struct Note {
+    pub id: NoteId,
+    pub subject_type: String,
+    pub subject_id: i64,
+    pub body: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Note)]
+pub struct NewNote {
+    pub subject_type: String,
+    pub subject_id: i64,
+    pub body: String,
+}
+
 /// Soft delete numa junção: `readers` ↔ `books` por `loans`.
 #[derive(Record, Debug, Clone, PartialEq)]
 #[record(
@@ -381,6 +399,12 @@ fn schema(m: &mut Migration) {
         t.string("title");
         t.timestamp("deleted_at").nullable();
     });
+    m.create_table("notes", |t| {
+        t.string("subject_type").limit(63);
+        t.big_integer("subject_id");
+        t.string("body");
+    });
+    m.add_index("notes", &["subject_type", "subject_id"]);
     m.create_table("readers", |t| {
         t.string("name");
     });
@@ -820,6 +844,48 @@ async fn many_to_many_links_navigates_filters_and_loads_by_a_join_table() {
         assert!(readers::wishlist.unlink(rui.id, a.id, &db).await.unwrap());
         assert!(!readers::wishlist.unlink(rui.id, a.id, &db).await.unwrap());
         assert_eq!(Reader::query().filter(readers::wishlist.exists()).count(&db).await.unwrap(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn belongs_to_poly_navigates_filters_and_keys_by_the_type_and_id_pair() {
+    both("poly", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let hello = Post::create(NewPost { author_id: ana.id, title: "Olá".into() }, &db).await.unwrap();
+        let note = |(subject_type, subject_id): (String, i64), body: &str| NewNote {
+            subject_type,
+            subject_id,
+            body: body.into(),
+        };
+        let on_ana = Note::create(note(notes::subject.key(&ana), "sobre a Ana"), &db).await.unwrap();
+        let on_post = Note::create(note(notes::subject.key(&hello), "sobre o post"), &db).await.unwrap();
+        assert_eq!((on_ana.subject_type.as_str(), on_ana.subject_id), ("authors", ana.id.get()));
+
+        // Navegação: o enum gerado, com o `match` exaustivo.
+        match on_ana.subject(&db).await.unwrap() {
+            Subject::Author(found) => assert_eq!(found, ana),
+            Subject::Post(other) => panic!("esperava o autor: {other:?}"),
+        }
+        let subject = on_post.subject(&db).await.unwrap();
+        assert!(matches!(&subject, Subject::Post(p) if p.id == hello.id));
+        assert_eq!(subject.key(), ("posts", hello.id.get()));
+
+        // Filtros pelo par e só pelo tipo.
+        assert_eq!(
+            Note::query().filter(notes::subject.is(ana.id)).all(&db).await.unwrap(),
+            std::slice::from_ref(&on_ana)
+        );
+        assert_eq!(
+            Note::query().filter(notes::subject.of_type::<Post>()).all(&db).await.unwrap(),
+            std::slice::from_ref(&on_post)
+        );
+
+        // Tipo que não é de nenhum alvo, ou alvo que sumiu: 404.
+        let stray = Note::create(note(("planetas".into(), 1), "?"), &db).await.unwrap();
+        assert!(matches!(stray.subject(&db).await, Err(DbError::NotFound { id: Some(1), .. })));
+        let gone = Note::create(note(("authors".into(), 9_999), "?"), &db).await.unwrap();
+        assert!(matches!(gone.subject(&db).await, Err(DbError::NotFound { .. })));
     })
     .await;
 }

@@ -28,6 +28,7 @@ use crate::record::exec::{Conn, Executor};
 use crate::record::query::{Expr, Link, Order, Paginated, QueryOf, TypedColumn, fetch_links, write_link};
 use crate::record::value::{FieldType, Param};
 use crate::record::{Id, MAX_PAGE_SIZE, Record, ops};
+use rors_core::ErrorClass;
 
 mod sealed {
     pub trait Sealed {}
@@ -419,6 +420,74 @@ impl<R: Record, T: Record> ManyToMany<R, T> {
     /// `RORS-DB-003` em falha do banco.
     pub async fn unlink<'e>(self, from: Id<R>, to: Id<T>, exec: impl Executor<'e>) -> Result<bool, DbError> {
         write_link(exec, Link::Delete, self.columns(), (from.get(), to.get())).await
+    }
+}
+
+/// Marca os Records que uma associação polimórfica aceita: o `belongs_to_poly` gera
+/// `impl PolyTarget<Product> for Commentable {}` para cada alvo (ADR 0154). É o que impede,
+/// na compilação, filtrar por um Record que não é alvo da associação.
+pub trait PolyTarget<T> {}
+
+/// `belongs_to_poly(commentable: [Product, Order])`: este Record (`R`) aponta para um dos
+/// alvos do enum `E` pelo par `commentable_type` (a tabela do alvo) e `commentable_id`.
+pub struct BelongsToPoly<R, E> {
+    name: &'static str,
+    /// Coluna com a tabela do alvo.
+    type_fk: &'static str,
+    /// Coluna com o `id` do alvo.
+    fk: &'static str,
+    _types: Types<(R, E)>,
+}
+
+descriptor_common!(BelongsToPoly<R, E>);
+
+impl<R, E> BelongsToPoly<R, E> {
+    /// Coluna com a tabela do alvo (`commentable_type`).
+    pub const fn type_column(self) -> &'static str {
+        self.type_fk
+    }
+}
+
+impl<R: Record, E> BelongsToPoly<R, E> {
+    /// Records que apontam para o alvo `id`: `comments::commentable.is(product.id)` gera
+    /// `"commentable_type" = 'products' AND "commentable_id" = ?`.
+    pub fn is<T: Record>(self, id: Id<T>) -> Expr<R>
+    where
+        E: PolyTarget<T>,
+    {
+        self.of_type::<T>().and(Expr::key_eq(self.fk, Param::I64(id.get())))
+    }
+
+    /// Records que apontam para qualquer linha do Record `T`.
+    pub fn of_type<T: Record>(self) -> Expr<R>
+    where
+        E: PolyTarget<T>,
+    {
+        Expr::key_eq(self.type_fk, Param::Text(T::TABLE.to_owned()))
+    }
+
+    /// Os valores das duas colunas para apontar para `target`, para o changeset:
+    /// `let (commentable_type, commentable_id) = comments::commentable.key(&product);`.
+    pub fn key<T: Record>(self, target: &T) -> (String, i64)
+    where
+        E: PolyTarget<T>,
+    {
+        (T::TABLE.to_owned(), target.id().get())
+    }
+}
+
+/// Descritor de `belongs_to_poly`, para o código gerado (nomes já validados na compilação).
+pub const fn belongs_to_poly<R, E>(name: &'static str, type_fk: &'static str, fk: &'static str) -> BelongsToPoly<R, E> {
+    BelongsToPoly { name, type_fk, fk, _types: PhantomData }
+}
+
+/// Navegação de `belongs_to_poly` com um tipo que não é de nenhum alvo: o alvo não existe para
+/// o app (`RORS-DB-012`, `404`), como um `belongs_to` cuja linha sumiu.
+pub fn poly_unknown(name: &'static str, id: i64) -> DbError {
+    DbError::NotFound {
+        table: name,
+        id: Some(id),
+        class: ErrorClass::not_found("RORS-DB-012", "Registro não encontrado."),
     }
 }
 

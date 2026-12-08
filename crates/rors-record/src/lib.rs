@@ -50,12 +50,12 @@ pub use migration::{
     Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, StepFuture, TableBuilder,
 };
 pub use record::{
-    Aggregate, Assign, Batches, BelongsTo, Changeset, Columns, CursorKey, CursorPage, Date, DbEnum, Executor, Expr,
-    FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, JoinLoad, JoinQuery,
-    JoinWithQuery, LimitPer, Load, MAX_PAGE_SIZE, ManyToMany, Nest, Numeric, Operand, Order, Ordered, Over, Paginated,
-    ParseError, Projection, QueryOf, Ranking, Record, References, Selected, Sort, Sql, Then, Timestamp, ToParam,
-    TypedColumn, Upsert, Window, With, WithQuery, avg, count, count_distinct, count_star, dense_rank, max, min,
-    order_by, partition_by, rank, row_number, sum,
+    Aggregate, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Columns, CursorKey, CursorPage, Date, DbEnum,
+    Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, JoinLoad,
+    JoinQuery, JoinWithQuery, LimitPer, Load, MAX_PAGE_SIZE, ManyToMany, Nest, Numeric, Operand, Order, Ordered, Over,
+    Paginated, ParseError, PolyTarget, Projection, QueryOf, Ranking, Record, References, Selected, Sort, Sql, Then,
+    Timestamp, ToParam, TypedColumn, Upsert, Window, With, WithQuery, avg, count, count_distinct, count_star,
+    dense_rank, max, min, order_by, partition_by, rank, row_number, sum,
 };
 #[doc(hidden)]
 pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};
