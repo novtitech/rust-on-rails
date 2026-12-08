@@ -195,6 +195,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0149-cors-expose-headers",
     "decisoes/0150-many-to-many",
     "decisoes/0151-rate-limit-por-token",
+    "decisoes/0152-logs-tail",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

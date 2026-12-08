@@ -250,6 +250,7 @@ O painel só existe em `development` e `test`. Em outro ambiente não há rota n
 | `/_rors/mail` | Os 50 e-mails capturados mais recentes (`mailer.delivery` = `file` ou `memory`), inclusive os enviados por um worker em outro processo; `?id=<id>` mostra um deles, com o texto e o HTML num `<iframe sandbox>`. A seção "Previews" lista as funções `#[mail_preview]`, e `?preview=<nome>` renderiza uma sem enviar nada ([ADR 0145](decisoes/0145-previews-de-email.md)); preview que falha responde `500` com o erro |
 | `/_rors/mail/html?id=<id>` ou `?preview=<nome>` | O HTML do e-mail, com CSP própria: nenhum script, nenhum formulário, origem opaca |
 | `/_rors/api/mail` | Os mesmos e-mails em JSON, com os corpos, e os `previews` (nome, arquivo e linha); `enabled: false` sem `.mailer()` |
+| `/_rors/api/logs` | As 500 linhas de log mais recentes, da mais nova à mais antiga (instante em ms, nível, alvo, mensagem e campos), já filtradas por `log.level`, guardadas desde o boot do app ([ADR 0152](decisoes/0152-logs-tail.md)) |
 
 ```toml
 [panel]
