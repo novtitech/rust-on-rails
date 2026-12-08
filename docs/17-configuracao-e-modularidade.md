@@ -234,6 +234,8 @@ O desenvolvedor tem a palavra final, inclusive sobre segurança. A regra é: **p
 
 Nenhuma proteção é removida sem que exista uma linha de texto, em um arquivo versionado, explicando por quê.
 
+> **Estado (`[verify] skip`):** lida só do `rors.toml`. Cada etapa listada sai do `rors verify` como `skipped`, com o motivo "desligada em `[verify] skip` no rors.toml", no terminal e no `--json`, e o `rors ai report` mostra quais estão desligadas (`verify_skip` no JSON). Valem os nomes das etapas (`fmt`, `clippy`, `test`, `config`, `authz`, `boundaries`, `migrations`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`); `diff_coverage` ainda não existe. A etapa `protected` não pode ser pulada, porque é ela que exige a aprovação humana; pedir isso, ou um nome desconhecido, gera o aviso `RORS-CFG-002` no topo do relatório (`warnings`) e não desliga nada.
+
 > **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** fora de `development` e `test`, `security.csrf.enabled = false`, `security.headers.enabled = false`, `security.headers.csp = ""` e `security.rate_limit.enabled = false` impedem o boot (`RORS-SEC-003`), a menos que o motivo esteja em `[security.allow_insecure]` (`csrf`, `headers`, `csp` ou `rate_limit`). O motivo precisa estar num arquivo versionado: um que venha de variável de ambiente é ignorado, com aviso. Um ambiente que o framework não reconhece, como `staging` ou `prod`, segue as regras de produção. Com o motivo, a aplicação sobe e registra um aviso. As isenções de CSRF por path usam `[[security.csrf.skip]]` com `reason` obrigatório (`RORS-SEC-004`). O aviso no build, o log de auditoria e a aprovação por zonas protegidas são planejados.
 
 ## 17.7 Feature flags da aplicação (runtime)

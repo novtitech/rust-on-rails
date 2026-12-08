@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `[verify] skip` no `rors.toml`: etapas do `rors verify` desligadas saem como `skipped` com o motivo e aparecem no `rors ai report`; a `protected` não pode ser pulada, e nomes inválidos geram `RORS-CFG-002`.
 - Etapa `quality` do `rors verify` e `ai.quality.require_tests_for` no `rors.toml` (padrão `["command", "policy", "domain"]`): aviso `RORS-AI-020` quando uma fatia muda uma action de comando, uma policy ou o domínio sem teste dela no diff ([ADR 0135](docs/decisoes/0135-testes-exigidos-por-tipo-de-mudanca.md)).
 - `rors fix [--only fmt|clippy] [--json]` e a ferramenta MCP `fix` (perfil `develop`): `cargo fmt` e as sugestões `MachineApplicable` do clippy, com a lista dos `.rs` alterados e, no MCP, os que estão em zona protegida ([ADR 0134](docs/decisoes/0134-rors-fix.md)).
 - Skill oficial `rors-auth-policy` (policies com `Decision`, `authorize!` antes de qualquer efeito, dono do registro, `rors check authz` e testes da matriz de acesso), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
