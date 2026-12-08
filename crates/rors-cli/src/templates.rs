@@ -395,6 +395,7 @@ Siga a skill da tarefa antes de começar:
 | Job em segundo plano ou agendado | `rors-job` |
 | Texto que o usuário lê (traduções) | `rors-i18n` |
 | Página React (preset `fullstack`) | `rors-page` |
+| Lentidão ou consultas demais | `rors-performance` |
 | Bug ou teste falhando | `rors-debug` (teste já existente: `rors-fix-test`) |
 | Antes do PR | `rors-review` e `rors-security-review` |
 
