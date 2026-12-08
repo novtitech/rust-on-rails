@@ -80,6 +80,38 @@ const BASE: [MigrationDef; 3] = [
 struct TestDb {
     db: Db,
     _guard: Option<tempfile::TempDir>,
+    _schema: Option<DropSchema>,
+}
+
+/// Apaga o schema de teste ao sair, também quando o teste entra em pânico. Roda numa thread com
+/// runtime próprio (o `Drop` não pode esperar), e sem isso cada execução deixava um schema no
+/// banco de testes até esgotar a memória compartilhada do PostgreSQL.
+struct DropSchema {
+    base: String,
+    schema: String,
+}
+
+impl Drop for DropSchema {
+    fn drop(&mut self) {
+        let (base, schema) = (self.base.clone(), self.schema.clone());
+        let dropped = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            rt.block_on(async {
+                let section = DatabaseSection { url: base, ..Default::default() };
+                let admin = Db::connect_lazy(&section, Path::new(".")).ok()?;
+                // Um lock preso (transação esquecida por um teste) não pode travar a saída.
+                let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                let done = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(admin.as_postgres()?).await.ok();
+                admin.close().await;
+                done
+            })
+        })
+        .join();
+        // Falhar ao apagar não pode derrubar o teste (nem um pânico em andamento): só avisa.
+        if !matches!(dropped, Ok(Some(_))) {
+            eprintln!("aviso: o schema de teste `{}` não foi apagado", self.schema);
+        }
+    }
 }
 
 async fn sqlite() -> TestDb {
@@ -87,7 +119,7 @@ async fn sqlite() -> TestDb {
     // URL relativa: testa também a resolução a partir da raiz do projeto e a criação do diretório.
     let section = DatabaseSection { url: "sqlite://db/test.sqlite3".into(), ..Default::default() };
     let db = Db::connect_lazy(&section, dir.path()).unwrap();
-    TestDb { db, _guard: Some(dir) }
+    TestDb { db, _guard: Some(dir), _schema: None }
 }
 
 /// Banco PostgreSQL num schema novo, ou `None` se `RORS_TEST_POSTGRES_URL` não estiver definida.
@@ -110,7 +142,7 @@ async fn postgres(scenario: &str) -> Option<TestDb> {
     let separator = if base.contains('?') { '&' } else { '?' };
     let url = format!("{base}{separator}options=-c%20search_path%3D{schema}");
     let db = Db::connect_lazy(&DatabaseSection { url, ..Default::default() }, Path::new(".")).unwrap();
-    Some(TestDb { db, _guard: None })
+    Some(TestDb { db, _guard: None, _schema: Some(DropSchema { base, schema }) })
 }
 
 /// Executa o cenário no SQLite e, se configurado, no PostgreSQL.
@@ -122,7 +154,11 @@ where
     let lite = sqlite().await;
     scenario(lite.db.clone()).await;
     match postgres(name).await {
-        Some(pg) => scenario(pg.db.clone()).await,
+        Some(pg) => {
+            scenario(pg.db.clone()).await;
+            // Conexões devolvidas e transações desfeitas antes de o `DropSchema` apagar o schema.
+            pg.db.close().await;
+        }
         None => eprintln!("PostgreSQL pulado em `{name}`: defina RORS_TEST_POSTGRES_URL para rodar"),
     }
 }

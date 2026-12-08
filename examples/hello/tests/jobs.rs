@@ -21,12 +21,61 @@ use rors::testing::TestApp;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-async fn app() -> TestApp {
-    migrated(TestApp::new(on_postgres(hello::app()).await.unwrap_or_else(hello::app))).await
+async fn app() -> PgApp {
+    let (builder, schema) = on_postgres(hello::app()).await.unzip();
+    PgApp { app: migrated(TestApp::new(builder.unwrap_or_else(hello::app))).await, _schema: schema }
+}
+
+/// Apaga o schema de teste ao sair, também quando o teste entra em pânico. Roda numa thread com
+/// runtime próprio (o `Drop` não pode esperar), e sem isso cada execução deixava um schema no
+/// banco de testes até esgotar a memória compartilhada do PostgreSQL.
+struct DropSchema {
+    base: String,
+    schema: String,
+}
+
+impl Drop for DropSchema {
+    fn drop(&mut self) {
+        let (base, schema) = (self.base.clone(), self.schema.clone());
+        let dropped = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            rt.block_on(async {
+                let section = rors::config::DatabaseSection { url: base, ..Default::default() };
+                let admin = rors::record::Db::connect_lazy(&section, std::path::Path::new(".")).ok()?;
+                // Um lock preso (conexão do app ainda aberta) não pode travar a saída.
+                let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                let done = rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(sql))
+                    .execute(admin.as_postgres()?)
+                    .await
+                    .ok();
+                admin.close().await;
+                done
+            })
+        })
+        .join();
+        // Falhar ao apagar não pode derrubar o teste (nem um pânico em andamento): só avisa.
+        if !matches!(dropped, Ok(Some(_))) {
+            eprintln!("aviso: o schema de teste `{}` não foi apagado", self.schema);
+        }
+    }
+}
+
+/// O app de teste e, no PostgreSQL, o schema que ele usa (apagado depois do app).
+struct PgApp {
+    app: TestApp,
+    _schema: Option<DropSchema>,
+}
+
+impl std::ops::Deref for PgApp {
+    type Target = TestApp;
+
+    fn deref(&self) -> &TestApp {
+        &self.app
+    }
 }
 
 /// Com `RORS_TEST_POSTGRES_URL`, aponta a aplicação para um schema novo no PostgreSQL.
-async fn on_postgres(builder: rors::AppBuilder) -> Option<rors::AppBuilder> {
+async fn on_postgres(builder: rors::AppBuilder) -> Option<(rors::AppBuilder, DropSchema)> {
     let base = std::env::var("RORS_TEST_POSTGRES_URL").ok().filter(|u| !u.is_empty())?;
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -40,13 +89,15 @@ async fn on_postgres(builder: rors::AppBuilder) -> Option<rors::AppBuilder> {
         .unwrap();
     admin.close().await;
     let separator = if base.contains('?') { '&' } else { '?' };
-    Some(builder.set("database.url", format!("{base}{separator}options=-c%20search_path%3D{schema}")))
+    let builder = builder.set("database.url", format!("{base}{separator}options=-c%20search_path%3D{schema}"));
+    Some((builder, DropSchema { base, schema }))
 }
 
 /// O app com `jobs.timeout` curto, para os testes de prazo estourado.
-async fn app_with_short_timeout() -> TestApp {
+async fn app_with_short_timeout() -> PgApp {
     let builder = || hello::app().set("jobs.timeout", "300ms");
-    migrated(TestApp::new(on_postgres(builder()).await.unwrap_or_else(builder))).await
+    let (pg, schema) = on_postgres(builder()).await.unzip();
+    PgApp { app: migrated(TestApp::new(pg.unwrap_or_else(builder))).await, _schema: schema }
 }
 
 async fn migrated(app: TestApp) -> TestApp {
@@ -252,12 +303,9 @@ async fn a_blocking_job_keeps_its_lock_until_it_really_stops() {
 
 #[tokio::test]
 async fn shutdown_interrupts_long_jobs_and_returns_them_to_the_queue() {
+    let (builder, _schema) = on_postgres(hello::app()).await.unzip();
     let app = migrated(TestApp::new(
-        on_postgres(hello::app())
-            .await
-            .unwrap_or_else(hello::app)
-            .set("jobs.timeout", "50s")
-            .set("jobs.shutdown_timeout", "100ms"),
+        builder.unwrap_or_else(hello::app).set("jobs.timeout", "50s").set("jobs.shutdown_timeout", "100ms"),
     ))
     .await;
     let id = enqueue(&app, "demorar").await;
@@ -301,7 +349,8 @@ async fn competing_workers_run_each_job_once_until_shutdown() {
     // concorrentes falham na hora com "database table is locked" em vez de esperar a vez.
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("worker.sqlite3").display());
-    let builder = on_postgres(hello::app()).await.unwrap_or_else(|| hello::app().set("database.url", url));
+    let (builder, _schema) = on_postgres(hello::app()).await.unzip();
+    let builder = builder.unwrap_or_else(|| hello::app().set("database.url", url));
     // Prazo bem acima do tempo de abrir as conexões: um job que estoura o prazo depois de
     // gravar roda de novo (entrega "pelo menos uma vez") e duplicaria a contagem.
     let builder = builder.set("jobs.timeout", "30s");
@@ -485,7 +534,8 @@ async fn concurrent_enqueues_of_a_unique_job_create_one_row() {
     // em vez de esperar, com ou sem unicidade.
     let dir = tempfile::tempdir().unwrap();
     let file = format!("sqlite://{}", dir.path().join("jobs.sqlite3").display());
-    let builder = match on_postgres(hello::app()).await {
+    let (builder, _schema) = on_postgres(hello::app()).await.unzip();
+    let builder = match builder {
         Some(builder) => builder,
         None => hello::app().set("database.url", file),
     };
@@ -543,7 +593,8 @@ async fn competing_schedulers_enqueue_each_slot_once() {
     // num arquivo, pelo mesmo motivo de `concurrent_enqueues_of_a_unique_job_create_one_row`
     let dir = tempfile::tempdir().unwrap();
     let file = format!("sqlite://{}", dir.path().join("jobs.sqlite3").display());
-    let builder = match on_postgres(hello::app()).await {
+    let (builder, _schema) = on_postgres(hello::app()).await.unzip();
+    let builder = match builder {
         Some(builder) => builder,
         None => hello::app().set("database.url", file),
     };

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 mod support;
 
 /// A aplicação num schema novo do PostgreSQL, ou `None` sem `RORS_TEST_POSTGRES_URL`.
-async fn postgres_app() -> Option<TestApp> {
+async fn postgres_app() -> Option<PgApp> {
     let base = std::env::var("RORS_TEST_POSTGRES_URL").ok().filter(|u| !u.is_empty())?;
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -32,7 +32,55 @@ async fn postgres_app() -> Option<TestApp> {
     let app = TestApp::new(builder);
     let migrations = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração do banco");
     migrations.migrate().await.expect("as migrations aplicam");
-    Some(app)
+    Some(PgApp { app, _schema: Some(DropSchema { base, schema }) })
+}
+
+/// Apaga o schema de teste ao sair, também quando o teste entra em pânico. Roda numa thread com
+/// runtime próprio (o `Drop` não pode esperar), e sem isso cada execução deixava um schema no
+/// banco de testes até esgotar a memória compartilhada do PostgreSQL.
+struct DropSchema {
+    base: String,
+    schema: String,
+}
+
+impl Drop for DropSchema {
+    fn drop(&mut self) {
+        let (base, schema) = (self.base.clone(), self.schema.clone());
+        let dropped = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            rt.block_on(async {
+                let section = rors::config::DatabaseSection { url: base, ..Default::default() };
+                let admin = rors::record::Db::connect_lazy(&section, std::path::Path::new(".")).ok()?;
+                // Um lock preso (conexão do app ainda aberta) não pode travar a saída.
+                let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                let done = rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(sql))
+                    .execute(admin.as_postgres()?)
+                    .await
+                    .ok();
+                admin.close().await;
+                done
+            })
+        })
+        .join();
+        // Falhar ao apagar não pode derrubar o teste (nem um pânico em andamento): só avisa.
+        if !matches!(dropped, Ok(Some(_))) {
+            eprintln!("aviso: o schema de teste `{}` não foi apagado", self.schema);
+        }
+    }
+}
+
+/// O app de teste e, no PostgreSQL, o schema que ele usa (apagado depois do app).
+struct PgApp {
+    app: TestApp,
+    _schema: Option<DropSchema>,
+}
+
+impl std::ops::Deref for PgApp {
+    type Target = TestApp;
+
+    fn deref(&self) -> &TestApp {
+        &self.app
+    }
 }
 
 async fn product(admin: &TestClient<'_>, slug: &str, stock: i32) -> i64 {
