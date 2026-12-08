@@ -35,9 +35,19 @@ struct RustField {
     not_blank: bool,
 }
 
+/// Aviso da CLI a cada `generate api` de um Record com dono (ADR 0071).
+pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e ver, \
+     alterar ou apagar o de outro usuário dá `403`; autenticação por token, OpenAPI e paginação por cursor são planejados";
+
 /// `generate api`: `api/<versão>/<tabela>.rs` com o Resource e as cinco actions, a policy da
 /// fatia (reaproveitada se já existir) e `tests/api_<versão>_<tabela>.rs`.
+#[cfg(test)]
 pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
+    api_with_warning(root, opts).map(|(plan, _)| plan)
+}
+
+/// [`api`] e o aviso que a CLI mostra: [`WARNING`] ou, com dono, [`OWNER_WARNING`].
+pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, &'static str)> {
     require_database(root)?;
     check_version(opts.version)?;
     super::fields::check_record_name(opts.record)?;
@@ -65,17 +75,16 @@ pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
         )
     })?;
     let body_fields = form_fields.iter().map(to_field).collect::<Result<Vec<_>>>()?;
-    let imports = resource_imports(root, &names, &record_fields)?;
 
     let mut plan = Plan::default();
     let access = access(&plan, root, &names)?;
-    if access == Access::Owned {
-        bail!(
-            "`{}` tem dono (`scaffold --owner`): a API com dono ainda não é gerada (ADR 0071). Escreva as actions à \
-             mão a partir das do scaffold, com o dono vindo da sessão",
-            names.record
-        );
-    }
+    let owned = match access {
+        Access::Owned => Some(owned_api(root, &names, &body_fields)?),
+        _ => None,
+    };
+    // Com dono, as actions gravam pelo `<Record>Input` de `actions.rs`, que monta o `<Record>Form`.
+    let form_import = if owned.is_some() { FormImport::Skip } else { FormImport::Use };
+    let imports = resource_imports(root, &names, &record_fields, form_import)?;
     let dir = format!("src/features/{slice}/api");
     add_module(
         &mut plan,
@@ -86,14 +95,25 @@ pub fn api(root: &Path, opts: &ApiOpts<'_>) -> Result<Plan> {
     )?;
     let version_doc = format!("//! Versão `{}` da API.\n", opts.version);
     add_module(&mut plan, root, &format!("{dir}/{}/mod.rs", opts.version), &version_doc, &names.table)?;
-    let code = module(&names, opts.version, &record_fields, &imports, &slice, access);
+    let code = module(
+        &names,
+        opts.version,
+        &record_fields,
+        &imports,
+        &slice,
+        owned.as_ref().map_or(Writes::Policy(access), |o| Writes::Owned(&o.refs)),
+    );
     plan.create(root, &format!("{dir}/{}/{}.rs", opts.version, names.table), code)?;
     declare_modules(&mut plan, root, &slice, &["mod api;"])?;
     plan_policy(&mut plan, root, &names, ExistingPolicy::Reuse, access)?;
 
     let test_rel = format!("tests/api_{}_{}.rs", opts.version, names.table);
-    plan.create(root, &test_rel, test(&names, opts, &body_fields, &form_fields, access))?;
-    Ok(plan)
+    let test_code = match &owned {
+        Some(o) => super::owned::api_test(&names, opts.version, &o.fields, &o.refs, opts.crate_name),
+        None => test(&names, opts, &body_fields, &form_fields, access),
+    };
+    plan.create(root, &test_rel, test_code)?;
+    Ok((plan, if owned.is_some() { OWNER_WARNING } else { WARNING }))
 }
 
 /// `v1`, `v2`… até `v999`, sem zero à esquerda: vira parte do caminho e do nome do módulo.
@@ -107,6 +127,61 @@ fn check_version(version: &str) -> Result<()> {
         bail!("versão `{version}` inválida: use `v1`, `v2`… (a letra `v` e um número sem zero à esquerda)");
     }
     Ok(())
+}
+
+/// Se o módulo da API usa o `<Record>Form`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormImport {
+    Use,
+    Skip,
+}
+
+/// Quem pode escrever pela API.
+#[derive(Clone, Copy)]
+enum Writes<'a> {
+    /// A policy da fatia, sem dono: leituras públicas.
+    Policy(Access),
+    /// Cada registro tem dono (ADR 0071): tudo exige login, e só o dono lê e altera.
+    Owned(&'a [super::owned::Reference]),
+}
+
+const PUBLIC_READS: &str = "Atenção: as leituras são públicas. As escritas chamam `authorize!` com a policy";
+const OWNED_READS: &str = "Cada registro tem dono: tudo exige login, a lista só traz os do usuário e o resto \
+     chama `authorize!` com a policy";
+
+/// O que a API com dono (ADR 0071) precisa saber do Record.
+struct OwnedApi {
+    /// Os campos do corpo, sem o dono.
+    fields: Vec<Field>,
+    refs: Vec<super::owned::Reference>,
+}
+
+/// Confere que o Record foi gerado por `scaffold --owner`: o dono no changeset e o
+/// `<Record>Input` (o corpo sem o dono) em `actions.rs`, que a API reaproveita.
+fn owned_api(root: &Path, names: &Names, body_fields: &[Field]) -> Result<OwnedApi> {
+    let owner = super::owned::OWNER_FIELD;
+    if !body_fields.iter().any(|f| f.name == owner && matches!(f.kind, Kind::References { .. }) && !f.nullable) {
+        bail!(
+            "a policy `{}` recebe o `{}`, mas o changeset `{}Form` não tem o dono `{owner}_id`: a API com dono só \
+             é gerada para Records de `rors generate scaffold --owner`",
+            policy_fn(names),
+            names.record,
+            names.record
+        );
+    }
+    let actions_rel = format!("src/features/{}/actions.rs", names.slice);
+    let actions = fs::read_to_string(root.join(&actions_rel)).unwrap_or_default();
+    if !actions.contains(&format!("pub struct {}Input", names.record)) {
+        bail!(
+            "`{}` tem dono, mas {actions_rel} não tem o `{}Input` (o corpo sem o dono) que a API reaproveita; \
+             gere o Record com `rors generate scaffold --owner`",
+            names.record,
+            names.record
+        );
+    }
+    let fields: Vec<Field> = body_fields.iter().filter(|f| f.name != owner).cloned().collect();
+    let refs = super::owned::references(root, names, &fields)?;
+    Ok(OwnedApi { fields, refs })
 }
 
 /// Cria o `mod.rs` com `mod <filho>;` ou acrescenta a linha ao existente.
@@ -186,14 +261,17 @@ fn to_field(field: &RustField) -> Result<Field> {
 }
 
 /// `use` do Resource: `Date` e os `<Outro>Id` de outras fatias (`pub use` no `mod.rs` delas).
-fn resource_imports(root: &Path, names: &Names, fields: &[RustField]) -> Result<Vec<String>> {
+fn resource_imports(root: &Path, names: &Names, fields: &[RustField], form: FormImport) -> Result<Vec<String>> {
     let mut imports = Vec::new();
     let types = |f: &RustField| f.ty.trim_start_matches("Option<").trim_end_matches('>').to_owned();
     if fields.iter().any(|f| types(f) == "Date") {
         imports.push("use rors::record::Date;".to_owned());
     }
     let own = format!("{}Id", names.record);
-    let mut local = vec![names.record.clone(), format!("{}Form", names.record), own.clone(), names.table.clone()];
+    let mut local = vec![names.record.clone(), own.clone(), names.table.clone()];
+    if form == FormImport::Use {
+        local.push(format!("{}Form", names.record));
+    }
     for field in fields {
         let ty = types(field);
         let Some(target) = ty.strip_suffix("Id") else { continue };
@@ -235,15 +313,23 @@ fn module(
     fields: &[RustField],
     imports: &[String],
     slice: &str,
-    access: Access,
+    writes: Writes<'_>,
 ) -> String {
-    let Names { record, var, table, path, .. } = names;
+    let Names { record, var, .. } = names;
     let resource = resource_name(names, version);
     let policy = policy_fn(names);
-    let guard = access.guard(&policy);
-    let session = access.session_param();
     let mut imports = imports.to_vec();
-    imports.extend(access.action_imports());
+    let (actions, note) = match writes {
+        Writes::Policy(access) => {
+            imports.extend(access.action_imports());
+            (policy_actions(names, version, &resource, access), PUBLIC_READS)
+        }
+        Writes::Owned(refs) => {
+            imports.extend(super::owned::api_imports(names, refs));
+            (super::owned::api_actions(names, version, &resource, refs), OWNED_READS)
+        }
+    };
+    let path = &names.path;
     let struct_fields: String = fields.iter().map(|f| format!("    pub {}: {},\n", f.name, f.ty)).collect();
     let moves: String = fields.iter().map(|f| format!("            {0}: {var}.{0},\n", f.name)).collect();
     let (external, internal): (Vec<&String>, Vec<&String>) =
@@ -253,7 +339,7 @@ fn module(
     format!(
         r#"//! API JSON `/api/{version}/{path}` de `{record}` (gerada por `rors generate api {record}`).
 //!
-//! Atenção: as leituras são públicas. As escritas chamam `authorize!` com a policy `{policy}` de
+//! {note} `{policy}` de
 //! `src/features/{slice}/policies.rs`, a mesma das páginas, se houver.
 
 use rors::prelude::*;
@@ -281,7 +367,17 @@ pub struct ListParams {{
     pub page: Option<u32>,
     pub per_page: Option<u32>,
 }}
+{actions}"#
+    )
+}
 
+/// As cinco actions de quem escreve pela policy da fatia, com leituras públicas.
+fn policy_actions(names: &Names, version: &str, resource: &str, access: Access) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let guard = access.guard(&policy_fn(names));
+    let session = access.session_param();
+    format!(
+        r#"
 #[action(GET "/api/{version}/{path}", name = "api.{version}.{table}.index")]
 pub async fn list_{table}_{version}(ctx: Ctx, Query(params): Query<ListParams>) -> Result<Json<Paginated<{resource}>>> {{
     let page = {record}::query()

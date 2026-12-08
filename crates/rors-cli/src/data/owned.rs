@@ -487,11 +487,20 @@ async fn a_{var}_cannot_point_to_a_{target_var}_of_another_user() {{
             ));
         }
     }
+    out.push_str(&blank_test(&format!("/{path}"), fields, refs, setup.as_deref()));
+    out
+}
+
+/// O teste do texto obrigatório em branco (`422` com o erro no campo), em `base`.
+fn blank_test(base: &str, fields: &[Field], refs: &[Reference], setup: Option<&str>) -> String {
+    let required: Vec<&Reference> = refs.iter().filter(|r| !r.nullable).collect();
+    let ana_id = if required.iter().any(|r| r.factory == Some(Factory::WithOwner)) { "ana_id" } else { "_" };
+    let mut out = String::new();
     if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
         let name = &field.name;
         // Com um alvo com dono, a action o carrega antes de gravar: o corpo precisa de alvos reais.
-        let body_setup = match (&setup, required.iter().any(|r| r.owned)) {
-            (Some(setup), true) => Some(setup.clone()),
+        let body_setup = match (setup, required.iter().any(|r| r.owned)) {
+            (Some(setup), true) => Some(setup.to_owned()),
             (None, true) => None,
             (_, false) => Some("\n    let mut body = valid();".to_owned()),
         };
@@ -503,7 +512,7 @@ async fn blank_{name}_is_a_422_with_the_field_error() {{
     let app = app().await;
     let (ana, {ana_id}) = signed_in(&app, "ana@example.com").await;{body_setup}
     body["{name}"] = json!(" ");
-    let res = ana.post_json("/{path}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let res = ana.post_json("{base}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"));
     let body: Value = res.json();
     assert!(body["errors"]["{name}"].is_array(), "{{body}}");
@@ -512,5 +521,206 @@ async fn blank_{name}_is_a_422_with_the_field_error() {{
             ));
         }
     }
+    out
+}
+
+/// As cinco actions da API `/api/<versão>/<tabela>` de um Record com dono (ADR 0071): as mesmas
+/// regras do scaffold, com o `<Record>Input` e o `into_form` de `actions.rs`.
+pub(super) fn api_actions(names: &Names, version: &str, resource: &str, refs: &[Reference]) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let policy = policy_fn(names);
+    let checks = reference_checks(refs);
+    let create_attr = if checks.is_empty() { ", skip_authz = \"o dono é o usuário logado\"" } else { "" };
+    format!(
+        r#"
+/// Os `{record}` do usuário logado.
+#[action(GET "/api/{version}/{path}", name = "api.{version}.{table}.index")]
+pub async fn list_{table}_{version}(
+    ctx: Ctx,
+    session: Session,
+    Query(params): Query<ListParams>,
+) -> Result<Json<Paginated<{resource}>>> {{
+    let user = current_user(&ctx, &session).await?;
+    let page = {record}::query()
+        .filter({table}::user_id.eq(user.id))
+        .order({table}::id.asc())
+        .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
+        .await?;
+    Ok(Json(page.map({resource}::from)))
+}}
+
+#[action(GET "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.show")]
+pub async fn show_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<Json<{resource}>> {{
+    let user = current_user(&ctx, &session).await?;
+    let {var} = {record}::find(id, &ctx.db()).await?;
+    authorize!({policy}(&user, &{var}))?;
+    Ok(Json({var}.into()))
+}}
+
+/// Cria um `{record}` do usuário logado: o dono vem da sessão.
+#[action(POST "/api/{version}/{path}", name = "api.{version}.{table}.create"{create_attr})]
+pub async fn create_{var}_{version}(
+    ctx: Ctx,
+    session: Session,
+    body: Body<{record}Input>,
+) -> Result<(StatusCode, Json<{resource}>)> {{
+    let user = current_user(&ctx, &session).await?;
+    let input = body.parse()?;
+    let db = ctx.db();
+{checks}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
+    Ok((StatusCode::CREATED, Json({var}.into())))
+}}
+
+#[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
+pub async fn update_{var}_{version}(
+    ctx: Ctx,
+    session: Session,
+    Path(id): Path<{record}Id>,
+    body: Body<{record}Input>,
+) -> Result<Json<{resource}>> {{
+    let user = current_user(&ctx, &session).await?;
+    let db = ctx.db();
+    let mut {var} = {record}::find(id, &db).await?;
+    authorize!({policy}(&user, &{var}))?;
+    let input = body.parse()?;
+{checks}    let owner = {var}.user_id;
+    {var}.update(input.into_form(owner), &db).await?;
+    Ok(Json({var}.into()))
+}}
+
+#[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
+pub async fn delete_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+    let user = current_user(&ctx, &session).await?;
+    let db = ctx.db();
+    let {var} = {record}::find(id, &db).await?;
+    authorize!({policy}(&user, &{var}))?;
+    {var}.delete(&db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}}
+"#
+    )
+}
+
+/// Os `use` da API com dono, além dos do Resource.
+pub(super) fn api_imports(names: &Names, refs: &[Reference]) -> Vec<String> {
+    let slice = &names.slice;
+    let mut imports = vec![
+        format!("use crate::features::{slice}::actions::{}Input;", names.record),
+        "use crate::features::accounts::current_user;".to_owned(),
+    ];
+    for r in refs.iter().filter(|r| r.owned) {
+        imports.push(format!("use crate::features::{slice}::policies::manage_{};", r.target_var));
+        imports.push(format!("use crate::features::{slice}::records::{};", r.target));
+    }
+    imports
+}
+
+/// O teste HTTP da API com dono.
+pub(super) fn api_test(names: &Names, version: &str, fields: &[Field], refs: &[Reference], crate_name: &str) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let base = format!("/api/{version}/{path}");
+    let body = sample_body(fields);
+    let required: Vec<&Reference> = refs.iter().filter(|r| !r.nullable).collect();
+    let ana_id = if required.iter().any(|r| r.factory == Some(Factory::WithOwner)) { "ana_id" } else { "_" };
+    let setup = reference_setup(refs, crate_name, "ana_id");
+    let record_uses = if setup.as_deref().is_some_and(|s| s.contains(".db()")) {
+        "CtxDbExt as _, DatabaseAdmin"
+    } else {
+        "DatabaseAdmin"
+    };
+    let mut out = format!(
+        r#"//! Contrato HTTP de `{base}`, com dono (gerado por `rors generate api {record} --version {version}`).
+
+use rors::axum::http::StatusCode;
+use rors::record::{{{record_uses}}};
+use rors::testing::{{TestApp, TestClient}};
+use serde_json::{{Value, json}};
+
+/// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
+async fn app() -> TestApp {{
+    let app = TestApp::new({crate_name}::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração do banco");
+    admin.migrate().await.expect("as migrations aplicam");
+    app
+}}
+
+/// Um cliente logado numa conta nova (fictícia) e o id dela.
+async fn signed_in<'a>(app: &'a TestApp, email: &str) -> (TestClient<'a>, i64) {{
+    let client = app.client();
+    let account = json!({{ "email": email, "password": "cavalo correto bateria grampo" }});
+    let user: Value = client.post_json("/registration", &account).await.assert_status(StatusCode::CREATED).json();
+    (client, user["id"].as_i64().expect("id da conta"))
+}}
+
+/// Corpo válido de exemplo (fictício), sem o dono.
+fn valid() -> Value {{
+    {body}
+}}
+
+#[tokio::test]
+async fn the_{version}_api_of_{table}_needs_a_login() {{
+    let app = app().await;
+    app.get("{base}").await.assert_status(StatusCode::UNAUTHORIZED);
+    app.post_json("{base}", &valid()).await.assert_status(StatusCode::UNAUTHORIZED);
+    let (ana, _) = signed_in(&app, "ana@example.com").await;
+    let page: Value = ana.get("{base}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 0);
+    ana.get("{base}/999").await.assert_status(StatusCode::NOT_FOUND);
+}}
+
+#[tokio::test]
+async fn the_{version}_api_takes_the_owner_of_{table}_from_the_session() {{
+    let app = app().await;
+    let (ana, _) = signed_in(&app, "ana@example.com").await;
+    let mut body = valid();
+    body["user_id"] = json!(1);
+    let res = ana.post_json("{base}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-422"));
+}}
+"#
+    );
+    if let Some(setup) = &setup {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn only_the_owner_reads_updates_and_deletes_a_{var}_through_the_{version}_api() {{
+    let app = app().await;
+    let (ana, {ana_id}) = signed_in(&app, "ana@example.com").await;{setup}
+    let created: Value = ana.post_json("{base}", &body).await.assert_status(StatusCode::CREATED).json();
+    let id = created["id"].as_i64().expect("id numérico");
+    let shown: Value = ana.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
+    assert_eq!(shown, created);
+
+    let (bia, _) = signed_in(&app, "bia@example.com").await;
+    let page: Value = bia.get("{base}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 0, "a lista só mostra os do usuário");
+    bia.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
+    bia.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::FORBIDDEN);
+    bia.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
+
+    let patched: Value = ana.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::OK).json();
+    assert_eq!(patched["user_id"], created["user_id"], "a alteração não troca o dono");
+    ana.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    ana.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
+}}
+"#
+        ));
+        for r in required.iter().filter(|r| r.owned) {
+            let Reference { target, target_var, .. } = r;
+            out.push_str(&format!(
+                r#"
+#[tokio::test]
+async fn the_{version}_api_refuses_a_{target_var}_of_another_user() {{
+    let app = app().await;
+    let (_ana, ana_id) = signed_in(&app, "ana@example.com").await;{setup}
+    let (bia, _) = signed_in(&app, "bia@example.com").await;
+    let res = bia.post_json("{base}", &body).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN, "o `{target}` é da Ana: {{}}", res.text());
+}}
+"#
+            ));
+        }
+    }
+    out.push_str(&blank_test(&base, fields, refs, setup.as_deref()));
     out
 }

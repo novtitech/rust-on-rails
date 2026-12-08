@@ -1092,9 +1092,10 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         }
         GenerateCmd::Api { name, version, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let plan = data::api(&root, &data::ApiOpts { record: &name, version: &version, crate_name: &krate })?;
+            let opts = data::ApiOpts { record: &name, version: &version, crate_name: &krate };
+            let (plan, warning) = data::api_with_warning(&root, &opts)?;
             let next = "rors verify (e escreva a policy em policies.rs antes de publicar)";
-            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::API_WARNING]);
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[warning]);
         }
         GenerateCmd::Auth { dry_run, json } => {
             let krate = generate::crate_name(&root)?;

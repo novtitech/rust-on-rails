@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use heck::{ToKebabCase, ToSnakeCase};
 
-pub use api::{ApiOpts, WARNING as API_WARNING, api};
+#[cfg(test)]
+pub use api::api;
+pub use api::{ApiOpts, api_with_warning};
 pub use auth::{AuthPlan, auth};
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,

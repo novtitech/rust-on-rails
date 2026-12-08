@@ -670,8 +670,10 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             }
             let version = args.optional_str("version")?.unwrap_or("v1");
             let krate = generate::crate_name(root)?;
-            warnings.push(data::API_WARNING.to_owned());
-            data::api(root, &data::ApiOpts { record: args.required_str("name")?, version, crate_name: &krate })?
+            let opts = data::ApiOpts { record: args.required_str("name")?, version, crate_name: &krate };
+            let (plan, warning) = data::api_with_warning(root, &opts)?;
+            warnings.push(warning.to_owned());
+            plan
         }
         "model" | "resource" | "scaffold" => {
             let owner = args.bool("owner")?;

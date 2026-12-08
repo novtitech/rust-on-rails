@@ -1571,8 +1571,22 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert!(test.contains("async fn only_the_owner_sees_edits_and_deletes_a_note()"), "{test}");
     assert!(test.contains("async fn the_owner_comes_from_the_session_never_from_the_body()"), "{test}");
 
-    let message = err(api(root, &api_opts("Note", "v1")));
-    assert!(message.contains("a API com dono ainda não é gerada"), "{message}");
+    // A API do Record com dono segue as mesmas regras: login, lista do usuário, policy com o
+    // registro e o dono vindo da sessão (`<Record>Input` de `actions.rs`).
+    let (plan, warning) = api_with_warning(root, &api_opts("Note", "v1")).unwrap();
+    assert_eq!(warning, super::api::OWNER_WARNING);
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/notes/api/v1/notes.rs");
+    assert!(module.contains("use crate::features::notes::actions::NoteInput;"), "{module}");
+    assert!(!module.contains("NoteForm"), "o Form não é usado:\n{module}");
+    assert!(module.contains(".filter(notes::user_id.eq(user.id))"), "{module}");
+    assert_eq!(module.matches("authorize!(manage_note(&user, &note))?;").count(), 3, "{module}");
+    assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
+    assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");
+    assert!(module.contains("Note::create(input.into_form(user.id), &db)"), "{module}");
+    let test = read(root, "tests/api_v1_notes.rs");
+    assert!(test.contains("async fn only_the_owner_reads_updates_and_deletes_a_note_through_the_v1_api()"), "{test}");
+    assert!(test.contains("async fn the_v1_api_takes_the_owner_of_notes_from_the_session()"), "{test}");
 
     // Uma referência a um Record com dono só aceita um registro do próprio usuário (achado da
     // revisão de segurança): a action o carrega e aplica a policy dele antes de gravar.
@@ -1590,4 +1604,11 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     let test = read(root, "tests/comments.rs");
     assert!(test.contains("async fn a_comment_cannot_point_to_a_note_of_another_user()"), "{test}");
     assert!(test.contains("loja::seeds::factories::create_note(1, rors::record::Id::new(ana_id), &db)"), "{test}");
+
+    api(root, &api_opts("Comment", "v1")).unwrap().apply(root, false).unwrap();
+    let module = read(root, "src/features/notes/api/v1/comments.rs");
+    assert_eq!(module.matches(check).count(), 2, "a API também confere a nota:\n{module}");
+    assert!(!module.contains("skip_authz"), "{module}");
+    let test = read(root, "tests/api_v1_comments.rs");
+    assert!(test.contains("async fn the_v1_api_refuses_a_note_of_another_user()"), "{test}");
 }
