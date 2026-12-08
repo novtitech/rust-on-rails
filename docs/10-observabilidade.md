@@ -242,7 +242,7 @@ O painel só existe em `development` e `test`. Em outro ambiente não há rota n
 
 | Caminho | Conteúdo |
 |---------|----------|
-| `/_rors` | Página HTML, sem JavaScript, com as seções abaixo |
+| `/_rors` | Página HTML, sem JavaScript, com as seções abaixo e as 100 linhas de log mais recentes (seção "Logs") |
 | `/_rors/api/requests` | As `panel.max_requests` requisições mais recentes, da mais nova à mais antiga: método, caminho sem a query string, modelo da rota, status, duração, id da requisição e as consultas ao banco (`queries`), agrupadas pelo SQL, com o tempo e a marca de N+1 ([docs/04 §4.7](04-camada-de-dados.md#47-relacionamentos)). Só o SQL com os marcadores, nunca os valores. As do próprio painel não entram |
 | `/_rors/api/routes` | As rotas, no formato do `rors routes --json` |
 | `/_rors/api/jobs` | As filas (`ready`, `scheduled`, `running`, `failed`) e os 20 últimos jobs que falharam; `enabled: false` sem `.jobs()` |

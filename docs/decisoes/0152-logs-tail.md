@@ -11,7 +11,7 @@ O docs/14 §14.5 prevê `logs_tail` entre as ferramentas de runtime do MCP, ao l
 ## Decisão
 
 - **Captura em memória:** o `init_tracing` acrescenta ao subscriber uma camada que guarda as últimas 500 linhas: instante, nível, alvo, mensagem e até 32 campos. Cada texto é cortado em 2.048 caracteres. A camada só passa a guardar quando o painel está ligado no boot (`development` e `test`); fora disso, custa uma leitura atômica por evento. Ela vê só o que passa no filtro de `log.level`, como o terminal.
-- **Painel:** `<panel.path>/api/logs` devolve `{ "max": 500, "logs": [...] }`, da linha mais nova à mais antiga, com as mesmas travas das outras rotas do painel: só conexões diretas do loopback, só `GET`/`HEAD` e `Cache-Control: no-store`.
+- **Painel:** a página mostra as 100 linhas mais recentes na seção "Logs", com tudo escapado. `<panel.path>/api/logs` devolve `{ "max": 500, "logs": [...] }`, da linha mais nova à mais antiga, com as mesmas travas das outras rotas do painel: só conexões diretas do loopback, só `GET`/`HEAD` e `Cache-Control: no-store`.
 - **MCP:** `logs_tail` (perfil `read`, sem rodar código) lê essa rota do app em `rors server`, em `127.0.0.1` e na porta de `server.port`, como o `requests_recent`. Os argumentos são:
   - `limit`: padrão 50, até 200;
   - `level`: devolve daquele nível para cima, então `warn` traz `WARN` e `ERROR`; um nível inválido é recusado;
@@ -28,4 +28,5 @@ O docs/14 §14.5 prevê `logs_tail` entre as ferramentas de runtime do MCP, ao l
 
 - Os logs ficam acessíveis ao agente sem sair do MCP, com os mesmos cuidados do painel: loopback e só em desenvolvimento.
 - Eventos emitidos antes do boot do app, ou num processo sem o painel (o worker separado), não aparecem.
+- A skill `rors-debug` dos projetos gerados passa a indicar o `logs_tail`.
 - `traces_search` continua planejado.
