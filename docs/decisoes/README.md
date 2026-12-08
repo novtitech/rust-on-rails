@@ -127,4 +127,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0122](0122-ferramentas-mcp-desligadas.md) | `[ai.mcp.tools] disable`: ferramentas do `rors mcp` somem da lista e são negadas (`RORS-AI-014`), lidas só do `rors.toml` | Proposta |
 | [0123](0123-skills-desligadas.md) | `[ai.skills] disable`: skills saem do conjunto efetivo e o `rors ai sync` apaga a cópia instalada não editada | Proposta |
 | [0124](0124-orcamento-de-tamanho-de-arquivo.md) | Etapa `budgets` no `rors verify`: aviso `RORS-AI-015` para `.rs` de `src/` acima de `ai.budgets.max_file_lines` (400) | Proposta |
+| [0125](0125-orcamento-de-tamanho-de-funcao.md) | `ai.budgets.max_fn_lines` (60) na etapa `budgets`: aviso `RORS-AI-016` por função longa, testes de fora | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
