@@ -263,6 +263,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Upsert | `Record::upsert(changeset).on_conflict(col ou (a, b)).save(&db)`, com `.update(col ou (a, b))` opcional: `INSERT … ON CONFLICT … DO UPDATE` num só comando, com o changeset validado; `RORS-DB-030` para chave ausente ou fora do changeset ([ADR 0088](decisoes/0088-upsert.md)) |
 | Lotes | `.batches(tamanho)` → `Batches<T>`; `while let Some(lote) = lotes.next(&db).await? { … }` percorre na ordem do `id`, sem `OFFSET`, até `tamanho` linhas por consulta (entre 1 e 1000); ordem e limite da consulta não contam ([ADR 0087](decisoes/0087-lotes.md)) |
 | Busca única | `Record::find_by(expr, &db)` → o Record ou `404` (`RORS-DB-012`); `query().filter(..).first(..)` para `Option` |
+| Plano | `.explain(&db)` → `String`: o plano que o banco escolheria para o `all`, sem executar (`EXPLAIN QUERY PLAN` no SQLite, `EXPLAIN` no PostgreSQL); o texto é do banco, para ler em desenvolvimento ([ADR 0096](decisoes/0096-explain.md)) |
 
 - **Tipos verificados na compilação:** o operando tem o tipo da coluna (`&str` vale em colunas de texto; referências, como `eq_any(&ids)`, também). Numa coluna `Option<T>`, `eq` recebe `T`, e `= NULL` não compila. Uma condição de `Product` não entra numa consulta de `Category`.
 - **`QueryOf<R>`:** é o tipo da consulta (no prelude). Um escopo é uma função `fn publicados() -> QueryOf<Self>`. O nome evita conflito com o extrator `Query`.
@@ -318,7 +319,7 @@ let changed = Author::query()
     .unwrap();
 ```
 
-Ainda não disponível: joins (e projeções com colunas de outra tabela), cursor por outra coluna que não o `id`, `stream` e `explain`.
+Ainda não disponível: joins (e projeções com colunas de outra tabela), cursor por outra coluna que não o `id`, `stream`, e o `explain` com `ANALYZE` e no painel `/_rors`.
 
 ### Design completo (planejado)
 
@@ -404,7 +405,7 @@ let rows: Vec<CategoryStats> = sql!(
 | Insert em massa | `Product::insert_all(forms, &tx)` (existe: §4.4, [ADR 0089](decisoes/0089-insert-all.md)) | `INSERT … VALUES (…),(…)` em lotes pelo limite de parâmetros |
 | Upsert | `Product::upsert(form).on_conflict(products::slug).update(products::price).save(&db)` (existe: §4.4, [ADR 0088](decisoes/0088-upsert.md)) | `ON CONFLICT … DO UPDATE` |
 | Update em massa | `Product::query().filter(…).update_all([products::published.set(false)], &tx)` (existe: §4.4, [ADR 0085](decisoes/0085-update-all.md)) | `UPDATE … WHERE …` (validações não rodam) |
-| Explain | `.explain(&db)` (dev) | `EXPLAIN ANALYZE` mostrado no painel `/_rors` |
+| Explain | `.explain(&db)` (existe sem `ANALYZE`: §4.4, [ADR 0096](decisoes/0096-explain.md)); planejado: `EXPLAIN ANALYZE` mostrado no painel `/_rors` | `EXPLAIN` / `EXPLAIN QUERY PLAN` |
 
 ## 4.7 Relacionamentos
 

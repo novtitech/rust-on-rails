@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `query.explain(&db)` ([ADR 0096](docs/decisoes/0096-explain.md)): o plano que o banco escolheria para a consulta (`EXPLAIN QUERY PLAN` no SQLite, `EXPLAIN` no PostgreSQL), sem executá-la.
 - `m.sql_for(Dialect::Postgres, up, down)` nas migrations ([ADR 0095](docs/decisoes/0095-sql-por-dialeto.md)): SQL que só roda num banco, na aplicação e no rollback, para extensões e índices específicos sem perder o SQLite no desenvolvimento.
 - `col.in_query(consulta, coluna)` ([ADR 0094](docs/decisoes/0094-in-query.md)): filtra pelos valores de outra consulta numa só ida ao banco (`IN (SELECT …)`), com os tipos conferidos na compilação e `NULL` fora do conjunto, também com `.not()`.
 - `count(col)` e `count_distinct(col)` ([ADR 0093](docs/decisoes/0093-count-distinct.md)): agregações da projeção e do `having`, e `query.count_distinct(col, &db)` para a consulta inteira; `NULL` não conta.
