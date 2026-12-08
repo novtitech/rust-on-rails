@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `QueryOf::join_load(belongs_to)` ([ADR 0107](docs/decisoes/0107-join-load.md)): carrega o alvo de um `belongs_to` no mesmo `SELECT`, com `LEFT JOIN`, e devolve o mesmo `With<R, T>` do `with`, com `all`, `first` e `paginate`.
 - Preload filtrado ([ADR 0106](docs/decisoes/0106-preload-filtrado.md)): `.with(authors::posts.filter(..).order(..).limit_per(n))` carrega só as linhas associadas que passam no filtro, além do escopo da associação, numa consulta por nível.
 - `QueryOf::cursor_page_by(coluna, Sort::Asc | Sort::Desc, after, limit, &db)` ([ADR 0105](docs/decisoes/0105-cursor-por-outra-coluna.md)): paginação por cursor na ordem de outra coluna (texto, inteiro, `Timestamp`, `Date` ou `Id`), com o `id` no empate; consulta com `order` é recusada com `RORS-DB-036`.
 - `rors generate data_migration <Nome>` ([ADR 0104](docs/decisoes/0104-generate-data-migration.md)): cria a migration de dados em `db/data_migrations/`, registra o módulo e liga a pasta em `src/lib.rs` na primeira vez; a função gerada devolve `RORS-DB-035` até ser escrita. Também no MCP (`kind: "data_migration"`).

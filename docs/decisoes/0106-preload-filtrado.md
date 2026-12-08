@@ -3,7 +3,7 @@
 - **Status:** Proposta
 - **Data:** 2026-12-08
 - **Autores:** @edinaldo-novti
-- **Relacionados:** [ADR 0006](0006-associacoes.md), [ADR 0082](0082-escopo-e-ordem-de-associacoes.md), [ADR 0099](0099-preload-aninhado.md), [ADR 0100](0100-limit-per.md), [docs/04 §4.7](../04-camada-de-dados.md#47-relacionamentos)
+- **Relacionados:** [ADR 0006](0006-associacoes.md), [ADR 0082](0082-escopo-e-ordem-de-associacoes.md), [ADR 0099](0099-preload-aninhado.md), [ADR 0100](0100-limit-per.md), [docs/04 §4.9](../04-camada-de-dados.md#49-carregamento-antecipado-com-with)
 
 ## Contexto
 

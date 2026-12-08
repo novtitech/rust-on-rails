@@ -109,4 +109,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0104](0104-generate-data-migration.md) | `rors g data_migration`: arquivo, `mod` e `lib.rs`, com corpo que falha (`RORS-DB-035`) até ser escrito | Proposta |
 | [0105](0105-cursor-por-outra-coluna.md) | `cursor_page_by`: paginação por cursor na ordem de outra coluna, com o `id` no empate (`RORS-DB-036`) | Proposta |
 | [0106](0106-preload-filtrado.md) | Preload filtrado: `.with(authors::posts.filter(..).order(..).limit_per(n))`, com o escopo da associação mantido | Proposta |
+| [0107](0107-join-load.md) | `join_load`: `belongs_to` no mesmo `SELECT` com `LEFT JOIN` sobre a consulta como subconsulta | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
