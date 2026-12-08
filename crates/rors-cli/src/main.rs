@@ -163,9 +163,12 @@ enum Cmd {
 /// Ajuda dos campos dos geradores de dados.
 const FIELDS_HELP: &str = "Campos `nome:tipo[:modificador…]`.
 
-Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, references.
-Modificadores: null (aceita NULL; campo Option), uniq (único), index (índice),
-default=<valor> (valor padrão da coluna, só no banco; string, text, integer, bigint, float e boolean).
+Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, references,
+enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
+no shell: 'status:enum{draft,published}').
+Modificadores: um número depois de string (limite de caracteres: name:string:120; padrão 255),
+null (aceita NULL; campo Option), uniq (único), index (índice),
+default=<valor> (valor padrão da coluna, só no banco; string, text, integer, bigint, float, boolean e enum).
 `categoria:references` cria `categoria_id`, a chave estrangeira, o índice e o `belongs_to(Categoria)`;
 o Record `Categoria` já precisa existir.
 

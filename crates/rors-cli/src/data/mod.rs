@@ -218,6 +218,14 @@ pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<M
     if let Some((_, table)) = split_camel(name, "Add", "To")
         && !name.starts_with("AddIndexTo")
     {
+        if let Some(field) = parse_fields(args)?.iter().find(|f| matches!(f.kind, Kind::Enum { .. })) {
+            bail!(
+                "`{}:enum{{…}}` numa migration de colunas ainda não é gerado: crie a coluna como `{}:string:null` e \
+                 escreva o enum com `#[derive(DbEnum)]` em records.rs (docs/04)",
+                field.name,
+                field.name
+            );
+        }
         warnings = plan_record_columns(&mut plan, root, &table.to_snake_case(), &parse_fields(args)?)?;
     }
     Ok(MigrationPlan { plan, warnings })
@@ -516,7 +524,8 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
         bail!("{FEATURES_MOD} não encontrado: execute dentro de um projeto RoRs");
     }
     let names = Names::new(opts.record, opts.slice)?;
-    let fields = parse_fields(opts.fields)?;
+    let mut fields = parse_fields(opts.fields)?;
+    fields::name_enums(&mut fields, &names.record);
     if fields.is_empty() {
         bail!("informe ao menos um campo: `rors g {command} {} name:string`", names.record);
     }
@@ -570,7 +579,11 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
         module = append_line(&module, "mod records;", "mod ");
     }
     // como no examples/hello: o módulo de colunas fica dentro da fatia
-    let export = format!("pub use records::{{{0}, {0}Form, {0}Id}};", names.record);
+    // Em ordem alfabética, como o `rustfmt` deixa.
+    let mut enum_names = fields::enum_types(&fields);
+    enum_names.sort();
+    let enums: String = enum_names.iter().map(|t| format!(", {t}")).collect();
+    let export = format!("pub use records::{{{0}, {0}Form, {0}Id{enums}}};", names.record);
     module = append_line(&module, &export, "pub use ");
     plan.put(root, &mod_rel, module);
 

@@ -141,6 +141,9 @@ pub(super) fn action_imports(
     if fields.iter().any(|f| f.kind == Kind::Date) {
         imports.push("use rors::record::Date;".to_owned());
     }
+    for ty in super::fields::enum_types(fields) {
+        imports.push(format!("use super::records::{ty};"));
+    }
     for field in fields {
         if let Kind::References { target, .. } = &field.kind {
             match targets.iter().find(|(t, _)| t == target) {

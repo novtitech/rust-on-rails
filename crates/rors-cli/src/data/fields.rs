@@ -21,10 +21,19 @@ pub enum Kind {
         target: String,
         table: String,
     },
+    /// `enum{draft,published}`: enum Rust `type_name` com `#[derive(DbEnum)]`, gravado como texto
+    /// (ADR 0076). O nome é o do campo até [`name_enums`] o prefixar com o Record.
+    Enum {
+        type_name: String,
+        values: Vec<String>,
+    },
 }
 
+/// Mais valores num `enum{…}`.
+const MAX_ENUM_VALUES: usize = 64;
+
 /// Tipos aceitos, na ordem mostrada nas mensagens.
-const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, references";
+const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, references, enum{a,b}";
 
 /// Tipos previstos no docs/07 que ainda não existem, com a alternativa de hoje.
 const PLANNED_KINDS: &[(&str, &str)] = &[
@@ -32,7 +41,6 @@ const PLANNED_KINDS: &[(&str, &str)] = &[
     ("money", "use `integer` com centavos (`price_cents:integer`)"),
     ("uuid", "use `string`"),
     ("json", "use `text` e serialize no código"),
-    ("enum", "use `string` e valide no changeset"),
     ("attachment", "guarde o caminho do arquivo em `string`"),
 ];
 
@@ -196,6 +204,12 @@ fn parse_default(kind: &Kind, value: &str, arg: &str) -> Result<DefaultLit> {
             }
             DefaultLit::Text(value.to_owned())
         }
+        Kind::Enum { values, .. } => {
+            if !values.iter().any(|v| v == value) {
+                bail!("o padrão `{value}` (em `{arg}`) precisa ser um dos valores do enum: {}", values.join(", "));
+            }
+            DefaultLit::Text(value.to_owned())
+        }
         Kind::Date | Kind::DateTime | Kind::Binary | Kind::References { .. } => bail!(
             "`default=` (em `{arg}`) vale para string, text, integer, bigint, float e boolean; para os outros \
              tipos, use `.nullable()` ou acrescente o padrão à mão na migration"
@@ -224,6 +238,7 @@ impl Field {
             Kind::DateTime => "Timestamp".to_owned(),
             Kind::Binary => "Vec<u8>".to_owned(),
             Kind::References { target, .. } => format!("{target}Id"),
+            Kind::Enum { type_name, .. } => type_name.clone(),
         };
         if self.nullable { format!("Option<{ty}>") } else { ty }
     }
@@ -273,6 +288,7 @@ impl Field {
             Kind::Binary => "[1, 2, 3]".to_owned(),
             Kind::References { .. } if self.nullable => "null".to_owned(),
             Kind::References { .. } => "999".to_owned(),
+            Kind::Enum { values, .. } => format!("\"{}\"", values.first().map_or("", String::as_str)),
         }
     }
 
@@ -304,6 +320,8 @@ fn dsl_method(kind: &Kind) -> &'static str {
         Kind::DateTime => "timestamp",
         Kind::Binary => "binary",
         Kind::References { .. } => "references",
+        // O enum é texto; o `DbEnum` confere o valor.
+        Kind::Enum { .. } => "string",
     }
 }
 
@@ -396,6 +414,12 @@ fn parse_field(arg: &str) -> Result<Field> {
              este campo e acrescente-o à mão com `#[serde(skip_serializing)]`"
         );
     }
+    if kind.starts_with("enum") && !kind.starts_with("enum{") {
+        bail!(
+            "o tipo `{kind}` (em `{arg}`) parece um `enum{{…}}` aberto pelo shell: ponha o campo entre aspas, como \
+             `'status:enum{{draft,published}}'`"
+        );
+    }
     if let Some((_, hint)) = PLANNED_KINDS.iter().find(|(k, _)| kind == *k || kind.starts_with(&format!("{k}{{"))) {
         bail!("o tipo `{kind}` (em `{arg}`) ainda não está disponível; por ora, {hint}");
     }
@@ -410,6 +434,7 @@ fn parse_field(arg: &str) -> Result<Field> {
         "datetime" | "timestamp" => Kind::DateTime,
         "binary" => Kind::Binary,
         "references" => references(name)?,
+        other if other.starts_with("enum{") => enum_kind(name, other, arg)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
     };
     let mut field =
@@ -454,6 +479,53 @@ fn parse_field(arg: &str) -> Result<Field> {
         bail!("o padrão de `{arg}` passa do limite de {limit} caracteres");
     }
     Ok(field)
+}
+
+/// `enum{draft,in_review}`: valores em snake_case, sem repetir, que voltam iguais do nome da
+/// variante (`in_review` ↔ `InReview`).
+fn enum_kind(name: &str, kind: &str, arg: &str) -> Result<Kind> {
+    let Some(list) = kind.strip_prefix("enum{").and_then(|k| k.strip_suffix('}')) else {
+        bail!("`{kind}` (em `{arg}`): feche a lista com `}}`, como `status:enum{{draft,published}}`");
+    };
+    let values: Vec<String> = list.split(',').map(|v| v.trim().to_owned()).collect();
+    if values.len() > MAX_ENUM_VALUES || values.iter().all(String::is_empty) {
+        bail!("o enum de `{arg}` precisa de 1 a {MAX_ENUM_VALUES} valores, como `status:enum{{draft,published}}`");
+    }
+    for (i, value) in values.iter().enumerate() {
+        check_snake("valor de enum", value)?;
+        let variant = value.to_upper_camel_case();
+        if variant.to_snake_case() != *value || variant == "Self" {
+            bail!(
+                "o valor `{value}` (em `{arg}`) não volta igual do nome da variante `{variant}`: use snake_case \
+                 simples, como `in_review`"
+            );
+        }
+        if values.iter().take(i).any(|v| v == value) {
+            bail!("o valor `{value}` aparece mais de uma vez em `{arg}`");
+        }
+    }
+    Ok(Kind::Enum { type_name: name.to_upper_camel_case(), values })
+}
+
+/// Os nomes dos enums dos campos (`ProductStatus`), na ordem.
+pub fn enum_types(fields: &[Field]) -> Vec<String> {
+    fields
+        .iter()
+        .filter_map(|f| match &f.kind {
+            Kind::Enum { type_name, .. } => Some(type_name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Dá aos enums o nome `<Record><Campo>` (`ProductStatus`): os contratos TypeScript têm nomes
+/// globais, e dois Records com `status` não podem gerar o mesmo tipo.
+pub fn name_enums(fields: &mut [Field], record: &str) {
+    for field in fields {
+        if let Kind::Enum { type_name, .. } = &mut field.kind {
+            *type_name = format!("{record}{}", field.name.to_upper_camel_case());
+        }
+    }
 }
 
 fn references(name: &str) -> Result<Kind> {

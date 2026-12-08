@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::Result;
-use heck::ToTitleCase;
+use heck::{ToTitleCase, ToUpperCamelCase};
 
 use super::fields::{Field, Kind};
 use super::{Names, Plan, merge};
@@ -64,7 +64,10 @@ fn add_module_line(seeds: &str) -> String {
 
 fn imports(names: &Names, fields: &[Field], targets: &[(String, String)]) -> Vec<String> {
     let mut imports = vec!["use rors::record::{DbError, Executor};".to_owned()];
-    imports.push(format!("use crate::features::{}::{{{1}, {1}Form}};", names.slice, names.record));
+    // Um enum opcional recebe `None`: só os obrigatórios aparecem na factory.
+    let required: Vec<Field> = fields.iter().filter(|f| !f.nullable).cloned().collect();
+    let enums: String = super::fields::enum_types(&required).iter().map(|t| format!(", {t}")).collect();
+    imports.push(format!("use crate::features::{}::{{{1}, {1}Form{enums}}};", names.slice, names.record));
     for field in fields.iter().filter(|f| f.is_required_reference()) {
         if let Kind::References { target, .. } = &field.kind {
             let slice = targets.iter().find(|(t, _)| t == target).map_or(names.slice.as_str(), |(_, s)| s.as_str());
@@ -137,6 +140,9 @@ fn value(field: &Field) -> String {
         Kind::DateTime => "rors::record::Timestamp::now()".to_owned(),
         Kind::Binary => "vec![1, 2, 3]".to_owned(),
         Kind::References { .. } => field.column(),
+        Kind::Enum { type_name, values } => {
+            format!("{type_name}::{}", values.first().map(|v| v.to_upper_camel_case()).unwrap_or_default())
+        }
     }
 }
 

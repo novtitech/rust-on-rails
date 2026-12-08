@@ -79,10 +79,16 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
         format!("#[record(\n{})]", parts.concat())
     };
 
-    let mut out = format!(
+    let mut out = String::new();
+    for field in fields {
+        if let Kind::Enum { type_name, values } = &field.kind {
+            out.push_str(&db_enum(type_name, values, &field.name, record, contract));
+        }
+    }
+    out.push_str(&format!(
         "/// `{record}` gravado na tabela `{table}` (gerado por `rors generate {command}`).\n\
          #[derive(Record, Debug, Clone, PartialEq, Serialize{contract})]\n{attr_block}\npub struct {record} {{\n    pub id: {record}Id,\n"
-    );
+    ));
     for field in fields {
         out.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
     }
@@ -105,6 +111,17 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
     }
     out.push_str("}\n");
     out
+}
+
+/// Enum de um campo `enum{…}`, gravado como texto (ADR 0076).
+fn db_enum(type_name: &str, values: &[String], field: &str, record: &str, contract: &str) -> String {
+    use heck::ToUpperCamelCase as _;
+    let variants: String = values.iter().map(|v| format!("    {},\n", v.to_upper_camel_case())).collect();
+    format!(
+        "/// Valores de `{record}.{field}`, gravados como texto em snake_case.\n\
+         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DbEnum{contract})]\n\
+         #[serde(rename_all = \"snake_case\")]\npub enum {type_name} {{\n{variants}}}\n\n"
+    )
 }
 
 /// Divide `table = "x", timestamps, belongs_to(A)` nas vírgulas de nível zero.

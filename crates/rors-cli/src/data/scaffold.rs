@@ -721,6 +721,14 @@ fn empty_value(field: &Field) -> &'static str {
     }
 }
 
+/// Valor inicial de um enum obrigatório: o primeiro valor (`"draft"`).
+fn empty_enum(field: &Field) -> Option<String> {
+    match &field.kind {
+        Kind::Enum { values, .. } if !field.nullable => values.first().map(|v| format!("\"{v}\"")),
+        _ => None,
+    }
+}
+
 /// O campo do formulário: `input`, `textarea` ou caixa de seleção, convertendo o valor para o
 /// tipo do JSON (número, `null` quando vazio e opcional, RFC 3339 em UTC).
 fn input(field: &Field) -> String {
@@ -743,6 +751,30 @@ fn input(field: &Field) -> String {
                 format!("{value} ?? \"\""),
                 parsed,
             )
+        }
+        Kind::Enum { values, .. } => {
+            let blank = if field.nullable { "\n            <option value=\"\">—</option>" } else { "" };
+            let options: String =
+                values.iter().map(|v| format!("\n            <option value=\"{v}\">{v}</option>")).collect();
+            let parsed = if field.nullable {
+                format!("e.target.value === \"\" ? null : (e.target.value as NonNullable<typeof {value}>)")
+            } else {
+                format!("e.target.value as typeof {value}")
+            };
+            return format!(
+                r#"        <label className="block">
+          <span className="text-sm font-medium">{label}</span>
+          <select{required}
+            className="mt-1 w-full rounded border p-2"
+            value={{{value} ?? ""}}
+            onChange={{(e) => form.setData("{c}", {parsed})}}
+          >{blank}{options}
+          </select>
+          <Errors messages={{form.errors.{c}}} />
+        </label>
+"#,
+                label = label(field)
+            );
         }
         Kind::Boolean => {
             return format!(
@@ -803,7 +835,10 @@ fn form_component(names: &Names, fields: &[Field], access: Access) -> String {
     let Names { record, var, table, .. } = names;
     // Com dono, o corpo é o `<Record>Input`, sem o `user_id`.
     let body = if access == Access::Owned { "Input" } else { "Form" };
-    let empty: String = fields.iter().map(|f| format!("  {}: {},\n", f.column(), empty_value(f))).collect();
+    let empty: String = fields
+        .iter()
+        .map(|f| format!("  {}: {},\n", f.column(), empty_enum(f).unwrap_or_else(|| empty_value(f).to_owned())))
+        .collect();
     let from: String = fields.iter().map(|f| format!("    {0}: {var}.{0},\n", f.column())).collect();
     let inputs: String = fields.iter().map(input).collect();
     format!(

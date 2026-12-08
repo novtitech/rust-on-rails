@@ -139,6 +139,13 @@ fn field_mistakes_say_how_to_fix_them() {
         ("data:json", "use `text`"),
         ("stock:integer:10", "vale só para `string`"),
         ("name:string:0", "vai de 1 a 10485760"),
+        ("status:enumdraft", "ponha o campo entre aspas"),
+        ("status:enum{draft", "feche a lista"),
+        ("status:enum{}", "de 1 a 64 valores"),
+        ("status:enum{Draft}", "snake_case"),
+        ("status:enum{item_2}", "não volta igual"),
+        ("status:enum{draft,draft}", "mais de uma vez"),
+        ("status:enum{draft}:default=x", "um dos valores do enum"),
         ("name:string:10485761", "use `text`"),
         ("name:string:10:20", "mais de uma vez"),
         ("uf:string:2:default=abc", "passa do limite de 2"),
@@ -1697,4 +1704,62 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert!(!module.contains("skip_authz"), "{module}");
     let test = read(root, "tests/api_v1_comments.rs");
     assert!(test.contains("async fn the_v1_api_refuses_a_note_of_another_user()"), "{test}");
+}
+
+#[test]
+fn an_enum_field_becomes_a_db_enum_named_after_the_record() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["title:string", "state:enum{open,in_review}:default=open", "previous:enum{open,closed}:null"]);
+    scaffold(root, &opts("Ticket", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let records = read(root, "src/features/tickets/records.rs");
+    assert!(
+        records.contains(
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DbEnum, Contract)]\n\
+             #[serde(rename_all = \"snake_case\")]\npub enum TicketState {\n    Open,\n    InReview,\n}"
+        ),
+        "{records}"
+    );
+    assert!(records.contains("    pub state: TicketState,\n"), "{records}");
+    assert!(records.contains("    pub previous: Option<TicketPrevious>,\n"), "{records}");
+    let create = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().contains("create_tickets"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .unwrap();
+    assert!(create.contains("t.string(\"state\").default(\"open\");"), "{create}");
+    assert!(create.contains("t.string(\"previous\").nullable();"), "{create}");
+    let module = read(root, "src/features/tickets/mod.rs");
+    assert!(
+        module.contains("pub use records::{Ticket, TicketForm, TicketId, TicketPrevious, TicketState};"),
+        "{module}"
+    );
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(
+        factories.contains("use crate::features::tickets::{Ticket, TicketForm, TicketState};"),
+        "o opcional recebe None:\n{factories}"
+    );
+    assert!(factories.contains("state: TicketState::Open,"), "{factories}");
+    let form = read(root, "web/src/components/tickets/TicketForm.tsx");
+    assert!(form.contains("<option value=\"in_review\">in_review</option>"), "{form}");
+    assert!(form.contains("state: \"open\","), "o valor inicial é o primeiro:\n{form}");
+    assert!(
+        form.contains("e.target.value === \"\" ? null : (e.target.value as NonNullable<typeof form.data.previous>)"),
+        "{form}"
+    );
+    let test = read(root, "tests/tickets.rs");
+    assert!(test.contains("\"state\": \"open\""), "{test}");
+
+    // A API relê o enum de records.rs para o corpo de exemplo e importa o tipo.
+    api(root, &ApiOpts { record: "Ticket", version: "v1", crate_name: "loja" }).unwrap().apply(root, false).unwrap();
+    let code = read(root, "src/features/tickets/api/v1/tickets.rs");
+    assert!(code.contains("TicketPrevious") && code.contains("TicketState"), "{code}");
+    assert!(read(root, "tests/api_v1_tickets.rs").contains("\"state\": \"open\""));
+
+    // Numa migration de colunas, o enum ainda não é gerado.
+    let message =
+        err(migration(root, "AddPriorityToTickets", &args(&["priority:enum{low,high}:null"]), NOW).map(|m| m.plan));
+    assert!(message.contains("`#[derive(DbEnum)]`"), "{message}");
 }

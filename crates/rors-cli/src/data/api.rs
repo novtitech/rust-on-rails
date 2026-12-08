@@ -83,7 +83,7 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
             names.record
         )
     })?;
-    let body_fields = form_fields.iter().map(to_field).collect::<Result<Vec<_>>>()?;
+    let body_fields = form_fields.iter().map(|f| to_field(f, &records)).collect::<Result<Vec<_>>>()?;
 
     let mut plan = Plan::default();
     let access = access(&plan, root, &names)?;
@@ -94,7 +94,7 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
     // Sem dono, as escritas recebem o `<Record>Form`. Com dono, recebem o `<Record>Input` de
     // `actions.rs`, e a lista filtra pela coluna do dono.
     let local = if owned.is_some() { names.table.clone() } else { form };
-    let imports = resource_imports(root, &names, &record_fields, local)?;
+    let imports = resource_imports(root, &names, &record_fields, local, &records)?;
     let dir = format!("src/features/{slice}/api");
     add_module(
         &mut plan,
@@ -291,7 +291,36 @@ fn length_max(line: &str) -> Option<u32> {
 }
 
 /// O campo do changeset no formato dos geradores, para o corpo de exemplo do teste.
-fn to_field(field: &RustField) -> Result<Field> {
+/// Os valores de `pub enum <name>` em `records.rs` (o nome de cada variante em snake_case, como
+/// o `#[derive(DbEnum)]` grava), se o enum existir.
+fn enum_values(records: &str, name: &str) -> Option<Vec<String>> {
+    use heck::ToSnakeCase as _;
+    let mut lines = records.lines();
+    lines.find(|l| {
+        l.trim_start()
+            .strip_prefix("pub enum ")
+            .and_then(|rest| rest.strip_prefix(name))
+            .is_some_and(|after| after.trim_start().starts_with('{'))
+    })?;
+    let mut values = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if line.starts_with('}') {
+            return Some(values);
+        }
+        if line.is_empty() || line.starts_with("//") || line.starts_with("#[") {
+            continue;
+        }
+        let variant = line.trim_end_matches(',');
+        if !variant.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        values.push(variant.to_snake_case());
+    }
+    None
+}
+
+fn to_field(field: &RustField, records: &str) -> Result<Field> {
     let (ty, nullable) = match field.ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
         Some(inner) => (inner.trim(), true),
         None => (field.ty.as_str(), false),
@@ -305,6 +334,9 @@ fn to_field(field: &RustField) -> Result<Field> {
         "Date" => Kind::Date,
         "Timestamp" => Kind::DateTime,
         "Vec<u8>" => Kind::Binary,
+        other if enum_values(records, other).is_some_and(|v| !v.is_empty()) => {
+            Kind::Enum { type_name: other.to_owned(), values: enum_values(records, other).unwrap_or_default() }
+        }
         other => match other.strip_suffix("Id") {
             Some(target) if target.starts_with(|c: char| c.is_ascii_uppercase()) && field.name.ends_with("_id") => {
                 Kind::References { target: target.to_owned(), table: table_name(target) }
@@ -326,7 +358,13 @@ fn to_field(field: &RustField) -> Result<Field> {
 }
 
 /// `use` do Resource: `Date` e os `<Outro>Id` de outras fatias (`pub use` no `mod.rs` delas).
-fn resource_imports(root: &Path, names: &Names, fields: &[RustField], local_extra: String) -> Result<Vec<String>> {
+fn resource_imports(
+    root: &Path,
+    names: &Names,
+    fields: &[RustField],
+    local_extra: String,
+    records: &str,
+) -> Result<Vec<String>> {
     let mut imports = Vec::new();
     let types = |f: &RustField| f.ty.trim_start_matches("Option<").trim_end_matches('>').to_owned();
     if fields.iter().any(|f| types(f) == "Date") {
@@ -336,6 +374,10 @@ fn resource_imports(root: &Path, names: &Names, fields: &[RustField], local_extr
     let mut local = vec![names.record.clone(), own.clone(), local_extra];
     for field in fields {
         let ty = types(field);
+        if enum_values(records, &ty).is_some() {
+            local.push(ty);
+            continue;
+        }
         let Some(target) = ty.strip_suffix("Id") else { continue };
         if ty == own || target.is_empty() || !target.starts_with(|c: char| c.is_ascii_uppercase()) {
             continue;
@@ -632,7 +674,7 @@ mod tests {
     #[test]
     fn rust_types_map_back_to_generator_fields() {
         let field = |name: &str, ty: &str| {
-            to_field(&RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None })
+            to_field(&RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None }, "")
         };
         let reference = field("category_id", "CategoryId").unwrap();
         assert_eq!(reference.name, "category");
