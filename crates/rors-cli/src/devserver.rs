@@ -65,6 +65,27 @@ pub(crate) struct Options {
     pub root: PathBuf,
     pub port: Option<u16>,
     pub env: Option<String>,
+    pub worker: Worker,
+}
+
+/// O worker de jobs embutido no `serve` da aplicação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Worker {
+    /// Como a configuração manda (`jobs.worker_in_server`, que o `rors g job` liga em
+    /// `development`).
+    FromConfig,
+    /// `--no-worker`: desligado, qualquer que seja a configuração.
+    Off,
+}
+
+impl Worker {
+    /// A variável que a aplicação recebe, se houver.
+    pub(crate) fn env(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::FromConfig => None,
+            Self::Off => Some(("RORS__JOBS__WORKER_IN_SERVER", "false")),
+        }
+    }
 }
 
 /// Roda até o Ctrl-C. A aplicação encerra junto: pelo sinal, que chega ao grupo de processos, ou
@@ -92,7 +113,7 @@ pub(crate) fn run(opts: &Options) -> Result<ExitCode> {
     thread::spawn(move || accept_loop(&listener, &accept_state));
 
     println!("  ▸ app      http://{}  (recompila ao salvar; a porta fica aberta nos reinícios)", display(public));
-    let mut child = start(&binary, opts.env.as_deref(), &state)?;
+    let mut child = start(&binary, opts.env.as_deref(), opts.worker, &state)?;
     let mut snapshot = scan(&opts.root);
     loop {
         let (changed, next) = wait_for_change_or_exit(&opts.root, &snapshot, &mut child, &state);
@@ -105,7 +126,7 @@ pub(crate) fn run(opts: &Options) -> Result<ExitCode> {
                 binary = new;
                 stop(&mut child);
                 set(&state, Upstream::Starting);
-                child = start(&binary, opts.env.as_deref(), &state)?;
+                child = start(&binary, opts.env.as_deref(), opts.worker, &state)?;
                 println!("  ✔ reiniciado em {:.1}s", started.elapsed().as_secs_f64());
             }
             None => println!("  ✗ a compilação falhou; a versão anterior continua no ar"),
@@ -199,10 +220,13 @@ pub(crate) fn parse_address(json: &str) -> Result<(String, u16)> {
 }
 
 /// Sobe a aplicação numa porta local livre. O estado passa a `Ready` quando ela aceita conexões.
-fn start(binary: &Path, env: Option<&str>, state: &Shared) -> Result<Child> {
+fn start(binary: &Path, env: Option<&str>, worker: Worker, state: &Shared) -> Result<Child> {
     let port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).context("porta local livre")?.port();
     let mut cmd = Command::new(binary);
     cmd.arg("serve").env("RORS__SERVER__HOST", "127.0.0.1").env("RORS__SERVER__PORT", port.to_string());
+    if let Some((key, value)) = worker.env() {
+        cmd.env(key, value);
+    }
     // A CLI segura a outra ponta da entrada padrão da aplicação: se a CLI sumir por qualquer
     // motivo (`SIGTERM` só nela, `SIGKILL`, a IDE parando a tarefa), o sistema fecha o pipe e a
     // aplicação encerra sozinha, em vez de ficar órfã com a porta e o banco.
@@ -447,12 +471,33 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
         let state: Shared = Arc::new(Mutex::new(Upstream::Starting));
-        let mut child = start(&app, None, &state).unwrap();
+        let mut child = start(&app, None, Worker::FromConfig, &state).unwrap();
         assert!(child.stdin.is_some(), "a CLI segura a outra ponta");
         let started = Instant::now();
         stop(&mut child);
         assert!(started.elapsed() < STOP_GRACE, "encerrou pelo fim da entrada, sem esperar o prazo");
         assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+
+    /// `--no-worker` desliga o worker pela variável, que vence a configuração; sem a opção, a
+    /// aplicação não recebe a variável e segue o `jobs.worker_in_server` dela.
+    #[cfg(unix)]
+    #[test]
+    fn no_worker_turns_the_embedded_worker_off_for_the_app() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        for (worker, expected) in [(Worker::Off, "false"), (Worker::FromConfig, "unset")] {
+            let app = dir.path().join(expected);
+            let script = format!(
+                "#!/bin/sh\ncat >/dev/null\n[ \"${{RORS__JOBS__WORKER_IN_SERVER-unset}}\" = {expected} ] || exit 3\nexit 0\n"
+            );
+            std::fs::write(&app, script).unwrap();
+            std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let state: Shared = Arc::new(Mutex::new(Upstream::Starting));
+            let mut child = start(&app, None, worker, &state).unwrap();
+            stop(&mut child);
+            assert_eq!(child.wait().unwrap().code(), Some(0), "{worker:?}");
+        }
     }
 
     #[test]

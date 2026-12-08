@@ -15,7 +15,7 @@ pub(crate) const MISSING: &str = "[RORS-JOB-003] esta aplicação não tem jobs.
      `App::builder()` (feature `sqlite` ou `postgres` do crate `rors`) e crie a tabela com \
      `rors::jobs::create_jobs_table` numa migration";
 
-pub(crate) const MISSING_IN_SERVER: &str = "[RORS-JOB-003] `jobs.worker_in_server = true`, mas a aplicação não      tem jobs. Chame `.jobs()` depois de `.database()` em `App::builder()` ou desligue a chave";
+pub(crate) const MISSING_IN_SERVER: &str = "[RORS-JOB-003] `jobs.worker_in_server = true`, mas a aplicação não tem jobs. Chame `.jobs()` depois de `.database()` em `App::builder()` ou desligue a chave";
 
 fn admin(app: &App) -> Option<Arc<dyn JobsAdmin>> {
     app.ctx().try_get::<dyn JobsAdmin>()
@@ -203,6 +203,12 @@ fn fail(e: &impl std::fmt::Display) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_missing_jobs_message_reads_as_one_sentence() {
+        assert!(MISSING_IN_SERVER.contains("a aplicação não tem jobs"), "{MISSING_IN_SERVER}");
+        assert!(!MISSING_IN_SERVER.contains("  "), "sem espaços de quebra de linha: {MISSING_IN_SERVER}");
+    }
 
     #[test]
     fn control_characters_are_escaped_for_the_terminal() {

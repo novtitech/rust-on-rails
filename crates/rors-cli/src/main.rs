@@ -69,6 +69,9 @@ enum Cmd {
         /// Só sobe a aplicação (`cargo run -- serve`), sem recompilar ao salvar
         #[arg(long)]
         no_watch: bool,
+        /// Não roda o worker de jobs no processo da aplicação, mesmo com `jobs.worker_in_server`
+        #[arg(long)]
+        no_worker: bool,
     },
     /// Fatias, rotas e testes afetados por uma mudança (arquivos dados ou `--diff`); não compila
     Impact {
@@ -620,15 +623,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cmd_new(&name, &preset, path, rors_path, no_git, generate::Database::parse(&database)?)
         }
         Cmd::Generate(g) => cmd_generate(g),
-        Cmd::Server { port, env, no_watch: false } => {
-            devserver::run(&devserver::Options { root: project_root()?, port, env })
-        }
-        Cmd::Server { port, env, no_watch: true } => {
+        Cmd::Server { port, env, no_watch, no_worker } => {
+            let worker = if no_worker { devserver::Worker::Off } else { devserver::Worker::FromConfig };
+            if !no_watch {
+                return devserver::run(&devserver::Options { root: project_root()?, port, env, worker });
+            }
             let root = project_root()?;
             let mut args = vec!["serve".to_owned()];
             push_opt(&mut args, "--port", port.map(|p| p.to_string()));
             push_opt(&mut args, "--env", env);
-            cargo_run(&root, &args, false)
+            cargo_run_with(&root, &args, false, worker.env())
         }
         Cmd::Impact { files, diff, json } => {
             let source = if files.is_empty() {
@@ -952,8 +956,16 @@ fn project_root() -> Result<PathBuf> {
 }
 
 fn cargo_run(root: &Path, args: &[String], quiet: bool) -> Result<ExitCode> {
+    cargo_run_with(root, args, quiet, None)
+}
+
+/// Como [`cargo_run`], com uma variável de ambiente a mais para a aplicação.
+fn cargo_run_with(root: &Path, args: &[String], quiet: bool, env: Option<(&str, &str)>) -> Result<ExitCode> {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).arg("run");
+    if let Some((key, value)) = env {
+        cmd.env(key, value);
+    }
     if quiet {
         cmd.arg("--quiet");
     }
