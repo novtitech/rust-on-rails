@@ -192,6 +192,71 @@ impl<R: Record, T: FieldType> TypedColumn<R, Option<T>> {
     }
 }
 
+// -------------------------------------------------------------------------------------------
+// Atribuições de `update_all` (ADR 0085)
+// -------------------------------------------------------------------------------------------
+
+/// Uma atribuição de [`QueryOf::update_all`], criada por `coluna.set(v)`, `coluna.increment(n)`
+/// ou `coluna.decrement(n)`.
+pub struct Assign<R> {
+    column: &'static str,
+    op: AssignOp,
+    value: Param,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> fmt::Debug for Assign<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // O valor fica de fora: pode ser um dado pessoal.
+        write!(f, "Assign({} {:?})", self.column, self.op)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssignOp {
+    Set,
+    Add,
+    Sub,
+}
+
+mod numeric {
+    /// Tipos numéricos, que aceitam `increment` e `decrement`.
+    pub trait Numeric {}
+    impl Numeric for i16 {}
+    impl Numeric for i32 {}
+    impl Numeric for i64 {}
+    impl Numeric for f32 {}
+    impl Numeric for f64 {}
+}
+
+impl<R: Record, T: FieldType> TypedColumn<R, T> {
+    fn assign(self, op: AssignOp, value: Param) -> Assign<R> {
+        Assign { column: self.name, op, value, _record: PhantomData }
+    }
+
+    /// `coluna = valor`, para [`QueryOf::update_all`]. Numa coluna `Option<T>`, `None` grava
+    /// `NULL`.
+    pub fn set(self, value: impl Into<T>) -> Assign<R> {
+        self.assign(AssignOp::Set, FieldType::into_param(value.into()))
+    }
+}
+
+impl<R: Record, T: FieldType> TypedColumn<R, T>
+where
+    T::Base: numeric::Numeric,
+{
+    /// `coluna = coluna + n`, no próprio comando SQL (sem ler antes): um contador que não perde
+    /// incrementos concorrentes. Em `NULL`, continua `NULL`.
+    pub fn increment(self, n: T::Base) -> Assign<R> {
+        self.assign(AssignOp::Add, FieldType::into_param(n))
+    }
+
+    /// `coluna = coluna - n`, como [`TypedColumn::increment`].
+    pub fn decrement(self, n: T::Base) -> Assign<R> {
+        self.assign(AssignOp::Sub, FieldType::into_param(n))
+    }
+}
+
 impl<R: Record, T: FieldType<Base = String>> TypedColumn<R, T> {
     fn text(self, needle: impl Operand<String>, mode: TextMode) -> Expr<R> {
         Expr::new(Node::Text { column: self.name, needle: needle.into_param(), mode })
@@ -855,6 +920,88 @@ impl<R: Record> QueryOf<R> {
     pub async fn delete_all_rows<'e>(mut self, exec: impl Executor<'e>) -> Result<u64, DbError> {
         self.filter = None;
         self.delete(exec).await
+    }
+
+    /// Altera, num só `UPDATE`, as linhas que passam nos filtros (ordem, limite e deslocamento
+    /// não contam) e devolve quantas foram alteradas.
+    ///
+    /// ```ignore
+    /// Post::query()
+    ///     .filter(posts::author_id.eq(ana.id))
+    ///     .update_all([posts::title.set("Revisado"), posts::views.increment(1)], &db)
+    ///     .await?;
+    /// ```
+    ///
+    /// Não passa pelo changeset: sem validações, sem `prepare` e sem tocar `updated_at` (para
+    /// isso, inclua `posts::updated_at.set(Timestamp::now())`).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-028` sem filtro (use [`QueryOf::update_all_rows`]); `RORS-DB-029` sem
+    /// atribuições, com coluna repetida ou com o `id`; `RORS-DB-013` ou `RORS-DB-014` (`409`) se
+    /// o novo valor violar uma restrição (nada é alterado); `RORS-DB-015`, `RORS-DB-017` ou
+    /// `RORS-DB-003` como em [`QueryOf::all`].
+    pub async fn update_all<'e>(
+        self,
+        assignments: impl IntoIterator<Item = Assign<R>>,
+        exec: impl Executor<'e>,
+    ) -> Result<u64, DbError> {
+        if self.filter.is_none() {
+            return Err(DbError::UnfilteredUpdate { table: R::TABLE });
+        }
+        self.update(assignments.into_iter().collect(), exec).await
+    }
+
+    /// Altera todas as linhas da tabela (os filtros são ignorados), como
+    /// [`QueryOf::update_all`]. O nome é explícito de propósito.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::update_all`], menos o `RORS-DB-028`.
+    pub async fn update_all_rows<'e>(
+        mut self,
+        assignments: impl IntoIterator<Item = Assign<R>>,
+        exec: impl Executor<'e>,
+    ) -> Result<u64, DbError> {
+        self.filter = None;
+        self.update(assignments.into_iter().collect(), exec).await
+    }
+
+    async fn update<'e>(self, assignments: Vec<Assign<R>>, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        let invalid = |problem: String| DbError::InvalidAssignments { table: R::TABLE, problem };
+        if assignments.is_empty() {
+            return Err(invalid("passe ao menos uma atribuição (`coluna.set(v)`, `coluna.increment(n)`)".to_owned()));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for a in &assignments {
+            if a.column == "id" {
+                return Err(invalid("o `id` não pode ser alterado".to_owned()));
+            }
+            if !seen.insert(a.column) {
+                return Err(invalid(format!("a coluna `{}` aparece mais de uma vez", a.column)));
+            }
+        }
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("UPDATE {} SET ", sql::quote(R::TABLE)));
+        for (i, a) in assignments.into_iter().enumerate() {
+            if i > 0 {
+                query.push(", ");
+            }
+            query.column(a.column);
+            query.push(" = ");
+            match a.op {
+                AssignOp::Set => {}
+                AssignOp::Add | AssignOp::Sub => {
+                    query.column(a.column);
+                    query.push(if a.op == AssignOp::Add { " + " } else { " - " });
+                }
+            }
+            query.param(a.value);
+        }
+        query.filter(self.filter.as_ref().map(|e| &e.node));
+        query.check::<R>()?;
+        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))
     }
 
     async fn delete<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {

@@ -1117,6 +1117,61 @@ async fn delete_all_removes_only_the_matching_rows() {
 }
 
 #[tokio::test]
+async fn update_all_sets_and_increments_only_the_matching_rows() {
+    both("update_all", |db| async move {
+        let all = people(&db).await;
+        let changed = Author::query()
+            .filter(authors::active.eq(true))
+            .update_all(
+                [authors::score.increment(1.5), authors::age.increment(1), authors::bio.set(Some("ativo".to_owned()))],
+                &db,
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed, 2);
+        let ana = Author::find(all[0].id, &db).await.unwrap();
+        assert_eq!((ana.score, ana.age, ana.bio.as_deref()), (9.0, Some(35), Some("ativo")));
+        let bia = Author::find(all[1].id, &db).await.unwrap();
+        assert_eq!((bia.score, bia.age, bia.bio), (9.0, None, None), "fora do filtro, nada muda");
+        assert_eq!(bia.updated_at, all[1].updated_at, "sem changeset, `updated_at` não muda");
+
+        // `NULL` + n continua `NULL`; `set(None)` grava `NULL`; `decrement`
+        Author::query()
+            .filter(authors::name.eq("Bia Lima"))
+            .update_all([authors::age.increment(1), authors::score.decrement(2.0), authors::name.set("Bia")], &db)
+            .await
+            .unwrap();
+        let bia = Author::find(all[1].id, &db).await.unwrap();
+        assert_eq!((bia.age, bia.score, bia.name.as_str()), (None, 7.0, "Bia"));
+        Author::query().filter(authors::id.eq(all[0].id)).update_all([authors::bio.set(None)], &db).await.unwrap();
+        assert_eq!(Author::find(all[0].id, &db).await.unwrap().bio, None);
+
+        // sem filtro: recusado, nada muda; a tabela inteira é explícita
+        let err = Author::query().update_all([authors::active.set(true)], &db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-028]"), "{err}");
+        assert_eq!(Author::query().filter(authors::active.eq(true)).count(&db).await.unwrap(), 2);
+        assert_eq!(Author::query().update_all_rows([authors::active.set(true)], &db).await.unwrap(), 4);
+
+        // atribuições inválidas, antes de ir ao banco
+        let q = || Author::query().filter(authors::active.eq(true));
+        for (assignments, expected) in [
+            (vec![], "ao menos uma"),
+            (vec![authors::age.increment(1), authors::age.set(Some(3))], "`age` aparece mais de uma vez"),
+            (vec![authors::id.set(all[1].id)], "`id` não pode"),
+        ] {
+            let err = q().update_all(assignments, &db).await.unwrap_err();
+            assert!(err.to_string().starts_with("[RORS-DB-029]") && err.to_string().contains(expected), "{err}");
+        }
+
+        // um valor que viola uma restrição: conflito, e nada muda
+        let err = q().update_all([authors::email.set("ana@exemplo.com")], &db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-013]"), "{err}");
+        assert_eq!(Author::find(all[2].id, &db).await.unwrap().email, "caio@exemplo.com");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

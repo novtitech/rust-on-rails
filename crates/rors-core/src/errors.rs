@@ -157,6 +157,10 @@ catalog! {
         "Repasse o `next_cursor` da página anterior sem mudá-lo; para a primeira página, não envie `cursor`.";
     "RORS-DB-027", "docs/04-camada-de-dados.md", "`cursor_page` numa consulta com `order`: a paginação por cursor segue a ordem do `id`.",
         "Tire o `order` da consulta ou, para outra ordem, use `paginate`.";
+    "RORS-DB-028", "docs/04-camada-de-dados.md", "`update_all` numa consulta sem filtro.",
+        "Acrescente um `filter`, ou use `update_all_rows` se alterar a tabela inteira é a intenção.";
+    "RORS-DB-029", "docs/04-camada-de-dados.md", "`update_all` sem atribuições, com a mesma coluna duas vezes ou atribuindo o `id`.",
+        "Passe ao menos uma atribuição (`coluna.set(v)`, `coluna.increment(n)`), cada coluna uma vez, sem o `id`.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

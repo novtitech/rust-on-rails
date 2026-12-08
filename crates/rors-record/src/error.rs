@@ -116,6 +116,17 @@ pub enum DbError {
     )]
     UnfilteredDelete { table: &'static str },
 
+    /// `update_all` numa consulta sem filtro: alteraria a tabela inteira (ADR 0085).
+    #[error(
+        "[RORS-DB-028] `update_all` sem filtro em `{table}` alteraria a tabela inteira; acrescente um `filter` \
+         ou, se é isso mesmo, use `update_all_rows`"
+    )]
+    UnfilteredUpdate { table: &'static str },
+
+    /// Atribuições de `update_all` vazias, com coluna repetida ou com o `id` (ADR 0085).
+    #[error("[RORS-DB-029] `update_all` em `{table}`: {problem}")]
+    InvalidAssignments { table: &'static str, problem: String },
+
     /// Condição com aninhamento acima do limite (em geral, `and`/`or`/`not` alternados num
     /// laço sobre a entrada).
     #[error(
