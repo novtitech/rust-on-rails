@@ -78,11 +78,17 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 > - `X-Content-Type-Options: nosniff`, `Referrer-Policy` e `Cross-Origin-Opener-Policy: same-origin`;
 > - HSTS, fora de `development` e `test`.
 >
-> A política é configurável em `security.headers.csp`. Desligar os cabeçalhos ou a CSP fora de `development` e `test` exige um motivo em `[security.allow_insecure]`, num arquivo versionado (`RORS-SEC-003`). O relatório em `/_rors/csp-report` e o COEP são planejados.
+> A política é configurável em `security.headers.csp`. Desligar os cabeçalhos ou a CSP fora de `development` e `test` exige um motivo em `[security.allow_insecure]`, num arquivo versionado (`RORS-SEC-003`). O COEP é planejado.
 >
 > **Estado ([ADR 0117](decisoes/0117-permissions-policy.md)):** toda resposta também recebe `Permissions-Policy`, que por padrão nega `accelerometer`, `camera`, `geolocation`, `gyroscope`, `magnetometer`, `microphone`, `payment` e `usb`: uma página injetada não consegue pedir esses recursos ao navegador. Para usar um, troque o valor em `security.headers.permissions_policy` (ex.: `geolocation=(self)`); vazio desliga o cabeçalho. Um valor inválido impede o boot com `RORS-SEC-004`, em qualquer ambiente.
 >
 > **Estado ([ADR 0118](decisoes/0118-trusted-types.md)):** `security.headers.trusted_types = true` acrescenta `require-trusted-types-for 'script'` à CSP. O navegador passa a recusar texto em `innerHTML`, `eval` e afins que não venha de uma política de Trusted Types. É desligado por padrão: bibliotecas do frontend que escrevem HTML direto param de funcionar, então confira antes de ligar. Ligado sem CSP, o boot falha com `RORS-SEC-004`.
+>
+> **Estado ([ADR 0119](decisoes/0119-relatorio-de-violacoes-da-csp.md)):** a CSP leva `report-uri /_rors/csp-report`, e o navegador envia ali cada violação.
+> - O endpoint aceita `POST` com até 16 KiB, nos formatos `application/csp-report` e `application/reports+json` (até 10 relatórios por requisição), e responde sempre `204`.
+> - Do relatório ficam só a diretiva (de uma lista fixa; as demais viram `other`), a origem do recurso bloqueado e o path da página, sem query. Esses três campos vão para o log `rors.csp` (no máximo 10 linhas por segundo) e para `rors_csp_violations_total{directive}` no `/metrics`.
+> - O caminho fica isento de CSRF, porque o navegador envia o relatório com os cookies e sem token.
+> - `security.headers.csp_report_path` muda o caminho; vazio desliga o relatório. Sem CSP, o endpoint não é montado.
 
 ## 9.5 SQL Injection
 

@@ -121,4 +121,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0116](0116-join-load-com-with.md) | `JoinQuery::with`: o join e depois as associações do `with` para os mesmos Records, em `With<R, (alvo, carregado)>` | Proposta |
 | [0117](0117-permissions-policy.md) | `Permissions-Policy` em toda resposta, negando hardware e pagamento por padrão; `security.headers.permissions_policy` | Proposta |
 | [0118](0118-trusted-types.md) | `security.headers.trusted_types` acrescenta `require-trusted-types-for 'script'` à CSP; desligado por padrão | Proposta |
+| [0119](0119-relatorio-de-violacoes-da-csp.md) | `report-uri /_rors/csp-report` na CSP, endpoint que guarda só diretiva, origem e path, log limitado e `rors_csp_violations_total` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

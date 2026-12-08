@@ -162,6 +162,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0116-join-load-com-with",
     "decisoes/0117-permissions-policy",
     "decisoes/0118-trusted-types",
+    "decisoes/0119-relatorio-de-violacoes-da-csp",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
