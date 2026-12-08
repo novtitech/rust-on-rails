@@ -128,7 +128,24 @@ category.delete(&db).await?;           // consome o valor
 - **Erros automáticos com `?`:** `RORS-DB-012` vira `404`, sem o nome da tabela na resposta. Validação e violação de unicidade viram `422` (`RORS-VAL-001`) com os erros por campo ("já está em uso"). Referência a um registro inexistente vira `422` com "não existe" no PostgreSQL, que informa a coluna. Só colunas gravadas pelo changeset (ou apontadas por `errors_on`) viram erro de campo; nos demais casos, a unicidade vira `409` (`RORS-DB-013`) e a chave estrangeira (inclusive excluir um registro ainda referenciado) vira `409` (`RORS-DB-014`). A leitura da coluna não depende do idioma do servidor.
 - **Enumeração:** "já está em uso" revela que o valor existe. Em cadastro e recuperação de senha, trate o erro na action (`match` em `DbError`) e responda igual nos dois casos; o módulo de autenticação fará isso por padrão.
 
-As associações (`belongs_to`, `has_one`, `has_many`) estão disponíveis desde o M2.4 (§4.7). Ainda não disponível: `Money`, soft delete, auditoria e múltiplos bancos. Esses atributos dão erro de compilação que diz que ainda não estão disponíveis.
+As associações (`belongs_to`, `has_one`, `has_many`) estão disponíveis desde o M2.4 (§4.7). Ainda não disponível: `Money`, auditoria e múltiplos bancos. Esses atributos dão erro de compilação que diz que ainda não estão disponíveis.
+
+- **Soft delete** ([ADR 0148](decisoes/0148-soft-delete.md)): `#[record(soft_delete)]` exige o campo `deleted_at: Option<Timestamp>` (na migration, `t.timestamp("deleted_at").nullable()`). `delete` e `delete_all` marcam `deleted_at` em vez de apagar, e as linhas marcadas somem de `find`, `all`, `page`, `count`, do query builder e das associações (navegação, `with`, `join_load`, `has`, `exists`, e no `through` a junção e o alvo). `Book::query().with_deleted()` inclui as apagadas e `.only_deleted()` traz só elas; `book.restore(&db)` desfaz, `book.hard_delete(&db)` e `query.hard_delete_all(&db)` apagam de verdade. Índices únicos continuam valendo para as linhas apagadas, e um `belongs_to` cujo alvo foi apagado se comporta como alvo ausente (`RORS-DB-012`). SQL escrito com `sql!` não recebe o filtro.
+
+  ```rust
+  #[derive(Record, Debug, Clone)]
+  #[record(table = "books", soft_delete, belongs_to(Shelf))]
+  pub struct Book {
+      pub id: BookId,
+      pub shelf_id: ShelfId,
+      pub title: String,
+      pub deleted_at: Option<Timestamp>,
+  }
+
+  book.clone().delete(&db).await?;                                // UPDATE … SET deleted_at
+  let lixeira = Book::query().only_deleted().all(&db).await?;
+  let book = lixeira[0].clone().restore(&db).await?;
+  ```
 
 ### Design completo (planejado)
 
@@ -161,7 +178,7 @@ let p = Product::find_by(products::slug.eq("camiseta"), &db).await?;
 let all = Product::all(&db).await?;
 let mut p = Product::create(form, &mut tx).await?;           // form: changeset validado
 p.update(StockChange { stock: p.stock - 1 }, &mut tx).await?; // update parcial: outro changeset (ADR 0004)
-p.delete(&mut tx).await?;                                    // soft delete se #[record(soft_delete)]
+p.delete(&mut tx).await?;                                    // soft delete se #[record(soft_delete)] (disponível, ADR 0148)
 let n = Product::count(&db).await?;
 ```
 
