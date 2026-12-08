@@ -28,6 +28,7 @@ where
             Err(rejection) => {
                 let status = rejection.status();
                 let code = match status.as_u16() {
+                    413 => "RORS-WEB-413",
                     415 => "RORS-WEB-415",
                     422 => "RORS-WEB-422",
                     _ => "RORS-WEB-400",
@@ -105,9 +106,10 @@ where
                 "Expected request with `Content-Type: application/json`",
             ));
         }
-        let bytes = axum::body::Bytes::from_request(req, state)
-            .await
-            .map_err(|rejection| AppError::new(rejection.status(), "RORS-WEB-400", rejection.body_text()))?;
+        let bytes = axum::body::Bytes::from_request(req, state).await.map_err(|rejection| {
+            let code = if rejection.status().as_u16() == 413 { "RORS-WEB-413" } else { "RORS-WEB-400" };
+            AppError::new(rejection.status(), code, rejection.body_text())
+        })?;
         Ok(Self { bytes, _type: std::marker::PhantomData })
     }
 }

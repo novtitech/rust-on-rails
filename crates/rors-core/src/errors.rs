@@ -319,6 +319,8 @@ catalog! {
         "Confira o path com `rors routes`.";
     "RORS-WEB-409", "docs/08-sistema-web.md", "Conflito com o estado atual (`409`).",
         "Recarregue o recurso e tente de novo.";
+    "RORS-WEB-413", "docs/08-sistema-web.md", "Corpo da requisição maior que o limite da action (`413`).",
+        "Envie um corpo menor. O limite padrão dos extratores é 2 MiB; a action pode declarar outro com `#[action(.., body_limit = \"10MB\")]` (até 1 GiB).";
     "RORS-WEB-415", "docs/08-sistema-web.md", "Tipo de conteúdo não suportado (`415`).",
         "Envie `Content-Type: application/json` para corpos JSON.";
     "RORS-WEB-422", "docs/08-sistema-web.md", "Corpo bem formado, mas com campos inválidos ou desconhecidos (`422`).",
