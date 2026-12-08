@@ -1830,6 +1830,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "ai.budgets.max_complexity",
+        description: "Orçamento de complexidade ciclomática por função em `src/` (1 + cada `if`, laço, braço de `match` além do primeiro, `&&` e `||`; testes não contam): acima dele, a etapa `budgets` do `rors verify` avisa com `RORS-AI-018` (nunca falha). Lida só do `rors.toml`; `0` desliga; valor inválido usa o padrão com aviso `RORS-AI-003`. Padrão `15`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "ai.budgets.context_default_tokens",
         description: "Orçamento padrão, em tokens, do pacote de contexto (`rors ai context` sem `--budget` e `context_pack` sem `budget`). Lida só do `rors.toml`; valor fora de 1000 a 400000 usa o padrão com aviso `RORS-AI-003`. Padrão `30000`.",
         kind: "inteiro",

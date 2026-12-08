@@ -537,22 +537,39 @@ fn budgets_step(root: &Path) -> Step {
             first.lines
         ));
     }
+    if let (Some(limit), Some(first)) = (report.complexity_limit, report.complex_fns.first()) {
+        reasons.push(format!(
+            "[RORS-AI-018] {} função(ões) com complexidade ciclomática acima de {limit} (maior: `{}` em {}:{}, {}); \
+             separe os caminhos em funções com nome próprio ou ajuste `[ai.budgets] max_complexity` no rors.toml",
+            report.complex_fns.len(),
+            first.name,
+            first.path,
+            first.line,
+            first.complexity
+        ));
+    }
     reasons.extend(report.warnings);
     let listed: Vec<String> = report
         .oversized
         .iter()
         .map(|o| format!("{}: {} linhas", o.path, o.lines))
         .chain(report.long_fns.iter().map(|f| format!("{}:{} `{}`: {} linhas", f.path, f.line, f.name, f.lines)))
+        .chain(
+            report
+                .complex_fns
+                .iter()
+                .map(|f| format!("{}:{} `{}`: complexidade {}", f.path, f.line, f.name, f.complexity)),
+        )
         .collect();
     let output = (listed.len() > 1).then(|| listed.join("\n"));
-    let off = report.limit.is_none() && report.fn_limit.is_none();
+    let off = report.limit.is_none() && report.fn_limit.is_none() && report.complexity_limit.is_none();
     let status = match (off, reasons.is_empty()) {
         (true, true) => "skipped",
         (_, true) => "passed",
         (_, false) => "warning",
     };
     let reason = if reasons.is_empty() {
-        off.then(|| "desligado (`ai.budgets.max_file_lines` e `max_fn_lines` = 0)".to_owned())
+        off.then(|| "desligado (`ai.budgets.max_file_lines`, `max_fn_lines` e `max_complexity` = 0)".to_owned())
     } else {
         Some(reasons.join("; "))
     };
@@ -848,6 +865,16 @@ mod tests {
         let reason = budgets_step(root).reason.unwrap();
         assert!(reason.contains("RORS-AI-016") && reason.contains("`main` em src/main.rs:1, 63 linhas"), "{reason}");
         std::fs::write(root.join("rors.toml"), "[ai.budgets]\nmax_file_lines = 0\nmax_fn_lines = 0\n").unwrap();
+        assert_eq!(budgets_step(root).status, "passed", "a complexidade continua ligada");
+        let branchy = format!("fn main() {{\n{}}}\n", "    if true {}\n".repeat(16));
+        std::fs::write(root.join("src/main.rs"), branchy).unwrap();
+        let reason = budgets_step(root).reason.unwrap();
+        assert!(reason.contains("RORS-AI-018") && reason.contains("`main` em src/main.rs:1, 17"), "{reason}");
+        std::fs::write(
+            root.join("rors.toml"),
+            "[ai.budgets]\nmax_file_lines = 0\nmax_fn_lines = 0\nmax_complexity = 0\n",
+        )
+        .unwrap();
         assert_eq!(budgets_step(root).status, "skipped");
     }
 
