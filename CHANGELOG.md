@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors check security [--json]` ([ADR 0137](docs/decisoes/0137-check-security.md)): lista sem compilar as exceções de segurança com o motivo (`allow_insecure`, `csrf_skip`, `skip_authz` com a linha); `[[security.csrf.skip]]` sem `reason` falha com `RORS-SEC-004`. Também na ferramenta MCP `check` (`kind: "security"`) e na skill `rors-security-review`.
 - Log de auditoria no alvo `rors.audit` ([ADR 0136](docs/decisoes/0136-log-de-auditoria.md)): no boot, fora de `development` e `test`, cada proteção desligada em `[security.allow_insecure]` vira um aviso `RORS-SEC-003` com `event = "security.insecure"`, `env`, `protection` e `reason`.
 - `rors test` (e o `test_run` do MCP) confere as fronteiras entre fatias na etapa `boundaries`, sem compilar, quando existe `src/features`; a violação segue `architecture.enforce_boundaries`.
 - Etapa `i18n` no `rors verify`, com `config/locales`: `.ftl` inválido (`RORS-I18N-002`) e chave ausente em algum idioma (`RORS-I18N-006`) são aviso localmente e falha no CI; chave sem uso (`RORS-I18N-007`) é sempre aviso. `[verify] skip` também a desliga.

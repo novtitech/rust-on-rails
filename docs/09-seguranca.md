@@ -8,6 +8,8 @@
 4. **Agilidade criptográfica.** Nenhum algoritmo é fixo no formato de dados, e todos os artefatos criptográficos carregam o identificador do algoritmo. Isso viabiliza a transição pós-quântica (§9.9).
 5. **Segurança verificável por máquina.** Toda regra tem um código estável (`RORS-SEC-0xx`) verificado por `rors check security`. Assim, humanos e agentes de IA recebem o mesmo feedback.
 
+> **Estado ([ADR 0137](decisoes/0137-check-security.md)):** o `rors check security` já existe e lista, sem compilar, as exceções com o motivo: `[security.allow_insecure]`, `[[security.csrf.skip]]` (sem `reason`, falha com `RORS-SEC-004`) e `skip_authz` nas actions. As isenções de CSRF são por configuração, não por `#[csrf(skip)]`. As demais regras `RORS-SEC-0xx` são conferidas no boot e nas requisições; a conferência delas pelo comando é planejada.
+
 ## 9.2 Base: Rust já elimina classes inteiras de falhas
 
 | Classe de vulnerabilidade | Rails/Laravel/Node | RoRs |

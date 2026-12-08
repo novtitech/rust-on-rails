@@ -792,6 +792,20 @@ $ rors check boundaries
 
 O `--json` traz `{"tool": "check.boundaries", "status": "passed" | "failed", "slices": [{"name", "slice_toml", "uses"}], "violations": [{"code", "file", "line", "message", "fix"}], "skipped": [...]}`.
 
+### `rors check security`
+
+Disponível desde o [ADR 0137](decisoes/0137-check-security.md). `rors check security [--json]` lê o projeto sem compilar e lista cada exceção de segurança com o motivo: `allow_insecure` (chaves de `[security.allow_insecure]` no `rors.toml` e em `config/*.toml`, menos os `credentials*`), `csrf_skip` (cada `[[security.csrf.skip]]`) e `skip_authz` (cada `#[action(.., skip_authz = "motivo")]` em `src/`, com a linha). Um `[[security.csrf.skip]]` sem `reason` é erro `RORS-SEC-004` e o comando sai com `1`; exceções com motivo saem com `0`, para revisão no PR. No `examples/hello`:
+
+```text
+$ rors check security
+  ⚠ skip_authz `POST /conta/login` (src/features/account.rs:31): login
+  ⚠ skip_authz `POST /conta/tema` (src/features/account.rs:38): preferência da própria sessão
+  …
+✔ 6 exceção(ões) de segurança, todas com motivo; revise-as no PR
+```
+
+O `--json` traz `status` (`ok` ou `error`), `exceptions` (com `kind`, `file`, `line` quando há, `subject` e `reason`) e `errors`. Pelo MCP, é a ferramenta `check` com `kind: "security"`.
+
 ### `rors check authz`
 
 `rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).

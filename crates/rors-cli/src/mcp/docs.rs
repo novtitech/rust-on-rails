@@ -180,6 +180,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0134-rors-fix",
     "decisoes/0135-testes-exigidos-por-tipo-de-mudanca",
     "decisoes/0136-log-de-auditoria",
+    "decisoes/0137-check-security",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
