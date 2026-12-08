@@ -87,6 +87,8 @@ struct Cors {
     /// Em minúsculas.
     headers: Vec<String>,
     headers_value: HeaderValue,
+    /// `Access-Control-Expose-Headers`, se houver cabeçalhos expostos.
+    expose_value: Option<HeaderValue>,
     credentials: bool,
     max_age: HeaderValue,
 }
@@ -448,6 +450,27 @@ impl Cors {
                 .map_err(|_| invalid(format!("`security.cors.headers`: cabeçalho `{h}` inválido")))?;
             headers.push(name.as_str().to_owned());
         }
+        let mut expose = Vec::new();
+        for h in &cfg.expose_headers {
+            let trimmed = h.trim();
+            // `*` só vale sem credenciais e esconde o que fica exposto; `Set-Cookie` o navegador
+            // nunca entrega ao JavaScript. Os dois indicam uma configuração mal entendida.
+            if trimmed == "*" {
+                return Err(invalid(
+                    "`security.cors.expose_headers`: `*` não é aceito; liste os cabeçalhos que o frontend lê",
+                ));
+            }
+            let name = HeaderName::from_bytes(trimmed.to_ascii_lowercase().as_bytes())
+                .map_err(|_| invalid(format!("`security.cors.expose_headers`: cabeçalho `{h}` inválido")))?;
+            if matches!(name.as_str(), "set-cookie" | "set-cookie2") {
+                return Err(invalid(
+                    "`security.cors.expose_headers`: o navegador nunca expõe `set-cookie` ao JavaScript; tire-o da lista",
+                ));
+            }
+            if !expose.contains(&name) {
+                expose.push(name);
+            }
+        }
         let max_age = cfg.max_age.as_duration().as_secs();
         if max_age > 86_400 {
             return Err(invalid("`security.cors.max_age` precisa ser no máximo `24h`"));
@@ -462,6 +485,11 @@ impl Cors {
             methods,
             headers_value: joined(headers.iter().map(String::as_str).collect())?,
             headers,
+            expose_value: if expose.is_empty() {
+                None
+            } else {
+                Some(joined(expose.iter().map(HeaderName::as_str).collect())?)
+            },
             paths,
             credentials: cfg.credentials,
             max_age: HeaderValue::from(max_age),
@@ -516,11 +544,15 @@ impl Cors {
         response
     }
 
-    /// Resposta comum num path coberto: `Vary: Origin` sempre e a permissão para a origem aceita.
+    /// Resposta comum num path coberto: `Vary: Origin` sempre e, para a origem aceita, a
+    /// permissão e os cabeçalhos expostos.
     fn decorate(&self, out: &mut HeaderMap, allowed: Option<HeaderValue>) {
         out.append(header::VARY, HeaderValue::from_static("Origin"));
         if let Some(origin) = allowed {
             out.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            if let Some(expose) = &self.expose_value {
+                out.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, expose.clone());
+            }
             if self.credentials {
                 out.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
             }

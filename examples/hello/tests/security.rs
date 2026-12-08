@@ -282,6 +282,42 @@ async fn cors_allows_only_listed_origins_methods_and_headers_on_covered_paths() 
 }
 
 #[tokio::test]
+async fn cors_exposes_only_the_listed_response_headers_to_accepted_origins() {
+    let plain = TestApp::new(hello::app().set("security.cors.origins", vec!["https://app.exemplo.com"]));
+    let res = plain.request(with_origin("GET", "/products", "https://app.exemplo.com", &[])).await;
+    assert!(res.header("access-control-expose-headers").is_none(), "nada exposto por padrão");
+
+    let app = TestApp::new(
+        hello::app()
+            .set("security.cors.origins", vec!["https://app.exemplo.com"])
+            .set("security.cors.expose_headers", vec!["X-Total-Count", "etag", "x-total-count"]),
+    );
+    let res = app.request(with_origin("GET", "/products", "https://app.exemplo.com", &[])).await;
+    assert_eq!(res.header("access-control-expose-headers"), Some("x-total-count, etag"));
+    let other = app.request(with_origin("GET", "/products", "https://mal.exemplo.net", &[])).await;
+    assert!(other.header("access-control-expose-headers").is_none(), "origem recusada não recebe a lista");
+    let pre = app
+        .request(with_origin(
+            "OPTIONS",
+            "/products",
+            "https://app.exemplo.com",
+            &[("access-control-request-method", "GET")],
+        ))
+        .await;
+    assert!(pre.header("access-control-expose-headers").is_none(), "o preflight não expõe nada");
+
+    for (value, hint) in [("*", "liste os cabeçalhos"), ("set-cookie", "set-cookie"), ("x total", "inválido")] {
+        let err = hello::app()
+            .set("security.cors.origins", vec!["https://app.exemplo.com"])
+            .set("security.cors.expose_headers", vec![value])
+            .build()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("RORS-SEC-004") && err.contains("expose_headers") && err.contains(hint), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn cors_credentials_need_listed_and_csrf_trusted_origins() {
     let err = hello::app()
         .set("security.cors.origins", vec!["*"])

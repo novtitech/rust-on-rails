@@ -324,6 +324,9 @@ pub struct CorsSection {
     pub methods: Vec<String>,
     /// Cabeçalhos de requisição que outra origem pode enviar.
     pub headers: Vec<String>,
+    /// Cabeçalhos de resposta que o JavaScript da outra origem pode ler
+    /// (`Access-Control-Expose-Headers`), além dos simples (`Content-Type` e afins).
+    pub expose_headers: Vec<String>,
     /// Envia `Access-Control-Allow-Credentials: true` (cookies de outra origem). Exige as
     /// origens também em `security.csrf.trusted_origins` e proíbe `*`.
     pub credentials: bool,
@@ -338,6 +341,7 @@ impl Default for CorsSection {
             paths: vec!["/".into()],
             methods: ["GET", "POST", "PUT", "PATCH", "DELETE"].map(String::from).to_vec(),
             headers: ["authorization", "content-type"].map(String::from).to_vec(),
+            expose_headers: Vec::new(),
             credentials: false,
             max_age: HumanDuration::from_secs(600),
         }
@@ -1587,6 +1591,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "security.cors.headers",
         description: "Cabeçalhos que outra origem pode enviar, respondidos no preflight. Padrão `[\"authorization\", \"content-type\"]`; um preflight que pede outro cabeçalho fica sem permissão.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.expose_headers",
+        description: "Cabeçalhos de resposta que o JavaScript da outra origem pode ler (`Access-Control-Expose-Headers`), como `x-total-count` ou `etag`. Padrão `[]`: só os cabeçalhos simples (`Content-Type`, `Cache-Control` e afins). `*` e `set-cookie` não são aceitos (`RORS-SEC-004`): liste os nomes.",
         kind: "array de string",
         reloadable: false,
         sensitive: false,
