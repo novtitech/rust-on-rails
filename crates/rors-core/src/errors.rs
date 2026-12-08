@@ -32,7 +32,7 @@ catalog! {
     "RORS-AI-002", "docs/14-ia-nativa.md", "A ferramenta do `rors mcp` exige o perfil `develop` (o servidor está em `read`).",
         "Peça a um humano para liberar com `[ai.permissions] default = \"develop\"` no `rors.toml`, ou use o modo sem efeito (`generate` sem `apply`).";
     "RORS-AI-003", "docs/14-ia-nativa.md", "Valor inválido numa chave de `[ai]` do `rors.toml`, ou a chave veio de outra camada; o `rors` usou o padrão seguro.",
-        "Use `read` ou `develop` em `ai.permissions.default`, `true`/`false` em `ai.mcp.audit` e listas de nomes existentes em `ai.mcp.tools.disable` e `ai.skills.disable`, tudo no `rors.toml`.";
+        "Use `read` ou `develop` em `ai.permissions.default`, `true`/`false` em `ai.mcp.audit` e listas de nomes existentes em `ai.mcp.tools.disable`, `ai.skills.disable` e `ai.adapters`, inteiros em `ai.budgets.*`, tudo no `rors.toml`.";
     "RORS-AI-004", "docs/14-ia-nativa.md", "`rors mcp --profile` pediu um perfil acima do configurado no projeto.",
         "O `--profile` só restringe. Para ampliar, altere `ai.permissions.default` no `rors.toml` (decisão humana).";
     "RORS-AI-005", "docs/14-ia-nativa.md", "`db_migrate` só roda no banco de desenvolvimento.",

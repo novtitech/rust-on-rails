@@ -329,37 +329,27 @@ pub(crate) fn sync(root: &Path, force: bool) -> Result<(Vec<Synced>, Vec<String>
     let mut out = Vec::new();
     let (skills, removed): (Vec<Skill>, Vec<Skill>) = all.into_iter().partition(|s| !off.contains(&s.name));
     for skill in removed {
-        if let Some(synced) = uninstall(root, &skill, force, &mut lock, &mut warnings)? {
+        let rel = format!("{INSTALL_DIR}/{}/SKILL.md", skill.name);
+        if let Some(synced) = uninstall(root, rel, skill.origin, force, &mut lock, &mut warnings)? {
             out.push(synced);
         }
     }
     for skill in skills {
         let rel = format!("{INSTALL_DIR}/{}/SKILL.md", skill.name);
-        let path = confined(root, &rel).with_context(|| format!("instalando {rel}"))?;
-        let current = match std::fs::read_to_string(&path) {
-            Ok(c) => Some(c),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                // Ilegível (permissão, codificação): não é nosso para sobrescrever.
-                warnings.push(format!("[RORS-AI-011] {rel} ilegível ({e}); mantido"));
-                out.push(Synced { path: rel, action: "skipped", origin: skill.origin });
-                continue;
-            }
-        };
-        let wanted = fingerprint(&skill.text);
-        let action = match current.as_deref().map(fingerprint) {
-            None => "create",
-            Some(f) if f == wanted => "unchanged",
-            Some(f) if force || lock.get(&rel) == Some(&f) => "update",
-            Some(_) => "skipped",
-        };
-        if action == "create" || action == "update" {
-            write_confined(root, &rel, &skill.text)?;
+        out.push(install(root, rel, &skill.text, skill.origin, force, &mut lock, &mut warnings)?);
+    }
+    // Adaptadores de outras ferramentas (ADR 0127): ligados instalam, desligados saem se
+    // a cópia é nossa (registrada no lock); um arquivo da pessoa nunca é tocado.
+    let enabled = crate::adapters::enabled(root, &mut warnings);
+    for adapter in crate::adapters::ADAPTERS {
+        let rel = adapter.path.to_owned();
+        if enabled.contains(&adapter.name) {
+            out.push(install(root, rel, adapter.text, Origin::Framework, force, &mut lock, &mut warnings)?);
+        } else if lock.contains_key(&rel)
+            && let Some(synced) = uninstall(root, rel, Origin::Framework, false, &mut lock, &mut warnings)?
+        {
+            out.push(synced);
         }
-        if action != "skipped" {
-            lock.insert(rel.clone(), wanted);
-        }
-        out.push(Synced { path: rel, action, origin: skill.origin });
     }
     if lock != before || !root.join(LOCK_PATH).exists() {
         let text = serde_json::to_string_pretty(&Lock { installed: lock })? + "\n";
@@ -368,16 +358,53 @@ pub(crate) fn sync(root: &Path, force: bool) -> Result<(Vec<Synced>, Vec<String>
     Ok((out, warnings))
 }
 
-/// Apaga a cópia instalada de `skill` (desligada) se ainda for a registrada no lock (ou com
-/// `force`); editada à mão, fica (`skipped`). `None` quando não há cópia.
+/// Grava `text` em `rel` se o arquivo não existe, se ainda é a cópia registrada no lock ou
+/// com `force`; editado à mão, fica (`skipped`).
+fn install(
+    root: &Path,
+    rel: String,
+    text: &str,
+    origin: Origin,
+    force: bool,
+    lock: &mut BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> Result<Synced> {
+    let path = confined(root, &rel).with_context(|| format!("instalando {rel}"))?;
+    let current = match std::fs::read_to_string(&path) {
+        Ok(c) => Some(c),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            // Ilegível (permissão, codificação): não é nosso para sobrescrever.
+            warnings.push(format!("[RORS-AI-011] {rel} ilegível ({e}); mantido"));
+            return Ok(Synced { path: rel, action: "skipped", origin });
+        }
+    };
+    let wanted = fingerprint(text);
+    let action = match current.as_deref().map(fingerprint) {
+        None => "create",
+        Some(f) if f == wanted => "unchanged",
+        Some(f) if force || lock.get(&rel) == Some(&f) => "update",
+        Some(_) => "skipped",
+    };
+    if action == "create" || action == "update" {
+        write_confined(root, &rel, text)?;
+    }
+    if action != "skipped" {
+        lock.insert(rel.clone(), wanted);
+    }
+    Ok(Synced { path: rel, action, origin })
+}
+
+/// Apaga a cópia instalada em `rel` (skill ou adaptador desligado) se ainda for a registrada
+/// no lock (ou com `force`); editada à mão, fica (`skipped`). `None` quando não há cópia.
 fn uninstall(
     root: &Path,
-    skill: &Skill,
+    rel: String,
+    origin: Origin,
     force: bool,
     lock: &mut BTreeMap<String, String>,
     warnings: &mut Vec<String>,
 ) -> Result<Option<Synced>> {
-    let rel = format!("{INSTALL_DIR}/{}/SKILL.md", skill.name);
     let path = confined(root, &rel).with_context(|| format!("removendo {rel}"))?;
     let current = match std::fs::read_to_string(&path) {
         Ok(c) => c,
@@ -387,11 +414,11 @@ fn uninstall(
         }
         Err(e) => {
             warnings.push(format!("[RORS-AI-011] {rel} ilegível ({e}); mantido"));
-            return Ok(Some(Synced { path: rel, action: "skipped", origin: skill.origin }));
+            return Ok(Some(Synced { path: rel, action: "skipped", origin }));
         }
     };
     if !force && lock.get(&rel) != Some(&fingerprint(&current)) {
-        return Ok(Some(Synced { path: rel, action: "skipped", origin: skill.origin }));
+        return Ok(Some(Synced { path: rel, action: "skipped", origin }));
     }
     std::fs::remove_file(&path).with_context(|| format!("removendo {rel}"))?;
     if let Some(dir) = path.parent() {
@@ -399,7 +426,7 @@ fn uninstall(
         let _ = std::fs::remove_dir(dir);
     }
     lock.remove(&rel);
-    Ok(Some(Synced { path: rel, action: "remove", origin: skill.origin }))
+    Ok(Some(Synced { path: rel, action: "remove", origin }))
 }
 
 #[cfg(test)]

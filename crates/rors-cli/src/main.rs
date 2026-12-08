@@ -1,5 +1,6 @@
 //! `rors`: CLI do Rust on Rails.
 
+mod adapters;
 mod bootstrap;
 mod boundaries;
 mod budgets;
