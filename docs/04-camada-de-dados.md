@@ -410,6 +410,29 @@ let with_web = Post::query().filter(posts::tags.has(tags::name.eq("web"))).all(&
 let rows = Post::query().with(posts::tags).all(&db).await?;
 ```
 
+- **Escopo e ordem da associação** ([ADR 0082](decisoes/0082-escopo-e-ordem-de-associacoes.md)): `has_many` e `has_one` aceitam `scope = "nome"` (a função `fn nome(q: QueryOf<Alvo>) -> QueryOf<Alvo>` do alvo) e `order = "coluna [asc|desc], .."`. Os dois valem na navegação, no `.with(..)` e, só o escopo, em `has`/`exists`. O `has_one` devolve a primeira linha nessa ordem. Do `crates/rors/tests/records.rs`:
+
+```rust
+#[record(
+    table = "authors",
+    has_many(Post),
+    has_many(Post, name = "drafts", scope = "drafts", order = "title desc"),
+    has_one(Post, name = "latest_post", order = "id desc")
+)]
+pub struct Author { /* .. */ }
+
+impl Post {
+    pub fn drafts(q: QueryOf<Self>) -> QueryOf<Self> {
+        q.filter(posts::title.starts_with("Rascunho"))
+    }
+}
+
+let drafts = ana.drafts().all(&db).await?;                       // escopo e ordem
+let latest = ana.latest_post(&db).await?;                        // Option<Post>
+let rows = Author::query().with((authors::drafts, authors::latest_post)).all(&db).await?;
+```
+
+  Duas associações com o mesmo alvo disparam o `clippy::duplicated_attributes` (falso positivo): silencie com `#[expect(clippy::duplicated_attributes, reason = "…")]` no struct.
 - **Integridade no banco, não no ORM.** Não existe `dependent: :destroy`: a exclusão segue o `ON DELETE` da chave estrangeira (`t.references(..).on_delete(OnDelete::SetNull)` na migration). Quando a linha de um `belongs_to` obrigatório não existe mais (banco sem a FK), a navegação e o `with` devolvem `RORS-DB-012` (`404`).
 
 ### Design completo (planejado)
@@ -418,9 +441,8 @@ let rows = Post::query().with(posts::tags).all(&db).await?;
 |------|---------------------|
 | **many_to_many simples** | `many_to_many(Tag, join_table = "product_tags")`, tabela de junção sem Record |
 | **Polimórfica** | `belongs_to_poly(commentable: [Product, Order])`, com `commentable_type` + `commentable_id` e um **enum gerado** (`enum Commentable { Product(Product), Order(Order) }`), então o `match` é exaustivo |
-| **Ordenada / filtrada** | `has_many(Review, scope = "approved", order = "created_at desc")` |
 
-O `has_many(.., through = ..)` já existe (acima). Hoje, as demais declarações (e as opções `scope`, `order` e `join_table`) dão erro de compilação que diz que ainda não estão disponíveis. Também estão previstos:
+O `has_many(.., through = ..)` e as opções `scope` e `order` já existem (acima). Hoje, as demais declarações (e a opção `join_table`) dão erro de compilação que diz que ainda não estão disponíveis. Também estão previstos:
 
 - **Join tipado** no query builder (`.join(products::category)`), com projeção (§4.4);
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`.increment(products::reviews_count)`) ou uma view materializada;

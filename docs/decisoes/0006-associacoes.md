@@ -54,7 +54,7 @@ A ADR 0003 dividiu o M2 em quatro incrementos e pôs no M2.4 o `sql!`, as associ
    - A subconsulta conta na profundidade e nos parâmetros da consulta (`RORS-DB-015`, `RORS-DB-017`).
 8. **Integridade no banco, como no documento 04.** Não há `dependent: :destroy`: a exclusão segue o `ON DELETE` da chave estrangeira. Uma linha de `belongs_to` obrigatório que não existe mais (FK ausente no banco) dá `RORS-DB-012` (`404`) na navegação e no `with`.
 9. **Fora deste incremento:**
-   - `has_many through`, entregue pelo [ADR 0081](0081-has-many-through.md), `many_to_many` e associações polimórficas;
+   - `has_many through`, entregue pelo [ADR 0081](0081-has-many-through.md), `scope` e `order`, entregues pelo [ADR 0082](0082-escopo-e-ordem-de-associacoes.md), `many_to_many` e associações polimórficas;
    - preload filtrado ou com limite por pai (`limit_per`) e preload aninhado (`then`);
    - joins no `QueryOf` e projeções (`select`), que continuam previstos na ADR 0005;
    - `counter_cache` e escrita aninhada.
