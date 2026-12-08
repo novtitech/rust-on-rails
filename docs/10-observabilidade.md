@@ -105,7 +105,23 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > db_client_operation_duration_seconds_count{db_operation_name="INSERT"} 2
 > ```
 >
-> As demais métricas da tabela (espera por conexão, contadores de jobs, runtime, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
+> **Estado ([ADR 0112](decisoes/0112-contadores-de-jobs.md)):** com `.jobs()`, o `/metrics` também publica os contadores de jobs deste processo, por `queue` e `job` (a fila e o nome do `#[derive(Job)]`; um nome desconhecido vira `__other__`):
+> - `rors_jobs_enqueued_total`, os enfileirados (uma cópia evitada por `unique_for` não conta, e um enfileiramento numa transação desfeita conta);
+> - `rors_jobs_failed_total`, as tentativas que falharam;
+> - `rors_jobs_duration_seconds`, o histograma da duração das tentativas, de 10 ms a 5 min.
+>
+> Cada valor conta no processo que fez o trabalho. As tentativas só aparecem quando o worker roda no servidor (`jobs.worker_in_server`): um `worker` em processo próprio não tem `/metrics`.
+>
+> ```text
+> rors_jobs_enqueued_total{queue="audit",job="RecordAudit"} 2
+> rors_jobs_failed_total{queue="audit",job="RecordAudit"} 1
+> rors_jobs_duration_seconds_bucket{queue="audit",job="RecordAudit",le="0.01"} 2
+> rors_jobs_duration_seconds_bucket{queue="audit",job="RecordAudit",le="+Inf"} 2
+> rors_jobs_duration_seconds_sum{queue="audit",job="RecordAudit"} 0.000358171
+> rors_jobs_duration_seconds_count{queue="audit",job="RecordAudit"} 2
+> ```
+>
+> As demais métricas da tabela (espera por conexão, runtime, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 

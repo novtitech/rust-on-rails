@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors_jobs_enqueued_total`, `rors_jobs_failed_total` e `rors_jobs_duration_seconds` no `/metrics`, por fila e job ([ADR 0112](docs/decisoes/0112-contadores-de-jobs.md)): contados no processo que enfileira ou executa; as tentativas aparecem com `jobs.worker_in_server`.
 - `db_client_operation_duration_seconds{db_operation_name}` no `/metrics` ([ADR 0111](docs/decisoes/0111-duracao-das-operacoes-no-banco.md)): histograma da duração das consultas por operação (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `OTHER`), com os baldes do OpenTelemetry para banco.
 - `rors verify --impact[=ref]` ([ADR 0110](docs/decisoes/0110-verify-impact.md)): a etapa `test` roda só os testes afetados desde a referência Git, pelas regras do `rors impact`; também no argumento `impact` da ferramenta `verify` do MCP.
 - Token contra CSRF em formulários HTML ([ADR 0109](docs/decisoes/0109-token-csrf-em-formularios.md)): o extrator `rors::CsrfField` gera o campo oculto `_csrf_token`, que o middleware aceita num corpo `application/x-www-form-urlencoded` e tira do corpo antes da action; formulário acima de 2 MiB é `413` com `RORS-SEC-008`.
