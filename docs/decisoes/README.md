@@ -93,4 +93,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0088](0088-upsert.md) | `Record::upsert(form).on_conflict(col).update(col).save(&db)`: `INSERT … ON CONFLICT … DO UPDATE` com changeset validado, `RORS-DB-030` | Proposta |
 | [0089](0089-insert-all.md) | `Record::insert_all(forms, &db)`: valida todos antes (erros por posição), um `INSERT` por lote e tudo ou nada | Proposta |
 | [0090](0090-projecoes-tipadas.md) | `query.select(col)` ou `select((a, b))` (até 4): só as colunas pedidas, no tipo delas, com `all` e `first` | Proposta |
+| [0091](0091-group-by.md) | `select((col, count_star(), sum(c))).group_by(col)`: uma linha por grupo, coluna solta fora do grupo é `RORS-DB-031` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

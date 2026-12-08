@@ -252,6 +252,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Ordem | `.order(col.asc())`, `.order(col.desc())`; o `id` sempre desempata; `NULL` por último em `asc` e primeiro em `desc`, nos dois bancos |
 | Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
 | Projeção | `.select(col)` → `Vec<T>` e `.select((a, b))` (até 4) → `Vec<(A, B)>`, no tipo das colunas, com `.all` e `.first`; filtros, ordem e limites valem ([ADR 0090](decisoes/0090-projecoes-tipadas.md)) |
+| Agrupamento | `.select((col, count_star(), sum(c), avg(c), min(c), max(c))).group_by(col)` → uma linha por grupo, em ordem do grupo; coluna solta fora do grupo (na projeção ou na ordem) é `RORS-DB-031` ([ADR 0091](decisoes/0091-group-by.md)) |
 | Agregação | `.sum(col, &db)` (`i64` em colunas inteiras, `f64` nas fracionárias), `.avg(col, &db)` (`f64`), `.min(col, &db)` e `.max(col, &db)` (no tipo da coluna); `None` sem linhas, `NULL` ignorado; os filtros valem, ordem e limite não ([ADR 0086](decisoes/0086-agregacoes-simples.md)) |
 | Alteração em massa | `.update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` num só `UPDATE`, devolve as linhas alteradas; sem filtro, `RORS-DB-028`; `.update_all_rows` (a tabela inteira, explícito); sem atribuições, coluna repetida ou `id`, `RORS-DB-029` ([ADR 0085](decisoes/0085-update-all.md)) |
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
@@ -288,6 +289,19 @@ let rows: Vec<(AuthorId, Option<i32>, f64)> = Author::query()
     .await
     .unwrap();
 ```
+- **Agrupamento:** as funções `count_star`, `sum`, `avg`, `min` e `max` ficam em `rors::record` (fora do prelude) e entram na tupla do `select` ao lado das colunas. O SQLite aceitaria uma coluna solta fora do `GROUP BY` e devolveria um valor qualquer do grupo; o PostgreSQL recusaria. Para valer o mesmo nos dois, o RoRs recusa antes (`RORS-DB-031`).
+
+```rust
+// crates/rors/tests/records.rs
+use rors::record::{avg, count_star, sum};
+let by_active: Vec<(bool, i64, Option<i64>, Option<f64>)> = Author::query()
+    .order(authors::active.desc())
+    .select((authors::active, count_star(), sum(authors::age), avg(authors::score)))
+    .group_by(authors::active)
+    .all(&db)
+    .await
+    .unwrap();
+```
 - **Agregações tipadas:** `sum` e `avg` só existem em colunas numéricas (trait `Numeric`); `min` e `max` em números, texto, `Timestamp`, `Date` e `Id<T>` (trait `Ordered`), não em `bool` nem bytes. A soma de inteiros vira `i64` nos dois bancos (`CAST(SUM(..) AS BIGINT)`); no PostgreSQL, uma soma acima de `i64` é erro (`RORS-DB-003`), não um valor truncado.
 - **`update_all` não passa pelo changeset:** sem validações, sem `prepare` e sem tocar `updated_at` (inclua `col.set(Timestamp::now())` se quiser). `set` recebe o tipo da coluna (numa `Option<T>`, `None` grava `NULL`); `increment` e `decrement` só existem em colunas numéricas e somam no próprio SQL (`"views" = "views" + ?`), então incrementos concorrentes não se perdem. Uma restrição violada é `409` (`RORS-DB-013`/`014`), e nada muda.
 
@@ -303,7 +317,7 @@ let changed = Author::query()
     .unwrap();
 ```
 
-Ainda não disponível: joins (e projeções com colunas de outra tabela), `group_by`, `count(col)` e `count_distinct`, cursor por outra coluna que não o `id`, `stream` e `explain`.
+Ainda não disponível: joins (e projeções com colunas de outra tabela), `HAVING`, `count(col)` e `count_distinct`, cursor por outra coluna que não o `id`, `stream` e `explain`.
 
 ### Design completo (planejado)
 
@@ -376,7 +390,7 @@ let rows: Vec<CategoryStats> = sql!(
 | OR / NOT | `.filter(products::stock.eq(0).or(products::published.not()))` | `WHERE stock = $1 OR NOT published` |
 | IN / subquery | `.filter(products::category_id.eq_any(Category::query().featured().select(categories::id)))` | `WHERE category_id IN (SELECT id …)` |
 | NULL | `.filter(products::deleted_at.is_null())` | `WHERE deleted_at IS NULL` |
-| Agregações | `.group_by(products::category_id).select((products::category_id, count_star(), avg(products::price)))` | `GROUP BY … ` → `Vec<(CategoryId, i64, Option<Decimal>)>` |
+| Agregações | `.select((products::category_id, count_star(), avg(products::price))).group_by(products::category_id)` (existe: §4.4, [ADR 0091](decisoes/0091-group-by.md)) | `GROUP BY … ` → `Vec<(CategoryId, i64, Option<f64>)>` |
 | HAVING | `.having(count_star().gt(10))` | `HAVING COUNT(*) > $1` |
 | EXISTS | `.filter(exists(Review::query().filter(reviews::product_id.eq(products::id))))` | subquery correlacionada |
 | CTE | `with_cte("top", |q| …).from("top")` | `WITH top AS (…)` |
@@ -684,6 +698,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-028` | `update_all` numa consulta sem filtro (use `update_all_rows` para a tabela inteira) |
 | `RORS-DB-029` | `update_all` sem atribuições, com a mesma coluna duas vezes ou atribuindo o `id` |
 | `RORS-DB-030` | `upsert` sem `on_conflict`, com chave fora do changeset, ou `update` com coluna da chave ou fora do changeset |
+| `RORS-DB-031` | consulta agrupada com coluna solta (na projeção ou na ordem) fora do `group_by` |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
