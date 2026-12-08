@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Skill oficial `rors-performance` (medir pelo painel, N+1 com `.with(..)`, paginação, índices e medir de novo), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
 - Skill oficial `rors-api` (API versionada com `rors g api`, tokens, policy, contrato estável e OpenAPI), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
 - Skill oficial `rors-i18n` (mensagens Fluent em todos os idiomas, `t!` conferido na compilação, `rors check i18n`), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
 - Skill oficial `rors-job` (job em segundo plano ou agendado: enfileirar na transação, `perform` idempotente, teste rodando duas vezes, `jobs_status`), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
