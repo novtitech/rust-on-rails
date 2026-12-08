@@ -171,6 +171,8 @@ catalog! {
         "Corrija a causa (o erro de origem vem na mensagem) e rode `db data` de novo: a migration retoma do mesmo cursor.";
     "RORS-DB-034", "docs/04-camada-de-dados.md", "Uma migration de dados devolveu `DataStep::Next` com um cursor que não é maior que o anterior.",
         "Devolva o maior `id` processado no lote (`DataStep::Next(ultimo.id.get())`) ou `DataStep::Done` quando o lote vier vazio.";
+    "RORS-DB-035", "docs/04-camada-de-dados.md", "Migration de dados gerada por `rors g data_migration` e ainda não implementada; `db data` para nela sem gravar nada.",
+        "Escreva o lote no arquivo gerado em `db/data_migrations/` (devolvendo `DataStep::Next` ou `DataStep::Done`) e rode `db data` de novo.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

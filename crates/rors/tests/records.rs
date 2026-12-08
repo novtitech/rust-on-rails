@@ -1721,6 +1721,15 @@ fn mark_bios_step(tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__priv
     Box::pin(mark_bios(tx, after))
 }
 
+fn todo_step(_tx: &mut rors::record::Tx, _after: Option<i64>) -> rors::__private::StepFuture<'_> {
+    Box::pin(async {
+        Err(DbError::UnimplementedDataMigration {
+            id: "20261208150000_todo".into(),
+            file: "db/data_migrations/x.rs".into(),
+        })
+    })
+}
+
 fn stuck_step(_tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__private::StepFuture<'_> {
     Box::pin(async move { Ok(rors::record::DataStep::Next(after.unwrap_or(7))) })
 }
@@ -1775,6 +1784,12 @@ async fn data_migrations_run_in_resumable_batches_exactly_once() {
         let ran = migrator.run().await.unwrap();
         assert_eq!(ran.first().map(|m| m.batches), Some(4), "3 autores restantes e o lote vazio");
         assert_eq!(bios().await, 4);
+
+        // a gerada e ainda não escrita: o erro dela, sem embrulho, e nada gravado
+        let def =
+            rors::__private::DataMigrationDef { version: 20261208150000, name: "todo", file: file!(), step: todo_step };
+        let err = DataMigrator::with_data_migrations(db.clone(), [def]).unwrap().run().await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-035]") && !err.contains("RORS-DB-033"), "{err}");
 
         // cursor que não avança: erro em vez de laço infinito
         let def = rors::__private::DataMigrationDef {

@@ -136,6 +136,13 @@ pub enum DbError {
         source: Source,
     },
 
+    /// Migration de dados gerada por `rors g data_migration` e ainda não escrita (ADR 0104).
+    #[error(
+        "[RORS-DB-035] a migration de dados {id} ainda não foi implementada: escreva o lote em {file} e rode \
+         `db data` de novo (nada foi gravado)"
+    )]
+    UnimplementedDataMigration { id: String, file: String },
+
     /// Uma migration de dados devolveu um cursor que não avança (ADR 0103).
     #[error(
         "[RORS-DB-034] a migration de dados {id} devolveu `DataStep::Next({next})` depois do cursor {}: o cursor \

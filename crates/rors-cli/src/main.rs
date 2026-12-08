@@ -220,6 +220,18 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Nova migration de dados em db/data_migrations/ (lotes retomáveis, rodada por `rors db data`)
+    #[command(name = "data_migration", alias = "data-migration")]
+    DataMigration {
+        /// Nome em CamelCase, como BackfillProductSlugs
+        name: String,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Novo Record: migration, Record, changeset e teste de persistência
     Model {
         /// Nome do Record em CamelCase, como Product
@@ -1135,6 +1147,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let data::MigrationPlan { plan, warnings } = data::migration(&root, &name, &fields, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::DataMigration { name, dry_run, json } => {
+            let data::DataMigrationPlan { plan, warnings } = data::data_migration(&root, &name, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "escreva o lote no arquivo gerado e rode `rors db data`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Model { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;

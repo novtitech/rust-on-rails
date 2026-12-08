@@ -147,10 +147,10 @@ impl DataMigrator {
                     tx.rollback().await?;
                     break (cursor, true);
                 }
-                let step = (def.step)(&mut tx, cursor).await.map_err(|e| DbError::DataMigrationFailed {
-                    id: def.id(),
-                    cursor,
-                    source: Box::new(e),
+                let step = (def.step)(&mut tx, cursor).await.map_err(|e| match e {
+                    // já diz o que fazer; embrulhado, repetiria a mensagem
+                    DbError::UnimplementedDataMigration { .. } => e,
+                    other => DbError::DataMigrationFailed { id: def.id(), cursor, source: Box::new(other) },
                 })?;
                 let next = match step {
                     DataStep::Next(next) if cursor.is_some_and(|previous| next <= previous) => {

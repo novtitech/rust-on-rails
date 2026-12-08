@@ -243,7 +243,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "mailer", "job"] },
+                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "mailer", "job"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -643,6 +643,14 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         "migration" => {
             let migration = data::migration(root, args.required_str("name")?, &fields, now)?;
+            warnings = migration.warnings;
+            migration.plan
+        }
+        "data_migration" => {
+            if !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`data_migration` não aceita `fields` nem `slice`"));
+            }
+            let migration = data::data_migration(root, args.required_str("name")?, now)?;
             warnings = migration.warnings;
             migration.plan
         }

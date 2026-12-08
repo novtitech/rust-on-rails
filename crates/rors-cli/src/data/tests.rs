@@ -1763,3 +1763,38 @@ fn an_enum_field_becomes_a_db_enum_named_after_the_record() {
         err(migration(root, "AddPriorityToTickets", &args(&["priority:enum{low,high}:null"]), NOW).map(|m| m.plan));
     assert!(message.contains("`#[derive(DbEnum)]`"), "{message}");
 }
+
+// -------------------------------------------------------------------------------------------
+// Migrations de dados (ADR 0104)
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn data_migration_creates_the_file_the_folder_module_and_wires_lib_once() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let first = data_migration(root, "BackfillProductSlugs", NOW).unwrap();
+    assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+    first.plan.apply(root, false).unwrap();
+    let file = "db/data_migrations/d20261206120000_backfill_product_slugs.rs";
+    let body = read(root, file);
+    assert!(body.contains("#[rors::data_migration(\"20261206120000_backfill_product_slugs\")]"), "{body}");
+    assert!(body.contains("pub async fn backfill_product_slugs(tx: &mut Tx, after: Option<i64>)"), "{body}");
+    assert!(body.contains("UnimplementedDataMigration") && body.contains(file), "falha até ser escrita: {body}");
+    assert!(read(root, "db/data_migrations/mod.rs").contains("mod d20261206120000_backfill_product_slugs;"));
+    let lib = read(root, "src/lib.rs");
+    assert!(lib.contains("#[path = \"../db/data_migrations/mod.rs\"]\nmod data_migrations;"), "{lib}");
+
+    // a segunda: carimbo seguinte, o `lib.rs` não muda, nome repetido é recusado
+    data_migration(root, "CopyStock", NOW).unwrap().plan.apply(root, false).unwrap();
+    assert!(root.join("db/data_migrations/d20261206120001_copy_stock.rs").is_file());
+    assert_eq!(read(root, "src/lib.rs"), lib);
+    assert_eq!(read(root, "db/data_migrations/mod.rs").matches("mod d").count(), 2);
+    assert!(err(data_migration(root, "CopyStock", NOW)).contains("já existe uma migration de dados `copy_stock`"));
+    assert!(err(data_migration(root, "copy_stock", NOW)).contains("CamelCase"));
+}
+
+#[test]
+fn data_migration_needs_a_database() {
+    let tmp = project(Database::None);
+    assert!(err(data_migration(tmp.path(), "BackfillProductSlugs", NOW)).contains("não tem banco"));
+}
