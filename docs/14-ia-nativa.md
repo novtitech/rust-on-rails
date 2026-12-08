@@ -222,7 +222,7 @@ Um único comando, usado por humanos, agentes e CI, com saída `--json`:
 | Contexto | Deriva entre `slice.toml` e `AGENTS.md` | Aviso |
 | Zonas protegidas | Alteração sem aprovação humana registrada | Sim |
 
-> **Estado:** hoje as etapas são `fmt`, `clippy`, `test`, `config`, `contracts` e `web` (com `web/package.json`), `authz`, `boundaries` (M3.5, [ADR 0055](decisoes/0055-check-boundaries.md)), `migrations`, `protected` (com `[ai.protected]`, [ADR 0129](decisoes/0129-zonas-protegidas.md)), `context` (`AGENTS.md` das fatias, [ADR 0126](decisoes/0126-agents-md-da-fatia.md)), `budgets` (tamanho de arquivo, [ADR 0124](decisoes/0124-orcamento-de-tamanho-de-arquivo.md)) e `memory`. Na etapa `authz`, o problema é aviso localmente e falha no CI (`CI` definida); a `boundaries` segue `architecture.enforce_boundaries` ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)), e o `rors new` a deixa como falha sempre. A etapa `budgets` só avisa: `RORS-AI-015` quando um `.rs` de `src/` passa de `ai.budgets.max_file_lines` (padrão 400) e `RORS-AI-016` quando uma função passa de `ai.budgets.max_fn_lines` (padrão 60, testes de fora; [ADR 0125](decisoes/0125-orcamento-de-tamanho-de-funcao.md)). As duas chaves são lidas só do `rors.toml`, e `0` desliga. A complexidade ciclomática é planejada, assim como as demais etapas da tabela.
+> **Estado:** hoje as etapas são `fmt`, `clippy`, `test`, `config`, `contracts` e `web` (com `web/package.json`), `authz`, `boundaries` (M3.5, [ADR 0055](decisoes/0055-check-boundaries.md)), `migrations`, `protected` (com `[ai.protected]`, [ADR 0129](decisoes/0129-zonas-protegidas.md)), `context` (`AGENTS.md` das fatias, [ADR 0126](decisoes/0126-agents-md-da-fatia.md)), `budgets` (tamanho de arquivo, [ADR 0124](decisoes/0124-orcamento-de-tamanho-de-arquivo.md)) e `memory`. Na etapa `authz`, o problema é aviso localmente e falha no CI (`CI` definida); a `boundaries` segue `architecture.enforce_boundaries` ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)), e o `rors new` a deixa como falha sempre. A etapa `budgets` só avisa: `RORS-AI-015` quando um `.rs` de `src/` passa de `ai.budgets.max_file_lines` (padrão 400) e `RORS-AI-016` quando uma função passa de `ai.budgets.max_fn_lines` (padrão 60, testes de fora; [ADR 0125](decisoes/0125-orcamento-de-tamanho-de-funcao.md)). A complexidade ciclomática também entra nessa etapa: `RORS-AI-018` quando uma função passa de `ai.budgets.max_complexity` (padrão 15; conta 1 mais cada `if`, laço, braço de `match` além do primeiro, `&&` e `||`; closures contam na função, funções aninhadas são medidas à parte, testes de fora). As três chaves são lidas só do `rors.toml`, e `0` desliga; a etapa só sai como `skipped` com as três em `0`. As demais etapas da tabela são planejadas.
 
 **Velocidade é requisito.** `rors verify` usa o grafo de impacto para rodar só o necessário e cacheia resultados por hash de conteúdo. O alvo é um ciclo de poucos segundos em fatias pequenas, porque agentes iteram dezenas de vezes por tarefa.
 
@@ -398,6 +398,7 @@ mcp = { transport = ["stdio", "http"], audit = true }
 [ai.budgets]
 max_file_lines = 400
 max_fn_lines = 60
+max_complexity = 15
 context_default_tokens = 30000
 
 [ai.quality]
