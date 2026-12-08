@@ -138,6 +138,20 @@ impl Conn<'_> {
         }
     }
 
+    /// Se a conexão é o pool (cada comando na sua própria transação).
+    pub(crate) fn is_pool(&self) -> bool {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(_) => true,
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(_) => true,
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(_) => false,
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(_) => false,
+        }
+    }
+
     pub(crate) fn dialect(&self) -> Dialect {
         match self {
             #[cfg(feature = "sqlite")]

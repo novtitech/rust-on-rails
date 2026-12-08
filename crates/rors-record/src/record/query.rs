@@ -720,7 +720,17 @@ pub struct QueryOf<R> {
     order: Vec<(&'static str, Direction)>,
     limit: Option<u32>,
     offset: Option<u64>,
+    lock: Option<Lock>,
     _record: PhantomData<fn() -> R>,
+}
+
+/// Trava das linhas lidas (ADR 0097).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lock {
+    /// `FOR UPDATE`: espera quem já travou.
+    Wait,
+    /// `FOR UPDATE SKIP LOCKED`: pula as linhas já travadas.
+    SkipLocked,
 }
 
 impl<R> Clone for QueryOf<R> {
@@ -730,6 +740,7 @@ impl<R> Clone for QueryOf<R> {
             order: self.order.clone(),
             limit: self.limit,
             offset: self.offset,
+            lock: self.lock,
             _record: PhantomData,
         }
     }
@@ -744,7 +755,7 @@ impl<R: Record> fmt::Debug for QueryOf<R> {
 
 impl<R: Record> QueryOf<R> {
     pub(crate) fn new() -> Self {
-        Self { filter: None, order: Vec::new(), limit: None, offset: None, _record: PhantomData }
+        Self { filter: None, order: Vec::new(), limit: None, offset: None, lock: None, _record: PhantomData }
     }
 
     /// Só a condição (para as subconsultas das associações com `scope`).
@@ -783,9 +794,52 @@ impl<R: Record> QueryOf<R> {
         self
     }
 
+    /// Trava as linhas lidas até o fim da transação: outra transação que tente travá-las ou
+    /// alterá-las espera (ADR 0097).
+    ///
+    /// Vale para `all`, `first`, `paginate` e `batches`, e só dentro de uma transação
+    /// (`&mut tx`). No PostgreSQL é `SELECT … FOR UPDATE`. O SQLite não trava linhas: ele
+    /// serializa as escritas no banco inteiro, e a cláusula é omitida; uma transação que leu e
+    /// tenta escrever depois de outra ter escrito falha em vez de sobrescrever.
+    ///
+    /// ```ignore
+    /// let mut tx = db.begin().await?;
+    /// let conta = Account::query().filter(accounts::id.eq(id)).for_update().first(&mut tx).await?;
+    /// // … altera e grava a conta na mesma transação
+    /// tx.commit().await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A consulta executada no pool (`&db`) falha com `RORS-DB-032`.
+    #[must_use]
+    pub fn for_update(mut self) -> Self {
+        self.lock = Some(Lock::Wait);
+        self
+    }
+
+    /// Como [`QueryOf::for_update`], mas pula as linhas que outra transação já travou em vez de
+    /// esperar: `FOR UPDATE SKIP LOCKED` no PostgreSQL. É a forma de vários processos repartirem
+    /// uma fila sem pegar a mesma linha (ADR 0097).
+    ///
+    /// # Errors
+    ///
+    /// A consulta executada no pool (`&db`) falha com `RORS-DB-032`.
+    #[must_use]
+    pub fn skip_locked(mut self) -> Self {
+        self.lock = Some(Lock::SkipLocked);
+        self
+    }
+
     fn select_sql(&self, dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
-        self.select_list_sql(dialect, &columns.join(", "), None, &[], limit, offset)
+        let mut out = self.select_list_sql(dialect, &columns.join(", "), None, &[], limit, offset);
+        match (self.lock, dialect) {
+            (None, _) | (_, Dialect::Sqlite) => {}
+            (Some(Lock::Wait), Dialect::Postgres) => out.push(" FOR UPDATE"),
+            (Some(Lock::SkipLocked), Dialect::Postgres) => out.push(" FOR UPDATE SKIP LOCKED"),
+        }
+        out
     }
 
     /// `SELECT <list> FROM …` com os filtros, a ordem e os limites da consulta.
@@ -981,6 +1035,9 @@ impl<R: Record> QueryOf<R> {
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<R>, DbError> {
+        if self.lock.is_some() && conn.is_pool() {
+            return Err(DbError::LockOutsideTransaction { table: R::TABLE });
+        }
         let query = self.select_sql(conn.dialect(), limit, offset);
         query.check::<R>()?;
         let rows = conn

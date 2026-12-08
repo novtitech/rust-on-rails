@@ -165,6 +165,8 @@ catalog! {
         "Chame `.on_conflict(coluna)` com as colunas de um índice único, todas campos do changeset; em `.update(..)`, só campos do changeset fora da chave.";
     "RORS-DB-031", "docs/04-camada-de-dados.md", "Projeção com `group_by` ou agregação em que uma coluna solta (na projeção ou na ordem) não está no `group_by`, ou `having` sem grupo nem agregação.",
         "Acrescente a coluna ao `group_by`, troque-a por uma agregação (`min`, `max`, `count_star`) ou tire-a da ordem.";
+    "RORS-DB-032", "docs/04-camada-de-dados.md", "Consulta com `for_update` ou `skip_locked` executada no pool, fora de uma transação: a trava acabaria junto com a consulta.",
+        "Abra uma transação (`db.begin()`), passe `&mut tx` à consulta e faça a alteração na mesma transação.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

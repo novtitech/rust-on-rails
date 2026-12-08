@@ -1581,6 +1581,45 @@ async fn explain_shows_the_plan_without_running_the_query() {
 }
 
 #[tokio::test]
+async fn for_update_locks_rows_inside_a_transaction_and_skip_locked_skips_them() {
+    both("for_update", |db| async move {
+        people(&db).await;
+        let names = |rows: Vec<Author>| rows.into_iter().map(|a| a.name).collect::<Vec<_>>();
+
+        // No pool, a trava não duraria nada: erro, sem consultar.
+        let err = Author::query().for_update().all(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-032]") && err.to_string().contains("begin"), "{err}");
+        let err = Author::query().skip_locked().first(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-032]"), "{err}");
+
+        let mut tx = db.begin().await.unwrap();
+        let ana = Author::query()
+            .filter(authors::name.starts_with("Ana"))
+            .for_update()
+            .first(&mut tx)
+            .await
+            .unwrap()
+            .expect("Ana existe");
+        assert_eq!(ana.name, "Ana Souza");
+
+        if db.dialect() == Dialect::Postgres {
+            // Outra transação pula a linha travada em vez de esperar.
+            let mut other = db.begin().await.unwrap();
+            let free = Author::query().skip_locked().all(&mut other).await.unwrap();
+            assert_eq!(names(free), ["Bia Lima", "Caio Souza", "100%_real"]);
+            other.rollback().await.unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        let mut tx = db.begin().await.unwrap();
+        let page = Author::query().order(authors::name.asc()).skip_locked().limit(2).all(&mut tx).await.unwrap();
+        assert_eq!(names(page), ["100%_real", "Ana Souza"], "sem travas, nada é pulado");
+        tx.commit().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

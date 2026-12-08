@@ -123,6 +123,13 @@ pub enum DbError {
     )]
     UnfilteredUpdate { table: &'static str },
 
+    /// `for_update` executado no pool, fora de uma transação (ADR 0097).
+    #[error(
+        "[RORS-DB-032] `for_update` em `{table}` fora de uma transação: a trava acabaria junto com a consulta. \
+         Abra uma transação (`let mut tx = db.begin().await?`) e passe `&mut tx`"
+    )]
+    LockOutsideTransaction { table: &'static str },
+
     /// Projeção agrupada com coluna solta fora do `group_by` (ADR 0091).
     #[error("[RORS-DB-031] consulta agrupada em `{table}`: {problem}")]
     InvalidGrouping { table: &'static str, problem: String },
