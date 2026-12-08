@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `[ai.mcp.tools] disable` no `rors.toml` ([ADR 0122](docs/decisoes/0122-ferramentas-mcp-desligadas.md)): as ferramentas listadas somem do `tools/list` do `rors mcp`, e a chamada direta é negada com `RORS-AI-014` e auditada como `denied`.
 - `action = "<nome>"` nas regras de `[[security.rate_limit.rules]]` ([ADR 0121](docs/decisoes/0121-limite-por-action.md)): a regra vale só para o método e a rota da action, com a mesma precedência do roteador.
 - `penalty = "exponential"` nas regras de `[[security.rate_limit.rules]]` ([ADR 0120](docs/decisoes/0120-penalidade-exponencial.md)): o estouro bloqueia a chave por uma janela, e cada novo estouro dobra o bloqueio, até 24 h.
 - Relatório de violações da CSP ([ADR 0119](docs/decisoes/0119-relatorio-de-violacoes-da-csp.md)): a CSP leva `report-uri /_rors/csp-report`, e o endpoint registra a diretiva, a origem bloqueada e o path da página no log `rors.csp` e em `rors_csp_violations_total{directive}`. `security.headers.csp_report_path` muda o caminho; vazio desliga.

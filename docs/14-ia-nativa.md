@@ -248,6 +248,15 @@ maintain_requires = "human"     # atualizar dependências exige aprovação expl
 never = ["production", "credentials", "deploy", "git.push"]
 ```
 
+**Ferramentas desligadas (implementado, [ADR 0122](decisoes/0122-ferramentas-mcp-desligadas.md)).** O projeto pode desligar ferramentas sem baixar o perfil. Os nomes são os do `tools/list`:
+
+```toml
+[ai.mcp.tools]
+disable = ["db_migrate", "generate"]
+```
+
+A ferramenta desligada some do `tools/list`. Uma chamada direta é negada com `RORS-AI-014`, sem rodar, e fica na auditoria como `denied`. A lista é lida só do `rors.toml`; `config/*.toml` e `RORS__…` são ignorados com aviso `RORS-AI-003`. Um nome que não existe também gera `RORS-AI-003`, e nada é desligado por ele.
+
 ### Proveniência e auditoria
 
 - Toda chamada MCP vai para `.rors/ai/audit.jsonl` (ferramenta, argumentos sem segredos, resultado, agente, timestamp). Já implementado: uma linha JSON por `tools/call`, com `ts`, `client`, `profile`, `tool`, `args`, `status` (`ok`, `error`, `denied`) e `ms`. Argumentos com nomes como `token`, `password`, `key` ou `url` viram `[redacted]`. O arquivo é criado com `0600` e fica fora do Git. As ferramentas que gravam ou executam código são registradas antes de rodar e não rodam se o registro falhar (`RORS-AI-009`). `ai.mcp.audit = false` no `rors.toml` desliga.
