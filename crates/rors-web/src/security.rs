@@ -84,6 +84,7 @@ struct Headers {
     csp: Option<Vec<String>>,
     hsts: Option<HeaderValue>,
     referrer_policy: Option<HeaderValue>,
+    permissions_policy: Option<HeaderValue>,
 }
 
 /// Ambientes de desenvolvimento local. Em qualquer outro (`production`, `staging`, `prod`, um
@@ -246,6 +247,7 @@ impl Security {
                 // Validado em todo ambiente (falha no CI, não no deploy); enviado fora dos locais.
                 hsts: value("hsts", &cfg.headers.hsts)?.filter(|_| strict),
                 referrer_policy: value("referrer_policy", &cfg.headers.referrer_policy)?,
+                permissions_policy: value("permissions_policy", &cfg.headers.permissions_policy)?,
             })
         } else {
             None
@@ -370,6 +372,9 @@ impl Headers {
         set(HeaderName::from_static("cross-origin-opener-policy"), HeaderValue::from_static("same-origin"));
         if let Some(v) = &self.referrer_policy {
             set(header::REFERRER_POLICY, v.clone());
+        }
+        if let Some(v) = &self.permissions_policy {
+            set(HeaderName::from_static("permissions-policy"), v.clone());
         }
         if let Some(v) = &self.hsts {
             set(header::STRICT_TRANSPORT_SECURITY, v.clone());

@@ -370,7 +370,15 @@ pub struct HeadersSection {
     /// `Strict-Transport-Security`, enviado só no ambiente `production`. Vazio desliga.
     pub hsts: String,
     pub referrer_policy: String,
+    /// `Permissions-Policy` (ADR 0117): os recursos do navegador que a página pode pedir.
+    /// Vazio desliga.
+    pub permissions_policy: String,
 }
+
+/// `Permissions-Policy` padrão: nega câmera, microfone, localização, sensores de movimento,
+/// pagamento e USB, que uma aplicação web comum não usa. Quem usa libera o recurso na chave.
+pub const DEFAULT_PERMISSIONS_POLICY: &str =
+    "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
 
 /// CSP estrita padrão: scripts só com nonce (`strict-dynamic`), sem `unsafe-inline`.
 pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'nonce-{nonce}' 'strict-dynamic'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -382,6 +390,7 @@ impl Default for HeadersSection {
             csp: DEFAULT_CSP.into(),
             hsts: "max-age=63072000; includeSubDomains".into(),
             referrer_policy: "strict-origin-when-cross-origin".into(),
+            permissions_policy: DEFAULT_PERMISSIONS_POLICY.into(),
         }
     }
 }
@@ -1608,6 +1617,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "security.headers.referrer_policy",
         description: "Valor de `Referrer-Policy`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.permissions_policy",
+        description: "Valor de `Permissions-Policy` (padrão: nega `accelerometer`, `camera`, `geolocation`, `gyroscope`, `magnetometer`, `microphone`, `payment` e `usb`). Para usar um recurso, troque o `()` dele, ex.: `geolocation=(self)`. Vazio desliga o cabeçalho. Validado em todos os ambientes.",
         kind: "string",
         reloadable: false,
         sensitive: false,

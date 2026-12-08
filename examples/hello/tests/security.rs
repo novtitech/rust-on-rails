@@ -129,3 +129,23 @@ async fn an_exemption_over_an_action_that_reads_the_session_cookie_refuses_to_bo
     hello::app().set("security.csrf.skip", skip("/conta")).set("security.csrf.enabled", false).build().expect("sobe");
     hello::app().set("security.csrf.skip", skip("/webhooks")).build().expect("sobe");
 }
+
+#[tokio::test]
+async fn permissions_policy_denies_powerful_features_by_default_and_is_configurable() {
+    let page = app().get("/").await.assert_status(StatusCode::OK);
+    let policy = page.header("permissions-policy").expect("cabeçalho padrão").to_owned();
+    assert!(
+        policy.contains("camera=()") && policy.contains("geolocation=()") && policy.contains("payment=()"),
+        "{policy}"
+    );
+    let not_found = app().get("/nao-existe").await.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(not_found.header("permissions-policy"), Some(policy.as_str()), "também nas respostas de erro");
+
+    let custom = TestApp::new(hello::app().set("security.headers.permissions_policy", "geolocation=(self)"));
+    assert_eq!(custom.get("/").await.header("permissions-policy"), Some("geolocation=(self)"));
+    let off = TestApp::new(hello::app().set("security.headers.permissions_policy", ""));
+    assert!(off.get("/").await.header("permissions-policy").is_none(), "vazio desliga");
+
+    let err = hello::app().set("security.headers.permissions_policy", "camera=()\nx").build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("permissions_policy"), "{err}");
+}
