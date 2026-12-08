@@ -135,4 +135,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0130](0130-codeowners-das-zonas-protegidas.md) | `ai.protected.owners`: o `rors ai sync` mantém um bloco das zonas no `.github/CODEOWNERS` (aviso `RORS-AI-017`) | Proposta |
 | [0131](0131-pacote-de-contexto.md) | `rors ai context` e `context_pack`: fatias escolhidas pelos termos da tarefa, com convenções, rotas, memórias e código dentro do orçamento | Proposta |
 | [0132](0132-relatorio-de-proveniencia.md) | `rors ai report`: commits com IA, revisados e aprovados, pelos trailers `Co-Authored-By`, `AI-Session`, `Reviewed-By` e `Approved-By` | Proposta |
+| [0133](0133-consolidacao-de-memorias.md) | `rors ai memory compact`: sugere fundir memórias parecidas do mesmo tipo e escopo e remover as obsoletas, sem alterar arquivos | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
