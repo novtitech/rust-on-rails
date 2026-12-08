@@ -121,7 +121,7 @@ fn normalize(root: &Path, cwd: &Path, raw: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<String>> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>> {
     let out = Command::new("git")
         .current_dir(root)
         .args(args)

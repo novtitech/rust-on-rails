@@ -15,6 +15,7 @@ mod mcp;
 mod memory;
 mod onprem;
 mod process;
+mod protected;
 mod release;
 mod skills;
 mod slice_agents;

@@ -1837,6 +1837,22 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         sensitive: false,
         since: "0.5",
     },
+    KeyDoc {
+        key: "ai.protected.paths",
+        description: "Zonas protegidas por caminho (globs: `**` atravessa pastas, `*` e `?` ficam num segmento), como `[\"**/policies.rs\", \"src/features/accounts/**\"]`. Com a seção `[ai.protected]` presente, a etapa `protected` do `rors verify` falha com `RORS-AI-001` para alteração desde a base (`--impact <ref>`, `RORS_VERIFY_BASE` ou `HEAD`) sem `Approved-By:` em todos os commits que a trazem; o `rors.toml` é sempre protegido. Lida só do `rors.toml`. Padrão: sem a seção, nada é protegido.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.protected.patterns",
+        description: "Trechos que tornam protegida uma alteração em qualquer arquivo quando aparecem numa linha acrescentada (ex.: `[\"skip_authz =\", \"#[csrf(skip\", \"drop_table\"]`). Mesmas regras de aprovação de `ai.protected.paths`. Lida só do `rors.toml`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------

@@ -197,6 +197,18 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
         }
     }
 
+    // Zonas protegidas (ADR 0129): alteração sem `Approved-By:` falha, também localmente.
+    let mut protected_warnings = Vec::new();
+    if let Some(config) = crate::protected::config(root, &mut protected_warnings) {
+        let base = impact.map(str::to_owned).or_else(|| std::env::var("RORS_VERIFY_BASE").ok());
+        let step = protected_step(root, &config, base.as_deref().unwrap_or("HEAD"), protected_warnings);
+        failed |= step.status == "failed";
+        if !json {
+            print_step(&step);
+        }
+        steps.push(step);
+    }
+
     // `AGENTS.md` das fatias em dia com o `slice.toml` (ADR 0126): deriva é aviso.
     if root.join("src/features").is_dir() {
         let step = context_step(root);
@@ -413,6 +425,52 @@ fn boundaries_step(root: &Path, ci: bool, arch: &(crate::boundaries::Architectur
     }
     let status = if status == "passed" && !warnings.is_empty() { "warning" } else { status };
     Step { name: "boundaries", status, seconds: rounded(start), reason, output: None }
+}
+
+/// Etapa `protected`: alterações desde `base` em `[ai.protected]` precisam de `Approved-By:`
+/// em todos os commits que as trazem; sem isso (ou fora de commit), falha com `RORS-AI-001`.
+fn protected_step(root: &Path, config: &crate::protected::Config, base: &str, warnings: Vec<String>) -> Step {
+    let start = Instant::now();
+    let findings = match crate::protected::check(root, config, base) {
+        Ok(f) => f,
+        Err(e) => {
+            let reason =
+                format!("não foi possível conferir as zonas protegidas ({e:#}); o projeto está num repositório Git?");
+            return Step {
+                name: "protected",
+                status: "skipped",
+                seconds: rounded(start),
+                reason: Some(reason),
+                output: None,
+            };
+        }
+    };
+    let pending: Vec<&crate::protected::Finding> = findings.iter().filter(|f| !f.approved).collect();
+    let mut reasons = Vec::new();
+    if let Some(first) = pending.first() {
+        reasons.push(format!(
+            "[RORS-AI-001] {} alteração(ões) em zona protegida sem aprovação humana desde `{base}` (primeira: {}, {}); \
+             uma pessoa revisa e registra `Approved-By: Nome <email>` em cada commit que a traz",
+            pending.len(),
+            first.path,
+            first.reason
+        ));
+    }
+    reasons.extend(warnings);
+    let output = (!findings.is_empty()).then(|| {
+        findings
+            .iter()
+            .map(|f| format!("{} {}: {}", if f.approved { "✔" } else { "✗" }, f.path, f.reason))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let status = match (pending.is_empty(), reasons.is_empty()) {
+        (false, _) => "failed",
+        (true, true) => "passed",
+        (true, false) => "warning",
+    };
+    let reason = (!reasons.is_empty()).then(|| reasons.join("; "));
+    Step { name: "protected", status, seconds: rounded(start), reason, output }
 }
 
 /// Etapa `context`: `AGENTS.md` de fatia ausente, desatualizado em relação ao `slice.toml`
@@ -684,6 +742,36 @@ mod tests {
         assert_eq!(step.status, "failed", "{step:?}");
         assert!(step.reason.as_deref().unwrap().contains("`cargo test --lib features::orders::`"), "{step:?}");
         assert!(step.output.as_deref().unwrap().contains("$ cargo test --lib features::orders::"), "{step:?}");
+    }
+
+    #[test]
+    fn unapproved_protected_changes_fail_and_outside_git_the_step_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("rors.toml"), "[ai.protected]\npaths = [\"config/*.toml\"]\n").unwrap();
+        let config = crate::protected::config(root, &mut Vec::new()).unwrap();
+        assert_eq!(protected_step(root, &config, "HEAD", Vec::new()).status, "skipped");
+
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .current_dir(root)
+                .args(["-c", "user.name=Teste", "-c", "user.email=teste@exemplo.invalid", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        assert_eq!(protected_step(root, &config, "HEAD", Vec::new()).status, "passed");
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join("config/production.toml"), "[server]\n").unwrap();
+        let step = protected_step(root, &config, "HEAD", Vec::new());
+        assert_eq!(step.status, "failed");
+        let reason = step.reason.unwrap();
+        assert!(reason.contains("RORS-AI-001") && reason.contains("config/production.toml"), "{reason}");
     }
 
     #[test]

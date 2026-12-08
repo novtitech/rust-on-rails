@@ -29,6 +29,8 @@ macro_rules! catalog {
 }
 
 catalog! {
+    "RORS-AI-001", "docs/14-ia-nativa.md", "Alteração em zona protegida (`[ai.protected]` no `rors.toml`, ou o próprio `rors.toml`) sem aprovação humana registrada.",
+        "Uma pessoa revisa a mudança e cada commit que a traz recebe o trailer `Approved-By: Nome <email>` (e passa pela revisão do PR). Mudanças ainda fora de commit nunca contam como aprovadas.";
     "RORS-AI-002", "docs/14-ia-nativa.md", "A ferramenta do `rors mcp` exige o perfil `develop` (o servidor está em `read`).",
         "Peça a um humano para liberar com `[ai.permissions] default = \"develop\"` no `rors.toml`, ou use o modo sem efeito (`generate` sem `apply`).";
     "RORS-AI-003", "docs/14-ia-nativa.md", "Valor inválido numa chave de `[ai]` do `rors.toml`, ou a chave veio de outra camada; o `rors` usou o padrão seguro.",
