@@ -390,7 +390,7 @@ fn doc_comment(attrs: &[Attribute], indent: &str) -> String {
 }
 
 /// O texto da documentação (`///`), para o `description` do JSON Schema.
-fn doc_text(attrs: &[Attribute]) -> Option<String> {
+pub(crate) fn doc_text(attrs: &[Attribute]) -> Option<String> {
     let lines: Vec<String> = attrs
         .iter()
         .filter(|a| a.path().is_ident("doc"))

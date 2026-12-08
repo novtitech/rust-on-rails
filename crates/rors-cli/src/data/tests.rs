@@ -1178,7 +1178,11 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "            born_on: product.born_on,\n",
         "Ok(Json(page.map(ProductResource::from)))",
         // paginação por cursor (ADR 0072): sem total nem deslocamento
-        "pub cursor: Option<String>,\n    pub limit: Option<u32>,",
+        "#[derive(Debug, Deserialize, Contract)]\n#[serde(deny_unknown_fields)]\n#[contract(rename = \"ProductResourceListParams\")]\npub struct ListParams {",
+        "    pub cursor: Option<String>,\n",
+        "    pub limit: Option<u32>,\n",
+        // o `///` de cada action vira o `summary` no OpenAPI (ADR 0075)
+        "/// Lista os `Product` em páginas por cursor.\n#[action(GET",
         "-> Result<Json<CursorPage<ProductResource>>>",
         ".cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())",
     ] {

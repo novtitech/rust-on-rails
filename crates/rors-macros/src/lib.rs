@@ -3,6 +3,7 @@
 //! O código gerado referencia apenas `::rors::__private`, nunca crates internos diretamente,
 //! para que o usuário dependa só da crate fachada `rors`.
 
+mod api;
 mod contract;
 mod i18n;
 mod job;
@@ -176,13 +177,15 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
         (None, _) => (quote!(Authorized), quote!(::core::option::Option::None)),
     };
 
+    let api = api::shape(&func);
+
     Ok(quote! {
         #func
 
         #[::rors::__private::linkme::distributed_slice(::rors::__private::ACTIONS)]
         #[linkme(crate = ::rors::__private::linkme)]
         #[doc(hidden)]
-        #[allow(non_upper_case_globals)]
+        #[allow(non_upper_case_globals, clippy::needless_borrow)]
         static #static_name: ::rors::__private::ActionDef = ::rors::__private::ActionDef {
             name: #route_name,
             method: ::rors::__private::HttpMethod::#method_variant,
@@ -192,6 +195,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             line: ::core::line!(),
             authz: ::rors::__private::Authz::#authz,
             skip_authz: #skip_reason,
+            api: #api,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
                     // Uma função local, sem genéricos, por action: o maquinário do Axum é

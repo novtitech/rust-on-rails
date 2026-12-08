@@ -33,7 +33,7 @@ pub fn nullable(schema: Value) -> Value {
     }
 }
 
-fn accepts_null(schema: &Value) -> bool {
+pub(crate) fn accepts_null(schema: &Value) -> bool {
     match schema.get("type") {
         Some(Value::String(kind)) => kind == "null",
         Some(Value::Array(kinds)) => kinds.iter().any(|k| k == "null"),

@@ -395,8 +395,9 @@ use rors::prelude::*;
 
 use crate::features::{slice}::policies::{policy};
 {internal}
-/// `{record}` como a API {version} o mostra: só o que está aqui sai nas respostas, então o Record
-/// pode ganhar colunas sem mudar a API. Tire os campos que não devem sair.
+// Só o que está aqui sai nas respostas, então o Record pode ganhar colunas sem mudar a API.
+// Tire os campos que não devem sair. O `///` abaixo é público: vira a descrição no OpenAPI.
+/// `{record}` como a API {version} o mostra.
 #[derive(Debug, Serialize, Contract)]
 pub struct {resource} {{
 {struct_fields}}}
@@ -408,12 +409,14 @@ impl From<{record}> for {resource} {{
     }}
 }}
 
-/// `?cursor=` (o `next_cursor` da página anterior; sem ele, a primeira) e `?limit=` (padrão 20,
-/// no máximo 100) da lista.
-#[derive(Debug, Deserialize)]
+/// A query da lista (`?cursor=…&limit=…`).
+#[derive(Debug, Deserialize, Contract)]
 #[serde(deny_unknown_fields)]
+#[contract(rename = "{resource}ListParams")]
 pub struct ListParams {{
+    /// O `next_cursor` da página anterior; sem ele, a primeira página.
     pub cursor: Option<String>,
+    /// Itens por página: padrão 20, no máximo 100.
     pub limit: Option<u32>,
 }}
 {actions}"#
@@ -427,17 +430,20 @@ fn policy_actions(names: &Names, version: &str, resource: &str, access: Access) 
     let session = access.session_param();
     format!(
         r#"
+/// Lista os `{record}` em páginas por cursor.
 #[action(GET "/api/{version}/{path}", name = "api.{version}.{table}.index")]
 pub async fn list_{table}_{version}(ctx: Ctx, Query(params): Query<ListParams>) -> Result<Json<CursorPage<{resource}>>> {{
     let page = {record}::query().cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db()).await?;
     Ok(Json(page.map({resource}::from)))
 }}
 
+/// Um `{record}` pelo id.
 #[action(GET "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.show")]
 pub async fn show_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{resource}>> {{
     Ok(Json({record}::find(id, &ctx.db()).await?.into()))
 }}
 
+/// Cria um `{record}`.
 #[action(POST "/api/{version}/{path}", name = "api.{version}.{table}.create")]
 pub async fn create_{var}_{version}(
     ctx: Ctx,
@@ -449,6 +455,7 @@ pub async fn create_{var}_{version}(
     Ok((StatusCode::CREATED, Json({var}.into())))
 }}
 
+/// Altera um `{record}`.
 #[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
 pub async fn update_{var}_{version}(
     ctx: Ctx,
@@ -463,6 +470,7 @@ pub async fn update_{var}_{version}(
     Ok(Json({var}.into()))
 }}
 
+/// Apaga um `{record}`.
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
 pub async fn delete_{var}_{version}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<StatusCode> {{
     {guard}

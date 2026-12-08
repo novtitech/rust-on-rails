@@ -318,7 +318,20 @@ impl AppBuilder {
             Vec::new()
         };
         reserved.extend(panel_paths.iter().map(|p| ("GET", p.as_str())));
+        // O OpenAPI (ADR 0075) só ocupa o caminho quando há actions em `/api`.
+        let serve_openapi = web.openapi_served_in(config.env())
+            && crate::action::ACTIONS.iter().any(|d| crate::contracts::is_api_path(d.path));
+        if serve_openapi {
+            reserved.push(("GET", web.openapi_path.as_str()));
+        }
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
+        let openapi = if serve_openapi {
+            crate::contracts::openapi_document(table.actions(), &config.framework().app.name).map_err(|e| {
+                BootError::Routes(vec![RouteProblem { code: "RORS-CONTRACT-001", message: e.to_string() }])
+            })?
+        } else {
+            None
+        };
         let metrics = if metrics_cfg.enabled {
             let access =
                 crate::metrics::MetricsAccess::from_config(&metrics_cfg, &security_cfg.rate_limit.trusted_proxies)
@@ -332,6 +345,16 @@ impl AppBuilder {
 
         let ctx = Ctx::new(config, services);
         let mut router = table.router();
+        if let Some(doc) = openapi {
+            let doc = axum::body::Bytes::from(doc);
+            router = router.route(
+                &web.openapi_path,
+                get(move || {
+                    let doc = doc.clone();
+                    async move { ([(axum::http::header::CONTENT_TYPE, "application/json")], doc) }
+                }),
+            );
+        }
         for hook in self.routes.drain(..) {
             router = hook(router);
         }
@@ -738,7 +761,7 @@ Comandos:
   jobs schedules [--json]   jobs com `cron`, o último e o próximo horário (UTC)
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
-  contracts [--check]       grava contracts.ts, routes.ts e i18n.ts em frontend.generated_dir (--check: só confere)
+  contracts [--check]       grava contracts.ts, routes.ts, i18n.ts e openapi.json em frontend.generated_dir (--check: só confere)
   explain action <nome> [--json]
                             rota, acesso e pilha de middleware efetiva de uma action
   explain model <Record> [--json]

@@ -1,0 +1,152 @@
+//! A [`Shape`](rors_contract::openapi::Shape) de uma action, lida da assinatura (ADR 0075):
+//! `Json<T>`/`Body<T>`, `Query<T>`, `Path<T>`, `BearerToken` e o tipo de retorno.
+
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Type};
+
+/// A expressão `::rors::__private::contract::openapi::Shape { .. }` da action.
+pub(crate) fn shape(func: &ItemFn) -> TokenStream {
+    let mut body = None;
+    let mut query = None;
+    let mut path = None;
+    let mut bearer = false;
+    for input in &func.sig.inputs {
+        let FnArg::Typed(arg) = input else { continue };
+        let ty = &*arg.ty;
+        match last(ty) {
+            Some(("Json" | "Body", Some(inner))) => body = Some(inner),
+            Some(("Query", Some(inner))) => query = Some(inner),
+            Some(("Path", Some(inner))) => path = Some(inner),
+            Some(("BearerToken", _)) => bearer = true,
+            Some(("Option", Some(inner))) if matches!(last(inner), Some(("BearerToken", _))) => bearer = true,
+            _ => {}
+        }
+    }
+    let (status, response) = response(&func.sig.output);
+    let summary = match crate::contract::doc_text(&func.attrs).as_deref().and_then(first_line) {
+        Some(text) => quote! { ::core::option::Option::Some(#text) },
+        None => quote! { ::core::option::Option::None },
+    };
+    let body = schema_fn(body);
+    let query = schema_fn(query);
+    let path = schema_fn(path);
+    let response = schema_fn(response);
+    quote! {
+        ::rors::__private::contract::openapi::Shape {
+            summary: #summary,
+            body: #body,
+            query: #query,
+            path: #path,
+            status: #status,
+            response: #response,
+            bearer: #bearer,
+        }
+    }
+}
+
+/// O status e o corpo da resposta: `Json<T>` é `200`; `(StatusCode, .., Json<T>)` e
+/// `StatusCode` são `2XX`, porque a action escolhe o status; o resto é `200` sem corpo descrito.
+fn response(output: &ReturnType) -> (&'static str, Option<&Type>) {
+    let ReturnType::Type(_, ty) = output else { return ("200", None) };
+    let ty = match last(ty) {
+        Some(("Result", Some(ok))) => ok,
+        _ => &**ty,
+    };
+    match ty {
+        Type::Tuple(tuple) => {
+            let json = tuple.elems.last().and_then(|t| match last(t) {
+                Some(("Json", inner)) => inner,
+                _ => None,
+            });
+            ("2XX", json)
+        }
+        _ => match last(ty) {
+            Some(("Json", inner)) => ("200", inner),
+            Some(("StatusCode", _)) => ("2XX", None),
+            _ => ("200", None),
+        },
+    }
+}
+
+/// O nome do último segmento do tipo (`rors::Json<T>` dá `Json`) e o primeiro tipo genérico.
+fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
+    let Type::Path(p) = ty else { return None };
+    let seg = p.path.segments.last()?;
+    let inner = match &seg.arguments {
+        PathArguments::AngleBracketed(args) => args.args.iter().find_map(|a| match a {
+            GenericArgument::Type(t) => Some(t),
+            _ => None,
+        }),
+        _ => None,
+    };
+    // `Ident` não empresta `&str`; os nomes que importam são poucos e fixos.
+    let name = ["Json", "Body", "Query", "Path", "BearerToken", "Option", "Result", "StatusCode"]
+        .into_iter()
+        .find(|n| seg.ident == n)?;
+    Some((name, inner))
+}
+
+/// `Some(|| esquema de T, se T tiver um)` ou `None`.
+fn schema_fn(ty: Option<&Type>) -> TokenStream {
+    match ty {
+        Some(ty) => quote! {
+            ::core::option::Option::Some(|| {
+                use ::rors::__private::contract::openapi::{WithSchema as _, WithoutSchema as _};
+                (&&::rors::__private::contract::openapi::Probe::<#ty>::NEW).schema_or_none()
+            })
+        },
+        None => quote! { ::core::option::Option::None },
+    }
+}
+
+/// A primeira linha do `///`, que vira o `summary` da operação.
+fn first_line(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape_of(src: &str) -> String {
+        let func: ItemFn = syn::parse_str(src).expect("função");
+        shape(&func).to_string()
+    }
+
+    #[test]
+    fn the_signature_gives_body_query_path_token_and_response() {
+        let out = shape_of(
+            "/// Atualiza um produto.\n/// Mais texto.\nasync fn f(token: Option<BearerToken>, Path(id): Path<ProductId>, Query(q): Query<ListParams>, body: Body<ProductInput>) -> Result<Json<ProductResource>> {}",
+        );
+        assert!(out.contains("Some (\"Atualiza um produto.\")"), "{out}");
+        assert!(out.contains("Probe :: < ProductInput >"), "{out}");
+        assert!(out.contains("Probe :: < ListParams >"), "{out}");
+        assert!(out.contains("Probe :: < ProductId >"), "{out}");
+        assert!(out.contains("Probe :: < ProductResource >"), "{out}");
+        assert!(out.contains("status : \"200\""), "{out}");
+        assert!(out.contains("bearer : true"), "{out}");
+    }
+
+    #[test]
+    fn a_status_chosen_by_the_action_is_2xx() {
+        let created = shape_of("async fn f(Json(b): rors::Json<A>) -> rors::Result<(StatusCode, Json<B>)> {}");
+        assert!(created.contains("status : \"2XX\""), "{created}");
+        assert!(created.contains("Probe :: < A >") && created.contains("Probe :: < B >"), "{created}");
+        let deleted = shape_of("async fn f() -> Result<StatusCode, AppError> {}");
+        assert!(
+            deleted.contains("status : \"2XX\"") && deleted.contains("response : :: core :: option :: Option :: None"),
+            "{deleted}"
+        );
+    }
+
+    #[test]
+    fn a_page_has_nothing_to_describe() {
+        let out = shape_of("async fn f(ctx: Ctx) -> Page {}");
+        assert!(out.contains("body : :: core :: option :: Option :: None"), "{out}");
+        assert!(
+            out.contains("bearer : false") && out.contains("summary : :: core :: option :: Option :: None"),
+            "{out}"
+        );
+    }
+}

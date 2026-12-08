@@ -112,6 +112,8 @@ pub struct ActionDef {
     pub authz: crate::policy::Authz,
     /// O motivo de `#[action(.., skip_authz = "motivo")]`.
     pub skip_authz: Option<&'static str>,
+    /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
+    pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
 }
 
@@ -349,6 +351,7 @@ mod tests {
             line: 1,
             authz: crate::policy::Authz::Unchecked,
             skip_authz: None,
+            api: rors_contract::openapi::Shape::EMPTY,
             route: noop,
         })
     }

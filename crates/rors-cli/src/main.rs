@@ -93,7 +93,7 @@ enum Cmd {
     /// Checagens estáticas da aplicação
     #[command(subcommand)]
     Check(CheckCmd),
-    /// Grava os arquivos TypeScript gerados (`contracts.ts`, `routes.ts` e, com I18n, `i18n.ts`) em `frontend.generated_dir`
+    /// Grava os arquivos gerados (`contracts.ts`, `routes.ts`, com I18n `i18n.ts` e, com actions em `/api`, `openapi.json`) em `frontend.generated_dir`
     Contracts {
         /// Só confere se os arquivos estão em dia (falha com RORS-CONTRACT-003)
         #[arg(long)]

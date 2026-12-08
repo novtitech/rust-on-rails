@@ -673,6 +673,19 @@ pub struct WebSection {
     /// Prazo de cada verificação do readiness.
     pub ready_timeout: HumanDuration,
     pub request_id_header: String,
+    /// Onde o documento OpenAPI 3.1 das actions em `/api` é servido (ADR 0075); vazio desliga.
+    pub openapi_path: String,
+    /// Serve o OpenAPI também fora de `development` e `test`. Desligado por padrão: o `///` das
+    /// actions e dos contratos vira texto público.
+    pub openapi_public: bool,
+}
+
+impl WebSection {
+    /// Se o documento OpenAPI é servido em `env`: com caminho, em `development` e `test`, e nos
+    /// demais só com `openapi_public`.
+    pub fn openapi_served_in(&self, env: &str) -> bool {
+        !self.openapi_path.is_empty() && (self.openapi_public || matches!(env, "development" | "test"))
+    }
 }
 
 impl Default for WebSection {
@@ -683,6 +696,8 @@ impl Default for WebSection {
             ready_path: "/ready".into(),
             ready_timeout: HumanDuration::from_secs(3),
             request_id_header: "x-request-id".into(),
+            openapi_path: "/api/openapi.json".into(),
+            openapi_public: false,
         }
     }
 }
@@ -1321,6 +1336,22 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "web.openapi_path",
+        description: "Caminho do documento OpenAPI 3.1 das actions em `/api` (padrão `/api/openapi.json`), servido só quando há alguma, em `development` e `test` (nos demais ambientes, com `web.openapi_public`); vazio desliga. O documento lista as rotas de `/api`, os parâmetros e os tipos, e publica a primeira linha do `///` de cada action e o `///` dos contratos e dos seus campos.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.openapi_public",
+        description: "Serve o OpenAPI (`web.openapi_path`) também fora de `development` e `test`, como em produção (padrão `false`). Ligue só depois de conferir que o `///` das actions em `/api` e dos contratos que elas usam pode ser lido por qualquer pessoa.",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "web.request_id_header",
         description: "Header usado para propagar o identificador da requisição.",
         kind: "string",
@@ -1919,6 +1950,20 @@ fn validate_ready(web: &WebSection, metrics: &MetricsSection) -> Result<(), Conf
             "`web.ready_path` precisa ser diferente de `web.health_path` e de `metrics.path`".into(),
         ));
     }
+    let openapi = web.openapi_path.as_str();
+    if !openapi.is_empty() {
+        if !openapi.starts_with('/') || openapi.len() < 2 || openapi.contains(['{', '}', '*', '?', '#', ' ']) {
+            return Err(ConfigError::Invalid(format!(
+                "`web.openapi_path` ({openapi:?}) precisa ser um caminho fixo como \"/api/openapi.json\" (ou vazio, para desligar)"
+            )));
+        }
+        if openapi == web.health_path || openapi == path || (metrics.enabled && openapi == metrics.path) {
+            return Err(ConfigError::Invalid(
+                "`web.openapi_path` precisa ser diferente de `web.health_path`, `web.ready_path` e `metrics.path`"
+                    .into(),
+            ));
+        }
+    }
     let timeout = web.ready_timeout.as_duration();
     if timeout < std::time::Duration::from_millis(100) || timeout > std::time::Duration::from_secs(30) {
         return Err(ConfigError::Invalid("`web.ready_timeout` precisa ficar entre 100ms e 30s".into()));
@@ -1963,6 +2008,7 @@ fn validate_panel(panel: &PanelSection, web: &WebSection, metrics: &MetricsSecti
     }
     let taken = [web.health_path.as_str(), web.ready_path.as_str()]
         .into_iter()
+        .chain((!web.openapi_path.is_empty()).then_some(web.openapi_path.as_str()))
         .chain(metrics.enabled.then_some(metrics.path.as_str()));
     for other in taken {
         if other == path || other.starts_with(&format!("{path}/")) {
@@ -2407,6 +2453,33 @@ mod tests {
         // Desligado, o caminho não é conferido.
         let dir = project(&[("rors.toml", "[panel]\nenabled = false\npath = \"/metrics\"\n")]);
         assert!(loader(&dir).load().is_ok());
+    }
+
+    #[test]
+    fn openapi_path_defaults_to_api_and_can_be_moved_or_turned_off() {
+        assert_eq!(WebSection::default().openapi_path, "/api/openapi.json");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_path = \"/v1/openapi.json\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_path, "/v1/openapi.json");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_path = \"\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_path, "", "vazio desliga");
+        let web = WebSection::default();
+        assert!(web.openapi_served_in("development") && web.openapi_served_in("test"));
+        assert!(!web.openapi_served_in("production") && !web.openapi_served_in("staging"), "público só com opt-in");
+        let public = WebSection { openapi_public: true, ..WebSection::default() };
+        assert!(public.openapi_served_in("production"));
+        let off = WebSection { openapi_path: String::new(), openapi_public: true, ..WebSection::default() };
+        assert!(!off.openapi_served_in("development"));
+        for (toml, needle) in [
+            ("[web]\nopenapi_path = \"api/openapi.json\"\n", "web.openapi_path"),
+            ("[web]\nopenapi_path = \"/api/{x}\"\n", "web.openapi_path"),
+            ("[web]\nopenapi_path = \"/ready\"\n", "diferente"),
+            ("[web]\nopenapi_path = \"/up\"\n", "diferente"),
+            ("[web]\nopenapi_path = \"/_rors/mail\"\n", "conflita"),
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
     }
 
     #[test]

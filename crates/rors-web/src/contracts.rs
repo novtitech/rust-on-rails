@@ -4,6 +4,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use rors_contract::openapi::{Operation, openapi_json};
 use rors_contract::{CONTRACTS, ContractError, RouteSpec, contracts_ts, routes_ts};
 
 use crate::app::{App, Cli};
@@ -18,9 +19,9 @@ pub struct TypeScriptFile {
 }
 
 impl App {
-    /// Os tipos TypeScript da aplicação: `contracts.ts` (todo `#[derive(Contract)]` do
-    /// binário), `routes.ts` (toda action, pelo nome) e, com `.i18n(..)`, `i18n.ts` (as
-    /// mensagens dos `.ftl`).
+    /// Os arquivos gerados da aplicação: `contracts.ts` (todo `#[derive(Contract)]` do
+    /// binário), `routes.ts` (toda action, pelo nome), com `.i18n(..)` o `i18n.ts` (as
+    /// mensagens dos `.ftl`) e, com actions em `/api`, o `openapi.json` (ADR 0075).
     ///
     /// # Errors
     ///
@@ -37,8 +38,42 @@ impl App {
         if let Some(i18n) = self.ctx().try_get::<dyn rors_core::I18nTypeScript>() {
             files.push(TypeScriptFile { name: "i18n.ts", content: i18n.i18n_ts().map_err(ContractError::I18n)? });
         }
+        if let Some(openapi) = self.openapi()? {
+            files.push(TypeScriptFile { name: "openapi.json", content: openapi });
+        }
         Ok(files)
     }
+
+    /// O documento OpenAPI 3.1 das actions em `/api` (ADR 0075), ou `None` se não houver
+    /// nenhuma.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-CONTRACT-001` (nomes de contratos repetidos).
+    pub fn openapi(&self) -> Result<Option<String>, ContractError> {
+        openapi_document(self.routes().actions(), &self.ctx().config().framework().app.name)
+    }
+}
+
+/// O `openapi.json` das actions em `/api`, ou `None` sem nenhuma.
+pub(crate) fn openapi_document(
+    actions: &[&'static crate::action::ActionDef],
+    title: &str,
+) -> Result<Option<String>, ContractError> {
+    let ops: Vec<Operation<'_>> = actions
+        .iter()
+        .filter(|d| is_api_path(d.path))
+        .map(|d| Operation { name: d.name, method: d.method.as_str(), path: d.path, shape: &d.api })
+        .collect();
+    if ops.is_empty() {
+        return Ok(None);
+    }
+    openapi_json(title, &ops, &CONTRACTS).map(Some)
+}
+
+/// `/api` e tudo abaixo dele (`/api/v1/…`), mas não `/apis`.
+pub(crate) fn is_api_path(path: &str) -> bool {
+    path.strip_prefix("/api").is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// `frontend.generated_dir` dentro da raiz do projeto.

@@ -1,0 +1,205 @@
+//! Documento OpenAPI 3.1 das actions em `/api` (ADR 0075): o `#[action]` lê corpo, query,
+//! caminho, token e resposta da assinatura, e o `rors contracts` grava o `openapi.json`.
+#![expect(clippy::expect_used, reason = "asserções sobre o documento gerado")]
+
+use rors::prelude::*;
+use rors::record::Id;
+use rors::testing::TestApp;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Uma nota de exemplo.
+#[derive(Debug, Serialize, Contract)]
+pub struct Note {
+    pub id: Id<Note>,
+    /// O texto, sem formatação.
+    pub text: String,
+    pub color: Color,
+}
+
+#[derive(Debug, Serialize, Deserialize, Contract)]
+#[serde(rename_all = "snake_case")]
+pub enum Color {
+    Yellow,
+    Blue,
+}
+
+#[derive(Debug, Deserialize, Contract)]
+#[serde(deny_unknown_fields)]
+pub struct NoteInput {
+    pub text: String,
+    pub color: Color,
+}
+
+/// Sem `Contract`: a query não aparece no documento, mas a action compila.
+#[derive(Debug, Deserialize)]
+pub struct Untyped {
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Contract)]
+#[serde(deny_unknown_fields)]
+pub struct NotesQuery {
+    /// De onde a página continua.
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+fn note() -> Note {
+    Note { id: Id::new(1), text: "comprar pão".into(), color: Color::Yellow }
+}
+
+/// Lista as notas.
+#[action(GET "/api/v1/notes", name = "api.v1.notes.index", skip_authz = "exemplo sem dados")]
+pub async fn list_notes(Query(_q): Query<NotesQuery>) -> Result<Json<Vec<Note>>> {
+    Ok(Json(vec![note()]))
+}
+
+/// Cria uma nota.
+#[action(POST "/api/v1/notes", name = "api.v1.notes.create", skip_authz = "exemplo sem dados")]
+pub async fn create_note(token: Option<BearerToken>, body: Body<NoteInput>) -> Result<(StatusCode, Json<Note>)> {
+    let _ = (token, body);
+    Ok((StatusCode::CREATED, Json(note())))
+}
+
+#[action(GET "/api/v1/notes/{id}", name = "api.v1.notes.show", skip_authz = "exemplo sem dados")]
+pub async fn show_note(Path(_id): Path<Id<Note>>, Query(_u): Query<Untyped>) -> Result<Json<Note>> {
+    Ok(Json(note()))
+}
+
+#[action(DELETE "/api/v1/notes/{id}", name = "api.v1.notes.delete", skip_authz = "exemplo sem dados")]
+pub async fn delete_note(Path(_id): Path<Id<Note>>) -> Result<StatusCode> {
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn document() -> Value {
+    let app = TestApp::new(hello::app());
+    let files = app.app().typescript().expect("arquivos gerados");
+    let names: Vec<&str> = files.iter().map(|f| f.name).collect();
+    assert_eq!(names, ["contracts.ts", "routes.ts", "i18n.ts", "openapi.json"]);
+    let text = &files.iter().find(|f| f.name == "openapi.json").expect("openapi.json").content;
+    serde_json::from_str(text).expect("JSON válido")
+}
+
+#[tokio::test]
+async fn only_the_api_actions_become_operations() {
+    let doc = document();
+    assert_eq!(doc["openapi"], "3.1.0");
+    assert_eq!(doc["info"], json!({ "title": "hello", "version": "v1" }));
+    let paths: Vec<&String> = doc["paths"].as_object().expect("paths").keys().collect();
+    assert_eq!(paths, ["/api/v1/notes", "/api/v1/notes/{id}"], "`/products` e as páginas ficam de fora");
+}
+
+#[tokio::test]
+async fn the_list_has_query_parameters_and_a_list_of_notes() {
+    let doc = document();
+    let op = &doc["paths"]["/api/v1/notes"]["get"];
+    assert_eq!(op["operationId"], "api.v1.notes.index");
+    assert_eq!(op["summary"], "Lista as notas.");
+    assert_eq!(
+        op["parameters"],
+        json!([
+            { "name": "cursor", "in": "query", "required": false, "schema": { "type": ["string", "null"], "description": "De onde a página continua." }, "description": "De onde a página continua." },
+            { "name": "limit", "in": "query", "required": false, "schema": { "type": ["integer", "null"], "format": "int64", "minimum": 0 } }
+        ])
+    );
+    let page = &op["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!(*page, json!({ "type": "array", "items": { "$ref": "#/components/schemas/Note" } }));
+    assert_eq!(
+        op["responses"]["default"]["content"]["application/problem+json"]["schema"]["$ref"],
+        "#/components/schemas/RorsProblem"
+    );
+}
+
+#[tokio::test]
+async fn the_create_takes_a_body_and_a_token_and_picks_its_status() {
+    let doc = document();
+    let op = &doc["paths"]["/api/v1/notes"]["post"];
+    assert_eq!(
+        op["requestBody"]["content"]["application/json"]["schema"],
+        json!({ "$ref": "#/components/schemas/NoteInput" })
+    );
+    assert_eq!(op["requestBody"]["required"], true);
+    assert_eq!(
+        op["responses"]["2XX"]["content"]["application/json"]["schema"],
+        json!({ "$ref": "#/components/schemas/Note" })
+    );
+    assert_eq!(op["security"], json!([{ "bearerAuth": [] }, {}]), "token ou sessão");
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearerAuth"],
+        json!({ "type": "http", "scheme": "bearer", "description": "Token de API pessoal (`rors_pat_…`)" })
+    );
+}
+
+#[tokio::test]
+async fn path_ids_are_integers_and_untyped_queries_are_left_out() {
+    let doc = document();
+    let show = &doc["paths"]["/api/v1/notes/{id}"]["get"];
+    assert_eq!(
+        show["parameters"],
+        json!([{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }])
+    );
+    assert!(show.get("summary").is_none(), "sem `///`, sem resumo");
+    let delete = &doc["paths"]["/api/v1/notes/{id}"]["delete"];
+    assert_eq!(delete["responses"]["2XX"], json!({ "description": "Sucesso" }));
+}
+
+#[tokio::test]
+async fn components_hold_only_the_schemas_the_operations_use() {
+    let doc = document();
+    let names: Vec<&String> = doc["components"]["schemas"].as_object().expect("schemas").keys().collect();
+    assert_eq!(
+        names,
+        ["Color", "Note", "NoteInput", "RorsProblem"],
+        "a query vira parâmetros; `HomeProps` não é da API"
+    );
+    assert_eq!(doc["components"]["schemas"]["Note"]["properties"]["text"]["description"], "O texto, sem formatação.");
+}
+
+#[tokio::test]
+async fn the_api_actions_still_answer() {
+    let app = TestApp::new(hello::app());
+    let res = app.get("/api/v1/notes").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let body: Value = res.json();
+    assert_eq!(body[0]["color"], "yellow");
+}
+
+#[tokio::test]
+async fn the_document_is_served_at_web_openapi_path() {
+    let app = TestApp::new(hello::app());
+    let file = app.app().openapi().expect("documento").expect("há actions em /api");
+    let res = app.get("/api/openapi.json").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.header("content-type"), Some("application/json"));
+    assert_eq!(res.text(), file, "o mesmo conteúdo do `openapi.json` do `rors contracts`");
+    assert!(res.header("x-content-type-options").is_some(), "passa pela pilha padrão");
+
+    let moved = TestApp::new(hello::app().set("web.openapi_path", "/docs/api.json"));
+    assert_eq!(moved.get("/docs/api.json").await.status, StatusCode::OK);
+    assert_eq!(moved.get("/api/openapi.json").await.status, StatusCode::NOT_FOUND);
+
+    let off = TestApp::new(hello::app().set("web.openapi_path", ""));
+    assert_eq!(off.get("/api/openapi.json").await.status, StatusCode::NOT_FOUND, "vazio desliga");
+}
+
+#[tokio::test]
+async fn an_action_on_the_openapi_path_is_a_boot_error() {
+    let err = hello::app().env("test").set("web.openapi_path", "/api/v1/notes").build().expect_err("conflito");
+    assert!(err.to_string().contains("/api/v1/notes"), "{err}");
+}
+
+/// Fora de `development` e `test`, o `///` das actions e dos contratos só fica público com
+/// `web.openapi_public`.
+#[tokio::test]
+async fn outside_local_environments_the_document_needs_openapi_public() {
+    let vars = [
+        ("RORS__DATABASE__URL", "sqlite::memory:"),
+        ("RORS__MAILER__DELIVERY", "smtp"),
+        ("RORS__MAILER__SMTP__HOST", "smtp.exemplo.invalid"),
+    ];
+    let staging = TestApp::in_env(hello::app().env_vars(vars), "staging");
+    assert_eq!(staging.get("/api/openapi.json").await.status, StatusCode::NOT_FOUND);
+    let public = TestApp::in_env(hello::app().env_vars(vars).set("web.openapi_public", true), "staging");
+    assert_eq!(public.get("/api/openapi.json").await.status, StatusCode::OK);
+}

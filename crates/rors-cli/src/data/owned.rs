@@ -548,6 +548,7 @@ pub async fn list_{table}_{version}(
     Ok(Json(page.map({resource}::from)))
 }}
 
+/// Um `{record}` pelo id.
 #[action(GET "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.show")]
 pub async fn show_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<Json<{resource}>> {{
     let user = current_user(&ctx, &session).await?;
@@ -570,6 +571,7 @@ pub async fn create_{var}_{version}(
     Ok((StatusCode::CREATED, Json({var}.into())))
 }}
 
+/// Altera um `{record}`.
 #[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
 pub async fn update_{var}_{version}(
     ctx: Ctx,
@@ -587,6 +589,7 @@ pub async fn update_{var}_{version}(
     Ok(Json({var}.into()))
 }}
 
+/// Apaga um `{record}`.
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
 pub async fn delete_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
     let user = current_user(&ctx, &session).await?;
