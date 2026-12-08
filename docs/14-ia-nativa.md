@@ -267,7 +267,7 @@ A ferramenta desligada some do `tools/list`. Uma chamada direta é negada com `R
 ### Proveniência e auditoria
 
 - Toda chamada MCP vai para `.rors/ai/audit.jsonl` (ferramenta, argumentos sem segredos, resultado, agente, timestamp). Já implementado: uma linha JSON por `tools/call`, com `ts`, `client`, `profile`, `tool`, `args`, `status` (`ok`, `error`, `denied`) e `ms`. Argumentos com nomes como `token`, `password`, `key` ou `url` viram `[redacted]`. O arquivo é criado com `0600` e fica fora do Git. As ferramentas que gravam ou executam código são registradas antes de rodar e não rodam se o registro falhar (`RORS-AI-009`). `ai.mcp.audit = false` no `rors.toml` desliga.
-- Commits feitos por agentes carregam trailers (`Co-Authored-By`, `AI-Session`). `rors ai report` resume o que foi gerado por IA, revisado e aprovado por humanos, o que ajuda em compliance.
+- Commits feitos por agentes carregam trailers (`Co-Authored-By`, `AI-Session`). `rors ai report` resume o que foi gerado por IA, revisado e aprovado por humanos, o que ajuda em compliance. Já implementado ([ADR 0132](decisoes/0132-relatorio-de-proveniencia.md)): `rors ai report [--since <ref>] [--json]` conta os commits com IA (`AI-Session:` ou `Co-Authored-By:` de um agente conhecido), os revisados (`Reviewed-By:` ou `Approved-By:`) e os aprovados (`Approved-By:`), por agente, e lista até 50 sem revisão. Os trailers são texto: o relatório mostra o que os commits declaram.
 - **Injeção de prompt:** saídas de ferramentas com conteúdo de dados (logs, linhas do banco, e-mails capturados) vêm marcadas como `untrusted_data`, e as skills oficiais instruem o agente a tratá-las como dados, nunca como instruções.
 
 ## 14.8 Memória
