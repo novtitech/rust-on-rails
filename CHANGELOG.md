@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Record::insert_all(changesets, &db)` ([ADR 0089](docs/decisoes/0089-insert-all.md)): inclusão em massa que valida todos antes (erros por posição, `"2.email"`), grava em lotes de até 1000 linhas com `RETURNING` e, com o pool, numa transação própria (tudo ou nada).
 - `Record::upsert(changeset).on_conflict(col).save(&db)` ([ADR 0088](docs/decisoes/0088-upsert.md)): inclui ou altera pela chave única num só `INSERT … ON CONFLICT … DO UPDATE`, com o changeset validado, `.update(..)` opcional, chaves compostas em tupla e `RORS-DB-030` para uso errado.
 - `QueryOf::batches(n)` ([ADR 0087](docs/decisoes/0087-lotes.md)): `while let Some(lote) = lotes.next(&db).await? { … }` percorre a consulta em lotes de até `n` linhas pelo `id`, sem `OFFSET`, com `&db` ou `&mut tx`.
 - Agregações no query builder ([ADR 0086](docs/decisoes/0086-agregacoes-simples.md)): `sum` (`i64` ou `f64`), `avg` (`f64`), `min` e `max` (no tipo da coluna), com os filtros da consulta e `None` sem linhas; as traits seladas `Numeric` e `Ordered` conferem a coluna na compilação.
@@ -420,6 +421,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- `rors-proxy`: o `SIGTERM` e o `SIGINT` passam a ser tratados desde a partida, junto com o `SIGHUP`. Antes, um `systemctl stop` logo depois de subir podia chegar antes do tratador e encerrar o proxy pela ação padrão do sinal, sem o desligamento gracioso e com saída de falha.
 - `rors new caminho/loja`, sem `--path`: o caminho inteiro virava o nome do pacote (`tmp_projetos_loja`), que o `rors deploy onprem --bootstrap` depois recusa como usuário de sistema. Agora a última parte é o nome e o caminho é a pasta, como no `cargo new`.
 - `rors check boundaries` (e a etapa `boundaries` do `rors verify`): `Category::find` numa fatia que importa o `Category` reexportado por outra era acusado como `RORS-ARCH-001`. Um item associado de um tipo reexportado (`crate::features::<fatia>::<Tipo>::<item>`) é API pública; só o caminho por um submódulo da fatia continua sendo violação. O código gerado por `rors g resource` com `references` caía nisso ao buscar o Record relacionado ([ADR 0055](docs/decisoes/0055-check-boundaries.md)).
 - `rors server`: a aplicação ficava órfã, com a porta interna e as conexões do banco, quando só a CLI recebia `SIGTERM` ou `SIGKILL` (a IDE parando a tarefa, por exemplo). A CLI agora sobe a aplicação com `RORS_DEV_SUPERVISOR=stdin` e a entrada padrão num pipe, e a aplicação encerra com o desligamento gracioso quando o pipe fecha; o reinício também pede o encerramento assim, o que vale no Windows ([ADR 0051](docs/decisoes/0051-rors-server-com-reinicio.md)).
@@ -427,7 +429,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
-- O `#[derive(Record)]` gera o método `upsert` ([ADR 0088](docs/decisoes/0088-upsert.md)). Um Record com um método próprio chamado `upsert` deixa de compilar (nome duplicado): renomeie o método.
+- O `#[derive(Record)]` gera os métodos `upsert` ([ADR 0088](docs/decisoes/0088-upsert.md)) e `insert_all` ([ADR 0089](docs/decisoes/0089-insert-all.md)). Um Record com um método próprio com um desses nomes deixa de compilar (nome duplicado): renomeie o método.
 - `ActionDef` ganhou o campo `api` e `WebSection` os campos `openapi_path` e `openapi_public` ([ADR 0075](docs/decisoes/0075-documento-openapi.md)). Um app com actions em `/api` passa a ter a rota reservada `GET /api/openapi.json` em `development` e `test`: uma action no mesmo caminho conflita no boot; mude `web.openapi_path` (ou deixe vazio para desligar).
 - `rors_contract::Contract` ganhou o método obrigatório `schema()` e `ContractDef` ganhou o campo `schema` ([ADR 0074](docs/decisoes/0074-json-schema-dos-contratos.md)). Quem usa `#[derive(Contract)]` não muda nada; quem implementa `Contract` ou monta `ContractDef` à mão acrescenta os dois (um `TsType` à mão continua compilando, com esquema `{}`).
 - Nova rota reservada `GET /ready`: uma action no mesmo caminho conflita no boot; mude `web.ready_path`. `WebSection` ganhou `ready_path` e `ready_timeout`.
