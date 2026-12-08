@@ -42,15 +42,23 @@ const INVALID_PARAMS: i64 = -32602;
 /// Recurso não encontrado (especificação MCP).
 const RESOURCE_NOT_FOUND: i64 = -32002;
 
-/// Perfil e auditoria vindos de `[ai]` no `rors.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Perfil, auditoria e ferramentas desligadas vindos de `[ai]` no `rors.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) profile: Profile,
     pub(crate) audit: bool,
+    /// Ferramentas de `ai.mcp.tools.disable`: somem de `tools/list` e são negadas em `tools/call`.
+    pub(crate) disabled: Vec<&'static str>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { profile: Profile::Read, audit: true, disabled: Vec::new() }
+    }
 }
 
 /// Chaves de `[ai]` que decidem o que o agente pode fazer.
-const GUARDED_KEYS: [&str; 2] = ["ai.permissions.default", "ai.mcp.audit"];
+const GUARDED_KEYS: [&str; 3] = ["ai.permissions.default", "ai.mcp.audit", "ai.mcp.tools.disable"];
 
 /// Lê `ai.permissions.default` e `ai.mcp.audit` **só do `rors.toml`**: `config/*.toml` e
 /// variáveis de ambiente estão ao alcance do agente (editor, `.mcp.json`), e ampliar o perfil
@@ -58,7 +66,7 @@ const GUARDED_KEYS: [&str; 2] = ["ai.permissions.default", "ai.mcp.audit"];
 /// padrão seguro (`read`, auditoria ligada) com aviso `RORS-AI-003`.
 pub(crate) fn settings(root: Option<&Path>) -> (Settings, Vec<String>) {
     let mut warnings = Vec::new();
-    let mut out = Settings { profile: Profile::Read, audit: true };
+    let mut out = Settings::default();
     let Some(root) = root else { return (out, warnings) };
     let table = match std::fs::read_to_string(root.join("rors.toml")) {
         Ok(text) => match text.parse::<toml::Table>() {
@@ -93,6 +101,9 @@ pub(crate) fn settings(root: Option<&Path>) -> (Settings, Vec<String>) {
                 .push(format!("[RORS-AI-003] `ai.mcp.audit = {v}` inválido; use true ou false. Auditoria ligada")),
         }
     }
+    if let Some(v) = lookup("ai.mcp.tools.disable") {
+        out.disabled = disabled_tools(&v, &mut warnings);
+    }
     // Outras camadas que tentem mudar essas chaves são ignoradas, com aviso.
     if let Ok(cfg) = rors_core::config::ConfigLoader::new(root).load() {
         for key in GUARDED_KEYS {
@@ -100,12 +111,40 @@ pub(crate) fn settings(root: Option<&Path>) -> (Settings, Vec<String>) {
             if layered.is_some() && layered != lookup(key) {
                 warnings.push(format!(
                     "[RORS-AI-003] `{key}` definido fora do rors.toml (config/*.toml ou RORS__…) foi ignorado: \
-                     só o rors.toml decide o perfil e a auditoria do `rors mcp`"
+                     só o rors.toml decide o perfil, a auditoria e as ferramentas do `rors mcp`"
                 ));
             }
         }
     }
     (out, warnings)
+}
+
+/// Nomes de `ai.mcp.tools.disable` que existem; o resto vira aviso `RORS-AI-003` (um nome
+/// errado não desliga nada, e o aviso diz isso).
+fn disabled_tools(value: &toml::Value, warnings: &mut Vec<String>) -> Vec<&'static str> {
+    let Some(items) = value.as_array() else {
+        warnings.push(format!(
+            "[RORS-AI-003] `ai.mcp.tools.disable = {value}` inválido; use uma lista de nomes de ferramenta \
+             (ex.: [\"db_migrate\"]). Nenhuma ferramenta foi desligada"
+        ));
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        match item.as_str().and_then(tools::find) {
+            Some(tool) if !out.contains(&tool.name) => out.push(tool.name),
+            Some(_) => {}
+            None => {
+                let names: Vec<&str> = tools::TOOLS.iter().map(|t| t.name).collect();
+                warnings.push(format!(
+                    "[RORS-AI-003] `ai.mcp.tools.disable` cita {item}, que não é uma ferramenta do `rors mcp`; \
+                     nada foi desligado por ele. Ferramentas: {}",
+                    names.join(", ")
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// Perfil efetivo: o `--profile` só restringe o configurado.
@@ -154,17 +193,29 @@ pub(crate) fn confined(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
 pub(crate) struct Server {
     env: Env,
     audit: Audit,
+    disabled: Vec<&'static str>,
 }
 
 impl Server {
     pub(crate) fn new(root: Option<PathBuf>, profile: Profile, audit_enabled: bool) -> Self {
         let audit = Audit::new(root.as_deref(), audit_enabled);
-        Self { env: Env { root, profile, client: "desconhecido".into() }, audit }
+        Self { env: Env { root, profile, client: "desconhecido".into() }, audit, disabled: Vec::new() }
     }
 
     #[cfg(test)]
     fn without_audit(root: Option<PathBuf>, profile: Profile) -> Self {
-        Self { env: Env { root, profile, client: "teste".into() }, audit: Audit::disabled() }
+        Self { env: Env { root, profile, client: "teste".into() }, audit: Audit::disabled(), disabled: Vec::new() }
+    }
+
+    /// Desliga as ferramentas `names` (de `ai.mcp.tools.disable`).
+    pub(crate) fn with_disabled(mut self, names: Vec<&'static str>) -> Self {
+        self.disabled = names;
+        self
+    }
+
+    /// Ferramentas oferecidas nesta sessão (todas menos as desligadas).
+    fn enabled_tools(&self) -> impl Iterator<Item = &'static tools::Tool> + '_ {
+        tools::TOOLS.iter().filter(|t| !self.disabled.contains(&t.name))
     }
 
     /// Processa uma linha recebida; devolve a resposta, se houver (notificações não têm).
@@ -214,7 +265,7 @@ impl Server {
         match method {
             "initialize" => Ok(self.initialize(params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools::TOOLS.iter().map(tools::Tool::to_json).collect::<Vec<_>>() })),
+            "tools/list" => Ok(json!({ "tools": self.enabled_tools().map(tools::Tool::to_json).collect::<Vec<_>>() })),
             "tools/call" => self.call_tool(params),
             "resources/list" => Ok(json!({ "resources": resource_list() })),
             "resources/templates/list" => Ok(json!({ "resourceTemplates": [
@@ -249,39 +300,26 @@ impl Server {
     fn call_tool(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let name = params.get("name").and_then(Value::as_str).ok_or((INVALID_PARAMS, "falta `name`".to_owned()))?;
         let tool = tools::find(name).ok_or_else(|| {
-            let names: Vec<&str> = tools::TOOLS.iter().map(|t| t.name).collect();
+            let names: Vec<&str> = self.enabled_tools().map(|t| t.name).collect();
             (INVALID_PARAMS, format!("ferramenta `{name}` não existe; disponíveis: {}", names.join(", ")))
         })?;
         let args = params.get("arguments").cloned().unwrap_or(Value::Null);
         let start = Instant::now();
-        // Ferramentas com efeito ficam registradas antes de rodar: se o processo morrer no meio,
-        // a tentativa consta. Sem conseguir registrar, não rodam (falha fechada).
-        let started = if tool.read_only && !tool.runs_code {
-            Ok(())
-        } else {
-            self.audit.record(&Entry {
-                client: &self.env.client,
-                profile: self.env.profile.as_str(),
-                tool: tool.name,
-                args: &args,
-                status: "started",
-                millis: 0,
-            })
-        };
-        let outcome = match started {
-            Ok(()) => tools::call(&self.env, tool.name, &args),
-            Err(e) => Err(ToolError {
-                code: "RORS-AI-009",
+        let outcome = if self.disabled.contains(&tool.name) {
+            Err(ToolError {
+                code: "RORS-AI-014",
                 message: format!(
-                    "a auditoria está ligada e não foi possível gravar {} ({e}); `{}` não rodou",
-                    audit::AUDIT_PATH,
+                    "a ferramenta `{}` está desligada neste projeto (`[ai.mcp.tools] disable` no rors.toml); \
+                     siga sem ela ou peça a um humano para religá-la",
                     tool.name
                 ),
-            }),
+            })
+        } else {
+            self.run_audited(tool, &args)
         };
         let status = match &outcome {
             Ok(_) => "ok",
-            Err(e) if e.code == "RORS-AI-002" || e.code == "RORS-AI-005" => "denied",
+            Err(e) if matches!(e.code, "RORS-AI-002" | "RORS-AI-005" | "RORS-AI-014") => "denied",
             Err(_) => "error",
         };
         if let Err(e) = self.audit.record(&Entry {
@@ -305,6 +343,35 @@ impl Server {
             "structuredContent": value,
             "isError": is_error
         }))
+    }
+
+    /// Roda `tool`; as que têm efeito são registradas antes.
+    fn run_audited(&mut self, tool: &tools::Tool, args: &Value) -> tools::ToolResult {
+        // Ferramentas com efeito ficam registradas antes de rodar: se o processo morrer no meio,
+        // a tentativa consta. Sem conseguir registrar, não rodam (falha fechada).
+        let started = if tool.read_only && !tool.runs_code {
+            Ok(())
+        } else {
+            self.audit.record(&Entry {
+                client: &self.env.client,
+                profile: self.env.profile.as_str(),
+                tool: tool.name,
+                args,
+                status: "started",
+                millis: 0,
+            })
+        };
+        match started {
+            Ok(()) => tools::call(&self.env, tool.name, args),
+            Err(e) => Err(ToolError {
+                code: "RORS-AI-009",
+                message: format!(
+                    "a auditoria está ligada e não foi possível gravar {} ({e}); `{}` não rodou",
+                    audit::AUDIT_PATH,
+                    tool.name
+                ),
+            }),
+        }
     }
 
     /// Skills efetivas (oficiais e do projeto) como prompts.
@@ -461,7 +528,7 @@ pub fn run(requested: Option<&str>) -> Result<ExitCode> {
     if root.is_none() {
         eprintln!("⚠ fora de um projeto RoRs: só documentação e `explain` estão disponíveis");
     }
-    let mut server = Server::new(root, profile, settings.audit);
+    let mut server = Server::new(root, profile, settings.audit).with_disabled(settings.disabled);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     serve(&mut server, &mut stdin.lock(), &mut stdout.lock())?;
@@ -656,26 +723,29 @@ mod tests {
     #[test]
     fn settings_fall_back_to_safe_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(settings(None).0, Settings { profile: Profile::Read, audit: true });
+        assert_eq!(settings(None).0, Settings::default());
         std::fs::write(dir.path().join("rors.toml"), "[app]\nname = \"x\"\n").unwrap();
-        assert_eq!(settings(Some(dir.path())).0, Settings { profile: Profile::Read, audit: true });
+        assert_eq!(settings(Some(dir.path())).0, Settings::default());
         std::fs::write(
             dir.path().join("rors.toml"),
             "[ai.permissions]\ndefault = \"develop\"\n[ai.mcp]\naudit = false\n",
         )
         .unwrap();
-        assert_eq!(settings(Some(dir.path())).0, Settings { profile: Profile::Develop, audit: false });
+        assert_eq!(
+            settings(Some(dir.path())).0,
+            Settings { profile: Profile::Develop, audit: false, disabled: Vec::new() }
+        );
         std::fs::write(
             dir.path().join("rors.toml"),
             "[ai.permissions]\ndefault = \"root\"\n[ai.mcp]\naudit = \"nao\"\n",
         )
         .unwrap();
         let (s, warnings) = settings(Some(dir.path()));
-        assert_eq!(s, Settings { profile: Profile::Read, audit: true });
+        assert_eq!(s, Settings::default());
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings.iter().all(|w| w.contains("RORS-AI-003")));
         std::fs::write(dir.path().join("rors.toml"), "rors = [quebrado\n").unwrap();
-        assert_eq!(settings(Some(dir.path())).0, Settings { profile: Profile::Read, audit: true });
+        assert_eq!(settings(Some(dir.path())).0, Settings::default());
     }
 
     #[test]
@@ -689,7 +759,7 @@ mod tests {
         )
         .unwrap();
         let (s, warnings) = settings(Some(dir.path()));
-        assert_eq!(s, Settings { profile: Profile::Read, audit: true });
+        assert_eq!(s, Settings::default());
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings.iter().all(|w| w.contains("ignorado")));
     }
@@ -720,6 +790,55 @@ mod tests {
         );
         assert!(!r.to_string().contains("conteudo-ficticio"));
         assert!(!outside.path().join("ai").exists(), "a auditoria não segue o link");
+    }
+
+    #[test]
+    fn disabled_tools_are_read_only_from_rors_toml_and_checked_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("rors.toml"),
+            "[ai.mcp.tools]\ndisable = [\"db_migrate\", \"db.query\", \"db_migrate\", 3]\n",
+        )
+        .unwrap();
+        let (s, warnings) = settings(Some(dir.path()));
+        assert_eq!(s.disabled, ["db_migrate"]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("RORS-AI-003") && warnings[0].contains("\"db.query\""), "{warnings:?}");
+
+        std::fs::write(dir.path().join("rors.toml"), "[ai.mcp.tools]\ndisable = \"db_migrate\"\n").unwrap();
+        let (s, warnings) = settings(Some(dir.path()));
+        assert!(s.disabled.is_empty());
+        assert!(warnings.iter().any(|w| w.contains("Nenhuma ferramenta foi desligada")), "{warnings:?}");
+
+        // Outra camada não religa nem desliga ferramentas.
+        std::fs::write(dir.path().join("rors.toml"), "[ai.mcp.tools]\ndisable = [\"verify\"]\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(dir.path().join("config/development.toml"), "[ai.mcp.tools]\ndisable = []\n").unwrap();
+        let (s, warnings) = settings(Some(dir.path()));
+        assert_eq!(s.disabled, ["verify"]);
+        assert!(warnings.iter().any(|w| w.contains("ai.mcp.tools.disable") && w.contains("ignorado")), "{warnings:?}");
+    }
+
+    #[test]
+    fn disabled_tools_leave_the_list_and_are_denied_with_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Server::new(Some(dir.path().to_path_buf()), Profile::Develop, true).with_disabled(vec!["explain"]);
+        let r = rpc(&mut s, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        let names: Vec<&str> =
+            r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert!(!names.contains(&"explain"), "{names:?}");
+        assert!(names.contains(&"docs_search"), "{names:?}");
+        let r = rpc(
+            &mut s,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "explain", "arguments": { "code": "RORS-DB-001" } } }),
+        );
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(r["result"]["structuredContent"]["code"], "RORS-AI-014", "{r}");
+        let log = std::fs::read_to_string(dir.path().join(audit::AUDIT_PATH)).unwrap();
+        let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 1, "{log}");
+        assert_eq!(lines[0]["tool"], "explain");
+        assert_eq!(lines[0]["status"], "denied");
     }
 
     #[test]

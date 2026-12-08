@@ -1797,6 +1797,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         sensitive: false,
         since: "0.5",
     },
+    KeyDoc {
+        key: "ai.mcp.tools.disable",
+        description: "Ferramentas do `rors mcp` desligadas neste projeto (ex.: `[\"db_migrate\", \"generate\"]`): somem do `tools/list` e a chamada é negada com `RORS-AI-014` e registrada como `denied`. Lida só do `rors.toml`; nome desconhecido gera aviso `RORS-AI-003`. Padrão: lista vazia.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
 ];
 
 // ---------------------------------------------------------------------------------------------
