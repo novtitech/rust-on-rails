@@ -60,7 +60,7 @@ rors
 ├── test                           Rust + TS + policies + boundaries (hoje: Rust e `npm test`, por fatia, com watch: M6.16)
 ├── check                          tipos, rotas, sql, i18n, boundaries, authz, crypto, security, config, flags
 ├── verify [--json] [--all]        definição de pronto: fmt + lint + check + testes impactados + TS + migrations + IA
-├── fix                            aplica correções automáticas dos diagnósticos
+├── fix                            aplica correções automáticas dos diagnósticos (hoje: `fmt` e `clippy --fix`)
 ├── impact [arquivos|--diff [ref]]  fatias, rotas e testes afetados por uma mudança (ADR 0083)
 ├── explain <alvo>                 código de erro, chave, `action <nome>` e `model <Record>` (M3.4)
 ├── lint | fmt                     clippy + regras RoRs | rustfmt + prettier (hoje: `lint [--json]` com clippy e fronteiras)
@@ -702,6 +702,21 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 ### `rors lint`
 
 > **Estado:** `rors lint [--json]` roda o `cargo clippy --all-targets` e a análise de fronteiras entre fatias (`RORS-ARCH-*`) e mostra cada diagnóstico com arquivo, linha e código; sai com erro se houver algum. No JSON, `diagnostics` traz até 200 itens (`source`, `code`, `level`, `message`, `file`, `line`) e `total` a contagem completa; se o projeto não compila, `build_error` traz o fim da saída. O clippy tem prazo de 20 minutos. A ferramenta MCP `lint` devolve o mesmo relatório. As demais regras do RoRs e o `prettier` do `rors fmt` são planejados.
+
+### `rors fix`
+
+> **Estado ([ADR 0134](decisoes/0134-rors-fix.md)):** `rors fix [--only fmt|clippy] [--json]` aplica as correções que a própria ferramenta marca como seguras para máquina: `cargo fmt --all` e as sugestões `MachineApplicable` do clippy (`cargo clippy --fix --allow-dirty --allow-staged --all-targets`). Mostra o resultado de cada correção e os `.rs` alterados, para que o diff seja revisado como qualquer outro. Sem git, o clippy recusa a correção e o comando sai com erro; o `fmt` roda mesmo assim. No JSON, `status` (`ok` ou `failed`), `steps` (`step`, `status`, `ms`, `error`), `changed` e `next`. A ferramenta MCP `fix` (perfil `develop`, argumento `only`) devolve o mesmo relatório e `protected`, os alterados em zona protegida. O `prettier` do frontend é planejado.
+
+```text
+$ rors fix
+  ▸ fmt     ✔ 0.9s
+  ▸ clippy  ✔ 0.8s
+
+  alterados:
+    src/extra.rs
+
+  revise o diff dos arquivos alterados e rode `rors verify --impact`
+```
 
 ### `rors impact`
 

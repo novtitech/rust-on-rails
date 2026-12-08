@@ -177,6 +177,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0131-pacote-de-contexto",
     "decisoes/0132-relatorio-de-proveniencia",
     "decisoes/0133-consolidacao-de-memorias",
+    "decisoes/0134-rors-fix",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

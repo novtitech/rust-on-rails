@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors fix [--only fmt|clippy] [--json]` e a ferramenta MCP `fix` (perfil `develop`): `cargo fmt` e as sugestões `MachineApplicable` do clippy, com a lista dos `.rs` alterados e, no MCP, os que estão em zona protegida ([ADR 0134](docs/decisoes/0134-rors-fix.md)).
 - Skill oficial `rors-auth-policy` (policies com `Decision`, `authorize!` antes de qualquer efeito, dono do registro, `rors check authz` e testes da matriz de acesso), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
 - Skill oficial `rors-performance` (medir pelo painel, N+1 com `.with(..)`, paginação, índices e medir de novo), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
 - Skill oficial `rors-api` (API versionada com `rors g api`, tokens, policy, contrato estável e OpenAPI), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
