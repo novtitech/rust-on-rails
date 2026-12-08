@@ -263,6 +263,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Upsert | `Record::upsert(changeset).on_conflict(col ou (a, b)).save(&db)`, com `.update(col ou (a, b))` opcional: `INSERT … ON CONFLICT … DO UPDATE` num só comando, com o changeset validado; `RORS-DB-030` para chave ausente ou fora do changeset ([ADR 0088](decisoes/0088-upsert.md)) |
 | Lotes | `.batches(tamanho)` → `Batches<T>`; `while let Some(lote) = lotes.next(&db).await? { … }` percorre na ordem do `id`, sem `OFFSET`, até `tamanho` linhas por consulta (entre 1 e 1000); ordem e limite da consulta não contam ([ADR 0087](decisoes/0087-lotes.md)) |
 | Busca única | `Record::find_by(expr, &db)` → o Record ou `404` (`RORS-DB-012`); `query().filter(..).first(..)` para `Option` |
+| Trava | `.for_update()` trava as linhas lidas até o fim da transação; `.skip_locked()` pula as que outra transação travou. Só com `&mut tx` (no pool, `RORS-DB-032`); `FOR UPDATE [SKIP LOCKED]` no PostgreSQL; o SQLite serializa as escritas no banco inteiro e omite a cláusula ([ADR 0097](decisoes/0097-for-update.md)) |
 | Plano | `.explain(&db)` → `String`: o plano que o banco escolheria para o `all`, sem executar (`EXPLAIN QUERY PLAN` no SQLite, `EXPLAIN` no PostgreSQL); o texto é do banco, para ler em desenvolvimento ([ADR 0096](decisoes/0096-explain.md)) |
 
 - **Tipos verificados na compilação:** o operando tem o tipo da coluna (`&str` vale em colunas de texto; referências, como `eq_any(&ids)`, também). Numa coluna `Option<T>`, `eq` recebe `T`, e `= NULL` não compila. Uma condição de `Product` não entra numa consulta de `Category`.
@@ -397,7 +398,7 @@ let rows: Vec<CategoryStats> = sql!(
 | EXISTS | `.filter(exists(Review::query().filter(reviews::product_id.eq(products::id))))` | subquery correlacionada |
 | CTE | `with_cte("top", |q| …).from("top")` | `WITH top AS (…)` |
 | Window | `.select((products::name, row_number().over(partition_by(products::category_id).order(products::price.desc()))))` | `ROW_NUMBER() OVER (…)` |
-| Locking | `.for_update().skip_locked()` | `FOR UPDATE SKIP LOCKED` (ou equivalente por dialeto) |
+| Locking | `.for_update()` ou `.skip_locked()` (existe: §4.4, [ADR 0097](decisoes/0097-for-update.md)) | `FOR UPDATE [SKIP LOCKED]` no PostgreSQL; no SQLite, a trava do banco inteiro |
 | Paginação por offset | `.paginate(page, 24)` | `LIMIT/OFFSET` + contagem opcional |
 | Paginação por cursor | `.cursor_after(products::created_at, cursor, 24)` | keyset pagination (estável para APIs) |
 | Streaming | `.stream(&db)` → `impl Stream<Item = Result<Product>>` | cursor do servidor, memória constante |
@@ -702,6 +703,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-029` | `update_all` sem atribuições, com a mesma coluna duas vezes ou atribuindo o `id` |
 | `RORS-DB-030` | `upsert` sem `on_conflict`, com chave fora do changeset, ou `update` com coluna da chave ou fora do changeset |
 | `RORS-DB-031` | consulta agrupada com coluna solta (na projeção ou na ordem) fora do `group_by`, ou `having` sem grupo nem agregação |
+| `RORS-DB-032` | consulta com `for_update` ou `skip_locked` executada no pool, fora de uma transação |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
