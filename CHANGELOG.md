@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Ferramentas MCP `check` (`boundaries`, `i18n` ou `memory`, sem compilar), `slice_describe` e `contracts_get`.
 - Ferramenta MCP `test_run`: roda os testes como `rors test --json`, com `filter`, `slice` e `impacted_only` (desde `base`).
 - Ferramenta MCP `impact` (perfil `read`): fatias, rotas e testes afetados por `files` ou pelo `git diff` desde `diff`, como o `rors impact`.
 - Recurso MCP `rors://decisions/{id}`: o ADR do projeto em `docs/decisions/`, pelo número ou pelo nome do arquivo.
