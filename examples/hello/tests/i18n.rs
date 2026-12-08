@@ -143,3 +143,13 @@ async fn boot_rejects_a_query_parameter_that_needs_escaping() {
     let text = err.to_string();
     assert!(text.contains("RORS-I18N-001") && text.contains("i18n.query_param"), "{text}");
 }
+
+#[tokio::test]
+async fn responses_that_use_the_locale_vary_on_accept_language() {
+    let app = TestApp::new(hello::app());
+    let res = app.get("/ola/Ana").await.assert_status(StatusCode::OK);
+    let vary: Vec<&str> = res.headers.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()).collect();
+    assert!(vary.iter().any(|v| v.eq_ignore_ascii_case("accept-language")), "{vary:?}");
+    let up = app.get("/up").await;
+    assert!(up.headers.get(header::VARY).is_none(), "sem `Locale`, sem `Vary`");
+}

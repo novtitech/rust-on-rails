@@ -24,6 +24,7 @@ mod seeds;
 mod session;
 pub mod testing;
 mod tls;
+mod vary;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};

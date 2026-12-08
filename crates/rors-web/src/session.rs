@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use axum::response::{IntoResponse, Response};
 use rors_core::config::{CsrfSection, SessionSection};
 use serde::de::DeserializeOwned;
@@ -30,6 +30,7 @@ use subtle::ConstantTimeEq;
 use crate::error::AppError;
 use crate::middleware::{Inner, Next};
 use crate::security::{SecurityConfigError, invalid, is_local_env};
+use crate::vary::append_vary;
 
 /// Maior identificador (`login`) aceito, em bytes.
 const MAX_SUBJECT: usize = 256;
@@ -262,6 +263,8 @@ struct State {
     discard: Option<String>,
     /// O cookie recebido não vale mais (expirado ou desconhecido): apague-o.
     clear_cookie: bool,
+    /// Cabeçalhos de que a resposta depende, para o `Vary` (ver [`Session::vary_on`]).
+    vary: Vec<HeaderName>,
 }
 
 impl Session {
@@ -305,6 +308,18 @@ impl Session {
         }
         state.dirty = true;
         Ok(())
+    }
+
+    /// Registra que a resposta depende do cabeçalho `name`: a camada de sessão o acrescenta ao
+    /// `Vary` da resposta. Usado por extratores do framework (o `Locale` pelo `Accept-Language`).
+    /// Fica na sessão, que já existe em toda requisição da pilha padrão, para não custar uma
+    /// alocação a mais nas requisições que não o usam.
+    #[doc(hidden)]
+    pub fn vary_on(&self, name: HeaderName) {
+        let mut state = self.state();
+        if state.vary.len() < crate::vary::MAX_NAMES && !state.vary.contains(&name) {
+            state.vary.push(name);
+        }
     }
 
     /// Remove `key`.
@@ -547,7 +562,8 @@ impl Sessions {
         let mut response = next.run(req).await;
         let cookies_before = response.headers().get_all(header::SET_COOKIE).iter().count();
 
-        let state = std::mem::take(&mut *session.state());
+        let mut state = std::mem::take(&mut *session.state());
+        append_vary(response.headers_mut(), std::mem::take(&mut state.vary));
         let rotated = match self.persist(state, &mut response).await {
             Ok(rotated) => rotated,
             Err(e) => return store_error(&e).into_response(),

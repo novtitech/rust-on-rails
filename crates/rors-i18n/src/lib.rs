@@ -432,7 +432,12 @@ impl axum::extract::FromRequestParts<Ctx> for Locale {
             ctx.try_get::<I18n>().ok_or_else(|| rors_web::AppError::internal(MISSING).with_code("RORS-I18N-003"))?;
         let header =
             parts.headers.get(axum::http::header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        Ok(i18n.select(parts.uri.query(), parts.extensions.get::<Session>(), header))
+        // A resposta depende do cabeçalho; a sessão já põe `Vary: Cookie`, e a query faz parte da URL.
+        let session = parts.extensions.get::<Session>();
+        if let Some(session) = session {
+            session.vary_on(axum::http::header::ACCEPT_LANGUAGE);
+        }
+        Ok(i18n.select(parts.uri.query(), session, header))
     }
 }
 
