@@ -112,6 +112,9 @@ pub struct ActionDef {
     pub authz: crate::policy::Authz,
     /// O motivo de `#[action(.., skip_authz = "motivo")]`.
     pub skip_authz: Option<&'static str>,
+    /// Limite do corpo em bytes de `#[action(.., body_limit = "10MB")]` (ADR 0139); `None` usa
+    /// o padrão de 2 MiB dos extratores.
+    pub body_limit: Option<usize>,
     /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
     pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
@@ -141,6 +144,9 @@ pub struct RouteInfo {
     pub authz: crate::policy::Authz,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_authz: Option<&'static str>,
+    /// Limite do corpo em bytes, quando a action declara `body_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_limit: Option<usize>,
 }
 
 impl From<&ActionDef> for RouteInfo {
@@ -155,6 +161,7 @@ impl From<&ActionDef> for RouteInfo {
             line: def.line,
             authz: def.authz,
             skip_authz: def.skip_authz,
+            body_limit: def.body_limit,
         }
     }
 }
@@ -260,7 +267,11 @@ impl RouteTable {
     pub fn router(&self) -> Router<Ctx> {
         let mut grouped: BTreeMap<&str, ActionRoute> = BTreeMap::new();
         for def in &self.actions {
-            let route = (def.route)();
+            let mut route = (def.route)();
+            // Só no método desta action: o limite não vaza para outras actions do mesmo path.
+            if let Some(limit) = def.body_limit {
+                route = route.layer(axum::extract::DefaultBodyLimit::max(limit));
+            }
             let merged = match grouped.remove(def.path) {
                 Some(existing) => existing.merge(route),
                 None => route,
@@ -351,6 +362,7 @@ mod tests {
             line: 1,
             authz: crate::policy::Authz::Unchecked,
             skip_authz: None,
+            body_limit: None,
             api: rors_contract::openapi::Shape::EMPTY,
             route: noop,
         })

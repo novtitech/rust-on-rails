@@ -29,6 +29,35 @@ struct ActionArgs {
     /// `skip_authz = "motivo"`: a action não decide acesso a dados de terceiros
     /// (`rors check authz`).
     skip_authz: Option<LitStr>,
+    /// `body_limit = "10MB"`: limite do corpo desta action, em bytes (ADR 0139).
+    body_limit: Option<usize>,
+}
+
+/// Maior `body_limit` aceito: acima disso, o corpo deve ir por streaming, não para a memória.
+const MAX_BODY_LIMIT: u64 = 1 << 30;
+
+/// `"10MB"`, `"512KiB"`, `"1024"`: bytes. `KB`, `MB` e `GB` são potências de 1000; `KiB`,
+/// `MiB` e `GiB`, de 1024. Fora de 1 byte a 1 GiB é recusado.
+fn parse_body_limit(text: &str) -> Result<usize, String> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let unit = unit.trim();
+    let multiplier: u64 = match unit {
+        "" | "B" => 1,
+        "KB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        other => return Err(format!("unidade desconhecida `{other}`; use B, KB, MB, GB, KiB, MiB ou GiB")),
+    };
+    let number: u64 = digits.parse().map_err(|_| "esperado um número inteiro antes da unidade".to_owned())?;
+    let bytes = number.checked_mul(multiplier).filter(|b| (1..=MAX_BODY_LIMIT).contains(b));
+    bytes
+        .and_then(|b| usize::try_from(b).ok())
+        .ok_or_else(|| "o limite precisa estar entre 1 byte e 1 GiB; para corpos maiores, use streaming".to_owned())
 }
 
 impl Parse for ActionArgs {
@@ -61,6 +90,7 @@ impl Parse for ActionArgs {
 
         let mut name = None;
         let mut skip_authz = None;
+        let mut body_limit = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
@@ -96,17 +126,26 @@ impl Parse for ActionArgs {
                         return Err(syn::Error::new(key.span(), "`skip_authz` repetido"));
                     }
                 }
+                "body_limit" => {
+                    let lit: LitStr = input.parse()?;
+                    let bytes = parse_body_limit(&lit.value()).map_err(|e| {
+                        syn::Error::new(lit.span(), format!("`body_limit` inválido: {e} (ex.: \"10MB\")"))
+                    })?;
+                    if body_limit.replace(bytes).is_some() {
+                        return Err(syn::Error::new(key.span(), "`body_limit` repetido"));
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\" e skip_authz = \"motivo\""
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\" e body_limit = \"10MB\""
                         ),
                     ));
                 }
             }
         }
-        Ok(Self { method, path, name, skip_authz })
+        Ok(Self { method, path, name, skip_authz, body_limit })
     }
 }
 
@@ -180,6 +219,10 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
     };
 
     let api = api::shape(&func);
+    let body_limit = match args.body_limit {
+        Some(bytes) => quote!(::core::option::Option::Some(#bytes)),
+        None => quote!(::core::option::Option::None),
+    };
 
     Ok(quote! {
         #func
@@ -197,6 +240,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             line: ::core::line!(),
             authz: ::rors::__private::Authz::#authz,
             skip_authz: #skip_reason,
+            body_limit: #body_limit,
             api: #api,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
@@ -750,7 +794,7 @@ mod migration_id_tests {
 mod action_tests {
     use quote::quote;
 
-    use super::{ActionArgs, expand_action};
+    use super::{ActionArgs, expand_action, parse_body_limit};
 
     fn expand(args: proc_macro2::TokenStream, body: proc_macro2::TokenStream) -> Result<String, String> {
         let args: ActionArgs = syn::parse2(args).map_err(|e| e.to_string())?;
@@ -827,6 +871,23 @@ mod action_tests {
             .unwrap(),
             "Unchecked"
         );
+    }
+
+    #[test]
+    fn body_limit_accepts_decimal_and_binary_units_up_to_one_gib() {
+        assert_eq!(parse_body_limit("1024"), Ok(1024));
+        assert_eq!(parse_body_limit("10MB"), Ok(10_000_000));
+        assert_eq!(parse_body_limit("16KiB"), Ok(16 * 1024));
+        assert_eq!(parse_body_limit("1GiB"), Ok(1 << 30));
+        for bad in ["0", "2GiB", "10mb", "MB", "1.5MB", "-1", "99999999999999999999GB"] {
+            assert!(parse_body_limit(bad).is_err(), "{bad}");
+        }
+        let out = expand(quote!(POST "/x", body_limit = "2MiB"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("body_limit : :: core :: option :: Option :: Some (2097152usize)"), "{out}");
+        for args in [quote!(POST "/x", body_limit = "1TB"), quote!(POST "/x", body_limit = "1KB", body_limit = "2KB")] {
+            let err = expand(args, quote!({ Ok(1) })).unwrap_err();
+            assert!(err.contains("body_limit"), "{err}");
+        }
     }
 
     #[test]

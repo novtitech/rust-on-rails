@@ -138,3 +138,23 @@ fn an_html_template_extends_a_layout_next_to_it() {
     assert_eq!(mail.text(), "Olá, Bia & Cia");
     assert_eq!(mail.html(), Some("<html><body><p>Bia &#38; Cia</p></body></html>"));
 }
+
+#[tokio::test]
+async fn the_contact_form_refuses_bodies_over_its_body_limit() {
+    let app = app().await;
+    // Abaixo do `body_limit = "16KiB"` da action: passa do limite e cai na validação (`422`).
+    let long = "a".repeat(8 * 1024);
+    let res = app.post_json("/contato", &json!({ "email": "ana@exemplo.com", "message": long })).await;
+    res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    // Acima do limite: `413` antes de qualquer desserialização, com o código estável.
+    let huge = "a".repeat(20 * 1024);
+    let res = app
+        .post_json("/contato", &json!({ "email": "ana@exemplo.com", "message": huge }))
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(res.text().contains("RORS-WEB-413"), "{}", res.text());
+
+    // As outras actions seguem o padrão de 2 MiB: 20 KiB passam do extrator.
+    let res = app.post_json("/products", &json!({ "name": "x".repeat(20 * 1024), "price_cents": 1 })).await;
+    assert_ne!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.text());
+}
