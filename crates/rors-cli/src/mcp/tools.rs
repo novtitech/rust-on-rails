@@ -429,7 +429,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "check",
         title: "Verificação estática parcial",
-        description: "Roda uma verificação rápida, sem compilar: `boundaries` (fronteiras entre fatias, RORS-ARCH-*), `i18n` (chaves de tradução faltando ou sem uso, RORS-I18N-*) ou `memory` (memórias obsoletas ou inválidas, RORS-AI-012/013). Para o gate completo, use `verify`.",
+        description: "Roda uma verificação rápida, sem compilar: `boundaries` (fronteiras entre fatias, RORS-ARCH-*), `i18n` (chaves de tradução faltando ou sem uso, RORS-I18N-*) `memory` (memórias obsoletas ou inválidas, RORS-AI-012/013) ou `security` (exceções de segurança com o motivo: `allow_insecure`, `csrf_skip`, `skip_authz`; isenção de CSRF sem motivo é RORS-SEC-004). Para o gate completo, use `verify`.",
         read_only: true,
         runs_code: false,
         schema: || {
@@ -831,7 +831,7 @@ fn docs_get(id: &str, section: Option<&str>) -> ToolResult {
 }
 
 /// As verificações estáticas de `check`.
-const CHECK_KINDS: [&str; 3] = ["boundaries", "i18n", "memory"];
+const CHECK_KINDS: [&str; 4] = ["boundaries", "i18n", "memory", "security"];
 
 fn check_tool(root: &Path, kind: &str) -> ToolResult {
     let value = match kind {
@@ -840,6 +840,7 @@ fn check_tool(root: &Path, kind: &str) -> ToolResult {
         }
         "i18n" => serde_json::to_value(crate::i18n_check::check(root)),
         "memory" => serde_json::to_value(crate::memory::check(root)),
+        "security" => serde_json::to_value(crate::security_check::check(root)),
         other => {
             return Err(ToolError::args(format!("`kind` desconhecido: `{other}`; use {}", CHECK_KINDS.join(", "))));
         }

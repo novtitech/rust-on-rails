@@ -23,6 +23,7 @@ mod protected;
 mod quality;
 mod release;
 mod report;
+mod security_check;
 mod skills;
 mod slice_agents;
 mod templates;
@@ -466,6 +467,11 @@ enum CheckCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Exceções de segurança com o motivo (`allow_insecure`, `csrf.skip`, `skip_authz`); isenção de CSRF sem motivo falha (RORS-SEC-004); não compila
+    Security {
+        #[arg(long)]
+        json: bool,
+    },
     /// Prepara no banco, sem executar, cada consulta `sql!` do app e falha se ele recusar alguma (RORS-SQL-008)
     Sql {
         #[arg(long)]
@@ -712,6 +718,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Check(CheckCmd::Boundaries { json }) => boundaries::run(&project_root()?, json),
         Cmd::Check(CheckCmd::I18n { json }) => i18n_check::run(&project_root()?, json),
+        Cmd::Check(CheckCmd::Security { json }) => security_check::run(&project_root()?, json),
         Cmd::Check(CheckCmd::Authz { json }) => {
             let root = project_root()?;
             let mut args = vec!["check".to_owned(), "authz".to_owned()];

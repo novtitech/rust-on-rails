@@ -956,10 +956,12 @@ mod tests {
                 json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }),
             )
         };
-        for kind in ["boundaries", "i18n", "memory"] {
+        for kind in ["boundaries", "i18n", "memory", "security"] {
             let r = call(&mut s, "check", json!({ "kind": kind }));
             assert_eq!(r["result"]["isError"], false, "{kind}: {r}");
         }
+        let r = call(&mut s, "check", json!({ "kind": "security" }));
+        assert_eq!(r["result"]["structuredContent"]["status"], "ok", "{r}");
         let r = call(&mut s, "check", json!({ "kind": "authz" }));
         assert!(r.to_string().contains("`kind` desconhecido"), "{r}");
 

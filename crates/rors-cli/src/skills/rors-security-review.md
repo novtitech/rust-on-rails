@@ -36,6 +36,8 @@ Revise o diff da branch contra a base do PR (`git diff <base>...`) item por item
 
 Recuse no diff: CORS `*` com credenciais, cookies sem `Secure`/`HttpOnly`/`SameSite`, TLS desligado fora de desenvolvimento (`allow_insecure_tls`), modo debug em produção, credenciais padrão, `unsafe`, criptografia feita à mão (use crates auditadas; senhas com Argon2id).
 
+Rode `rors check security`: ele lista cada exceção de segurança com o motivo (`allow_insecure`, `csrf_skip`, `skip_authz`). Confira que cada uma nova no diff se justifica; `[[security.csrf.skip]]` sem `reason` falha com `RORS-SEC-004`.
+
 ## Dependências
 
 Crate nova precisa de motivo no PR. Prefira as que o framework já usa.
