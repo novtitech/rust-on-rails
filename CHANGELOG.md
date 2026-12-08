@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Join tipado no query builder ([ADR 0155](docs/decisoes/0155-join-tipado.md)): `query.join(posts::author)` junta cada Record ao alvo do `belongs_to` (`INNER JOIN`), com `filter`, `order` e `select` sobre colunas das duas tabelas, os pares `(R, T)` no `all`, e `first` e `count`.
 - `belongs_to_poly(nome: [A, B])` nos Records ([ADR 0154](docs/decisoes/0154-belongs-to-poly.md)): associação polimórfica pelas colunas `<nome>_type` e `<nome>_id`, com o enum dos alvos gerado (`match` exaustivo), a navegação e os filtros `is` e `of_type`; tipo desconhecido ou alvo ausente dão `RORS-DB-012`.
 - `traces_search` no MCP ([ADR 0153](docs/decisoes/0153-traces-search.md)): as requisições recentes do app em desenvolvimento, filtradas por `request_id`, `path`, `status_min` e `min_duration_ms`, cada uma com as consultas e as linhas de log dela; as linhas de `/api/logs` emitidas numa requisição trazem o `request_id`.
 - `logs_tail` no MCP e `<panel.path>/api/logs` no painel ([ADR 0152](docs/decisoes/0152-logs-tail.md)): as últimas 500 linhas de log do app em desenvolvimento, guardadas em memória só com o painel ligado; a ferramenta filtra por `level` e `contains`.

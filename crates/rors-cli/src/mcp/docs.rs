@@ -198,6 +198,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0152-logs-tail",
     "decisoes/0153-traces-search",
     "decisoes/0154-belongs-to-poly",
+    "decisoes/0155-join-tipado",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

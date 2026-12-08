@@ -47,7 +47,7 @@ As migrations aceitam SQL cru (`m.sql(up, down)`). Por isso, o schema real só p
 7. **No SQLite, `Timestamp` é gravado como texto de largura fixa** (`2026-12-05T12:00:00.000000Z`). O SQLite compara texto em ordem lexicográfica, e larguras variáveis (`…:00Z` e `…:00.5Z`) ficariam fora da ordem cronológica em `gt` e `order`. Pelo mesmo motivo, o `DEFAULT` de `t.timestamps()` (e `DefaultValue::CurrentTimestamp`) no SQLite passa a ser `strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')`, no lugar de `CURRENT_TIMESTAMP` (`2026-12-05 12:00:00`).
 8. **Escopos são funções comuns** que devolvem `QueryOf<Self>` ou `Expr<Self>`. A macro `#[scopes]` fica para depois.
 9. **Evolução prevista (M2.4)**, sem quebrar o que existe:
-   - **Joins:** `QueryOf<R, J = ()>`, com `filter` aceitando condições das tabelas ligadas. As colunas passam a sair qualificadas com a tabela quando houver join;
+   - **Joins:** `QueryOf<R, J = ()>`, com `filter` aceitando condições das tabelas ligadas. As colunas passam a sair qualificadas com a tabela quando houver join. Entregue pelo [ADR 0155](0155-join-tipado.md) noutra forma: um tipo próprio, `Joined<R, T>`, e uma subconsulta por lado em vez de colunas qualificadas;
    - **Projeções:** `select((col_a, col_b))` muda o tipo de saída da consulta;
    - **Operandos:** outra coluna e subconsultas passam a ser `Operand` (`reviews::product_id.eq(products::id)`, `eq_any(Category::query()...)`). O trait é selado, então isso é aditivo;
    - **Uma fonte de colunas:** o derive continua a única fonte das colunas do builder. O `db/schema.rs` do M2.4 confere os Records contra o banco e valida o `sql!`, sem gerar um segundo conjunto de colunas.

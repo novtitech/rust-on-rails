@@ -339,7 +339,29 @@ let changed = Author::query()
     .unwrap();
 ```
 
-Ainda não disponível: joins (e projeções com colunas de outra tabela), cursor por outra coluna que não o `id`, `stream`, e o `explain` com `ANALYZE` e no painel `/_rors`.
+**Join** ([ADR 0155](decisoes/0155-join-tipado.md)): `query.join(posts::author)` junta cada Record ao alvo de um `belongs_to` com `INNER JOIN` e devolve um `Joined<Post, Author>`. Depois dele, `filter`, `order` e `select` aceitam colunas das duas tabelas:
+
+```rust
+// crates/rors/tests/records.rs
+let rows = Post::query()
+    .filter(posts::title.ne("SQL"))
+    .join(posts::author)
+    .filter(authors::name.contains("Souza"))
+    .order(authors::name.desc())
+    .order(posts::title.asc())
+    .select((posts::title, authors::name))      // Vec<(String, String)>
+    .all(&db)
+    .await
+    .unwrap();
+```
+
+- Sem `select`, o `all` devolve os pares `(Post, Author)`. Também há `first`, `count`, `limit` e `offset`. A ordem termina no `id` da tabela da consulta.
+- Cada lado vira uma subconsulta com os próprios filtros e o soft delete, então os nomes das colunas nunca ficam ambíguos. A ordem, o `limit` e o `offset` pedidos antes do `join` passam para ele.
+- Records sem alvo ficam de fora: chave nula, ou alvo apagado por soft delete. Para mantê-los, com o alvo opcional, use o `join_load` (§4.9).
+- O lado de cada item sai do tipo do Record dele. Num join da tabela com ela mesma (`nodes::parent`), o compilador não tem como saber, e o lado vem explícito: `.filter::<OnJoined>(..)`, `.order::<OnBase>(..)` e `.select::<(OnBase, OnJoined), _>(..)`.
+- A projeção aceita colunas, em tuplas de até 4. Agregações e `group_by` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
+
+Ainda não disponível: `stream` e o `explain` com `ANALYZE` e no painel `/_rors`.
 
 ### Design completo (planejado)
 
@@ -544,9 +566,8 @@ Não há chave estrangeira no banco (a coluna aponta para tabelas diferentes): a
 
 ### Ainda planejado
 
-O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)) e o `belongs_to_poly` já existem (acima). Estão previstos:
+O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)), o `belongs_to_poly` e o join tipado do query builder (§4.4, [ADR 0155](decisoes/0155-join-tipado.md)) já existem. Estão previstos:
 
-- **Join tipado** no query builder (`.join(products::category)`), com projeção (§4.4);
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`update_all([products::reviews_count.increment(1)], ..)`, que já existe: §4.4) ou uma view materializada;
 - **Escrita aninhada explícita:** `accepts_nested_attributes_for` vira um changeset composto (`OrderForm { items: Vec<OrderItemForm> }`) com `insert_all` dentro da transação.
 
