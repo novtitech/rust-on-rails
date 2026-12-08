@@ -16,6 +16,7 @@ mod onprem;
 mod process;
 mod release;
 mod skills;
+mod slice_agents;
 mod templates;
 mod testcmd;
 mod verify;
@@ -817,7 +818,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
     let root = project_root()?;
-    let (synced, warnings) = skills::sync(&root, force)?;
+    let (mut synced, mut warnings) = skills::sync(&root, force)?;
+    // `AGENTS.md` de cada fatia, gerado do `slice.toml` (ADR 0126).
+    let (slices, slice_warnings) = slice_agents::sync(&root)?;
+    synced.extend(slices);
+    warnings.extend(slice_warnings);
     if json {
         // `partial`: alguma skill instalada foi alterada à mão e ficou desatualizada.
         let status = if synced.iter().any(|s| s.action == "skipped") { "partial" } else { "ok" };
@@ -838,7 +843,7 @@ fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
         };
         println!("{label} {}", s.path);
     }
-    if synced.iter().any(|s| s.action == "skipped") {
+    if synced.iter().any(|s| s.action == "skipped" && s.path.starts_with(skills::INSTALL_DIR)) {
         println!(
             "\n  ⚠ Arquivos marcados como mantidos foram editados à mão (diferem do que o sync instalou). Personalize em {}/<nome>/SKILL.md\n    \
              e rode `rors ai sync --force` para substituí-los.",

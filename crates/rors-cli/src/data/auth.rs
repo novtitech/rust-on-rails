@@ -215,7 +215,14 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
 
     plan.create(root, &format!("{SLICE}/mod.rs"), MOD_RS.to_owned())?;
     if !root.join(format!("{SLICE}/slice.toml")).exists() {
-        plan.create(root, &format!("{SLICE}/slice.toml"), crate::generate::slice_toml(root, "accounts"))?;
+        let text = crate::generate::slice_toml(root, "accounts");
+        let md = crate::slice_agents::new_file("accounts", &text);
+        plan.create(root, &format!("{SLICE}/slice.toml"), text)?;
+        if let Some(md) = md
+            && !root.join(format!("{SLICE}/AGENTS.md")).exists()
+        {
+            plan.create(root, &format!("{SLICE}/AGENTS.md"), md)?;
+        }
     }
     plan.create(root, &format!("{SLICE}/records.rs"), RECORDS_RS.to_owned())?;
     plan.create(root, &format!("{SLICE}/actions.rs"), ACTIONS_RS.to_owned())?;

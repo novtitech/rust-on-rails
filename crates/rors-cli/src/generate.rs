@@ -183,6 +183,7 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     // O `rors.toml` novo não muda `default_slice_level`: o nível é 1.
     let home_slice = t::SLICE_TOML.replace("__SLICE__", "home").replace("__LEVEL__", "1");
     let home_mod = t::SLICE_MOD_RS.replace("__SLICE__", "home");
+    let home_agents = crate::slice_agents::new_file("home", &home_slice).unwrap_or_default();
     let mut files: Vec<(&str, &str)> = vec![
         ("Cargo.toml", t::CARGO_TOML),
         ("rors.toml", &rors_toml),
@@ -198,6 +199,7 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
         ("src/features/mod.rs", t::FEATURES_MOD_RS),
         ("src/features/home/mod.rs", &home_mod),
         ("src/features/home/slice.toml", &home_slice),
+        ("src/features/home/AGENTS.md", &home_agents),
         ("src/features/home/actions.rs", home_actions),
         ("tests/smoke.rs", smoke),
         ("AGENTS.md", t::AGENTS_MD),
@@ -290,7 +292,11 @@ pub fn slice(root: &Path, name: &str) -> Result<Vec<Change>> {
     let krate = crate_name(root)?;
     let mut changes = Vec::new();
     write_new(root, &format!("src/features/{name}/mod.rs"), &t::SLICE_MOD_RS.replace("__SLICE__", name), &mut changes)?;
-    write_new(root, &format!("src/features/{name}/slice.toml"), &slice_toml(root, name), &mut changes)?;
+    let manifest = slice_toml(root, name);
+    write_new(root, &format!("src/features/{name}/slice.toml"), &manifest, &mut changes)?;
+    if let Some(agents) = crate::slice_agents::new_file(name, &manifest) {
+        write_new(root, &format!("src/features/{name}/AGENTS.md"), &agents, &mut changes)?;
+    }
     write_new(
         root,
         &format!("src/features/{name}/actions.rs"),
@@ -475,7 +481,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 39 + crate::skills::official().len());
+        assert_eq!(changes.len(), 40 + crate::skills::official().len());
+        assert!(crate::slice_agents::drift(&dir).0.is_empty(), "o AGENTS.md da fatia home está em dia");
         assert!(
             fs::read_to_string(dir.join("src/features/home/slice.toml"))
                 .unwrap()
@@ -573,7 +580,9 @@ mod tests {
         )
         .unwrap();
         let changes = slice(&dir, "orders").unwrap();
-        assert_eq!(changes.len(), 5);
+        assert_eq!(changes.len(), 6);
+        let agents = fs::read_to_string(dir.join("src/features/orders/AGENTS.md")).unwrap();
+        assert!(agents.contains("**Nível:** 2 (Domínio)"), "{agents}");
         let manifest = fs::read_to_string(dir.join("src/features/orders/slice.toml")).unwrap();
         assert!(manifest.contains("[slice]\nname = \"orders\"\nlevel = 2\n"), "{manifest}");
         assert!(crate::boundaries::check(&dir).unwrap().violations.is_empty(), "o slice.toml gerado é válido");

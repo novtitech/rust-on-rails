@@ -45,6 +45,8 @@ catalog! {
         "Confira o `inputSchema` da ferramenta em `tools/list`; a mensagem indica o campo.";
     "RORS-AI-009", "docs/14-ia-nativa.md", "A auditoria do `rors mcp` está ligada e não pôde ser gravada; a ferramenta com efeito não rodou.",
         "Libere a escrita em `.rors/ai/` (permissões, disco) ou, por decisão humana, desligue com `ai.mcp.audit = false`.";
+    "RORS-AI-010", "docs/14-ia-nativa.md", "O `AGENTS.md` de uma fatia está ausente, fora de sincronia com o `slice.toml` ou sem os marcadores do bloco gerado.",
+        "Rode `rors ai sync`. Num `AGENTS.md` escrito à mão, acrescente `<!-- rors:begin slice -->` e `<!-- rors:end slice -->` onde o bloco gerado deve ficar; o resto do arquivo não é tocado.";
     "RORS-AI-011", "docs/14-ia-nativa.md", "Skill do projeto em `.rors/ai/skills/` inválida; ela foi ignorada.",
         "Use `.rors/ai/skills/<nome>/SKILL.md` com cabeçalho `---` contendo `name: <nome>` (igual à pasta; minúsculas, dígitos e hífens) e `description`, até 64 KiB.";
     "RORS-AI-012", "docs/14-ia-nativa.md", "Memória do projeto obsoleta: um arquivo ou símbolo citado em `refs` (ou a fatia do `scope`) não existe mais.",

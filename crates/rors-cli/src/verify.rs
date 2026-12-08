@@ -197,6 +197,15 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
         }
     }
 
+    // `AGENTS.md` das fatias em dia com o `slice.toml` (ADR 0126): deriva é aviso.
+    if root.join("src/features").is_dir() {
+        let step = context_step(root);
+        if !json {
+            print_step(&step);
+        }
+        steps.push(step);
+    }
+
     // Orçamento de tamanho de arquivo (ADR 0124): só aviso, como na docs/14 §14.7.
     let step = budgets_step(root);
     if !json {
@@ -404,6 +413,26 @@ fn boundaries_step(root: &Path, ci: bool, arch: &(crate::boundaries::Architectur
     }
     let status = if status == "passed" && !warnings.is_empty() { "warning" } else { status };
     Step { name: "boundaries", status, seconds: rounded(start), reason, output: None }
+}
+
+/// Etapa `context`: `AGENTS.md` de fatia ausente, desatualizado em relação ao `slice.toml`
+/// ou sem os marcadores do bloco gerado (aviso `RORS-AI-010`). Nunca falha.
+fn context_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let (drift, warnings) = crate::slice_agents::drift(root);
+    let mut reasons: Vec<String> = Vec::new();
+    if let Some(first) = drift.first() {
+        reasons.push(format!(
+            "[RORS-AI-010] {} AGENTS.md de fatia ausente(s) ou fora de sincronia com o slice.toml (primeiro: {first}); \
+             rode `rors ai sync`",
+            drift.len()
+        ));
+    }
+    reasons.extend(warnings);
+    let output = (drift.len() > 1).then(|| drift.join("\n"));
+    let status = if reasons.is_empty() { "passed" } else { "warning" };
+    let reason = (!reasons.is_empty()).then(|| reasons.join("; "));
+    Step { name: "context", status, seconds: rounded(start), reason, output }
 }
 
 /// Etapa `budgets`: arquivos de `src/` acima de `ai.budgets.max_file_lines` (aviso
@@ -655,6 +684,20 @@ mod tests {
         assert_eq!(step.status, "failed", "{step:?}");
         assert!(step.reason.as_deref().unwrap().contains("`cargo test --lib features::orders::`"), "{step:?}");
         assert!(step.output.as_deref().unwrap().contains("$ cargo test --lib features::orders::"), "{step:?}");
+    }
+
+    #[test]
+    fn slice_agents_md_drift_is_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("src/features/orders")).unwrap();
+        std::fs::write(root.join("src/features/orders/slice.toml"), "[slice]\nlevel = 1\n").unwrap();
+        let step = context_step(root);
+        assert_eq!(step.status, "warning");
+        let reason = step.reason.unwrap();
+        assert!(reason.contains("RORS-AI-010") && reason.contains("src/features/orders/AGENTS.md"), "{reason}");
+        crate::slice_agents::sync(root).unwrap();
+        assert_eq!(context_step(root).status, "passed");
     }
 
     #[test]

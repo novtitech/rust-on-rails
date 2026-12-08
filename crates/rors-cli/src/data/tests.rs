@@ -348,6 +348,7 @@ fn model_creates_the_migration_record_changeset_and_test() {
             "update db/migrations/mod.rs",
             "create src/features/products/records.rs",
             "create src/features/products/slice.toml",
+            "create src/features/products/AGENTS.md",
             "create src/features/products/mod.rs",
             "update src/features/mod.rs",
             "update db/seeds/mod.rs",
@@ -457,7 +458,7 @@ fn a_refused_generation_writes_nothing_and_dry_run_never_writes() {
     fs::remove_file(root.join("tests/products.rs")).unwrap();
 
     let changes = model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, true).unwrap();
-    assert_eq!(changes.len(), 9, "com o slice.toml da fatia nova e as factories");
+    assert_eq!(changes.len(), 10, "com o slice.toml e o AGENTS.md da fatia nova e as factories");
     assert!(!root.join("db/seeds/factories.rs").exists(), "a simulação não grava");
     assert!(!root.join("src/features/products").exists() && !root.join("tests/products.rs").exists());
     assert_eq!(read(root, MIGRATIONS_MOD), before);

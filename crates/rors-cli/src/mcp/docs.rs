@@ -169,6 +169,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0123-skills-desligadas",
     "decisoes/0124-orcamento-de-tamanho-de-arquivo",
     "decisoes/0125-orcamento-de-tamanho-de-funcao",
+    "decisoes/0126-agents-md-da-fatia",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

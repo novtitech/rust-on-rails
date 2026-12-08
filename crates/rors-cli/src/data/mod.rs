@@ -573,7 +573,15 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     if existing_module.is_none() {
         let manifest = format!("src/features/{}/slice.toml", names.slice);
         if !root.join(&manifest).exists() {
-            plan.create(root, &manifest, crate::generate::slice_toml(root, &names.slice))?;
+            let text = crate::generate::slice_toml(root, &names.slice);
+            let md = crate::slice_agents::new_file(&names.slice, &text);
+            plan.create(root, &manifest, text)?;
+            let agents = format!("src/features/{}/AGENTS.md", names.slice);
+            if let Some(md) = md
+                && !root.join(&agents).exists()
+            {
+                plan.create(root, &agents, md)?;
+            }
         }
     }
     let mut module = existing_module.unwrap_or_else(|| render::slice_mod(&names.slice, command));
