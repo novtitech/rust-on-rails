@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `ai.protected.owners` ([ADR 0130](docs/decisoes/0130-codeowners-das-zonas-protegidas.md)): o `rors ai sync` mantém em `.github/CODEOWNERS` um bloco com o `rors.toml` e as zonas de `ai.protected.paths` para esses revisores, e a etapa `context` do `rors verify` avisa com `RORS-AI-017` quando ele fica para trás.
 - Zonas protegidas ([ADR 0129](docs/decisoes/0129-zonas-protegidas.md)): com `[ai.protected] paths` e `patterns` no `rors.toml`, a etapa `protected` do `rors verify` falha com `RORS-AI-001` quando uma alteração desde a base (`--impact`, `RORS_VERIFY_BASE` ou `HEAD`) não tem `Approved-By:` em todos os commits que a trazem; o `rors.toml` é sempre protegido.
 - `web/AGENTS.md` ([ADR 0128](docs/decisoes/0128-agents-md-do-frontend.md)): bloco gerado com as páginas e os componentes de `web/src` e seção livre para o design system; criado pelo `rors new` com `web/`, mantido pelo `rors ai sync` e conferido pela etapa `context` do `rors verify` (`RORS-AI-010`).
 - `[ai] adapters` no `rors.toml` ([ADR 0127](docs/decisoes/0127-adaptadores-copilot-e-cursor.md)): com `copilot` e `cursor`, o `rors ai sync` instala `.github/copilot-instructions.md` e `.cursor/rules/rors.mdc`, que apontam para o `AGENTS.md`, com a mesma regra de atualização das skills.
