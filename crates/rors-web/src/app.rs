@@ -294,7 +294,7 @@ impl AppBuilder {
         }
         let security =
             Security::from_config(&security_cfg, config.env()).map_err(|e| BootError::Security(e.to_string()))?;
-        let rate_limiter = RateLimiter::from_config(
+        let mut rate_limiter = RateLimiter::from_config(
             &security_cfg.rate_limit,
             LimiterEnv {
                 exempt_paths: vec![
@@ -357,6 +357,9 @@ impl AppBuilder {
             reserved.push(("POST", path.as_str()));
         }
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
+        if let Some(limiter) = &mut rate_limiter {
+            limiter.resolve_actions(table.actions()).map_err(|e| BootError::Security(e.to_string()))?;
+        }
         let exposed = crate::security::csrf_exemption_problems(&security_cfg.csrf, table.actions());
         if !exposed.is_empty() {
             return Err(BootError::Routes(exposed));

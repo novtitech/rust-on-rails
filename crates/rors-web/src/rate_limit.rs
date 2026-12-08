@@ -66,7 +66,88 @@ struct Rule {
     quota: u64,
     window: u64,
     penalty: Penalty,
+    /// `action = ".."` (ADR 0121): a rota da action, resolvida no boot por [`RateLimiter::resolve_actions`].
+    action: Option<ActionRule>,
     table: Mutex<Table>,
+}
+
+/// A rota de uma regra por action.
+#[derive(Debug)]
+struct ActionRule {
+    name: String,
+    /// `None` até as rotas serem resolvidas: a regra não casa com nada antes disso.
+    route: Option<ActionRoute>,
+}
+
+#[derive(Debug)]
+struct ActionRoute {
+    /// O método da action e, se for `GET`, também `HEAD`.
+    methods: Vec<Method>,
+    template: String,
+    segments: Vec<Segment>,
+    /// Rotas do mesmo método que o roteador prefere à da action quando as duas casam com o
+    /// path (`/products/new` antes de `/products/{id}`).
+    stronger: Vec<Vec<Segment>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Segment {
+    Literal(String),
+    Param,
+    CatchAll,
+}
+
+fn segments(template: &str) -> Vec<Segment> {
+    template
+        .trim_start_matches('/')
+        .split('/')
+        .map(|s| {
+            if s.starts_with("{*") {
+                Segment::CatchAll
+            } else if s.starts_with('{') && s.ends_with('}') {
+                Segment::Param
+            } else {
+                Segment::Literal(s.to_owned())
+            }
+        })
+        .collect()
+}
+
+/// Se o path da requisição casa com a rota: literal igual, parâmetro com um segmento não
+/// vazio, curinga com o resto.
+fn route_matches(route: &[Segment], path: &str) -> bool {
+    let mut parts = path.trim_start_matches('/').split('/');
+    for segment in route {
+        match segment {
+            Segment::CatchAll => return true,
+            Segment::Param => {
+                if parts.next().is_none_or(str::is_empty) {
+                    return false;
+                }
+            }
+            Segment::Literal(lit) => {
+                if parts.next() != Some(lit.as_str()) {
+                    return false;
+                }
+            }
+        }
+    }
+    parts.next().is_none()
+}
+
+/// Se o roteador prefere `other` a `route` num path que casa com as duas: no primeiro
+/// segmento diferente, literal vence parâmetro, e parâmetro vence curinga.
+fn is_stronger(other: &[Segment], route: &[Segment]) -> bool {
+    for (a, b) in other.iter().zip(route) {
+        if a == b {
+            continue;
+        }
+        return matches!(
+            (a, b),
+            (Segment::Literal(_), Segment::Param | Segment::CatchAll) | (Segment::Param, Segment::CatchAll)
+        );
+    }
+    false
 }
 
 /// O que acontece com quem estoura o limite (ADR 0120).
@@ -228,7 +309,47 @@ fn lock(table: &Mutex<Table>) -> MutexGuard<'_, Table> {
 impl RateLimiter {
     /// Nomes das regras que valem para `method` em `path` (o modelo da rota), em ordem.
     pub(crate) fn rules_for(&self, method: &Method, path: &str) -> Vec<String> {
-        self.rules.iter().filter(|r| r.matches(method, path)).map(|r| r.name.clone()).collect()
+        self.rules
+            .iter()
+            .filter(|r| match &r.action {
+                // Pelo modelo da rota: `{id}` no path não é um valor.
+                Some(action) => action.route.as_ref().is_some_and(|a| a.methods.contains(method) && a.template == path),
+                None => r.matches(method, path),
+            })
+            .map(|r| r.name.clone())
+            .collect()
+    }
+
+    /// Liga cada regra `action = ".."` à rota da action (ADR 0121).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-SEC-004` se a action não existe.
+    pub(crate) fn resolve_actions(&mut self, actions: &[&crate::action::ActionDef]) -> Result<(), SecurityConfigError> {
+        for rule in &mut self.rules {
+            let Some(action) = &mut rule.action else { continue };
+            let def = actions.iter().find(|d| d.name == action.name).ok_or_else(|| {
+                invalid(format!(
+                    "`security.rate_limit.rules` `{}`: a action `{}` não existe; veja os nomes em `rors routes`",
+                    rule.name, action.name
+                ))
+            })?;
+            let method = Method::from_bytes(def.method.as_str().as_bytes())
+                .map_err(|_| invalid(format!("método da action `{}` inválido", def.name)))?;
+            let mut methods = vec![method.clone()];
+            if method == Method::GET {
+                methods.push(Method::HEAD);
+            }
+            let own = segments(def.path);
+            let stronger = actions
+                .iter()
+                .filter(|d| d.method == def.method && d.path != def.path)
+                .map(|d| segments(d.path))
+                .filter(|other| is_stronger(other, &own))
+                .collect();
+            action.route = Some(ActionRoute { methods, template: def.path.to_owned(), segments: own, stronger });
+        }
+        Ok(())
     }
 
     /// Valida `[security.rate_limit]`; `None` se o limite estiver desligado.
@@ -433,6 +554,13 @@ impl Rule {
                 },
             });
         }
+        let action = r.action.trim();
+        if !action.is_empty() && (!r.path.trim_end_matches('/').is_empty() || !r.methods.is_empty()) {
+            return Err(field(format!(
+                "`action = \"{action}\"` já define a rota e o método; tire `path` e `methods` da regra"
+            )));
+        }
+        let action = (!action.is_empty()).then(|| ActionRule { name: action.to_owned(), route: None });
         let penalty = match r.penalty.trim() {
             "" | "none" => Penalty::None,
             "exponential" => Penalty::Exponential,
@@ -451,11 +579,19 @@ impl Rule {
             quota,
             window,
             penalty,
+            action,
             table: Mutex::new(Table::default()),
         })
     }
 
     fn matches(&self, method: &Method, path: &str) -> bool {
+        if let Some(action) = &self.action {
+            return action.route.as_ref().is_some_and(|r| {
+                r.methods.contains(method)
+                    && route_matches(&r.segments, path)
+                    && !r.stronger.iter().any(|s| route_matches(s, path))
+            });
+        }
         let path_ok = self.path.is_empty()
             || path == self.path
             || path.strip_prefix(self.path.as_str()).is_some_and(|r| r.starts_with('/'));
@@ -674,6 +810,20 @@ mod tests {
             assert!(admit(&l, key, now).is_err());
         }
         assert!(lock(&l.rules[0].table).strikes.len() <= 2, "no máximo `max_keys` chaves bloqueadas");
+    }
+
+    #[test]
+    fn a_literal_route_beats_a_parameter_and_a_parameter_beats_a_catch_all() {
+        let show = segments("/categories/{id}");
+        assert!(route_matches(&show, "/categories/7") && route_matches(&show, "/categories/stats"));
+        assert!(!route_matches(&show, "/categories") && !route_matches(&show, "/categories/7/children"));
+        assert!(!route_matches(&show, "/categories/"), "parâmetro vazio não casa");
+        assert!(is_stronger(&segments("/categories/stats"), &show));
+        assert!(!is_stronger(&show, &segments("/categories/stats")));
+        assert!(is_stronger(&show, &segments("/categories/{*rest}")));
+        assert!(!is_stronger(&segments("/products/{id}"), &show), "outra rota não disputa o path");
+        assert!(route_matches(&segments("/files/{*rest}"), "/files/a/b"));
+        assert!(route_matches(&segments("/"), "/") && !route_matches(&segments("/"), "/x"));
     }
 
     #[test]

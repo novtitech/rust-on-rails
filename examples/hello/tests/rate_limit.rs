@@ -144,3 +144,37 @@ async fn an_exponential_penalty_blocks_the_client_for_a_whole_window() {
     assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-005"));
     app.request(get_from("/products", "203.0.113.10", None)).await.assert_status(StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_rule_can_target_one_action_by_name() {
+    let mut show = toml::Table::new();
+    show.insert("name".into(), "categoria".into());
+    show.insert("action".into(), "categories.show".into());
+    show.insert("limit".into(), "1/min".into());
+    let app = TestApp::new(hello::app().set("security.rate_limit.rules", vec![Value::Table(show)]));
+    let status = |res: rors::testing::TestResponse| res.status;
+    assert_ne!(
+        status(app.request(get_from("/categories/1", "203.0.113.20", None)).await),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let res = app.request(get_from("/categories/2", "203.0.113.20", None)).await;
+    let res = res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.header("ratelimit-policy"), Some("\"categoria\";q=1;w=60"));
+    // `/categories/stats` também casaria com `{id}`, mas o roteador escolhe a rota literal.
+    for _ in 0..3 {
+        let res = app.request(get_from("/categories/stats", "203.0.113.20", None)).await;
+        assert_ne!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_ne!(status(app.request(get_from("/categories", "203.0.113.20", None)).await), StatusCode::TOO_MANY_REQUESTS);
+
+    let mut unknown = toml::Table::new();
+    unknown.insert("name".into(), "x".into());
+    unknown.insert("action".into(), "nao.existe".into());
+    unknown.insert("limit".into(), "1/min".into());
+    let err = hello::app().set("security.rate_limit.rules", vec![Value::Table(unknown.clone())]).build().unwrap_err();
+    assert!(err.to_string().contains("RORS-SEC-004") && err.to_string().contains("nao.existe"), "{err}");
+    unknown.insert("action".into(), "categories.show".into());
+    unknown.insert("path".into(), "/categories".into());
+    let err = hello::app().set("security.rate_limit.rules", vec![Value::Table(unknown)]).build().unwrap_err();
+    assert!(err.to_string().contains("tire `path` e `methods`"), "{err}");
+}
