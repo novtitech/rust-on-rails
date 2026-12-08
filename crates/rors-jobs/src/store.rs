@@ -132,8 +132,9 @@ pub(crate) fn ms(d: Duration) -> i64 {
 
 /// O que todo job grava: fila, nome, dados, tentativas, espera e prioridade.
 pub(crate) struct NewJob<'a> {
-    pub(crate) queue: &'a str,
-    pub(crate) name: &'a str,
+    /// Estáticos: viram rótulos das métricas de jobs (ADR 0112).
+    pub(crate) queue: &'static str,
+    pub(crate) name: &'static str,
     pub(crate) payload: &'a str,
     pub(crate) max_attempts: u32,
     pub(crate) delay: Duration,
@@ -173,7 +174,9 @@ pub(crate) async fn insert<'e>(exec: impl Executor<'e>, job: &NewJob<'_>) -> Res
             job.params(now),
         )
     };
-    sql.fetch_scalar::<i64>(exec).await
+    let id = sql.fetch_scalar::<i64>(exec).await?;
+    rors_core::job_metrics::enqueued(job.queue, job.name);
+    Ok(id)
 }
 
 struct JobId(i64);
@@ -224,6 +227,7 @@ pub(crate) async fn insert_unique<'e>(
         };
         let inserted: Option<JobId> = sql.fetch_optional(conn.__reborrow()).await?;
         if let Some(JobId(id)) = inserted {
+            rors_core::job_metrics::enqueued(job.queue, job.name);
             return Ok(Some(id));
         }
         let existing: Option<JobId> = query(

@@ -308,7 +308,46 @@ pub(crate) async fn collect(ctx: &Ctx, timeout: Duration) -> String {
         // O motivo vai só para o log; a resposta diz apenas que a coleta falhou.
         tracing::warn!(target: "rors.metrics", collector = "jobs", %error, "coleta de métricas falhou");
     }
-    render_collected(jobs.as_ref().map(|r| r.as_ref().map(Vec::as_slice).map_err(|_| ())), pool.flatten(), now_ms())
+    let mut out = render_collected(
+        jobs.as_ref().map(|r| r.as_ref().map(Vec::as_slice).map_err(|_| ())),
+        pool.flatten(),
+        now_ms(),
+    );
+    if jobs.is_some() {
+        render_job_counters(&mut out, &rors_core::job_metrics::snapshot());
+    }
+    out
+}
+
+/// Os contadores de jobs deste processo (ADR 0112): enfileirados, falhas e duração das
+/// tentativas, por fila e job. Um job só aparece depois do primeiro enfileiramento ou execução.
+fn render_job_counters(out: &mut String, jobs: &[rors_core::job_metrics::JobStats]) {
+    if jobs.is_empty() {
+        return;
+    }
+    let label = |s: &rors_core::job_metrics::JobStats| format!("queue=\"{}\",job=\"{}\"", s.queue, s.job);
+    let _ = writeln!(out, "# HELP rors_jobs_enqueued_total Jobs enfileirados por este processo.");
+    let _ = writeln!(out, "# TYPE rors_jobs_enqueued_total counter");
+    for s in jobs {
+        let _ = writeln!(out, "rors_jobs_enqueued_total{{{}}} {}", label(s), s.enqueued);
+    }
+    let _ = writeln!(out, "# HELP rors_jobs_failed_total Tentativas de job que falharam neste processo.");
+    let _ = writeln!(out, "# TYPE rors_jobs_failed_total counter");
+    for s in jobs {
+        let _ = writeln!(out, "rors_jobs_failed_total{{{}}} {}", label(s), s.failed);
+    }
+    let name = "rors_jobs_duration_seconds";
+    let _ = writeln!(out, "# HELP {name} Duração das tentativas de job executadas por este processo.");
+    let _ = writeln!(out, "# TYPE {name} histogram");
+    for s in jobs {
+        let labels = label(s);
+        for (limit, count) in rors_core::job_metrics::BUCKETS.iter().zip(s.buckets) {
+            let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{limit}\"}} {count}");
+        }
+        let _ = writeln!(out, "{name}_bucket{{{labels},le=\"+Inf\"}} {}", s.performed);
+        let _ = writeln!(out, "{name}_sum{{{labels}}} {}", s.sum_seconds);
+        let _ = writeln!(out, "{name}_count{{{labels}}} {}", s.performed);
+    }
 }
 
 pub(crate) fn now_ms() -> i64 {

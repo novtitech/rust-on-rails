@@ -100,6 +100,50 @@ async fn a_failing_jobs_collection_is_reported_without_details() {
     let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
     let text = scrape(&app, Some(&format!("Bearer {TOKEN}"))).await.assert_status(StatusCode::OK).text();
     assert!(text.contains(r#"rors_metrics_collector_success{collector="jobs"} 0"#), "{text}");
-    assert!(!text.contains("rors_jobs"), "nem o nome da tabela: {text}");
+    assert!(!text.contains("rors_jobs_queue_depth"), "{text}");
+    assert!(!text.contains("table") && !text.contains("tabela"), "nem o motivo: {text}");
     assert!(text.contains("http_server_active_requests"), "o resto continua: {text}");
+}
+
+/// O valor de uma série no texto do `/metrics` (`0` se ainda não existe).
+fn value(text: &str, series: &str) -> f64 {
+    text.lines().find_map(|l| l.strip_prefix(series)?.strip_prefix(' ')?.parse().ok()).unwrap_or(0.0)
+}
+
+#[tokio::test]
+async fn enqueued_failed_and_performed_jobs_are_counted_by_queue_and_job() {
+    use hello::features::audit::RecordAudit;
+    use rors::jobs::{Job as _, JobsAdmin};
+    use rors::record::{CtxDbExt as _, DatabaseAdmin};
+
+    let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("hello tem banco");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    let auth = format!("Bearer {TOKEN}");
+    let labels = format!(r#"{{queue="audit",job="{}"}}"#, RecordAudit::NAME);
+    let series = |metric: &str| format!("{metric}{labels}");
+    // Os contadores são do processo, que outros testes deste arquivo também usam: compara o
+    // antes e o depois.
+    let before = scrape(&app, Some(&auth)).await.assert_status(StatusCode::OK).text();
+
+    for message in ["um", "falhar"] {
+        RecordAudit { message: message.into() }.enqueue(&app.ctx().db()).await.expect("enfileira");
+    }
+    let jobs = app.ctx().try_get::<dyn JobsAdmin>().expect("hello tem jobs");
+    jobs.run_due(app.ctx().clone(), 10).await.expect("executa os jobs prontos");
+
+    let after = scrape(&app, Some(&auth)).await.assert_status(StatusCode::OK).text();
+    let delta = |metric: &str| value(&after, &series(metric)) - value(&before, &series(metric));
+    assert!(after.contains("# TYPE rors_jobs_enqueued_total counter"), "{after}");
+    assert!(after.contains("# TYPE rors_jobs_duration_seconds histogram"), "{after}");
+    assert!(delta("rors_jobs_enqueued_total") >= 2.0, "{after}");
+    assert!(delta("rors_jobs_failed_total") >= 1.0, "{after}");
+    assert!(delta("rors_jobs_duration_seconds_count") >= 2.0, "{after}");
+    assert!(
+        after.contains(&format!(
+            r#"rors_jobs_duration_seconds_bucket{{queue="audit",job="{}",le="+Inf"}} "#,
+            RecordAudit::NAME
+        )),
+        "{after}"
+    );
 }

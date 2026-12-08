@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rors_core::admin::{AdminError, AdminFuture, Shutdown};
 use rors_core::config::JobsSection;
+use rors_core::job_metrics;
 use rors_core::{Ctx, FailedJob, JobSchedule, JobsAdmin, JobsRun, QueueStatus};
 use rors_record::Db;
 use tokio::sync::Semaphore;
@@ -119,11 +120,13 @@ async fn execute(
     worker: String,
     timeout: Duration,
 ) -> bool {
+    let def = defs.get(job.name.as_str()).copied();
+    let started = std::time::Instant::now();
     let outcome = if job.attempts > job.max_attempts {
         // Reservado de novo depois de um worker cair no meio da última tentativa.
         Outcome::Failed("tentativas esgotadas: o worker parou durante a última execução".into())
     } else {
-        match defs.get(job.name.as_str()) {
+        match def {
             None => Outcome::Failed(format!(
                 "nenhum job registrado com o nome `{}` neste binário (renomeado ou removido?)",
                 job.name
@@ -162,6 +165,10 @@ async fn execute(
             }
         }
     };
+    let (queue, name) = def.map_or((job_metrics::OTHER, job_metrics::OTHER), |d| (d.queue, d.name));
+    let result =
+        if matches!(outcome, Outcome::Done) { job_metrics::Outcome::Done } else { job_metrics::Outcome::Failed };
+    job_metrics::performed(queue, name, result, started.elapsed());
     match outcome {
         Outcome::Done => {
             if let Err(e) = store::complete(&db, job.id, &worker).await {

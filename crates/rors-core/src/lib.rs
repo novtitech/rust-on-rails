@@ -8,6 +8,7 @@ pub mod db_metrics;
 pub mod duration;
 pub mod error_class;
 pub mod errors;
+pub mod job_metrics;
 pub mod query_log;
 
 pub use admin::{
