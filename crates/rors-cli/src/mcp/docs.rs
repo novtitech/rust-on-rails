@@ -182,6 +182,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0136-log-de-auditoria",
     "decisoes/0137-check-security",
     "decisoes/0138-coep",
+    "decisoes/0139-body-limit-por-action",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `#[action(.., body_limit = "10MB")]` ([ADR 0139](docs/decisoes/0139-body-limit-por-action.md)): limite do corpo por action, conferido na compilação (até 1 GiB), também em `rors routes --json`; acima dele, `413` com o código novo `RORS-WEB-413`.
 - `security.headers.coep` ([ADR 0138](docs/decisoes/0138-coep.md)): `Cross-Origin-Embedder-Policy` opcional (`require-corp` ou `credentialless`) em toda resposta; desligado por padrão, e outro valor impede o boot com `RORS-SEC-004`.
 - `rors check security [--json]` ([ADR 0137](docs/decisoes/0137-check-security.md)): lista sem compilar as exceções de segurança com o motivo (`allow_insecure`, `csrf_skip`, `skip_authz` com a linha); `[[security.csrf.skip]]` sem `reason` falha com `RORS-SEC-004`. Também na ferramenta MCP `check` (`kind: "security"`) e na skill `rors-security-review`.
 - Log de auditoria no alvo `rors.audit` ([ADR 0136](docs/decisoes/0136-log-de-auditoria.md)): no boot, fora de `development` e `test`, cada proteção desligada em `[security.allow_insecure]` vira um aviso `RORS-SEC-003` com `event = "security.insecure"`, `env`, `protection` e `reason`.
@@ -503,6 +504,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- Os extratores `Json` e `Body` respondem o `413` com `RORS-WEB-413`, e não mais com `RORS-WEB-400` ([ADR 0139](docs/decisoes/0139-body-limit-por-action.md)). Quem conferia o código antigo nessa resposta deve trocar para o novo.
 - O `#[derive(Record)]` gera os métodos `upsert` ([ADR 0088](docs/decisoes/0088-upsert.md)) e `insert_all` ([ADR 0089](docs/decisoes/0089-insert-all.md)). Um Record com um método próprio com um desses nomes deixa de compilar (nome duplicado): renomeie o método.
 - `ActionDef` ganhou o campo `api` e `WebSection` os campos `openapi_path` e `openapi_public` ([ADR 0075](docs/decisoes/0075-documento-openapi.md)). Um app com actions em `/api` passa a ter a rota reservada `GET /api/openapi.json` em `development` e `test`: uma action no mesmo caminho conflita no boot; mude `web.openapi_path` (ou deixe vazio para desligar).
 - `rors_contract::Contract` ganhou o método obrigatório `schema()` e `ContractDef` ganhou o campo `schema` ([ADR 0074](docs/decisoes/0074-json-schema-dos-contratos.md)). Quem usa `#[derive(Contract)]` não muda nada; quem implementa `Contract` ou monta `ContractDef` à mão acrescenta os dois (um `TsType` à mão continua compilando, com esquema `{}`).

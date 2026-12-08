@@ -136,6 +136,8 @@ flowchart LR
 | Action | Atributo | `#[action(timeout = "60s", body_limit = "50MB", rate_limit = "5/min")]` |
 | Tenant / usuário (runtime) | Feature flags (§17.7) | Novo checkout só para 10% dos tenants |
 
+> **Estado:** no atributo, só o `body_limit` existe hoje ([ADR 0139](decisoes/0139-body-limit-por-action.md)); `timeout` e `rate_limit` por action são planejados.
+
 ### Transparência: de onde veio cada valor?
 
 ```text
