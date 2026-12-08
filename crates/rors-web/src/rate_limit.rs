@@ -185,6 +185,33 @@ enum KeyPart {
     Ip,
     Path,
     Header(HeaderName),
+    /// O token de `Authorization: Bearer` (ADR 0151), guardado só como hash.
+    Token,
+}
+
+/// Cabeçalhos que carregam credenciais: numa chave `header:`, entram só como hash (a tabela
+/// do limitador não guarda segredos).
+fn is_secret_header(name: &HeaderName) -> bool {
+    matches!(name.as_str(), "authorization" | "proxy-authorization" | "cookie" | "x-api-key")
+}
+
+/// O token de um valor de `Authorization` no esquema `Bearer` (sem conferir o formato: a
+/// action faz isso), ou `None`.
+fn bearer_token(headers: &HeaderMap) -> Option<&[u8]> {
+    let value = headers.get(header::AUTHORIZATION)?.as_bytes();
+    let (scheme, token) = value.split_at_checked(7)?;
+    let token = token.trim_ascii();
+    (scheme.eq_ignore_ascii_case(b"bearer ") && !token.is_empty()).then_some(token)
+}
+
+/// Os 16 primeiros bytes do SHA-256 de `value`, em hexadecimal (32 caracteres), no fim de `key`.
+fn push_digest(key: &mut String, value: &[u8]) {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    for byte in sha2::Sha256::digest(value).iter().take(16) {
+        // Escrever numa `String` não falha.
+        let _ = write!(key, "{byte:02x}");
+    }
 }
 
 /// Rede `endereço/prefixo`.
@@ -550,6 +577,7 @@ impl Rule {
             key.push(match k.trim() {
                 "ip" => KeyPart::Ip,
                 "path" => KeyPart::Path,
+                "token" => KeyPart::Token,
                 other => match other.strip_prefix("header:") {
                     Some(h) => KeyPart::Header(
                         HeaderName::from_bytes(h.trim().to_ascii_lowercase().as_bytes())
@@ -557,7 +585,7 @@ impl Rule {
                     ),
                     None => {
                         return Err(field(format!(
-                            "`key` desconhecida `{other}`; use `ip`, `path` ou `header:<nome>`"
+                            "`key` desconhecida `{other}`; use `ip`, `path`, `token` ou `header:<nome>`"
                         )));
                     }
                 },
@@ -607,8 +635,9 @@ impl Rule {
         path_ok && (self.methods.is_empty() || self.methods.contains(method))
     }
 
-    /// Chave da requisição nesta regra. Cabeçalho ausente vira `-`: a regra continua valendo
-    /// (omitir o cabeçalho não escapa das outras partes da chave).
+    /// Chave da requisição nesta regra. Cabeçalho ou token ausente vira `-`: a regra continua
+    /// valendo (omitir o cabeçalho não escapa das outras partes da chave). Token e cabeçalhos
+    /// de credenciais entram como hash.
     fn key_for(&self, ip: Option<&str>, path: &str, headers: &HeaderMap) -> String {
         // Uma única `String`: a chave é montada em toda requisição.
         let mut key = String::with_capacity(48);
@@ -619,6 +648,20 @@ impl Rule {
             let value = match part {
                 KeyPart::Ip => std::borrow::Cow::Borrowed(ip.unwrap_or("desconhecido")),
                 KeyPart::Path => std::borrow::Cow::Borrowed(path),
+                KeyPart::Token => {
+                    match bearer_token(headers) {
+                        Some(token) => push_digest(&mut key, token),
+                        None => key.push_str(MISSING),
+                    }
+                    continue;
+                }
+                KeyPart::Header(name) if is_secret_header(name) => {
+                    match headers.get(name) {
+                        Some(value) => push_digest(&mut key, value.as_bytes()),
+                        None => key.push_str(MISSING),
+                    }
+                    continue;
+                }
                 KeyPart::Header(name) => headers
                     .get(name)
                     .map_or(std::borrow::Cow::Borrowed(MISSING), |v| String::from_utf8_lossy(v.as_bytes())),
@@ -929,18 +972,47 @@ mod tests {
     }
 
     #[test]
+    fn token_and_credential_headers_enter_the_key_only_as_a_hash() {
+        let mut r = RateLimitRule::new("api", "1/min");
+        r.key = vec!["token".into(), "header:Cookie".into(), "header:X-Tenant".into()];
+        let rule = Rule::from_config(&r).unwrap();
+        let mut h = HeaderMap::new();
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer segredo-do-cliente"));
+        h.insert(header::COOKIE, HeaderValue::from_static("sessao=outro-segredo"));
+        h.insert("x-tenant", HeaderValue::from_static("acme"));
+        let key = rule.key_for(None, "/", &h);
+        assert!(!key.contains("segredo"), "{key}");
+        let parts: Vec<&str> = key.split('\u{1f}').collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0].len() == 32 && parts[0].bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+        assert!(parts[1].len() == 32 && parts[0] != parts[1], "{key}");
+        assert_eq!(parts[2], "acme", "cabeçalho comum entra como está");
+
+        // O esquema ignora maiúsculas; outro esquema ou `Bearer` vazio contam como ausentes.
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("bearer segredo-do-cliente"));
+        assert_eq!(rule.key_for(None, "/", &h), key);
+        for other in ["Basic YWJj", "Bearer ", "Bearer"] {
+            h.insert(header::AUTHORIZATION, HeaderValue::from_static(other));
+            assert!(rule.key_for(None, "/", &h).starts_with("-\u{1f}"), "{other}");
+        }
+        h.remove(header::AUTHORIZATION);
+        h.remove(header::COOKIE);
+        assert_eq!(rule.key_for(None, "/", &h), "-\u{1f}-\u{1f}acme");
+    }
+
+    #[test]
     fn rules_match_by_path_segment_method_and_key() {
         let mut r = RateLimitRule::new("login", "5/min");
         r.path = "/session".into();
         r.methods = vec!["post".into()];
-        r.key = vec!["ip".into(), "header:X-Api-Key".into()];
+        r.key = vec!["ip".into(), "header:X-Client".into()];
         let l = limiter(vec![r], &[], 10);
         let rule = &l.rules[0];
         assert!(rule.matches(&Method::POST, "/session") && rule.matches(&Method::POST, "/session/new"));
         assert!(!rule.matches(&Method::GET, "/session") && !rule.matches(&Method::POST, "/sessions"));
         let mut h = HeaderMap::new();
         assert_eq!(rule.key_for(Some("1.2.3.4"), "/session", &h), "1.2.3.4\u{1f}-", "sem o cabeçalho a regra vale");
-        h.insert("x-api-key", HeaderValue::from_static("abc"));
+        h.insert("x-client", HeaderValue::from_static("abc"));
         assert_eq!(rule.key_for(None, "/session", &h), "desconhecido\u{1f}abc");
 
         let mut get = RateLimitRule::new("leitura", "1/min");

@@ -210,3 +210,37 @@ async fn an_action_rate_limit_applies_per_ip_only_to_its_route() {
         off.request(get_from("/limitada", "203.0.113.32", None)).await.assert_status(StatusCode::OK);
     }
 }
+
+#[tokio::test]
+async fn token_key_limits_each_bearer_token_on_its_own_across_ips() {
+    let mut api = rule("api", "/products", "1/min");
+    if let Value::Table(t) = &mut api {
+        t.insert("key".into(), Value::Array(vec!["token".into()]));
+    }
+    let app = TestApp::new(hello::app().set("security.rate_limit.rules", vec![api]));
+    let with_token = |peer: &str, token: &str| {
+        let mut req = get_from("/products", peer, None);
+        let value = format!("Bearer {token}").parse().expect("cabeçalho válido");
+        req.headers_mut().insert("authorization", value);
+        req
+    };
+    app.request(with_token("203.0.113.1", "token-a")).await.assert_status(StatusCode::OK);
+    // O mesmo token, de outro IP, já gastou a cota; outro token tem a própria.
+    let res = app.request(with_token("203.0.113.2", "token-a")).await.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-005"));
+    app.request(with_token("203.0.113.1", "token-b")).await.assert_status(StatusCode::OK);
+    // Sem token, todos dividem a chave `-`: omitir o token não escapa da regra.
+    app.request(get_from("/products", "203.0.113.3", None)).await.assert_status(StatusCode::OK);
+    app.request(get_from("/products", "203.0.113.4", None)).await.assert_status(StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn unknown_rate_limit_key_lists_token_among_the_options() {
+    let mut bad = rule("api", "/products", "1/min");
+    if let Value::Table(t) = &mut bad {
+        t.insert("key".into(), Value::Array(vec!["usuario".into()]));
+    }
+    let err = hello::app().set("security.rate_limit.rules", vec![bad]).build().expect_err("chave desconhecida");
+    let err = err.to_string();
+    assert!(err.contains("RORS-SEC-004") && err.contains("`ip`, `path`, `token` ou `header:<nome>`"), "{err}");
+}

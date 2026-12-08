@@ -484,7 +484,7 @@ pub struct RateLimitRule {
     pub path: String,
     /// Métodos cobertos; vazio = todos.
     pub methods: Vec<String>,
-    /// Partes da chave: `ip`, `path` ou `header:<nome>`.
+    /// Partes da chave: `ip`, `path`, `token` (o Bearer, como hash) ou `header:<nome>`.
     pub key: Vec<String>,
     /// Taxa: `N/s`, `N/min`, `N/h` ou `N/d`.
     pub limit: String,
@@ -1838,7 +1838,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "security.rate_limit.rules",
-        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `header:<nome>`; padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`), `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`) `action` (nome de uma action, ex.: `account.login`: a regra vale só para o método e a rota dela, no lugar de `path` e `methods`, e uma action que não existe impede o boot) e `penalty` (`none`, o padrão, ou `exponential`: o estouro bloqueia a chave por uma janela do `limit`, cada novo estouro dobra o bloqueio até 24 h, e um período sem estouros do tamanho do último bloqueio zera a contagem). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:`, a parte vale `-`; o valor do cabeçalho vem do cliente, então combine `header:` com `ip`.",
+        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `token` (o Bearer, só como hash), `header:<nome>` (`authorization`, `proxy-authorization`, `cookie` e `x-api-key` só como hash); padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`), `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`) `action` (nome de uma action, ex.: `account.login`: a regra vale só para o método e a rota dela, no lugar de `path` e `methods`, e uma action que não existe impede o boot) e `penalty` (`none`, o padrão, ou `exponential`: o estouro bloqueia a chave por uma janela do `limit`, cada novo estouro dobra o bloqueio até 24 h, e um período sem estouros do tamanho do último bloqueio zera a contagem). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:`, a parte vale `-`; o valor do cabeçalho vem do cliente, então combine `header:` com `ip`.",
         kind: "array de tabelas",
         reloadable: false,
         sensitive: false,
