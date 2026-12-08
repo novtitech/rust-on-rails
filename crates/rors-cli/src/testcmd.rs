@@ -85,7 +85,7 @@ pub(crate) fn plan(root: &Path, opts: &Options) -> Result<Vec<Run>> {
 }
 
 /// `tests/<fatia>.rs` e `tests/<fatia>_*.rs`, em ordem.
-fn integration_tests(root: &Path, slice: &str) -> Vec<String> {
+pub(crate) fn integration_tests(root: &Path, slice: &str) -> Vec<String> {
     let prefix = format!("{slice}_");
     let mut found: Vec<String> = std::fs::read_dir(root.join("tests"))
         .into_iter()

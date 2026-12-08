@@ -8,6 +8,7 @@ mod devserver;
 mod firewall;
 mod generate;
 mod i18n_check;
+mod impact;
 mod mcp;
 mod memory;
 mod onprem;
@@ -68,6 +69,17 @@ enum Cmd {
         /// Só sobe a aplicação (`cargo run -- serve`), sem recompilar ao salvar
         #[arg(long)]
         no_watch: bool,
+    },
+    /// Fatias, rotas e testes afetados por uma mudança (arquivos dados ou `--diff`); não compila
+    Impact {
+        /// Arquivos alterados; sem eles, usa `--diff`
+        files: Vec<String>,
+        /// Compara com uma referência Git (padrão `HEAD`), incluindo arquivos não rastreados
+        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", conflicts_with = "files")]
+        diff: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
     },
     /// Testes do projeto (Rust e, se `web/package.json` tiver o script `test`, o frontend)
     Test {
@@ -589,6 +601,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             push_opt(&mut args, "--port", port.map(|p| p.to_string()));
             push_opt(&mut args, "--env", env);
             cargo_run(&root, &args, false)
+        }
+        Cmd::Impact { files, diff, json } => {
+            let source = if files.is_empty() {
+                impact::Source::Diff(diff.unwrap_or_else(|| "HEAD".to_owned()))
+            } else {
+                impact::Source::Files(files)
+            };
+            impact::run(&project_root()?, &source, json)
         }
         Cmd::Test { slice, filter, watch, no_web, json } => {
             testcmd::run(&project_root()?, &testcmd::Options { slice, filter, watch, json, no_web })
