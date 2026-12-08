@@ -1,4 +1,4 @@
-//! Geradores de deploy: `rors generate dockerfile` (ADR 0030).
+//! Geradores de deploy: `rors generate dockerfile` (ADR 0030) e `rors generate compose` (ADR 0147).
 
 use std::fs;
 use std::path::Path;
@@ -55,6 +55,118 @@ pub fn dockerfile(root: &Path) -> Result<DockerPlan> {
         );
     }
     Ok(DockerPlan { plan, warnings })
+}
+
+/// Imagens do `deploy/docker-compose.yml`, com a versão fixada (ADR 0147).
+const COMPOSE_POSTGRES_IMAGE: &str = "postgres:17-alpine";
+const COMPOSE_MAILPIT_IMAGE: &str = "axllent/mailpit:v1.34";
+
+/// Cabeçalho do `deploy/docker-compose.yml`.
+const COMPOSE_HEAD: &str =
+    "# Serviços de desenvolvimento (gerado por `rors generate compose`). Só para a máquina de quem
+# desenvolve: as portas ficam em 127.0.0.1 e nada aqui vai para produção.
+#
+#   docker compose -f deploy/docker-compose.yml up -d
+";
+
+const COMPOSE_PG_NOTE: &str = "#
+# O PostgreSQL usa PGUSER e PGPASSWORD do seu shell (as mesmas que o app e o psql leem):
+# sem elas, o compose não sobe. Não escreva a senha neste arquivo.
+";
+
+const COMPOSE_MAIL_NOTE: &str = "#
+# Para ver os e-mails no Mailpit (http://127.0.0.1:8025) em vez de em tmp/mails, ponha em
+# config/development.toml:
+#   [mailer]
+#   delivery = \"smtp\"
+#   [mailer.smtp]
+#   host = \"127.0.0.1\"
+#   port = 1025
+#   tls = \"none\"   # aceito só em development e test
+
+services:
+";
+
+/// O serviço do PostgreSQL; `__DB__` é o banco de `config/development.toml`. `$$` escapa o `$`
+/// para o compose: a variável é lida dentro do contêiner.
+const COMPOSE_POSTGRES: &str = "  postgres:
+    image: __IMAGE__
+    environment:
+      POSTGRES_USER: ${PGUSER:?defina PGUSER no shell}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?defina PGPASSWORD no shell}
+      POSTGRES_DB: __DB__
+    ports:
+      - \"127.0.0.1:5432:5432\"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [\"CMD-SHELL\", \"pg_isready -U $${POSTGRES_USER} -d __DB__\"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+";
+
+const COMPOSE_MAILPIT: &str = "  mailpit:
+    image: __IMAGE__
+    ports:
+      - \"127.0.0.1:1025:1025\"   # SMTP
+      - \"127.0.0.1:8025:8025\"   # interface web
+";
+
+/// `rors generate compose`: `deploy/docker-compose.yml` de desenvolvimento, sem sobrescrever
+/// (ADR 0147). Tem o Mailpit sempre e o PostgreSQL quando `config/development.toml` aponta para
+/// um PostgreSQL local.
+pub fn compose(root: &Path) -> Result<Plan> {
+    if !root.join("rors.toml").is_file() {
+        bail!("rors.toml não encontrado: execute dentro de um projeto RoRs");
+    }
+    let database = dev_postgres_database(root)?;
+    let mut out = COMPOSE_HEAD.to_owned();
+    if database.is_some() {
+        out.push_str(COMPOSE_PG_NOTE);
+    }
+    out.push_str(COMPOSE_MAIL_NOTE);
+    if let Some(db) = &database {
+        out.push_str(&COMPOSE_POSTGRES.replace("__IMAGE__", COMPOSE_POSTGRES_IMAGE).replace("__DB__", db));
+    }
+    out.push_str(&COMPOSE_MAILPIT.replace("__IMAGE__", COMPOSE_MAILPIT_IMAGE));
+    if database.is_some() {
+        out.push_str("\nvolumes:\n  postgres-data:\n");
+    }
+    let mut plan = Plan::default();
+    plan.create(root, "deploy/docker-compose.yml", out)?;
+    Ok(plan)
+}
+
+/// O banco do PostgreSQL local de `config/development.toml`, ou `None` se ela não aponta para um
+/// PostgreSQL em `localhost`/`127.0.0.1`. Usuário e senha na URL são recusados: o compose os lê
+/// do shell.
+fn dev_postgres_database(root: &Path) -> Result<Option<String>> {
+    let Ok(text) = fs::read_to_string(root.join("config/development.toml")) else { return Ok(None) };
+    let doc: toml::Table = text.parse().context("config/development.toml inválido")?;
+    let Some(url) = doc.get("database").and_then(|d| d.get("url")).and_then(toml::Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(rest) = url.strip_prefix("postgres://").or_else(|| url.strip_prefix("postgresql://")) else {
+        return Ok(None);
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.contains('@') {
+        bail!(
+            "config/development.toml tem usuário ou senha na `database.url`; tire-os da URL e use PGUSER e PGPASSWORD, \
+             que o compose também lê"
+        );
+    }
+    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+    if !matches!(host, "localhost" | "127.0.0.1" | "") {
+        return Ok(None);
+    }
+    let db = path.split(['?', '#']).next().unwrap_or_default();
+    if db.is_empty() || !db.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        bail!("config/development.toml: o nome do banco em `database.url` precisa ter só letras, dígitos, `_` e `-`");
+    }
+    Ok(Some(db.to_owned()))
 }
 
 /// Um papel do binário como unidade systemd.
@@ -301,6 +413,56 @@ mod tests {
             fs::write(path, content).unwrap();
         }
         dir
+    }
+
+    fn composed(dir: &Path) -> String {
+        compose(dir).unwrap().preview().into_iter().find(|(p, _)| p == "deploy/docker-compose.yml").unwrap().1
+    }
+
+    #[test]
+    fn compose_with_local_postgres_reads_credentials_from_the_shell() {
+        let dev = "[database]\nurl = \"postgres://localhost/loja_development\"\n";
+        let dir = project(&[("config/development.toml", dev)]);
+        let yml = composed(dir.path());
+        assert!(yml.contains("image: postgres:17-alpine") && yml.contains("image: axllent/mailpit:v1.34"), "{yml}");
+        assert!(yml.contains("POSTGRES_USER: ${PGUSER:?defina PGUSER no shell}"), "{yml}");
+        assert!(yml.contains("POSTGRES_PASSWORD: ${PGPASSWORD:?defina PGPASSWORD no shell}"), "{yml}");
+        assert!(yml.contains("POSTGRES_DB: loja_development") && yml.contains("-d loja_development"), "{yml}");
+        assert!(yml.contains("$${POSTGRES_USER}"), "o compose não interpola a variável do contêiner: {yml}");
+        assert!(yml.ends_with("volumes:\n  postgres-data:\n"), "{yml}");
+        // Toda porta publicada fica no loopback.
+        let ports: Vec<&str> = yml.lines().filter(|l| l.trim_start().starts_with("- \"")).collect();
+        assert_eq!(ports.len(), 3, "{yml}");
+        assert!(ports.iter().all(|l| l.contains("\"127.0.0.1:")), "{ports:?}");
+        assert!(!yml.contains("__"), "marcador sem substituir: {yml}");
+        // Nunca sobrescreve.
+        fs::create_dir_all(dir.path().join("deploy")).unwrap();
+        fs::write(dir.path().join("deploy/docker-compose.yml"), "meu").unwrap();
+        assert!(compose(dir.path()).unwrap_err().to_string().contains("já existe"));
+    }
+
+    #[test]
+    fn compose_without_postgres_has_only_mailpit() {
+        for dev in [
+            "[database]\nurl = \"sqlite://db/development.sqlite3\"\n",
+            "",
+            "[database]\nurl = \"postgres://db.example.com/x\"\n",
+        ] {
+            let dir = project(&[("config/development.toml", dev)]);
+            let yml = composed(dir.path());
+            assert!(yml.contains("mailpit:") && !yml.contains("postgres") && !yml.contains("volumes:"), "{yml}");
+        }
+    }
+
+    #[test]
+    fn compose_refuses_credentials_or_odd_names_in_the_dev_url() {
+        let dir =
+            project(&[("config/development.toml", "[database]\nurl = \"postgres://app:segredo@localhost/loja\"\n")]);
+        assert!(compose(dir.path()).unwrap_err().to_string().contains("PGPASSWORD"));
+        let dir = project(&[("config/development.toml", "[database]\nurl = \"postgres://localhost/loja\\\"; x\"\n")]);
+        assert!(compose(dir.path()).unwrap_err().to_string().contains("nome do banco"));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(compose(dir.path()).unwrap_err().to_string().contains("rors.toml"));
     }
 
     fn generated(dir: &Path) -> (String, String, Vec<String>) {

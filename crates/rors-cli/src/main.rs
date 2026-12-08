@@ -364,6 +364,15 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// deploy/docker-compose.yml de desenvolvimento: Mailpit e o PostgreSQL local
+    Compose {
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Dockerfile multi-stage (cargo-chef, distroless, sem root) e .dockerignore
     Dockerfile {
         /// Mostra o que seria criado, sem escrever
@@ -1373,6 +1382,11 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             let next = "escreva os templates e os campos de cada e-mail, e rode `rors verify`";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Compose { dry_run, json } => {
+            let plan = deploy::compose(&root)?;
+            let next = "docker compose -f deploy/docker-compose.yml up -d (veja o topo do arquivo)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
         GenerateCmd::Dockerfile { dry_run, json } => {
             let deploy::DockerPlan { plan, warnings } = deploy::dockerfile(&root)?;
