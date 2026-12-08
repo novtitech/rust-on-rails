@@ -799,6 +799,8 @@ Comandos:
   db lint [--json]          riscos das migrations para o deploy, sem consultar o banco
   db data [--json]          roda as migrations de dados pendentes, em lotes retomáveis
   db data status [--json]   progresso de cada migration de dados
+  db query \"SQL\" [--limit N] [--json]
+                            consulta só leitura (SELECT/WITH) em development/test, colunas sensíveis mascaradas
   db console [--write]      abre o psql ou o sqlite3 no banco do app (fora de development/test: só leitura, salvo --write)
   worker                    processa os jobs em segundo plano até Ctrl+C (e roda o agendador)
   scheduler                 só o agendador: enfileira os jobs com `cron` no horário, até Ctrl+C
@@ -829,11 +831,13 @@ pub(crate) struct Cli {
     pub(crate) check: bool,
     pub(crate) steps: Option<u32>,
     write: bool,
+    limit: Option<usize>,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
     let mut positional = Vec::new();
     let (mut json, mut origin, mut check, mut steps, mut write) = (false, false, false, None, false);
+    let mut limit = None;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -851,6 +855,14 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
                     .ok_or("--steps precisa ser um número inteiro maior que zero")?;
                 steps = Some(n);
             }
+            "--limit" => {
+                let n: usize = it
+                    .next()
+                    .ok_or("--limit exige um valor")?
+                    .parse()
+                    .map_err(|_| "--limit precisa ser um número inteiro")?;
+                limit = Some(n);
+            }
             "--env" => builder = builder.env(it.next().ok_or("--env exige um valor")?),
             "--port" => {
                 let port: i64 =
@@ -863,7 +875,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             other => positional.push(other.to_owned()),
         }
     }
-    Ok((builder, Cli { positional, json, origin, check, steps, write }))
+    Ok((builder, Cli { positional, json, origin, check, steps, write, limit }))
 }
 
 /// Valor de configuração pronto para exibir, com segredos mascarados.
@@ -893,6 +905,11 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
         }
         "lint" => return run_db_lint(admin.as_ref(), cli.json),
         "data" => return run_db_data(admin.as_ref(), cli).await,
+        "query" => {
+            let sql = cli.positional.get(2).map_or("", String::as_str);
+            let env = app.ctx().config().env();
+            return crate::db_query::run(admin.as_ref(), env, sql, cli.limit, cli.json).await;
+        }
         "console" => {
             let config = app.ctx().config();
             let access = crate::db_console::Access::for_env(config.env(), cli.write);
@@ -907,7 +924,7 @@ async fn run_db(app: &App, action: &str, cli: &Cli) -> ExitCode {
         }
         other => {
             eprintln!(
-                "subcomando desconhecido `db {other}`; use `db create`, `db drop`, `db migrate`, `db rollback`, `db redo`, `db seed`, `db setup`, `db reset`, `db status`, `db schema`, `db lint`, `db data` ou `db console`
+                "subcomando desconhecido `db {other}`; use `db create`, `db drop`, `db migrate`, `db rollback`, `db redo`, `db seed`, `db setup`, `db reset`, `db status`, `db schema`, `db lint`, `db data`, `db query` ou `db console`
 
 {HELP}"
             );
@@ -1354,7 +1371,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        ["db", action] | ["db", action @ "data", _] => run_db(&app, action, &cli).await,
+        ["db", action] | ["db", action @ "data", _] | ["db", action @ "query", _] => run_db(&app, action, &cli).await,
         ["worker"] => crate::jobs::run_worker(&app).await,
         ["scheduler"] => crate::jobs::run_scheduler(&app).await,
         ["jobs", rest @ ..] => crate::jobs::run_jobs(&app, rest, &cli).await,

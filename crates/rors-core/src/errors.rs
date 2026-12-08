@@ -193,6 +193,10 @@ catalog! {
         "Escreva o lote no arquivo gerado em `db/data_migrations/` (devolvendo `DataStep::Next` ou `DataStep::Done`) e rode `db data` de novo.";
     "RORS-DB-036", "docs/04-camada-de-dados.md", "`cursor_page_by` numa consulta com `order`: a ordem é a da coluna do cursor e do `id`.",
         "Tire o `order` da consulta e passe a direção no `cursor_page_by` (`Sort::Asc` ou `Sort::Desc`).";
+    "RORS-DB-037", "docs/07-cli.md", "`db query` recusou a consulta (não é um único `SELECT`/`WITH`, é grande demais ou passou do prazo) ou o banco não a executou.",
+        "Passe uma única consulta `SELECT` ou `WITH`, sem `;` no meio; para alterar dados, use uma migration ou `db console --write`.";
+    "RORS-DB-038", "docs/07-cli.md", "`db query` fora dos ambientes `development` e `test`.",
+        "Rode com `--env development` (ou `test`); para consultar outro banco, use `db console`, que fora deles abre só para leitura.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

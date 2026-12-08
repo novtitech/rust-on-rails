@@ -8,6 +8,7 @@ mod contracts;
 mod csp_report;
 mod db_console;
 mod db_lifecycle;
+mod db_query;
 mod error;
 mod explain;
 mod extract;

@@ -712,3 +712,38 @@ fn db_console_explains_a_missing_client() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("[RORS-DB-025] `sqlite3` não está no PATH"), "{}", stderr(&out));
 }
+
+#[test]
+fn db_query_reads_with_a_row_limit_masks_sensitive_columns_and_refuses_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = sqlite_url(dir.path());
+    assert!(hello(&url, &["db", "migrate"]).status.success());
+
+    let sql =
+        "SELECT 1 AS id, 'ana@example.test' AS email UNION ALL SELECT 2, NULL UNION ALL SELECT 3, 'b@example.test'";
+    let report = json(&hello(&url, &["db", "query", sql, "--limit", "2", "--json"]));
+    assert_eq!(report["command"], "query");
+    assert_eq!(report["columns"], serde_json::json!(["id", "email"]));
+    assert_eq!(report["rows"], serde_json::json!([[1, "[FILTERED]"], [2, null]]));
+    assert_eq!(report["truncated"], true);
+    assert_eq!(report["masked"], serde_json::json!(["email"]));
+    assert!(!report.to_string().contains("example.test"), "{report}");
+
+    let text = stdout(&hello(&url, &["db", "query", "select count(*) as n from products"]));
+    assert_eq!(text, "n\n0\n(1 linha)\n");
+
+    // Escrita: recusada antes do banco, e a tabela continua lá.
+    let out = hello(&url, &["db", "query", "delete from products"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("RORS-DB-037"), "{}", stderr(&out));
+    let out = hello(&url, &["db", "query", "select 1; delete from products"]);
+    assert!(stderr(&out).contains("RORS-DB-037"), "{}", stderr(&out));
+    assert!(hello(&url, &["db", "query", "select * from products"]).status.success());
+
+    // Limite fora da faixa e ambiente fora de development/test.
+    let out = hello(&url, &["db", "query", "select 1", "--limit", "1001"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let out = hello_with(&url, &[], &["--env", "staging", "db", "query", "select 1"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("RORS-DB-038"), "{}", stderr(&out));
+}

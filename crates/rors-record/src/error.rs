@@ -217,6 +217,10 @@ pub enum DbError {
     /// `db create` ou `db drop` não conseguiu criar ou apagar o banco (ADR 0053).
     #[error("[RORS-DB-023] {0}")]
     Lifecycle(String),
+
+    /// `db query` recusou a consulta, ou o banco não a executou (ADR 0144).
+    #[error("[RORS-DB-037] {0}")]
+    ReadOnlyQuery(String),
 }
 
 impl DbError {

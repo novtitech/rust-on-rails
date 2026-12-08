@@ -642,6 +642,7 @@ mod tests {
             "verify",
             "generate",
             "db_status",
+            "db_query",
             "db_migrate",
             "db_setup",
             "db_seed",

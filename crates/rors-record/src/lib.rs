@@ -33,6 +33,7 @@ mod db;
 mod error;
 mod lifecycle;
 pub mod migration;
+mod read_query;
 mod record;
 mod registry;
 pub mod schema;
@@ -209,5 +210,9 @@ impl DatabaseAdmin for Admin {
 
     fn pool_stats(&self) -> Option<rors_core::PoolStats> {
         Some(self.migrator.db().pool_stats())
+    }
+
+    fn query(&self, sql: String, limit: usize) -> AdminFuture<'_, rors_core::admin::QueryResult> {
+        Box::pin(async move { read_query::run(self.migrator.db(), &sql, limit).await.map_err(boxed) })
     }
 }

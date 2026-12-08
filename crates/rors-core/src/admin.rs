@@ -100,6 +100,52 @@ pub trait DatabaseAdmin: Send + Sync {
     fn check_sql(&self) -> AdminFuture<'_, Vec<SqlCheck>> {
         Box::pin(async { Err("esta camada de dados não confere as consultas `sql!`".into()) })
     }
+
+    /// Executa uma consulta somente leitura e devolve no máximo `limit` linhas (`db query`, ADR 0144).
+    ///
+    /// A implementação recusa o que não for uma única consulta `SELECT`/`WITH` e a executa de um
+    /// jeito em que o próprio banco barra escritas. A implementação padrão responde que a operação
+    /// não é suportada.
+    fn query(&self, sql: String, limit: usize) -> AdminFuture<'_, QueryResult> {
+        let _ = (sql, limit); // Sem camada de dados, não há o que consultar.
+        Box::pin(async { Err("esta camada de dados não executa consultas avulsas".into()) })
+    }
+}
+
+/// Resultado de uma consulta somente leitura (`db query`, ADR 0144).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct QueryResult {
+    /// Nomes das colunas, na ordem da consulta.
+    pub columns: Vec<String>,
+    /// Linhas, cada uma com um valor por coluna.
+    pub rows: Vec<Vec<QueryValue>>,
+    /// `true` se a consulta tinha mais linhas que o limite pedido.
+    pub truncated: bool,
+}
+
+impl QueryResult {
+    /// Resultado com estas colunas e linhas.
+    pub fn new(columns: Vec<String>, rows: Vec<Vec<QueryValue>>, truncated: bool) -> Self {
+        Self { columns, rows, truncated }
+    }
+}
+
+/// Valor de uma célula de [`QueryResult`], já convertido para algo que o JSON representa.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum QueryValue {
+    /// `NULL`.
+    Null,
+    /// Booleano.
+    Bool(bool),
+    /// Inteiro.
+    Int(i64),
+    /// Número de ponto flutuante.
+    Float(f64),
+    /// Texto, ou a representação textual de um tipo sem equivalente no JSON (data, hora).
+    Text(String),
 }
 
 /// Uma consulta `sql!` preparada no banco pelo `check sql` (ADR 0068).
