@@ -159,10 +159,12 @@ pub(crate) enum View {
     /// O HTML de um e-mail (`?id=`), isolado por CSP para o `<iframe>`.
     MailHtml,
     ApiMail,
+    /// As últimas linhas de log (ADR 0152).
+    Logs,
 }
 
 impl View {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Page,
         Self::Requests,
         Self::Routes,
@@ -171,6 +173,7 @@ impl View {
         Self::Mail,
         Self::MailHtml,
         Self::ApiMail,
+        Self::Logs,
     ];
 
     pub(crate) fn path(self, base: &str) -> String {
@@ -183,6 +186,7 @@ impl View {
             Self::Mail => format!("{base}/mail"),
             Self::MailHtml => format!("{base}/mail/html"),
             Self::ApiMail => format!("{base}/api/mail"),
+            Self::Logs => format!("{base}/api/logs"),
         }
     }
 }
@@ -377,6 +381,11 @@ impl Panel {
             View::Jobs => axum::Json(self.jobs().await).into_response(),
             View::Migrations => axum::Json(self.migrations().await).into_response(),
             View::ApiMail => axum::Json(self.mails().await).into_response(),
+            View::Logs => axum::Json(serde_json::json!({
+                "max": crate::log_capture::MAX_LINES,
+                "logs": crate::log_capture::snapshot(),
+            }))
+            .into_response(),
             View::Mail => {
                 let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
                 let query = MailQuery::parse(&req);

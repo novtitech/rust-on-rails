@@ -1,6 +1,7 @@
 //! Ferramentas de runtime de desenvolvimento (docs/14 §14.5): `requests_recent` e
 //! `n_plus_one_list` leem a API do painel (`<panel.path>/api/requests`, ADR 0035) do app que
-//! roda em `rors server`. Só em `127.0.0.1`, na porta de `server.port`: nunca outro host.
+//! roda em `rors server`, e `logs_tail` lê `<panel.path>/api/logs` (ADR 0152). Só em
+//! `127.0.0.1`, na porta de `server.port`: nunca outro host.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -90,6 +91,59 @@ pub(crate) fn requests_recent(root: &Path, limit: u64, n_plus_one_only: bool) ->
     Ok(json!({ "status": "ok", "requests": list, "untrusted_data": true }))
 }
 
+/// Mais linhas de log devolvidas.
+pub(crate) const MAX_LOG_LINES: u64 = 200;
+/// Maior texto de `contains`.
+const MAX_CONTAINS: usize = 200;
+/// Níveis, do mais grave ao menos grave.
+const LEVELS: [&str; 5] = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
+
+/// `logs_tail`: as últimas `limit` linhas de log do app, da mais nova à mais antiga, do nível
+/// `level` para cima e, com `contains`, só as que trazem o texto na mensagem (sem diferenciar
+/// maiúsculas).
+pub(crate) fn logs_tail(
+    root: &Path,
+    limit: u64,
+    level: Option<&str>,
+    contains: Option<&str>,
+) -> Result<Value, ToolError> {
+    let limit = usize::try_from(limit.clamp(1, MAX_LOG_LINES)).unwrap_or(50);
+    let max_rank = match level {
+        None => LEVELS.len(),
+        Some(level) => {
+            let upper = level.trim().to_ascii_uppercase();
+            LEVELS.iter().position(|l| *l == upper).map(|i| i + 1).ok_or_else(|| {
+                ToolError::args(format!("`level = \"{level}\"` inválido; use error, warn, info, debug ou trace"))
+            })?
+        }
+    };
+    let allowed = LEVELS.get(..max_rank).unwrap_or(&LEVELS);
+    let needle = match contains.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) if c.chars().count() > MAX_CONTAINS => {
+            return Err(ToolError::args(format!("`contains` aceita até {MAX_CONTAINS} caracteres")));
+        }
+        other => other.map(str::to_lowercase),
+    };
+    let (port, base) = panel(root)?;
+    let body = get_json(port, &format!("{base}/api/logs"))?;
+    let lines = body.get("logs").and_then(Value::as_array).ok_or_else(|| {
+        ToolError::args(format!(
+            "127.0.0.1:{port} respondeu sem `logs`: o app é de uma versão do RoRs sem `/api/logs`, ou não é o painel do RoRs; confira `server.port`"
+        ))
+    })?;
+    let logs: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l.get("level").and_then(Value::as_str).is_some_and(|lv| allowed.contains(&lv)))
+        .filter(|l| {
+            needle
+                .as_deref()
+                .is_none_or(|n| l.get("message").and_then(Value::as_str).is_some_and(|m| m.to_lowercase().contains(n)))
+        })
+        .take(limit)
+        .collect();
+    Ok(json!({ "status": "ok", "logs": logs, "untrusted_data": true }))
+}
+
 /// Os modelos de SQL marcados como N+1 numa requisição.
 fn n_plus_one(request: &Value) -> Vec<&Value> {
     request
@@ -168,6 +222,34 @@ mod tests {
         let req = |id: u64, templates: Value| json!({ "id": id, "method": "GET", "path": "/orders", "route": "/orders", "status": 200, "queries": { "count": 13, "templates": templates } });
         json!({ "max": 50, "requests": [req(2, json!([ok, n1])), req(1, json!([n1])), req(0, json!([ok]))] })
             .to_string()
+    }
+
+    #[test]
+    fn logs_tail_filters_by_level_and_text_and_marks_untrusted_data() {
+        let line = |level: &str, message: &str| json!({ "at_ms": 1, "level": level, "target": "app", "message": message, "fields": {} });
+        let body = json!({ "max": 500, "logs": [
+            line("INFO", "Pedido criado"), line("ERROR", "falha no PEDIDO 7"), line("DEBUG", "pedido em cache"), line("WARN", "lento")
+        ] })
+        .to_string();
+        let serve = || project(serve_once(format!("HTTP/1.0 200 OK\r\n\r\n{body}")));
+
+        let all = logs_tail(serve().path(), 50, None, None).unwrap();
+        assert_eq!(all["logs"].as_array().unwrap().len(), 4);
+        assert_eq!(all["untrusted_data"], true);
+        let warn = logs_tail(serve().path(), 50, Some("warn"), None).unwrap();
+        let levels: Vec<&str> = warn["logs"].as_array().unwrap().iter().map(|l| l["level"].as_str().unwrap()).collect();
+        assert_eq!(levels, ["ERROR", "WARN"]);
+        let pedido = logs_tail(serve().path(), 2, None, Some("pedido")).unwrap();
+        let messages: Vec<&str> =
+            pedido["logs"].as_array().unwrap().iter().map(|l| l["message"].as_str().unwrap()).collect();
+        assert_eq!(messages, ["Pedido criado", "falha no PEDIDO 7"], "sem diferenciar maiúsculas, até `limit`");
+
+        let dir = project(1);
+        assert!(logs_tail(dir.path(), 5, Some("verbose"), None).unwrap_err().message.contains("`level = \"verbose\"`"));
+        let long = "x".repeat(MAX_CONTAINS + 1);
+        assert!(logs_tail(dir.path(), 5, None, Some(&long)).unwrap_err().message.contains("até 200"));
+        let other = project(serve_once("HTTP/1.0 200 OK\r\n\r\n{\"requests\": []}".to_owned()));
+        assert!(logs_tail(other.path(), 5, None, None).unwrap_err().message.contains("sem `logs`"));
     }
 
     #[test]

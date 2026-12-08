@@ -14,6 +14,7 @@ mod explain;
 mod extract;
 pub mod html;
 mod jobs;
+mod log_capture;
 mod metrics;
 mod middleware;
 mod panel;

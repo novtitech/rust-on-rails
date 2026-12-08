@@ -409,6 +409,7 @@ impl AppBuilder {
             router = router.route(&metrics_cfg.path, axum::routing::any(endpoint));
         }
         let recorder = if panel_on {
+            crate::log_capture::enable();
             let recorder =
                 Arc::new(crate::panel::Recorder::new(panel_cfg.max_requests, &panel_cfg.path, header.clone()));
             let panel = Arc::new(crate::panel::Panel::new(
@@ -617,11 +618,15 @@ impl App {
 /// Inicializa os logs (idempotente).
 pub fn init_tracing(level: &str, format: LogFormat) {
     use tracing_subscriber::EnvFilter;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
     let filter = EnvFilter::try_new(level).unwrap_or_else(|_| EnvFilter::new("info"));
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let capture = crate::log_capture::Capture::global();
+    // Já inicializado (outro boot no mesmo processo): o primeiro vale.
     let _ = match format {
-        LogFormat::Json => builder.json().try_init(),
-        LogFormat::Pretty => builder.compact().try_init(),
+        LogFormat::Json => builder.json().finish().with(capture).try_init(),
+        LogFormat::Pretty => builder.compact().finish().with(capture).try_init(),
     };
 }
 
@@ -1527,6 +1532,34 @@ mod tests {
             .env_vars(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())))
             .build()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn panel_lists_the_latest_log_lines_only_to_loopback() {
+        use axum::extract::ConnectInfo;
+        let dir = tempfile::tempdir().unwrap();
+        init_tracing("info", LogFormat::Pretty);
+        let builder = App::builder().root(dir.path()).env("development");
+        let app = crate::testing::TestApp::new(builder);
+        tracing::warn!(marker = "logs-api", "linha do teste de logs");
+        let get = |from: &str| {
+            let mut req =
+                axum::http::Request::builder().uri("/_rors/api/logs").body(axum::body::Body::empty()).unwrap();
+            req.extensions_mut().insert(ConnectInfo(from.parse::<std::net::SocketAddr>().unwrap()));
+            req
+        };
+        let res = app.request(get("127.0.0.1:50000")).await;
+        assert_eq!(res.status, axum::http::StatusCode::OK);
+        let body: serde_json::Value = res.json();
+        assert_eq!(body["max"], crate::log_capture::MAX_LINES);
+        let lines = body["logs"].as_array().unwrap();
+        let line = lines.iter().find(|l| l["fields"]["marker"] == "logs-api").unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(line["level"], "WARN");
+        assert_eq!(line["message"], "linha do teste de logs");
+        assert!(line["at_ms"].as_i64().is_some_and(|ms| ms > 0));
+
+        let outside = app.request(get("203.0.113.7:50000")).await;
+        assert_eq!(outside.status, axum::http::StatusCode::NOT_FOUND, "só do loopback");
     }
 
     #[tokio::test]
