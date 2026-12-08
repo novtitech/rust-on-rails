@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `web.max_concurrent_requests` ([ADR 0142](docs/decisoes/0142-limite-de-requisicoes-simultaneas.md)): acima de 1024 requisições em atendimento por processo (padrão; `0` desliga), `503` com `Retry-After: 1` na hora, sem fila; o health check não conta. Aparece no `rors explain action` como a camada `concurrency`.
 - `#[action(.., rate_limit = "5/min")]` ([ADR 0141](docs/decisoes/0141-rate-limit-por-action.md)): limite por IP só na rota da action (regra `action.<nome>`), conferido na compilação e mostrado em `rors routes --json`.
 - `#[action(.., timeout = "60s")]` ([ADR 0140](docs/decisoes/0140-timeout-por-action.md)): prazo da action, maior ou menor que o `web.timeout` (`ms`, `s` ou `m`, de 1 ms a 10 min, conferido na compilação), também em `rors routes --json` (`timeout_ms`) e no `rors explain action`.
 - `#[action(.., body_limit = "10MB")]` ([ADR 0139](docs/decisoes/0139-body-limit-por-action.md)): limite do corpo por action, conferido na compilação (até 1 GiB), também em `rors routes --json`; acima dele, `413` com o código novo `RORS-WEB-413`.
@@ -506,6 +507,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- `WebSection` ganhou o campo `max_concurrent_requests` ([ADR 0142](docs/decisoes/0142-limite-de-requisicoes-simultaneas.md)), e o `ActionDef` os campos `body_limit`, `timeout` e `rate_limit` (ADRs 0139 a 0141). Quem monta essas structs campo a campo precisa acrescentá-los; o `#[action]` e o `Default` já os preenchem.
 - Os extratores `Json` e `Body` respondem o `413` com `RORS-WEB-413`, e não mais com `RORS-WEB-400` ([ADR 0139](docs/decisoes/0139-body-limit-por-action.md)). Quem conferia o código antigo nessa resposta deve trocar para o novo.
 - O `#[derive(Record)]` gera os métodos `upsert` ([ADR 0088](docs/decisoes/0088-upsert.md)) e `insert_all` ([ADR 0089](docs/decisoes/0089-insert-all.md)). Um Record com um método próprio com um desses nomes deixa de compilar (nome duplicado): renomeie o método.
 - `ActionDef` ganhou o campo `api` e `WebSection` os campos `openapi_path` e `openapi_public` ([ADR 0075](docs/decisoes/0075-documento-openapi.md)). Um app com actions em `/api` passa a ter a rota reservada `GET /api/openapi.json` em `development` e `test`: uma action no mesmo caminho conflita no boot; mude `web.openapi_path` (ou deixe vazio para desligar).
