@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+# Imagem do e-commerce construída a partir da raiz do repositório do RoRs (ADR 0066, lacuna 6).
+#
+# O `Dockerfile` gerado por `rors generate dockerfile` espera um projeto sozinho, com o
+# `Cargo.lock` e o crate `rors` publicados. Aqui o exemplo usa `path = "../../crates/rors"` e o
+# `Cargo.lock` do workspace, então o contexto do build é a raiz do repositório:
+#
+#   docker build -f examples/ecommerce/Dockerfile.repo -t ecommerce .
+#   docker run --rm -e RORS__DATABASE__URL=... ecommerce db migrate   # uma vez por release
+#   docker run --rm -p 3000:3000 --read-only -e RORS__DATABASE__URL=... ecommerce
+#
+# O que entra no contexto fica em `Dockerfile.repo.dockerignore` (lido pelo BuildKit).
+
+ARG RUST_VERSION=1.94
+
+# Frontend (web/): `npm ci` com o lock versionado; `npm run build` grava public/build.
+FROM node:22-bookworm-slim AS web
+WORKDIR /app/web
+COPY examples/ecommerce/web/package.json examples/ecommerce/web/package-lock.json ./
+RUN npm ci
+COPY examples/ecommerce/web/ ./
+RUN npm run build
+
+# Dependências numa camada própria (cargo-chef): mudar só o código não recompila as crates.
+FROM rust:${RUST_VERSION}-slim-bookworm AS chef
+RUN cargo install cargo-chef --locked --version 0.1.78
+WORKDIR /src
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release --locked --package ecommerce --recipe-path recipe.json
+COPY . .
+RUN cargo build --release --locked --package ecommerce --bin ecommerce \
+    && mkdir -p /out/data \
+    && cp target/release/ecommerce /out/ecommerce
+
+# Imagem final: sem shell nem gerenciador de pacotes, usuário sem privilégios (65532).
+FROM gcr.io/distroless/cc-debian12:nonroot
+WORKDIR /app
+COPY --from=builder /out/ecommerce /app/ecommerce
+COPY examples/ecommerce/rors.toml /app/rors.toml
+COPY examples/ecommerce/config /app/config
+COPY --from=web /app/public/build /app/public/build
+# Volume para dados locais, como um banco SQLite (RORS__DATABASE__URL=sqlite:///data/app.sqlite3?mode=rwc).
+COPY --from=builder --chown=65532:65532 /out/data /data
+ENV RORS_ENV=production RORS_ROOT=/app
+USER 65532:65532
+EXPOSE 3000
+# Sem HEALTHCHECK: a imagem não tem curl. Aponte a sonda do orquestrador para GET /ready.
+ENTRYPOINT ["/app/ecommerce"]
+CMD ["serve"]
