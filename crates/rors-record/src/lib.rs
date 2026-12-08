@@ -49,9 +49,9 @@ pub use migration::{
 };
 pub use record::{
     Aggregate, Assign, Batches, BelongsTo, Changeset, Columns, CursorPage, Date, DbEnum, Executor, Expr, FieldType,
-    FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, Load, MAX_PAGE_SIZE, Nest, Numeric, Operand, Order,
-    Ordered, Paginated, ParseError, Projection, QueryOf, Record, References, Selected, Sql, Then, Timestamp, ToParam,
-    TypedColumn, Upsert, With, WithQuery, avg, count, count_distinct, count_star, max, min, sum,
+    FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, LimitPer, Load, MAX_PAGE_SIZE, Nest, Numeric, Operand,
+    Order, Ordered, Paginated, ParseError, Projection, QueryOf, Record, References, Selected, Sql, Then, Timestamp,
+    ToParam, TypedColumn, Upsert, With, WithQuery, avg, count, count_distinct, count_star, max, min, sum,
 };
 #[doc(hidden)]
 pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};

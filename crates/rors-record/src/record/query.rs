@@ -878,17 +878,7 @@ impl<R: Record> QueryOf<R> {
                 }
             }
         }
-        for (i, (column, direction)) in order.iter().enumerate() {
-            out.push(if i == 0 { " ORDER BY " } else { ", " });
-            out.column(column);
-            // Mesma posição do NULL nos dois dialetos (o padrão do PostgreSQL); o `id` nunca é
-            // `NULL`, e o desempate fica só `ASC`.
-            out.push(match direction {
-                Direction::Asc if *column == "id" => " ASC",
-                Direction::Asc => " ASC NULLS LAST",
-                Direction::Desc => " DESC NULLS FIRST",
-            });
-        }
+        out.push(&order_sql(&order));
         // Números do próprio framework (`u32`/`u64`), não texto externo: seguros no SQL.
         match (limit, offset) {
             (Some(limit), Some(offset)) => out.push(&format!(" LIMIT {limit} OFFSET {offset}")),
@@ -899,6 +889,36 @@ impl<R: Record> QueryOf<R> {
             (None, None) => {}
         }
         out
+    }
+
+    /// As linhas com no máximo `per` por valor de `partition`, cada grupo na ordem da consulta
+    /// (`ROW_NUMBER() OVER (PARTITION BY …)`), para o `limit_per` do `with` (ADR 0100). Volta
+    /// agrupado por `partition`, cada grupo na ordem pedida.
+    pub(crate) async fn fetch_per(&self, conn: Conn<'_>, partition: &'static str, per: u32) -> Result<Vec<R>, DbError> {
+        let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
+        let columns = columns.join(", ");
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        order.push(("id", Direction::Asc));
+        let list = format!(
+            "{columns}, ROW_NUMBER() OVER (PARTITION BY {}{}) AS \"rors_rank\"",
+            sql::quote(partition),
+            order_sql(&order)
+        );
+        let mut out = SqlBuf::new(conn.dialect());
+        out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
+        out.filter(self.filter.as_ref().map(|e| &e.node));
+        // `per` é um `u32` do próprio framework, não texto externo.
+        out.text = format!(
+            "SELECT {columns} FROM ({}) AS \"rors_ranked\" WHERE \"rors_rank\" <= {per} ORDER BY {}, \"rors_rank\"",
+            out.text,
+            sql::quote(partition)
+        );
+        out.check::<R>()?;
+        let rows = conn
+            .fetch_all(out.text, out.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
+        rows.iter().map(R::__decode).collect()
     }
 
     fn count_sql(&self, dialect: Dialect) -> SqlBuf {
@@ -1401,6 +1421,22 @@ impl<R: Record> Batches<R> {
             None => Ok(None),
         }
     }
+}
+
+/// ` ORDER BY …`, com o `NULL` na mesma posição nos dois dialetos (o padrão do PostgreSQL).
+/// O `id` nunca é `NULL`, e o desempate fica só `ASC`. Vazio sem colunas.
+fn order_sql(order: &[(&str, Direction)]) -> String {
+    let mut out = String::new();
+    for (i, (column, direction)) in order.iter().enumerate() {
+        out.push_str(if i == 0 { " ORDER BY " } else { ", " });
+        out.push_str(&sql::quote(column));
+        out.push_str(match direction {
+            Direction::Asc if *column == "id" => " ASC",
+            Direction::Asc => " ASC NULLS LAST",
+            Direction::Desc => " DESC NULLS FIRST",
+        });
+    }
+    out
 }
 
 /// Coluna tipada, para o código gerado por `#[derive(Record)]` (fica em `__private`: criar uma

@@ -598,6 +598,51 @@ async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
 }
 
 #[tokio::test]
+async fn limit_per_loads_at_most_n_rows_for_each_record() {
+    both("assoc_limit_per", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let bia = Author::create(author("Bia", "bia@exemplo.com"), &db).await.unwrap();
+        Author::create(author("Caio", "caio@exemplo.com"), &db).await.unwrap();
+        let post = |author: &Author, title: &str| NewPost { author_id: author.id, title: title.into() };
+        for title in ["Rascunho A", "Publicado", "Rascunho B", "Rascunho C"] {
+            Post::create(post(&ana, title), &db).await.unwrap();
+        }
+        Post::create(post(&bia, "Rascunho X"), &db).await.unwrap();
+        fn titles(posts: &[Post]) -> Vec<&str> {
+            posts.iter().map(|p| p.title.as_str()).collect()
+        }
+
+        // na ordem do `id`, no máximo 2 por autor; quem não tem nenhum fica com a lista vazia
+        let rows = Author::query().order(authors::id.asc()).with(authors::posts.limit_per(2)).all(&db).await.unwrap();
+        let shape: Vec<Vec<&str>> = rows.iter().map(|r| titles(r.loaded())).collect();
+        assert_eq!(shape, [vec!["Rascunho A", "Publicado"], vec!["Rascunho X"], vec![]]);
+
+        // com o escopo e a ordem da associação (`title desc`), e numa tupla
+        let rows = Author::query()
+            .order(authors::id.asc())
+            .with((authors::drafts.limit_per(2), authors::latest_post))
+            .all(&db)
+            .await
+            .unwrap();
+        let (drafts, latest) = rows[0].loaded();
+        assert_eq!(titles(drafts), ["Rascunho C", "Rascunho B"]);
+        assert_eq!(latest.as_ref().map(|p| p.title.as_str()), Some("Rascunho C"));
+        assert_eq!(titles(&rows[1].loaded().0), ["Rascunho X"]);
+
+        // seguido de `then`
+        let rows = Author::query()
+            .filter(authors::id.eq(ana.id))
+            .with(authors::posts.limit_per(1).then(posts::author))
+            .all(&db)
+            .await
+            .unwrap();
+        let first = &rows[0].loaded()[0];
+        assert_eq!((first.title.as_str(), first.loaded().name.as_str()), ("Rascunho A", "Ana Souza"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn scope_and_order_shape_the_association_everywhere() {
     both("assoc_scope", |db| async move {
         let ana = Author::create(ana(), &db).await.unwrap();
