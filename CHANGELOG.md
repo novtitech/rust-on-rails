@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Skill oficial `rors-job` (job em segundo plano ou agendado: enfileirar na transação, `perform` idempotente, teste rodando duas vezes, `jobs_status`), instalada pelo `rors new` e pelo `rors ai sync` e citada no `AGENTS.md` gerado.
 - `generate` do `rors mcp` com `apply: true` recusa gravar em zona protegida (`[ai.protected]`) com `RORS-AI-019`; a simulação continua disponível.
 - `ai.memory.dirs` no `rors.toml`: os ADRs do projeto (padrão `docs/decisions/`) entram na busca de memórias do `memory_search` e do `rors ai context` como resultados do tipo `decision`, só depois de revisados; `[".rors/ai/memory"]` os tira da busca.
 - `extends: <skill>` no cabeçalho das skills do projeto: o conteúdo é anexado ao fim da skill citada (oficial ou do projeto), que é a instalada pelo `rors ai sync` e servida como prompt.
