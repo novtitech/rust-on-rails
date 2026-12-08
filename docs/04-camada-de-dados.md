@@ -582,12 +582,12 @@ let (parent, children, again) = row.loaded();
 - `With` não implementa `Serialize`: a action monta o próprio DTO a partir de `into_parts()`, e o formato da API não depende de como os dados foram carregados.
 - **Cuidado com `has_many`:** sem `limit_per`, o `with` carrega **todas** as linhas associadas de cada Record. `limit` e `paginate` limitam os Records, não as linhas associadas. Para uma coleção que o cliente pode fazer crescer (comentários de um post popular), mostre as primeiras com `limit_per` e navegue pelo resto com `paginate` (§4.8).
 - **Limite por Record** ([ADR 0100](decisoes/0100-limit-per.md)): `.with(authors::posts.limit_per(3))` carrega no máximo 3 linhas de cada Record, as primeiras na ordem da associação (`order = ".."`, depois o `id`) e só as do escopo, numa consulta só (`ROW_NUMBER() OVER (PARTITION BY …)`). Funciona numa tupla e antes de um `then`. O `has_one` usa o mesmo mecanismo e traz do banco só a primeira linha de cada Record.
+- **Filtrado** ([ADR 0106](decisoes/0106-preload-filtrado.md)): `.with(authors::posts.filter(posts::title.starts_with("Rascunho")).order(posts::title.desc()).limit_per(3))` carrega só as linhas associadas que passam no filtro, além do escopo da associação, numa consulta só. `filter` encadeia com `AND`, `order` substitui o `order = ".."` declarado (o `id` continua desempatando) e `limit_per` limita por Record. Os Records da consulta principal não são filtrados: um autor sem linha que passa fica com a lista vazia (para filtrar os autores, use `has`). Vale para `has_many`, numa tupla e antes de um `then`.
 
 **Planejado:**
 
 | Recurso | Forma prevista |
 |---------|----------------|
-| Preload filtrado por consulta | `.with(products::reviews.filter(..).order(..).limit_per(3))`; o limite por pai já existe com o escopo e a ordem declarados ([ADR 0100](decisoes/0100-limit-per.md)) |
 | Carregamento por join | `.join_load(products::category)`, um `LEFT JOIN` para `belongs_to` e `has_one` |
 
 **Eager loading para GraphQL e Bridge (planejado).** O mesmo mecanismo vai alimentar o `DataLoader` automático do módulo GraphQL (§[8.6](08-sistema-web.md)): associações pedidas por vários resolvers na mesma requisição são agrupadas em uma única query por associação.

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Preload filtrado ([ADR 0106](docs/decisoes/0106-preload-filtrado.md)): `.with(authors::posts.filter(..).order(..).limit_per(n))` carrega só as linhas associadas que passam no filtro, além do escopo da associação, numa consulta por nível.
 - `QueryOf::cursor_page_by(coluna, Sort::Asc | Sort::Desc, after, limit, &db)` ([ADR 0105](docs/decisoes/0105-cursor-por-outra-coluna.md)): paginação por cursor na ordem de outra coluna (texto, inteiro, `Timestamp`, `Date` ou `Id`), com o `id` no empate; consulta com `order` é recusada com `RORS-DB-036`.
 - `rors generate data_migration <Nome>` ([ADR 0104](docs/decisoes/0104-generate-data-migration.md)): cria a migration de dados em `db/data_migrations/`, registra o módulo e liga a pasta em `src/lib.rs` na primeira vez; a função gerada devolve `RORS-DB-035` até ser escrita. Também no MCP (`kind: "data_migration"`).
 - Migrations de dados ([ADR 0103](docs/decisoes/0103-migrations-de-dados.md)): `#[data_migration("AAAAMMDDhhmmss_nome")]` processa um lote por chamada, numa transação que também grava o cursor em `rors_data_migrations`; `db data` (e `rors db data`) roda as pendentes, retomando do cursor após uma falha (`RORS-DB-033`), e `db data status` mostra o progresso. Um cursor que não avança é `RORS-DB-034`.
