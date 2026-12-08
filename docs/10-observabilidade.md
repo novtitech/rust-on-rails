@@ -93,7 +93,19 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > rors_db_n_plus_one_total{http_request_method="GET",http_route="/demo/uma-a-uma/{n}"} 2
 > ```
 >
-> As demais métricas da tabela (duração das consultas, contadores de jobs, runtime, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
+> **Estado ([ADR 0111](decisoes/0111-duracao-das-operacoes-no-banco.md)):** com banco, o `/metrics` publica `db_client_operation_duration_seconds{db_operation_name}`, o histograma de duração das consultas, com os baldes do OpenTelemetry para banco (1 ms a 10 s).
+> - A operação vem do primeiro comando do SQL: `SELECT`, `INSERT`, `UPDATE`, `DELETE` ou `OTHER` (`WITH`, DDL, transações). Tabela e valores ficam de fora, e a cardinalidade é fixa.
+> - Conta toda consulta do processo, de requisições, jobs e comandos. Uma operação aparece depois da primeira execução.
+> - O registro usa contadores atômicos, sem alocar: fica ligado sempre que o `/metrics` está.
+>
+> ```text
+> db_client_operation_duration_seconds_bucket{db_operation_name="INSERT",le="0.001"} 2
+> db_client_operation_duration_seconds_bucket{db_operation_name="INSERT",le="+Inf"} 2
+> db_client_operation_duration_seconds_sum{db_operation_name="INSERT"} 0.000412
+> db_client_operation_duration_seconds_count{db_operation_name="INSERT"} 2
+> ```
+>
+> As demais métricas da tabela (espera por conexão, contadores de jobs, runtime, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
