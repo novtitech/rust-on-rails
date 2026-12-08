@@ -4,7 +4,7 @@
 //! Uma tabela criada numa migration anterior pode ter dados e estar em uso pela release que roda
 //! durante o deploy. As regras valem para ela; para a tabela criada na própria migration, não.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rors_core::admin::{LintSeverity, MigrationLint};
 
@@ -12,6 +12,7 @@ use super::MigrationDef;
 use super::dsl::Op;
 use super::sql;
 use crate::db::Dialect;
+use crate::registry::RecordDef;
 
 /// Um risco que o lint aponta. Uma migration revisada o aceita com [`Migration::allow`](super::Migration::allow).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,6 +66,92 @@ const INVALID_DEFINITION: &str = "invalid_definition";
 
 /// Regra dos `allow` sem motivo.
 const ALLOW_WITHOUT_REASON: &str = "allow_without_reason";
+
+/// Regra do Record que lê uma tabela ou coluna que as migrations apagam (ADR 0102).
+const GONE_IN_RECORD: &str = "record_reads_removed_column";
+
+/// Onde uma tabela ou coluna deixou de existir: a migration e a operação.
+type Removal = (usize, String);
+
+/// Tabelas e colunas que as migrations, aplicadas em ordem, apagam ou renomeiam sem recriar,
+/// cruzadas com os Records do binário: um Record que ainda as lê falha em toda consulta (ADR 0102).
+///
+/// SQL escrito à mão (`m.sql`) não entra na conta.
+pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let mut tables: HashMap<String, Removal> = HashMap::new();
+    let mut columns: HashMap<(String, String), Removal> = HashMap::new();
+    let built: Vec<_> = migrations.iter().map(MigrationDef::build).collect();
+    for (index, migration) in built.iter().enumerate() {
+        for op in &migration.ops {
+            let removal = || (index, op.to_string());
+            match op {
+                Op::CreateTable { name, .. } => {
+                    // a tabela nova não tem colunas apagadas
+                    tables.remove(name);
+                    columns.retain(|(table, _), _| table != name);
+                }
+                Op::AddColumn { table, column } => {
+                    columns.remove(&(table.clone(), column.name.clone()));
+                }
+                Op::DropColumn { table, column } => {
+                    columns.insert((table.clone(), column.clone()), removal());
+                }
+                Op::RenameColumn { table, from, to } => {
+                    columns.remove(&(table.clone(), to.clone()));
+                    columns.insert((table.clone(), from.clone()), removal());
+                }
+                Op::DropTable { name } => {
+                    tables.insert(name.clone(), removal());
+                }
+                Op::RenameTable { from, to } => {
+                    tables.remove(to);
+                    // as colunas apagadas seguem a tabela para o nome novo
+                    let moved: Vec<_> = columns.keys().filter(|(t, _)| t == from).cloned().collect();
+                    for key in moved {
+                        if let Some(value) = columns.remove(&key) {
+                            columns.insert((to.clone(), key.1), value);
+                        }
+                    }
+                    tables.insert(from.clone(), removal());
+                }
+                Op::AddIndex(_) | Op::DropIndex(_) | Op::Sql { .. } => {}
+            }
+        }
+    }
+
+    let mut findings = Vec::new();
+    let mut sorted: Vec<&&RecordDef> = records.iter().collect();
+    sorted.sort_by_key(|r| r.name);
+    for record in sorted {
+        let found = |(index, op): &Removal, what: String| {
+            migrations.get(*index).map(|def| {
+                MigrationLint::new(
+                    def.id(),
+                    tidy_path(def.file),
+                    GONE_IN_RECORD,
+                    LintSeverity::Error,
+                    format!(
+                        "o Record `{}` ainda lê {what}, que `{op}` apaga; toda consulta dele vai falhar",
+                        record.name
+                    ),
+                    "tire o campo do Record e de todo SQL num deploy e só então apague a coluna ou a tabela \
+                     (expand/contract, docs/04 §4.11); se a migration ainda não foi para produção, recrie a coluna"
+                        .to_owned(),
+                )
+            })
+        };
+        if let Some(removal) = tables.get(record.table) {
+            findings.extend(found(removal, format!("a tabela `{}`", record.table)));
+            continue;
+        }
+        for (column, _) in record.columns {
+            if let Some(removal) = columns.get(&(record.table.to_owned(), (*column).to_owned())) {
+                findings.extend(found(removal, format!("`{}.{column}`", record.table)));
+            }
+        }
+    }
+    findings
+}
 
 /// Confere as migrations, na ordem das versões.
 pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<MigrationLint> {
@@ -225,6 +312,66 @@ mod tests {
         assert!(first.message.contains(".nullable()") && first.fix.contains("RORS-DB-009"));
         assert!(findings.get(2).unwrap().message.contains("falha se já houver valores repetidos"));
         assert!(findings.iter().skip(1).all(|f| f.severity == LintSeverity::Warning));
+    }
+
+    fn product(columns: &'static [(&'static str, &'static str)]) -> RecordDef {
+        RecordDef {
+            name: "Product",
+            table: "products",
+            columns,
+            timestamps: false,
+            associations: &[],
+            file: "src/catalog/records.rs",
+            line: 1,
+        }
+    }
+
+    #[test]
+    fn a_record_reading_a_removed_column_or_table_is_an_error() {
+        fn drop_quantity(m: &mut Migration) {
+            m.drop_column("products", "quantity");
+        }
+        fn readd_quantity(m: &mut Migration) {
+            m.alter_table("products", |t| {
+                t.integer("quantity").default(0);
+            });
+        }
+        fn rename_sku(m: &mut Migration) {
+            m.rename_column("products", "sku", "code");
+        }
+        fn drop_products(m: &mut Migration) {
+            m.drop_table("products");
+        }
+        let current = product(&[("id", "ProductId"), ("name", "String"), ("code", "Option<String>")]);
+        let stale = product(&[("id", "ProductId"), ("quantity", "i64"), ("sku", "Option<String>")]);
+        let migrations = [
+            def(1, "create_products", create),
+            def(2, "drop_quantity", drop_quantity),
+            def(3, "rename_sku", rename_sku),
+        ];
+
+        assert!(records(&migrations, &[&current]).is_empty(), "o Record já acompanha as migrations");
+        let findings = records(&migrations, &[&stale]);
+        assert_eq!(
+            rules(&findings),
+            [("2_drop_quantity", GONE_IN_RECORD, false), ("3_rename_sku", GONE_IN_RECORD, false)]
+        );
+        assert!(findings.iter().all(|f| f.severity == LintSeverity::Error));
+        let first = findings.first().unwrap();
+        assert!(
+            first.message.contains("`Product`") && first.message.contains("`products.quantity`"),
+            "{}",
+            first.message
+        );
+        assert!(first.message.contains("drop_column(\"products\", \"quantity\")"), "{}", first.message);
+
+        // recriada depois, a coluna volta a existir
+        let readded = [migrations[0], migrations[1], def(4, "readd_quantity", readd_quantity)];
+        assert!(records(&readded, &[&product(&[("id", "ProductId"), ("quantity", "i64")])]).is_empty());
+
+        // a tabela apagada vale para o Record inteiro, uma vez só
+        let dropped = [migrations[0], def(5, "drop_products", drop_products)];
+        assert_eq!(rules(&records(&dropped, &[&stale])), [("5_drop_products", GONE_IN_RECORD, false)]);
     }
 
     #[test]
