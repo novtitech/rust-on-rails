@@ -277,7 +277,7 @@ disable = ["rors-page"]                # projeto só de API, sem páginas
 extend = { "rors-page" = ".rors/ai/skills/design-system" }
 ```
 
-Disponível hoje: `ai.permissions.default` (`read` por padrão), `ai.mcp.audit` (`true` por padrão) `ai.mcp.tools.disable` e `ai.skills.disable` (listas vazias por padrão; [ADRs 0122](decisoes/0122-ferramentas-mcp-desligadas.md) e [0123](decisoes/0123-skills-desligadas.md)) `ai.budgets.max_file_lines` (400; [ADR 0124](decisoes/0124-orcamento-de-tamanho-de-arquivo.md)) e `ai.budgets.max_fn_lines` (60; [ADR 0125](decisoes/0125-orcamento-de-tamanho-de-funcao.md)), lidos só do `rors.toml`. As demais chaves de `[ai]`, como `ai.skills.extend`, são planejadas.
+Disponível hoje: `ai.permissions.default` (`read` por padrão), `ai.mcp.audit` (`true` por padrão) `ai.mcp.tools.disable` e `ai.skills.disable` (listas vazias por padrão; [ADRs 0122](decisoes/0122-ferramentas-mcp-desligadas.md) e [0123](decisoes/0123-skills-desligadas.md)) `ai.budgets.max_file_lines` (400; [ADR 0124](decisoes/0124-orcamento-de-tamanho-de-arquivo.md)) `ai.budgets.max_fn_lines` (60; [ADR 0125](decisoes/0125-orcamento-de-tamanho-de-funcao.md)) e `ai.adapters` (sem adaptadores extras por padrão; [ADR 0127](decisoes/0127-adaptadores-copilot-e-cursor.md)), lidos só do `rors.toml`. As demais chaves de `[ai]`, como `ai.skills.extend`, são planejadas.
 
 Os agentes consultam `config.schema`, `config.show` e `config.explain` via MCP, então sabem **o que está ativo neste projeto** e não sugerem recursos desligados.
 
