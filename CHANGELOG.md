@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `AGENTS.md` em cada fatia ([ADR 0126](docs/decisoes/0126-agents-md-da-fatia.md)): bloco gerado do `slice.toml` (nível, `depends_on`, `public`) e notas livres do time; criado pelos geradores de fatia, mantido pelo `rors ai sync`, e a etapa `context` do `rors verify` avisa com `RORS-AI-010` quando ele fica para trás.
 - `[ai.budgets] max_fn_lines` (60 por padrão) na etapa `budgets` do `rors verify` ([ADR 0125](docs/decisoes/0125-orcamento-de-tamanho-de-funcao.md)): aviso `RORS-AI-016` para funções de `src/` mais longas que o orçamento; testes não contam.
 - Etapa `budgets` no `rors verify` ([ADR 0124](docs/decisoes/0124-orcamento-de-tamanho-de-arquivo.md)): avisa com `RORS-AI-015` quando um `.rs` de `src/` passa de `[ai.budgets] max_file_lines` (400 por padrão; `0` desliga). Nunca falha.
 - `[ai.skills] disable` no `rors.toml` ([ADR 0123](docs/decisoes/0123-skills-desligadas.md)): as skills listadas saem de `rors ai skills` e dos prompts do `rors mcp`, e o `rors ai sync` apaga a cópia instalada que não foi editada à mão (ação `remove`).

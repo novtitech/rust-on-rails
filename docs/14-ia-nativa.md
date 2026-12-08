@@ -73,6 +73,8 @@ flowchart TB
 
 `rors verify` detecta **deriva**: se o `slice.toml` mudou e o `AGENTS.md` da fatia não foi ressincronizado, gera o aviso `RORS-AI-010`.
 
+> **Estado ([ADR 0126](decisoes/0126-agents-md-da-fatia.md)):** o `AGENTS.md` da fatia (em `src/features/<fatia>/`) já existe. O bloco entre `<!-- rors:begin slice -->` e `<!-- rors:end slice -->` traz nome, nível, `depends_on` e `public` do `slice.toml`, e a seção "Notas do time" é livre. Os geradores de fatia o criam, o `rors ai sync` atualiza só o bloco (um arquivo sem marcadores fica como está, com aviso), e a etapa `context` do `rors verify` avisa com `RORS-AI-010`. Os adaptadores para Copilot e Cursor e o `web/AGENTS.md` são planejados.
+
 ### Pacote de contexto sob demanda
 
 ```bash
@@ -216,7 +218,7 @@ Um único comando, usado por humanos, agentes e CI, com saída `--json`:
 | Contexto | Deriva entre `slice.toml` e `AGENTS.md` | Aviso |
 | Zonas protegidas | Alteração sem aprovação humana registrada | Sim |
 
-> **Estado:** hoje as etapas são `fmt`, `clippy`, `test`, `config`, `contracts` e `web` (com `web/package.json`), `authz`, `boundaries` (M3.5, [ADR 0055](decisoes/0055-check-boundaries.md)), `migrations`, `budgets` (tamanho de arquivo, [ADR 0124](decisoes/0124-orcamento-de-tamanho-de-arquivo.md)) e `memory`. Na etapa `authz`, o problema é aviso localmente e falha no CI (`CI` definida); a `boundaries` segue `architecture.enforce_boundaries` ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)), e o `rors new` a deixa como falha sempre. A etapa `budgets` só avisa: `RORS-AI-015` quando um `.rs` de `src/` passa de `ai.budgets.max_file_lines` (padrão 400) e `RORS-AI-016` quando uma função passa de `ai.budgets.max_fn_lines` (padrão 60, testes de fora; [ADR 0125](decisoes/0125-orcamento-de-tamanho-de-funcao.md)). As duas chaves são lidas só do `rors.toml`, e `0` desliga. A complexidade ciclomática é planejada, assim como as demais etapas da tabela.
+> **Estado:** hoje as etapas são `fmt`, `clippy`, `test`, `config`, `contracts` e `web` (com `web/package.json`), `authz`, `boundaries` (M3.5, [ADR 0055](decisoes/0055-check-boundaries.md)), `migrations`, `context` (`AGENTS.md` das fatias, [ADR 0126](decisoes/0126-agents-md-da-fatia.md)), `budgets` (tamanho de arquivo, [ADR 0124](decisoes/0124-orcamento-de-tamanho-de-arquivo.md)) e `memory`. Na etapa `authz`, o problema é aviso localmente e falha no CI (`CI` definida); a `boundaries` segue `architecture.enforce_boundaries` ([ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)), e o `rors new` a deixa como falha sempre. A etapa `budgets` só avisa: `RORS-AI-015` quando um `.rs` de `src/` passa de `ai.budgets.max_file_lines` (padrão 400) e `RORS-AI-016` quando uma função passa de `ai.budgets.max_fn_lines` (padrão 60, testes de fora; [ADR 0125](decisoes/0125-orcamento-de-tamanho-de-funcao.md)). As duas chaves são lidas só do `rors.toml`, e `0` desliga. A complexidade ciclomática é planejada, assim como as demais etapas da tabela.
 
 **Velocidade é requisito.** `rors verify` usa o grafo de impacto para rodar só o necessário e cacheia resultados por hash de conteúdo. O alvo é um ciclo de poucos segundos em fatias pequenas, porque agentes iteram dezenas de vezes por tarefa.
 
