@@ -117,6 +117,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0071-scaffold-com-dono",
     "decisoes/0072-paginacao-por-cursor",
     "decisoes/0073-tokens-de-api",
+    "decisoes/0074-json-schema-dos-contratos",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

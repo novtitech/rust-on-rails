@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- JSON Schema dos contratos ([ADR 0074](docs/decisoes/0074-json-schema-dos-contratos.md)), etapa 1 do OpenAPI 3.1: o `#[derive(Contract)]` gera também `Contract::schema()` (dialeto 2020-12, com `$ref` para `#/components/schemas/<Nome>`, formatos de inteiro, `null` por tipo e `description` vinda do `///`), `TsType::json_schema()` cobre os tipos do Rust e do `rors-record` (`Id`, `Timestamp`, `Date`, `Paginated`, `CursorPage`) e `rors_contract::schema::components` monta o `components.schemas`.
 - Tokens de API pessoais ([ADR 0073](docs/decisoes/0073-tokens-de-api.md)): o extrator `rors::BearerToken` lê `Authorization: Bearer` (RFC 6750), com `401` e `WWW-Authenticate: Bearer` para um token malformado, e `AppError::with_www_authenticate`. `rors generate api-tokens` (e `kind: "api_tokens"` no MCP), depois do `auth`, gera a tabela `api_tokens` (só o SHA-256), `POST/GET /api_tokens`, `DELETE /api_tokens/{id}` e `GET /api_tokens/current`, com tokens `rors_pat_…` que vencem, são gerenciados só pela sessão e deixam de valer na troca de senha, e `current_api_user`. O `rors generate api` passa a aceitar o token nas actions com login quando o projeto tem os tokens.
 - Paginação por cursor ([ADR 0072](docs/decisoes/0072-paginacao-por-cursor.md)): `QueryOf::cursor_page(after, limit, &db)` devolve `CursorPage<T>` (`{"items", "limit", "next_cursor"}`) na ordem do `id`, sem `COUNT(*)` nem `OFFSET`, e sem repetir ou perder linhas entre chamadas. Cursor inválido é `422` com o novo código `RORS-DB-026`; uma consulta com `order` é recusada com `RORS-DB-027`. O `rors generate api` passa a gerar a lista com `?cursor=` e `?limit=`; APIs já geradas não mudam.
 - `examples/ecommerce/Dockerfile.repo`: a imagem do e-commerce de referência construída a partir da raiz do repositório, que tem o `crates/rors` e o `Cargo.lock` do workspace, com `Dockerfile.repo.dockerignore` sem segredos nem builds. Corrige a lacuna 6 do ADR 0066.
@@ -411,6 +412,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- `rors_contract::Contract` ganhou o método obrigatório `schema()` e `ContractDef` ganhou o campo `schema` ([ADR 0074](docs/decisoes/0074-json-schema-dos-contratos.md)). Quem usa `#[derive(Contract)]` não muda nada; quem implementa `Contract` ou monta `ContractDef` à mão acrescenta os dois (um `TsType` à mão continua compilando, com esquema `{}`).
 - Nova rota reservada `GET /ready`: uma action no mesmo caminho conflita no boot; mude `web.ready_path`. `WebSection` ganhou `ready_path` e `ready_timeout`.
 - Em `test`, o mesmo `SELECT` repetido 5 vezes ou mais numa requisição passa a responder `500` (`RORS-DB-020`). Corrija com `.with(..)` ou `eq_any`, ou ajuste `database.n_plus_one_threshold` / `database.n_plus_one = "warn"`. `DatabaseSection` ganhou `n_plus_one` e `n_plus_one_threshold`.
 - Novas rotas reservadas em `development` e `test`: `GET /_rors` e `GET /_rors/api/*`. Uma action no mesmo caminho conflita no boot; mude `panel.path` ou use `panel.enabled = false`. `FrameworkConfig` ganhou o campo `panel`.

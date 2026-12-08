@@ -100,6 +100,8 @@ const form = useForm<ProductForm>(routes.products.create(), { name: "", price: "
 | `i18n.ts` | Chaves dos `.ftl` com os argumentos tipados |
 | `api-client.ts` | Cliente tipado para as actions de `--api` (com OpenAPI em `openapi.json`) |
 
+O mesmo `#[derive(Contract)]` também gera o JSON Schema 2020-12 de cada tipo (`Contract::schema()`), base do OpenAPI 3.1 das APIs ([ADR 0074](decisoes/0074-json-schema-dos-contratos.md)); `rors_contract::schema::components` reúne todos em `components.schemas`. O documento `openapi.json` com as operações é planejado.
+
 A geração roda incrementalmente no `rors server` e de forma obrigatória no `rors build`. Se o TS não compilar contra os tipos novos, o build falha.
 
 ## 5.3 SSR: como renderizar React em um servidor Rust
