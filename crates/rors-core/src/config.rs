@@ -446,6 +446,9 @@ pub struct RateLimitRule {
     pub limit: String,
     /// Requisições seguidas aceitas com a cota cheia; `0` = o próprio `N` do limite.
     pub burst: u32,
+    /// `none` (padrão) ou `exponential` (ADR 0120): quem estoura o limite fica bloqueado por
+    /// uma janela, e cada novo estouro dobra o bloqueio, até 24 h.
+    pub penalty: String,
 }
 
 impl RateLimitRule {
@@ -464,6 +467,7 @@ impl Default for RateLimitRule {
             key: vec!["ip".into()],
             limit: String::new(),
             burst: 0,
+            penalty: "none".into(),
         }
     }
 }
@@ -1711,7 +1715,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "security.rate_limit.rules",
-        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `header:<nome>`; padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`) e `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:`, a parte vale `-`; o valor do cabeçalho vem do cliente, então combine `header:` com `ip`.",
+        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `header:<nome>`; padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`), `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`) e `penalty` (`none`, o padrão, ou `exponential`: o estouro bloqueia a chave por uma janela do `limit`, cada novo estouro dobra o bloqueio até 24 h, e um período sem estouros do tamanho do último bloqueio zera a contagem). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:`, a parte vale `-`; o valor do cabeçalho vem do cliente, então combine `header:` com `ip`.",
         kind: "array de tabelas",
         reloadable: false,
         sensitive: false,

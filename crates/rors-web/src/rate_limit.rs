@@ -65,12 +65,36 @@ struct Rule {
     /// `N` e a janela, para `RateLimit-Policy`.
     quota: u64,
     window: u64,
+    penalty: Penalty,
     table: Mutex<Table>,
+}
+
+/// O que acontece com quem estoura o limite (ADR 0120).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Penalty {
+    /// Só espera a próxima célula do GCRA.
+    None,
+    /// Bloqueio de uma janela, que dobra a cada novo estouro até [`MAX_PENALTY`].
+    Exponential,
+}
+
+/// Maior bloqueio da penalidade exponencial: 24 h, em nanossegundos.
+const MAX_PENALTY: u64 = 24 * 3600 * 1_000_000_000;
+
+/// Estouros seguidos de uma chave e o fim do bloqueio atual.
+#[derive(Debug, Clone, Copy)]
+struct Strike {
+    count: u32,
+    until: u64,
+    /// Duração do bloqueio atual: um período quieto desse tamanho, depois do fim, zera a contagem.
+    last: u64,
 }
 
 #[derive(Debug, Default)]
 struct Table {
     tats: HashMap<String, u64>,
+    /// Chaves bloqueadas pela penalidade exponencial; vazio nas regras sem ela.
+    strikes: HashMap<String, Strike>,
     /// Antes deste instante a tabela cheia não é varrida de novo.
     next_sweep: u64,
 }
@@ -323,7 +347,7 @@ impl RateLimiter {
             let key = first.key_for(ip, path, headers);
             let now = self.now();
             let mut table = lock(&first.table);
-            let new_tat = first.decide(&table, &key, now)?;
+            let new_tat = first.decide(&mut table, &key, now, self.max_keys)?;
             first.store(&mut table, &key, new_tat, now, self.max_keys, &self.warned_full);
             return Ok(());
         }
@@ -332,8 +356,8 @@ impl RateLimiter {
         let now = self.now();
         let mut tables: Vec<MutexGuard<'_, Table>> = matched.iter().map(|(r, _)| lock(&r.table)).collect();
         let mut decided = Vec::with_capacity(matched.len());
-        for ((rule, key), table) in matched.iter().zip(tables.iter()) {
-            decided.push(rule.decide(table, key, now)?);
+        for ((rule, key), table) in matched.iter().zip(tables.iter_mut()) {
+            decided.push(rule.decide(table, key, now, self.max_keys)?);
         }
         for (((rule, key), table), new_tat) in matched.iter().zip(tables.iter_mut()).zip(decided) {
             rule.store(table, key, new_tat, now, self.max_keys, &self.warned_full);
@@ -409,6 +433,11 @@ impl Rule {
                 },
             });
         }
+        let penalty = match r.penalty.trim() {
+            "" | "none" => Penalty::None,
+            "exponential" => Penalty::Exponential,
+            other => return Err(field(format!("`penalty = \"{other}\"` inválido; use `none` ou `exponential`"))),
+        };
         let burst = if r.burst == 0 { quota } else { u64::from(r.burst) };
         let emission = (window / quota).max(1);
         Ok(Self {
@@ -421,6 +450,7 @@ impl Rule {
             tolerance: emission.saturating_mul(burst.saturating_sub(1)),
             quota,
             window,
+            penalty,
             table: Mutex::new(Table::default()),
         })
     }
@@ -453,20 +483,50 @@ impl Rule {
         key
     }
 
-    /// GCRA, sem gravar: o novo TAT se a requisição couber, ou a recusa com o tempo de espera.
-    fn decide(&self, table: &Table, key: &str, now: u64) -> Result<u64, Denied> {
+    /// GCRA, sem gravar o TAT: o novo TAT se a requisição couber, ou a recusa com o tempo de
+    /// espera. Com a penalidade exponencial, a recusa grava o estouro e bloqueia a chave.
+    fn decide(&self, table: &mut Table, key: &str, now: u64, max_keys: usize) -> Result<u64, Denied> {
+        let strike = table.strikes.get(key).copied();
+        if let Some(strike) = strike
+            && strike.until > now
+        {
+            // Bloqueada: espera o fim, sem contar outro estouro.
+            return Err(self.denied(strike.until - now));
+        }
         let tat = table.tats.get(key).copied().unwrap_or(now).max(now);
         let new_tat = tat.saturating_add(self.emission);
         let allow_at = new_tat.saturating_sub(self.tolerance).saturating_sub(self.emission);
-        if allow_at > now {
-            return Err(Denied {
-                rule: self.name.clone(),
-                retry_after: Duration::from_nanos(allow_at - now),
-                quota: self.quota,
-                window: Duration::from_nanos(self.window),
-            });
+        if allow_at <= now {
+            return Ok(new_tat);
         }
-        Ok(new_tat)
+        if self.penalty == Penalty::None {
+            return Err(self.denied(allow_at - now));
+        }
+        // Um período quieto do tamanho do último bloqueio, depois do fim dele, zera a contagem.
+        let count = match strike {
+            Some(s) if now < s.until.saturating_add(s.last) => s.count.saturating_add(1),
+            _ => 1,
+        };
+        let block = self.window.saturating_mul(1_u64 << count.saturating_sub(1).min(32)).min(MAX_PENALTY);
+        if !table.strikes.contains_key(key) && table.strikes.len() >= max_keys {
+            table.strikes.retain(|_, s| s.until.saturating_add(s.last) > now);
+            if table.strikes.len() >= max_keys
+                && let Some(evicted) = table.strikes.keys().next().cloned()
+            {
+                table.strikes.remove(&evicted);
+            }
+        }
+        table.strikes.insert(key.to_owned(), Strike { count, until: now.saturating_add(block), last: block });
+        Err(self.denied(block))
+    }
+
+    fn denied(&self, wait: u64) -> Denied {
+        Denied {
+            rule: self.name.clone(),
+            retry_after: Duration::from_nanos(wait),
+            quota: self.quota,
+            window: Duration::from_nanos(self.window),
+        }
     }
 
     /// Grava o TAT. Com a tabela cheia, descarta as chaves já liberadas (no máximo uma
@@ -557,7 +617,7 @@ mod tests {
     fn admit(l: &RateLimiter, key: &str, now: u64) -> Result<(), Denied> {
         let rule = &l.rules[0];
         let mut table = lock(&rule.table);
-        let tat = rule.decide(&table, key, now)?;
+        let tat = rule.decide(&mut table, key, now, l.max_keys)?;
         rule.store(&mut table, key, tat, now, l.max_keys, &l.warned_full);
         Ok(())
     }
@@ -573,6 +633,47 @@ mod tests {
         assert!(admit(&l, "k", SEC / 2).is_err());
         assert!(admit(&l, "outra", 0).is_ok(), "chaves independentes");
         assert!(admit(&l, "k", 10 * SEC).is_ok() && admit(&l, "k", 10 * SEC).is_ok(), "recupera");
+    }
+
+    #[test]
+    fn exponential_penalty_blocks_for_a_window_and_doubles_on_each_new_violation() {
+        let mut r = RateLimitRule::new("login", "2/s");
+        r.penalty = "exponential".into();
+        let l = limiter(vec![r], &[], 10);
+        assert!(admit(&l, "k", 0).is_ok() && admit(&l, "k", 0).is_ok());
+        let first = admit(&l, "k", 0).unwrap_err();
+        assert_eq!(first.retry_after, Duration::from_secs(1), "o primeiro estouro bloqueia uma janela");
+        // Durante o bloqueio, a espera diminui e nenhum estouro novo é contado.
+        assert_eq!(admit(&l, "k", SEC / 2).unwrap_err().retry_after, Duration::from_millis(500));
+        assert!(admit(&l, "outra", SEC / 2).is_ok(), "só a chave que estourou");
+        // Acabou o bloqueio: a cota volta; estourar de novo logo dobra.
+        assert!(admit(&l, "k", SEC).is_ok() && admit(&l, "k", SEC).is_ok());
+        assert_eq!(admit(&l, "k", SEC).unwrap_err().retry_after, Duration::from_secs(2));
+        assert!(admit(&l, "k", 3 * SEC).is_ok() && admit(&l, "k", 3 * SEC).is_ok());
+        assert_eq!(admit(&l, "k", 3 * SEC).unwrap_err().retry_after, Duration::from_secs(4));
+        // Um período quieto do tamanho do último bloqueio zera a contagem.
+        assert!(admit(&l, "k", 11 * SEC).is_ok() && admit(&l, "k", 11 * SEC).is_ok());
+        assert_eq!(admit(&l, "k", 11 * SEC).unwrap_err().retry_after, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_penalty_stops_at_a_day_and_its_table_stays_bounded() {
+        let mut r = RateLimitRule::new("r", "1/h");
+        r.penalty = "exponential".into();
+        let l = limiter(vec![r], &[], 2);
+        let mut now = 0;
+        let mut last = Duration::ZERO;
+        for _ in 0..12 {
+            assert!(admit(&l, "k", now).is_ok());
+            last = admit(&l, "k", now).unwrap_err().retry_after;
+            now += u64::try_from(last.as_nanos()).unwrap();
+        }
+        assert_eq!(last, Duration::from_secs(24 * 3600), "teto de 24 h");
+        for key in ["a", "b", "c", "d"] {
+            assert!(admit(&l, key, now).is_ok());
+            assert!(admit(&l, key, now).is_err());
+        }
+        assert!(lock(&l.rules[0].table).strikes.len() <= 2, "no máximo `max_keys` chaves bloqueadas");
     }
 
     #[test]
@@ -708,6 +809,7 @@ mod tests {
         assert_eq!(bad(|r| r.methods = vec!["GE T".into()]), "RORS-SEC-004");
         assert_eq!(bad(|r| r.name = String::new()), "RORS-SEC-004");
         assert_eq!(bad(|r| r.name = "com \"aspas\"".into()), "RORS-SEC-004");
+        assert_eq!(bad(|r| r.penalty = "linear".into()), "RORS-SEC-004");
         let section = |f: fn(&mut RateLimitSection)| {
             let mut cfg = RateLimitSection::default();
             f(&mut cfg);

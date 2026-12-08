@@ -126,3 +126,21 @@ async fn refusals_are_measured_and_carry_the_request_id() {
     let labels = r#"http_request_method="GET",http_route="/products",http_response_status_code="429""#;
     assert!(text.contains(&format!("http_server_request_duration_seconds_count{{{labels}}} 1")), "{text}");
 }
+
+#[tokio::test]
+async fn an_exponential_penalty_blocks_the_client_for_a_whole_window() {
+    let mut login = rule("login", "/products", "2/min");
+    if let Value::Table(t) = &mut login {
+        t.insert("penalty".into(), "exponential".into());
+    }
+    let app = TestApp::new(hello::app().set("security.rate_limit.rules", vec![login]));
+    for _ in 0..2 {
+        app.request(get_from("/products", "203.0.113.9", None)).await.assert_status(StatusCode::OK);
+    }
+    let res = app.request(get_from("/products", "203.0.113.9", None)).await;
+    let res = res.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    // Sem penalidade seriam 30 s (a próxima célula); com ela, a janela inteira.
+    assert_eq!(res.header("retry-after"), Some("60"));
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-005"));
+    app.request(get_from("/products", "203.0.113.10", None)).await.assert_status(StatusCode::OK);
+}
