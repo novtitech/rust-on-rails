@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `m.add_index_concurrently` e `m.add_unique_index_concurrently` ([ADR 0101](docs/decisoes/0101-indice-concorrente.md)): `CREATE INDEX CONCURRENTLY` no PostgreSQL, sem bloquear as escritas, numa migration que roda fora de transação; se a criação falha, o índice inválido é apagado. O lint deixa de apontar esses índices como risco.
 - `.with(authors::posts.limit_per(n))` ([ADR 0100](docs/decisoes/0100-limit-per.md)): no máximo N linhas associadas por Record, na ordem e no escopo da associação, numa consulta só (`ROW_NUMBER() OVER (PARTITION BY …)`). O `with` de `has_one` passa a trazer do banco só a primeira linha de cada Record.
 - Carregamento antecipado aninhado ([ADR 0099](docs/decisoes/0099-preload-aninhado.md)): `.with(posts::author.then(authors::posts))` carrega as associações dos Records carregados, uma consulta por nível, com o mesmo formato tipado (`With<T, _>`).
 - `query.for_update()` e `query.skip_locked()` ([ADR 0097](docs/decisoes/0097-for-update.md)): travam as linhas lidas até o fim da transação (`FOR UPDATE [SKIP LOCKED]` no PostgreSQL); fora de uma transação, a consulta falha com `RORS-DB-032`.
