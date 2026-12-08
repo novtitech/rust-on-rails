@@ -17,7 +17,7 @@ Os dois geram `id IN (SELECT product_id FROM reviews WHERE … AND product_id IS
 ## Decisão
 
 1. **Não há `exists(..)` no query builder.** "Produtos com avaliação ≥ 4" se escreve com o `has`, quando a associação existe, ou com o `in_query`, quando não existe.
-2. **"Com ao menos uma linha associada"**, sem condição, é o `in_query` com a consulta inteira: `products::id.in_query(Review::query(), reviews::product_id)`.
+2. **"Com ao menos uma linha associada"**, sem condição, é o `exists()` da associação (`products::reviews.exists()`), que já existe desde o ADR 0006; sem associação, é o `in_query` com a consulta inteira: `products::id.in_query(Review::query(), reviews::product_id)`.
 3. **A negação** (`.not()`) dá "sem nenhuma linha que passe", com o `NULL` tratado como nos ADRs 0006 e 0094: nunca esvazia o resultado.
 4. A docs/04 passa a mostrar as duas formas na linha "EXISTS" da referência.
 

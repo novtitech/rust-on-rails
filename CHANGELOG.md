@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Carregamento antecipado aninhado ([ADR 0099](docs/decisoes/0099-preload-aninhado.md)): `.with(posts::author.then(authors::posts))` carrega as associações dos Records carregados, uma consulta por nível, com o mesmo formato tipado (`With<T, _>`).
 - `query.for_update()` e `query.skip_locked()` ([ADR 0097](docs/decisoes/0097-for-update.md)): travam as linhas lidas até o fim da transação (`FOR UPDATE [SKIP LOCKED]` no PostgreSQL); fora de uma transação, a consulta falha com `RORS-DB-032`.
 - `query.explain(&db)` ([ADR 0096](docs/decisoes/0096-explain.md)): o plano que o banco escolheria para a consulta (`EXPLAIN QUERY PLAN` no SQLite, `EXPLAIN` no PostgreSQL), sem executá-la.
 - `m.sql_for(Dialect::Postgres, up, down)` nas migrations ([ADR 0095](docs/decisoes/0095-sql-por-dialeto.md)): SQL que só roda num banco, na aplicação e no rollback, para extensões e índices específicos sem perder o SQLite no desenvolvimento.

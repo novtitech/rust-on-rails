@@ -577,6 +577,7 @@ let (parent, children, again) = row.loaded();
 - O carregado é `T` (`belongs_to` obrigatório), `Option<T>` (`belongs_to` opcional e `has_one`) ou `Vec<T>` (`has_many`, em ordem de `id`).
 - As chaves vão em blocos de 10 000, abaixo do limite de parâmetros dos dois bancos.
 - O alvo de `belongs_to` precisa ser `Clone`, porque vários Records podem apontar para a mesma linha.
+- **Aninhado** ([ADR 0099](decisoes/0099-preload-aninhado.md)): `.with(posts::author.then(authors::posts))` carrega também as associações dos Records carregados, com uma consulta a mais por nível. O segundo nível pode ser uma tupla (`.then((authors::posts, authors::sample))`) ou outro `then`. O carregado vira `With<T, _>`, no mesmo formato (`T`, `Option<T>` ou `Vec<T>`). Um alvo repetido (o mesmo autor de vários posts) é carregado uma vez e copiado, então o alvo e o que ele carrega precisam ser `Clone`.
 - `With` não implementa `Serialize`: a action monta o próprio DTO a partir de `into_parts()`, e o formato da API não depende de como os dados foram carregados.
 - **Cuidado com `has_many`:** o `with` carrega **todas** as linhas associadas de cada Record. `limit` e `paginate` limitam os Records, não as linhas associadas. Para uma coleção que o cliente pode fazer crescer (comentários de um post popular), navegue com `paginate` (§4.8).
 
@@ -585,7 +586,6 @@ let (parent, children, again) = row.loaded();
 | Recurso | Forma prevista |
 |---------|----------------|
 | Preload filtrado, com limite por pai | `.with(products::reviews.filter(..).order(..).limit_per(3))`, com window function |
-| Preload aninhado | `.with(products::category.then(categories::parent))` |
 | Carregamento por join | `.join_load(products::category)`, um `LEFT JOIN` para `belongs_to` e `has_one` |
 
 **Eager loading para GraphQL e Bridge (planejado).** O mesmo mecanismo vai alimentar o `DataLoader` automático do módulo GraphQL (§[8.6](08-sistema-web.md)): associações pedidas por vários resolvers na mesma requisição são agrupadas em uma única query por associação.
