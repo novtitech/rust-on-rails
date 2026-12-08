@@ -3,6 +3,7 @@
 use std::fmt;
 
 use super::lint::Lint;
+use crate::db::Dialect;
 
 /// Mudanças de schema de uma migration, descritas por uma função `fn(&mut Migration)`.
 ///
@@ -94,7 +95,31 @@ impl Migration {
     ///
     /// O SQL é executado como está, sem parâmetros: nunca o monte com dados externos.
     pub fn sql(&mut self, up: &str, down: &str) {
-        self.ops.push(Op::Sql { up: up.to_owned(), down: Some(down.to_owned()) });
+        self.ops.push(Op::Sql { up: up.to_owned(), down: Some(down.to_owned()), only: None });
+    }
+
+    /// SQL escrito à mão que só roda no `dialect`, com o SQL que o desfaz (ADR 0095).
+    ///
+    /// Nos outros bancos a operação é ignorada, na aplicação e no rollback. Use para recursos
+    /// de um banco só (extensões, índices parciais, tipos próprios), em par com a alternativa do
+    /// outro dialeto quando ela existir:
+    ///
+    /// ```
+    /// use rors_record::{Dialect, Migration};
+    ///
+    /// fn search_index(m: &mut Migration) {
+    ///     m.sql_for(
+    ///         Dialect::Postgres,
+    ///         "CREATE INDEX idx_products_name_lower ON products (lower(name))",
+    ///         "DROP INDEX idx_products_name_lower",
+    ///     );
+    /// }
+    /// # search_index(&mut Migration::default());
+    /// ```
+    ///
+    /// O SQL é executado como está, sem parâmetros: nunca o monte com dados externos.
+    pub fn sql_for(&mut self, dialect: Dialect, up: &str, down: &str) {
+        self.ops.push(Op::Sql { up: up.to_owned(), down: Some(down.to_owned()), only: Some(dialect) });
     }
 
     /// Aceita um risco que o lint aponta nesta migration (`rors db lint`, ADR 0043), com o motivo,
@@ -115,7 +140,7 @@ impl Migration {
 
     /// SQL escrito à mão sem volta. **Torna a migration irreversível.**
     pub fn irreversible_sql(&mut self, up: &str) {
-        self.ops.push(Op::Sql { up: up.to_owned(), down: None });
+        self.ops.push(Op::Sql { up: up.to_owned(), down: None, only: None });
     }
 }
 
@@ -363,7 +388,7 @@ impl Index {
     }
 }
 
-/// Uma operação de schema.
+/// Uma operação de schema. Em `Sql`, `only` é o dialeto em que roda (`sql_for`); `None` roda em todos.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Op {
     CreateTable { name: String, columns: Vec<Column>, with_id: bool },
@@ -374,7 +399,7 @@ pub(crate) enum Op {
     RenameColumn { table: String, from: String, to: String },
     AddIndex(Index),
     DropIndex(Index),
-    Sql { up: String, down: Option<String> },
+    Sql { up: String, down: Option<String>, only: Option<Dialect> },
 }
 
 impl Op {
@@ -389,9 +414,17 @@ impl Op {
             }
             Op::AddIndex(index) => Op::DropIndex(index.clone()),
             Op::DropIndex(index) => Op::AddIndex(index.clone()),
-            Op::Sql { up, down: Some(down) } => Op::Sql { up: down.clone(), down: Some(up.clone()) },
+            Op::Sql { up, down: Some(down), only } => Op::Sql { up: down.clone(), down: Some(up.clone()), only: *only },
             Op::DropTable { .. } | Op::DropColumn { .. } | Op::Sql { down: None, .. } => return None,
         })
+    }
+
+    /// Se a operação roda no `dialect` (só `sql_for` é de um dialeto).
+    pub(crate) fn runs_on(&self, dialect: Dialect) -> bool {
+        match self {
+            Op::Sql { only: Some(only), .. } => *only == dialect,
+            _ => true,
+        }
     }
 }
 
@@ -407,6 +440,7 @@ impl fmt::Display for Op {
             Op::AddIndex(i) => write!(f, "add_index(\"{}\", {:?})", i.table, i.columns),
             Op::DropIndex(i) => write!(f, "drop_index(\"{}\", {:?})", i.table, i.columns),
             Op::Sql { down: None, .. } => f.write_str("irreversible_sql(…)"),
+            Op::Sql { only: Some(dialect), .. } => write!(f, "sql_for({dialect}, …)"),
             Op::Sql { .. } => f.write_str("sql(…)"),
         }
     }

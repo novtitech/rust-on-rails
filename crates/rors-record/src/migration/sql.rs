@@ -12,7 +12,7 @@ const MAX_IDENTIFIER: usize = 63;
 
 /// Instruções SQL que aplicam a migration.
 pub(crate) fn up(migration: &Migration, dialect: Dialect) -> Result<Vec<String>, String> {
-    migration.ops.iter().map(|op| render(op, dialect)).collect()
+    migration.ops.iter().filter(|op| op.runs_on(dialect)).map(|op| render(op, dialect)).collect()
 }
 
 /// Instruções SQL que desfazem a migration, ou `Err(operação)` com a primeira irreversível.
@@ -24,7 +24,7 @@ pub(crate) fn down(migration: &Migration, dialect: Dialect) -> Result<Result<Vec
             None => return Err(op.to_string()),
         }
     }
-    Ok(inverse.iter().map(|op| render(op, dialect)).collect())
+    Ok(inverse.iter().filter(|op| op.runs_on(dialect)).map(|op| render(op, dialect)).collect())
 }
 
 fn render(op: &Op, dialect: Dialect) -> Result<String, String> {
@@ -328,6 +328,18 @@ mod tests {
         let mut m = Migration::default();
         m.irreversible_sql("DELETE FROM logs");
         assert!(down(&m, Dialect::Sqlite).is_err());
+    }
+
+    #[test]
+    fn sql_for_runs_only_on_its_dialect_both_ways() {
+        let mut m = Migration::default();
+        m.sql("UPDATE x SET a = 1", "UPDATE x SET a = 0");
+        m.sql_for(Dialect::Postgres, "CREATE EXTENSION citext", "DROP EXTENSION citext");
+        assert_eq!(up(&m, Dialect::Sqlite).unwrap(), ["UPDATE x SET a = 1"]);
+        assert_eq!(up(&m, Dialect::Postgres).unwrap(), ["UPDATE x SET a = 1", "CREATE EXTENSION citext"]);
+        assert_eq!(down(&m, Dialect::Sqlite).unwrap().unwrap(), ["UPDATE x SET a = 0"]);
+        assert_eq!(down(&m, Dialect::Postgres).unwrap().unwrap(), ["DROP EXTENSION citext", "UPDATE x SET a = 0"]);
+        assert_eq!(m.ops[1].to_string(), "sql_for(postgres, …)");
     }
 
     #[test]
