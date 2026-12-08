@@ -65,7 +65,7 @@ O framework já tem o que a fila precisa: `Db`/`Tx` para SQLite e PostgreSQL, mi
 7. **Testes:** `TestApp::perform_jobs()` executa agora, um por vez, os jobs vencidos de todas as filas e devolve quantos deram certo e quantos falharam.
 8. **Fora deste incremento:**
    - cron e jobs recorrentes, entregues no M5.9 ([ADR 0046](0046-jobs-agendados-cron.md));
-   - unicidade (`unique_for`), entregue no M5.8 ([ADR 0045](0045-unicidade-de-jobs.md)), prioridades numéricas e lotes;
+   - unicidade (`unique_for`), entregue no M5.8 ([ADR 0045](0045-unicidade-de-jobs.md)), prioridades numéricas, entregues pelo [ADR 0080](0080-prioridade-de-jobs.md), e lotes;
    - métricas e spans;
    - painel em `/_rors`;
    - `rors g job`, entregue no M5.13 ([ADR 0050](0050-generate-job.md));

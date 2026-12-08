@@ -37,7 +37,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-events` | Event bus em processo, assinantes, Transactional Outbox, adaptadores de broker | Active Support Notifications (bem mais completo) |
 | `rors-messaging` | Integração entre sistemas: RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT, com outbox/inbox, sagas e AsyncAPI ([Mensageria](16-mensageria.md)) | (não existe no Rails) |
 | `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
-| `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8), cron com o agendador (M5.9); prioridades e adaptador Redis opcional planejados | Active Job + Solid Queue |
+| `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8), cron com o agendador (M5.9), prioridade com `priority` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)); adaptador Redis opcional planejado | Active Job + Solid Queue |
 | `rors-cron` | Expressões cron sem dependências: leitura, conferência na compilação de `#[job(cron = "…")]` e próximos horários em UTC (M5.9) | Tarefas recorrentes do Solid Queue (`fugit`) |
 | `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); corpos em templates Askama com `#[derive(MailTemplate)]` (M5.11); `#[mailer]` e SES/SendGrid planejados | Action Mailer |
 | `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
@@ -288,7 +288,7 @@ SendOrderConfirmation { order_id: order.id.get() }.enqueue(&mut tx).await?;
 
 Os templates de e-mail são conferidos na compilação: uma variável que não é campo do struct não compila, e o HTML escapa os valores. O texto (`.txt`) é obrigatório, e o HTML (`.html`) é opcional ([ADR 0048](decisoes/0048-templates-de-email.md)).
 
-Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Um job com `#[job(cron = "30 3 * * *")]` (e `Default`) é enfileirado pelo agendador no horário, em UTC, uma vez por horário mesmo com vários workers ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). Prioridades numéricas são planejadas.
+Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Um job com `#[job(cron = "30 3 * * *")]` (e `Default`) é enfileirado pelo agendador no horário, em UTC, uma vez por horário mesmo com vários workers ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). Um job com `#[job(priority = 10)]` (de -100 a 100, padrão 0) sai antes dos jobs de menor prioridade já prontos na mesma fila; a coluna vem de `rors::jobs::add_job_priority(m)` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)).
 
 **Policy** (planejado; hoje, policies são funções que devolvem `Decision`, aplicadas com `authorize!`: [ADR 0025](decisoes/0025-policies-e-check-authz.md))
 ```rust

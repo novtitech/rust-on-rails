@@ -82,4 +82,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0077](0077-idioma-por-query-e-sessao.md) | Idioma da requisição por `?locale` e pela preferência na sessão (`Locale::remember`), antes do `Accept-Language`; chaves `i18n.query_param` e `i18n.session_key`; `Vary: Accept-Language` automático | Proposta |
 | [0078](0078-check-i18n.md) | `rors check i18n`: sem compilar, `.ftl` inválido, chave que falta em algum idioma (`RORS-I18N-006`) e chave sem uso em `src/` ou `web/src/` (aviso `RORS-I18N-007`) | Proposta |
 | [0079](0079-escopos-encadeaveis.md) | `#[scopes]`: as funções `QueryOf<Self> -> QueryOf<Self>` do `impl` do Record viram métodos encadeáveis pela trait `<Record>Scopes` | Proposta |
+| [0080](0080-prioridade-de-jobs.md) | `#[job(priority = N)]` (-100 a 100): maior prioridade primeiro na mesma fila, coluna por `add_job_priority`, `RORS-JOB-008` sem ela | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
