@@ -48,7 +48,7 @@ Um I18n que só falha em tempo de execução, devolvendo a própria chave na tel
 10. **Fora deste incremento:**
    - mensagens nos geradores de fatia, recurso e autenticação;
    - `i18n.ts` para o React (docs/05), entregue no M5.10 ([ADR 0047](0047-i18n-ts.md));
-   - `rors check i18n`;
+   - `rors check i18n`, entregue pelo [ADR 0078](0078-check-i18n.md);
    - escolha do idioma por `?locale` ou cookie, entregue pelo [ADR 0077](0077-idioma-por-query-e-sessao.md) (`?locale` e a preferência na sessão);
    - `Vary: Accept-Language` automático nas respostas que usam `Locale`, entregue pelo [ADR 0077](0077-idioma-por-query-e-sessao.md);
    - recarga dos `.ftl` sem recompilar em desenvolvimento.

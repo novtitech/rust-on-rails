@@ -413,6 +413,7 @@ rors explain model Product               # colunas, associações, schema e SQL 
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
 rors check boundaries [--json]           # regras de fronteira entre fatias (M3.5; ADR 0055)
 rors check sql [--json] [--env <amb>]    # prepara cada `sql!` no banco, sem executar (RORS-SQL-008; ADR 0068)
+rors check i18n [--json]                 # traduções que faltam (RORS-I18N-006) e chaves sem uso (aviso); ADR 0078
 rors test --slice catalog --watch        # testes de uma fatia em modo watch
 rors jobs status                         # filas, latência, falhas
 rors credentials edit --env production   # abre o editor com os segredos descriptografados
@@ -772,6 +773,21 @@ $ hello check sql
 ```
 
 O `--json` traz `command` (`"check sql"`), `status` (`ok` ou `failed`), `code`, `database` (URL mascarada), `total`, `failed` e `queries`, com `file`, `line`, `sql` e `error` (`null` quando o banco aceitou) de cada consulta.
+
+### `rors check i18n`
+
+Disponível desde o [ADR 0078](decisoes/0078-check-i18n.md). `rors check i18n [--json]` lê `config/locales/<idioma>/*.ftl` sem compilar o app. É erro um `.ftl` inválido (`RORS-I18N-002`) ou uma mensagem que existe num idioma e falta em outro (`RORS-I18N-006`); o `t!` já recusa isso na compilação, mas `Locale::text` e o `i18n.ts` do React caem no idioma padrão. É aviso (`RORS-I18N-007`) uma mensagem que não aparece entre aspas em `src/` nem em `web/src/`, nem é citada por outra mensagem: uma chave montada em tempo de execução não é vista. Os arquivos gerados pelo `rors contracts` não contam.
+
+```text
+$ rors check i18n
+  ✗ [RORS-I18N-006] `cart-empty` falta em en
+  ⚠ [RORS-I18N-007] `cart-empty` não aparece em src/ nem em web/src/
+  ⚠ [RORS-I18N-007] `old-banner` não aparece em src/ nem em web/src/
+  3 chave(s) em en, pt-BR
+✗ traduções incompletas: acrescente as chaves que faltam em config/locales/<idioma>/*.ftl
+```
+
+Com erro, sai com código 1; só com avisos, com 0. O `--json` traz `status` (`ok`, `warning` ou `error`), `locales`, `keys`, `errors`, `missing` (com `key` e `missing_in`) e `unused`.
 
 ### `rors db console`
 

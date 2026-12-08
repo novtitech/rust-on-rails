@@ -349,7 +349,8 @@ pub async fn greeting(locale: Locale, Path(name): Path<String>) -> Result<Json<V
 > - Um `.ftl` novo só é visto com um `build.rs` que tenha `cargo::rerun-if-changed=config/locales`; o `rors new` cria esse `build.rs`, os arquivos `pt-BR` e `en` e o `.i18n(..)`.
 > - `i18n.ts` para o React (M5.10, [ADR 0047](decisoes/0047-i18n-ts.md)): `rors contracts` compila os `.ftl` para TypeScript, com `t("chave", { arg })` tipado e a mesma formatação do servidor.
 > - Uma resposta que usa `Locale` ganha `Vary: Accept-Language`.
-> - Planejados: `rors check i18n`, recarga dos `.ftl` em desenvolvimento, `DATETIME` e moeda, e mensagens nos geradores de fatia, recurso e autenticação.
+> - `rors check i18n` ([ADR 0078](decisoes/0078-check-i18n.md)) aponta, sem compilar, chaves que faltam em algum idioma e chaves sem uso.
+> - Planejados: recarga dos `.ftl` em desenvolvimento, `DATETIME` e moeda, e mensagens nos geradores de fatia, recurso e autenticação.
 
 ## 3.7 Hot reload em Rust: estratégia realista
 
