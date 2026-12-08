@@ -33,7 +33,7 @@ Os testes do frontend ficam fora do `cargo test`. Agentes precisam de um resulta
    - o código de saída é diferente de zero se alguma etapa falhar.
 6. **O `AGENTS.md` gerado** e a skill `rors-debug` passam a indicar o `rors test`.
 7. **Fora deste incremento:**
-   - testes impactados por uma mudança (`rors impact`);
+   - testes impactados por uma mudança (`rors impact`, que chegou depois no [ADR 0083](0083-rors-impact.md));
    - `--mem-profile`;
    - Testcontainers;
    - um script `test` no preset `fullstack`.

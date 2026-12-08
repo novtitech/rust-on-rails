@@ -61,7 +61,7 @@ rors
 ├── check                          tipos, rotas, sql, i18n, boundaries, authz, crypto, security, config, flags
 ├── verify [--json] [--all]        definição de pronto: fmt + lint + check + testes impactados + TS + migrations + IA
 ├── fix                            aplica correções automáticas dos diagnósticos
-├── impact <arquivos|--diff>       fatias, rotas e testes afetados por uma mudança
+├── impact [arquivos|--diff [ref]]  fatias, rotas e testes afetados por uma mudança (ADR 0083)
 ├── explain <alvo>                 código de erro, chave, `action <nome>` e `model <Record>` (M3.4)
 ├── lint | fmt                     clippy + regras RoRs | rustfmt + prettier
 ├── build                          binário de release com assets embutidos
@@ -319,7 +319,7 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 > - `--json` devolve as etapas com status, tempo e o fim da saída das que falharam. O código de saída é `1` se alguma falhar.
 > - Com `RORS__DATABASE__URL` no ambiente, o `rors test` avisa antes de rodar, e a etapa `test` do `rors verify` vira `warning` (ou `failed`, com o aviso). A variável vale em todos os ambientes, então os testes trocam o banco isolado de `config/test.toml` pelo dela ([ADR 0066](decisoes/0066-e-commerce-de-referencia.md), lacuna 5).
 >
-> Testes impactados, policies, boundaries e `--mem-profile` são planejados.
+> O `rors impact` lista os testes impactados por uma mudança ([ADR 0083](decisoes/0083-rors-impact.md)); `rors test --impact`, policies, boundaries e `--mem-profile` são planejados.
 
 ```text
 $ rors test --slice accounts
@@ -690,6 +690,35 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 
 4. Rode `rors db schema` uma vez para criar `db/schema.rs` (antes de declarar o módulo `schema`).
 5. A URL em `config/development.toml` (`[database]` com `url = "sqlite://db/development.sqlite3"`) e em `config/test.toml` (`url = "sqlite::memory:"`), e `/db/*.sqlite3*` no `.gitignore`. Não a coloque em `rors.toml`, para que produção não herde a URL de desenvolvimento.
+
+### `rors impact`
+
+> **Estado ([ADR 0083](decisoes/0083-rors-impact.md)):** `rors impact [arquivos…] [--diff [ref]] [--json]` lê o projeto sem compilar.
+> - Os arquivos vêm da linha de comando ou, sem eles, do Git: o que mudou desde `ref` (`HEAD` por padrão) mais os arquivos não rastreados.
+> - Um arquivo em `src/features/<fatia>` afeta a fatia e, pelo grafo do `rors check boundaries`, as fatias que a usam. `tests/<nome>.rs` afeta esse teste; `web/`, os testes do frontend; `docs/` e `*.md`, nada. Qualquer outro arquivo (`src/lib.rs`, `config/`, `db/`, `Cargo.toml`) afeta todas as fatias.
+> - Para cada fatia, mostra as rotas (`#[action(..)]`) e os testes `tests/<fatia>.rs` e `tests/<fatia>_*.rs`, e termina com os comandos que rodam os testes afetados. O `--json` traz `changed`, `all`, `global`, `slices`, `tests`, `web`, `ignored` e `commands`.
+>
+> `rors test --impact` e a etapa no `rors verify` são planejados.
+
+```text
+$ rors impact src/features/catalog/mod.rs README.md
+2 arquivo(s) alterado(s)
+▸ fatia catalog (alterada)
+    DELETE /products/{id}
+    GET /products
+    GET /products/{id}
+    PATCH /products/{id}/stock
+    POST /products
+▸ fatia home (usa catalog)
+    GET /
+    GET /health/db
+    GET /ola/{name}
+    GET /painel
+testes de integração: catalog
+sem impacto no código: README.md
+$ rors test --slice catalog
+$ rors test --slice home
+```
 
 ### `rors check boundaries`
 
