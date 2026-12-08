@@ -251,6 +251,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Combinação | `a.and(b)`, `a.or(b)`, `a.not()`; `.filter(..)` repetido soma com `AND` |
 | Ordem | `.order(col.asc())`, `.order(col.desc())`; o `id` sempre desempata; `NULL` por último em `asc` e primeiro em `desc`, nos dois bancos |
 | Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
+| Projeção | `.select(col)` → `Vec<T>` e `.select((a, b))` (até 4) → `Vec<(A, B)>`, no tipo das colunas, com `.all` e `.first`; filtros, ordem e limites valem ([ADR 0090](decisoes/0090-projecoes-tipadas.md)) |
 | Agregação | `.sum(col, &db)` (`i64` em colunas inteiras, `f64` nas fracionárias), `.avg(col, &db)` (`f64`), `.min(col, &db)` e `.max(col, &db)` (no tipo da coluna); `None` sem linhas, `NULL` ignorado; os filtros valem, ordem e limite não ([ADR 0086](decisoes/0086-agregacoes-simples.md)) |
 | Alteração em massa | `.update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` num só `UPDATE`, devolve as linhas alteradas; sem filtro, `RORS-DB-028`; `.update_all_rows` (a tabela inteira, explícito); sem atribuições, coluna repetida ou `id`, `RORS-DB-029` ([ADR 0085](decisoes/0085-update-all.md)) |
 | Exclusão | `.delete_all` (devolve as linhas apagadas; sem filtro, `RORS-DB-016`), `.delete_all_rows` (a tabela inteira, explícito) |
@@ -274,6 +275,19 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 let second = Author::upsert(again).on_conflict(authors::email).save(&db).await.unwrap();
 let p1 = Post::upsert(post()).on_conflict((posts::author_id, posts::title)).save(&db).await.unwrap();
 ```
+- **Projeções:** `select` lê só as colunas pedidas, sem montar o Record: listas para um `<select>`, exportações e chaves para outra consulta. Uma coluna de outro Record não compila.
+
+```rust
+// crates/rors/tests/records.rs
+let rows: Vec<(AuthorId, Option<i32>, f64)> = Author::query()
+    .order(authors::score.desc())
+    .limit(2)
+    .offset(1)
+    .select((authors::id, authors::age, authors::score))
+    .all(&db)
+    .await
+    .unwrap();
+```
 - **Agregações tipadas:** `sum` e `avg` só existem em colunas numéricas (trait `Numeric`); `min` e `max` em números, texto, `Timestamp`, `Date` e `Id<T>` (trait `Ordered`), não em `bool` nem bytes. A soma de inteiros vira `i64` nos dois bancos (`CAST(SUM(..) AS BIGINT)`); no PostgreSQL, uma soma acima de `i64` é erro (`RORS-DB-003`), não um valor truncado.
 - **`update_all` não passa pelo changeset:** sem validações, sem `prepare` e sem tocar `updated_at` (inclua `col.set(Timestamp::now())` se quiser). `set` recebe o tipo da coluna (numa `Option<T>`, `None` grava `NULL`); `increment` e `decrement` só existem em colunas numéricas e somam no próprio SQL (`"views" = "views" + ?`), então incrementos concorrentes não se perdem. Uma restrição violada é `409` (`RORS-DB-013`/`014`), e nada muda.
 
@@ -289,7 +303,7 @@ let changed = Author::query()
     .unwrap();
 ```
 
-Ainda não disponível: joins, projeções em tupla (`select`), `group_by`, `count(col)` e `count_distinct`, cursor por outra coluna que não o `id`, `stream` e `explain`.
+Ainda não disponível: joins (e projeções com colunas de outra tabela), `group_by`, `count(col)` e `count_distinct`, cursor por outra coluna que não o `id`, `stream` e `explain`.
 
 ### Design completo (planejado)
 

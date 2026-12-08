@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Projeções tipadas ([ADR 0090](docs/decisoes/0090-projecoes-tipadas.md)): `query.select(col)` → `Vec<T>` e `query.select((a, b))` (até 4 colunas) → `Vec<(A, B)>`, com `.all` e `.first` e os filtros, a ordem e os limites da consulta.
 - `Record::insert_all(changesets, &db)` ([ADR 0089](docs/decisoes/0089-insert-all.md)): inclusão em massa que valida todos antes (erros por posição, `"2.email"`), grava em lotes de até 1000 linhas com `RETURNING` e, com o pool, numa transação própria (tudo ou nada).
 - `Record::upsert(changeset).on_conflict(col).save(&db)` ([ADR 0088](docs/decisoes/0088-upsert.md)): inclui ou altera pela chave única num só `INSERT … ON CONFLICT … DO UPDATE`, com o changeset validado, `.update(..)` opcional, chaves compostas em tupla e `RORS-DB-030` para uso errado.
 - `QueryOf::batches(n)` ([ADR 0087](docs/decisoes/0087-lotes.md)): `while let Some(lote) = lotes.next(&db).await? { … }` percorre a consulta em lotes de até `n` linhas pelo `id`, sem `OFFSET`, com `&db` ou `&mut tx`.
