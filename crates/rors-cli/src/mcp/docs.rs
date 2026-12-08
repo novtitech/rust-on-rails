@@ -122,6 +122,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0076-enums-gravados-como-texto",
     "decisoes/0077-idioma-por-query-e-sessao",
     "decisoes/0078-check-i18n",
+    "decisoes/0079-escopos-encadeaveis",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

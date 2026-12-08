@@ -203,20 +203,27 @@ Validações que dependem do banco (`unique`, `exists`) são declaradas no chang
 
 ### Escopos
 
-Hoje (M2.3), um escopo é uma função comum que devolve `QueryOf<Self>` ou `Expr<Self>` (§4.4). A macro `#[scopes]`, que encadeia escopos como métodos, está planejada:
+Um escopo é uma função que recebe e devolve `QueryOf<Self>` (§4.4). Com `#[scopes]` no `impl` do Record ([ADR 0079](decisoes/0079-escopos-encadeaveis.md)), cada escopo vira também um método de `QueryOf<Record>`, pela trait `<Record>Scopes` gerada ao lado. O exemplo vem de `crates/rors/tests/records.rs`:
 
 ```rust
 #[scopes]
-impl Product {
-    pub fn published(q: QueryOf<Self>) -> QueryOf<Self> { q.filter(products::published.eq(true)) }
-    pub fn in_stock(q: QueryOf<Self>) -> QueryOf<Self> { q.filter(products::stock.gt(0)) }
-    pub fn search(q: QueryOf<Self>, term: &str) -> QueryOf<Self> {
-        q.filter(products::name.ilike(format!("%{term}%")))  // bind seguro, ilike traduzido por dialeto
+impl Ticket {
+    pub fn in_state(q: QueryOf<Self>, state: TicketState) -> QueryOf<Self> {
+        q.filter(tickets::state.eq(state))
+    }
+
+    pub fn never_reopened(q: QueryOf<Self>) -> QueryOf<Self> {
+        q.filter(tickets::previous.is_null())
     }
 }
 
-Product::query().published().in_stock().search("tênis").all(&db).await?;
+let found = Ticket::query().in_state(TicketState::Open).never_reopened().all(&db).await?;
 ```
+
+- Fora do módulo do Record, importe a trait (`use crate::features::support::TicketScopes;`), como qualquer trait de extensão. Ela está no mesmo módulo do `impl`, então a fatia a reexporta no `mod.rs` junto com o Record.
+- As funções continuam chamáveis como antes (`Ticket::in_state(Ticket::query(), ..)`), e as que não recebem `QueryOf<Self>` ficam como estão.
+- Uma função que recebe `QueryOf<Self>` e devolve outra coisa, ou é `async`, é erro de compilação: o escopo só monta a consulta, quem executa é `all`, `first`, `count` ou `paginate`.
+- Filtros prontos para reaproveitar em vários escopos continuam sendo funções que devolvem `Expr<Self>`.
 
 ## 4.4 Nível 2: Query Builder tipado (segurança do Diesel)
 
