@@ -1310,6 +1310,9 @@ fn api_imports_ids_of_other_slices_and_tests_the_missing_reference() {
 fn mailer_plans_the_structs_templates_and_module_in_an_existing_slice() {
     let tmp = project(Database::Sqlite);
     crate::generate::slice(tmp.path(), "accounts").unwrap();
+    // Sem `.i18n(..)`: o assunto é uma constante (ADR 0049).
+    let lib = read(tmp.path(), "src/lib.rs").replace(".i18n(rors::locales!())", "");
+    fs::write(tmp.path().join("src/lib.rs"), lib).unwrap();
     let MailerPlan { plan, warnings } =
         mailer(tmp.path(), "accounts", &args(&["boas_vindas", "pedido_enviado"])).unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -1349,6 +1352,36 @@ fn mailer_plans_the_structs_templates_and_module_in_an_existing_slice() {
         assert!(plan.content(&format!("src/features/accounts/templates/{email}.txt")).unwrap().contains("{{ name }}"));
     }
     assert!(plan.content("src/features/accounts/mod.rs").unwrap().contains("pub mod mailers;"));
+}
+
+#[test]
+fn mailer_takes_the_subject_from_i18n_when_the_app_uses_it() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "user_accounts").unwrap();
+    assert!(read(root, "src/lib.rs").contains(".i18n(rors::locales!())"));
+    let plan = mailer(root, "user_accounts", &args(&["boas_vindas"])).unwrap().plan;
+    let code = plan.content("src/features/user_accounts/mailers.rs").unwrap();
+    let key = "user-accounts-mail-boas-vindas-subject";
+    assert!(code.contains(&format!("Mail::new(to, t!(locale, \"{key}\")).with_template(self)")), "{code}");
+    assert!(code.contains("pub fn to_mail(&self, locale: &Locale, to: impl Into<String>)"), "{code}");
+    assert!(!code.contains("SUBJECT"), "{code}");
+    assert!(code.contains("assert_eq!(mail.subject(), \"Boas vindas\");"), "{code}");
+    assert!(code.contains("I18n::new(rors::locales!(), \"pt-BR\")"), "{code}");
+    let pt = plan.content("config/locales/pt-BR/mailers.ftl").unwrap();
+    assert!(pt.ends_with(&format!("\n{key} = Boas vindas\n")) && !pt.contains("Traduza"), "{pt}");
+    let en = plan.content("config/locales/en/mailers.ftl").unwrap();
+    assert!(en.contains(&format!("# Traduza: copiado do idioma padrão.\n{key} = Boas vindas\n")), "{en}");
+    plan.apply(root, false).unwrap();
+
+    // Um segundo e-mail acrescenta ao mesmo `.ftl`; a chave repetida recusa tudo.
+    let plan = mailer(root, "user_accounts", &args(&["aviso"])).unwrap().plan;
+    let pt = plan.content("config/locales/pt-BR/mailers.ftl").unwrap();
+    assert!(pt.contains(key) && pt.contains("user-accounts-mail-aviso-subject = Aviso"), "{pt}");
+    fs::write(root.join("config/locales/en/mailers.ftl"), "user-accounts-mail-outro-subject = X\n").unwrap();
+    assert!(
+        err(mailer(root, "user_accounts", &args(&["outro"]))).contains("já existe em config/locales/en/mailers.ftl")
+    );
 }
 
 #[test]

@@ -50,6 +50,7 @@ pub fn mailer(root: &Path, slice: &str, emails: &[String]) -> Result<MailerPlan>
     }
     let mut plan = Plan::default();
     let mailers = format!("{dir}/mailers.rs");
+    let locales = i18n_locales(root, &plan)?;
     let mut code = match plan.current(root, &mailers)? {
         Some(current) => add_imports(&current, &IMPORTS.map(str::to_owned)),
         None => HEADER.to_owned(),
@@ -66,7 +67,16 @@ pub fn mailer(root: &Path, slice: &str, emails: &[String]) -> Result<MailerPlan>
         if code.contains(&format!("pub struct {ty} ")) || code.contains(&format!("pub struct {ty}<")) {
             bail!("`{ty}` já existe em {mailers}; nada foi alterado");
         }
-        code = format!("{}\n{}", code.trim_end(), email_code(email, &ty)) + "\n";
+        let subject = subject(email);
+        let generated = match &locales {
+            Some(locales) => {
+                let key = subject_key(slice, email);
+                add_subject(root, &mut plan, locales, &key, &subject)?;
+                i18n_email_code(email, &ty, &key, &subject, &locales.default)
+            }
+            None => email_code(email, &ty, &subject),
+        };
+        code = format!("{}\n{}", code.trim_end(), generated) + "\n";
         plan.create(root, &format!("{dir}/templates/{email}.txt"), text_template(email, &ty))?;
         plan.create(root, &format!("{dir}/templates/{email}.html"), html_template(email))?;
     }
@@ -90,10 +100,127 @@ pub fn mailer(root: &Path, slice: &str, emails: &[String]) -> Result<MailerPlan>
     Ok(MailerPlan { plan, warnings })
 }
 
-fn email_code(email: &str, ty: &str) -> String {
+/// O assunto inicial: o nome do e-mail como frase (`boas_vindas` vira `Boas vindas`).
+fn subject(email: &str) -> String {
     let subject = email.to_title_case();
-    let subject =
-        subject.get(..1).unwrap_or_default().to_owned() + &subject.get(1..).unwrap_or_default().to_lowercase();
+    subject.get(..1).unwrap_or_default().to_owned() + &subject.get(1..).unwrap_or_default().to_lowercase()
+}
+
+/// Os idiomas de `config/locales/`, se o projeto usa I18n (`.i18n(` no `src/lib.rs`), e qual
+/// deles é o padrão: `pt-BR` se existir (o padrão de `i18n.default_locale`), senão o primeiro.
+#[derive(Debug)]
+struct Locales {
+    all: Vec<String>,
+    default: String,
+}
+
+fn i18n_locales(root: &Path, plan: &Plan) -> Result<Option<Locales>> {
+    let lib = plan.current(root, "src/lib.rs")?.unwrap_or_default();
+    if !lib.contains(".i18n(") {
+        return Ok(None);
+    }
+    let Ok(entries) = std::fs::read_dir(root.join("config/locales")) else { return Ok(None) };
+    let mut all: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .collect();
+    all.sort();
+    let Some(first) = all.first().cloned() else { return Ok(None) };
+    let default = if all.iter().any(|l| l == "pt-BR") { "pt-BR".to_owned() } else { first };
+    Ok(Some(Locales { all, default }))
+}
+
+/// A chave do assunto no Fluent: `<fatia>-mail-<email>-subject`, com `-` no lugar de `_`.
+fn subject_key(slice: &str, email: &str) -> String {
+    format!("{}-mail-{}-subject", slice.replace('_', "-"), email.replace('_', "-"))
+}
+
+/// Acrescenta `key = subject` em `config/locales/<idioma>/mailers.ftl` de cada idioma; nos que
+/// não são o padrão, com um comentário pedindo a tradução. Uma chave que já existe recusa tudo.
+fn add_subject(root: &Path, plan: &mut Plan, locales: &Locales, key: &str, subject: &str) -> Result<()> {
+    for locale in &locales.all {
+        let path = format!("config/locales/{locale}/mailers.ftl");
+        let current = plan
+            .current(root, &path)?
+            .unwrap_or_else(|| "# Assuntos dos e-mails (gerados por `rors generate mailer`).\n".to_owned());
+        if current.lines().any(|l| l.split('=').next().is_some_and(|k| k.trim() == key)) {
+            bail!("a chave `{key}` já existe em {path}; nada foi alterado");
+        }
+        let note = if *locale == locales.default {
+            String::new()
+        } else {
+            "# Traduza: copiado do idioma padrão.\n".to_owned()
+        };
+        plan.put(root, &path, format!("{}\n{note}{key} = {subject}\n", current.trim_end()));
+    }
+    Ok(())
+}
+
+/// O e-mail com o assunto pelo I18n: `to_mail` recebe o `Locale` (ADR 0146).
+fn i18n_email_code(email: &str, ty: &str, key: &str, subject: &str, default: &str) -> String {
+    format!(
+        r#"
+/// E-mail `{email}`: texto em `templates/{email}.txt` e HTML em `templates/{email}.html`; o assunto
+/// é `{key}`, em `config/locales/<idioma>/mailers.ftl`.
+///
+/// ```ignore
+/// let locale = ctx.i18n().locale(&user.locale);
+/// {ty} {{ name: user.name.clone() }}.to_mail(&locale, &user.email)?.deliver_later(&mut tx).await?;
+/// ```
+#[derive(Debug, MailTemplate)]
+#[mail(text = "templates/{email}.txt", html = "templates/{email}.html")]
+pub struct {ty} {{
+    /// Troque pelos dados do e-mail: cada campo vira uma variável dos templates.
+    pub name: String,
+}}
+
+impl {ty} {{
+    /// O e-mail para `to`, com o assunto no idioma `locale` e o texto e o HTML renderizados.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-MAIL-005` se um template não renderizar.
+    pub fn to_mail(&self, locale: &Locale, to: impl Into<String>) -> Result<Mail, MailError> {{
+        Mail::new(to, t!(locale, "{key}")).with_template(self)
+    }}
+}}
+
+/// Preview de `{email}` no painel (`/_rors/mail`), com dados fictícios e o idioma `{default}`: nada é
+/// enviado.
+///
+/// # Errors
+///
+/// `RORS-MAIL-005` se um template não renderizar ou os idiomas não carregarem.
+#[rors::mailer::mail_preview]
+pub fn preview_{email}() -> Result<Mail, MailError> {{
+    let i18n = rors::i18n::I18n::new(rors::locales!(), "{default}").map_err(|e| MailError::Render(e.to_string()))?;
+    {ty} {{ name: "Ana".to_owned() }}.to_mail(&std::sync::Arc::new(i18n).locale("{default}"), "ana@example.com")
+}}
+
+#[cfg(test)]
+mod {email}_tests {{
+    use super::*;
+
+    #[test]
+    fn {email}_renders_the_translated_subject_text_and_escaped_html() {{
+        let i18n = std::sync::Arc::new(rors::i18n::I18n::new(rors::locales!(), "{default}").expect("idiomas"));
+        let mail = {ty} {{ name: "Ana <b>".to_owned() }}
+            .to_mail(&i18n.locale("{default}"), "ana@exemplo.com")
+            .expect("renderiza");
+        assert_eq!(mail.subject(), "{subject}");
+        assert!(mail.text().contains("Ana <b>"), "{{}}", mail.text());
+        let html = mail.html().expect("o template de HTML");
+        assert!(html.contains("Ana &#60;b&#62;"), "o HTML escapa os valores: {{html}}");
+        mail.validate().expect("e-mail válido");
+    }}
+}}
+"#
+    )
+}
+
+fn email_code(email: &str, ty: &str, subject: &str) -> String {
     format!(
         r#"
 /// E-mail `{email}`: texto em `templates/{email}.txt` e HTML em `templates/{email}.html`.
