@@ -160,6 +160,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0114-rors-server-no-worker",
     "decisoes/0115-join-load-has-one",
     "decisoes/0116-join-load-com-with",
+    "decisoes/0117-permissions-policy",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

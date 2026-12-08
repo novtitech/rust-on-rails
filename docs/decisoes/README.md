@@ -119,4 +119,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0114](0114-rors-server-no-worker.md) | `rors server --no-worker` desliga o worker embutido pela variável `RORS__JOBS__WORKER_IN_SERVER` | Proposta |
 | [0115](0115-join-load-has-one.md) | `join_load` para `has_one`, por subconsulta correlacionada no `ON`, e `JoinQuery<R, A>` com a trait `JoinLoad` | Proposta |
 | [0116](0116-join-load-com-with.md) | `JoinQuery::with`: o join e depois as associações do `with` para os mesmos Records, em `With<R, (alvo, carregado)>` | Proposta |
+| [0117](0117-permissions-policy.md) | `Permissions-Policy` em toda resposta, negando hardware e pagamento por padrão; `security.headers.permissions_policy` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
