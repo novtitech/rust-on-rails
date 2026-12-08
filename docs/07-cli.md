@@ -299,7 +299,9 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 > - se não compilar, a versão anterior continua no ar;
 > - se a aplicação parar sozinha, as conexões recebem `503` até o próximo salvamento.
 >
-> A aplicação mostra a própria porta interna no log (`▸ app http://127.0.0.1:<porta>`). Use a porta do `rors server`. Ela vê `127.0.0.1` como IP de todo cliente. `--no-watch` só roda `cargo run -- serve`. Hot-patch, Vite, worker separado e as outras opções acima são planejados.
+> A aplicação mostra a própria porta interna no log (`▸ app http://127.0.0.1:<porta>`). Use a porta do `rors server`. Ela vê `127.0.0.1` como IP de todo cliente. `--no-watch` só roda `cargo run -- serve`. Hot-patch, Vite e as outras opções acima são planejados.
+>
+> **Estado ([ADR 0114](decisoes/0114-rors-server-no-worker.md)):** o worker de jobs roda no processo da aplicação quando `jobs.worker_in_server = true`, que o `rors g job` grava no `config/development.toml`. `rors server --no-worker` o desliga nesta execução, também com `--no-watch`: a aplicação recebe `RORS__JOBS__WORKER_IN_SERVER=false`, que vence a configuração. Os jobs ficam na fila para um `<app> worker` à parte.
 >
 > Saída de uma sessão (salvar, um erro de compilação, a correção):
 >
@@ -862,7 +864,7 @@ $ ./hello jobs retry 2
 ✔ job #2 de volta à fila
 ```
 
-O `rors server` com worker embutido e o `--no-worker` são planejados. O painel em `/_rors` existe ([docs/10 §10.10](10-observabilidade.md#1010-painel-de-desenvolvimento-_rors)), com as consultas e o N+1 de cada requisição e os e-mails capturados em `/_rors/mail`, sem os eventos.
+O `rors server` roda o worker embutido com `jobs.worker_in_server` e o desliga com `--no-worker` ([ADR 0114](decisoes/0114-rors-server-no-worker.md)). O painel em `/_rors` existe ([docs/10 §10.10](10-observabilidade.md#1010-painel-de-desenvolvimento-_rors)), com as consultas e o N+1 de cada requisição e os e-mails capturados em `/_rors/mail`, sem os eventos.
 
 ### `rors generate dockerfile`
 
