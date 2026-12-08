@@ -1416,6 +1416,10 @@ fn with_accounts_the_scaffold_and_the_api_require_a_login_and_pass_the_user_to_t
     assert!(actions.contains("use crate::features::accounts::current_user;"), "{actions}");
     let guard = "let user = current_user(&ctx, &session).await?;\n    authorize!(manage_product(&ctx, &user))?;";
     assert_eq!(actions.matches(guard).count(), 3, "as três escritas exigem login:\n{actions}");
+    // ADR 0070: o corpo só é lido depois do `authorize!` (403 antes de 422).
+    let parse_after_guard = format!("{guard}\n    let form = body.parse()?;");
+    assert_eq!(actions.matches(&parse_after_guard).count(), 2, "{actions}");
+    assert!(actions.contains("body: Body<ProductForm>") && !actions.contains("Json(form)"), "{actions}");
     let test = read(root, "tests/products.rs");
     assert!(test.contains("async fn signed_in(app: &TestApp) -> TestClient<'_> {"), "{test}");
     assert!(test.contains("async fn writing_products_needs_a_login()"), "{test}");
@@ -1425,6 +1429,11 @@ fn with_accounts_the_scaffold_and_the_api_require_a_login_and_pass_the_user_to_t
     let v1 = read(root, "src/features/products/api/v1/products.rs");
     assert!(v1.contains("use crate::features::accounts::current_user;"), "{v1}");
     assert_eq!(v1.matches("authorize!(manage_product(&ctx, &user))?;").count(), 3, "{v1}");
+    assert_eq!(
+        v1.matches("authorize!(manage_product(&ctx, &user))?;\n    let form = body.parse()?;").count(),
+        2,
+        "{v1}"
+    );
     let test = read(root, "tests/api_v1_products.rs");
     assert!(test.contains("async fn writing_products_through_the_v1_api_needs_a_login()"), "{test}");
 }

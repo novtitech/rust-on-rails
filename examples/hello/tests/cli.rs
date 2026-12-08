@@ -225,9 +225,9 @@ fn check_authz_lists_command_actions_without_authorization() {
     let mut names: Vec<&str> =
         report["unchecked"].as_array().expect("lista").iter().filter_map(|r| r["name"].as_str()).collect();
     names.sort_unstable();
-    // O exemplo deixa de propósito o CRUD sem login; `products.delete` usa `authorize!`.
+    // O exemplo deixa de propósito o CRUD sem login; `products.delete` e `products.restock` usam `authorize!`.
     assert_eq!(names, ["categories.create", "categories.delete", "categories.update", "products.create"]);
-    assert_eq!(report["authorized"], 1);
+    assert_eq!(report["authorized"], 2);
     let skipped = report["skipped"].as_array().expect("lista");
     let contact = skipped.iter().find(|r| r["name"] == "contact.create").expect("contato");
     assert_eq!(contact["reason"], "formulário de contato");

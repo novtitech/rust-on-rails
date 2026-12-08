@@ -93,3 +93,48 @@ async fn routes_record_how_each_action_is_authorized() {
     assert_eq!(contact.skip_authz, Some("formulário de contato"));
     assert_eq!(authz("products.create"), "unchecked");
 }
+
+/// Lacuna 4 do ADR 0066 (ADR 0070): com `Body`, a autorização vem antes da leitura do corpo.
+#[tokio::test]
+async fn with_body_the_policy_runs_before_the_body_is_read() {
+    let app = TestApp::new(hello::app());
+    let p = product(&app).await;
+    let uri = format!("/products/{}/stock", p.id);
+
+    let anonymous = app.client();
+    let res = anonymous.patch_json(&uri, &json!({})).await.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-401"));
+
+    let ana = app.client();
+    ana.post_json("/conta/login", &json!({ "user": "ana" })).await.assert_status(StatusCode::NO_CONTENT);
+    for body in [json!({}), json!({ "stock": "muitos" }), json!({ "outro": 1 })] {
+        let res = ana.patch_json(&uri, &body).await.assert_status(StatusCode::FORBIDDEN);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-021"));
+        assert!(!res.text().contains("stock"), "o 403 não revela o formato do corpo: {}", res.text());
+    }
+
+    let admin = app.client();
+    admin.post_json("/conta/login", &json!({ "user": "admin" })).await.assert_status(StatusCode::NO_CONTENT);
+    let res = admin.patch_json(&uri, &json!({})).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-422"));
+    let res = admin.patch_json(&uri, &json!({ "stock": -1 })).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.text().contains("não pode ser negativo"), "{}", res.text());
+    let updated: Product = admin.patch_json(&uri, &json!({ "stock": 7 })).await.assert_status(StatusCode::OK).json();
+    assert_eq!(updated.stock, 7);
+}
+
+#[tokio::test]
+async fn body_rejects_a_non_json_content_type_before_the_action() {
+    let app = TestApp::new(hello::app());
+    let p = product(&app).await;
+    let admin = app.client();
+    admin.post_json("/conta/login", &json!({ "user": "admin" })).await.assert_status(StatusCode::NO_CONTENT);
+    let req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/products/{}/stock", p.id))
+        .header(header::CONTENT_TYPE, "text/plain")
+        .body(Body::from("stock=7"))
+        .expect("requisição");
+    let res = admin.request(req).await.assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-415"));
+}

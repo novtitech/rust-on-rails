@@ -132,12 +132,13 @@ pub async fn update_cart_item(
     ctx: Ctx,
     session: Session,
     Path(id): Path<CartItemId>,
-    Json(body): Json<ChangeQuantity>,
+    body: Body<ChangeQuantity>,
 ) -> Result<Json<CartItem>> {
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
     let mut item = CartItem::find(id, &db).await?;
     authorize!(manage_item(&user, &item))?;
+    let body = body.parse()?;
     let form = CartItemForm { user_id: item.user_id, product_id: item.product_id, quantity: body.quantity };
     item.update(form, &db).await?;
     Ok(Json(item))

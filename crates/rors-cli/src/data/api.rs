@@ -292,9 +292,10 @@ pub async fn show_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Resul
 #[action(POST "/api/{version}/{path}", name = "api.{version}.{table}.create")]
 pub async fn create_{var}_{version}(
     ctx: Ctx,
-    {session}Json(form): Json<{record}Form>,
+    {session}body: Body<{record}Form>,
 ) -> Result<(StatusCode, Json<{resource}>)> {{
     {guard}
+    let form = body.parse()?;
     let {var} = {record}::create(form, &ctx.db()).await?;
     Ok((StatusCode::CREATED, Json({var}.into())))
 }}
@@ -303,9 +304,10 @@ pub async fn create_{var}_{version}(
 pub async fn update_{var}_{version}(
     ctx: Ctx,
     {session}Path(id): Path<{record}Id>,
-    Json(form): Json<{record}Form>,
+    body: Body<{record}Form>,
 ) -> Result<Json<{resource}>> {{
     {guard}
+    let form = body.parse()?;
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
     {var}.update(form, &db).await?;

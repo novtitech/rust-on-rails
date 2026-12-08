@@ -9,6 +9,11 @@ pub fn delete(subject: &str) -> Decision {
     Decision::from(subject == "admin").with_reason("only_admin_deletes_products")
 }
 
+/// Só a conta `admin` muda o estoque.
+pub fn restock(subject: &str) -> Decision {
+    Decision::from(subject == "admin").with_reason("only_admin_restocks")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

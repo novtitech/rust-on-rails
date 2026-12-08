@@ -155,6 +155,10 @@ async fn the_cart_refuses_bad_quantities_and_foreign_owners() {
     assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"), "incluir não tira unidades");
     let res = bia.patch_json(&format!("/cart/items/{item}"), &json!({ "quantity": 3 })).await;
     assert_eq!(res.status, StatusCode::FORBIDDEN, "{}", res.text());
+    // Lacuna 4 do ADR 0066: com corpo inválido, quem não é dono recebe 403, não 422 com os campos.
+    let res = bia.patch_json(&format!("/cart/items/{item}"), &json!({})).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN, "{}", res.text());
+    assert!(!res.text().contains("quantity"), "{}", res.text());
     bia.delete(&format!("/cart/items/{item}")).await.assert_status(StatusCode::FORBIDDEN);
     ana.delete(&format!("/cart/items/{item}")).await.assert_status(StatusCode::NO_CONTENT);
 }

@@ -56,10 +56,11 @@ pub async fn new_category() -> Page {
 pub async fn create_category(
     ctx: Ctx,
     session: Session,
-    Json(form): Json<CategoryForm>,
+    body: Body<CategoryForm>,
 ) -> Result<(StatusCode, Json<Category>)> {
     let user = current_user(&ctx, &session).await?;
     authorize!(manage_category(&user))?;
+    let form = body.parse()?;
     let category = Category::create(form, &ctx.db()).await?;
     Ok((StatusCode::CREATED, Json(category)))
 }
@@ -83,10 +84,11 @@ pub async fn update_category(
     ctx: Ctx,
     session: Session,
     Path(id): Path<CategoryId>,
-    Json(form): Json<CategoryForm>,
+    body: Body<CategoryForm>,
 ) -> Result<Json<Category>> {
     let user = current_user(&ctx, &session).await?;
     authorize!(manage_category(&user))?;
+    let form = body.parse()?;
     let db = ctx.db();
     let mut category = Category::find(id, &db).await?;
     category.update(form, &db).await?;
@@ -146,10 +148,11 @@ pub async fn new_product() -> Page {
 pub async fn create_product(
     ctx: Ctx,
     session: Session,
-    Json(form): Json<ProductForm>,
+    body: Body<ProductForm>,
 ) -> Result<(StatusCode, Json<Product>)> {
     let user = current_user(&ctx, &session).await?;
     authorize!(manage_product(&user))?;
+    let form = body.parse()?;
     let product = Product::create(form, &ctx.db()).await?;
     Ok((StatusCode::CREATED, Json(product)))
 }
@@ -173,10 +176,11 @@ pub async fn update_product(
     ctx: Ctx,
     session: Session,
     Path(id): Path<ProductId>,
-    Json(form): Json<ProductForm>,
+    body: Body<ProductForm>,
 ) -> Result<Json<Product>> {
     let user = current_user(&ctx, &session).await?;
     authorize!(manage_product(&user))?;
+    let form = body.parse()?;
     let db = ctx.db();
     let mut product = Product::find(id, &db).await?;
     product.update(form, &db).await?;

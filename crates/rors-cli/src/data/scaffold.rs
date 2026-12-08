@@ -350,8 +350,9 @@ pub async fn {new_fn}() -> Page {{
 }}
 
 #[action(POST "/{path}", name = "{table}.create")]
-pub async fn {create}(ctx: Ctx, {session}Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{
+pub async fn {create}(ctx: Ctx, {session}body: Body<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{
     {guard}
+    let form = body.parse()?;
     let {var} = {record}::create(form, &ctx.db()).await?;
     Ok((StatusCode::CREATED, Json({var})))
 }}
@@ -374,9 +375,10 @@ pub async fn {edit}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Page> {{
 pub async fn {update}(
     ctx: Ctx,
     {session}Path(id): Path<{record}Id>,
-    Json(form): Json<{record}Form>,
+    body: Body<{record}Form>,
 ) -> Result<Json<{record}>> {{
     {guard}
+    let form = body.parse()?;
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
     {var}.update(form, &db).await?;
