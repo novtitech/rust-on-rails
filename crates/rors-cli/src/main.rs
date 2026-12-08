@@ -20,6 +20,7 @@ mod memory_compact;
 mod onprem;
 mod process;
 mod protected;
+mod quality;
 mod release;
 mod report;
 mod skills;

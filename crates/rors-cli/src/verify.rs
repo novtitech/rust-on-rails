@@ -209,6 +209,16 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
         steps.push(step);
     }
 
+    // Testes junto das mudanças em comandos, policies e domínio (ADR 0135): só aviso.
+    if root.join("src/features").is_dir() {
+        let base = impact.map(str::to_owned).or_else(|| std::env::var("RORS_VERIFY_BASE").ok());
+        let step = quality_step(root, base.as_deref().unwrap_or("HEAD"));
+        if !json {
+            print_step(&step);
+        }
+        steps.push(step);
+    }
+
     // `AGENTS.md` das fatias em dia com o `slice.toml` (ADR 0126): deriva é aviso.
     if root.join("src/features").is_dir() {
         let step = context_step(root);
@@ -484,6 +494,74 @@ fn protected_step(root: &Path, config: &crate::protected::Config, base: &str, wa
     Step { name: "protected", status, seconds: rounded(start), reason, output }
 }
 
+/// Etapa `quality`: fatias cuja ação de comando, policy ou domínio mudou desde `base` sem teste
+/// dela no diff (aviso `RORS-AI-020`, ADR 0135). Nunca falha: a regra é uma heurística.
+fn quality_step(root: &Path, base: &str) -> Step {
+    let start = Instant::now();
+    let mut warnings = Vec::new();
+    let kinds = crate::quality::kinds(root, &mut warnings);
+    if kinds.is_empty() {
+        let mut reason = vec!["`ai.quality.require_tests_for = []` no rors.toml".to_owned()];
+        reason.extend(warnings);
+        return Step {
+            name: "quality",
+            status: "skipped",
+            seconds: rounded(start),
+            reason: Some(reason.join("; ")),
+            output: None,
+        };
+    }
+    // Repositório recém-criado (o `rors new` faz `git init` sem commit): não há base ainda.
+    if crate::impact::git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_err() && base == "HEAD" {
+        let reason = "o repositório ainda não tem commits; a comparação começa depois do primeiro".to_owned();
+        return Step {
+            name: "quality",
+            status: "skipped",
+            seconds: rounded(start),
+            reason: Some(reason),
+            output: None,
+        };
+    }
+    let untested = match crate::quality::untested(root, &kinds, base) {
+        Ok(found) => found,
+        Err(e) => {
+            let reason = format!("não foi possível comparar com `{base}` ({e:#}); o projeto está num repositório Git?");
+            return Step {
+                name: "quality",
+                status: "skipped",
+                seconds: rounded(start),
+                reason: Some(reason),
+                output: None,
+            };
+        }
+    };
+    let mut reasons = Vec::new();
+    if let Some(first) = untested.first() {
+        let kinds: Vec<&str> = first.kinds.iter().map(|k| k.as_str()).collect();
+        reasons.push(format!(
+            "[RORS-AI-020] {} fatia(s) com mudança em {} sem teste no diff desde `{base}` (primeira: {}); \
+             acrescente um teste da fatia ou ajuste `[ai.quality] require_tests_for` no rors.toml",
+            untested.len(),
+            kinds.join(", "),
+            first.slice
+        ));
+    }
+    reasons.extend(warnings);
+    let output = (!untested.is_empty()).then(|| {
+        untested
+            .iter()
+            .map(|u| {
+                let kinds: Vec<&str> = u.kinds.iter().map(|k| k.as_str()).collect();
+                format!("{} ({}): {}", u.slice, kinds.join(", "), u.files.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let status = if reasons.is_empty() { "passed" } else { "warning" };
+    let reason = (!reasons.is_empty()).then(|| reasons.join("; "));
+    Step { name: "quality", status, seconds: rounded(start), reason, output }
+}
+
 /// Etapa `context`: `AGENTS.md` de fatia ausente, desatualizado em relação ao `slice.toml`
 /// ou sem os marcadores do bloco gerado (aviso `RORS-AI-010`). Nunca falha.
 fn context_step(root: &Path) -> Step {
@@ -738,6 +816,46 @@ fn typecheck(web: &Path, ci: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_step_warns_about_untested_policy_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("src/features/orders/policies.rs", "pub fn manage() -> bool { true }\n");
+        let step = quality_step(root, "HEAD");
+        assert_eq!(step.status, "skipped", "sem git: {:?}", step.reason);
+
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .current_dir(root)
+                .args(["-c", "user.name=Teste", "-c", "user.email=teste@exemplo.invalid", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let step = quality_step(root, "HEAD");
+        assert_eq!(step.status, "skipped");
+        assert!(step.reason.as_deref().is_some_and(|r| r.contains("ainda não tem commits")), "{step:?}");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        assert_eq!(quality_step(root, "HEAD").status, "passed");
+
+        write("src/features/orders/policies.rs", "pub fn manage() -> bool { false }\n");
+        let step = quality_step(root, "HEAD");
+        assert_eq!(step.status, "warning");
+        assert!(step.reason.as_deref().is_some_and(|r| r.contains("RORS-AI-020") && r.contains("orders")), "{step:?}");
+
+        write("rors.toml", "[ai.quality]\nrequire_tests_for = []\n");
+        assert_eq!(quality_step(root, "HEAD").status, "skipped");
+    }
 
     #[test]
     fn memory_step_skips_staleness_when_stale_check_is_false() {

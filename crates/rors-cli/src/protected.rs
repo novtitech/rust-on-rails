@@ -96,7 +96,7 @@ pub(crate) struct Finding {
 }
 
 /// Linhas acrescentadas em `path` desde `base` (ou o arquivo todo, se ainda fora do Git).
-fn added_lines(root: &Path, base: &str, path: &str, untracked: bool) -> Result<Vec<String>> {
+pub(crate) fn added_lines(root: &Path, base: &str, path: &str, untracked: bool) -> Result<Vec<String>> {
     if untracked {
         let full = crate::mcp::confined(root, path)?;
         let meta = std::fs::metadata(&full)?;

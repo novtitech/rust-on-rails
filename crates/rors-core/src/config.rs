@@ -1846,6 +1846,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "ai.quality.require_tests_for",
+        description: "Tipos de mudança que pedem teste da fatia no mesmo diff, conferidos na etapa `quality` do `rors verify` desde a base (`--impact`, `RORS_VERIFY_BASE` ou `HEAD`): `command` (arquivo com action que não é `GET`), `policy` (`policies.rs`, `policy.rs`) e `domain` (`domain.rs`, `domain/`). Sem teste, aviso `RORS-AI-020`; nunca falha. `[]` desliga; item desconhecido é ignorado com aviso `RORS-AI-003`. Lida só do `rors.toml`. Padrão `[\"command\", \"policy\", \"domain\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "ai.memory.dirs",
         description: "Pastas lidas pela busca de memórias (`memory_search` e `rors ai context`). A pasta `.rors/ai/memory` é lida sempre; as demais trazem ADRs (`.md`, fora o `README.md`) como resultados do tipo `decision`, que também só entram por padrão depois de revisados. `[\".rors/ai/memory\"]` desliga os ADRs. Caminhos relativos à raiz, sem `..`, `\\` nem glob, até 8; entrada inválida é ignorada com aviso `RORS-AI-003`. Lida só do `rors.toml`. Padrão `[\".rors/ai/memory\", \"docs/decisions\"]`.",
         kind: "array de string",

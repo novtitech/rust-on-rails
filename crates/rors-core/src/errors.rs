@@ -67,6 +67,8 @@ catalog! {
         "Separe os caminhos em funções com nome próprio (validação, cada caso do `match`) ou ajuste `max_complexity` no `rors.toml` (0 desliga). É aviso do `rors verify`, não falha.";
     "RORS-AI-019", "docs/14-ia-nativa.md", "O `generate` do `rors mcp` com `apply: true` gravaria em zona protegida (`[ai.protected]` no `rors.toml`: um caminho de `paths`, o próprio `rors.toml` ou uma linha nova com um trecho de `patterns`).",
         "Use o `generate` sem `apply` para mostrar a simulação e deixe uma pessoa rodar o gerador (`rors g …`) e aprovar a mudança no commit (`Approved-By:`). Nada foi gravado.";
+    "RORS-AI-020", "docs/14-ia-nativa.md", "Uma fatia mudou uma ação de comando (action que não é `GET`), uma policy ou o domínio sem nenhum teste dela no diff (`[ai.quality] require_tests_for`).",
+        "Acrescente um teste da fatia no mesmo diff (`tests/<fatia>.rs`, um teste que use a fatia ou uma rota dela, ou `#[test]` no código da fatia), ou ajuste `require_tests_for` no `rors.toml` (`[]` desliga). É aviso do `rors verify`, não falha.";
     "RORS-ARCH-001", "docs/02-analise-arquitetural.md", "Uma fatia usa algo de outra fora da API pública: um submódulo (`catalog::records::Product`) ou um nome fora de `public` no `slice.toml` da outra.",
         "Reexporte o item no `mod.rs` da outra fatia (`pub use records::Product;`) e use `crate::features::<fatia>::<Item>`; com `slice.toml`, acrescente o nome a `public`.";
     "RORS-ARCH-002", "docs/02-analise-arquitetural.md", "A fatia tem `slice.toml` e usa outra que não está em `depends_on`.",
