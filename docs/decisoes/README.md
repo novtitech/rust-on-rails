@@ -117,4 +117,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0112](0112-contadores-de-jobs.md) | `rors_jobs_enqueued_total`, `rors_jobs_failed_total` e `rors_jobs_duration_seconds` no `/metrics`, por fila e job, contados no processo | Proposta |
 | [0113](0113-isencao-de-csrf-com-sessao.md) | `RORS-SEC-001`: o boot recusa uma isenção de CSRF que cobre action que muda estado e recebe a sessão | Proposta |
 | [0114](0114-rors-server-no-worker.md) | `rors server --no-worker` desliga o worker embutido pela variável `RORS__JOBS__WORKER_IN_SERVER` | Proposta |
+| [0115](0115-join-load-has-one.md) | `join_load` para `has_one`, por subconsulta correlacionada no `ON`, e `JoinQuery<R, A>` com a trait `JoinLoad` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
