@@ -70,7 +70,7 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 | Rich text | `SafeHtml::sanitize(input)` com `ammonia` (allowlist de tags e atributos) |
 | Props do Bridge | O JSON embutido no HTML é escapado contra `</script>`, `<!--` e U+2028 |
 | CSP | **CSP estrita com nonce** + `strict-dynamic`, sem `unsafe-inline`. Violações são reportadas em `/_rors/csp-report` (métricas e alerta) |
-| Trusted Types | `require-trusted-types-for 'script'` opcional (`security.trusted_types = true`) |
+| Trusted Types | `require-trusted-types-for 'script'` opcional (`security.headers.trusted_types = true`) |
 | Uploads | `Content-Type` verificado por magic bytes. SVG servido com `Content-Disposition: attachment` ou sanitizado. Downloads de domínio separado opcional |
 
 > **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** toda resposta, inclusive as de erro, recebe estes cabeçalhos:
@@ -78,9 +78,11 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 > - `X-Content-Type-Options: nosniff`, `Referrer-Policy` e `Cross-Origin-Opener-Policy: same-origin`;
 > - HSTS, fora de `development` e `test`.
 >
-> A política é configurável em `security.headers.csp`. Desligar os cabeçalhos ou a CSP fora de `development` e `test` exige um motivo em `[security.allow_insecure]`, num arquivo versionado (`RORS-SEC-003`). O relatório em `/_rors/csp-report`, Trusted Types e COEP são planejados.
+> A política é configurável em `security.headers.csp`. Desligar os cabeçalhos ou a CSP fora de `development` e `test` exige um motivo em `[security.allow_insecure]`, num arquivo versionado (`RORS-SEC-003`). O relatório em `/_rors/csp-report` e o COEP são planejados.
 >
 > **Estado ([ADR 0117](decisoes/0117-permissions-policy.md)):** toda resposta também recebe `Permissions-Policy`, que por padrão nega `accelerometer`, `camera`, `geolocation`, `gyroscope`, `magnetometer`, `microphone`, `payment` e `usb`: uma página injetada não consegue pedir esses recursos ao navegador. Para usar um, troque o valor em `security.headers.permissions_policy` (ex.: `geolocation=(self)`); vazio desliga o cabeçalho. Um valor inválido impede o boot com `RORS-SEC-004`, em qualquer ambiente.
+>
+> **Estado ([ADR 0118](decisoes/0118-trusted-types.md)):** `security.headers.trusted_types = true` acrescenta `require-trusted-types-for 'script'` à CSP. O navegador passa a recusar texto em `innerHTML`, `eval` e afins que não venha de uma política de Trusted Types. É desligado por padrão: bibliotecas do frontend que escrevem HTML direto param de funcionar, então confira antes de ligar. Ligado sem CSP, o boot falha com `RORS-SEC-004`.
 
 ## 9.5 SQL Injection
 

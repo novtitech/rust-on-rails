@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `security.headers.trusted_types` ([ADR 0118](docs/decisoes/0118-trusted-types.md)): acrescenta `require-trusted-types-for 'script'` à CSP; desligado por padrão.
 - `Permissions-Policy` em toda resposta ([ADR 0117](docs/decisoes/0117-permissions-policy.md)), negando câmera, microfone, localização, sensores, pagamento e USB por padrão; configurável em `security.headers.permissions_policy`. **Incompatível** para quem usa esses recursos: libere-os na chave (ex.: `geolocation=(self)`).
 - `join_load(..).with(..)` ([ADR 0116](docs/decisoes/0116-join-load-com-with.md)): o join e as associações do `with` para os mesmos Records, com `loaded()` em `(alvo do join, carregado)`.
 - `join_load` para `has_one` ([ADR 0115](docs/decisoes/0115-join-load-has-one.md)): `Author::query().join_load(authors::latest_post)` traz a primeira linha associada, na ordem e no escopo da associação, no mesmo `SELECT`. O `JoinQuery` passa a ser `JoinQuery<R, A>`, com a trait `JoinLoad`.
