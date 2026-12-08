@@ -60,3 +60,22 @@ pub async fn revoke(session: Session) -> Result<Json<Value>> {
     let removed = session.revoke_subject(&subject).await?;
     Ok(Json(json!({ "revoked": removed })))
 }
+
+/// Como quem chama se identificou: por token de API (`Authorization: Bearer`, ADR 0073), pela
+/// sessão ou de nenhum jeito. O token nunca volta na resposta: uma aplicação procura o hash dele
+/// no banco (`rors::auth::OneTimeToken::hash_of`).
+#[action(GET "/conta/acesso", name = "account.access")]
+pub async fn access(session: Session, token: Option<BearerToken>) -> Json<Value> {
+    let via = match (&token, session.subject()) {
+        (Some(_), _) => Some("token"),
+        (None, Some(_)) => Some("session"),
+        (None, None) => None,
+    };
+    Json(json!({ "via": via }))
+}
+
+/// Só com token: sem `Authorization: Bearer`, `401` com `WWW-Authenticate: Bearer`.
+#[action(GET "/conta/token", name = "account.token")]
+pub async fn token(token: BearerToken) -> Json<Value> {
+    Json(json!({ "bytes": token.as_str().len() }))
+}

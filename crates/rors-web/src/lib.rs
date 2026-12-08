@@ -30,7 +30,7 @@ pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
 pub use bridge::Page;
 pub use contracts::TypeScriptFile;
 pub use error::{AppError, FieldErrors, Problem, Result, Validation};
-pub use extract::{Body, Json, Path, Query, RequestId};
+pub use extract::{BearerToken, Body, Json, MAX_BEARER_TOKEN_BYTES, Path, Query, RequestId};
 pub use security::CspNonce;
 pub use seeds::SeedError;
 pub use session::{MemoryStore, Session, SessionData, SessionStore, SessionStoreError, StoreFuture};
