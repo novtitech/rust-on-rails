@@ -102,4 +102,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0097](0097-for-update.md) | `for_update` e `skip_locked`: travar as linhas lidas, só dentro de transação (`RORS-DB-032`) | Proposta |
 | [0098](0098-exists-por-has-e-in-query.md) | `EXISTS` correlacionado pelo `has` e pelo `in_query`, sem `exists(..)` à parte | Proposta |
 | [0099](0099-preload-aninhado.md) | `.with(a.then(b))`: carregamento antecipado aninhado, uma consulta por nível | Proposta |
+| [0100](0100-limit-per.md) | `.with(assoc.limit_per(n))`: no máximo N linhas por Record, com `ROW_NUMBER()`; `has_one` traz só uma | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

@@ -143,6 +143,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0097-for-update",
     "decisoes/0098-exists-por-has-e-in-query",
     "decisoes/0099-preload-aninhado",
+    "decisoes/0100-limit-per",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
