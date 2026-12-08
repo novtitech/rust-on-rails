@@ -847,6 +847,8 @@ $ rors check i18n
 
 Com erro, sai com código 1; só com avisos, com 0. O `--json` traz `status` (`ok`, `warning` ou `error`), `locales`, `keys`, `errors`, `missing` (com `key` e `missing_in`) e `unused`.
 
+O `rors verify` roda a mesma conferência na etapa `i18n`, quando existe `config/locales`. `RORS-I18N-002` e `RORS-I18N-006` são aviso localmente e falha no CI (`CI` definida), como na etapa `authz`; `RORS-I18N-007` é sempre aviso. `[verify] skip = ["i18n"]` desliga a etapa.
+
 ### `rors db data`
 
 Disponível desde o [ADR 0103](decisoes/0103-migrations-de-dados.md). `rors db data [--json] [--env <ambiente>]` (ou `<app> db data`) roda até o fim as migrations de dados pendentes, declaradas com `#[data_migration]`, um lote por transação; `rors db data status` só mostra onde cada uma parou. Um lote que falha é desfeito (`RORS-DB-033`), e a próxima execução retoma do mesmo cursor. As migrations de dados são separadas das de schema: o `db migrate` não as roda, e o deploy não espera por elas. Detalhes na [docs/04 §4.11](04-camada-de-dados.md#411-migrations).
