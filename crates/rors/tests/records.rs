@@ -2141,6 +2141,60 @@ async fn optional_belongs_to_and_has_one_return_options() {
 }
 
 #[tokio::test]
+async fn join_load_brings_the_belongs_to_target_in_the_same_select() {
+    both("join_load", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        for (who, title) in [(ana, "A1"), (bia, "B1"), (ana, "A2")] {
+            post(&db, who, title).await;
+        }
+
+        // filtro e ordem só da consulta principal, mesmo com `id` dos dois lados
+        let rows = Post::query()
+            .filter(posts::id.gt(Id::new(0)))
+            .order(posts::title.desc())
+            .join_load(posts::author)
+            .all(&db)
+            .await
+            .unwrap();
+        let shape: Vec<(&str, &str)> = rows.iter().map(|r| (r.title.as_str(), r.loaded().name.as_str())).collect();
+        assert_eq!(shape, [("B1", "Bia Lima"), ("A2", "Ana Souza"), ("A1", "Ana Souza")]);
+        assert_eq!(rows[0].loaded(), bia, "o alvo inteiro, com os tipos de cada coluna");
+        assert_eq!(rows[0].record().author_id, bia.id);
+
+        // limites, `first` e `paginate` limitam os Records da consulta principal
+        let first = Post::query().order(posts::title.asc()).join_load(posts::author).first(&db).await.unwrap();
+        assert_eq!(first.map(|r| (r.title.clone(), r.loaded().id)), Some(("A1".into(), ana.id)));
+        let page = Post::query().order(posts::title.asc()).join_load(posts::author).paginate(2, 2, &db).await.unwrap();
+        assert_eq!((page.total, page.items.len(), page.items[0].title.as_str()), (3, 1, "B1"));
+
+        // chave opcional: `None` sem alvo
+        let orphan = Sample::create(sample_of(None), &db).await.unwrap();
+        Sample::create(sample_of(Some(ana.id)), &db).await.unwrap();
+        let rows = Sample::query().join_load(samples::author).all(&db).await.unwrap();
+        let loaded: Vec<Option<AuthorId>> = rows.iter().map(|r| r.loaded().as_ref().map(|a| a.id)).collect();
+        assert_eq!(loaded, [None, Some(ana.id)]);
+        assert_eq!(rows[0].record(), &orphan);
+
+        // autorreferência: a mesma tabela dos dois lados do JOIN
+        let root = Node::create(NewNode { name: "raiz".into(), parent_id: None }, &db).await.unwrap();
+        Node::create(NewNode { name: "folha".into(), parent_id: Some(root.id) }, &db).await.unwrap();
+        let rows = Node::query().join_load(nodes::parent).all(&db).await.unwrap();
+        let tree: Vec<(&str, Option<&str>)> =
+            rows.iter().map(|r| (r.name.as_str(), r.loaded().as_ref().map(|p| p.name.as_str()))).collect();
+        assert_eq!(tree, [("raiz", None), ("folha", Some("raiz"))]);
+
+        // com trava: só numa transação, e a trava fica nas linhas da consulta principal
+        let err = Post::query().for_update().join_load(posts::author).all(&db).await.unwrap_err();
+        assert!(matches!(err, DbError::LockOutsideTransaction { .. }), "{err}");
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(Post::query().for_update().join_load(posts::author).all(&mut tx).await.unwrap().len(), 3);
+        tx.commit().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn with_loads_associations_for_the_whole_list() {
     both("assoc_with", |db| async move {
         let people = people(&db).await;

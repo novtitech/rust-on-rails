@@ -79,8 +79,11 @@ pub(crate) enum RowInner {
 }
 
 /// Linha devolvida pelo banco, lida pelo código gerado com [`Row::get`].
+///
+/// O segundo campo é o prefixo das colunas de um Record apelidadas num `JOIN` (`"j."` no
+/// `join_load`, ADR 0107): com ele, `get("title")` lê a coluna `j.title`.
 #[doc(hidden)]
-pub struct Row(pub(crate) RowInner);
+pub struct Row(pub(crate) RowInner, pub(crate) Option<&'static str>);
 
 impl std::fmt::Debug for Row {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -96,7 +99,15 @@ impl Row {
     /// `RORS-DB-003` com `tabela.coluna` no contexto se a coluna não existir ou o tipo não
     /// corresponder.
     pub fn get<T: FieldType>(&self, table: &str, column: &str) -> Result<T, DbError> {
-        T::decode(self, column).map_err(|e| {
+        let prefixed;
+        let name = match self.1 {
+            Some(prefix) => {
+                prefixed = format!("{prefix}{column}");
+                prefixed.as_str()
+            }
+            None => column,
+        };
+        T::decode(self, name).map_err(|e| {
             DbError::driver(
                 format!("leitura da coluna `{table}.{column}`; o tipo do campo corresponde ao da coluna?"),
                 e,
@@ -115,7 +126,7 @@ impl Row {
         }
     }
 
-    fn is_null(&self, column: &str) -> Result<bool, sqlx::Error> {
+    pub(crate) fn is_null(&self, column: &str) -> Result<bool, sqlx::Error> {
         use sqlx::{Row as _, ValueRef as _};
         match &self.0 {
             #[cfg(feature = "sqlite")]

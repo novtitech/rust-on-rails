@@ -175,22 +175,22 @@ impl Conn<'_> {
             Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_optional(pool)
                 .await
-                .map(|r| r.map(|r| Row(RowInner::Sqlite(r)))),
+                .map(|r| r.map(|r| Row(RowInner::Sqlite(r), None))),
             #[cfg(feature = "sqlite")]
             Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_optional(conn)
                 .await
-                .map(|r| r.map(|r| Row(RowInner::Sqlite(r)))),
+                .map(|r| r.map(|r| Row(RowInner::Sqlite(r), None))),
             #[cfg(feature = "postgres")]
             Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params)
                 .fetch_optional(pool)
                 .await
-                .map(|r| r.map(|r| Row(RowInner::Postgres(r)))),
+                .map(|r| r.map(|r| Row(RowInner::Postgres(r), None))),
             #[cfg(feature = "postgres")]
             Conn::Postgres(conn) => bind_params!(sqlx::query(sql), params)
                 .fetch_optional(conn)
                 .await
-                .map(|r| r.map(|r| Row(RowInner::Postgres(r)))),
+                .map(|r| r.map(|r| Row(RowInner::Postgres(r), None))),
         }
     }
 
@@ -208,22 +208,22 @@ impl Conn<'_> {
             Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_all(pool)
                 .await
-                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r))).collect()),
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r), None)).collect()),
             #[cfg(feature = "sqlite")]
             Conn::Sqlite(conn) => bind_params!(sqlx::query(sql), sqlite_params(params))
                 .fetch_all(conn)
                 .await
-                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r))).collect()),
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r), None)).collect()),
             #[cfg(feature = "postgres")]
             Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params)
                 .fetch_all(pool)
                 .await
-                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Postgres(r))).collect()),
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Postgres(r), None)).collect()),
             #[cfg(feature = "postgres")]
             Conn::Postgres(conn) => bind_params!(sqlx::query(sql), params)
                 .fetch_all(conn)
                 .await
-                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Postgres(r))).collect()),
+                .map(|rows| rows.into_iter().map(|r| Row(RowInner::Postgres(r), None)).collect()),
         }
     }
 

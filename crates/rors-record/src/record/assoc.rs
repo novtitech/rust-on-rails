@@ -872,6 +872,102 @@ impl<R: Record, L: Load<R>> WithQuery<R, L> {
     }
 }
 
+/// Consulta que carrega um `belongs_to` no mesmo `SELECT`, com `LEFT JOIN` (ADR 0107), criada
+/// por [`QueryOf::join_load`]. Termina em `all`, `first` ou `paginate`, como [`WithQuery`].
+pub struct JoinQuery<R, T, F> {
+    query: QueryOf<R>,
+    association: BelongsTo<R, T, F>,
+}
+
+impl<R, T, F> Clone for JoinQuery<R, T, F> {
+    fn clone(&self) -> Self {
+        Self { query: self.query.clone(), association: self.association }
+    }
+}
+
+impl<R: Record, T, F> fmt::Debug for JoinQuery<R, T, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JoinQuery({:?}, {:?})", self.query, self.association)
+    }
+}
+
+impl<R: Record> QueryOf<R> {
+    /// Carrega um `belongs_to` na mesma consulta, com `LEFT JOIN`, em vez de uma consulta a
+    /// mais como o [`QueryOf::with`] (ADR 0107): `Post::query().join_load(posts::author)`.
+    /// Devolve o mesmo `With<R, T>` (ou `With<R, Option<T>>` com a chave opcional).
+    ///
+    /// Vale a pena quando cada Record aponta para um alvo diferente; com muitos Records
+    /// apontando para poucos alvos, o `with` traz cada alvo uma vez só.
+    pub fn join_load<T: Record, F: References<T>>(self, association: BelongsTo<R, T, F>) -> JoinQuery<R, T, F> {
+        JoinQuery { query: self, association }
+    }
+}
+
+impl<R: Record, T: Record, F: References<T>> JoinQuery<R, T, F> {
+    async fn run(
+        &self,
+        conn: Conn<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<With<R, F::Loaded>>, DbError> {
+        let fk = self.association.fk;
+        let rows = self.query.fetch_joined::<T>(conn, fk, limit, offset).await?;
+        rows.into_iter()
+            .map(|mut row| {
+                let record = R::__decode(&row)?;
+                let missing = row
+                    .is_null("j.id")
+                    .map_err(|e| DbError::driver(format!("leitura de `{}` no `join_load`", T::TABLE), e))?;
+                row.1 = Some("j.");
+                let found = if missing { None } else { Some(T::__decode(&row)?) };
+                let loaded = F::resolve(record.__key(fk), found)?;
+                Ok(With { record, loaded })
+            })
+            .collect()
+    }
+
+    /// Os Records, na ordem pedida, com o alvo do `belongs_to`.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-012` (`404`) se um `belongs_to` obrigatório apontar para uma linha que não
+    /// existe; os mesmos de [`QueryOf::all`].
+    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<With<R, F::Loaded>>, DbError> {
+        let (limit, offset) = self.query.limits();
+        self.run(exec.conn(), limit, offset).await
+    }
+
+    /// O primeiro Record, com o alvo do `belongs_to`, ou `None`.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`JoinQuery::all`].
+    pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<With<R, F::Loaded>>, DbError> {
+        let (_, offset) = self.query.limits();
+        Ok(self.run(exec.conn(), Some(1), offset).await?.into_iter().next())
+    }
+
+    /// Uma página com o alvo do `belongs_to` e o total, como em [`QueryOf::paginate`].
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`JoinQuery::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<With<R, F::Loaded>>, DbError> {
+        let page = page.max(1);
+        let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.query.count_rows(conn.reborrow()).await?).unwrap_or(0);
+        let offset = u64::from(page - 1) * u64::from(per_page);
+        let items = self.run(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

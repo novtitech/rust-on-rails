@@ -900,6 +900,43 @@ impl<R: Record> QueryOf<R> {
     /// As linhas com no máximo `per` por valor de `partition`, cada grupo na ordem da consulta
     /// (`ROW_NUMBER() OVER (PARTITION BY …)`), para o `limit_per` do `with` (ADR 0100). Volta
     /// agrupado por `partition`, cada grupo na ordem pedida.
+    /// As linhas da consulta, cada uma com as colunas de `T` apelidadas `"j.<coluna>"` por um
+    /// `LEFT JOIN` em `T` pela chave `fk` (ADR 0107). A consulta (filtros, ordem, limites e
+    /// trava) vira uma subconsulta, então os nomes das colunas dela não ficam ambíguos.
+    pub(crate) async fn fetch_joined<T: Record>(
+        &self,
+        conn: Conn<'_>,
+        fk: &'static str,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<crate::record::value::Row>, DbError> {
+        if self.lock.is_some() && conn.is_pool() {
+            return Err(DbError::LockOutsideTransaction { table: R::TABLE });
+        }
+        let mut out = self.select_sql(conn.dialect(), limit, offset);
+        out.check::<R>()?;
+        let parent: Vec<String> = R::COLUMNS.iter().map(|c| format!("\"p\".{}", sql::quote(c))).collect();
+        let joined: Vec<String> = T::COLUMNS
+            .iter()
+            .map(|c| format!("\"j\".{} AS {}", sql::quote(c), sql::quote(&format!("j.{c}"))))
+            .collect();
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        order.push(("id", Direction::Asc));
+        // Nomes de colunas e tabelas dos Records (do derive), não texto externo.
+        out.text = format!(
+            "SELECT {}, {} FROM ({}) AS \"p\" LEFT JOIN {} AS \"j\" ON \"j\".\"id\" = \"p\".{}{}",
+            parent.join(", "),
+            joined.join(", "),
+            out.text,
+            sql::quote(T::TABLE),
+            sql::quote(fk),
+            order_sql_in(Some("p"), &order)
+        );
+        conn.fetch_all(out.text, out.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}` com `{}`", R::TABLE, T::TABLE), e))
+    }
+
     pub(crate) async fn fetch_per(&self, conn: Conn<'_>, partition: &'static str, per: u32) -> Result<Vec<R>, DbError> {
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
         let columns = columns.join(", ");
@@ -1507,9 +1544,18 @@ impl<R: Record> Batches<R> {
 /// ` ORDER BY …`, com o `NULL` na mesma posição nos dois dialetos (o padrão do PostgreSQL).
 /// O `id` nunca é `NULL`, e o desempate fica só `ASC`. Vazio sem colunas.
 fn order_sql(order: &[(&str, Direction)]) -> String {
+    order_sql_in(None, order)
+}
+
+/// `ORDER BY`, com as colunas qualificadas por `table` quando há um.
+fn order_sql_in(table: Option<&str>, order: &[(&str, Direction)]) -> String {
     let mut out = String::new();
     for (i, (column, direction)) in order.iter().enumerate() {
         out.push_str(if i == 0 { " ORDER BY " } else { ", " });
+        if let Some(table) = table {
+            out.push_str(&sql::quote(table));
+            out.push('.');
+        }
         out.push_str(&sql::quote(column));
         out.push_str(match direction {
             Direction::Asc if *column == "id" => " ASC",
