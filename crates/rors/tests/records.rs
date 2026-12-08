@@ -1349,6 +1349,53 @@ async fn insert_all_validates_everything_and_inserts_in_order() {
 }
 
 #[tokio::test]
+async fn select_returns_only_the_typed_columns() {
+    both("select", |db| async move {
+        let all = people(&db).await;
+
+        // uma coluna: o tipo dela
+        let names: Vec<String> = Author::query()
+            .filter(authors::active.eq(true))
+            .order(authors::name.asc())
+            .select(authors::name)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(names, ["Ana Souza", "Caio Souza"]);
+
+        // tupla: os tipos na ordem pedida, com `Option` e `Id<T>`; ordem, limite e deslocamento valem
+        let rows: Vec<(AuthorId, Option<i32>, f64)> = Author::query()
+            .order(authors::score.desc())
+            .limit(2)
+            .offset(1)
+            .select((authors::id, authors::age, authors::score))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, [(all[0].id, Some(34), 7.5), (all[2].id, Some(20), 5.0)]);
+
+        // a mesma coluna duas vezes; `first`
+        let first = Author::query()
+            .order(authors::id.desc())
+            .select((authors::email, authors::email))
+            .first(&db)
+            .await
+            .unwrap();
+        assert_eq!(first, Some(("real@exemplo.com".to_owned(), "real@exemplo.com".to_owned())));
+        let none = Author::query().filter(authors::name.eq("Zé")).select(authors::id).first(&db).await.unwrap();
+        assert_eq!(none, None);
+        let four: Vec<(String, bool, Option<Date>, Timestamp)> = Author::query()
+            .filter(authors::id.eq(all[0].id))
+            .select((authors::name, authors::active, authors::born_on, authors::created_at))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(four, [("Ana Souza".to_owned(), true, None, all[0].created_at)]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {
         let a = Author::create(ana(), &db).await.unwrap();

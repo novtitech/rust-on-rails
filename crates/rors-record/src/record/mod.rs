@@ -38,6 +38,7 @@ mod exec;
 mod id;
 mod query;
 mod raw;
+pub(crate) mod select;
 pub(crate) mod sql;
 mod upsert;
 pub mod validate;
@@ -53,6 +54,7 @@ pub use query::{Assign, Batches, CursorPage, Expr, Numeric, Operand, Order, Orde
 #[doc(hidden)]
 pub use raw::{BindTo, bind, param, types};
 pub use raw::{FromRow, Sql, ToParam};
+pub use select::{Projection, Selected};
 pub use upsert::{Columns, Upsert};
 pub use value::{DbEnum, FieldType, Param, Row, enum_field};
 

@@ -759,9 +759,14 @@ impl<R: Record> QueryOf<R> {
     }
 
     fn select_sql(&self, dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
-        let mut out = SqlBuf::new(dialect);
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
-        out.push(&format!("SELECT {} FROM {}", columns.join(", "), sql::quote(R::TABLE)));
+        self.select_list_sql(dialect, &columns.join(", "), limit, offset)
+    }
+
+    /// `SELECT <list> FROM …` com os filtros, a ordem e os limites da consulta.
+    fn select_list_sql(&self, dialect: Dialect, list: &str, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
+        let mut out = SqlBuf::new(dialect);
+        out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
         out.filter(self.filter.as_ref().map(|e| &e.node));
         out.push(" ORDER BY ");
         for (column, direction) in &self.order {
@@ -878,6 +883,23 @@ impl<R: Record> QueryOf<R> {
         T::Base: Ordered,
     {
         self.aggregate(format!("MAX({})", sql::quote(column.name)), exec).await
+    }
+
+    /// As linhas com só as colunas pedidas, apelidadas `p0`, `p1`… (ADR 0090).
+    pub(crate) async fn fetch_projection(
+        &self,
+        conn: Conn<'_>,
+        columns: &[&'static str],
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<crate::record::Row>, DbError> {
+        let list: Vec<String> =
+            columns.iter().enumerate().map(|(i, c)| format!("{} AS \"p{i}\"", sql::quote(c))).collect();
+        let query = self.select_list_sql(conn.dialect(), &list.join(", "), limit, offset);
+        query.check::<R>()?;
+        conn.fetch_all(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))
     }
 
     pub(crate) async fn fetch(
@@ -1018,6 +1040,16 @@ impl<R: Record> QueryOf<R> {
         }
         let next_cursor = if more { items.last().map(|last| last.id().get().to_string()) } else { None };
         Ok(CursorPage { items, limit, next_cursor })
+    }
+
+    /// Só as colunas pedidas, no tipo delas: uma coluna (`products::name` → `String`) ou uma
+    /// tupla de até 4 (`(products::id, products::name)` → `(ProductId, String)`), com os
+    /// filtros, a ordem e os limites da consulta (ADR 0090).
+    pub fn select<P: crate::record::select::Projection<R>>(
+        self,
+        projection: P,
+    ) -> crate::record::select::Selected<R, P> {
+        crate::record::select::Selected::new(self, projection)
     }
 
     /// Percorre as linhas que passam nos filtros em lotes de até `size` (entre 1 e
