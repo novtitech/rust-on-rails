@@ -111,7 +111,19 @@ category.delete(&db).await?;           // consome o valor
 - **Gerado pelo `#[derive(Record)]`:** `find`, `find_by`, `all`, `page`, `count`, `create`, `update(&mut self, ...)`, `delete(self, ...)` e `query`, além do apelido `<Struct>Id`, do módulo de colunas tipadas (§4.4) e, para cada associação, do método de navegação e do descritor (§4.7). `#[record(table = "...")]` e o campo `id` são obrigatórios. Os métodos são inerentes, então esses nomes e os previstos para os próximos marcos (`reload`, `exists`, `preload`) ficam reservados no struct.
 - **Listagem:** `all` lê a tabela inteira; use-o só em tabelas pequenas e que o cliente não consiga fazer crescer. Para o resto, `page(número, tamanho)` (ordem de `id`, tamanho entre 1 e `MAX_PAGE_SIZE` = 1000).
 - **Executor explícito:** `&db`, `&ctx.db()` ou `&mut tx`. A mesma chamada funciona dentro de uma transação.
-- **Tipos de campo:** `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Timestamp`, `Date`, `Id<T>` e `Option<T>` deles. O tipo precisa corresponder ao da coluna (`integer` → `i32`, `big_integer`/`references` → `i64` ou `Id<T>`, `float` → `f64`); divergência é `RORS-DB-003` com `tabela.coluna` na mensagem. `Timestamp` (UTC, microssegundos, RFC 3339 no JSON) e `Date` (`AAAA-MM-DD`) são tipos do RoRs, entre os anos 0000 e 9999; valores fora disso são recusados na leitura (`400`/`422` na entrada, `RORS-DB-003` vindo do banco).
+- **Tipos de campo:** `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Timestamp`, `Date`, `Id<T>`, enums com `#[derive(DbEnum)]` e `Option<T>` deles. O tipo precisa corresponder ao da coluna (`integer` → `i32`, `big_integer`/`references` → `i64` ou `Id<T>`, `float` → `f64`); divergência é `RORS-DB-003` com `tabela.coluna` na mensagem. `Timestamp` (UTC, microssegundos, RFC 3339 no JSON) e `Date` (`AAAA-MM-DD`) são tipos do RoRs, entre os anos 0000 e 9999; valores fora disso são recusados na leitura (`400`/`422` na entrada, `RORS-DB-003` vindo do banco).
+- **Enums ([ADR 0076](decisoes/0076-enums-gravados-como-texto.md)):** `#[derive(DbEnum)]` grava um enum sem dados como texto numa coluna `string`, cada variante com o seu nome em snake_case (`InReview` → `"in_review"`). Use também `#[serde(rename_all = "snake_case")]`, para o JSON ser igual ao banco (o derive recusa outros `rename`). Um valor gravado fora da lista é `RORS-DB-003`.
+
+  ```rust
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DbEnum)]
+  #[serde(rename_all = "snake_case")]
+  pub enum TicketState {
+      Open,
+      InReview,
+      Closed,
+  }
+  // campo `pub state: TicketState` no Record e no changeset; `tickets::state.eq(TicketState::InReview)`
+  ```
 - **Changesets:** lista branca dos campos gravados. Os campos precisam existir no Record com o mesmo tipo, o que é conferido na compilação; `#[changeset(skip)]` marca campos que não são colunas. Validações: `not_blank`, `email` (formato ASCII da RFC 5321; domínio internacionalizado na forma `xn--`), `length(min, max)` (em caracteres), `range(min, max)` e `custom = função`. Em `Option<T>`, valem só para `Some`. `changeset.validate()` roda sem banco. `prepare` só roda com a flag no atributo (`#[changeset(for = X, prepare)]`).
 - **Erros automáticos com `?`:** `RORS-DB-012` vira `404`, sem o nome da tabela na resposta. Validação e violação de unicidade viram `422` (`RORS-VAL-001`) com os erros por campo ("já está em uso"). Referência a um registro inexistente vira `422` com "não existe" no PostgreSQL, que informa a coluna. Só colunas gravadas pelo changeset (ou apontadas por `errors_on`) viram erro de campo; nos demais casos, a unicidade vira `409` (`RORS-DB-013`) e a chave estrangeira (inclusive excluir um registro ainda referenciado) vira `409` (`RORS-DB-014`). A leitura da coluna não depende do idioma do servidor.
 - **Enumeração:** "já está em uso" revela que o valor existe. Em cadastro e recuperação de senha, trate o erro na action (`match` em `DbError`) e responda igual nos dois casos; o módulo de autenticação fará isso por padrão.
