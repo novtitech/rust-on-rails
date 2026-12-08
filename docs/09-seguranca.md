@@ -52,7 +52,14 @@ APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam cr
 > - O corpo só é lido quando o token é exigido, com até 2 MiB (o limite padrão dos extratores; acima disso, `413` com `RORS-SEC-008`) e com o prazo de `web.timeout` (`503`).
 > - Depois do login ou do logout o segredo troca: responda com um redirecionamento, e a página seguinte traz o campo novo.
 >
-> Planejado: o `RORS-SEC-001`.
+> **Estado ([ADR 0113](decisoes/0113-isencao-de-csrf-com-sessao.md)):** o `RORS-SEC-001` impede a aplicação de subir quando uma isenção de `[[security.csrf.skip]]` cobre uma action que muda estado e recebe a sessão por cookie.
+> - A sessão é reconhecida pelo `Session` ou pelo `CsrfField` na assinatura, também dentro de `Option`. Um extrator próprio que lê a sessão por dentro não é reconhecido: receba `Session` na action.
+> - A isenção cobre a rota quando cada segmento do `path` é igual ao da rota ou cai num parâmetro dela.
+> - A conferência roda em todos os ambientes, com a proteção ligada. Com `security.csrf.enabled = false`, vale o `RORS-SEC-003`.
+>
+> ```text
+> [RORS-SEC-001] a action `account.theme` (POST /conta/tema) recebe a sessão por cookie e muda estado, mas `/conta` está em `[[security.csrf.skip]]` ("assinado por HMAC"): …
+> ```
 
 ## 9.4 XSS
 

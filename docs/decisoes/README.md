@@ -115,4 +115,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0110](0110-verify-impact.md) | `rors verify --impact[=ref]`: a etapa `test` só com os testes afetados, pelas regras do `rors impact` | Proposta |
 | [0111](0111-duracao-das-operacoes-no-banco.md) | `db_client_operation_duration_seconds` no `/metrics`: histograma por operação, com contadores atômicos de processo | Proposta |
 | [0112](0112-contadores-de-jobs.md) | `rors_jobs_enqueued_total`, `rors_jobs_failed_total` e `rors_jobs_duration_seconds` no `/metrics`, por fila e job, contados no processo | Proposta |
+| [0113](0113-isencao-de-csrf-com-sessao.md) | `RORS-SEC-001`: o boot recusa uma isenção de CSRF que cobre action que muda estado e recebe a sessão | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

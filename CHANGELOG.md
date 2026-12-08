@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `RORS-SEC-001` ([ADR 0113](docs/decisoes/0113-isencao-de-csrf-com-sessao.md)): a aplicação não sobe quando `[[security.csrf.skip]]` cobre uma action que muda estado e recebe `Session` ou `CsrfField`. **Incompatível** para quem tinha essa combinação: estreite a isenção ou tire a sessão da action.
 - `rors_jobs_enqueued_total`, `rors_jobs_failed_total` e `rors_jobs_duration_seconds` no `/metrics`, por fila e job ([ADR 0112](docs/decisoes/0112-contadores-de-jobs.md)): contados no processo que enfileira ou executa; as tentativas aparecem com `jobs.worker_in_server`.
 - `db_client_operation_duration_seconds{db_operation_name}` no `/metrics` ([ADR 0111](docs/decisoes/0111-duracao-das-operacoes-no-banco.md)): histograma da duração das consultas por operação (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `OTHER`), com os baldes do OpenTelemetry para banco.
 - `rors verify --impact[=ref]` ([ADR 0110](docs/decisoes/0110-verify-impact.md)): a etapa `test` roda só os testes afetados desde a referência Git, pelas regras do `rors impact`; também no argumento `impact` da ferramenta `verify` do MCP.

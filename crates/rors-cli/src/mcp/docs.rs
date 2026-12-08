@@ -156,6 +156,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0110-verify-impact",
     "decisoes/0111-duracao-das-operacoes-no-banco",
     "decisoes/0112-contadores-de-jobs",
+    "decisoes/0113-isencao-de-csrf-com-sessao",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
