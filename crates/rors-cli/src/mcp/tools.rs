@@ -420,6 +420,14 @@ pub(crate) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "lint",
+        title: "Lint estruturado",
+        description: "Roda o clippy (`--all-targets`) e as regras do RoRs (fronteiras entre fatias) e devolve os diagnósticos com arquivo, linha, código e mensagem (até 200; `total` traz a contagem). Se o projeto não compila, `build_error` traz o fim da saída. Compila código do projeto; pode levar minutos.",
+        read_only: true,
+        runs_code: true,
+        schema: || json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+    },
+    Tool {
         name: "memory_propose",
         title: "Propor memória",
         description: "Cria uma memória (convenção ou armadilha) como arquivo novo em .rors/ai/memory/. Ela só entra na busca depois de revisada no PR (commit). Exige o perfil `develop`; `refs` (arquivos ou `arquivo#símbolo`) precisam existir e não podem citar arquivos ocultos, chaves ou credenciais.",
@@ -504,6 +512,10 @@ pub(crate) fn call(env: &Env, name: &str, args: &Value) -> ToolResult {
         }
         "impact" => impact_tool(env.root()?, &args),
         "check" => check_tool(env.root()?, args.required_str("kind")?),
+        "lint" => {
+            let report = crate::lint::collect(env.root()?).map_err(|e| ToolError::args(e.to_string()))?;
+            Ok(serde_json::to_value(report).map_err(anyhow::Error::from)?)
+        }
         "slice_describe" => {
             let text = super::resources::slice(env.root()?, args.required_str("name")?)?;
             Ok(json!({ "status": "ok", "text": text, "untrusted_data": true }))
@@ -1178,7 +1190,7 @@ mod tests {
 
     #[test]
     fn annotations_do_not_claim_read_only_for_tools_that_run_code() {
-        for name in ["verify", "test_run", "routes_list", "db_status", "db_migrate", "db_setup", "db_seed"] {
+        for name in ["verify", "test_run", "lint", "routes_list", "db_status", "db_migrate", "db_setup", "db_seed"] {
             let j = find(name).unwrap().to_json();
             assert_eq!(j["annotations"]["readOnlyHint"], false, "{name}");
             assert_eq!(j["annotations"]["openWorldHint"], true, "{name}");

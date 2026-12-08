@@ -12,6 +12,7 @@ mod firewall;
 mod generate;
 mod i18n_check;
 mod impact;
+mod lint;
 mod mcp;
 mod memory;
 mod memory_compact;
@@ -79,6 +80,12 @@ enum Cmd {
         /// Não roda o worker de jobs no processo da aplicação, mesmo com `jobs.worker_in_server`
         #[arg(long)]
         no_worker: bool,
+    },
+    /// Clippy e regras do RoRs (fronteiras entre fatias) como diagnósticos com arquivo e linha
+    Lint {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
     },
     /// Fatias, rotas e testes afetados por uma mudança (arquivos dados ou `--diff`); não compila
     Impact {
@@ -667,6 +674,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             push_opt(&mut args, "--env", env);
             cargo_run_with(&root, &args, false, worker.env())
         }
+        Cmd::Lint { json } => lint::run(&project_root()?, json),
         Cmd::Impact { files, diff, json } => {
             let source = if files.is_empty() {
                 impact::Source::Diff(diff.unwrap_or_else(|| "HEAD".to_owned()))
