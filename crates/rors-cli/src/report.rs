@@ -40,6 +40,8 @@ pub(crate) struct Report {
     pub(crate) agents: BTreeMap<String, usize>,
     /// Os commits com IA sem revisão, do mais novo ao mais antigo (no máximo 50).
     pub(crate) unreviewed: Vec<Unreviewed>,
+    /// Etapas do `rors verify` desligadas em `[verify] skip` no `rors.toml` (docs/17 §17.6).
+    pub(crate) verify_skip: Vec<&'static str>,
 }
 
 /// Um commit feito com IA sem `Reviewed-By:` nem `Approved-By:`.
@@ -69,7 +71,10 @@ pub(crate) fn report(root: &Path, since: Option<&str>) -> Result<Report> {
     );
     // Só os commits que mudam o projeto (num monorepo, a pasta dele).
     let lines = git(root, &["log", "--no-merges", &format, &range, "--", "."])?;
-    Ok(summarize(range, &lines))
+    let mut report = summarize(range, &lines);
+    // Os avisos sobre a lista saem no próprio `rors verify`.
+    report.verify_skip = crate::verify::skipped_steps(root, &mut Vec::new());
+    Ok(report)
 }
 
 fn trailer(key: &str) -> String {
@@ -85,6 +90,7 @@ fn summarize(range: String, lines: &[String]) -> Report {
         ai_approved: 0,
         agents: BTreeMap::new(),
         unreviewed: Vec::new(),
+        verify_skip: Vec::new(),
     };
     for line in lines {
         let fields: Vec<&str> = line.split(FIELD).collect();
@@ -158,6 +164,9 @@ pub(crate) fn text(report: &Report) -> String {
             let _ = writeln!(out, "  … e mais {}", missing - report.unreviewed.len());
         }
     }
+    if !report.verify_skip.is_empty() {
+        let _ = writeln!(out, "\nEtapas do rors verify desligadas em [verify] skip: {}", report.verify_skip.join(", "));
+    }
     out
 }
 
@@ -219,6 +228,12 @@ mod tests {
         let shown = text(&r);
         assert!(shown.contains("revisados:  2 (50%)"), "{shown}");
         assert!(shown.contains("feat: agente sem revisão"), "{shown}");
+        assert!(r.verify_skip.is_empty() && !shown.contains("[verify] skip"));
+
+        std::fs::write(root.join("rors.toml"), "[verify]\nskip = [\"budgets\", \"protected\"]\n").unwrap();
+        let r = report(root, Some("base")).unwrap();
+        assert_eq!(r.verify_skip, ["budgets"], "protected nunca é pulada");
+        assert!(text(&r).contains("desligadas em [verify] skip: budgets"), "{}", text(&r));
     }
 
     #[test]

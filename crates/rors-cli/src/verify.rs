@@ -23,6 +23,73 @@ pub(crate) struct Report {
     tool: &'static str,
     status: &'static str,
     steps: Vec<Step>,
+    /// Avisos da configuração do próprio verify (`[verify] skip`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+}
+
+/// Etapas que `[verify] skip` pode desligar. A `protected` fica de fora: é ela que exige a
+/// aprovação humana, e pulá-la tiraria a garantia das zonas protegidas.
+const SKIPPABLE: [&str; 13] = [
+    "fmt",
+    "clippy",
+    "test",
+    "config",
+    "authz",
+    "boundaries",
+    "migrations",
+    "contracts",
+    "web",
+    "quality",
+    "context",
+    "budgets",
+    "memory",
+];
+
+/// `[verify] skip` do `rors.toml` (só dele, versionado e revisado no PR; docs/17 §17.6). Nome
+/// desconhecido ou `protected` viram aviso `RORS-CFG-002` e não desligam nada.
+pub(crate) fn skipped_steps(root: &Path, warnings: &mut Vec<String>) -> Vec<&'static str> {
+    // `rors.toml` inválido ou ausente: nada é pulado (a etapa `config` aponta o erro).
+    let table = std::fs::read_to_string(root.join("rors.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok());
+    let Some(value) = table.as_ref().and_then(|t| t.get("verify")).and_then(|v| v.get("skip")) else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        warnings
+            .push("[RORS-CFG-002] `verify.skip` inválido; use uma lista de nomes de etapa. Nada foi pulado".to_owned());
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        match item.as_str() {
+            Some("protected") => warnings.push(
+                "[RORS-CFG-002] a etapa `protected` não pode ser pulada por `verify.skip`: ela exige a aprovação \
+                 humana das zonas protegidas"
+                    .to_owned(),
+            ),
+            Some(name) => match SKIPPABLE.iter().find(|s| **s == name) {
+                Some(step) if !out.contains(step) => out.push(*step),
+                Some(_) => {}
+                None => warnings.push(format!(
+                    "[RORS-CFG-002] etapa desconhecida `{name}` em `verify.skip`; use {}",
+                    SKIPPABLE.join(", ")
+                )),
+            },
+            None => warnings.push(format!("[RORS-CFG-002] `{item}` em `verify.skip` não é um nome de etapa")),
+        }
+    }
+    out
+}
+
+/// A etapa pulada por `[verify] skip`, visível no relatório.
+fn skipped_by_config(name: &'static str) -> Step {
+    Step {
+        name,
+        status: "skipped",
+        seconds: 0.0,
+        reason: Some("desligada em `[verify] skip` no rors.toml".to_owned()),
+        output: None,
+    }
 }
 
 impl Report {
@@ -78,8 +145,26 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
     let json = !progress;
     let mut steps = Vec::new();
     let mut failed = false;
+    let mut warnings = Vec::new();
+    let skip = skipped_steps(root, &mut warnings);
+    if !json {
+        for w in &warnings {
+            println!("  ⚠ {w}");
+        }
+    }
+    // A etapa sai `skipped` com o motivo, ou roda.
+    let gate =
+        |name: &'static str, run: &dyn Fn() -> Step| if skip.contains(&name) { skipped_by_config(name) } else { run() };
 
     for spec in STEPS {
+        if skip.contains(&spec.name) {
+            let step = skipped_by_config(spec.name);
+            if !json {
+                print_step(&step);
+            }
+            steps.push(step);
+            continue;
+        }
         if spec.name == "test"
             && let Some(reference) = impact
         {
@@ -159,7 +244,7 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
 
     // Autorização (ADR 0025): actions de comando sem `authorize!(..)?;` nem `skip_authz` são
     // aviso aqui e falha no CI (`CI` definida), como o `typecheck`.
-    let authz = authz_step(root);
+    let authz = gate("authz", &|| authz_step(root));
     failed |= authz.status == "failed";
     if !json {
         print_step(&authz);
@@ -168,7 +253,7 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
 
     // Fronteiras entre fatias (ADR 0055): aviso aqui e falha no CI, como a autorização.
     if root.join("src/features").is_dir() {
-        let step = boundaries_step(root, in_ci(), &crate::boundaries::architecture(root));
+        let step = gate("boundaries", &|| boundaries_step(root, in_ci(), &crate::boundaries::architecture(root)));
         failed |= step.status == "failed";
         if !json {
             print_step(&step);
@@ -178,7 +263,7 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
 
     // Migrations (ADR 0043): risco que falha no deploy é falha; os outros, aviso.
     if root.join("db/migrations").is_dir() {
-        let step = migrations_step(root);
+        let step = gate("migrations", &|| migrations_step(root));
         failed |= step.status == "failed";
         if !json {
             print_step(&step);
@@ -188,7 +273,7 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
 
     // Frontend do preset fullstack (ADR 0017): tipos gerados em dia e TypeScript compilando.
     if root.join("web/package.json").is_file() {
-        for step in [contracts_step(root), web_step(root)] {
+        for step in [gate("contracts", &|| contracts_step(root)), gate("web", &|| web_step(root))] {
             failed |= step.status == "failed";
             if !json {
                 print_step(&step);
@@ -212,7 +297,7 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
     // Testes junto das mudanças em comandos, policies e domínio (ADR 0135): só aviso.
     if root.join("src/features").is_dir() {
         let base = impact.map(str::to_owned).or_else(|| std::env::var("RORS_VERIFY_BASE").ok());
-        let step = quality_step(root, base.as_deref().unwrap_or("HEAD"));
+        let step = gate("quality", &|| quality_step(root, base.as_deref().unwrap_or("HEAD")));
         if !json {
             print_step(&step);
         }
@@ -221,7 +306,7 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
 
     // `AGENTS.md` das fatias em dia com o `slice.toml` (ADR 0126): deriva é aviso.
     if root.join("src/features").is_dir() {
-        let step = context_step(root);
+        let step = gate("context", &|| context_step(root));
         if !json {
             print_step(&step);
         }
@@ -229,20 +314,20 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
     }
 
     // Orçamento de tamanho de arquivo (ADR 0124): só aviso, como na docs/14 §14.7.
-    let step = budgets_step(root);
+    let step = gate("budgets", &|| budgets_step(root));
     if !json {
         print_step(&step);
     }
     steps.push(step);
 
-    let step = memory_step(root);
+    let step = gate("memory", &|| memory_step(root));
     if !json {
         print_step(&step);
     }
     steps.push(step);
 
     let status = if failed { "failed" } else { "passed" };
-    Ok(Report { tool: "verify", status, steps })
+    Ok(Report { tool: "verify", status, steps, warnings })
 }
 
 /// Memória do projeto: obsoleta ou inválida é aviso, não bloqueia (docs/14 §14.8). Com
@@ -816,6 +901,39 @@ fn typecheck(web: &Path, ci: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_skip_turns_steps_off_visibly_but_never_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("rors.toml"),
+            "[verify]\nskip = [\"fmt\", \"clippy\", \"test\", \"config\", \"budgets\", \"protected\", \"nada\", \"fmt\"]\n",
+        )
+        .unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(skipped_steps(root, &mut warnings), ["fmt", "clippy", "test", "config", "budgets"]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.contains("RORS-CFG-002")));
+        assert!(warnings[0].contains("protected") && warnings[1].contains("nada"), "{warnings:?}");
+
+        let report = collect(root, false, None).unwrap();
+        let by_name = |n: &str| report.steps.iter().find(|s| s.name == n).unwrap();
+        for name in ["fmt", "clippy", "test", "config", "budgets"] {
+            let step = by_name(name);
+            assert_eq!(step.status, "skipped", "{name}");
+            assert!(step.reason.as_deref().is_some_and(|r| r.contains("[verify] skip")), "{name}: {step:?}");
+        }
+        assert_ne!(by_name("memory").status, "skipped", "o que não está na lista roda");
+        assert_eq!(report.warnings.len(), 2);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["warnings"].as_array().map(Vec::len), Some(2));
+
+        std::fs::write(root.join("rors.toml"), "[verify]\nskip = \"fmt\"\n").unwrap();
+        let mut warnings = Vec::new();
+        assert!(skipped_steps(root, &mut warnings).is_empty(), "valor inválido não pula nada");
+        assert!(warnings[0].contains("RORS-CFG-002"));
+    }
 
     #[test]
     fn quality_step_warns_about_untested_policy_changes() {

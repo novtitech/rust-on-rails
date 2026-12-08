@@ -1846,6 +1846,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "verify.skip",
+        description: "Etapas do `rors verify` desligadas: saem como `skipped` com o motivo no relatório, e o `rors ai report` lista quais são (docs/17 §17.6). Nomes: `fmt`, `clippy`, `test`, `config`, `authz`, `boundaries`, `migrations`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`. A `protected` não pode ser pulada. Nome desconhecido é ignorado com aviso `RORS-CFG-002`. Lida só do `rors.toml`. Padrão `[]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "ai.quality.require_tests_for",
         description: "Tipos de mudança que pedem teste da fatia no mesmo diff, conferidos na etapa `quality` do `rors verify` desde a base (`--impact`, `RORS_VERIFY_BASE` ou `HEAD`): `command` (arquivo com action que não é `GET`), `policy` (`policies.rs`, `policy.rs`) e `domain` (`domain.rs`, `domain/`). Sem teste, aviso `RORS-AI-020`; nunca falha. `[]` desliga; item desconhecido é ignorado com aviso `RORS-AI-003`. Lida só do `rors.toml`. Padrão `[\"command\", \"policy\", \"domain\"]`.",
         kind: "array de string",
