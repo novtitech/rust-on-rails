@@ -85,5 +85,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0080](0080-prioridade-de-jobs.md) | `#[job(priority = N)]` (-100 a 100): maior prioridade primeiro na mesma fila, coluna por `add_job_priority`, `RORS-JOB-008` sem ela | Proposta |
 | [0081](0081-has-many-through.md) | `has_many(T, through = J)`: navegação, `has`/`exists` e `.with` por um Record de junção, chaves `fk` e `target_fk` conferidas na compilação | Proposta |
 | [0082](0082-escopo-e-ordem-de-associacoes.md) | `scope = "fn"` e `order = "coluna desc"` em `has_many`/`has_one`: valem na navegação, no `.with` e (o escopo) em `has`/`exists` | Proposta |
-| [0083](0083-rors-impact.md) | `rors impact [arquivos…] [--diff [ref]] [--json]`: fatias alteradas e dependentes, rotas, testes e comandos, sem compilar | Proposta |
+| [0083](0083-rors-impact.md) | `rors impact [arquivos…] [--diff [ref]] [--json]`: fatias alteradas e dependentes, rotas, testes e comandos, sem compilar; `rors test --impact` roda esses testes | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

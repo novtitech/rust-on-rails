@@ -26,8 +26,8 @@ O `rors test --slice <fatia>` roda os testes de uma fatia ([ADR 0052](0052-rors-
    - os testes de integração seguem a convenção do `rors test --slice`: `tests/<fatia>.rs` e `tests/<fatia>_*.rs`.
 5. **Saída.** O texto lista as fatias, as rotas, os testes e os comandos que rodam os testes afetados: `rors test --slice <fatia>` por fatia, `cargo test --test <nome>` para testes alterados fora delas, `npm test` em `web/`, ou `rors test` quando tudo é afetado. O `--json` traz `{ tool, changed, all, global, slices: [{ name, reason, via?, routes, tests }], tests, web, ignored, commands }`. O comando é informativo e sai com 0.
 6. **A análise é conservadora.** Na dúvida, o arquivo afeta tudo. Um teste unitário fora de `src/features` e o uso de uma fatia por macro ou por texto não aparecem no grafo.
-7. **Fora deste incremento:**
-   - `rors test --impact`, que roda os comandos sugeridos;
+7. **`rors test --impact[=ref]`** roda só os testes afetados pelo que mudou desde `ref` (`HEAD` por padrão): os unitários de cada fatia afetada (`features::<fatia>::`), num `cargo test --test …` os testes de integração afetados, e o `npm test` se `web/` mudou. Quando um arquivo compartilhado muda, roda tudo, como o `rors test`. Sem nada afetado, não roda nada e sai com 0. A referência vai com `=` (`--impact=develop`), para não se confundir com o filtro de nome. Não combina com `--slice` nem com `--watch`.
+8. **Fora deste incremento:**
    - a etapa de testes impactados no `rors verify`;
    - impacto por rota nos testes (que teste chama que rota).
 

@@ -312,14 +312,15 @@ Opções: `--port`, `--no-worker`, `--ssr`, `--https` (certificado local), `--op
 
 ### `rors test`
 
-> **Estado (M6.16, [ADR 0052](decisoes/0052-rors-test.md)):** `rors test [filtro] [--slice <fatia>] [--watch] [--no-web] [--json]`.
+> **Estado (M6.16, [ADR 0052](decisoes/0052-rors-test.md)):** `rors test [filtro] [--slice <fatia>] [--watch] [--no-web] [--json] [--impact[=ref]]`.
 > - Sem `--slice`, roda o `cargo test [filtro]` e, se o `web/package.json` tiver o script `test`, o `npm test`.
 > - Com `--slice`, roda os testes unitários de `features::<fatia>::` e os arquivos `tests/<fatia>.rs` e `tests/<fatia>_*.rs`.
 > - `--watch` roda de novo a cada mudança em `src/`, `tests/` e `config/`.
 > - `--json` devolve as etapas com status, tempo e o fim da saída das que falharam. O código de saída é `1` se alguma falhar.
 > - Com `RORS__DATABASE__URL` no ambiente, o `rors test` avisa antes de rodar, e a etapa `test` do `rors verify` vira `warning` (ou `failed`, com o aviso). A variável vale em todos os ambientes, então os testes trocam o banco isolado de `config/test.toml` pelo dela ([ADR 0066](decisoes/0066-e-commerce-de-referencia.md), lacuna 5).
+> - `--impact[=ref]` roda só os testes afetados pelo que mudou desde `ref` (`HEAD` por padrão), pelas regras do [`rors impact`](#rors-impact) ([ADR 0083](decisoes/0083-rors-impact.md)): os unitários e de integração das fatias afetadas, os testes de integração alterados e o `npm test` se `web/` mudou; um arquivo compartilhado roda tudo.
 >
-> O `rors impact` lista os testes impactados por uma mudança ([ADR 0083](decisoes/0083-rors-impact.md)); `rors test --impact`, policies, boundaries e `--mem-profile` são planejados.
+> Policies, boundaries e `--mem-profile` são planejados.
 
 ```text
 $ rors test --slice accounts
@@ -698,7 +699,7 @@ Um projeto criado antes do M2.5 (ou com `--db none`) liga o banco em quatro pass
 > - Um arquivo em `src/features/<fatia>` afeta a fatia e, pelo grafo do `rors check boundaries`, as fatias que a usam. `tests/<nome>.rs` afeta esse teste; `web/`, os testes do frontend; `docs/` e `*.md`, nada. Qualquer outro arquivo (`src/lib.rs`, `config/`, `db/`, `Cargo.toml`) afeta todas as fatias.
 > - Para cada fatia, mostra as rotas (`#[action(..)]`) e os testes `tests/<fatia>.rs` e `tests/<fatia>_*.rs`, e termina com os comandos que rodam os testes afetados. O `--json` traz `changed`, `all`, `global`, `slices`, `tests`, `web`, `ignored` e `commands`.
 >
-> `rors test --impact` e a etapa no `rors verify` são planejados.
+> `rors test --impact[=ref]` roda só esses testes (`HEAD` por padrão). A etapa no `rors verify` é planejada.
 
 ```text
 $ rors impact src/features/catalog/mod.rs README.md
