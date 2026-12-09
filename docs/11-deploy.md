@@ -172,7 +172,7 @@ O suporte de primeira classe ao **SQL Server / Azure SQL** torna o RoRs uma opç
 
 Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 
-> **Estado (M6.5, [ADR 0032](decisoes/0032-unidades-systemd.md)):** existe o `rors generate systemd [--path /srv/<app>] [--proxy-ports 3001,3002]`. Ele cria `deploy/systemd/<app>.service` (`serve`), `<app>-worker.service` (`worker`) e `<app>-migrate.service` (`db migrate` da próxima release) e nunca sobrescreve.
+> **Estado (M6.5, [ADR 0032](decisoes/0032-unidades-systemd.md)):** existe o `rors generate systemd [--path /srv/<app>] [--proxy-ports 3001,3002]`. Ele cria `deploy/systemd/<app>.service` (`serve`), `<app>-worker.service` (`worker`) e `<app>-migrate.service` (`db migrate` da próxima release) e nunca sobrescreve. Com `--worker <nome>=<filas>` ([ADR 0233](decisoes/0233-grupos-de-worker-no-systemd.md)), uma `<app>-worker-<nome>.service` com `worker --queues <filas>` por grupo substitui a `<app>-worker.service`; o `--bootstrap` instala e habilita cada uma, e o deploy as reinicia pelo nome exato.
 > - **Layout no servidor:** `<path>/releases/<versão>` com o pacote do `rors build` e `<path>/current` como link para a release ativa.
 > - **Execução:** usuário de sistema com o nome do app, segredos em `/etc/<app>/env` (`0600`, por `EnvironmentFile`), dados em `/var/lib/<app>` (`StateDirectory`) e `SIGTERM` com 30 s para o desligamento gracioso.
 > - **Hardening:** `NoNewPrivileges`, sem capabilities (portas a partir de 1024), `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, proteções de kernel, `MemoryDenyWriteExecute`, `RestrictAddressFamilies` e `SystemCallFilter=@system-service`.

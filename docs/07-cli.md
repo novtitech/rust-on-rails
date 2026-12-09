@@ -1078,6 +1078,18 @@ $ rors generate monitoring --prometheus
 
 Cria as unidades systemd de `serve`, `worker` e `db migrate` para um servidor Linux ([ADR 0032](decisoes/0032-unidades-systemd.md)). Se uma das três existe, nada é gravado. `--path` muda a pasta de instalação (padrão `/srv/<app>`).
 
+`--worker <nome>=<fila1,fila2>`, repetível, troca a `<app>-worker.service` por uma unidade por grupo de filas ([ADR 0233](decisoes/0233-grupos-de-worker-no-systemd.md)): `<app>-worker-<nome>.service` roda `worker --queues <filas>`. A validação é a do `rors deploy k8s --worker`: até 10 grupos e cada fila num grupo só. O `--bootstrap` e o `rors deploy onprem` leem os grupos dessas unidades.
+
+```text
+$ rors generate systemd --worker pagamentos=payments --worker emails=mailers,default
+  create  deploy/systemd/genkeda.service
+  create  deploy/systemd/genkeda-worker-pagamentos.service
+  create  deploy/systemd/genkeda-worker-emails.service
+  create  deploy/systemd/genkeda-migrate.service
+
+  ✔ Próximo passo: copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)
+```
+
 ```text
 $ rors generate systemd
   create  deploy/systemd/loja.service
@@ -1091,7 +1103,7 @@ $ rors generate systemd
 |------|-------|
 | Releases | `<path>/releases/<id>` (o pacote do `rors build`); `<path>/current` aponta para a ativa e `<path>/next` para a que o deploy está migrando |
 | Migrations | `<app>-migrate.service` (`oneshot`, sem `[Install]`): `db migrate` da release em `next` |
-| `sudo` do deploy | só `systemctl start <app>-migrate.service` e `systemctl restart` de `<app>.service` e `<app>-worker.service` (linha de `sudoers` no topo da unidade) |
+| `sudo` do deploy | só `systemctl start <app>-migrate.service` e `systemctl restart` de `<app>.service` e `<app>-worker.service` (ou de cada `<app>-worker-<nome>.service`), na linha de `sudoers` no topo da unidade, sem curingas |
 | Usuário | de sistema, com o nome do app e sem shell |
 | Segredos | `/etc/<app>/env` (`0600`, dono root) por `EnvironmentFile`; sem o arquivo, o serviço não sobe |
 | Dados graváveis | `/var/lib/<app>` (`StateDirectory`), por exemplo `RORS__DATABASE__URL=sqlite:///var/lib/<app>/app.sqlite3?mode=rwc` |
@@ -1108,7 +1120,7 @@ hosts = ["deploy@app1.exemplo.com", "deploy@app2.exemplo.com"]
 # path = "/srv/loja"          # o mesmo do `rors generate systemd --path`
 # keep_releases = 5
 # migrate = true              # migrations no primeiro host, antes da troca
-# worker = false              # reinicia também loja-worker.service
+# worker = false              # reinicia também loja-worker.service (ou cada loja-worker-<nome>.service)
 # ready_timeout = "60s"
 # ssh_config = "deploy/ssh_config"   # ssh -F, útil no CI
 # smoke = ["GET /up", "GET /products"]   # testes de fumaça depois do /ready (ADR 0230)

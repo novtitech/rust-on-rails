@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate systemd --worker <nome>=<filas>`: uma `<app>-worker-<nome>.service` com `worker --queues` por grupo, no lugar de `<app>-worker.service`; o `--bootstrap` instala e habilita os grupos e libera no sudoers o `restart` de cada um pelo nome, e o `rors deploy onprem` com `worker = true` os reinicia ([ADR 0233](docs/decisoes/0233-grupos-de-worker-no-systemd.md)).
 - `rors deploy k8s --worker <nome>=<filas>` (repetível): um Deployment de worker por grupo de filas (`worker --queues …`) e, com `--keda`, um `ScaledObject` por grupo que conta só as filas dele; a `NetworkPolicy` sem entrada passa a valer para todo componente que não é o web (ADR 0232).
 - `<app> worker --queues critical,default`: a opção global `--queues` sobrescreve `jobs.queues` só no processo, com a validação de nomes do boot (ADR 0231).
 - `[onprem] smoke = ["GET /caminho", …]` no `rors deploy onprem`: testes de fumaça na porta da release nova, depois do `/ready`; uma falha volta o host para a release anterior ou, com o `rors-proxy`, impede a troca do tráfego. Só `GET`, até 20 caminhos, conferidos antes de conectar (ADR 0230).

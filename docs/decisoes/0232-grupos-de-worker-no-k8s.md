@@ -28,7 +28,7 @@ O `rors deploy k8s` (ADR 0224) gera um Deployment de worker para todas as filas 
 5. **Fora deste incremento:**
    - limites de réplicas e de recursos por grupo;
    - um agendador separado dos workers;
-   - grupos no `rors generate systemd`.
+   - grupos no `rors generate systemd`, que chegaram no [ADR 0233](0233-grupos-de-worker-no-systemd.md).
 
 ## Alternativas consideradas
 
