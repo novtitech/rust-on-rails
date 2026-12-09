@@ -375,6 +375,20 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Página React pelo Bridge: action GET e props em pages.rs, componente em web/src/pages/ e teste
+    Page {
+        /// `<fatia>/<Pagina>`, como `orders/Checkout`
+        page: String,
+        /// Caminho da rota (padrão: `/<fatia>/<pagina-em-kebab>`)
+        #[arg(long)]
+        path: Option<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Porta de uma fatia: trait em ports.rs, adaptador e falso em src/infra/, registro no app e teste (nível 3)
     Port {
         /// Fatia existente, como `orders`
@@ -1508,6 +1522,13 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let data::JobPlan { plan, warnings } = data::job(&root, &opts, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Page { page, path, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::PageOpts { page: &page, path: path.as_deref(), crate_name: &krate };
+            let plan = data::page(&root, &opts)?;
+            let next = "rors contracts (os tipos das props) e escreva a página";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::PAGE_WARNING]);
         }
         GenerateCmd::Port { slice, name, dry_run, json } => {
             let krate = generate::crate_name(&root)?;

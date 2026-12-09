@@ -244,20 +244,21 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de páginas (`page`: `name` como `<fatia>/<Pagina>` e, opcional, `path`; exige o preset fullstack) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job", "port", "decision"] },
+                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job", "page", "port", "decision"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
                     "version": { "type": "string", "description": "Só em `api`: versão no caminho, como `v1` (padrão)" },
                     "queue": { "type": "string", "description": "Só em `job`: a fila (padrão `default`)" },
                     "cron": { "type": "string", "description": "Só em `job`: expressão cron em UTC, como `30 3 * * *`; o job vira agendado" },
+                    "path": { "type": "string", "maxLength": 200, "description": "Só em `page`: caminho da rota, como `/carrinho` (padrão `/<fatia>/<pagina-em-kebab>`)" },
                     "owner": { "type": "boolean", "default": false, "description": "Só em `scaffold`: cada registro é do usuário logado (`user:references`, dono vindo da sessão, policy pelo dono; exige `auth`)" },
                     "apply": { "type": "boolean", "default": false }
                 },
@@ -1105,6 +1106,21 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             warnings = job.warnings;
             job.plan
         }
+        "page" => {
+            if !fields.is_empty() || slice.is_some() || args.optional_str("version")?.is_some() {
+                return Err(ToolError::args(
+                    "`page` não aceita `fields`, `slice` nem `version`: a fatia vai em `name`",
+                ));
+            }
+            let krate = generate::crate_name(root)?;
+            let opts = data::PageOpts {
+                page: args.required_str("name")?,
+                path: args.optional_str("path")?,
+                crate_name: &krate,
+            };
+            warnings.push(data::PAGE_WARNING.to_owned());
+            data::page(root, &opts)?
+        }
         "port" => {
             if !fields.is_empty() || args.optional_str("version")?.is_some() {
                 return Err(ToolError::args("`port` não aceita `fields` nem `version`"));
@@ -1162,7 +1178,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer, job, port ou decision"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer, job, page, port ou decision"
             )));
         }
     };
@@ -1739,6 +1755,31 @@ mod tests {
         let bad = json!({ "kind": "job", "slice": "orders", "name": "Nightly", "cron": "99 * * * *" });
         assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008", "cron inválido é erro de argumento");
         assert_eq!(call(&read, "generate", &json!({ "kind": "job", "name": "X" })).unwrap_err().code, "RORS-AI-008");
+    }
+
+    #[test]
+    fn generate_page_simulates_the_action_the_component_and_the_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = crate::generate::NewProject {
+            name: "loja",
+            preset: "fullstack",
+            rors_dep: crate::generate::rors_dependency(None, crate::generate::Database::Sqlite),
+            rors_dev_dep: crate::generate::rors_dev_dependency(None, crate::generate::Database::Sqlite),
+            database: crate::generate::Database::Sqlite,
+        };
+        crate::generate::new_project(dir.path(), &opts).unwrap();
+        crate::generate::slice(dir.path(), "orders").unwrap();
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let args = json!({ "kind": "page", "name": "orders/Checkout", "path": "/carrinho" });
+        let sim = call(&read, "generate", &args).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        let pages = changes.iter().find(|c| c["path"] == "src/features/orders/pages.rs").expect("pages.rs");
+        assert!(pages["content"].as_str().is_some_and(|t| t.contains("#[action(GET \"/carrinho\"")), "{pages}");
+        assert!(changes.iter().any(|c| c["path"] == "web/src/pages/orders/Checkout.tsx"), "{sim}");
+        assert!(sim["warnings"].to_string().contains("pública"), "{sim}");
+        assert!(!dir.path().join("src/features/orders/pages.rs").exists(), "nada gravado");
+        let bad = json!({ "kind": "page", "name": "Checkout", "slice": "orders" });
+        assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008");
     }
 
     #[test]

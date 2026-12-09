@@ -7,9 +7,12 @@ description: Cria uma página React num projeto Rust on Rails pelo Bridge (actio
 
 A action em Rust decide os dados e a rota; o React só renderiza. Não crie API JSON intermediária, `fetch` para carregar a página nem roteador no cliente.
 
+Ponto de partida: `rors g page <fatia>/<Pagina>` gera a action, as props, o componente e o teste
+abaixo (em `<fatia>/pages.rs`); depois, `rors contracts`. Os passos mostram o que ajustar.
+
 ## 1. Action e props
 
-Na fatia (`src/features/<fatia>/actions.rs`):
+Na fatia (`src/features/<fatia>/pages.rs` ou `actions.rs`):
 
 ```rust
 use rors::prelude::*;
