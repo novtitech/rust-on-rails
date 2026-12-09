@@ -513,7 +513,7 @@ enum DeployCmd {
         /// Formato dos manifestos: `kustomize` (o Helm é planejado)
         #[arg(long, value_parser = ["kustomize"])]
         eject: Option<String>,
-        /// Imagem com tag fixa (`ghcr.io/org/app:1.4.2`); padrão `<app>:<versão do Cargo.toml>`
+        /// Imagem com tag fixa (`ghcr.io/org/app:1.4.2`) ou digest (`ghcr.io/org/app@sha256:…`); padrão `<app>:<versão do Cargo.toml>`
         #[arg(long)]
         image: Option<String>,
         /// Domínio do Ingress com TLS; sem ele, nada de Ingress

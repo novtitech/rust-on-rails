@@ -42,7 +42,7 @@ struct Project {
     /// Nome do binário, para o `command`.
     bin: String,
     image_name: String,
-    image_tag: String,
+    image_pin: Pin,
     port: u16,
     health: String,
     jobs: bool,
@@ -111,9 +111,9 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
     let bin = package.get("name").and_then(toml::Value::as_str).context("Cargo.toml sem package.name")?.to_owned();
     let app = k8s_name(&bin)?;
     let version = package.get("version").and_then(toml::Value::as_str).unwrap_or("latest");
-    let (image_name, image_tag) = match opts.image {
+    let (image_name, image_pin) = match opts.image {
         Some(image) => split_image(image)?,
-        None => (app.clone(), version.to_owned()),
+        None => (app.clone(), Pin::Tag(version.to_owned())),
     };
     if let Some(host) = opts.host {
         check_host(host)?;
@@ -129,7 +129,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         app,
         bin,
         image_name,
-        image_tag,
+        image_pin,
     })
 }
 
@@ -147,19 +147,47 @@ fn k8s_name(krate: &str) -> Result<String> {
     Ok(name)
 }
 
-/// `registro/app:tag` em nome e tag; recusa digest, espaço e o que quebraria o YAML.
-fn split_image(image: &str) -> Result<(String, String)> {
-    let safe = !image.is_empty()
-        && image.len() <= 255
-        && image.bytes().all(|b| b.is_ascii_alphanumeric() || b"./:-_".contains(&b));
-    let (name, tag) = image.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')).unwrap_or((image, ""));
-    if !safe || name.is_empty() || tag.is_empty() || tag == "latest" {
-        bail!(
+/// Como a imagem fica presa a uma versão (ADR 0227).
+#[derive(Debug, PartialEq, Eq)]
+enum Pin {
+    /// Uma tag fixa, como `1.4.2`.
+    Tag(String),
+    /// Um digest `sha256:<64 hex>`: o conteúdo exato, que nenhum push troca.
+    Digest(String),
+}
+
+/// `registro/app:tag` ou `registro/app[:tag]@sha256:<digest>` em nome e fixação; recusa `latest`
+/// sem digest, digest malformado, espaço e o que quebraria o YAML.
+fn split_image(image: &str) -> Result<(String, Pin)> {
+    let invalid = || {
+        anyhow::anyhow!(
             "imagem inválida `{image}`: use `registro/app:tag` com uma tag fixa (não `latest`), como \
-             `ghcr.io/minha-org/loja:1.4.2`"
-        );
+             `ghcr.io/minha-org/loja:1.4.2`, ou o digest, como `ghcr.io/minha-org/loja@sha256:<64 hex>`"
+        )
+    };
+    let (reference, digest) = match image.split_once('@') {
+        Some((reference, digest)) => (reference, Some(digest)),
+        None => (image, None),
+    };
+    let safe = !reference.is_empty()
+        && image.len() <= 255
+        && reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"./:-_".contains(&b));
+    let (name, tag) = reference.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')).unwrap_or((reference, ""));
+    if !safe || name.is_empty() {
+        return Err(invalid());
     }
-    Ok((name.to_owned(), tag.to_owned()))
+    match digest {
+        Some(digest) => {
+            let hex = digest.strip_prefix("sha256:").ok_or_else(invalid)?;
+            if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err(invalid());
+            }
+            // Com o digest, a tag não decide nada: o kubelet baixa o conteúdo do digest.
+            Ok((name.to_owned(), Pin::Digest(digest.to_owned())))
+        }
+        None if tag.is_empty() || tag == "latest" => Err(invalid()),
+        None => Ok((name.to_owned(), Pin::Tag(tag.to_owned()))),
+    }
 }
 
 fn check_host(host: &str) -> Result<()> {
@@ -435,17 +463,20 @@ fn ingress(p: &Project, host: &str) -> String {
 
 fn kustomization(p: &Project, resources: &[&str]) -> String {
     let list: String = resources.iter().map(|r| format!("  - {r}\n")).collect();
+    let (hint, pin) = match &p.image_pin {
+        Pin::Tag(tag) => (":<tag>", format!("newTag: \"{tag}\"")),
+        Pin::Digest(digest) => ("@sha256:<digest>", format!("digest: {digest}")),
+    };
     format!(
         "# Gerado por `rors deploy k8s --eject kustomize` (ADR 0224). Troque a imagem com\n\
-         #   kustomize edit set image {app}={name}:<tag>\n\
+         #   kustomize edit set image {app}={name}{hint}\n\
          # O app lê a configuração sensível (RORS__*) do Secret {app}-env, que você cria fora do\n\
          # repositório, por exemplo: kubectl create secret generic {app}-env \\\n\
          #   --from-literal=RORS__DATABASE__URL='postgres://…' --from-literal=RORS__MAILER__SMTP__PASSWORD='…'\n\
          apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n{list}images:\n  - name: {app}\n    \
-         newName: {name}\n    newTag: \"{tag}\"\n",
+         newName: {name}\n    {pin}\n",
         app = p.app,
         name = p.image_name,
-        tag = p.image_tag,
     )
 }
 
@@ -546,13 +577,51 @@ mod tests {
     }
 
     #[test]
+    fn a_digest_pins_the_exact_image() {
+        let digest = format!("sha256:{}", "0123456789abcdef".repeat(4));
+        let dir = project_dir("rors::app()\n");
+        for image in [format!("ghcr.io/minha-org/loja@{digest}"), format!("ghcr.io/minha-org/loja:1.4.2@{digest}")] {
+            let opts = Options { image: Some(&image), ..NONE };
+            let all = files(dir.path(), &opts);
+            let main = file(&all, "deploy/k8s/kustomization.yaml");
+            assert!(main.contains(&format!("newName: ghcr.io/minha-org/loja\n    digest: {digest}\n")), "{main}");
+            assert!(!main.contains("newTag"), "com o digest, a tag não decide nada: {main}");
+            assert!(main.contains("set image minha-loja=ghcr.io/minha-org/loja@sha256:<digest>\n"), "{main}");
+        }
+        assert_eq!(
+            split_image(&format!("localhost:5000/loja:latest@{digest}")).unwrap(),
+            ("localhost:5000/loja".into(), Pin::Digest(digest.clone())),
+            "latest com digest é aceito: o digest decide"
+        );
+    }
+
+    #[test]
     fn bad_input_is_refused_and_nothing_is_overwritten() {
         let dir = project_dir("rors::app()\n");
-        for image in ["loja", "loja:latest", "loja:1.0 ; rm", "ghcr.io/org/loja@sha256:abc", "loja:1\nx: y"] {
+        let short = "ghcr.io/org/loja@sha256:abc";
+        let upper = format!("loja@sha256:{}", "A".repeat(64));
+        let md5 = format!("loja@md5:{}", "a".repeat(64));
+        let long = format!("loja@sha256:{}", "a".repeat(65));
+        let twice = format!("loja@sha256:{0}@sha256:{0}", "a".repeat(64));
+        let quote = format!("loja\"@sha256:{}", "a".repeat(64));
+        let bad = [
+            "loja",
+            "loja:latest",
+            "loja:1.0 ; rm",
+            short,
+            "loja:1\nx: y",
+            "@sha256:",
+            &upper,
+            &md5,
+            &long,
+            &twice,
+            &quote,
+        ];
+        for image in bad {
             let opts = Options { image: Some(image), ..NONE };
             assert!(kustomize(dir.path(), &opts).is_err(), "{image}");
         }
-        assert_eq!(split_image("localhost:5000/loja:2").unwrap(), ("localhost:5000/loja".into(), "2".into()));
+        assert_eq!(split_image("localhost:5000/loja:2").unwrap(), ("localhost:5000/loja".into(), Pin::Tag("2".into())));
         assert!(split_image("localhost:5000/loja").is_err(), "a porta do registro não é tag");
         for host in ["Loja.com", "loja", "-a.com", "a..com", "a.com\nx"] {
             let opts = Options { host: Some(host), ..NONE };
