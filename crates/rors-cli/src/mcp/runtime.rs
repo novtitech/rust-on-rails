@@ -46,8 +46,19 @@ fn panel(root: &Path) -> Result<(u16, String), ToolError> {
     Ok((fw.server.port, path))
 }
 
-/// `GET <caminho>` em `127.0.0.1:<porta>` por HTTP/1.0 (sem `chunked`), com prazos e limite.
+/// `GET <caminho>` em `127.0.0.1:<porta>`, exigindo `200`.
 fn get_json(port: u16, path: &str) -> Result<Value, ToolError> {
+    match fetch(port, path)? {
+        (200, body) => body.ok_or_else(|| ToolError::args(format!("{path} não devolveu JSON"))),
+        (status, _) => Err(ToolError::args(format!(
+            "{path} respondeu {status}: o painel só existe em desenvolvimento (`panel.enabled`) e no caminho `panel.path`"
+        ))),
+    }
+}
+
+/// `GET <caminho>` em `127.0.0.1:<porta>` por HTTP/1.0 (sem `chunked`), com prazos e limite:
+/// o status e o corpo em JSON, se for JSON.
+fn fetch(port: u16, path: &str) -> Result<(u16, Option<Value>), ToolError> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| {
         ToolError::args(format!("nenhum servidor em 127.0.0.1:{port}; rode `rors server` e tente de novo"))
@@ -65,13 +76,13 @@ fn get_json(port: u16, path: &str) -> Result<Value, ToolError> {
     }
     let text = String::from_utf8_lossy(&raw);
     let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| ToolError::args("resposta HTTP sem corpo"))?;
-    let status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("?");
-    if status != "200" {
-        return Err(ToolError::args(format!(
-            "{path} respondeu {status}: o painel só existe em desenvolvimento (`panel.enabled`) e no caminho `panel.path`"
-        )));
-    }
-    serde_json::from_str(body).map_err(|e| ToolError::args(format!("{path} não devolveu JSON ({e})")))
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| ToolError::args(format!("{path}: resposta HTTP sem status")))?;
+    Ok((status, serde_json::from_str(body).ok()))
 }
 
 /// As requisições recentes do painel, das mais novas às mais antigas.
@@ -90,6 +101,28 @@ pub(crate) fn requests_recent(root: &Path, limit: u64, n_plus_one_only: bool) ->
     let list: Vec<Value> =
         requests(root)?.into_iter().filter(|r| !n_plus_one_only || !n_plus_one(r).is_empty()).take(limit).collect();
     Ok(json!({ "status": "ok", "requests": list, "untrusted_data": true }))
+}
+
+/// `query_plan`: o plano da consulta `query` (posição na lista da requisição, a partir de 0) da
+/// requisição `request` (o `id` de `requests_recent`), sem os valores e sem executar (ADR 0172).
+pub(crate) fn query_plan(root: &Path, request: u64, query: u64) -> Result<Value, ToolError> {
+    let (port, base) = panel(root)?;
+    let path = format!("{base}/api/plan?request={request}&query={query}");
+    match fetch(port, &path)? {
+        (200, Some(body)) if body.get("sql").is_some() => Ok(json!({
+            "status": "ok",
+            "sql": body.get("sql"),
+            "plan": body.get("plan"),
+            "error": body.get("error"),
+            "untrusted_data": true,
+        })),
+        (404, _) => Err(ToolError::args(format!(
+            "a requisição {request} não tem a consulta {query}, ou já saiu do painel (`panel.max_requests`); veja os ids em `requests_recent`"
+        ))),
+        (status, _) => Err(ToolError::args(format!(
+            "{path} respondeu {status}: o app é de uma versão do RoRs sem `/api/plan`, ou o painel está desligado; confira `panel.enabled` e `server.port`"
+        ))),
+    }
 }
 
 /// Mais linhas de log devolvidas.
@@ -304,6 +337,23 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn query_plan_reads_the_panel_api_and_explains_a_missing_query() {
+        let body = json!({ "request": 7, "query": 1, "sql": "SELECT * FROM orders WHERE id = ?", "plan": "SEARCH orders USING INTEGER PRIMARY KEY (rowid=?)", "error": null });
+        let dir = project(serve_once(format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}")));
+        let out = query_plan(dir.path(), 7, 1).unwrap();
+        assert_eq!(out["status"], "ok");
+        assert_eq!(out["plan"], "SEARCH orders USING INTEGER PRIMARY KEY (rowid=?)");
+        assert_eq!(out["untrusted_data"], true);
+
+        let gone = project(serve_once("HTTP/1.0 404 Not Found\r\n\r\n{}".to_owned()));
+        let err = query_plan(gone.path(), 7, 9).unwrap_err().message;
+        assert!(err.contains("requests_recent") && err.contains("consulta 9"), "{err}");
+        // Outro programa na porta, sem o formato do painel.
+        let other = project(serve_once("HTTP/1.0 200 OK\r\n\r\n{\"ok\":true}".to_owned()));
+        assert!(query_plan(other.path(), 7, 0).unwrap_err().message.contains("/api/plan"));
     }
 
     #[test]

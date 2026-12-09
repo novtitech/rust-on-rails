@@ -165,10 +165,12 @@ pub(crate) enum View {
     Logs,
     /// O plano de uma consulta gravada (`?request=<id>&query=<n>`, ADR 0171).
     Plan,
+    /// O mesmo plano em JSON, para agentes (ADR 0172).
+    ApiPlan,
 }
 
 impl View {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Page,
         Self::Requests,
         Self::Routes,
@@ -179,6 +181,7 @@ impl View {
         Self::ApiMail,
         Self::Logs,
         Self::Plan,
+        Self::ApiPlan,
     ];
 
     pub(crate) fn path(self, base: &str) -> String {
@@ -193,6 +196,7 @@ impl View {
             Self::ApiMail => format!("{base}/api/mail"),
             Self::Logs => format!("{base}/api/logs"),
             Self::Plan => format!("{base}/plan"),
+            Self::ApiPlan => format!("{base}/api/plan"),
         }
     }
 }
@@ -461,6 +465,30 @@ impl Panel {
                                 *response.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
                             }
                             response
+                        }
+                        None => AppError::not_found("Consulta não encontrada: a requisição já saiu do painel.")
+                            .into_response(),
+                    },
+                    None => AppError::bad_request("Use `?request=<id>&query=<n>`, como nos links do painel.")
+                        .into_response(),
+                }
+            }
+            View::ApiPlan => {
+                match plan_query(&req) {
+                    Some((request, query)) => match self.plan(request, query).await {
+                        Some((sql, plan)) => {
+                            let (plan, error) = match plan {
+                                Ok(steps) => (Some(steps), None),
+                                Err(error) => (None, Some(error)),
+                            };
+                            axum::Json(serde_json::json!({
+                                "request": request,
+                                "query": query,
+                                "sql": sql,
+                                "plan": plan,
+                                "error": error,
+                            }))
+                            .into_response()
                         }
                         None => AppError::not_found("Consulta não encontrada: a requisição já saiu do painel.")
                             .into_response(),

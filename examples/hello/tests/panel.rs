@@ -321,7 +321,22 @@ async fn each_recorded_query_links_to_its_plan_without_running_it() {
     panel(&app, "/_rors/plan?sql=DROP%20TABLE%20categories", Some(LOOPBACK), None)
         .await
         .assert_status(StatusCode::BAD_REQUEST);
+    // O mesmo plano em JSON, para agentes (ADR 0172).
+    let res = panel(&app, &format!("/_rors/api/plan?request={id}&query=0"), Some(LOOPBACK), None)
+        .await
+        .assert_status(StatusCode::OK);
+    let json: Value = res.json();
+    assert_eq!(json["request"], id);
+    assert!(json["sql"].as_str().is_some_and(|s| s.contains("slug")), "{json}");
+    assert!(json["plan"].as_str().is_some_and(|p| p.contains("SEARCH categories")), "{json}");
+    assert!(json["error"].is_null(), "{json}");
+    panel(&app, &format!("/_rors/api/plan?request={id}&query=99"), Some(LOOPBACK), None)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
     // Fora do loopback, o painel não existe.
+    panel(&app, &format!("/_rors/api/plan?request={id}&query=0"), Some("203.0.113.9:4000"), None)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
     panel(&app, &format!("/_rors/plan?request={id}&query=0"), Some("203.0.113.9:4000"), None)
         .await
         .assert_status(StatusCode::NOT_FOUND);
