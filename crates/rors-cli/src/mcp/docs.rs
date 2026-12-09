@@ -231,6 +231,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0185-link-da-paginacao-por-pagina",
     "decisoes/0186-listas-nos-filtros",
     "decisoes/0187-link-e-status-das-tuplas-no-openapi",
+    "decisoes/0188-check-security-confere-as-regras-do-boot",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

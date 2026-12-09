@@ -8,7 +8,7 @@
 4. **Agilidade criptográfica.** Nenhum algoritmo é fixo no formato de dados, e todos os artefatos criptográficos carregam o identificador do algoritmo. Isso viabiliza a transição pós-quântica (§9.9).
 5. **Segurança verificável por máquina.** Toda regra tem um código estável (`RORS-SEC-0xx`) verificado por `rors check security`. Assim, humanos e agentes de IA recebem o mesmo feedback.
 
-> **Estado ([ADR 0137](decisoes/0137-check-security.md)):** o `rors check security` já existe e lista, sem compilar, as exceções com o motivo: `[security.allow_insecure]`, `[[security.csrf.skip]]` (sem `reason`, falha com `RORS-SEC-004`) e `skip_authz` nas actions. As isenções de CSRF são por configuração, não por `#[csrf(skip)]`. As demais regras `RORS-SEC-0xx` são conferidas no boot e nas requisições; a conferência delas pelo comando é planejada.
+> **Estado ([ADR 0137](decisoes/0137-check-security.md)):** o `rors check security` já existe e lista, sem compilar, as exceções com o motivo: `[security.allow_insecure]`, `[[security.csrf.skip]]` (sem `reason`, falha com `RORS-SEC-004`) e `skip_authz` nas actions. As isenções de CSRF são por configuração, não por `#[csrf(skip)]`. O comando também confere, em `production` e em cada `config/<env>.toml` fora de `development` e `test` (só os arquivos versionados, sem as variáveis de ambiente), a proteção desligada sem motivo (`RORS-SEC-003`) e as senhas abaixo do mínimo da OWASP (`RORS-SEC-006`), com a mesma regra do boot ([ADR 0188](decisoes/0188-check-security-confere-as-regras-do-boot.md)). As demais regras `RORS-SEC-0xx`, que dependem do app compilado, são conferidas no boot e nas requisições.
 
 ## 9.2 Base: Rust já elimina classes inteiras de falhas
 

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `rors check security` confere, em `production` e em cada `config/<env>.toml` fora de `development` e `test`, a proteção desligada sem motivo (`RORS-SEC-003`) e as senhas abaixo do mínimo da OWASP (`RORS-SEC-006`), com a mesma regra do boot ([ADR 0188](docs/decisoes/0188-check-security-confere-as-regras-do-boot.md)).
 - O OpenAPI documenta o cabeçalho `Link` das respostas com `PageLinks`, e uma tupla com só `PageLinks`, `ETag` ou `Cookie` antes do corpo tem o status do corpo (`200`, `201`…) em vez de `2XX`; o `rors contracts` aceita essa troca sem acusar quebra ([ADR 0187](docs/decisoes/0187-link-e-status-das-tuplas-no-openapi.md)).
 - O operador `in` no `Filter` e o tipo `FilterList<T>`: `filter[id][in]=1,2,3` vira o campo `id_in`, aplicado com `coluna.eq_any(lista)`, com até 100 valores ([ADR 0186](docs/decisoes/0186-listas-nos-filtros.md)).
 - `links.pages(page, total_pages)` no `PageLinks`: a paginação por número (`?page=`) ganha o `Link` com `rel="first"`, `"prev"`, `"next"` e `"last"`, cada um só quando existe ([ADR 0185](docs/decisoes/0185-link-da-paginacao-por-pagina.md)).
