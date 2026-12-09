@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Gauges e histogramas da aplicação: `rors::metrics::Gauge<N>` e `rors::metrics::Histogram<N>` no `/metrics`, com as regras e os limites dos contadores, baldes conferidos na compilação e `DURATION_BUCKETS` (ADR 0213).
 - Métricas da aplicação: `rors::metrics::Counter<N>` publica contadores próprios no `/metrics`, com o nome conferido na compilação (`RORS-OBS-001`), até 1000 séries por contador e o excedente em `__other__` (ADR 0212).
 - `rors ai adapters add <nome> [--path]` e `rors ai adapters list`: adaptadores de ferramentas de IA do próprio projeto em `.rors/ai/adapters/<nome>.toml`, instalados pelo `rors ai sync` com caminho confinado (ADR 0211).
 - `record.update_nested(changeset, &db)`: altera o de fora e troca os changesets de dentro dele (só as linhas do próprio registro, pela chave), numa transação (ADR 0210).

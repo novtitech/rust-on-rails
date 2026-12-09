@@ -139,7 +139,16 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 >
 > CATEGORIES_CREATED.inc([]);
 > ```
-> O nome precisa estar em snake_case, terminar em `_total` e ficar fora dos prefixos do framework (`rors_`, `http_`, `db_`, `tokio_`, `process_`, `jobs_`). Também valem até 5 rótulos e uma ajuda de uma linha; fora disso, a declaração não compila (`RORS-OBS-001`). Cada contador tem até 1000 séries e valores de até 128 bytes; o excedente soma em `__other__` (`RORS-OBS-003`). Um nome repetido gera o aviso `RORS-OBS-002`, e só o primeiro contador usado aparece. Gauges, histogramas e o `#[metric]` em eventos de domínio são planejados.
+> O nome precisa estar em snake_case, terminar em `_total` e ficar fora dos prefixos do framework (`rors_`, `http_`, `db_`, `tokio_`, `process_`, `jobs_`). Também valem até 5 rótulos e uma ajuda de uma linha; fora disso, a declaração não compila (`RORS-OBS-001`). Cada contador tem até 1000 séries e valores de até 128 bytes; o excedente soma em `__other__` (`RORS-OBS-003`). Um nome repetido gera o aviso `RORS-OBS-002`, e só o primeiro contador usado aparece. Gauges e histogramas chegaram depois ([ADR 0213](decisoes/0213-gauges-e-histogramas-da-aplicacao.md)): `rors::metrics::Gauge<N>` (`set`, `add`, `inc`, `dec`) e `rors::metrics::Histogram<N>` (`observe`), este com os baldes na declaração, de 1 a 20, finitos e crescentes (`DURATION_BUCKETS` traz os de duração do OpenTelemetry). Só um contador termina em `_total`, e um histograma ignora valores que não são finitos. Do `examples/hello`:
+> ```rust
+> pub static CATEGORY_NAME_BYTES: rors::metrics::Histogram<0> = rors::metrics::Histogram::new(
+>     "hello_category_name_bytes",
+>     "Tamanho dos nomes das categorias criadas.",
+>     [],
+>     &[8.0, 32.0, 128.0],
+> );
+> ```
+> O `#[metric]` em eventos de domínio é planejado.
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
