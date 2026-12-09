@@ -63,8 +63,8 @@ pub async fn create_note(token: Option<BearerToken>, body: Body<NoteInput>) -> R
 }
 
 #[action(GET "/api/v1/notes/{id}", name = "api.v1.notes.show", skip_authz = "exemplo sem dados")]
-pub async fn show_note(Path(_id): Path<Id<Note>>, Query(_u): Query<Untyped>) -> Result<Json<Note>> {
-    Ok(Json(note()))
+pub async fn show_note(Path(_id): Path<Id<Note>>, Query(_u): Query<Untyped>, fields: Fields) -> Result<Sparse<Note>> {
+    Ok(fields.select(note()))
 }
 
 #[action(DELETE "/api/v1/notes/{id}", name = "api.v1.notes.delete", skip_authz = "exemplo sem dados")]
@@ -136,8 +136,15 @@ async fn path_ids_are_integers_and_untyped_queries_are_left_out() {
     let doc = document();
     let show = &doc["paths"]["/api/v1/notes/{id}"]["get"];
     assert_eq!(
-        show["parameters"],
-        json!([{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }])
+        show["parameters"][0],
+        json!({ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } })
+    );
+    let names: Vec<&str> =
+        show["parameters"].as_array().expect("lista").iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(names, ["id", "fields"], "`Fields` vira o parâmetro `fields` (ADR 0168)");
+    assert_eq!(
+        show["responses"]["200"]["content"]["application/json"]["schema"]["$ref"], "#/components/schemas/Note",
+        "`Sparse<Note>` documenta a `Note` inteira"
     );
     assert!(show.get("summary").is_none(), "sem `///`, sem resumo");
     let delete = &doc["paths"]["/api/v1/notes/{id}"]["delete"];
@@ -163,6 +170,8 @@ async fn the_api_actions_still_answer() {
     assert_eq!(res.status, StatusCode::OK);
     let body: Value = res.json();
     assert_eq!(body[0]["color"], "yellow");
+    let sparse: Value = app.get("/api/v1/notes/1?fields=text").await.json();
+    assert_eq!(sparse, json!({ "text": "comprar pão" }));
 }
 
 #[tokio::test]

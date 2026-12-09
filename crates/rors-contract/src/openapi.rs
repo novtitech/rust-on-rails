@@ -33,6 +33,8 @@ pub struct Shape {
     /// Se a action recebe `Session` ou `CsrfField` (ou `Option` deles): uma credencial por
     /// cookie, que o `RORS-SEC-001` não deixa sob uma isenção de CSRF.
     pub cookies: bool,
+    /// Se a action recebe `Fields` (ADR 0168): o parâmetro `fields` na query.
+    pub fields: bool,
 }
 
 impl Shape {
@@ -46,6 +48,7 @@ impl Shape {
         response: None,
         bearer: false,
         cookies: false,
+        fields: false,
     };
 }
 
@@ -228,6 +231,22 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
             }
         }
     }
+    if shape.fields && !params.iter().any(|p| p["in"] == "query" && p["name"] == "fields") {
+        params.push(json!({
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "style": "form",
+            "explode": false,
+            "schema": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[A-Za-z0-9_]+$" },
+                "minItems": 1,
+                "maxItems": 64
+            },
+            "description": "Só estes campos na resposta, separados por vírgula (`?fields=id,name`); um campo que a resposta não tem é `400`."
+        }));
+    }
     if !params.is_empty() {
         out.insert("parameters".to_owned(), Value::Array(params));
     }
@@ -375,6 +394,7 @@ mod tests {
             response: Some(|| Some(schema::reference("Product"))),
             bearer: true,
             cookies: false,
+            fields: true,
         };
         let doc = doc(&[Operation {
             name: "api.v1.products.update",
@@ -397,6 +417,8 @@ mod tests {
         assert_eq!(op["parameters"][1]["required"], false);
         assert_eq!(op["parameters"][1]["description"], "De onde seguir");
         assert_eq!(op["parameters"][2]["required"], true);
+        assert_eq!(op["parameters"][3]["name"], "fields", "a action recebe `Fields`");
+        assert_eq!(op["parameters"][3]["explode"], false);
         assert_eq!(op["requestBody"]["content"]["application/json"]["schema"]["$ref"], "#/components/schemas/Product");
         assert_eq!(
             op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],

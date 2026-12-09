@@ -12,6 +12,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
     let mut path = None;
     let mut bearer = false;
     let mut cookies = false;
+    let mut fields = false;
     for input in &func.sig.inputs {
         let FnArg::Typed(arg) = input else { continue };
         let ty = &*arg.ty;
@@ -22,6 +23,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             Some(("BearerToken", _)) => bearer = true,
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("BearerToken", _))) => bearer = true,
             Some(("Session" | "CsrfField", _)) => cookies = true,
+            Some(("Fields", _)) => fields = true,
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("Session" | "CsrfField", _))) => {
                 cookies = true
             }
@@ -47,6 +49,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             response: #response,
             bearer: #bearer,
             cookies: #cookies,
+            fields: #fields,
         }
     }
 }
@@ -90,6 +93,7 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
     let name = [
         "Json",
         "Sparse",
+        "Fields",
         "Body",
         "Query",
         "Path",
@@ -150,6 +154,7 @@ mod tests {
     fn a_sparse_response_documents_the_full_type() {
         let out = shape_of("async fn f(fields: Fields) -> Result<rors::Sparse<Paginated<Item>>> {}");
         assert!(out.contains("Probe :: < Paginated < Item > >"), "{out}");
+        assert!(out.contains("fields : true"), "{out}");
         assert!(out.contains("status : \"200\""), "{out}");
     }
 
