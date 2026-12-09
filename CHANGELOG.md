@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors::Cookies` e `rors::Cookie` ([ADR 0173](docs/decisoes/0173-cookies.md)): cookies da aplicação com `__Host-`, `Secure`, `HttpOnly` e `SameSite=Lax` por padrão, valor codificado e leitura só do cookie com o prefixo.
 - Ferramenta MCP `query_plan` e `/_rors/api/plan` ([ADR 0172](docs/decisoes/0172-query-plan-no-mcp.md)): o plano de uma consulta gravada pelo painel, em JSON, pelo `id` da requisição de `requests_recent` e a posição da consulta.
 - Plano das consultas no painel `/_rors` ([ADR 0171](docs/decisoes/0171-plano-no-painel.md)): cada SQL gravado ganha o link "plano", com `EXPLAIN QUERY PLAN` (SQLite) ou `EXPLAIN (GENERIC_PLAN)` (PostgreSQL 16+), sem os valores e sem executar; `DatabaseAdmin::plan` e o código `RORS-DB-039`.
 - Respostas `rors::NoContent`, `rors::Created` e `rors::Accepted` ([ADR 0170](docs/decisoes/0170-respostas-rest.md)): `204`, `201` (com `Location` por `Created::at`) e `202`, documentadas no OpenAPI com o status exato.

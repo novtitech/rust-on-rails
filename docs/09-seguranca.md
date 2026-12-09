@@ -30,7 +30,7 @@ Na cadeia de suprimentos: `cargo-audit` (RustSec), `cargo-deny` (licenças, font
 | 1. Fetch Metadata | Rejeita requisições de mudança de estado com `Sec-Fetch-Site: cross-site`. Navegadores modernos enviam esse header sempre |
 | 2. Verificação de origem | `Origin`/`Referer` comparados com os hosts permitidos quando o Fetch Metadata está ausente |
 | 3. Token sincronizado | Token por sessão (mascarado por requisição contra BREACH). Formulários Askama o incluem automaticamente, e o Bridge envia em `X-CSRF-Token` |
-| 4. Cookies | `SameSite=Lax`, `Secure`, `HttpOnly` e o prefixo `__Host-` por padrão |
+| 4. Cookies | `SameSite=Lax`, `Secure`, `HttpOnly` e o prefixo `__Host-` por padrão, também nos cookies da aplicação gravados com `rors::Cookie` ([ADR 0173](decisoes/0173-cookies.md)) |
 
 APIs autenticadas por `Authorization: Bearer` ficam isentas, porque não usam credenciais ambientes. Uma action que aceita cookie **e** muda estado sem CSRF gera o erro `RORS-SEC-001`.
 
