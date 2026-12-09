@@ -977,7 +977,7 @@ Com `.jobs()` em `App::builder()` e a tabela criada por `rors::jobs::create_jobs
 
 | Comando | Faz |
 |---------|-----|
-| `<app> worker` | processa as filas de `jobs.queues` até Ctrl+C ou SIGTERM; espera os jobs em andamento antes de sair |
+| `<app> worker [--queues a,b]` | processa as filas de `jobs.queues` (ou as de `--queues`, só neste processo, [ADR 0231](decisoes/0231-worker-queues.md)) até Ctrl+C ou SIGTERM; espera os jobs em andamento antes de sair |
 | `<app> jobs status [--json]` | jobs por fila: prontos, agendados (inclui os que esperam outra tentativa), rodando e falhos |
 | `<app> jobs failed [--json]` | os 50 jobs falhos mais recentes, com o último erro |
 | `<app> jobs retry <id>` | devolve um job falho à fila com as tentativas zeradas |

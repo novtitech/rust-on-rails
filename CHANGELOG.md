@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `<app> worker --queues critical,default`: a opção global `--queues` sobrescreve `jobs.queues` só no processo, com a validação de nomes do boot (ADR 0231).
 - `[onprem] smoke = ["GET /caminho", …]` no `rors deploy onprem`: testes de fumaça na porta da release nova, depois do `/ready`; uma falha volta o host para a release anterior ou, com o `rors-proxy`, impede a troca do tráfego. Só `GET`, até 20 caminhos, conferidos antes de conectar (ADR 0230).
 - `rors deploy k8s --external-secrets <ClusterSecretStore>`: `ExternalSecret`s em `deploy/k8s/secrets/`, aplicados antes da migração, que criam o Secret `<app>-env` da chave remota `<app>/env` e, com `--keda`, o `<app>-keda` (ADR 0229).
 - `rors deploy k8s --host <domínio> --gateway <[namespace/]nome>`: um `HTTPRoute` do Gateway API ligado ao Gateway da plataforma, que cuida do TLS, no lugar do `Ingress` (ADR 0228).

@@ -14,6 +14,8 @@ O `rors build` produz um **binário estático** (Linux musl ou glibc, amd64 e ar
 | `migrate` | `./ecommerce migrate` | Uma vez por release | Roda antes de o tráfego ir para a nova versão |
 | `all` | `./ecommerce all` | Vertical | Apps pequenos: migrations, HTTP, worker e agendador em um processo |
 
+> **Estado ([ADR 0231](decisoes/0231-worker-queues.md)):** o `--queues` existe e sobrescreve `jobs.queues` só no processo, com a mesma validação de nomes. O papel `migrate` é `./ecommerce db migrate`.
+
 O shutdown é gracioso: ao receber `SIGTERM`, `/ready` passa a falhar, as requisições em andamento são drenadas, as conexões Cable recebem um aviso de reconexão e os jobs em execução terminam ou voltam para a fila.
 
 ## 11.2 Pipeline de release
