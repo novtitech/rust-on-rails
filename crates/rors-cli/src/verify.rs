@@ -30,12 +30,13 @@ pub(crate) struct Report {
 
 /// Etapas que `[verify] skip` pode desligar. A `protected` fica de fora: é ela que exige a
 /// aprovação humana, e pulá-la tiraria a garantia das zonas protegidas.
-const SKIPPABLE: [&str; 14] = [
+const SKIPPABLE: [&str; 15] = [
     "fmt",
     "clippy",
     "test",
     "config",
     "authz",
+    "security",
     "boundaries",
     "migrations",
     "i18n",
@@ -251,6 +252,15 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
         print_step(&authz);
     }
     steps.push(authz);
+
+    // Segurança (ADR 0192): o `rors check security` sem compilar. Regra que o boot recusaria
+    // num ambiente estrito, ou `[[security.csrf.skip]]` sem motivo, é falha, também localmente.
+    let security = gate("security", &|| security_step(root));
+    failed |= security.status == "failed";
+    if !json {
+        print_step(&security);
+    }
+    steps.push(security);
 
     // Fronteiras entre fatias (ADR 0055): aviso aqui e falha no CI, como a autorização.
     if root.join("src/features").is_dir() {
@@ -504,6 +514,25 @@ fn authz_step(root: &Path) -> Step {
     };
     let (status, reason) = with_pending_policies(status, reason, &pending_policies(root));
     Step { name: "authz", status, seconds: rounded(start), reason, output }
+}
+
+/// `security`: o `rors check security` sem compilar (ADR 0192). Os erros (`RORS-SEC-003`,
+/// `RORS-SEC-004`, `RORS-SEC-006`) são o que o boot recusaria em produção: falha, também fora do
+/// CI. As exceções com motivo passam, contadas no motivo, para revisão no PR.
+fn security_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let report = crate::security_check::check(root);
+    let (status, reason) = match report.errors.first() {
+        Some(first) => {
+            ("failed", Some(format!("{} erro(s) (primeiro: {first}): rode `rors check security`", report.errors.len())))
+        }
+        None if report.exceptions.is_empty() => ("passed", None),
+        None => (
+            "passed",
+            Some(format!("{} exceção(ões) com motivo: revise com `rors check security`", report.exceptions.len())),
+        ),
+    };
+    Step { name: "security", status, seconds: rounded(start), reason, output: None }
 }
 
 /// `boundaries`: `rors check boundaries` sem compilar. Violação é aviso, com a dica de rodar o
@@ -969,6 +998,7 @@ mod tests {
             assert!(step.reason.as_deref().is_some_and(|r| r.contains("[verify] skip")), "{name}: {step:?}");
         }
         assert_ne!(by_name("memory").status, "skipped", "o que não está na lista roda");
+        assert_eq!(by_name("security").status, "passed", "a etapa security roda no verify");
         assert_eq!(report.warnings.len(), 2);
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["warnings"].as_array().map(Vec::len), Some(2));
@@ -1004,6 +1034,38 @@ mod tests {
         let unused = i18n_step(root, true);
         assert_eq!(unused.status, "warning", "{unused:?}");
         assert!(unused.reason.as_deref().unwrap().contains("RORS-I18N-007"));
+    }
+
+    #[test]
+    fn the_security_step_can_be_skipped_in_rors_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("rors.toml"), "[verify]\nskip = [\"security\"]\n").unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(skipped_steps(dir.path(), &mut warnings), ["security"]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn security_step_fails_on_what_the_boot_would_refuse_even_locally() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        assert_eq!(security_step(root).status, "passed");
+
+        std::fs::write(root.join("config/staging.toml"), "[security.csrf]\nenabled = false\n").unwrap();
+        let step = security_step(root);
+        assert_eq!(step.status, "failed", "fora do CI também: {step:?}");
+        let reason = step.reason.as_deref().unwrap();
+        assert!(reason.contains("RORS-SEC-003") && reason.contains("rors check security"), "{reason}");
+
+        std::fs::write(
+            root.join("config/staging.toml"),
+            "[security.csrf]\nenabled = false\n\n[security.allow_insecure]\ncsrf = \"só API com token\"\n",
+        )
+        .unwrap();
+        let step = security_step(root);
+        assert_eq!(step.status, "passed", "{step:?}");
+        assert!(step.reason.as_deref().unwrap().starts_with("1 exceção(ões) com motivo"), "{step:?}");
     }
 
     #[test]
