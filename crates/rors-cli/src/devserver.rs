@@ -458,6 +458,28 @@ fn copy(mut from: TcpStream, mut to: TcpStream) {
 mod tests {
     use super::*;
 
+    /// O `start` de um script que o teste acabou de gravar. Outro teste pode fazer `fork`
+    /// enquanto o arquivo ainda está aberto para escrita aqui; até o filho dele fazer o próprio
+    /// `exec`, executar o script falha com `ETXTBSY`. Só esse erro é tentado de novo.
+    #[cfg(unix)]
+    fn start_script(app: &Path, worker: Worker, state: &Shared) -> Child {
+        let busy = |e: &anyhow::Error| {
+            e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::ExecutableFileBusy)
+            })
+        };
+        let mut attempts = 0;
+        loop {
+            match start(app, None, worker, state) {
+                Err(e) if busy(&e) && attempts < 100 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => return other.unwrap(),
+            }
+        }
+    }
+
     /// A aplicação recebe `RORS_DEV_SUPERVISOR=stdin` e a entrada num pipe que a CLI segura:
     /// fechar a entrada é o pedido de encerramento. O script falso sai com `0` só se encontrou a
     /// variável e a entrada chegou ao fim; um `SIGTERM` o encerraria por sinal, sem sucesso.
@@ -471,7 +493,7 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
         let state: Shared = Arc::new(Mutex::new(Upstream::Starting));
-        let mut child = start(&app, None, Worker::FromConfig, &state).unwrap();
+        let mut child = start_script(&app, Worker::FromConfig, &state);
         assert!(child.stdin.is_some(), "a CLI segura a outra ponta");
         let started = Instant::now();
         stop(&mut child);
@@ -494,7 +516,7 @@ mod tests {
             std::fs::write(&app, script).unwrap();
             std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
             let state: Shared = Arc::new(Mutex::new(Upstream::Starting));
-            let mut child = start(&app, None, worker, &state).unwrap();
+            let mut child = start_script(&app, worker, &state);
             stop(&mut child);
             assert_eq!(child.wait().unwrap().code(), Some(0), "{worker:?}");
         }
