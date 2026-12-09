@@ -74,6 +74,10 @@ pub struct OnpremConfig {
     /// Testes de fumaça depois do `/ready` da release nova, como `"GET /products"` (ADR 0230).
     #[serde(default)]
     pub smoke: Vec<String>,
+    /// Plataforma do binário, como `aarch64-unknown-linux-gnu` (ADR 0239): o build do deploy usa
+    /// `rors build --target`. Sem ela, a da máquina que faz o deploy.
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 /// Seção `[onprem.proxy]`: duas portas no loopback e o `rors-proxy` escolhendo a ativa.
@@ -133,6 +137,26 @@ pub struct Target {
     pub node_exporter: Option<crate::firewall::NodeExporterTarget>,
     /// Os caminhos dos testes de fumaça (`GET`), já conferidos.
     pub smoke: Vec<String>,
+    /// A plataforma do build (`[onprem] target`, ADR 0239), já conferida.
+    pub build_target: Option<String>,
+    /// Os `uname -m` aceitos para o pacote que vai ser enviado (ADR 0239); vazio, sem conferência
+    /// (no `--rollback`, ou numa arquitetura que o deploy não conhece).
+    pub machines: Vec<&'static str>,
+}
+
+/// Os `uname -m` que rodam um binário da arquitetura da plataforma `target` (a primeira parte,
+/// como `aarch64`) ou, sem ela, da máquina que fez o build. Vazio para uma arquitetura que o
+/// deploy não conhece.
+pub(crate) fn machines_for(target: Option<&str>) -> Vec<&'static str> {
+    let arch = target.and_then(|t| t.split('-').next()).unwrap_or(std::env::consts::ARCH);
+    match arch {
+        "x86_64" => vec!["x86_64", "amd64"],
+        "aarch64" => vec!["aarch64", "arm64"],
+        "riscv64" | "riscv64gc" => vec!["riscv64"],
+        "x86" | "i586" | "i686" => vec!["i386", "i486", "i586", "i686"],
+        "arm" | "armv7" => vec!["armv7l", "armv8l"],
+        _ => Vec::new(),
+    }
 }
 
 /// Limite de testes de fumaça: cada um é uma requisição a mais por host no deploy.
@@ -209,6 +233,10 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         bail!("[onprem] smoke tem {} testes; o limite é {MAX_SMOKE}", cfg.smoke.len());
     }
     let smoke = cfg.smoke.iter().map(|entry| smoke_path(entry)).collect::<Result<Vec<_>>>()?;
+    let build_target = cfg.target;
+    if let Some(target) = &build_target {
+        crate::release::validate_target(target).context("[onprem] target")?;
+    }
     let ssh_config = match &cfg.ssh_config {
         None => None,
         Some(rel) => {
@@ -235,6 +263,8 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         firewall,
         node_exporter,
         smoke,
+        build_target,
+        machines: Vec::new(),
     })
 }
 
@@ -566,8 +596,19 @@ fn preflight<R: Remote>(run: &mut HostRun<'_, R>, t: &Target) -> Result<Listing>
             socket = px.socket,
         )
     });
+    // A arquitetura do servidor precisa rodar o binário do pacote (ADR 0239).
+    let machine = if t.machines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "m=$(uname -m); case \"$m\" in {accepted}) ;; *) echo \"o servidor é $m, e o pacote é para {first}: \
+             ajuste [onprem] target em config/deploy.toml\"; exit 3;; esac; ",
+            accepted = t.machines.join("|"),
+            first = t.machines.first().copied().unwrap_or_default(),
+        )
+    };
     let script = format!(
-        "set -u; for c in tar sha256sum curl sudo systemctl; do command -v \"$c\" >/dev/null 2>&1 || {{ echo \"falta o comando $c no servidor\"; exit 3; }}; done; \
+        "set -u; {machine}for c in tar sha256sum curl sudo systemctl; do command -v \"$c\" >/dev/null 2>&1 || {{ echo \"falta o comando $c no servidor\"; exit 3; }}; done; \
          test -d {p}/releases -a -w {p}/releases || {{ echo \"{path}/releases não existe ou não é gravável pelo usuário do ssh (veja o topo de deploy/systemd/{app}.service)\"; exit 3; }}; \
          echo \"current=$(readlink {p}/current 2>/dev/null)\"; \
          for d in {p}/releases/*; do [ -d \"$d\" ] || continue; n=${{d##*/}}; \
@@ -959,9 +1000,23 @@ pub struct DeployOpts {
     pub json: bool,
 }
 
+/// O pacote do `--skip-build` precisa ser da plataforma de `[onprem] target` (ADR 0239).
+fn check_bundle_target(manifest: &crate::release::Manifest, wanted: Option<&str>) -> Result<()> {
+    if manifest.target.as_deref() == wanted {
+        return Ok(());
+    }
+    let shown = |t: Option<&str>| t.map_or_else(|| "a plataforma local".to_owned(), |t| format!("`{t}`"));
+    bail!(
+        "o pacote é para {}, e [onprem] target pede {}: rode `rors build{}` ou tire o --skip-build",
+        shown(manifest.target.as_deref()),
+        shown(wanted),
+        wanted.map_or_else(String::new, |t| format!(" --target {t}")),
+    )
+}
+
 pub fn run(root: &Path, opts: DeployOpts) -> Result<ExitCode> {
     let app = crate::release::app_name(root)?;
-    let target = load(root, &app)?;
+    let mut target = load(root, &app)?;
     let mut remote = Ssh { config: target.ssh_config.clone() };
     let progress = !opts.json;
     let report = if opts.rollback {
@@ -970,8 +1025,10 @@ pub fn run(root: &Path, opts: DeployOpts) -> Result<ExitCode> {
         let (dir, manifest) = if opts.skip_build {
             crate::release::existing_bundle(root)?
         } else {
-            crate::release::build_for_deploy(root, opts.skip_verify)?
+            crate::release::build_for_deploy(root, opts.skip_verify, target.build_target.as_deref())?
         };
+        check_bundle_target(&manifest, target.build_target.as_deref())?;
+        target.machines = machines_for(manifest.target.as_deref());
         let id = release_id(time::OffsetDateTime::now_utc(), &manifest.version)?;
         if progress {
             println!("\n  release {id}");
@@ -1017,6 +1074,8 @@ mod tests {
             firewall: None,
             node_exporter: None,
             smoke: Vec::new(),
+            build_target: None,
+            machines: Vec::new(),
         }
     }
 
@@ -1565,6 +1624,68 @@ mod tests {
         assert_eq!(t.workers, crate::workers::workers(&["emails=mailers".to_owned()]).unwrap());
         fs::write(&unit, "[Service]\nExecStart=/srv/loja/current/loja worker\n").unwrap();
         assert!(resolve(dir.path(), "loja", cfg("[onprem]\nhosts = [\"deploy@a\"]\n")).is_err());
+    }
+
+    #[test]
+    fn the_server_architecture_must_run_the_package() {
+        assert_eq!(machines_for(Some("aarch64-unknown-linux-gnu")), ["aarch64", "arm64"]);
+        assert_eq!(machines_for(Some("x86_64-unknown-linux-musl")), ["x86_64", "amd64"]);
+        assert!(machines_for(Some("wasm32-wasip1")).is_empty(), "arquitetura desconhecida: sem conferência");
+        assert_eq!(machines_for(None), machines_for(Some(&format!("{}-x", std::env::consts::ARCH))));
+
+        let t = Target { machines: machines_for(Some("aarch64-unknown-linux-gnu")), ..target() };
+        let mut fake = Fake::default().on("*", "command -v", true, &format!("current=releases/{OLD}\nok:{OLD}\n")).on(
+            "*",
+            "sha256sum {}",
+            true,
+            "aa  ./loja\n",
+        );
+        let report = deploy(&mut fake, &t);
+        assert_eq!(report.status, "passed", "{report:#?}");
+        assert_eq!(
+            fake.ran(
+                "deploy@app1",
+                "m=$(uname -m); case \"$m\" in aarch64|arm64) ;; *) echo \"o servidor é $m, e o pacote é para aarch64"
+            ),
+            1,
+            "a conferência roda no preflight, antes do envio"
+        );
+        let mut plain = Fake::default().on("*", "command -v", true, &format!("current=releases/{OLD}\nok:{OLD}\n")).on(
+            "*",
+            "sha256sum {}",
+            true,
+            "aa  ./loja\n",
+        );
+        deploy(&mut plain, &target());
+        assert_eq!(plain.ran("deploy@app1", "uname -m"), 0, "sem pacote (o --rollback), sem conferência");
+    }
+
+    #[test]
+    fn a_prebuilt_bundle_must_match_the_configured_target() {
+        let mut m = manifest();
+        assert!(check_bundle_target(&m, None).is_ok());
+        let err = check_bundle_target(&m, Some("aarch64-unknown-linux-gnu")).unwrap_err().to_string();
+        assert!(err.contains("rors build --target aarch64-unknown-linux-gnu"), "{err}");
+        m.target = Some("aarch64-unknown-linux-gnu".into());
+        assert!(check_bundle_target(&m, Some("aarch64-unknown-linux-gnu")).is_ok());
+        let err = check_bundle_target(&m, None).unwrap_err().to_string();
+        assert!(err.contains("`aarch64-unknown-linux-gnu`") && err.contains("a plataforma local"), "{err}");
+    }
+
+    #[test]
+    fn the_configured_target_is_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rors.toml"), "").unwrap();
+        let cfg = |text: &str| -> OnpremConfig { toml::from_str::<DeployFile>(text).unwrap().onprem.unwrap() };
+        let t =
+            resolve(dir.path(), "loja", cfg("[onprem]\nhosts = [\"d@a\"]\ntarget = \"aarch64-unknown-linux-gnu\"\n"))
+                .unwrap();
+        assert_eq!(t.build_target.as_deref(), Some("aarch64-unknown-linux-gnu"));
+        let err = format!(
+            "{:#}",
+            resolve(dir.path(), "loja", cfg("[onprem]\nhosts = [\"d@a\"]\ntarget = \"x;id\"\n")).unwrap_err()
+        );
+        assert!(err.contains("[onprem] target") && err.contains("inválido"), "{err}");
     }
 
     fn smoked(base: Target) -> Target {

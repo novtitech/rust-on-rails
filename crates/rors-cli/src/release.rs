@@ -194,7 +194,7 @@ pub fn run(root: &Path, opts: BuildOpts) -> Result<ExitCode> {
 
 /// Build completo (com `verify`, sem Docker) para o `rors deploy`: devolve a pasta do pacote e o
 /// manifest.
-pub fn build_for_deploy(root: &Path, skip_verify: bool) -> Result<(PathBuf, Manifest)> {
+pub fn build_for_deploy(root: &Path, skip_verify: bool, target: Option<&str>) -> Result<(PathBuf, Manifest)> {
     let mut report = Report {
         tool: "build",
         status: "failed",
@@ -206,7 +206,7 @@ pub fn build_for_deploy(root: &Path, skip_verify: bool) -> Result<(PathBuf, Mani
         image: None,
         insecure: Vec::new(),
     };
-    let opts = BuildOpts { skip_verify, docker: false, json: false, sbom: true, target: None };
+    let opts = BuildOpts { skip_verify, docker: false, json: false, sbom: true, target: target.map(str::to_owned) };
     pipeline(root, &opts, &mut report)?;
     let dir = report.bundle_dir.context("o build não gerou o pacote")?;
     let manifest = report.manifest.context("o build não gerou o manifest")?;

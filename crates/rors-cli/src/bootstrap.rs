@@ -541,6 +541,8 @@ mod tests {
             firewall: None,
             node_exporter: None,
             smoke: Vec::new(),
+            build_target: None,
+            machines: Vec::new(),
         }
     }
 
