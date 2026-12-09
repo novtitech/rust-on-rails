@@ -161,4 +161,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0156](0156-indice-na-coluna.md) | `Column::index()` na migration: `idx_<tabela>_<coluna>` criado logo depois da coluna e apagado antes dela no rollback | Proposta |
 | [0157](0157-replica-de-leitura.md) | Réplica de leitura: `database.reader_url` e `db.reader()`, escolhida por consulta, com o primário como padrão | Proposta |
 | [0158](0158-changeset-aninhado.md) | `#[changeset(nested)]`: changesets compostos, preparados e validados com o de fora, erros em `itens.0.campo`, gravação explícita na transação | Proposta |
+| [0159](0159-lint-de-sql-com-coluna-apagada.md) | `db lint`: aviso `sql_reads_removed_column` para `sql!` que cita tabela ou coluna apagada pelas migrations | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

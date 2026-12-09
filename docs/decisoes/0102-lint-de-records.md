@@ -17,7 +17,7 @@ O lint de migrations ([ADR 0043](0043-lint-de-migrations.md)) avisa que apagar o
 4. **Sem banco:** como o restante do lint, roda no `rors db lint`, no `rors verify` e no `rors build`.
 5. **Fora deste incremento:**
    - SQL escrito à mão (`m.sql`), que o lint não interpreta;
-   - consultas `sql!` que leem a coluna apagada, que pedem conferir o texto do SQL contra o schema final.
+   - consultas `sql!` que leem a coluna apagada, que pedem conferir o texto do SQL contra o schema final (entregue como aviso pelo [ADR 0159](0159-lint-de-sql-com-coluna-apagada.md)).
 
 ## Alternativas consideradas
 
