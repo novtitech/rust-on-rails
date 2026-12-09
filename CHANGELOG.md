@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Idempotency-Key` em `POST` e `PATCH` ([ADR 0167](docs/decisoes/0167-idempotency-key.md)): com `web.idempotency` (padrão ligado, `ttl` de 24 h), a repetição do mesmo cliente com o mesmo corpo recebe a resposta guardada com `Idempotent-Replayed: true`; outro corpo é `422` (`RORS-WEB-007`) e a repetição em andamento é `409` (`RORS-WEB-006`).
 - `rors::IfMatch` e `rors::ETag` ([ADR 0166](docs/decisoes/0166-if-match.md)): concorrência otimista nas actions, com `412` (`RORS-WEB-412`) para a versão velha e `428` (`RORS-WEB-428`) quando o `require` não recebe o `If-Match`.
 - Métricas do runtime e do processo no `/metrics` ([ADR 0165](docs/decisoes/0165-metricas-de-runtime.md)): `rors_runtime_workers`, `rors_runtime_alive_tasks`, `rors_runtime_global_queue_depth` e, no Linux, `process_resident_memory_bytes` e `process_cpu_seconds_total`.
 - `[[web.deprecations]]` ([ADR 0164](docs/decisoes/0164-deprecation-e-sunset.md)): prefixos depreciados, como uma versão antiga da API, com `Deprecation` (RFC 9745), `Sunset` (RFC 8594) e `Link` com `rel="deprecation"` em toda resposta do prefixo, e `deprecated: true` nas operações do OpenAPI.
