@@ -312,6 +312,12 @@ async fn filters_are_typed_and_limited_to_the_declared_fields() {
         .assert_status(StatusCode::OK)
         .json();
     assert_eq!(names(&both), ["Cintos de Couro"]);
+    let listed: Value =
+        app.get("/categories?filter[slug][in]=cintos-de-couro,aneis").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&listed), ["Anéis", "Cintos de Couro"], "`in` com a lista (ADR 0186)");
+    let res = app.get("/categories?filter[slug][in]=aneis,,x").await.assert_status(StatusCode::BAD_REQUEST);
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("valor vazio"), "{detail}");
 
     // Fora do tipo `CategoryFilter`, ou com operador desconhecido: 400.
     let res = app.get("/categories?filter[description]=x").await.assert_status(StatusCode::BAD_REQUEST);

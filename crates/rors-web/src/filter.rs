@@ -1,14 +1,21 @@
 //! Filtros pedidos pelo cliente: `?filter[price][gte]=10&filter[category]=shoes` (ADR 0180).
 
+use std::fmt;
+use std::marker::PhantomData;
+use std::str::FromStr;
+
 use axum::extract::{FromRequestParts, Query};
 use axum::http::Uri;
 use axum::http::request::Parts;
-use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde::de::{self, DeserializeOwned, Deserializer, Visitor};
 
 use crate::error::AppError;
 
 /// Os operadores aceitos em `filter[campo][op]`; sem `[op]`, `eq`.
-pub(crate) const FILTER_OPS: &[&str] = &["eq", "ne", "gt", "gte", "lt", "lte", "contains"];
+pub(crate) const FILTER_OPS: &[&str] = &["eq", "ne", "gt", "gte", "lt", "lte", "contains", "in"];
+/// Mais valores aceitos numa lista de `filter[campo][in]`: cada um é um parâmetro do `IN`.
+pub const MAX_FILTER_LIST: usize = 100;
 /// Mais filtros aceitos numa requisição.
 const MAX_FILTERS: usize = 32;
 /// Maior nome de campo aceito.
@@ -40,9 +47,12 @@ const MAX_NAME: usize = 64;
 /// }
 /// ```
 ///
+/// `filter[campo][in]=1,2,3` vira o campo `campo_in`, do tipo [`FilterList<T>`], aplicado com
+/// `coluna.eq_any(lista)` (ADR 0186).
+///
 /// Os demais parâmetros da query ficam para outros extratores. Um campo que `T` não tem, um
-/// valor que não converte, um operador fora de `eq`, `ne`, `gt`, `gte`, `lt`, `lte` e `contains`, o mesmo filtro duas vezes ou
-/// mais de 32 filtros é `400` (`RORS-WEB-400`).
+/// valor que não converte, um operador fora de `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `contains`
+/// e `in`, o mesmo filtro duas vezes ou mais de 32 filtros é `400` (`RORS-WEB-400`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter<T>(pub T);
 
@@ -99,6 +109,95 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Filter<T> {
     }
 }
 
+/// A lista de `filter[campo][in]=a,b,c` (ADR 0186): os valores separados por vírgula, cada um
+/// convertido com o `FromStr` de `T`.
+///
+/// Uma lista vazia, um item vazio (`1,,2`), um item que não converte ou mais de
+/// [`MAX_FILTER_LIST`] itens é `400` pelo [`Filter`]. Um valor com vírgula não cabe na lista.
+///
+/// ```ignore
+/// #[derive(Debug, Default, Deserialize, Contract)]
+/// #[serde(deny_unknown_fields)]
+/// pub struct ProductFilter {
+///     pub id_in: Option<FilterList<i64>>,
+/// }
+/// // ...
+/// if let Some(ids) = f.id_in { query = query.filter(products::id.eq_any(ids)); }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterList<T>(Vec<T>);
+
+impl<T> FilterList<T> {
+    /// Os valores, na ordem em que chegaram.
+    pub fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+
+    /// Os valores, na ordem em que chegaram.
+    pub fn into_vec(self) -> Vec<T> {
+        self.0
+    }
+}
+
+impl<T> IntoIterator for FilterList<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<T: FromStr> FilterList<T> {
+    fn parse(text: &str) -> Result<Self, String> {
+        if text.is_empty() {
+            return Err("a lista está vazia".to_owned());
+        }
+        let mut items = Vec::new();
+        for (i, item) in text.split(',').enumerate() {
+            if i == MAX_FILTER_LIST {
+                return Err(format!("a lista tem mais de {MAX_FILTER_LIST} valores"));
+            }
+            if item.is_empty() {
+                return Err("a lista tem um valor vazio".to_owned());
+            }
+            items.push(item.parse().map_err(|_| format!("`{item}` não é um valor válido da lista"))?);
+        }
+        Ok(Self(items))
+    }
+}
+
+impl<'de, T: FromStr> Deserialize<'de> for FilterList<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Text<T>(PhantomData<T>);
+        impl<T: FromStr> Visitor<'_> for Text<T> {
+            type Value = FilterList<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("valores separados por vírgula")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                FilterList::parse(text).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(Text(PhantomData))
+    }
+}
+
+impl<T> rors_contract::TsType for FilterList<T> {
+    fn ts_type() -> String {
+        "string".to_owned()
+    }
+
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "string",
+            "description": format!("Valores separados por vírgula (até {MAX_FILTER_LIST})."),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
@@ -113,6 +212,7 @@ mod tests {
         price_gte: Option<i64>,
         price_lt: Option<i64>,
         name_contains: Option<String>,
+        id_in: Option<FilterList<i64>>,
     }
 
     fn parse(query: &str) -> Result<ProductFilter, AppError> {
@@ -129,9 +229,29 @@ mod tests {
                 price_gte: Some(10),
                 price_lt: Some(99),
                 name_contains: Some("a&b".into()),
+                id_in: None,
             }
         );
         assert_eq!(parse("sort=-name").unwrap(), ProductFilter::default(), "sem filtros");
+        let ids = parse("filter[id][in]=3,1,2").unwrap().id_in.unwrap();
+        assert_eq!(ids.as_slice(), [3, 1, 2]);
+        let hundred = (0..100).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        assert_eq!(parse(&format!("filter[id][in]={hundred}")).unwrap().id_in.unwrap().into_vec().len(), 100);
+    }
+
+    #[test]
+    fn a_bad_list_is_a_400_that_says_why() {
+        let many = (0..101).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        for (bad, why) in [
+            ("filter[id][in]=", "vazia"),
+            ("filter[id][in]=1,,2", "valor vazio"),
+            ("filter[id][in]=1,dois", "`dois`"),
+            (&format!("filter[id][in]={many}"), "mais de 100"),
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{bad}");
+            assert!(err.to_string().contains(why), "{bad}: {err}");
+        }
     }
 
     #[test]

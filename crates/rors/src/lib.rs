@@ -22,9 +22,9 @@ pub use rors_macros::{Contract, action, locales, t};
 pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
     Accept, Accepted, ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, ClientIp,
-    Cookie, Cookies, Created, CspNonce, CsrfField, Download, ETag, FieldErrors, Fields, Filter, Headers, HttpMethod,
-    IdempotencyKey, IfMatch, Json, MAX_BEARER_TOKEN_BYTES, Negotiate, NoContent, Page, PageLinks, Path, Query,
-    RequestId, Result, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, TraceContext, TypeScriptFile,
+    Cookie, Cookies, Created, CspNonce, CsrfField, Download, ETag, FieldErrors, Fields, Filter, FilterList, Headers,
+    HttpMethod, IdempotencyKey, IfMatch, Json, MAX_BEARER_TOKEN_BYTES, Negotiate, NoContent, Page, PageLinks, Path,
+    Query, RequestId, Result, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, TraceContext, TypeScriptFile,
     Validation, run, testing,
 };
 
@@ -383,8 +383,9 @@ pub mod prelude {
     pub use crate::t;
     pub use crate::{
         Accept, Accepted, App, AppError, BearerToken, Body, ClientIp, Contract, Cookie, Cookies, Created, Ctx,
-        Download, ETag, Fields, Filter, Headers, IdempotencyKey, IfMatch, Json, Negotiate, NoContent, Page, PageLinks,
-        Path, Query, RequestId, Result, Session, Sorting, Sparse, TraceContext, Validation, action, authorize,
+        Download, ETag, Fields, Filter, FilterList, Headers, IdempotencyKey, IfMatch, Json, Negotiate, NoContent, Page,
+        PageLinks, Path, Query, RequestId, Result, Session, Sorting, Sparse, TraceContext, Validation, action,
+        authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{

@@ -74,7 +74,7 @@ impl Shape {
 /// O parâmetro de um campo de `Filter<T>`: `price_gte` é `filter[price][gte]`, e `category`
 /// (igualdade) é `filter[category]`. Os sufixos são os operadores do `rors-web`.
 fn filter_param(field: &str) -> String {
-    const OPS: [&str; 6] = ["ne", "gt", "gte", "lt", "lte", "contains"];
+    const OPS: [&str; 7] = ["ne", "gt", "gte", "lt", "lte", "contains", "in"];
     OPS.iter()
         .find_map(|op| {
             field.strip_suffix(&format!("_{op}")).filter(|f| !f.is_empty()).map(|f| format!("filter[{f}][{op}]"))
@@ -463,6 +463,7 @@ mod tests {
         assert_eq!(super::filter_param("price_gt"), "filter[price][gt]");
         assert_eq!(super::filter_param("name_contains"), "filter[name][contains]");
         assert_eq!(super::filter_param("category"), "filter[category]");
+        assert_eq!(super::filter_param("id_in"), "filter[id][in]");
         assert_eq!(super::filter_param("_lt"), "filter[_lt]", "sem campo antes do sufixo");
         let shape = Shape {
             filter: Some(|| {

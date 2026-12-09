@@ -20,12 +20,13 @@ pub struct ListParams {
     pub parent: Option<String>,
 }
 
-/// Filtros aceitos em `GET /categories` (ADR 0180): `filter[slug]=..` e
-/// `filter[name][contains]=..`; qualquer outro é `400`.
+/// Filtros aceitos em `GET /categories` (ADR 0180): `filter[slug]=..`,
+/// `filter[slug][in]=a,b` (ADR 0186) e `filter[name][contains]=..`; qualquer outro é `400`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CategoryFilter {
     pub slug: Option<String>,
+    pub slug_in: Option<FilterList<String>>,
     pub name_contains: Option<String>,
 }
 
@@ -80,6 +81,9 @@ pub async fn list_categories(
     let mut query = Category::query();
     if let Some(slug) = filter.slug {
         query = query.filter(categories::slug.eq(slug));
+    }
+    if let Some(slugs) = filter.slug_in {
+        query = query.filter(categories::slug.eq_any(slugs));
     }
     if let Some(term) = filter.name_contains {
         Validation::new()
