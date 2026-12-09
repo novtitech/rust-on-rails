@@ -69,3 +69,29 @@ async fn traceparent_can_be_turned_off() {
     assert_ne!(json["trace_id"], TRACE, "desligado, o cabeçalho é ignorado");
     assert!(json["parent_id"].is_null());
 }
+
+async fn trace_with_state(app: &TestApp, traceparent: &str, states: &[&str]) -> Value {
+    let mut req = Request::get("/trace").header("traceparent", traceparent);
+    for state in states {
+        req = req.header("tracestate", *state);
+    }
+    let res = app.request(req.body(Body::empty()).expect("requisição")).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    res.json()
+}
+
+#[tokio::test]
+async fn the_tracestate_follows_a_valid_traceparent_and_is_dropped_otherwise() {
+    let app = TestApp::new(hello::app());
+    let valid = format!("00-{TRACE}-{PARENT}-01");
+    let json = trace_with_state(&app, &valid, &["rojo=00f067aa0ba902b7", " congo=t61rcWkgMzE "]).await;
+    assert_eq!(json["tracestate"], "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE", "normalizado, na ordem");
+
+    // Inválido (chave em maiúsculas, repetida) ou sem `traceparent` válido: descartado inteiro.
+    for states in [&["Rojo=1"][..], &["a=1", "a=2"][..]] {
+        assert!(trace_with_state(&app, &valid, states).await["tracestate"].is_null(), "{states:?}");
+    }
+    assert!(trace_with_state(&app, "lixo", &["rojo=1"]).await["tracestate"].is_null());
+    let off = TestApp::new(hello::app().set("web.traceparent", false));
+    assert!(trace_with_state(&off, &valid, &["rojo=1"]).await["tracestate"].is_null(), "desligado");
+}

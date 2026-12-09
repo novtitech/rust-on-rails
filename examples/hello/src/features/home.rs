@@ -142,6 +142,7 @@ pub async fn trace(trace: TraceContext) -> Result<Json<rors::serde_json::Value>>
         "trace_id": trace.trace_id(),
         "parent_id": trace.parent_id(),
         "traceparent": trace.traceparent()?,
+        "tracestate": trace.tracestate(),
     })))
 }
 

@@ -11,6 +11,69 @@ use crate::error::AppError;
 /// O cabeçalho da W3C Trace Context.
 pub(crate) const TRACEPARENT: &str = "traceparent";
 
+/// O cabeçalho com o estado de cada sistema do trace (W3C Trace Context, ADR 0203).
+pub(crate) const TRACESTATE: &str = "tracestate";
+
+/// Membros aceitos no `tracestate` (o limite da especificação).
+const MAX_TRACESTATE_MEMBERS: usize = 32;
+
+/// Tamanho máximo do `tracestate` repassado, em bytes (o mínimo que a especificação manda
+/// propagar). Maior que isso, o cabeçalho inteiro é descartado: a memória por requisição fica
+/// limitada e nada é cortado no meio.
+const MAX_TRACESTATE_BYTES: usize = 512;
+
+/// O `tracestate` normalizado (membros separados por `,`, sem espaços nem membros vazios), ou
+/// `None` se algum cabeçalho for inválido, se houver chave repetida ou se passar dos limites: um
+/// `tracestate` inválido é descartado inteiro, como manda a especificação.
+pub(crate) fn tracestate(headers: &HeaderMap) -> Option<String> {
+    let mut members: Vec<&str> = Vec::new();
+    let mut keys: Vec<&str> = Vec::new();
+    for value in headers.get_all(TRACESTATE) {
+        let value = value.to_str().ok()?;
+        for member in value.split(',') {
+            let member = member.trim_matches([' ', '\t']);
+            if member.is_empty() {
+                continue;
+            }
+            let (key, val) = member.split_once('=')?;
+            if !valid_key(key) || !valid_value(val) || keys.contains(&key) {
+                return None;
+            }
+            keys.push(key);
+            members.push(member);
+            if members.len() > MAX_TRACESTATE_MEMBERS {
+                return None;
+            }
+        }
+    }
+    let joined = members.join(",");
+    (!joined.is_empty() && joined.len() <= MAX_TRACESTATE_BYTES).then_some(joined)
+}
+
+/// `simple-key` ou `tenant-id@system-id`, em minúsculas.
+fn valid_key(key: &str) -> bool {
+    let rest = |s: &str, max: usize| {
+        s.len() <= max && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-*/".contains(&b))
+    };
+    match key.split_once('@') {
+        None => key.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && rest(key.get(1..).unwrap_or(""), 255),
+        Some((tenant, system)) => {
+            tenant.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && rest(tenant.get(1..).unwrap_or(""), 240)
+                && system.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+                && rest(system.get(1..).unwrap_or(""), 13)
+        }
+    }
+}
+
+/// Até 256 caracteres ASCII visíveis ou espaços, sem `,` e `=`, sem espaço no fim.
+fn valid_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.ends_with(' ')
+        && value.bytes().all(|b| (0x20..=0x7e).contains(&b) && b != b',' && b != b'=')
+}
+
 /// O `trace-id`, o `parent-id` e as flags de um `traceparent` válido da versão `00`
 /// (`00-<32 hex>-<16 hex>-<2 hex>`, em minúsculas, sem ids zerados); `None` se inválido, e aí
 /// a requisição começa um trace novo, como manda a especificação.
@@ -39,12 +102,17 @@ pub(crate) fn trace_id(headers: &HeaderMap) -> Option<&str> {
 ///
 /// Com um `traceparent` válido na entrada (e `web.traceparent` ligado), continua aquele trace;
 /// sem ele, abre um trace novo. [`TraceContext::traceparent`] dá o cabeçalho para a chamada de
-/// saída, com um `parent-id` novo a cada chamada.
+/// saída, com um `parent-id` novo a cada chamada, e [`TraceContext::tracestate`] o
+/// `tracestate` recebido, que segue junto sem mudança.
 ///
 /// ```ignore
 /// #[action(POST "/pedidos", name = "orders.create")]
 /// pub async fn create(trace: TraceContext, ..) -> Result<..> {
-///     let res = http.post(url).header("traceparent", trace.traceparent()?).send().await?;
+///     let mut req = http.post(url).header("traceparent", trace.traceparent()?);
+///     if let Some(state) = trace.tracestate() {
+///         req = req.header("tracestate", state);
+///     }
+///     let res = req.send().await?;
 ///     ..
 /// }
 /// ```
@@ -53,6 +121,7 @@ pub struct TraceContext {
     trace_id: String,
     parent_id: Option<String>,
     flags: String,
+    state: Option<String>,
 }
 
 impl TraceContext {
@@ -70,6 +139,13 @@ impl TraceContext {
     /// Se o trace foi aberto aqui, sem `traceparent` válido na entrada.
     pub fn is_new(&self) -> bool {
         self.parent_id.is_none()
+    }
+
+    /// O `tracestate` recebido, para repassar junto do [`traceparent`](Self::traceparent) na
+    /// chamada de saída; `None` num trace aberto aqui ou se o recebido era inválido ou passava
+    /// de 32 membros ou 512 bytes.
+    pub fn tracestate(&self) -> Option<&str> {
+        self.state.as_deref()
     }
 
     /// O `traceparent` para uma chamada de saída: o mesmo `trace-id` e as mesmas flags, com um
@@ -91,8 +167,10 @@ impl TraceContext {
                 trace_id: trace_id.to_owned(),
                 parent_id: Some(parent_id.to_owned()),
                 flags: flags.to_owned(),
+                // Só acompanha um `traceparent` válido: sem ele, o estado não tem a que se referir.
+                state: tracestate(&parts.headers),
             }),
-            None => Ok(Self { trace_id: random_hex::<16>()?, parent_id: None, flags: "01".to_owned() }),
+            None => Ok(Self { trace_id: random_hex::<16>()?, parent_id: None, flags: "01".to_owned(), state: None }),
         }
     }
 }
@@ -174,5 +252,52 @@ mod tests {
         let (none, ()) = Request::get("/").body(()).unwrap().into_parts();
         let fresh = TraceContext::read(&none, true).unwrap();
         assert!(fresh.is_new() && parse(&fresh.traceparent().unwrap()).is_some());
+    }
+
+    fn state(values: &[&str]) -> Option<String> {
+        let mut headers = HeaderMap::new();
+        for v in values {
+            headers.append(TRACESTATE, HeaderValue::from_str(v).unwrap());
+        }
+        tracestate(&headers)
+    }
+
+    #[test]
+    fn tracestate_is_normalized_and_combined_across_headers() {
+        assert_eq!(
+            state(&["rojo=00f067aa0ba902b7, congo=t61rcWkgMzE"]).as_deref(),
+            Some("rojo=00f067aa0ba902b7,congo=t61rcWkgMzE")
+        );
+        assert_eq!(state(&["a=1", " ,\tb=2 "]).as_deref(), Some("a=1,b=2"), "dois cabeçalhos são uma lista");
+        assert_eq!(
+            state(&["fw529a3039@dt=x y", "0tenant@sys-1=ok"]).as_deref(),
+            Some("fw529a3039@dt=x y,0tenant@sys-1=ok")
+        );
+        assert_eq!(state(&[]), None);
+        assert_eq!(state(&[" , "]), None);
+    }
+
+    #[test]
+    fn an_invalid_or_oversized_tracestate_is_dropped_whole() {
+        for bad in ["Rojo=1", "1abc=1", "a=", "a=1,a=2", "a", "a=b=c", "a@B=1", "tenant@sistemalongo15x=1", "a=x\ty"] {
+            assert_eq!(state(&["ok=1", bad]), None, "{bad}");
+        }
+        let many: Vec<String> = (0..33).map(|i| format!("k{i}=v")).collect();
+        assert_eq!(state(&[&many.join(",")]), None, "mais de 32 membros");
+        let thirty_two = many.get(..32).unwrap().join(",");
+        assert!(state(&[&thirty_two]).is_some());
+        let long = format!("a={},b={}", "x".repeat(256), "y".repeat(256));
+        assert_eq!(state(&[&long]), None, "mais de 512 bytes");
+    }
+
+    #[test]
+    fn tracestate_follows_only_a_valid_traceparent() {
+        let with = |traceparent: &str| {
+            let req = Request::get("/").header(TRACEPARENT, traceparent).header(TRACESTATE, "rojo=1");
+            let (parts, ()) = req.body(()).unwrap().into_parts();
+            TraceContext::read(&parts, true).unwrap()
+        };
+        assert_eq!(with(VALID).tracestate(), Some("rojo=1"));
+        assert_eq!(with("lixo").tracestate(), None, "trace novo não herda estado");
     }
 }
