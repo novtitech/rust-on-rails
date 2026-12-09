@@ -372,16 +372,32 @@ pub mod ops {
     ) -> Result<C::Record, DbError> {
         changeset.__prepare();
         changeset.validate()?;
-        let mut params = changeset.__into_params();
+        update_params::<C>(id, changeset.__into_params(), exec.conn()).await
+    }
+
+    /// O de fora e os changesets de dentro, que trocam os que a linha tinha (ADR 0210).
+    pub async fn update_nested<'e, C: super::nested::WritesNested>(
+        id: Id<C::Record>,
+        changeset: C,
+        exec: impl Executor<'e>,
+    ) -> Result<C::Record, DbError> {
+        super::nested::update_nested(id, changeset, exec).await
+    }
+
+    /// Altera a linha `id` com as colunas de um changeset já preparado e validado.
+    pub(crate) async fn update_params<C: Changeset>(
+        id: Id<C::Record>,
+        mut params: Vec<(&'static str, Param)>,
+        conn: Conn<'_>,
+    ) -> Result<C::Record, DbError> {
         if C::Record::TIMESTAMPS && !params.iter().any(|(c, _)| *c == "updated_at") {
             params.push(("updated_at", Param::Timestamp(now())));
         }
         if params.is_empty() {
-            return find(id, exec).await;
+            return find(id, conn).await;
         }
         let (columns, mut values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
         values.push(Param::I64(id.get()));
-        let conn = exec.conn();
         let table = C::Record::TABLE;
         let sql = sql::update(conn.dialect(), table, &columns, C::Record::COLUMNS);
         let row = conn

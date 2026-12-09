@@ -1111,6 +1111,78 @@ async fn create_nested_writes_the_outer_and_inner_changesets_in_one_transaction(
 }
 
 #[tokio::test]
+async fn update_nested_replaces_only_the_inner_rows_of_the_record() {
+    both("update_nested", |db| async move {
+        let draft = |title: &str| PostDraft { author_id: AuthorId::new(0), title: title.into() };
+        let form = |name: &str, email: &str, posts: Vec<PostDraft>, pinned: Option<PostDraft>| AuthorWithPosts {
+            name: name.into(),
+            email: email.into(),
+            score: 1.0,
+            active: true,
+            posts,
+            pinned,
+        };
+        let titles = |posts: Vec<Post>| posts.into_iter().map(|p| p.title).collect::<Vec<_>>();
+        let mut bia = Author::create_nested(
+            form("Bia", "bia@exemplo.com", vec![draft("Go"), draft("SQL")], Some(draft("Fixo"))),
+            &db,
+        )
+        .await
+        .unwrap();
+        let caio = Author::create_nested(form("Caio", "caio@exemplo.com", vec![draft("Go")], None), &db).await.unwrap();
+
+        // Os de dentro de `bia` são trocados, inclusive os do outro campo sobre a mesma tabela
+        // (`pinned`), e os de `caio` ficam como estavam.
+        bia.update_nested(
+            form("Bia Lima", "bia@exemplo.com", vec![draft(" SQL "), draft("Zig")], Some(draft("Novo"))),
+            &db,
+        )
+        .await
+        .unwrap();
+        assert_eq!(bia.name, "Bia Lima", "`self` passa a ser a linha gravada");
+        let posts = bia.posts().order(posts::id.asc()).all(&db).await.unwrap();
+        assert_eq!(titles(posts), ["SQL", "Zig", "Novo"], "preparados, na ordem dos campos");
+        assert_eq!(titles(caio.posts().all(&db).await.unwrap()), ["Go"], "só as linhas de `bia`");
+
+        // Inválido: 422 com o erro sob o campo, e nada muda (nem `self`).
+        let Err(DbError::Validation(class)) =
+            bia.update_nested(form("Outra", "bia@exemplo.com", vec![draft(" ")], None), &db).await
+        else {
+            panic!("esperava 422")
+        };
+        assert_eq!(class.fields.keys().map(String::as_str).collect::<Vec<_>>(), ["posts.0.title"]);
+        assert_eq!(bia.name, "Bia Lima");
+
+        // Recusado pelo banco (título repetido no mesmo autor): desfaz o de fora e a remoção.
+        let Err(DbError::Validation(class)) =
+            bia.update_nested(form("Outra", "bia@exemplo.com", vec![draft("Rust")], Some(draft("Rust"))), &db).await
+        else {
+            panic!("esperava 422 do índice único")
+        };
+        assert!(class.fields.keys().all(|k| k.starts_with("pinned.")), "{:?}", class.fields);
+        assert_eq!(Author::find(bia.id, &db).await.unwrap().name, "Bia Lima");
+        assert_eq!(bia.posts().count(&db).await.unwrap(), 3, "a remoção também foi desfeita");
+
+        // Numa transação do chamador, grava nela: desfeita, volta tudo.
+        let mut tx = db.begin().await.unwrap();
+        let mut copy = bia.clone();
+        copy.update_nested(form("Bia", "bia@exemplo.com", Vec::new(), None), &mut tx).await.unwrap();
+        assert_eq!(copy.posts().count(&mut tx).await.unwrap(), 0, "campos vazios apagam os de dentro");
+        tx.rollback().await.unwrap();
+        assert_eq!(bia.posts().count(&db).await.unwrap(), 3);
+
+        // A linha de fora sumiu: 404, e nada é incluído.
+        let mut gone = caio.clone();
+        Post::query().filter(posts::author_id.eq(caio.id)).delete_all(&db).await.unwrap();
+        caio.delete(&db).await.unwrap();
+        let err = gone.update_nested(form("Caio", "caio@exemplo.com", vec![draft("X")], None), &db).await.unwrap_err();
+        assert!(matches!(err, DbError::NotFound { .. }), "{err:?}");
+        assert_eq!(Post::count(&db).await.unwrap(), 3, "o post `X` não foi incluído");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn records_work_inside_transactions() {
     both("tx", |db| async move {
         let mut tx = db.begin().await.unwrap();

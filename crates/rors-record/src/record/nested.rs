@@ -1,9 +1,11 @@
-//! Gravação de um changeset com os changesets de dentro num passo só (ADR 0162).
+//! Gravação de um changeset com os changesets de dentro num passo só: `create_nested` (ADR 0162)
+//! e `update_nested` (ADR 0210).
 
 use std::future::Future;
 use std::pin::Pin;
 
 use super::exec::{Conn, Executor};
+use super::query::{Expr, query};
 use super::validate::{self, Nested};
 use super::{Changeset, Param, ops};
 use crate::error::DbError;
@@ -22,35 +24,70 @@ pub type NestedParts = (Vec<(&'static str, Param)>, Vec<Box<dyn WriteNested>>);
 pub trait WriteNested: Send {
     /// Preenche a chave com `parent` e inclui as linhas na conexão dada.
     fn write<'c>(self: Box<Self>, parent: i64, conn: Conn<'c>) -> WriteFuture<'c>;
+
+    /// A tabela de dentro e a coluna da chave: dois campos sobre o mesmo par são apagados uma
+    /// vez só, antes de qualquer inclusão.
+    fn target(&self) -> (&'static str, &'static str);
+
+    /// Apaga as linhas de `parent` (só as dele, pela chave).
+    fn clear<'c>(&self, parent: i64, conn: Conn<'c>) -> WriteFuture<'c>;
 }
 
-/// Os changesets de um campo e como preencher a chave estrangeira em cada um.
+/// Os changesets de um campo, a coluna da chave estrangeira e como preenchê-la em cada um.
 struct Rows<C> {
     field: &'static str,
     items: Vec<C>,
+    foreign_key: &'static str,
     set_parent: fn(&mut C, i64),
 }
 
-/// O campo `field` de um changeset, com o valor dele (um changeset, `Option` ou `Vec`), para o
-/// `__into_nested` gerado pelo `#[derive(Changeset)]`.
+/// O campo `field` de um changeset, com o valor dele (um changeset, `Option` ou `Vec`) e a
+/// coluna `foreign_key` que o liga ao de fora, para o `__into_nested` do `#[derive(Changeset)]`.
 #[doc(hidden)]
-pub fn nested_rows<N>(field: &'static str, value: N, set_parent: fn(&mut N::Item, i64)) -> Box<dyn WriteNested>
+pub fn nested_rows<N>(
+    field: &'static str,
+    value: N,
+    foreign_key: &'static str,
+    set_parent: fn(&mut N::Item, i64),
+) -> Box<dyn WriteNested>
 where
     N: Nested,
     N::Item: 'static,
 {
-    Box::new(Rows { field, items: value.__into_items(), set_parent })
+    Box::new(Rows { field, items: value.__into_items(), foreign_key, set_parent })
+}
+
+impl<C: Changeset + 'static> Rows<C> {
+    async fn insert(self, parent: i64, conn: Conn<'_>) -> Result<(), DbError> {
+        let Rows { field, mut items, set_parent, .. } = self;
+        for item in &mut items {
+            set_parent(item, parent);
+        }
+        // Já preparados com o de fora: o `prepare` não roda de novo.
+        ops::insert_prepared(items, conn).await.map(drop).map_err(|e| prefixed(e, field))
+    }
 }
 
 impl<C: Changeset + 'static> WriteNested for Rows<C> {
     fn write<'c>(self: Box<Self>, parent: i64, conn: Conn<'c>) -> WriteFuture<'c> {
+        Box::pin(async move { self.insert(parent, conn).await })
+    }
+
+    fn target(&self) -> (&'static str, &'static str) {
+        (<C::Record as super::Record>::TABLE, self.foreign_key)
+    }
+
+    fn clear<'c>(&self, parent: i64, conn: Conn<'c>) -> WriteFuture<'c> {
+        // Só as linhas deste de fora: o filtro pela chave vem daqui, nunca do formulário.
+        // Num Record com soft delete, as antigas são marcadas, como no `delete_all`.
+        let (field, foreign_key) = (self.field, self.foreign_key);
         Box::pin(async move {
-            let Rows { field, mut items, set_parent } = *self;
-            for item in &mut items {
-                set_parent(item, parent);
-            }
-            // Já preparados com o de fora: o `prepare` não roda de novo.
-            ops::insert_prepared(items, conn).await.map(drop).map_err(|e| prefixed(e, field))
+            query::<C::Record>()
+                .filter(Expr::key_eq(foreign_key, Param::I64(parent)))
+                .delete_all(conn)
+                .await
+                .map(drop)
+                .map_err(|e| prefixed(e, field))
         })
     }
 }
@@ -109,6 +146,59 @@ pub(crate) async fn create_nested<'e, C: WritesNested>(
         }
         conn => write_all::<C>(params, nested, conn).await,
     }
+}
+
+/// Como o [`create_nested`], mas altera a linha `id` e troca os de dentro dela pelos do
+/// changeset, na mesma transação.
+pub(crate) async fn update_nested<'e, C: WritesNested>(
+    id: super::Id<C::Record>,
+    mut changeset: C,
+    exec: impl Executor<'e>,
+) -> Result<C::Record, DbError> {
+    changeset.__prepare();
+    changeset.validate()?;
+    let (params, nested) = changeset.__into_nested();
+    match exec.conn() {
+        #[cfg(feature = "sqlite")]
+        Conn::SqlitePool(pool) => {
+            let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
+            let out = replace_all::<C>(id, params, nested, Conn::Sqlite(&mut tx)).await?;
+            tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
+            Ok(out)
+        }
+        #[cfg(feature = "postgres")]
+        Conn::PgPool(pool) => {
+            let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
+            let out = replace_all::<C>(id, params, nested, Conn::Postgres(&mut tx)).await?;
+            tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
+            Ok(out)
+        }
+        conn => replace_all::<C>(id, params, nested, conn).await,
+    }
+}
+
+async fn replace_all<C: Changeset>(
+    id: super::Id<C::Record>,
+    params: Vec<(&'static str, Param)>,
+    nested: Vec<Box<dyn WriteNested>>,
+    mut conn: Conn<'_>,
+) -> Result<C::Record, DbError> {
+    // O de fora primeiro: se a linha não existe mais (`RORS-DB-012`), para aqui.
+    let record = ops::update_params::<C>(id, params, conn.reborrow()).await?;
+    // Primeiro apaga, depois inclui: dois campos sobre a mesma tabela e chave (como `posts` e
+    // `pinned`) não apagam o que o outro acabou de incluir. Cada par é apagado uma vez só.
+    let mut cleared = Vec::new();
+    for field in &nested {
+        let target = field.target();
+        if !cleared.contains(&target) {
+            field.clear(id.get(), conn.reborrow()).await?;
+            cleared.push(target);
+        }
+    }
+    for field in nested {
+        field.write(id.get(), conn.reborrow()).await?;
+    }
+    Ok(record)
 }
 
 async fn write_all<C: Changeset>(

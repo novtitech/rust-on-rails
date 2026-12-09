@@ -78,7 +78,9 @@ const RESERVED_METHODS: &[&str] = &[
     "page",
     "count",
     "create",
+    "create_nested",
     "update",
+    "update_nested",
     "delete",
     "id",
     "reload",
@@ -1281,6 +1283,30 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::core::result::Result::Ok(())
             }
 
+            /// Como o `update`, mas com os changesets de dentro
+            /// (`#[changeset(nested(foreign_key = ..))]`, ADR 0210): as linhas de dentro desta
+            /// (pela chave) são trocadas pelas do changeset, na mesma transação (aberta aqui
+            /// quando `exec` é o pool). Um campo vazio apaga as de dentro dele. Em caso de erro,
+            /// nada é gravado e `self` não muda.
+            ///
+            /// # Errors
+            ///
+            /// `RORS-VAL-001` (`422`) se algum changeset for inválido, com os erros dos de
+            /// dentro sob o campo (`posts.1.title`); `RORS-DB-012` (`404`) se a linha não
+            /// existir mais; `RORS-DB-014` (`409`) se uma linha de dentro ainda for referenciada;
+            /// `RORS-DB-003` em falha do banco.
+            pub async fn update_nested<'e, C>(
+                &mut self,
+                changeset: C,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<(), ::rors::record::DbError>
+            where
+                C: ::rors::record::WritesNested<Record = Self>,
+            {
+                *self = ::rors::__private::record::update_nested(::rors::record::Record::id(self), changeset, exec).await?;
+                ::core::result::Result::Ok(())
+            }
+
             #[doc = #delete_doc]
             ///
             /// # Errors
@@ -1459,8 +1485,10 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
             });
             // A chave é um `Id` do Record de fora: outro tipo não compila, no span da chave.
             nested_writes.push(foreign_key.map(|fk| {
+                // A coluna é o nome do campo do changeset de dentro (sem `r#`).
+                let fk_column = fk.unraw().to_string();
                 quote_spanned! {fk.span()=>
-                    ::rors::__private::record::nested_rows(#key, self.#ident, |__item, __parent| {
+                    ::rors::__private::record::nested_rows(#key, self.#ident, #fk_column, |__item, __parent| {
                         let __fk: &mut ::rors::record::Id<#target> = &mut __item.#fk;
                         *__fk = ::rors::record::Id::new(__parent);
                     })
@@ -1804,7 +1832,7 @@ mod tests {
             "#[changeset(for = A)] struct F { name: String, #[changeset(nested(foreign_key = a_id))] posts: Vec<P> }",
         );
         assert!(out.contains("impl :: rors :: record :: WritesNested for F"), "{out}");
-        assert!(out.contains("nested_rows (\"posts\" , self . posts"), "{out}");
+        assert!(out.contains("nested_rows (\"posts\" , self . posts , \"a_id\""), "{out}");
         assert!(
             out.contains("& mut :: rors :: record :: Id < A > = & mut __item . a_id"),
             "a chave é um Id do de fora: {out}"
