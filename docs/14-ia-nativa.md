@@ -249,7 +249,7 @@ patterns = ["sql_unsafe!", "#[csrf(skip", "skip_authz =", "drop_table", "remove_
 
 ### Perfis de permissão
 
-Hoje o `rors mcp` lê `default` **só do `rors.toml`** (padrão `read`; `maintain` ainda equivale a `develop`). Um valor inválido cai para `read` com aviso `RORS-AI-003`, e o mesmo aviso sai quando `config/*.toml` ou uma variável `RORS__AI__…` tentam mudar a chave, que nesse caso é ignorada. Mesmo no perfil `read`, `verify`, `test_run`, `lint`, `jobs_status`, `routes_list` e `db_status` compilam e executam código do projeto. `rors mcp --profile` só restringe. As demais chaves são planejadas.
+Hoje o `rors mcp` lê `default` **só do `rors.toml`** (padrão `read`; `maintain` ainda equivale a `develop`). Um valor inválido cai para `read` com aviso `RORS-AI-003`, e o mesmo aviso sai quando `config/*.toml` ou uma variável `RORS__AI__…` tentam mudar a chave, que nesse caso é ignorada. Mesmo no perfil `read`, `verify`, `test_run`, `lint`, `jobs_status`, `routes_list` e `db_status` compilam e executam código do projeto, e `security_scan` roda ferramentas externas e compila o app na etapa `authz`. `rors mcp --profile` só restringe. As demais chaves são planejadas.
 
 ```toml
 [ai.permissions]

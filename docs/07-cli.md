@@ -855,7 +855,7 @@ O inventário lista o que as dependências **podem** fazer, não o que o app usa
 
 ### `rors check crypto`
 
-Disponível desde o [ADR 0222](decisoes/0222-check-crypto.md). `rors check crypto [--json]` lê `src/` sem compilar e acusa três coisas:
+Disponível desde o [ADR 0222](decisoes/0222-check-crypto.md). `rors check crypto [--json]` lê sem compilar `src/`, o `build.rs`, `tests/`, `benches/` e `examples/` ([ADR 0243](decisoes/0243-check-crypto-fora-de-src.md); `target/` e `vendor/` ficam de fora, e links simbólicos não são seguidos) e acusa três coisas:
 - **`RORS-SEC-030`:** algoritmos depreciados, como as crates `md5`, `sha1` e `cbc` e o `SHA1_FOR_LEGACY_USE_ONLY` do `ring` e do `aws-lc-rs`;
 - **`RORS-SEC-031`:** a geração de chaves RSA ou ECDSA novas, vulneráveis a quântico;
 - **`RORS-SEC-032`:** chaves privadas no código, seja um PEM literal ou um `include_bytes!` de um `.key`.

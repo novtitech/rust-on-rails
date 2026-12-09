@@ -23,7 +23,7 @@ A docs/09 §9.9 planeja que o `rors check crypto` falhe o build quando encontrar
 2. **Exceção revisada:** `// rors:allow-crypto: <motivo>` no fim da linha, ou numa linha de cima que seja só o comentário, aceita o achado. Ele aparece no relatório com o motivo, para a revisão no PR. Sem motivo, o comentário não vale, e o comentário no fim de uma linha não libera a seguinte.
 3. **Saída:** cada achado com código, arquivo, linha e o trecho; `--json` traz `status` (`ok` ou `error`) e `findings` (com `code`, `file`, `line`, `subject` e, quando aceito, `allowed`). O código de saída é `1` com algum achado sem motivo. Pelo MCP, é a ferramenta `check` com `kind: "crypto"`.
 4. **Etapa `crypto` do `rors verify`**, logo depois da `security`: um achado sem motivo é falha, também fora do CI; as exceções com motivo passam, contadas no motivo. Ela pode ser desligada por `[verify] skip`, como as demais.
-5. **Fora deste incremento:** os perfis de `crypto.profile`, o `rors crypto audit` (chaves fracas e conexões sem PQ) e o código fora de `src/` (`build.rs`, `tests/`).
+5. **Fora deste incremento:** os perfis de `crypto.profile`, o `rors crypto audit` (chaves fracas e conexões sem PQ) e o código fora de `src/` (`build.rs`, `tests/`; chegou no [ADR 0243](0243-check-crypto-fora-de-src.md)).
 
 ## Alternativas consideradas
 
