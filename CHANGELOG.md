@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- *Sticky reads* com réplica de leitura: numa requisição de escrita, e por `database.sticky_reads` (padrão `5s`) nas seguintes do mesmo cliente (cookie `__Host-rors_primary`), o `db.reader()` usa o primário (ADR 0207).
 - `Download::file(nome, caminho).await?`: um arquivo do disco enviado em blocos, com `Content-Length`, sem carregá-lo inteiro na memória; `404` se não existe ou é diretório, e caminho com `..` recusado (ADR 0206). O `Download` deixa de implementar `Clone` e `PartialEq`.
 - `TraceContext::baggage()`: o `baggage` (W3C Baggage) recebido, normalizado e validado (até 64 membros e 8192 bytes; inválido, descartado inteiro), para repassar na chamada de saída (ADR 0205).
 - Trace de cada requisição no painel: `/_rors/trace?request_id=<id>` (e `/_rors/api/trace` em JSON) mostra a requisição, as consultas e as linhas de log dela em ordem, com link a partir do `request_id` na lista de requisições (ADR 0204).

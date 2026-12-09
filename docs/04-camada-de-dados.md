@@ -744,10 +744,11 @@ let products = Product::query().order(products::name.asc()).all(ctx.db().reader(
 ```
 
 - A escolha é explícita, por consulta: não há roteamento automático. Leia da réplica o que tolera alguns segundos de atraso (listas, relatórios), e do primário o que a mesma requisição acabou de gravar.
+- **Sticky reads** ([ADR 0207](decisoes/0207-sticky-reads.md)): numa requisição que não é `GET`, `HEAD` ou `OPTIONS`, o `reader()` devolve o primário. A resposta leva o cookie `__Host-rors_primary`, com o instante até o qual as leituras do mesmo cliente continuam no primário: `database.sticky_reads`, padrão `5s`, até `5m`. Quem cria e logo mostra lê o que criou, e os demais clientes continuam na réplica. `0s` desliga, e sem `reader_url` nada muda (nem o cookie). Um cookie editado para além do prazo é ignorado. Um cliente sem cookies (uma API) só tem a aderência dentro da própria requisição de escrita, e tasks criadas com `tokio::spawn` ficam fora dela.
 - A réplica usa o mesmo `[database.pool]` e as mesmas exigências de TLS (`RORS-DB-011` fora de `development` e `test`). Precisa ser do mesmo banco que o primário, senão o boot falha com `RORS-DB-001`. O `ping` do `/ready` confere as duas.
 - Escrever na réplica falha no próprio banco. Transações (`db.begin()`) e migrations usam sempre o primário.
 
-Planejado (incrementos seguintes do M2): bancos adicionais. O formato será decidido em ADR antes da implementação, sem misturar nomes de bancos com as chaves `url` e `pool` de `[database]` (por exemplo, `[databases.<nome>]`). Também está planejado o roteamento automático de leituras com *sticky reads* depois de uma escrita (docs/03 §3.8).
+Planejado (incrementos seguintes do M2): bancos adicionais. O formato será decidido em ADR antes da implementação, sem misturar nomes de bancos com as chaves `url` e `pool` de `[database]` (por exemplo, `[databases.<nome>]`). Também está planejado o roteamento automático de leituras para a réplica, sem o `reader()` (docs/03 §3.8); os *sticky reads* já existem.
 
 ```rust
 #[derive(Record)]

@@ -374,7 +374,7 @@ O `rors server` também mantém o estado do dev (sessão de login, conexões do 
 - **Jobs:** vários workers consomem a mesma fila com `FOR UPDATE SKIP LOCKED` (PostgreSQL, MySQL 8+, MariaDB 10.6+). Para SQL Server e SQLite, o RoRs usa hints e estratégias equivalentes por dialeto.
 - **Cable:** o pub/sub entre nós começa com PostgreSQL `LISTEN/NOTIFY` e troca para Redis ou NATS sem mudar o código.
 - **Integração entre serviços:** o outbox publica em RabbitMQ, Kafka, NATS ou nos brokers de nuvem, e o broker é escolhido por configuração ([Mensageria](16-mensageria.md)).
-- **Banco:** pool por papel (primário e réplicas), roteamento automático de leituras em Queries e *sticky reads* após escrita na mesma sessão. Hoje existe a réplica de leitura escolhida por consulta, com `ctx.db().reader()` ([ADR 0157](decisoes/0157-replica-de-leitura.md)); o roteamento automático e os *sticky reads* são planejados.
+- **Banco:** pool por papel (primário e réplicas), roteamento automático de leituras em Queries e *sticky reads* após escrita na mesma sessão. Hoje existe a réplica de leitura escolhida por consulta, com `ctx.db().reader()` ([ADR 0157](decisoes/0157-replica-de-leitura.md)); os *sticky reads* também existem ([ADR 0207](decisoes/0207-sticky-reads.md)): numa requisição de escrita, e por `database.sticky_reads` (padrão `5s`) nas seguintes do mesmo cliente, o `reader()` usa o primário. O roteamento automático das leituras para a réplica, sem o `reader()`, continua planejado.
 - **Resiliência:** timeouts por action e por query, circuit breaker nos adaptadores (`#[port(circuit_breaker)]`), retries com jitter em jobs e shutdown gracioso (drena requisições e devolve jobs à fila).
 
 ## 3.9 Segurança por padrão
