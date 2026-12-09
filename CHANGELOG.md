@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy k8s --worker <nome>=<filas>` (repetível): um Deployment de worker por grupo de filas (`worker --queues …`) e, com `--keda`, um `ScaledObject` por grupo que conta só as filas dele; a `NetworkPolicy` sem entrada passa a valer para todo componente que não é o web (ADR 0232).
 - `<app> worker --queues critical,default`: a opção global `--queues` sobrescreve `jobs.queues` só no processo, com a validação de nomes do boot (ADR 0231).
 - `[onprem] smoke = ["GET /caminho", …]` no `rors deploy onprem`: testes de fumaça na porta da release nova, depois do `/ready`; uma falha volta o host para a release anterior ou, com o `rors-proxy`, impede a troca do tráfego. Só `GET`, até 20 caminhos, conferidos antes de conectar (ADR 0230).
 - `rors deploy k8s --external-secrets <ClusterSecretStore>`: `ExternalSecret`s em `deploy/k8s/secrets/`, aplicados antes da migração, que criam o Secret `<app>-env` da chave remota `<app>/env` e, com `--keda`, o `<app>-keda` (ADR 0229).
