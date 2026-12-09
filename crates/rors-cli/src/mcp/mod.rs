@@ -1026,6 +1026,47 @@ mod tests {
     }
 
     #[test]
+    fn security_scan_reports_each_step_and_is_audited_before_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("web")).unwrap();
+        std::fs::write(root.join("web/package.json"), "{}").unwrap();
+        std::fs::write(root.join("web/pnpm-lock.yaml"), "").unwrap();
+        let mut s = Server::new(Some(root.to_path_buf()), Profile::Read, true);
+        let call = |s: &mut Server, args: Value| {
+            rpc(
+                s,
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "security_scan", "arguments": args } }),
+            )
+        };
+        // Sem rede e sem compilar: as ferramentas externas rodam (ou faltam), e o resultado delas
+        // depende da máquina; o que importa aqui são as etapas e o motivo das puladas.
+        let r = call(&mut s, json!({ "offline": true, "no_authz": true }));
+        let got = &r["result"]["structuredContent"];
+        assert_eq!(got["tool"], "rors security scan", "{r}");
+        let steps: Vec<(&str, &str)> = got["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|st| (st["name"].as_str().unwrap(), st["status"].as_str().unwrap()))
+            .collect();
+        let names: Vec<&str> = steps.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["security", "crypto", "deny", "audit", "authz", "pnpm-audit"], "{r}");
+        assert_eq!(steps[0].1, "passed", "{r}");
+        assert_eq!(steps[4].1, "skipped", "{r}");
+        assert_eq!(steps[5].1, "skipped", "{r}");
+        assert!(["passed", "warning", "failed"].contains(&got["status"].as_str().unwrap()), "{r}");
+
+        let r = call(&mut s, json!({ "offline": "sim" }));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+
+        let log = std::fs::read_to_string(root.join(audit::AUDIT_PATH)).unwrap();
+        let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["tool"], "security_scan", "{log}");
+        assert_eq!(lines[0]["status"], "started", "roda ferramentas externas: registra antes: {log}");
+    }
+
+    #[test]
     fn tool_calls_are_audited() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Server::new(Some(dir.path().to_path_buf()), Profile::Read, true);

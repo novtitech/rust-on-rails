@@ -45,7 +45,7 @@ struct Tool {
 }
 
 #[derive(Debug, Serialize)]
-struct Report {
+pub(crate) struct Report {
     tool: &'static str,
     /// `passed`, `warning` ou `failed`.
     status: &'static str,
@@ -198,17 +198,12 @@ fn overall(steps: &[Step]) -> &'static str {
     }
 }
 
-/// `rors security scan [--json] [--offline] [--no-authz]`.
-///
-/// # Errors
-///
-/// Só a escrita do JSON; cada etapa que falha vira `failed` no relatório.
-pub(crate) fn run(root: &Path, json: bool, opts: Options) -> Result<ExitCode> {
+/// Roda a varredura e devolve o relatório; `on_step` vê cada etapa assim que termina (a CLI
+/// imprime; a ferramenta MCP `security_scan` não, porque a saída padrão é o protocolo).
+pub(crate) fn collect(root: &Path, opts: Options, mut on_step: impl FnMut(&Step)) -> Report {
     let mut steps = Vec::new();
     let mut push = |step: Step| {
-        if !json {
-            print_step(&step);
-        }
+        on_step(&step);
         steps.push(step);
     };
     push(crate::verify::security_step(root));
@@ -222,7 +217,20 @@ pub(crate) fn run(root: &Path, json: bool, opts: Options) -> Result<ExitCode> {
     for step in skipped(root, opts) {
         push(step);
     }
-    let report = Report { tool: "rors security scan", status: overall(&steps), steps };
+    Report { tool: "rors security scan", status: overall(&steps), steps }
+}
+
+/// `rors security scan [--json] [--offline] [--no-authz]`.
+///
+/// # Errors
+///
+/// Só a escrita do JSON; cada etapa que falha vira `failed` no relatório.
+pub(crate) fn run(root: &Path, json: bool, opts: Options) -> Result<ExitCode> {
+    let report = collect(root, opts, |step| {
+        if !json {
+            print_step(step);
+        }
+    });
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
