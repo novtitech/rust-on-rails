@@ -38,6 +38,77 @@ pub(crate) struct Options<'a> {
     pub(crate) gateway: Option<&'a str>,
     /// O `ClusterSecretStore` de onde o `ExternalSecret` lê os segredos (ADR 0229).
     pub(crate) external_secrets: Option<&'a str>,
+    /// Grupos de workers, `nome=fila1,fila2` (ADR 0232); vazio: um worker com `jobs.queues`.
+    pub(crate) workers: &'a [String],
+}
+
+/// Um Deployment de worker: o padrão (`<app>-worker`, filas de `jobs.queues`) ou um grupo
+/// (`<app>-worker-<nome>`, `worker --queues …`).
+#[derive(Debug, PartialEq, Eq)]
+struct Worker {
+    /// O nome do grupo; `None` no worker padrão.
+    group: Option<String>,
+    /// As filas do grupo; `None` no worker padrão (as de `jobs.queues`).
+    queues: Option<Vec<String>>,
+}
+
+impl Worker {
+    /// `worker` ou `worker-<nome>`: o sufixo do nome e o componente nos rótulos.
+    fn component(&self) -> String {
+        self.group.as_deref().map_or_else(|| "worker".to_owned(), |g| format!("worker-{g}"))
+    }
+}
+
+/// Limite de grupos: cada um é um Deployment (e um `ScaledObject`) a mais.
+const MAX_WORKERS: usize = 10;
+
+/// `nome=fila1,fila2`: nome de até 20 caracteres (rótulo DNS) e filas pela regra do `rors-jobs`.
+fn worker_group(spec: &str) -> Result<Worker> {
+    let invalid = || {
+        anyhow::anyhow!(
+            "grupo de worker inválido `{spec}`: use `nome=fila1,fila2`, com o nome em minúsculas (até 20) e filas \
+             com letras minúsculas, dígitos, `_` ou `-`, como `critico=critical`"
+        )
+    };
+    let (name, list) = spec.split_once('=').ok_or_else(invalid)?;
+    let name_ok = (1..=20).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-');
+    let queues: Vec<String> = list.split(',').map(str::to_owned).collect();
+    let queues_ok = queues.iter().all(|q| {
+        (1..=64).contains(&q.len())
+            && q.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    });
+    if !name_ok || !queues_ok {
+        return Err(invalid());
+    }
+    Ok(Worker { group: Some(name.to_owned()), queues: Some(queues) })
+}
+
+/// Os workers: um por grupo, sem nome nem fila repetidos (duas fontes para a mesma fila
+/// dividiriam a contagem do KEDA), ou o padrão.
+fn workers(specs: &[String]) -> Result<Vec<Worker>> {
+    if specs.is_empty() {
+        return Ok(vec![Worker { group: None, queues: None }]);
+    }
+    if specs.len() > MAX_WORKERS {
+        bail!("{} grupos de worker; o limite é {MAX_WORKERS}", specs.len());
+    }
+    let groups = specs.iter().map(|spec| worker_group(spec)).collect::<Result<Vec<_>>>()?;
+    let mut names = std::collections::BTreeSet::new();
+    let mut queues = std::collections::BTreeSet::new();
+    for group in &groups {
+        if !names.insert(group.group.clone()) {
+            bail!("o grupo de worker `{}` aparece duas vezes", group.group.as_deref().unwrap_or_default());
+        }
+        for queue in group.queues.iter().flatten() {
+            if !queues.insert(queue.clone()) {
+                bail!("a fila `{queue}` está em dois grupos de worker: cada fila tem um grupo só");
+            }
+        }
+    }
+    Ok(groups)
 }
 
 /// Os fatos do projeto que os manifestos usam.
@@ -58,6 +129,8 @@ struct Project {
     concurrency: u32,
     /// `jobs.queues`: as filas que o worker atende (só com `--keda`).
     queues: Vec<String>,
+    /// Os Deployments de worker (com `.jobs()`).
+    workers: Vec<Worker>,
     keda: bool,
     /// Os Secrets vêm de um `ExternalSecret` (ADR 0229).
     external_secrets: bool,
@@ -72,7 +145,8 @@ struct Project {
 pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
     let p = project(root, opts)?;
     let mut plan = Plan::default();
-    let mut resources = vec!["deployment-web.yaml", "service.yaml", "hpa.yaml", "pdb.yaml", "networkpolicy.yaml"];
+    let mut resources: Vec<String> =
+        ["deployment-web.yaml", "service.yaml", "hpa.yaml", "pdb.yaml", "networkpolicy.yaml"].map(String::from).into();
     plan.create(root, &format!("{DIR}/deployment-web.yaml"), web(&p))?;
     if p.keda {
         if !p.jobs {
@@ -84,12 +158,19 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
                  da `rors`: no SQLite, rode um worker só (sem --keda)"
             );
         }
-        resources.push("keda.yaml");
+        resources.push("keda.yaml".into());
         plan.create(root, &format!("{DIR}/keda.yaml"), keda(&p))?;
     }
+    if !opts.workers.is_empty() && !p.jobs {
+        bail!("--worker separa as filas do worker, e o app não chama `.jobs()`: sem fila, não há worker");
+    }
     if p.jobs {
-        resources.insert(1, "deployment-worker.yaml");
-        plan.create(root, &format!("{DIR}/deployment-worker.yaml"), worker(&p))?;
+        for (i, w) in p.workers.iter().enumerate() {
+            let file = format!("deployment-{}.yaml", w.component());
+            plan.create(root, &format!("{DIR}/{file}"), worker(&p, w))?;
+
+            resources.insert(1 + i, file);
+        }
     }
     plan.create(root, &format!("{DIR}/service.yaml"), service(&p))?;
     plan.create(root, &format!("{DIR}/hpa.yaml"), hpa(&p))?;
@@ -98,11 +179,11 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
     match (opts.host, opts.gateway) {
         (Some(host), Some(gateway)) => {
             let gateway = gateway_ref(gateway)?;
-            resources.push("httproute.yaml");
+            resources.push("httproute.yaml".into());
             plan.create(root, &format!("{DIR}/httproute.yaml"), http_route(&p, host, &gateway))?;
         }
         (Some(host), None) => {
-            resources.push("ingress.yaml");
+            resources.push("ingress.yaml".into());
             plan.create(root, &format!("{DIR}/ingress.yaml"), ingress(&p, host))?;
         }
         (None, Some(_)) => bail!("--gateway liga o domínio do --host ao Gateway: informe também o --host"),
@@ -113,6 +194,7 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
         plan.create(root, &format!("{DIR}/secrets/externalsecret.yaml"), external_secrets(&p, store))?;
         plan.create(root, &format!("{DIR}/secrets/kustomization.yaml"), SECRETS_KUSTOMIZATION.to_owned())?;
     }
+    let resources: Vec<&str> = resources.iter().map(String::as_str).collect();
     plan.create(root, &format!("{DIR}/kustomization.yaml"), kustomization(&p, &resources))?;
     plan.create(root, &format!("{DIR}/migrate/job.yaml"), migrate_job(&p))?;
     plan.create(root, &format!("{DIR}/migrate/kustomization.yaml"), kustomization(&p, &["job.yaml"]))?;
@@ -163,7 +245,8 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         jobs: lib.contains(".jobs()"),
         postgres: uses_postgres(&manifest),
         concurrency: jobs_concurrency(root),
-        queues: if opts.keda { jobs_queues(root)? } else { Vec::new() },
+        queues: if opts.keda && opts.workers.is_empty() { jobs_queues(root)? } else { Vec::new() },
+        workers: workers(opts.workers)?,
         keda: opts.keda,
         external_secrets: opts.external_secrets.is_some(),
         app,
@@ -403,24 +486,33 @@ fn web(p: &Project) -> String {
     )
 }
 
-fn worker(p: &Project) -> String {
+fn worker(p: &Project, w: &Worker) -> String {
     let resources = "          resources:\n            requests:\n              cpu: 100m\n              memory: 128Mi\n            \
                      limits:\n              memory: 512Mi\n";
+    let component = w.component();
+    let (command, container) = match &w.queues {
+        None => (format!("`{} worker`", p.bin), container(p, "worker", resources)),
+        Some(queues) => {
+            let list = queues.join(",");
+            let args = format!("args: [\"worker\", \"--queues\", \"{list}\"]");
+            // As filas do grupo só neste processo (ADR 0231); o resto da configuração é a mesma.
+            let container = container(p, "worker", resources).replacen("args: [\"worker\"]", &args, 1);
+            (format!("`{} worker --queues {list}`, ADR 0232", p.bin), container)
+        }
+    };
     format!(
-        "# O papel worker (`{bin} worker`), gerado por `rors deploy k8s --eject kustomize` (ADR 0224).\n\
+        "# O papel worker ({command}), gerado por `rors deploy k8s --eject kustomize` (ADR 0224).\n\
          # Com jobs.scheduler_in_worker (padrão), o agendador dos jobs com cron roda em cada réplica, e\n\
          # cada horário entra na fila uma vez só (ADR 0046).\n\
          {replicas_note}\
-         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-worker\n  labels:\n{labels4}spec:\n{replicas}  \
+         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-{component}\n  labels:\n{labels4}spec:\n{replicas}  \
          selector:\n    matchLabels:\n{labels6}  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
          terminationGracePeriodSeconds: 30\n{security}{container}",
-        bin = p.bin,
         app = p.app,
-        labels4 = labels(p, "worker", 4),
-        labels6 = labels(p, "worker", 6),
-        labels8 = labels(p, "worker", 8),
+        labels4 = labels(p, &component, 4),
+        labels6 = labels(p, &component, 6),
+        labels8 = labels(p, &component, 8),
         security = pod_security(),
-        container = container(p, "worker", resources),
         replicas_note = if p.keda {
             "# Sem `replicas`: quem decide é o KEDA (keda.yaml), pela fila.\n"
         } else {
@@ -472,14 +564,24 @@ fn keda(p: &Project) -> String {
          #   CREATE ROLE keda_reader LOGIN PASSWORD '…'; GRANT SELECT ON rors_jobs TO keda_reader;\n\
          #   kubectl create secret generic {app}-keda --from-literal=connection='postgres://keda_reader:…@…/…'\n\
          apiVersion: keda.sh/v1alpha1\nkind: TriggerAuthentication\nmetadata:\n  name: {app}-keda\nspec:\n  \
-         secretTargetRef:\n    - parameter: connection\n      name: {app}-keda\n      key: connection\n---\n\
-         apiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-worker\nspec:\n  scaleTargetRef:\n    \
-         name: {app}-worker\n  minReplicaCount: 1\n  maxReplicaCount: 10\n  pollingInterval: 15\n  triggers:\n    \
-         - type: postgresql\n      metadata:\n        query: \"{query}\"\n        targetQueryValue: \"{n}\"\n      \
-         authenticationRef:\n        name: {app}-keda\n",
+         secretTargetRef:\n    - parameter: connection\n      name: {app}-keda\n      key: connection\n{scaled}",
         app = p.app,
         n = p.concurrency,
-        query = queue_depth(&p.queues),
+        scaled = p.workers.iter().map(|w| scaled_object(p, w)).collect::<String>(),
+    )
+}
+
+/// O `ScaledObject` de um worker, que conta só as filas dele.
+fn scaled_object(p: &Project, w: &Worker) -> String {
+    format!(
+        "---\napiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-{component}\nspec:\n  \
+         scaleTargetRef:\n    name: {app}-{component}\n  minReplicaCount: 1\n  maxReplicaCount: 10\n  pollingInterval: 15\n  \
+         triggers:\n    - type: postgresql\n      metadata:\n        query: \"{query}\"\n        \
+         targetQueryValue: \"{n}\"\n      authenticationRef:\n        name: {app}-keda\n",
+        app = p.app,
+        component = w.component(),
+        n = p.concurrency,
+        query = queue_depth(w.queues.as_deref().unwrap_or(&p.queues)),
     )
 }
 
@@ -516,13 +618,14 @@ fn pdb(p: &Project) -> String {
 
 fn network_policy(p: &Project) -> String {
     format!(
-        "# Só o web recebe tráfego, e só na porta `http`; o worker e a migração não recebem nenhum.\n\
+        "# Só o web recebe tráfego, e só na porta `http`; os demais componentes (workers, migração)\n\
+         # não recebem nenhum.\n\
          # A saída (banco, SMTP) fica liberada: restrinja-a conforme a rede do cluster.\n\
          apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: {app}-web\nspec:\n  podSelector:\n    \
          matchLabels:\n{labels6}  policyTypes: [\"Ingress\"]\n  ingress:\n    - ports:\n        - port: http\n---\n\
          apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: {app}-no-ingress\nspec:\n  podSelector:\n    \
          matchExpressions:\n      - key: app.kubernetes.io/name\n        operator: In\n        values: [\"{app}\"]\n      \
-         - key: app.kubernetes.io/component\n        operator: In\n        values: [\"worker\", \"migrate\"]\n  \
+         - key: app.kubernetes.io/component\n        operator: NotIn\n        values: [\"web\"]\n  \
          policyTypes: [\"Ingress\"]\n",
         app = p.app,
         labels6 = labels(p, "web", 6),
@@ -693,7 +796,7 @@ mod tests {
     }
 
     const NONE: Options<'static> =
-        Options { image: None, host: None, keda: false, gateway: None, external_secrets: None };
+        Options { image: None, host: None, keda: false, gateway: None, external_secrets: None, workers: &[] };
 
     #[test]
     fn the_web_deployment_runs_restricted_with_probes_on_the_project_port() {
@@ -1010,5 +1113,94 @@ mod tests {
         }
         // Sem --keda, as filas não importam.
         assert!(kustomize(dir.path(), &NONE).is_ok());
+    }
+
+    fn groups() -> Vec<String> {
+        vec!["critico=critical".into(), "geral=default,mailers".into()]
+    }
+
+    #[test]
+    fn worker_groups_get_one_deployment_each_with_their_queues() {
+        let dir = project_dir("rors::app()\n    .jobs()\n");
+        let specs = groups();
+        let all = files(dir.path(), &Options { workers: &specs, ..NONE });
+        assert!(!all.iter().any(|(p, _)| p.ends_with("deployment-worker.yaml")), "os grupos substituem o padrão");
+        let critico = file(&all, "deployment-worker-critico.yaml");
+        assert!(critico.contains("metadata:\n  name: minha-loja-worker-critico\n"), "{critico}");
+        assert!(critico.contains("args: [\"worker\", \"--queues\", \"critical\"]\n"), "{critico}");
+        assert_eq!(
+            critico.matches("app.kubernetes.io/component: worker-critico\n").count(),
+            3,
+            "o Deployment, o seletor e o pod: {critico}"
+        );
+        assert!(critico.contains("spec:\n  replicas: 1\n"), "sem --keda, uma réplica");
+        let geral = file(&all, "deployment-worker-geral.yaml");
+        assert!(geral.contains("args: [\"worker\", \"--queues\", \"default,mailers\"]\n"), "{geral}");
+        let main = file(&all, "deploy/k8s/kustomization.yaml");
+        assert!(
+            main.contains(
+                "  - deployment-web.yaml\n  - deployment-worker-critico.yaml\n  - deployment-worker-geral.yaml\n"
+            ),
+            "{main}"
+        );
+    }
+
+    #[test]
+    fn keda_scales_each_worker_group_by_its_own_queues() {
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "[app]\n");
+        let specs = groups();
+        let all = files(dir.path(), &Options { workers: &specs, ..KEDA });
+        let keda = file(&all, "keda.yaml");
+        assert_eq!(keda.matches("kind: TriggerAuthentication\n").count(), 1, "uma autenticação só");
+        assert_eq!(keda.matches("kind: ScaledObject\n").count(), 2, "{keda}");
+        let critico = keda.split("---\n").find(|d| d.contains("name: minha-loja-worker-critico\n")).unwrap();
+        assert!(critico.contains("scaleTargetRef:\n    name: minha-loja-worker-critico\n"), "{critico}");
+        assert!(critico.contains("AND queue IN ('critical')\""), "só as filas do grupo: {critico}");
+        let geral = keda.split("---\n").find(|d| d.contains("name: minha-loja-worker-geral\n")).unwrap();
+        assert!(geral.contains("AND queue IN ('default', 'mailers')\""), "{geral}");
+        assert!(!file(&all, "deployment-worker-geral.yaml").contains("replicas:"), "o KEDA decide");
+        // Com grupos, `jobs.queues` não entra: um valor inválido lá não impede gerar.
+        std::fs::write(dir.path().join("config/production.toml"), "[jobs]\nqueues = []\n").unwrap();
+        assert!(kustomize(dir.path(), &Options { workers: &specs, ..KEDA }).is_ok());
+    }
+
+    #[test]
+    fn bad_worker_groups_are_refused() {
+        let dir = project_dir("rors::app()\n    .jobs()\n");
+        let cases: &[(&[&str], &str)] = &[
+            (&["critico"], "nome=fila1,fila2"),
+            (&["Critico=critical"], "nome=fila1,fila2"),
+            (&["critico=Critical"], "nome=fila1,fila2"),
+            (&["critico=critical,,default"], "nome=fila1,fila2"),
+            (&["um-nome-longo-demais-x=a"], "nome=fila1,fila2"),
+            (&["a=x", "a=y"], "duas vezes"),
+            (&["a=x", "b=x,y"], "dois grupos"),
+            (&["a=1", "b=2", "c=3", "d=4", "e=5", "f=6", "g=7", "h=8", "i=9", "j=10", "k=11"], "limite"),
+        ];
+        for (specs, expected) in cases {
+            let specs: Vec<String> = specs.iter().map(|s| (*s).to_owned()).collect();
+            let err = kustomize(dir.path(), &Options { workers: &specs, ..NONE }).unwrap_err().to_string();
+            assert!(err.contains(expected), "{specs:?}: {err}");
+        }
+        let no_jobs = project_dir("rors::app()\n");
+        let specs = groups();
+        let err = kustomize(no_jobs.path(), &Options { workers: &specs, ..NONE }).unwrap_err().to_string();
+        assert!(err.contains(".jobs()"), "{err}");
+    }
+
+    #[test]
+    fn only_the_web_receives_traffic_whatever_the_components() {
+        let dir = project_dir("rors::app()\n    .jobs()\n");
+        let specs = groups();
+        let all = files(dir.path(), &Options { workers: &specs, ..NONE });
+        let policy = file(&all, "networkpolicy.yaml");
+        let (web, rest) = policy.split_once("---\n").unwrap();
+        assert!(web.contains("app.kubernetes.io/component: web\n") && web.contains("        - port: http\n"), "{web}");
+        // Todo componente que não é o web, inclusive os grupos de worker e a migração, sem entrada.
+        assert!(
+            rest.contains("- key: app.kubernetes.io/component\n        operator: NotIn\n        values: [\"web\"]\n"),
+            "{rest}"
+        );
+        assert!(rest.contains("policyTypes: [\"Ingress\"]\n") && !rest.contains("ingress:"), "{rest}");
     }
 }

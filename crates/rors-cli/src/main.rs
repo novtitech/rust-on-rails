@@ -528,6 +528,9 @@ enum DeployCmd {
         /// ClusterSecretStore do External Secrets Operator que cria os Secrets do app
         #[arg(long, value_name = "STORE")]
         external_secrets: Option<String>,
+        /// Um Deployment de worker por grupo de filas, como `critico=critical` (repita para mais grupos)
+        #[arg(long = "worker", value_name = "NOME=FILAS")]
+        workers: Vec<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1034,7 +1037,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json, impact } => verify::run(&project_root()?, json, impact.as_deref()),
-        Cmd::Deploy(DeployCmd::K8s { eject, image, host, keda, gateway, external_secrets, dry_run, json }) => {
+        Cmd::Deploy(DeployCmd::K8s { eject, image, host, keda, gateway, external_secrets, workers, dry_run, json }) => {
             if eject.is_none() {
                 anyhow::bail!(
                     "aplicar no cluster direto é planejado: use `rors deploy k8s --eject kustomize` e o `kubectl apply -k`"
@@ -1047,6 +1050,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 keda,
                 gateway: gateway.as_deref(),
                 external_secrets: external_secrets.as_deref(),
+                workers: &workers,
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
