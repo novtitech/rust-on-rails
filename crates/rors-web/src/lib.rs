@@ -47,6 +47,7 @@ pub use error::{AppError, FieldErrors, Problem, Result, Validation};
 pub use etag::{ETag, IfMatch};
 pub use extract::{BearerToken, Body, Json, MAX_BEARER_TOKEN_BYTES, Path, Query, RequestId};
 pub use fields::{Fields, Sparse};
+pub use idempotency::IdempotencyKey;
 pub use respond::{Accepted, Created, NoContent};
 pub use security::CspNonce;
 pub use seeds::SeedError;

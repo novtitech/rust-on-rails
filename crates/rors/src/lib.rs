@@ -22,7 +22,7 @@ pub use rors_macros::{Contract, action, locales, t};
 pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
     Accepted, ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, ClientIp, Cookie,
-    Cookies, Created, CspNonce, CsrfField, ETag, FieldErrors, Fields, HttpMethod, IfMatch, Json,
+    Cookies, Created, CspNonce, CsrfField, ETag, FieldErrors, Fields, HttpMethod, IdempotencyKey, IfMatch, Json,
     MAX_BEARER_TOKEN_BYTES, NoContent, Page, Path, Query, RequestId, Result, RouteInfo, RouteTable, SeedError, Session,
     Sparse, TypeScriptFile, Validation, run, testing,
 };
@@ -382,7 +382,8 @@ pub mod prelude {
     pub use crate::t;
     pub use crate::{
         Accepted, App, AppError, BearerToken, Body, ClientIp, Contract, Cookie, Cookies, Created, Ctx, ETag, Fields,
-        IfMatch, Json, NoContent, Page, Path, Query, RequestId, Result, Session, Sparse, Validation, action, authorize,
+        IdempotencyKey, IfMatch, Json, NoContent, Page, Path, Query, RequestId, Result, Session, Sparse, Validation,
+        action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{

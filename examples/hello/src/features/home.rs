@@ -90,3 +90,10 @@ pub async fn set_theme(Json(input): Json<ThemeInput>) -> Result<(Cookie, NoConte
 pub async fn clear_theme() -> Result<(Cookie, NoContent)> {
     Ok((Cookie::removal("tema")?, NoContent))
 }
+
+/// Exige `Idempotency-Key` (ADR 0174) e a devolve: o lugar onde uma action real a repassaria
+/// ao gateway de pagamento. Sem o cabeçalho, `428` (`RORS-WEB-008`).
+#[action(POST "/recibos", name = "home.receipt", skip_authz = "exemplo sem estado")]
+pub async fn receipt(key: IdempotencyKey) -> Accepted<rors::serde_json::Value> {
+    Accepted(rors::serde_json::json!({ "chave": key.as_str() }))
+}

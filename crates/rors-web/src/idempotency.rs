@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes, HttpBody as _};
-use axum::extract::Request;
+use axum::extract::{FromRequestParts, OptionalFromRequestParts, Request};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use rors_core::config::IdempotencySection;
@@ -254,6 +255,73 @@ fn session_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .find_map(|(k, v)| (k == name).then_some(v))
 }
 
+/// A `Idempotency-Key` da requisição, para a action que exige uma (ADR 0174).
+///
+/// Como extrator obrigatório, sem o cabeçalho a resposta é `428` (`RORS-WEB-008`): a action que
+/// cobra um cartão ou envia um pedido a um parceiro recusa o cliente que não pode repetir com
+/// segurança. Com `Option<IdempotencyKey>`, o cabeçalho é opcional. Uma chave fora do formato
+/// (de 16 a 255 caracteres ASCII visíveis) é `400` nos dois casos.
+///
+/// Com `web.idempotency` ligado, a repetição de um `POST` ou `PATCH` já recebe a resposta guardada
+/// sem chegar à action; a chave serve para repassá-la adiante (ao gateway de pagamento, a um
+/// job). Com ele desligado, a action recebe a chave e a deduplicação fica por conta dela.
+///
+/// ```ignore
+/// #[action(POST "/pagamentos", name = "payments.create")]
+/// pub async fn create(key: IdempotencyKey, ctx: Ctx, Json(input): Json<NewPayment>) -> Result<Created<Payment>> {
+///     let payment = ctx.get::<Gateway>().charge(&input, key.as_str()).await?;
+///     Ok(Created::new(payment))
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    /// A chave, como o cliente a enviou.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn read(parts: &Parts) -> Result<Option<Self>, AppError> {
+        let Some(value) = parts.headers.get(HEADER) else {
+            return Ok(None);
+        };
+        value.to_str().ok().filter(|k| valid_key(k)).map(|k| Some(Self(k.to_owned()))).ok_or_else(|| {
+            AppError::bad_request(
+                "`Idempotency-Key` precisa ter de 16 a 255 caracteres ASCII visíveis; use um UUID novo por operação.",
+            )
+        })
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for IdempotencyKey {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Self::read(parts)?.ok_or_else(|| {
+            AppError::new(
+                StatusCode::PRECONDITION_REQUIRED,
+                "RORS-WEB-008",
+                "Envie o cabeçalho `Idempotency-Key` com um UUID novo por operação; repita a mesma chave só ao repetir a mesma requisição.",
+            )
+        })
+    }
+}
+
+impl<S: Send + Sync> OptionalFromRequestParts<S> for IdempotencyKey {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Option<Self>, Self::Rejection> {
+        Self::read(parts)
+    }
+}
+
+impl std::fmt::Display for IdempotencyKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +417,29 @@ mod tests {
         h.insert(header::COOKIE, HeaderValue::from_static("tema=escuro; __Host-rors_session=abc; x=1"));
         assert_eq!(session_cookie(&h, "__Host-rors_session"), Some("abc"));
         assert_eq!(session_cookie(&h, "outro"), None);
+    }
+
+    #[tokio::test]
+    async fn the_extractor_requires_a_valid_key_and_the_option_allows_none() {
+        async fn parts(key: Option<&str>) -> Parts {
+            let mut req = Request::post("/");
+            if let Some(key) = key {
+                req = req.header(HEADER, key);
+            }
+            req.body(Body::empty()).unwrap().into_parts().0
+        }
+        let mut p = parts(Some(KEY)).await;
+        let key = <IdempotencyKey as FromRequestParts<()>>::from_request_parts(&mut p, &()).await.unwrap();
+        assert_eq!(key.as_str(), KEY);
+
+        let mut p = parts(None).await;
+        let missing = <IdempotencyKey as FromRequestParts<()>>::from_request_parts(&mut p, &()).await.unwrap_err();
+        assert_eq!((missing.status(), missing.code()), (StatusCode::PRECONDITION_REQUIRED, "RORS-WEB-008"));
+        let none = <IdempotencyKey as OptionalFromRequestParts<()>>::from_request_parts(&mut p, &()).await.unwrap();
+        assert_eq!(none, None);
+
+        let mut p = parts(Some("curta")).await;
+        let bad = <IdempotencyKey as OptionalFromRequestParts<()>>::from_request_parts(&mut p, &()).await.unwrap_err();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     }
 }

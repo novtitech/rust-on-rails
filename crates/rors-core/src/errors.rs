@@ -319,6 +319,8 @@ catalog! {
         "Espere a primeira terminar e repita: a repetição recebe a resposta guardada. Se a primeira foi cortada (prazo, queda), a chave fica livre e a nova tentativa executa.";
     "RORS-WEB-007", "docs/08-sistema-web.md", "`Idempotency-Key` já usada com outro corpo (`422`).",
         "Gere uma chave nova (um UUID) para cada operação diferente; repita a mesma chave só com o mesmo corpo.";
+    "RORS-WEB-008", "docs/08-sistema-web.md", "Action que exige `Idempotency-Key` recebeu a requisição sem o cabeçalho (`428`).",
+        "Envie `Idempotency-Key` com um UUID novo por operação e repita a mesma chave só ao repetir a mesma requisição.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",
