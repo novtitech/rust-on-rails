@@ -1031,6 +1031,31 @@ fn auth_adds_pages_only_to_projects_with_rors_react() {
     assert!(warnings.iter().any(|w| w.contains("@rors/react")), "{warnings:?}");
 }
 
+#[test]
+fn generated_pages_are_listed_in_web_agents_md_so_verify_stays_quiet() {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = NewProject {
+        name: "loja",
+        preset: "fullstack",
+        rors_dep: rors_dependency(None, Database::Sqlite),
+        rors_dev_dep: crate::generate::rors_dev_dependency(None, Database::Sqlite),
+        database: Database::Sqlite,
+    };
+    new_project(tmp.path(), &opts).unwrap();
+    let agents = || fs::read_to_string(tmp.path().join("web/AGENTS.md")).unwrap();
+    let before = agents();
+
+    // A simulação anuncia a atualização sem gravar nada.
+    let changes = auth(tmp.path(), "loja", NOW).unwrap().plan.apply(tmp.path(), true).unwrap();
+    assert!(changes.iter().any(|c| c.path == Path::new("web/AGENTS.md") && c.action == "update"), "{changes:?}");
+    assert_eq!(agents(), before);
+
+    let changes = auth(tmp.path(), "loja", NOW).unwrap().plan.apply(tmp.path(), false).unwrap();
+    assert!(changes.iter().any(|c| c.path == Path::new("web/AGENTS.md") && c.action == "update"), "{changes:?}");
+    assert!(agents().contains("`accounts/SignIn`") && agents().contains("`accounts/ChangePassword`"), "{}", agents());
+    assert!(crate::slice_agents::drift(tmp.path()).0.is_empty(), "o `rors verify` não avisa com RORS-AI-010");
+}
+
 // -------------------------------------------------------------------------------------------
 // generate scaffold
 // -------------------------------------------------------------------------------------------

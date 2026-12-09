@@ -108,6 +108,13 @@ impl Plan {
             }
             changes.push(Change { action: if planned.create { "create" } else { "update" }, path: PathBuf::from(rel) });
         }
+        // Páginas ou componentes novos entram na lista do `web/AGENTS.md`.
+        let touches_web = changes.iter().any(|c| {
+            c.action == "create" && (c.path.starts_with("web/src/pages") || c.path.starts_with("web/src/components"))
+        });
+        if touches_web && crate::slice_agents::refresh_web(root, dry_run)? {
+            changes.push(Change { action: "update", path: PathBuf::from("web/AGENTS.md") });
+        }
         Ok(changes)
     }
 

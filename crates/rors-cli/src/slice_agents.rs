@@ -243,6 +243,39 @@ pub(crate) fn drift(root: &Path) -> (Vec<String>, Vec<String>) {
     (stale, warnings)
 }
 
+/// Depois de um gerador criar páginas ou componentes, atualiza o bloco gerado do
+/// `web/AGENTS.md`, para o `rors verify` não terminar com `RORS-AI-010`. Só toca um arquivo
+/// que já tem os marcadores; em `dry_run`, só diz se tocaria. Devolve se o arquivo muda.
+///
+/// # Errors
+///
+/// Falha de escrita ou caminho com link simbólico.
+pub(crate) fn refresh_web(root: &Path, dry_run: bool) -> Result<bool> {
+    if !root.join("web/package.json").is_file() {
+        return Ok(false);
+    }
+    let target = Target {
+        rel: "web/AGENTS.md".to_owned(),
+        block: web_block(root),
+        begin: WEB_BEGIN,
+        end: WEB_END,
+        notes: WEB_NOTES,
+    };
+    let path = confined(root, &target.rel).with_context(|| format!("gravando {}", target.rel))?;
+    match state(root, &target) {
+        State::Stale if !dry_run => {
+            let text = read_small(&path).unwrap_or_default().replace("\r\n", "\n");
+            let updated = replaced(&text, &target).unwrap_or(text);
+            std::fs::write(&path, updated).with_context(|| format!("escrevendo {}", target.rel))?;
+            Ok(true)
+        }
+        State::Stale => Ok(true),
+        // Em `dry_run`, as páginas novas ainda não estão no disco: o bloco ficaria velho.
+        State::Current => Ok(dry_run),
+        State::Missing | State::NoMarkers => Ok(false),
+    }
+}
+
 /// Cria ou atualiza o bloco gerado do `AGENTS.md` de cada fatia com `slice.toml` e de `web/`.
 /// Um `AGENTS.md` sem os marcadores fica como está (`skipped`, com aviso `RORS-AI-010`).
 ///
