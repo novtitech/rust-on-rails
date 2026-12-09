@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Métricas da aplicação: `rors::metrics::Counter<N>` publica contadores próprios no `/metrics`, com o nome conferido na compilação (`RORS-OBS-001`), até 1000 séries por contador e o excedente em `__other__` (ADR 0212).
 - `rors ai adapters add <nome> [--path]` e `rors ai adapters list`: adaptadores de ferramentas de IA do próprio projeto em `.rors/ai/adapters/<nome>.toml`, instalados pelo `rors ai sync` com caminho confinado (ADR 0211).
 - `record.update_nested(changeset, &db)`: altera o de fora e troca os changesets de dentro dele (só as linhas do próprio registro, pela chave), numa transação (ADR 0210).
 - `rors g email-confirmation` (e `kind: "email_confirmation"` no MCP): confirmação de e-mail por link de uso único, presa ao endereço atual da conta, com `confirmed_user` (`403` sem a confirmação), limites por IP e, com as páginas do `auth`, a página `accounts/ConfirmEmail` (ADR 0209).

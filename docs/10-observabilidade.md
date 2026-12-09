@@ -131,6 +131,15 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > - no Linux, `process_resident_memory_bytes` (do `VmRSS`) e `process_cpu_seconds_total` (de `utime + stime`), com os nomes padrão dos clientes Prometheus. Nos demais sistemas, essas duas séries são omitidas.
 >
 > As demais métricas da tabela (espera por conexão, latência do scheduler, memória por alocador, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
+>
+> **Estado ([ADR 0212](decisoes/0212-metricas-da-aplicacao.md)):** a aplicação publica os próprios contadores no mesmo `/metrics`, com o mesmo controle de acesso. Um `rors::metrics::Counter<N>` é declarado como `static` e entra no scrape no primeiro uso (de `examples/hello`):
+> ```rust
+> pub static CATEGORIES_CREATED: rors::metrics::Counter<0> =
+>     rors::metrics::Counter::new("hello_categories_created_total", "Categorias criadas.", []);
+>
+> CATEGORIES_CREATED.inc([]);
+> ```
+> O nome precisa estar em snake_case, terminar em `_total` e ficar fora dos prefixos do framework (`rors_`, `http_`, `db_`, `tokio_`, `process_`, `jobs_`). Também valem até 5 rótulos e uma ajuda de uma linha; fora disso, a declaração não compila (`RORS-OBS-001`). Cada contador tem até 1000 séries e valores de até 128 bytes; o excedente soma em `__other__` (`RORS-OBS-003`). Um nome repetido gera o aviso `RORS-OBS-002`, e só o primeiro contador usado aparece. Gauges, histogramas e o `#[metric]` em eventos de domínio são planejados.
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
