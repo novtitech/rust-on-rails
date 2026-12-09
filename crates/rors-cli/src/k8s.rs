@@ -13,7 +13,8 @@
 //! - a migração num `Job` à parte, em `deploy/k8s/migrate/`, aplicado e esperado antes do resto;
 //! - com `--keda` (ADR 0225), o `ScaledObject` do KEDA que escala o worker pela fila `rors_jobs`.
 //!
-//! Os segredos nunca entram nos arquivos: o app lê `RORS__*` do Secret `<app>-env`, e o token
+//! Com `--external-secrets` (ADR 0229), um `ExternalSecret` cria esses Secrets a partir do
+//! gerenciador de segredos. Os segredos nunca entram nos arquivos: o app lê `RORS__*` do Secret `<app>-env`, e o token
 //! do `/metrics` do Secret `<app>-metrics`, que a pessoa cria com o `kubectl`.
 
 use std::path::Path;
@@ -35,6 +36,8 @@ pub(crate) struct Options<'a> {
     pub(crate) keda: bool,
     /// O Gateway (`[namespace/]nome`) do `HTTPRoute`, no lugar do `Ingress` (ADR 0228).
     pub(crate) gateway: Option<&'a str>,
+    /// O `ClusterSecretStore` de onde o `ExternalSecret` lê os segredos (ADR 0229).
+    pub(crate) external_secrets: Option<&'a str>,
 }
 
 /// Os fatos do projeto que os manifestos usam.
@@ -54,6 +57,8 @@ struct Project {
     /// `jobs.concurrency`: os jobs ao mesmo tempo em cada worker.
     concurrency: u32,
     keda: bool,
+    /// Os Secrets vêm de um `ExternalSecret` (ADR 0229).
+    external_secrets: bool,
 }
 
 /// `rors deploy k8s --eject kustomize`.
@@ -101,6 +106,11 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
         (None, Some(_)) => bail!("--gateway liga o domínio do --host ao Gateway: informe também o --host"),
         (None, None) => {}
     }
+    if let Some(store) = opts.external_secrets {
+        // Numa kustomization à parte, aplicada antes da migração, que já lê o Secret <app>-env.
+        plan.create(root, &format!("{DIR}/secrets/externalsecret.yaml"), external_secrets(&p, store))?;
+        plan.create(root, &format!("{DIR}/secrets/kustomization.yaml"), SECRETS_KUSTOMIZATION.to_owned())?;
+    }
     plan.create(root, &format!("{DIR}/kustomization.yaml"), kustomization(&p, &resources))?;
     plan.create(root, &format!("{DIR}/migrate/job.yaml"), migrate_job(&p))?;
     plan.create(root, &format!("{DIR}/migrate/kustomization.yaml"), kustomization(&p, &["job.yaml"]))?;
@@ -108,6 +118,14 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
 }
 
 /// O próximo passo mostrado depois de gerar.
+/// O próximo passo com `--external-secrets`.
+pub(crate) const NEXT_EXTERNAL: &str = "grave <app>/env no gerenciador de segredos, kubectl apply -k deploy/k8s/secrets, rode a \
+                                        migração de deploy/k8s/migrate e então kubectl apply -k deploy/k8s";
+
+const SECRETS_KUSTOMIZATION: &str = "# Aplique antes da migração: kubectl apply -k deploy/k8s/secrets (ADR 0229).\n\
+                                     apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  \
+                                     - externalsecret.yaml\n";
+
 pub(crate) const NEXT: &str = "crie o Secret <app>-env com os RORS__* (veja deploy/k8s/kustomization.yaml), rode a migração de \
                                deploy/k8s/migrate e então kubectl apply -k deploy/k8s";
 
@@ -130,6 +148,9 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
     if let Some(host) = opts.host {
         check_host(host)?;
     }
+    if let Some(store) = opts.external_secrets {
+        check_store(store)?;
+    }
     let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default();
     Ok(Project {
         port: crate::deploy::server_port(root),
@@ -138,6 +159,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         postgres: uses_postgres(&manifest),
         concurrency: jobs_concurrency(root),
         keda: opts.keda,
+        external_secrets: opts.external_secrets.is_some(),
         app,
         bin,
         image_name,
@@ -473,6 +495,60 @@ fn ingress(p: &Project, host: &str) -> String {
     )
 }
 
+/// O nome de um `ClusterSecretStore`: subdomínio DNS (RFC 1123), até 253.
+fn check_store(store: &str) -> Result<()> {
+    let ok = store.len() <= 253
+        && store.split('.').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+        });
+    if !ok {
+        bail!("ClusterSecretStore inválido `{store}`: use o nome do recurso, em minúsculas, como `vault-producao`");
+    }
+    Ok(())
+}
+
+/// Os `ExternalSecret`s que criam os Secrets do app a partir do gerenciador de segredos:
+/// `<app>-env` com todas as propriedades de `<app>/env` e, com `--keda`, `<app>-keda`.
+fn external_secrets(p: &Project, store: &str) -> String {
+    let header = |name: &str| {
+        format!(
+            "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: {name}\nspec:\n  \
+             refreshInterval: 1h\n  secretStoreRef:\n    kind: ClusterSecretStore\n    name: {store}\n  target:\n    \
+             name: {name}\n    creationPolicy: Owner\n"
+        )
+    };
+    let mut out = format!(
+        "# Os Secrets do app vêm do gerenciador de segredos pelo External Secrets Operator (ADR 0229),\n\
+         # pelo ClusterSecretStore {store}. Grave lá, fora do repositório:\n\
+         #   {app}/env   um objeto com as chaves RORS__* (RORS__DATABASE__URL, …), que viram o Secret {app}-env\n",
+        app = p.app,
+    );
+    if p.keda {
+        out.push_str(&format!(
+            "#   {app}/keda  a propriedade connection, a conexão só de leitura do KEDA (keda.yaml)\n",
+            app = p.app
+        ));
+    }
+    out.push_str(&format!(
+        "# O token do /metrics (Secret {app}-metrics, opcional) segue fora daqui.\n{env}  dataFrom:\n    - extract:\n        \
+         key: {app}/env\n",
+        app = p.app,
+        env = header(&format!("{}-env", p.app)),
+    ));
+    if p.keda {
+        out.push_str(&format!(
+            "---\n{keda}  data:\n    - secretKey: connection\n      remoteRef:\n        key: {app}/keda\n        \
+             property: connection\n",
+            app = p.app,
+            keda = header(&format!("{}-keda", p.app)),
+        ));
+    }
+    out
+}
+
 /// O Gateway de um `HTTPRoute`: o namespace (se outro) e o nome.
 #[derive(Debug, PartialEq, Eq)]
 struct GatewayRef {
@@ -521,13 +597,24 @@ fn kustomization(p: &Project, resources: &[&str]) -> String {
         Pin::Tag(tag) => (":<tag>", format!("newTag: \"{tag}\"")),
         Pin::Digest(digest) => ("@sha256:<digest>", format!("digest: {digest}")),
     };
+    let secrets = if p.external_secrets {
+        format!(
+            "# O app lê a configuração sensível (RORS__*) do Secret {app}-env, que o ExternalSecret de\n\
+             # deploy/k8s/secrets cria (ADR 0229): aplique-o antes da migração.\n",
+            app = p.app
+        )
+    } else {
+        format!(
+            "# O app lê a configuração sensível (RORS__*) do Secret {app}-env, que você cria fora do\n\
+             # repositório, por exemplo: kubectl create secret generic {app}-env \\\n\
+             #   --from-literal=RORS__DATABASE__URL='postgres://…' --from-literal=RORS__MAILER__SMTP__PASSWORD='…'\n",
+            app = p.app
+        )
+    };
     format!(
         "# Gerado por `rors deploy k8s --eject kustomize` (ADR 0224). Troque a imagem com\n\
          #   kustomize edit set image {app}={name}{hint}\n\
-         # O app lê a configuração sensível (RORS__*) do Secret {app}-env, que você cria fora do\n\
-         # repositório, por exemplo: kubectl create secret generic {app}-env \\\n\
-         #   --from-literal=RORS__DATABASE__URL='postgres://…' --from-literal=RORS__MAILER__SMTP__PASSWORD='…'\n\
-         apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n{list}images:\n  - name: {app}\n    \
+         {secrets}apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n{list}images:\n  - name: {app}\n    \
          newName: {name}\n    {pin}\n",
         app = p.app,
         name = p.image_name,
@@ -559,7 +646,8 @@ mod tests {
         &files.iter().find(|(p, _)| p.ends_with(name)).unwrap_or_else(|| panic!("{name}")).1
     }
 
-    const NONE: Options<'static> = Options { image: None, host: None, keda: false, gateway: None };
+    const NONE: Options<'static> =
+        Options { image: None, host: None, keda: false, gateway: None, external_secrets: None };
 
     #[test]
     fn the_web_deployment_runs_restricted_with_probes_on_the_project_port() {
@@ -800,5 +888,58 @@ mod tests {
             gateway_ref("infra/publico").unwrap(),
             GatewayRef { namespace: Some("infra".into()), name: "publico".into() }
         );
+    }
+
+    #[test]
+    fn external_secrets_create_the_app_secrets_from_the_store() {
+        let dir = project_dir("rors::app()\n");
+        let opts = Options { external_secrets: Some("vault-producao"), ..NONE };
+        let all = files(dir.path(), &opts);
+        let es = file(&all, "externalsecret.yaml");
+        assert!(es.contains("kind: ExternalSecret\nmetadata:\n  name: minha-loja-env\n"), "{es}");
+        assert!(es.contains("  secretStoreRef:\n    kind: ClusterSecretStore\n    name: vault-producao\n"), "{es}");
+        assert!(
+            es.contains("  target:\n    name: minha-loja-env\n    creationPolicy: Owner\n"),
+            "o nome que o envFrom lê"
+        );
+        assert!(es.contains("  dataFrom:\n    - extract:\n        key: minha-loja/env\n"), "{es}");
+        assert!(!es.contains("minha-loja-keda"), "sem --keda, sem o Secret do KEDA");
+        assert!(file(&all, "deployment-web.yaml").contains("name: minha-loja-env\n"), "o Deployment lê o mesmo Secret");
+        // À parte, antes da migração, que já lê o Secret: nunca na kustomization principal.
+        assert!(all.iter().any(|(p, _)| p == "deploy/k8s/secrets/externalsecret.yaml"));
+        assert!(file(&all, "secrets/kustomization.yaml").contains("resources:\n  - externalsecret.yaml\n"));
+        let main = file(&all, "deploy/k8s/kustomization.yaml");
+        assert!(!main.contains("externalsecret") && main.contains("deploy/k8s/secrets cria"), "{main}");
+        assert!(!main.contains("kubectl create secret"), "{main}");
+        let plain = files(dir.path(), &NONE);
+        assert!(!plain.iter().any(|(p, _)| p.contains("secrets/")));
+        assert!(file(&plain, "deploy/k8s/kustomization.yaml").contains("kubectl create secret generic minha-loja-env"));
+    }
+
+    #[test]
+    fn external_secrets_with_keda_also_feed_the_keda_connection() {
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "[app]\n");
+        let all = files(dir.path(), &Options { external_secrets: Some("vault-producao"), ..KEDA });
+        let es = file(&all, "externalsecret.yaml");
+        let keda = es.split("---\n").nth(1).expect("um segundo documento");
+        assert!(keda.contains("  name: minha-loja-keda\n") && keda.contains("    name: minha-loja-keda\n"), "{keda}");
+        assert!(
+            keda.contains("    - secretKey: connection\n      remoteRef:\n        key: minha-loja/keda\n        property: connection\n"),
+            "a chave que o TriggerAuthentication lê: {keda}"
+        );
+        assert!(file(&all, "keda.yaml").contains("name: minha-loja-keda\n      key: connection\n"));
+    }
+
+    #[test]
+    fn a_bad_store_name_is_refused() {
+        let dir = project_dir("rors::app()\n");
+        for bad in ["", "Vault", "vault/x", "vault..x", "-vault", "vault\nx: y", "vault x"] {
+            assert!(kustomize(dir.path(), &Options { external_secrets: Some(bad), ..NONE }).is_err(), "{bad:?}");
+        }
+        assert!(kustomize(dir.path(), &Options { external_secrets: Some("vault.producao-1"), ..NONE }).is_ok());
+        // A entrada é conferida antes dos arquivos: o erro diz o que está errado, não "já existe".
+        kustomize(dir.path(), &NONE).unwrap().apply(dir.path(), false).unwrap();
+        let err = kustomize(dir.path(), &Options { external_secrets: Some("Vault"), ..NONE }).unwrap_err().to_string();
+        assert!(err.contains("ClusterSecretStore inválido"), "{err}");
     }
 }

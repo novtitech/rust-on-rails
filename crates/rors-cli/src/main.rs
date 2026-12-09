@@ -525,6 +525,9 @@ enum DeployCmd {
         /// Gateway (`[namespace/]nome`) do Gateway API: um HTTPRoute para o --host no lugar do Ingress
         #[arg(long, requires = "host")]
         gateway: Option<String>,
+        /// ClusterSecretStore do External Secrets Operator que cria os Secrets do app
+        #[arg(long, value_name = "STORE")]
+        external_secrets: Option<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1031,17 +1034,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json, impact } => verify::run(&project_root()?, json, impact.as_deref()),
-        Cmd::Deploy(DeployCmd::K8s { eject, image, host, keda, gateway, dry_run, json }) => {
+        Cmd::Deploy(DeployCmd::K8s { eject, image, host, keda, gateway, external_secrets, dry_run, json }) => {
             if eject.is_none() {
                 anyhow::bail!(
                     "aplicar no cluster direto é planejado: use `rors deploy k8s --eject kustomize` e o `kubectl apply -k`"
                 );
             }
             let root = project_root()?;
-            let opts =
-                k8s::Options { image: image.as_deref(), host: host.as_deref(), keda, gateway: gateway.as_deref() };
+            let opts = k8s::Options {
+                image: image.as_deref(),
+                host: host.as_deref(),
+                keda,
+                gateway: gateway.as_deref(),
+                external_secrets: external_secrets.as_deref(),
+            };
             let plan = k8s::kustomize(&root, &opts)?;
-            cmd_data(&root, plan, Output { dry_run, json, next: k8s::NEXT }, &[])
+            let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
+            cmd_data(&root, plan, Output { dry_run, json, next }, &[])
         }
         Cmd::Deploy(DeployCmd::Onprem {
             bootstrap: true, admin, dry_run, accept_units, accept_firewall, json, ..
