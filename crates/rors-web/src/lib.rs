@@ -9,6 +9,7 @@ mod csp_report;
 mod db_console;
 mod db_lifecycle;
 mod db_query;
+mod deprecation;
 mod error;
 mod etag;
 mod explain;

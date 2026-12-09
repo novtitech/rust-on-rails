@@ -756,6 +756,71 @@ pub struct WebSection {
     pub max_concurrent_requests: usize,
     /// `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (ADR 0163).
     pub etag: bool,
+    /// Prefixos depreciados (`[[web.deprecations]]`), com `Deprecation`, `Sunset` e `Link`
+    /// nas respostas (ADR 0164).
+    pub deprecations: Vec<Deprecation>,
+}
+
+/// Um prefixo de rotas depreciado, como uma versão antiga da API (ADR 0164).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deprecation {
+    /// Prefixo das rotas (`/api/v1`), comparado por segmento.
+    pub path: String,
+    /// Desde quando está depreciado (`AAAA-MM-DD`, UTC): o cabeçalho `Deprecation`.
+    pub since: String,
+    /// Quando deixa de responder (`AAAA-MM-DD`, UTC), no cabeçalho `Sunset`; vazio omite.
+    #[serde(default)]
+    pub sunset: String,
+    /// Página que explica a migração, no `Link` com `rel="deprecation"`; vazio omite.
+    #[serde(default)]
+    pub link: String,
+}
+
+impl Deprecation {
+    /// Dias desde 1970-01-01 de `since`, se for uma data válida.
+    pub fn since_days(&self) -> Option<i64> {
+        civil_days(&self.since)
+    }
+
+    /// Dias desde 1970-01-01 de `sunset`; `None` vazio ou inválido.
+    pub fn sunset_days(&self) -> Option<i64> {
+        civil_days(&self.sunset)
+    }
+}
+
+/// Dias desde 1970-01-01 de uma data `AAAA-MM-DD` (calendário gregoriano, anos 1970 a 9999).
+pub fn civil_days(date: &str) -> Option<i64> {
+    let mut parts = date.split('-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some()
+        || year.len() != 4
+        || month.len() != 2
+        || day.len() != 2
+        || !date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    let (y, m, d): (i64, i64, i64) = (year.parse().ok()?, month.parse().ok()?, day.parse().ok()?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if y < 1970 || !(1..=month_days).contains(&d) {
+        return None;
+    }
+    // Algoritmo de Howard Hinnant (`days_from_civil`), com o ano começando em março.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
 }
 
 impl WebSection {
@@ -778,6 +843,7 @@ impl Default for WebSection {
             openapi_public: false,
             max_concurrent_requests: 1024,
             etag: true,
+            deprecations: Vec::new(),
         }
     }
 }
@@ -1144,6 +1210,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "web.max_concurrent_requests",
         description: "Requisições atendidas ao mesmo tempo por processo (padrão 1024). Acima disso, a requisição recebe `503` (`RORS-WEB-503`) com `Retry-After: 1` na hora, sem esperar vaga: sob sobrecarga, o app recusa o excesso em vez de ficar lento para todos. O health check (`web.health_path`) não conta. `0` desliga o limite.",
         kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.deprecations",
+        description: "Prefixos depreciados `[[web.deprecations]]`, como uma versão antiga da API: `path` (prefixo, comparado por segmento: `/api/v1` cobre `/api/v1/products`, não `/api/v10`), `since` (`AAAA-MM-DD`, UTC; obrigatório), `sunset` (`AAAA-MM-DD`, a partir de `since`; opcional) e `link` (URL `https://` ou `http://` da página de migração; opcional). Toda resposta no prefixo, inclusive as de erro, leva `Deprecation: @<segundos>` (RFC 9745), `Sunset` com a data HTTP (RFC 8594) e `Link: <url>; rel=\"deprecation\"`. Com prefixos aninhados, vale o mais longo. A rota continua respondendo: desligá-la é tirar as actions. Lista vazia por padrão.",
+        kind: "array de tabelas",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -2238,6 +2312,59 @@ impl ConfigLoader {
     }
 }
 
+/// `[[web.deprecations]]` (ADR 0164): prefixos, datas e links que viram cabeçalhos válidos.
+fn validate_deprecations(rules: &[Deprecation]) -> Result<(), ConfigError> {
+    let invalid = |i: usize, msg: String| ConfigError::Invalid(format!("`web.deprecations[{i}]`: {msg}"));
+    for (i, rule) in rules.iter().enumerate() {
+        let path_ok = rule.path.starts_with('/')
+            && rule.path.len() <= 256
+            && rule.path.bytes().all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#');
+        if !path_ok {
+            return Err(invalid(
+                i,
+                format!(
+                    "`path = {:?}` precisa começar com `/`, sem espaços, `?` nem `#`, até 256 caracteres",
+                    rule.path
+                ),
+            ));
+        }
+        let Some(since) = rule.since_days() else {
+            return Err(invalid(
+                i,
+                format!("`since = {:?}` precisa ser uma data `AAAA-MM-DD` a partir de 1970", rule.since),
+            ));
+        };
+        if !rule.sunset.is_empty() {
+            match rule.sunset_days() {
+                None => {
+                    return Err(invalid(
+                        i,
+                        format!("`sunset = {:?}` precisa ser uma data `AAAA-MM-DD` ou vazio", rule.sunset),
+                    ));
+                }
+                Some(sunset) if sunset < since => {
+                    return Err(invalid(
+                        i,
+                        format!("`sunset` ({}) vem antes de `since` ({})", rule.sunset, rule.since),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        let link_ok = rule.link.is_empty()
+            || ((rule.link.starts_with("https://") || rule.link.starts_with("http://"))
+                && rule.link.len() <= 2048
+                && rule.link.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"')));
+        if !link_ok {
+            return Err(invalid(
+                i,
+                format!("`link = {:?}` precisa ser uma URL `https://` ou `http://` sem espaços nem `<>\"`", rule.link),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Regras entre chaves que o tipo sozinho não expressa.
 fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), ConfigError> {
     validate_app_url(&framework.app.url, env)?;
@@ -2245,6 +2372,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_metrics(&framework.metrics, &framework.web.health_path)?;
     validate_ready(&framework.web, &framework.metrics)?;
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
+    validate_deprecations(&framework.web.deprecations)?;
     // O semáforo do limite não aceita qualquer `usize`; um milhão já é mais que um processo atende.
     if framework.web.max_concurrent_requests > 1_000_000 {
         return Err(ConfigError::Invalid(format!(
@@ -3221,6 +3349,55 @@ mod tests {
             }
             let err = l.load().expect_err("inválido").to_string();
             assert!(err.contains("RORS-CFG-002") && err.contains("server.tls"), "{case:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn civil_days_counts_from_the_epoch_and_refuses_impossible_dates() {
+        assert_eq!(civil_days("1970-01-01"), Some(0));
+        assert_eq!(civil_days("2000-03-01"), Some(11_017));
+        assert_eq!(civil_days("2027-06-30"), Some(20_999));
+        assert_eq!(civil_days("2024-02-29"), Some(19_782), "ano bissexto");
+        for bad in [
+            "2023-02-29",
+            "1900-02-29",
+            "2027-13-01",
+            "2027-00-10",
+            "2027-04-31",
+            "1969-12-31",
+            "27-06-30",
+            "2027-6-30",
+            "2027-06-30x",
+            "+027-06-30",
+            "",
+        ] {
+            assert_eq!(civil_days(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn deprecations_are_empty_by_default_and_validated_at_load() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().web.deprecations.is_empty());
+        let ok = project(&[(
+            "config/default.toml",
+            "[[web.deprecations]]\npath = \"/api/v1\"\nsince = \"2026-12-01\"\nsunset = \"2027-06-30\"\nlink = \"https://exemplo.com/v2\"\n",
+        )]);
+        let rules = loader(&ok).load().unwrap().framework().web.deprecations.clone();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].sunset_days(), Some(20_999));
+        for (rule, expected) in [
+            ("path = \"api/v1\"\nsince = \"2026-12-01\"", "precisa começar com `/`"),
+            ("path = \"/api?v=1\"\nsince = \"2026-12-01\"", "precisa começar com `/`"),
+            ("path = \"/api/v1\"\nsince = \"2026-02-30\"", "`since = \"2026-02-30\"`"),
+            ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nsunset = \"2026-11-30\"", "vem antes de `since`"),
+            ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nlink = \"javascript:alert(1)\"", "`link = "),
+            ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nlink = \"https://x.com/a b\"", "`link = "),
+            ("path = \"/api/v1\"", "missing field `since`"),
+        ] {
+            let dir = project(&[("config/default.toml", &format!("[[web.deprecations]]\n{rule}\n"))]);
+            let err = loader(&dir).load().unwrap_err().to_string();
+            assert!(err.contains(expected), "{rule}: {err}");
         }
     }
 

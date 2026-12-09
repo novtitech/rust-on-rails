@@ -292,8 +292,9 @@ impl AppBuilder {
         for warning in reasons_from_versioned_sources(&mut security_cfg, &config) {
             tracing::warn!(code = "RORS-SEC-003", "{warning}");
         }
-        let security =
-            Security::from_config(&security_cfg, config.env()).map_err(|e| BootError::Security(e.to_string()))?;
+        let security = Security::from_config(&security_cfg, config.env())
+            .map_err(|e| BootError::Security(e.to_string()))?
+            .with_deprecations(crate::deprecation::Deprecations::from_config(&config.framework().web.deprecations));
         let mut rate_limiter = RateLimiter::from_config(
             &security_cfg.rate_limit,
             LimiterEnv {

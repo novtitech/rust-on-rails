@@ -4,6 +4,7 @@
 //! A configuração é validada no boot ([`Security::from_config`]): uma isenção sem motivo, uma
 //! origem malformada ou uma proteção desligada em produção sem justificativa impedem a subida.
 
+use crate::deprecation::Deprecations;
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
@@ -71,6 +72,9 @@ pub(crate) struct Security {
     headers: Option<Headers>,
     /// `None` enquanto `security.cors.origins` estiver vazio (ADR 0143).
     cors: Option<Cors>,
+    /// `[[web.deprecations]]` (ADR 0164): aqui porque esta camada já decora toda resposta,
+    /// inclusive as de erro e as do limite.
+    deprecations: Deprecations,
 }
 
 /// CORS validado (ADR 0143).
@@ -172,6 +176,12 @@ impl Security {
             Some(prefix) => CsrfCheck::Skipped(prefix.clone()),
             None => CsrfCheck::Checked,
         }
+    }
+
+    /// Os prefixos depreciados de `[[web.deprecations]]` (ADR 0164).
+    pub(crate) fn with_deprecations(mut self, deprecations: Deprecations) -> Self {
+        self.deprecations = deprecations;
+        self
     }
 
     /// Se os cabeçalhos de segurança e a CSP estão ligados: `(cabeçalhos, csp)`.
@@ -288,7 +298,7 @@ impl Security {
         } else {
             None
         };
-        Ok(Self { csrf, headers, cors })
+        Ok(Self { csrf, headers, cors, deprecations: Deprecations::default() })
     }
 
     /// Registra no boot cada proteção desligada com motivo fora dos ambientes locais: um aviso
@@ -353,6 +363,8 @@ impl Security {
             }
             return response;
         }
+        // Só com regras: a pilha padrão não copia o path.
+        let deprecated_path = (!self.deprecations.is_empty()).then(|| req.uri().path().to_owned());
         let nonce = match &self.headers {
             Some(_) => match new_nonce() {
                 Some(n) => Some(n),
@@ -391,6 +403,9 @@ impl Security {
         }
         if let Some((cors, allowed)) = cors {
             cors.decorate(response.headers_mut(), allowed);
+        }
+        if let Some(path) = deprecated_path {
+            self.deprecations.apply(&path, response.headers_mut());
         }
         response
     }
