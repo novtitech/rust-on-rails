@@ -247,7 +247,8 @@ fn web(p: &Project) -> String {
         "# O papel web (`{bin} serve`), gerado por `rors deploy k8s --eject kustomize` (ADR 0224).\n\
          # Atrás do Ingress, o IP do cliente vem no X-Forwarded-For: liste a rede do controlador em\n\
          # security.rate_limit.trusted_proxies para o limite de requisições usá-lo.\n\
-         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-web\n  labels:\n{labels4}spec:\n  replicas: 2\n  \
+         # Sem `replicas`: quem decide é o HPA (hpa.yaml), e o `kubectl apply` não desfaz a escala.\n\
+         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-web\n  labels:\n{labels4}spec:\n  \
          selector:\n    matchLabels:\n{labels6}  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
          terminationGracePeriodSeconds: 30\n{security}      topologySpreadConstraints:\n        - maxSkew: 1\n          \
          topologyKey: kubernetes.io/hostname\n          whenUnsatisfiable: ScheduleAnyway\n          labelSelector:\n            \
@@ -426,6 +427,8 @@ mod tests {
             web.contains("name: minha-loja-metrics\n                  key: token\n                  optional: true\n")
         );
         assert!(!web.contains("RORS__DATABASE__URL"), "nenhum segredo no arquivo");
+        assert!(!web.contains("replicas:"), "o HPA decide as réplicas; o apply não as desfaz");
+        assert!(file(&all, "hpa.yaml").contains("minReplicas: 2\n"));
         assert!(!all.iter().any(|(p, _)| p.ends_with("deployment-worker.yaml")), "sem .jobs(), sem worker");
         assert!(!all.iter().any(|(p, _)| p.ends_with("ingress.yaml")), "sem --host, sem Ingress");
         assert!(all.iter().all(|(_, text)| !text.lines().any(|l| l.ends_with(' ') || l.contains('\t'))));

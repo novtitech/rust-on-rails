@@ -15,7 +15,7 @@ A docs/11 planeja o alvo Kubernetes com dois caminhos: aplicar direto no cluster
 
    | Arquivo | Conteúdo |
    |---|---|
-   | `deployment-web.yaml` | `serve`, 2 réplicas, porta `http` = a do projeto (`config/production.toml`, senão `rors.toml`, senão 3000); `startupProbe` e `livenessProbe` no `web.health_path` (padrão `/up`) e `readinessProbe` no `/ready`; `topologySpreadConstraints`; `requests`/`limits` |
+   | `deployment-web.yaml` | `serve`, sem `replicas` (quem decide é o HPA, e o `kubectl apply` não desfaz a escala), porta `http` = a do projeto (`config/production.toml`, senão `rors.toml`, senão 3000); `startupProbe` e `livenessProbe` no `web.health_path` (padrão `/up`) e `readinessProbe` no `/ready`; `topologySpreadConstraints`; `requests`/`limits` |
    | `deployment-worker.yaml` | `worker` (com o agendador), 1 réplica; só quando `src/lib.rs` chama `.jobs()` |
    | `service.yaml` | `<app>`, rótulo `app.kubernetes.io/name`, porta 80 → `http` (o que o `ServiceMonitor` procura) |
    | `hpa.yaml` | web por CPU a 70%, de 2 a 10 réplicas |
