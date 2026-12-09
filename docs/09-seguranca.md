@@ -23,7 +23,7 @@
 
 Na cadeia de suprimentos: `cargo-audit` (RustSec), `cargo-deny` (licenças, fontes, duplicatas) e `cargo-vet` opcional rodam no `rors check`, e o build gera um **SBOM CycloneDX**.
 
-> **Estado ([ADR 0234](decisoes/0234-sbom-no-rors-build.md)):** o `rors build` grava `sbom.cdx.json` (CycloneDX 1.6) no pacote, com as crates que o build compila, licença, `purl` e SHA-256, e o lista no `build-manifest.json`. As attestations da imagem e a assinatura são planejadas.
+> **Estado ([ADR 0234](decisoes/0234-sbom-no-rors-build.md)):** o `rors build` grava `sbom.cdx.json` (CycloneDX 1.6) no pacote, com as crates que o build compila, licença, `purl` e SHA-256, e o lista no `build-manifest.json`. O CBOM das mesmas crates vai junto, em `cbom.cdx.json` ([ADR 0235](decisoes/0235-cbom-no-rors-build.md)). As attestations da imagem e a assinatura são planejadas.
 
 ## 9.3 CSRF
 
@@ -377,7 +377,7 @@ rors crypto rotate --key kek   # rotação com re-embrulho em background (job), 
 rors crypto migrate --to pq    # plano de migração: lista artefatos a re-cifrar ou re-assinar e gera os jobs
 ```
 
-> **Estado ([ADR 0221](decisoes/0221-crypto-inventory.md)):** o `rors crypto inventory [--json]` existe e lê as crates de criptografia do `Cargo.lock`. Ele mostra cada algoritmo e protocolo que elas proveem, com o estado (pós-quântico, vulnerável a quântico, simétrico, depreciado ou protocolo), e o `--json` dá o CBOM em CycloneDX 1.6. As crates PQ da RustCrypto vêm marcadas como ainda sem auditoria formal ampla. O inventário diz o que as dependências podem fazer, não o que o app usa: o uso no código depende do `rors-crypto`. O `audit`, o `rotate` e o `migrate` são planejados.
+> **Estado ([ADR 0221](decisoes/0221-crypto-inventory.md)):** o `rors crypto inventory [--json]` existe e lê as crates de criptografia do `Cargo.lock`. O `rors build` grava no pacote o `cbom.cdx.json`, o mesmo CBOM restrito às crates que o build compila, ao lado do SBOM ([ADR 0235](decisoes/0235-cbom-no-rors-build.md)). Ele mostra cada algoritmo e protocolo que elas proveem, com o estado (pós-quântico, vulnerável a quântico, simétrico, depreciado ou protocolo), e o `--json` dá o CBOM em CycloneDX 1.6. As crates PQ da RustCrypto vêm marcadas como ainda sem auditoria formal ampla. O inventário diz o que as dependências podem fazer, não o que o app usa: o uso no código depende do `rors-crypto`. O `audit`, o `rotate` e o `migrate` são planejados.
 
 O `rors check crypto` falha o build se encontrar geração de **novas** chaves RSA/ECDSA fora do perfil `classical`, algoritmos depreciados (SHA-1, MD5, AES-CBC sem MAC) ou chaves no código.
 

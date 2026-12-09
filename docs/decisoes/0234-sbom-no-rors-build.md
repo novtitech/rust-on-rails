@@ -28,7 +28,7 @@ O `rors crypto inventory` (ADR 0221) já escreve CycloneDX 1.6 a partir do `Carg
 5. **Fora deste incremento:**
    - as attestations do BuildKit (SBOM e proveniência) na imagem do `--docker`;
    - a assinatura do pacote e do SBOM;
-   - o CBOM no pacote;
+   - o CBOM no pacote, que chegou no [ADR 0235](0235-cbom-no-rors-build.md);
    - a validação do SBOM contra o RustSec no deploy.
 
 ## Alternativas consideradas

@@ -79,7 +79,7 @@ Os segredos são referenciados, nunca copiados: `secret://aws-sm/…`, `secret:/
 > - **Mailpit:** sempre, no `127.0.0.1:1025` (SMTP) e `127.0.0.1:8025` (interface);
 > - **PostgreSQL 17:** quando `config/development.toml` aponta para um PostgreSQL local, com o banco da URL. Usuário e senha vêm de `PGUSER` e `PGPASSWORD` do shell, e sem elas o compose não sobe.
 >
-> Redis e a stack de observabilidade entram quando o framework tiver o que ligar a eles. O pacote do `rors build` já traz o SBOM CycloneDX (`sbom.cdx.json`, [ADR 0234](decisoes/0234-sbom-no-rors-build.md)). Continuam planejados musl, multi-arch, as attestations de SBOM e proveniência na imagem e a assinatura.
+> Redis e a stack de observabilidade entram quando o framework tiver o que ligar a eles. O pacote do `rors build` já traz o SBOM e o CBOM CycloneDX (`sbom.cdx.json` e `cbom.cdx.json`, ADRs [0234](decisoes/0234-sbom-no-rors-build.md) e [0235](decisoes/0235-cbom-no-rors-build.md)). Continuam planejados musl, multi-arch, as attestations de SBOM e proveniência na imagem e a assinatura.
 
 `rors build --docker` (ou `rors g dockerfile` para personalizar):
 - multi-stage com `cargo-chef`, que cacheia dependências e reduz builds incrementais de minutos para segundos;

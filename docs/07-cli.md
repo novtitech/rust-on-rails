@@ -370,12 +370,12 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 > 1. `rors verify`, pulado com `--skip-verify`;
 > 2. `npm run build` em `web/`, se o projeto tem frontend (exige `node_modules`);
 > 3. `cargo build --release --bin <app>`, com `--locked` quando há `Cargo.lock`;
-> 4. o pacote em `<target>/rors/<app>/`: o binário, `rors.toml`, os `config/*.toml`, `public/build`, o SBOM `sbom.cdx.json` e o `build-manifest.json` (app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo). O pacote anterior é trocado inteiro, sem sobras;
+> 4. o pacote em `<target>/rors/<app>/`: o binário, `rors.toml`, os `config/*.toml`, `public/build`, o SBOM `sbom.cdx.json`, o CBOM `cbom.cdx.json` e o `build-manifest.json` (app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo). O pacote anterior é trocado inteiro, sem sobras;
 > 5. com `--docker`, `docker build -t <app>:<versão> .` a partir do `Dockerfile` (seção 7.5).
 >
 > Antes das etapas, o build avisa sobre cada proteção desligada em `[security.allow_insecure]` que vale fora de `development` e `test` (no `rors.toml` e nos `config/*.toml`, menos `development.toml` e `test.toml`), com o motivo escrito no arquivo; no `--json`, a lista vem em `insecure` (docs/17 §17.6). O aviso não impede o build: a aplicação já registra o mesmo aviso no boot.
 >
-> O SBOM é um CycloneDX 1.6 com as crates que o `cargo build` compila, segundo o `cargo tree --edges normal,build`, sem as de desenvolvimento ([ADR 0234](decisoes/0234-sbom-no-rors-build.md)). Cada crate traz licença e, se vem do crates.io, `purl` e o SHA-256 do `Cargo.lock`; o documento traz também o grafo de dependências. URLs de git e caminhos locais não entram. `--no-sbom` desliga.
+> O SBOM é um CycloneDX 1.6 com as crates que o `cargo build` compila, segundo o `cargo tree --edges normal,build`, sem as de desenvolvimento ([ADR 0234](decisoes/0234-sbom-no-rors-build.md)). Cada crate traz licença e, se vem do crates.io, `purl` e o SHA-256 do `Cargo.lock`; o documento traz também o grafo de dependências. URLs de git e caminhos locais não entram. O `cbom.cdx.json` é o CBOM do `rors crypto inventory` restrito a essas mesmas crates ([ADR 0235](decisoes/0235-cbom-no-rors-build.md)): num projeto SQLite, sem o MD5 e o SHA-1 do driver PostgreSQL que o `Cargo.lock` traz. `--no-sbom` desliga os dois.
 >
 > Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. O `db lint` entra pela etapa `migrations` do `verify` ([ADR 0043](decisoes/0043-lint-de-migrations.md)). Como o build começa pelo `verify`, o pipeline já roda o `rors check authz`, o `boundaries`, o `i18n` e o `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)) sem compilar. `--target`, musl, o `rors check sql` no pipeline (precisa de um banco) e assets embutidos no binário são planejados.
 >
