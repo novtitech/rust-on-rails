@@ -20,7 +20,7 @@ impl Perform for RecordAudit {
             "falhar" => return Err(JobError::new("falha simulada")),
             "demorar" => tokio::time::sleep(Duration::from_secs(30)).await,
             // Errado de propósito: código bloqueante deveria ir em `spawn_blocking`.
-            "bloquear" => std::thread::sleep(Duration::from_secs(2)),
+            "bloquear" => std::thread::sleep(Duration::from_secs(3)),
             "entrar em pânico" => {
                 #[expect(clippy::panic, reason = "exemplo: um pânico no job vira tentativa falha")]
                 {

@@ -94,8 +94,10 @@ async fn on_postgres(builder: rors::AppBuilder) -> Option<(rors::AppBuilder, Dro
 }
 
 /// O app com `jobs.timeout` curto, para os testes de prazo estourado.
+/// Prazo curto para os jobs que demoram de propósito, mas com folga para um job comum terminar
+/// mesmo com a suíte inteira rodando em paralelo (300ms já falhou sob carga).
 async fn app_with_short_timeout() -> PgApp {
-    let builder = || hello::app().set("jobs.timeout", "300ms");
+    let builder = || hello::app().set("jobs.timeout", "1s");
     let (pg, schema) = on_postgres(builder()).await.unzip();
     PgApp { app: migrated(TestApp::new(pg.unwrap_or_else(builder))).await, _schema: schema }
 }
@@ -242,8 +244,10 @@ async fn a_failing_job_is_retried_until_max_attempts_then_kept_as_failed() {
 #[tokio::test]
 async fn a_panic_or_a_timeout_fails_the_attempt_without_stopping_the_worker() {
     let app = app_with_short_timeout().await;
-    enqueue(&app, "entrar em pânico").await;
+    // O job lento vai primeiro: a nova tentativa do pânico vence em 1 s (backoff), e, se ele
+    // falhasse antes do lento, voltaria a vencer dentro da mesma execução.
     enqueue(&app, "demorar").await;
+    enqueue(&app, "entrar em pânico").await;
     enqueue(&app, "segue normal").await;
 
     let run = app.perform_jobs().await;
@@ -256,7 +260,7 @@ async fn a_panic_or_a_timeout_fails_the_attempt_without_stopping_the_worker() {
         .unwrap();
     let errors: Vec<String> = jobs(&app).failed(10).await.unwrap().into_iter().map(|j| j.error).collect();
     assert!(errors.iter().any(|e| e.contains("pânico")), "{errors:?}");
-    assert!(errors.iter().any(|e| e.contains("prazo de 300ms (`jobs.timeout`)")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("prazo de 1s (`jobs.timeout`)")), "{errors:?}");
 }
 
 #[tokio::test]
@@ -293,9 +297,9 @@ async fn a_blocking_job_keeps_its_lock_until_it_really_stops() {
     let started = std::time::Instant::now();
     let run = app.perform_jobs().await;
     assert_eq!((run.performed, run.failed), (0, 1));
-    // O prazo (300ms) estourou, mas a execução só terminou quando o job parou de fato: liberar
+    // O prazo (1s) estourou, mas a execução só terminou quando o job parou de fato: liberar
     // a reserva antes deixaria uma segunda cópia rodar ao mesmo tempo.
-    assert!(started.elapsed() >= Duration::from_millis(1900), "{:?}", started.elapsed());
+    assert!(started.elapsed() >= Duration::from_millis(2900), "{:?}", started.elapsed());
     rors::sql!("UPDATE rors_jobs SET failed_at = 1 WHERE id = {id}").execute(&app.ctx().db()).await.unwrap();
     let error = jobs(&app).failed(10).await.unwrap().remove(0).error;
     assert!(error.contains("não parou ao ser cancelado"), "{error}");
