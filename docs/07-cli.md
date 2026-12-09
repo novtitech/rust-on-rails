@@ -413,7 +413,7 @@ Pipeline (falha rápido):
 ```bash
 rors deploy                          # usa o alvo padrão de config/deploy.toml
 rors deploy production --target ssh|docker|fly|k8s   # planejado
-rors deploy k8s --eject kustomize [--image ghcr.io/org/app:1.4.2] [--host loja.exemplo.com.br] [--keda]  # ADRs 0224 e 0225
+rors deploy k8s --eject kustomize [--image ghcr.io/org/app:1.4.2|ghcr.io/org/app@sha256:…] [--host loja.exemplo.com.br] [--keda]  # ADRs 0224, 0225 e 0227
 rors deploy rollback                 # volta para a release anterior
 rors deploy status | logs | exec "migrate"
 ```

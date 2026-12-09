@@ -270,6 +270,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0224-deploy-k8s-kustomize",
     "decisoes/0225-keda-no-worker",
     "decisoes/0226-dashboards-como-configmap",
+    "decisoes/0227-imagem-por-digest",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
