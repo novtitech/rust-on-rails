@@ -99,7 +99,7 @@ rors
 │   ├── spec                       gera o AsyncAPI 3
 │   └── dlq list|inspect|replay|purge
 ├── es replay <projeção>           reconstrói um read model a partir do event store
-├── security scan                  cargo-audit, cargo-deny, pnpm audit, checks, DAST opcional (hoje: sem pnpm e DAST, ADR 0223)
+├── security scan                  cargo-audit, cargo-deny, pnpm audit, checks, DAST opcional (hoje: sem DAST, ADRs 0223 e 0241)
 ├── observability up|down          Grafana + Prometheus + Tempo + Loki locais
 └── ops                            operação: log-level, profile, jobs em produção (com autenticação)
 ```
@@ -870,9 +870,9 @@ Disponível desde o [ADR 0223](decisoes/0223-security-scan.md). `rors security s
 - os exames do RoRs: `security`, `crypto` e `authz` (este último compila o app e pode ser pulado com `--no-authz`);
 - `cargo deny check advisories bans sources`, ou o `cargo deny check` inteiro quando o projeto tem `deny.toml`;
 - `cargo audit`, opcional;
-- `npm audit --audit-level=high` em `web/`.
+- `npm audit --audit-level=high` em `web/` ou, quando `web/` tem só o `pnpm-lock.yaml` (sem `package-lock.json`), `pnpm audit --audit-level high`, na etapa `pnpm-audit` ([ADR 0241](decisoes/0241-pnpm-audit-no-security-scan.md)).
 
-Uma ferramenta obrigatória ausente (`cargo-deny`, ou o `npm` com `web/`) é aviso localmente e falha no CI, com o comando de instalação; um achado é falha sempre. `--offline` usa o banco local do RustSec e pula o `npm audit`, com o motivo.
+Uma ferramenta obrigatória ausente (`cargo-deny`, ou o `npm` ou o `pnpm` com `web/`) é aviso localmente e falha no CI, com o comando de instalação; um achado é falha sempre. `--offline` usa o banco local do RustSec e pula a auditoria de `web/`, com o motivo.
 
 ```text
 $ rors security scan --offline
@@ -884,7 +884,7 @@ $ rors security scan --offline
 ✔ varredura de segurança limpa
 ```
 
-O `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps`, como o `rors verify`. O baseline DAST e o `pnpm audit` são planejados.
+O `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps`, como o `rors verify`. O baseline DAST é planejado.
 
 ### `rors check authz`
 
