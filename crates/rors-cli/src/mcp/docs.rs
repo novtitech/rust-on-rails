@@ -245,6 +245,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0199-campos-esparsos-aninhados",
     "decisoes/0200-amostragem-do-debug",
     "decisoes/0201-current-user",
+    "decisoes/0202-idempotencia-compartilhada",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

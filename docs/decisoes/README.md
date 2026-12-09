@@ -204,4 +204,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0199](0199-campos-esparsos-aninhados.md) | Campos esparsos aninhados | Proposta |
 | [0200](0200-amostragem-do-debug.md) | Amostragem dos eventos `debug` e `trace` | Proposta |
 | [0201](0201-current-user.md) | Identidade da requisição com `Current<T>` e `MaybeCurrent<T>` | Proposta |
+| [0202](0202-idempotencia-compartilhada.md) | `Idempotency-Key` compartilhada entre instâncias | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
