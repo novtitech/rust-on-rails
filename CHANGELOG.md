@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Respostas `rors::NoContent`, `rors::Created` e `rors::Accepted` ([ADR 0170](docs/decisoes/0170-respostas-rest.md)): `204`, `201` (com `Location` por `Created::at`) e `202`, documentadas no OpenAPI com o status exato.
 - Extrator `rors::ClientIp` ([ADR 0169](docs/decisoes/0169-client-ip.md)): o IP da conexão ou, atrás de um proxy de `security.rate_limit.trusted_proxies`, o do `X-Forwarded-For`, com a mesma regra do limite de requisições.
 - Campos esparsos com `rors::Fields` e `rors::Sparse` ([ADR 0168](docs/decisoes/0168-campos-esparsos.md)): `?fields=id,name` devolve só esses campos de um objeto, de uma lista ou dos `items` de uma página; um campo que a resposta não tem é `400` com os disponíveis.
 - `Idempotency-Key` em `POST` e `PATCH` ([ADR 0167](docs/decisoes/0167-idempotency-key.md)): com `web.idempotency` (padrão ligado, `ttl` de 24 h), a repetição do mesmo cliente com o mesmo corpo recebe a resposta guardada com `Idempotent-Replayed: true`; outro corpo é `422` (`RORS-WEB-007`) e a repetição em andamento é `409` (`RORS-WEB-006`).
