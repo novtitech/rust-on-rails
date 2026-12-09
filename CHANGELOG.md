@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy k8s --rps <alvo> --prometheus <url>`: o web escala por CPU e por requisições por segundo com um `ScaledObject` do KEDA (scaler Prometheus sobre `http_server_request_duration_seconds_count` do app), no lugar do HPA ([ADR 0236](docs/decisoes/0236-escala-do-web-por-rps.md)).
 - `rors build` grava também `cbom.cdx.json` no pacote: o CBOM do `rors crypto inventory` restrito às crates que o build compila, as mesmas do SBOM, e listado no `build-manifest.json`; `--no-sbom` desliga os dois ([ADR 0235](docs/decisoes/0235-cbom-no-rors-build.md)).
 - `rors build` grava `sbom.cdx.json` (CycloneDX 1.6) no pacote: as crates que o build compila (pelo `cargo tree`), com licença, `purl` e SHA-256 do `Cargo.lock`, e o grafo de dependências, sem URLs nem caminhos locais; o arquivo entra no `build-manifest.json`, e `--no-sbom` desliga ([ADR 0234](docs/decisoes/0234-sbom-no-rors-build.md)).
 - `rors generate systemd --worker <nome>=<filas>`: uma `<app>-worker-<nome>.service` com `worker --queues` por grupo, no lugar de `<app>-worker.service`; o `--bootstrap` instala e habilita os grupos e libera no sudoers o `restart` de cada um pelo nome, e o `rors deploy onprem` com `worker = true` os reinicia ([ADR 0233](docs/decisoes/0233-grupos-de-worker-no-systemd.md)).

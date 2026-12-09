@@ -238,4 +238,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0233](0233-grupos-de-worker-no-systemd.md) | Grupos de worker no `rors generate systemd` | Proposta |
 | [0234](0234-sbom-no-rors-build.md) | SBOM CycloneDX no pacote do `rors build` | Proposta |
 | [0235](0235-cbom-no-rors-build.md) | CBOM no pacote do `rors build` | Proposta |
+| [0236](0236-escala-do-web-por-rps.md) | Escala do web por requisições por segundo no `rors deploy k8s` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
