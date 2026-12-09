@@ -284,7 +284,7 @@ impl Cidr {
 }
 
 /// IPv4 mapeado em IPv6 (`::ffff:1.2.3.4`) vira IPv4, para casar com regras e chaves IPv4.
-fn canonical(ip: IpAddr) -> IpAddr {
+pub(crate) fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         v4 => v4,
@@ -492,21 +492,7 @@ impl RateLimiter {
             }
             return Some(peer);
         }
-        let hops: Vec<&str> = headers
-            .get_all(HeaderName::from_static("x-forwarded-for"))
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .collect();
-        let mut client = peer;
-        for hop in hops.iter().rev() {
-            let Some(ip) = parse_hop(hop) else { break };
-            client = ip;
-            if !self.trusted.iter().any(|c| c.contains(ip)) {
-                break;
-            }
-        }
-        Some(client)
+        Some(forwarded_client(peer, headers, &self.trusted))
     }
 
     /// Confere todas as regras que casam em duas fases: decide com todas as tabelas travadas (em
@@ -561,6 +547,27 @@ impl RateLimiter {
             Err(denied) => denied.into_response(),
         }
     }
+}
+
+/// O cliente atrás de `peer`, um proxy confiável: o primeiro endereço não confiável do
+/// `X-Forwarded-For`, lido da direita para a esquerda (cada proxy acrescenta à direita; o que
+/// está à esquerda do primeiro não confiável pode ter sido escrito pelo próprio cliente).
+pub(crate) fn forwarded_client(peer: IpAddr, headers: &HeaderMap, trusted: &[Cidr]) -> IpAddr {
+    let hops: Vec<&str> = headers
+        .get_all(HeaderName::from_static("x-forwarded-for"))
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .collect();
+    let mut client = peer;
+    for hop in hops.iter().rev() {
+        let Some(ip) = parse_hop(hop) else { break };
+        client = ip;
+        if !trusted.iter().any(|c| c.contains(ip)) {
+            break;
+        }
+    }
+    client
 }
 
 fn parse_hop(hop: &str) -> Option<IpAddr> {

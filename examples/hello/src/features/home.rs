@@ -53,3 +53,10 @@ pub async fn greeting(ctx: Ctx, locale: Locale, Path(name): Path<String>) -> Res
         "products": t!(locale, "home-products", count = products),
     })))
 }
+
+/// O IP do cliente como o servidor o vê (ADR 0169): o da conexão ou, atrás de um proxy de
+/// `security.rate_limit.trusted_proxies`, o do `X-Forwarded-For`.
+#[action(GET "/meu-ip", name = "home.client_ip")]
+pub async fn client_ip(ClientIp(ip): ClientIp) -> Json<rors::serde_json::Value> {
+    Json(rors::serde_json::json!({ "ip": ip.to_string() }))
+}

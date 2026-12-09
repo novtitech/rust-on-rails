@@ -1958,7 +1958,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "security.rate_limit.trusted_proxies",
-        description: "Proxies (IP ou CIDR, ex.: `10.0.0.0/8`) cujo `X-Forwarded-For` é aceito para descobrir o IP do cliente. Vazio (padrão): vale o IP da conexão, e o cabeçalho é ignorado.",
+        description: "Proxies (IP ou CIDR, ex.: `10.0.0.0/8`) cujo `X-Forwarded-For` é aceito para descobrir o IP do cliente, no limite de requisições e no extrator `ClientIp`. Vazio (padrão): vale o IP da conexão, e o cabeçalho é ignorado.",
         kind: "array de string",
         reloadable: false,
         sensitive: false,

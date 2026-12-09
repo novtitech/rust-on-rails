@@ -4,6 +4,7 @@
 pub mod action;
 mod app;
 mod bridge;
+mod client_ip;
 mod contracts;
 mod csp_report;
 mod db_console;
@@ -37,6 +38,7 @@ mod vary;
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
 pub use bridge::Page;
+pub use client_ip::ClientIp;
 pub use contracts::TypeScriptFile;
 pub use error::{AppError, FieldErrors, Problem, Result, Validation};
 pub use etag::{ETag, IfMatch};
