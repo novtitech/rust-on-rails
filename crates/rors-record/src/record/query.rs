@@ -1321,6 +1321,50 @@ impl<R: Record> QueryOf<R> {
         Ok(steps.join("\n"))
     }
 
+    /// O plano com o que de fato aconteceu: **executa a consulta** de [`QueryOf::all`] (ADR 0161).
+    ///
+    /// No PostgreSQL é `EXPLAIN ANALYZE`, com o tempo e as linhas reais de cada passo e o
+    /// `Execution Time`. O SQLite não tem `ANALYZE` no `EXPLAIN`: o texto é o do
+    /// [`QueryOf::explain`] seguido de uma linha `execução: <n> linha(s) em <t> ms`, medida
+    /// rodando a consulta. As linhas lidas são descartadas, mas o tempo é o da consulta inteira:
+    /// numa consulta lenta, chamar isto é tão lento quanto ela. Use em desenvolvimento.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn explain_analyze<'e>(self, exec: impl Executor<'e>) -> Result<String, DbError> {
+        let mut conn = exec.conn();
+        let dialect = conn.dialect();
+        let mut query = self.select_sql(dialect, self.limit, self.offset);
+        query.check::<R>()?;
+        let context = || format!("plano da consulta em `{}`", R::TABLE);
+        match dialect {
+            Dialect::Postgres => {
+                query.text.insert_str(0, "EXPLAIN ANALYZE ");
+                let rows = conn.fetch_all(query.text, query.params).await.map_err(|e| DbError::driver(context(), e))?;
+                let steps =
+                    rows.iter().map(|row| row.get::<String>(R::TABLE, "QUERY PLAN")).collect::<Result<Vec<_>, _>>()?;
+                Ok(steps.join("\n"))
+            }
+            Dialect::Sqlite => {
+                let plan_sql = format!("EXPLAIN QUERY PLAN {}", query.text);
+                let plan = conn
+                    .reborrow()
+                    .fetch_all(plan_sql, query.params.clone())
+                    .await
+                    .map_err(|e| DbError::driver(context(), e))?;
+                let mut steps =
+                    plan.iter().map(|row| row.get::<String>(R::TABLE, "detail")).collect::<Result<Vec<_>, _>>()?;
+                let started = std::time::Instant::now();
+                let rows = conn.fetch_all(query.text, query.params).await.map_err(|e| DbError::driver(context(), e))?;
+                let millis = started.elapsed().as_secs_f64() * 1000.0;
+                let noun = if rows.len() == 1 { "linha" } else { "linhas" };
+                steps.push(format!("execução: {} {noun} em {millis:.3} ms", rows.len()));
+                Ok(steps.join("\n"))
+            }
+        }
+    }
+
     /// As colunas da ordem pedida.
     pub(crate) fn order_columns(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.order.iter().map(|(c, _)| *c)

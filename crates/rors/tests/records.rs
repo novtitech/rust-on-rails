@@ -2386,6 +2386,29 @@ async fn explain_shows_the_plan_without_running_the_query() {
 }
 
 #[tokio::test]
+async fn explain_analyze_runs_the_query_and_reports_what_happened() {
+    both("explain_analyze", |db| async move {
+        people(&db).await;
+        let query = || Author::query().filter(authors::name.contains("Souza")).order(authors::age.desc()).limit(5);
+        let plan = query().explain_analyze(&db).await.unwrap();
+        assert!(plan.contains("authors"), "o plano cita a tabela: {plan}");
+        assert!(!plan.contains("Ana Souza"), "é o plano, não as linhas: {plan}");
+        if db.dialect() == rors::record::Dialect::Sqlite {
+            assert!(plan.contains("SCAN authors"), "{plan}");
+            assert!(plan.contains("execução: 2 linhas em "), "conta as linhas da execução: {plan}");
+        } else {
+            assert!(plan.contains("actual"), "tempos e linhas reais de cada passo: {plan}");
+            assert!(plan.contains("rows=2"), "as duas linhas que passaram: {plan}");
+            assert!(plan.contains("Execution Time"), "{plan}");
+        }
+        // O `explain` simples não executa: não traz o que só a execução sabe.
+        let plain = query().explain(&db).await.unwrap();
+        assert!(!plain.contains("execução:") && !plain.contains("Execution Time"), "{plain}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn for_update_locks_rows_inside_a_transaction_and_skip_locked_skips_them() {
     both("for_update", |db| async move {
         people(&db).await;
