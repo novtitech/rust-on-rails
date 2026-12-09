@@ -187,6 +187,29 @@ enum KeyPart {
     Header(HeaderName),
     /// O token de `Authorization: Bearer` (ADR 0151), guardado só como hash.
     Token,
+    /// Os valores de um parâmetro da query string (ADR 0160), decodificados e guardados só
+    /// como hash.
+    Query(String),
+}
+
+/// Maior nome aceito em `query:<nome>`.
+const MAX_QUERY_NAME: usize = 64;
+
+/// Os valores do parâmetro `name` na query string, decodificados (`%40` e `@` dão a mesma
+/// chave), na ordem em que aparecem; `None` sem nenhum.
+fn query_values(query: Option<&str>, name: &str) -> Option<Vec<u8>> {
+    let mut out: Option<Vec<u8>> = None;
+    for (key, value) in url::form_urlencoded::parse(query?.as_bytes()) {
+        if key == name {
+            let bytes = out.get_or_insert_with(Vec::new);
+            if !bytes.is_empty() {
+                // Separador que não aparece num texto decodificado de formulário comum.
+                bytes.push(0x1e);
+            }
+            bytes.extend_from_slice(value.as_bytes());
+        }
+    }
+    out
 }
 
 /// Cabeçalhos que carregam credenciais: numa chave `header:`, entram só como hash (a tabela
@@ -489,7 +512,14 @@ impl RateLimiter {
     /// Confere todas as regras que casam em duas fases: decide com todas as tabelas travadas (em
     /// ordem fixa, sem risco de impasse) e só grava os novos TATs se todas aceitarem. Uma
     /// recusa não consome cota das outras regras.
-    fn check(&self, method: &Method, path: &str, ip: Option<IpAddr>, headers: &HeaderMap) -> Result<(), Denied> {
+    fn check(
+        &self,
+        method: &Method,
+        path: &str,
+        query: Option<&str>,
+        ip: Option<IpAddr>,
+        headers: &HeaderMap,
+    ) -> Result<(), Denied> {
         if self.env.exempt_paths.iter().any(|p| p == path) {
             return Ok(());
         }
@@ -501,7 +531,7 @@ impl RateLimiter {
         let Some(first) = rules.next() else { return Ok(()) };
         // Caminho comum, uma regra só: sem as listas do caso geral (ADR 0062).
         if rules.clone().next().is_none() {
-            let key = first.key_for(ip, path, headers);
+            let key = first.key_for(ip, path, query, headers);
             let now = self.now();
             let mut table = lock(&first.table);
             let new_tat = first.decide(&mut table, &key, now, self.max_keys)?;
@@ -509,7 +539,7 @@ impl RateLimiter {
             return Ok(());
         }
         let matched: Vec<(&Rule, String)> =
-            std::iter::once(first).chain(rules).map(|r| (r, r.key_for(ip, path, headers))).collect();
+            std::iter::once(first).chain(rules).map(|r| (r, r.key_for(ip, path, query, headers))).collect();
         let now = self.now();
         let mut tables: Vec<MutexGuard<'_, Table>> = matched.iter().map(|(r, _)| lock(&r.table)).collect();
         let mut decided = Vec::with_capacity(matched.len());
@@ -526,7 +556,7 @@ impl RateLimiter {
     pub(crate) async fn handle<S: Inner>(self: Arc<Self>, req: Request, next: Next<S>) -> Response {
         let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
         let ip = self.client_ip(peer, req.headers());
-        match self.check(req.method(), req.uri().path(), ip, req.headers()) {
+        match self.check(req.method(), req.uri().path(), req.uri().query(), ip, req.headers()) {
             Ok(()) => next.run(req).await,
             Err(denied) => denied.into_response(),
         }
@@ -578,14 +608,28 @@ impl Rule {
                 "ip" => KeyPart::Ip,
                 "path" => KeyPart::Path,
                 "token" => KeyPart::Token,
-                other => match other.strip_prefix("header:") {
-                    Some(h) => KeyPart::Header(
+                other => match (other.strip_prefix("header:"), other.strip_prefix("query:")) {
+                    (Some(h), _) => KeyPart::Header(
                         HeaderName::from_bytes(h.trim().to_ascii_lowercase().as_bytes())
                             .map_err(|_| field(format!("cabeçalho `{h}` inválido em `key`")))?,
                     ),
-                    None => {
+                    (None, Some(q)) => {
+                        let name = q.trim();
+                        let valid = !name.is_empty()
+                            && name.len() <= MAX_QUERY_NAME
+                            && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.[]".contains(c));
+                        if !valid {
+                            return Err(field(format!(
+                                "parâmetro `{q}` inválido em `key`; use letras, dígitos e `_-.[]`, até \
+                                 {MAX_QUERY_NAME} caracteres"
+                            )));
+                        }
+                        KeyPart::Query(name.to_owned())
+                    }
+                    (None, None) => {
                         return Err(field(format!(
-                            "`key` desconhecida `{other}`; use `ip`, `path`, `token` ou `header:<nome>`"
+                            "`key` desconhecida `{other}`; use `ip`, `path`, `token`, `header:<nome>` ou \
+                             `query:<nome>`"
                         )));
                     }
                 },
@@ -635,10 +679,10 @@ impl Rule {
         path_ok && (self.methods.is_empty() || self.methods.contains(method))
     }
 
-    /// Chave da requisição nesta regra. Cabeçalho ou token ausente vira `-`: a regra continua
-    /// valendo (omitir o cabeçalho não escapa das outras partes da chave). Token e cabeçalhos
-    /// de credenciais entram como hash.
-    fn key_for(&self, ip: Option<&str>, path: &str, headers: &HeaderMap) -> String {
+    /// Chave da requisição nesta regra. Cabeçalho, token ou parâmetro ausente vira `-`: a regra
+    /// continua valendo (omitir o cabeçalho não escapa das outras partes da chave). Token,
+    /// cabeçalhos de credenciais e parâmetros entram como hash.
+    fn key_for(&self, ip: Option<&str>, path: &str, query: Option<&str>, headers: &HeaderMap) -> String {
         // Uma única `String`: a chave é montada em toda requisição.
         let mut key = String::with_capacity(48);
         for (i, part) in self.key.iter().enumerate() {
@@ -651,6 +695,13 @@ impl Rule {
                 KeyPart::Token => {
                     match bearer_token(headers) {
                         Some(token) => push_digest(&mut key, token),
+                        None => key.push_str(MISSING),
+                    }
+                    continue;
+                }
+                KeyPart::Query(name) => {
+                    match query_values(query, name) {
+                        Some(values) => push_digest(&mut key, &values),
                         None => key.push_str(MISSING),
                     }
                     continue;
@@ -912,14 +963,14 @@ mod tests {
         login.path = "/session".into();
         let l = limiter(vec![RateLimitRule::new("global", "3/h"), login], &[], 10);
         let h = HeaderMap::new();
-        assert!(l.check(&Method::POST, "/session", None, &h).is_ok());
+        assert!(l.check(&Method::POST, "/session", None, None, &h).is_ok());
         for _ in 0..5 {
-            assert_eq!(l.check(&Method::POST, "/session", None, &h).unwrap_err().rule, "login");
+            assert_eq!(l.check(&Method::POST, "/session", None, None, &h).unwrap_err().rule, "login");
         }
-        assert!(l.check(&Method::GET, "/", None, &h).is_ok(), "a global ainda tem cota");
-        assert!(l.check(&Method::GET, "/", None, &h).is_ok());
-        assert_eq!(l.check(&Method::GET, "/", None, &h).unwrap_err().rule, "global");
-        assert!(l.check(&Method::GET, "/up", None, &h).is_ok(), "o health check é isento");
+        assert!(l.check(&Method::GET, "/", None, None, &h).is_ok(), "a global ainda tem cota");
+        assert!(l.check(&Method::GET, "/", None, None, &h).is_ok());
+        assert_eq!(l.check(&Method::GET, "/", None, None, &h).unwrap_err().rule, "global");
+        assert!(l.check(&Method::GET, "/up", None, None, &h).is_ok(), "o health check é isento");
     }
 
     #[test]
@@ -929,15 +980,15 @@ mod tests {
         let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
         // O IPv6 mais longo, com o prefixo, ainda cabe na chave montada na pilha.
         let long = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
-        assert!(l.check(&Method::GET, "/", ip(long), &h).is_ok());
+        assert!(l.check(&Method::GET, "/", None, ip(long), &h).is_ok());
         assert_eq!(
-            l.check(&Method::GET, "/", ip("ffff:ffff:ffff:ffff::1"), &h).unwrap_err().rule,
+            l.check(&Method::GET, "/", None, ip("ffff:ffff:ffff:ffff::1"), &h).unwrap_err().rule,
             "global",
             "mesmo /64"
         );
-        assert!(l.check(&Method::GET, "/", ip("203.0.113.9"), &h).is_ok());
-        assert!(l.check(&Method::GET, "/", ip("203.0.113.9"), &h).is_err());
-        assert!(l.check(&Method::GET, "/", ip("203.0.113.10"), &h).is_ok(), "outro cliente");
+        assert!(l.check(&Method::GET, "/", None, ip("203.0.113.9"), &h).is_ok());
+        assert!(l.check(&Method::GET, "/", None, ip("203.0.113.9"), &h).is_err());
+        assert!(l.check(&Method::GET, "/", None, ip("203.0.113.10"), &h).is_ok(), "outro cliente");
         let mut text = InlineStr::new();
         assert!(std::fmt::Write::write_str(&mut text, &"x".repeat(65)).is_err(), "texto maior que a pilha é recusado");
     }
@@ -972,6 +1023,33 @@ mod tests {
     }
 
     #[test]
+    fn query_values_enter_the_key_decoded_and_only_as_a_hash() {
+        let mut r = RateLimitRule::new("reset", "1/min");
+        r.key = vec!["query:email".into()];
+        let rule = Rule::from_config(&r).unwrap();
+        let h = HeaderMap::new();
+        let key = rule.key_for(None, "/", Some("email=ana%40exemplo.com"), &h);
+        assert!(!key.contains("ana") && !key.contains("exemplo"), "{key}");
+        assert_eq!(key.len(), 32, "16 bytes do SHA-256 em hex");
+        assert_eq!(
+            rule.key_for(None, "/", Some("x=1&email=ana@exemplo.com"), &h),
+            key,
+            "a codificação não muda a chave"
+        );
+        assert_eq!(
+            rule.key_for(None, "/", Some("email=ana+souza"), &h),
+            rule.key_for(None, "/", Some("email=ana%20souza"), &h)
+        );
+        assert_ne!(rule.key_for(None, "/", Some("email=ana@exemplo.com&email=b"), &h), key, "todos os valores contam");
+        assert_eq!(rule.key_for(None, "/", None, &h), "-");
+        assert_eq!(rule.key_for(None, "/", Some("emailx=1"), &h), "-");
+        for bad in ["query:", "query:e mail", "query:ação"] {
+            r.key = vec![bad.into()];
+            assert!(Rule::from_config(&r).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn token_and_credential_headers_enter_the_key_only_as_a_hash() {
         let mut r = RateLimitRule::new("api", "1/min");
         r.key = vec!["token".into(), "header:Cookie".into(), "header:X-Tenant".into()];
@@ -980,7 +1058,7 @@ mod tests {
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer segredo-do-cliente"));
         h.insert(header::COOKIE, HeaderValue::from_static("sessao=outro-segredo"));
         h.insert("x-tenant", HeaderValue::from_static("acme"));
-        let key = rule.key_for(None, "/", &h);
+        let key = rule.key_for(None, "/", None, &h);
         assert!(!key.contains("segredo"), "{key}");
         let parts: Vec<&str> = key.split('\u{1f}').collect();
         assert_eq!(parts.len(), 3);
@@ -990,14 +1068,14 @@ mod tests {
 
         // O esquema ignora maiúsculas; outro esquema ou `Bearer` vazio contam como ausentes.
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("bearer segredo-do-cliente"));
-        assert_eq!(rule.key_for(None, "/", &h), key);
+        assert_eq!(rule.key_for(None, "/", None, &h), key);
         for other in ["Basic YWJj", "Bearer ", "Bearer"] {
             h.insert(header::AUTHORIZATION, HeaderValue::from_static(other));
-            assert!(rule.key_for(None, "/", &h).starts_with("-\u{1f}"), "{other}");
+            assert!(rule.key_for(None, "/", None, &h).starts_with("-\u{1f}"), "{other}");
         }
         h.remove(header::AUTHORIZATION);
         h.remove(header::COOKIE);
-        assert_eq!(rule.key_for(None, "/", &h), "-\u{1f}-\u{1f}acme");
+        assert_eq!(rule.key_for(None, "/", None, &h), "-\u{1f}-\u{1f}acme");
     }
 
     #[test]
@@ -1011,9 +1089,13 @@ mod tests {
         assert!(rule.matches(&Method::POST, "/session") && rule.matches(&Method::POST, "/session/new"));
         assert!(!rule.matches(&Method::GET, "/session") && !rule.matches(&Method::POST, "/sessions"));
         let mut h = HeaderMap::new();
-        assert_eq!(rule.key_for(Some("1.2.3.4"), "/session", &h), "1.2.3.4\u{1f}-", "sem o cabeçalho a regra vale");
+        assert_eq!(
+            rule.key_for(Some("1.2.3.4"), "/session", None, &h),
+            "1.2.3.4\u{1f}-",
+            "sem o cabeçalho a regra vale"
+        );
         h.insert("x-client", HeaderValue::from_static("abc"));
-        assert_eq!(rule.key_for(None, "/session", &h), "desconhecido\u{1f}abc");
+        assert_eq!(rule.key_for(None, "/session", None, &h), "desconhecido\u{1f}abc");
 
         let mut get = RateLimitRule::new("leitura", "1/min");
         get.methods = vec!["GET".into()];

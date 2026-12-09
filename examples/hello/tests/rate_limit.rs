@@ -235,6 +235,33 @@ async fn token_key_limits_each_bearer_token_on_its_own_across_ips() {
 }
 
 #[tokio::test]
+async fn query_key_limits_each_parameter_value_whatever_the_encoding() {
+    let mut reset = rule("reset", "/", "1/min");
+    if let Value::Table(t) = &mut reset {
+        t.insert("key".into(), Value::Array(vec!["query:email".into()]));
+    }
+    let app = TestApp::new(hello::app().set("security.rate_limit.rules", vec![reset]));
+    app.request(get_from("/?email=ana@exemplo.com", "203.0.113.1", None)).await.assert_status(StatusCode::OK);
+    // O mesmo valor, codificado de outro jeito e de outro IP, já gastou a cota.
+    let res = app
+        .request(get_from("/?email=ana%40exemplo.com&x=1", "203.0.113.2", None))
+        .await
+        .assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-005"));
+    app.request(get_from("/?email=bia@exemplo.com", "203.0.113.1", None)).await.assert_status(StatusCode::OK);
+    // Sem o parâmetro, todos dividem a chave `-`.
+    app.request(get_from("/", "203.0.113.3", None)).await.assert_status(StatusCode::OK);
+    app.request(get_from("/?outro=1", "203.0.113.4", None)).await.assert_status(StatusCode::TOO_MANY_REQUESTS);
+
+    let mut bad = rule("reset", "/", "1/min");
+    if let Value::Table(t) = &mut bad {
+        t.insert("key".into(), Value::Array(vec!["query:e mail".into()]));
+    }
+    let err = hello::app().set("security.rate_limit.rules", vec![bad]).build().expect_err("nome inválido").to_string();
+    assert!(err.contains("RORS-SEC-004") && err.contains("parâmetro `e mail` inválido"), "{err}");
+}
+
+#[tokio::test]
 async fn unknown_rate_limit_key_lists_token_among_the_options() {
     let mut bad = rule("api", "/products", "1/min");
     if let Value::Table(t) = &mut bad {
@@ -242,5 +269,8 @@ async fn unknown_rate_limit_key_lists_token_among_the_options() {
     }
     let err = hello::app().set("security.rate_limit.rules", vec![bad]).build().expect_err("chave desconhecida");
     let err = err.to_string();
-    assert!(err.contains("RORS-SEC-004") && err.contains("`ip`, `path`, `token` ou `header:<nome>`"), "{err}");
+    assert!(
+        err.contains("RORS-SEC-004") && err.contains("`ip`, `path`, `token`, `header:<nome>` ou `query:<nome>`"),
+        "{err}"
+    );
 }
