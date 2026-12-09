@@ -200,4 +200,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0195](0195-pagina-do-openapi.md) | Página HTML do OpenAPI em `/api/docs` | Proposta |
 | [0196](0196-api-client-ts.md) | Cliente tipado `api-client.ts` | Proposta |
 | [0197](0197-redacao-dos-campos-dos-logs.md) | Redação dos campos sensíveis dos logs | Proposta |
+| [0198](0198-limite-de-logs-por-callsite.md) | Limite de eventos de log por callsite | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
