@@ -246,6 +246,8 @@ mod tests {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(sink.clone())
             .with_ansi(false)
+            // Sem o horário: os dígitos dele podiam conter o segredo `42` e falhar o teste ao acaso.
+            .without_time()
             .fmt_fields(RedactingFields(redaction))
             .compact()
             .finish();
