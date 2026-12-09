@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors crypto inventory [--json]`: CBOM em CycloneDX 1.6 dos algoritmos e protocolos que as crates de criptografia do `Cargo.lock` proveem, com o estado de cada um (pós-quântico, vulnerável a quântico, simétrico, depreciado ou protocolo) (ADR 0221).
 - `rors generate monitoring --slo` cria também o dashboard `slo.json` do Grafana, com o error budget restante e o burn rate de cada SLO (ADR 0220).
 - SLOs como código: `config/slo.toml` e `rors generate monitoring --slo`, com as regras do erro de cada SLO em várias janelas, o error budget restante e os alertas de burn rate em múltiplas janelas (ADR 0219).
 - `rors generate monitoring --grafana`: dashboards do Grafana como código (visão geral, banco, jobs e runtime) sobre as métricas do `/metrics`, com a fonte de dados por variável e o provisionamento por arquivo (ADR 0218).

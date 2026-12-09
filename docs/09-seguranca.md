@@ -375,6 +375,8 @@ rors crypto rotate --key kek   # rotação com re-embrulho em background (job), 
 rors crypto migrate --to pq    # plano de migração: lista artefatos a re-cifrar ou re-assinar e gera os jobs
 ```
 
+> **Estado ([ADR 0221](decisoes/0221-crypto-inventory.md)):** o `rors crypto inventory [--json]` existe e lê as crates de criptografia do `Cargo.lock`. Ele mostra cada algoritmo e protocolo que elas proveem, com o estado (pós-quântico, vulnerável a quântico, simétrico, depreciado ou protocolo), e o `--json` dá o CBOM em CycloneDX 1.6. As crates PQ da RustCrypto vêm marcadas como ainda sem auditoria formal ampla. O inventário diz o que as dependências podem fazer, não o que o app usa: o uso no código depende do `rors-crypto`. O `audit`, o `rotate`, o `migrate` e o `rors check crypto` são planejados.
+
 O `rors check crypto` falha o build se encontrar geração de **novas** chaves RSA/ECDSA fora do perfil `classical`, algoritmos depreciados (SHA-1, MD5, AES-CBC sem MAC) ou chaves no código.
 
 ## 9.10 Segredos, auditoria e resposta a incidentes

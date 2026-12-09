@@ -264,6 +264,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0218-generate-monitoring-grafana",
     "decisoes/0219-slos-como-codigo",
     "decisoes/0220-dashboard-de-slos",
+    "decisoes/0221-crypto-inventory",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

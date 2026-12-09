@@ -223,4 +223,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0218](0218-generate-monitoring-grafana.md) | `rors generate monitoring --grafana` | Proposta |
 | [0219](0219-slos-como-codigo.md) | SLOs como código: `rors generate monitoring --slo` | Proposta |
 | [0220](0220-dashboard-de-slos.md) | Dashboard de SLOs e error budget no `--slo` | Proposta |
+| [0221](0221-crypto-inventory.md) | `rors crypto inventory`: CBOM das dependências | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

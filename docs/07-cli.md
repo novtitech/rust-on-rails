@@ -90,7 +90,7 @@ rors
 │   ├── eval                       avaliações das features de IA da aplicação
 │   └── report                     o que foi gerado por IA, revisado e aprovado
 ├── crypto
-│   ├── inventory                  CBOM (CycloneDX) de todo uso criptográfico
+│   ├── inventory                  CBOM (CycloneDX) de todo uso criptográfico (hoje: crates do Cargo.lock, ADR 0221)
 │   ├── audit                      algoritmos vulneráveis a ataques quânticos, conexões sem PQ, chaves fracas
 │   ├── rotate --key <nome>        rotação com re-embrulho em background
 │   └── migrate --to pq|cnsa2      plano e jobs de migração criptográfica
@@ -832,6 +832,23 @@ $ rors check security
 ```
 
 O `--json` traz `status` (`ok` ou `error`), `exceptions` (com `kind`, `file`, `line` quando há, `subject` e `reason`) e `errors`. Pelo MCP, é a ferramenta `check` com `kind: "security"`.
+
+### `rors crypto inventory`
+
+Disponível desde o [ADR 0221](decisoes/0221-crypto-inventory.md). `rors crypto inventory [--json]` lê o `Cargo.lock`, sem compilar e sem rede, e lista os algoritmos e protocolos que as crates de criptografia conhecidas proveem. Cada um vem com o estado: `pós-quântico`, `vulnerável a quântico`, `simétrico`, `depreciado` ou `protocolo`. O `rustls` provê só os protocolos: o X25519MLKEM768 aparece só com o `aws-lc-rs`, o provedor que o tem.
+
+```text
+$ rors crypto inventory
+  ECDH P-256                     vulnerável a quântico  ring@0.17.14
+  ECDH P-384                     vulnerável a quântico  ring@0.17.14
+  ECDSA P-256                    vulnerável a quântico  ring@0.17.14
+  …
+  MD5                            depreciado             md-5@0.11.0
+
+  22 algoritmos e protocolos em 11 crates: 0 pós-quânticos, 7 vulneráveis a quântico, 2 depreciados
+```
+
+O inventário lista o que as dependências **podem** fazer, não o que o app usa. O `--json` é um documento CycloneDX 1.6: um componente `library` por crate (com `purl`), um `cryptographic-asset` por algoritmo ou protocolo (com `primitive` e `nistQuantumSecurityLevel` quando há valor consensual) e `dependencies[].provides` ligando um ao outro. O uso de criptografia no código do app, o `rors crypto audit` e o `rors check crypto` são planejados.
 
 ### `rors check authz`
 
