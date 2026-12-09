@@ -848,7 +848,18 @@ $ rors crypto inventory
   22 algoritmos e protocolos em 11 crates: 0 pós-quânticos, 7 vulneráveis a quântico, 2 depreciados
 ```
 
-O inventário lista o que as dependências **podem** fazer, não o que o app usa. O `--json` é um documento CycloneDX 1.6: um componente `library` por crate (com `purl`), um `cryptographic-asset` por algoritmo ou protocolo (com `primitive` e `nistQuantumSecurityLevel` quando há valor consensual) e `dependencies[].provides` ligando um ao outro. O uso de criptografia no código do app, o `rors crypto audit` e o `rors check crypto` são planejados.
+O inventário lista o que as dependências **podem** fazer, não o que o app usa. O `--json` é um documento CycloneDX 1.6: um componente `library` por crate (com `purl`), um `cryptographic-asset` por algoritmo ou protocolo (com `primitive` e `nistQuantumSecurityLevel` quando há valor consensual) e `dependencies[].provides` ligando um ao outro. O [`rors check crypto`](#rors-check-crypto) confere o uso no código do app; o `rors crypto audit` é planejado.
+
+### `rors check crypto`
+
+Disponível desde o [ADR 0222](decisoes/0222-check-crypto.md). `rors check crypto [--json]` lê `src/` sem compilar e acusa três coisas:
+- **`RORS-SEC-030`:** algoritmos depreciados, como as crates `md5`, `sha1` e `cbc` e o `SHA1_FOR_LEGACY_USE_ONLY` do `ring` e do `aws-lc-rs`;
+- **`RORS-SEC-031`:** a geração de chaves RSA ou ECDSA novas, vulneráveis a quântico;
+- **`RORS-SEC-032`:** chaves privadas no código, seja um PEM literal ou um `include_bytes!` de um `.key`.
+
+Uma exceção revisada leva `// rors:allow-crypto: <motivo>` no fim da linha ou numa linha de cima que seja só o comentário. Ela aparece no relatório com o motivo, e sem motivo não vale.
+
+O `--json` traz `status` e `findings` (`code`, `file`, `line`, `subject` e, quando aceito, `allowed`). Com um achado sem motivo, o comando sai com `1`. O `rors verify` roda o mesmo exame na etapa `crypto`, e pelo MCP é a ferramenta `check` com `kind: "crypto"`.
 
 ### `rors check authz`
 

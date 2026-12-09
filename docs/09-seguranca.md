@@ -375,9 +375,11 @@ rors crypto rotate --key kek   # rotação com re-embrulho em background (job), 
 rors crypto migrate --to pq    # plano de migração: lista artefatos a re-cifrar ou re-assinar e gera os jobs
 ```
 
-> **Estado ([ADR 0221](decisoes/0221-crypto-inventory.md)):** o `rors crypto inventory [--json]` existe e lê as crates de criptografia do `Cargo.lock`. Ele mostra cada algoritmo e protocolo que elas proveem, com o estado (pós-quântico, vulnerável a quântico, simétrico, depreciado ou protocolo), e o `--json` dá o CBOM em CycloneDX 1.6. As crates PQ da RustCrypto vêm marcadas como ainda sem auditoria formal ampla. O inventário diz o que as dependências podem fazer, não o que o app usa: o uso no código depende do `rors-crypto`. O `audit`, o `rotate`, o `migrate` e o `rors check crypto` são planejados.
+> **Estado ([ADR 0221](decisoes/0221-crypto-inventory.md)):** o `rors crypto inventory [--json]` existe e lê as crates de criptografia do `Cargo.lock`. Ele mostra cada algoritmo e protocolo que elas proveem, com o estado (pós-quântico, vulnerável a quântico, simétrico, depreciado ou protocolo), e o `--json` dá o CBOM em CycloneDX 1.6. As crates PQ da RustCrypto vêm marcadas como ainda sem auditoria formal ampla. O inventário diz o que as dependências podem fazer, não o que o app usa: o uso no código depende do `rors-crypto`. O `audit`, o `rotate` e o `migrate` são planejados.
 
 O `rors check crypto` falha o build se encontrar geração de **novas** chaves RSA/ECDSA fora do perfil `classical`, algoritmos depreciados (SHA-1, MD5, AES-CBC sem MAC) ou chaves no código.
+
+> **Estado ([ADR 0222](decisoes/0222-check-crypto.md)):** o `rors check crypto [--json]` existe e lê `src/` sem compilar. Ele acusa algoritmos depreciados (`RORS-SEC-030`), a geração de chaves RSA ou ECDSA novas (`RORS-SEC-031`) e chaves privadas no código, como um PEM literal ou o `include_bytes!` de um `.key` (`RORS-SEC-032`). Sem os perfis, a geração de chaves RSA e ECDSA é sempre acusada. Uma exceção revisada leva `// rors:allow-crypto: <motivo>` na linha. O `rors verify` falha na etapa `crypto` com um achado sem motivo, e o MCP o expõe na ferramenta `check` (`kind: "crypto"`). O código fora de `src/` e os perfis são planejados.
 
 ## 9.10 Segredos, auditoria e resposta a incidentes
 
