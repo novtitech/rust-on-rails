@@ -313,7 +313,7 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
                 "minItems": 1,
                 "maxItems": 64
             },
-            "description": "Só estes campos na resposta, separados por vírgula (`?fields=id,name`); um campo que a resposta não tem é `400`."
+            "description": "Só estes campos na resposta, separados por vírgula (`?fields=id,name`), e `.` para os de um objeto aninhado (`author.name`, até 4 níveis); um campo que a resposta não tem é `400`."
         }));
     }
     if shape.sort && !params.iter().any(|p| p["in"] == "query" && p["name"] == "sort") {

@@ -1,4 +1,7 @@
-//! Campos esparsos: `?fields=id,name` escolhe os campos da resposta (ADR 0168).
+//! Campos esparsos: `?fields=id,name` escolhe os campos da resposta (ADR 0168), e
+//! `?fields=id,author.name` os de um objeto aninhado (ADR 0199).
+
+use std::collections::BTreeMap;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -12,6 +15,8 @@ use crate::error::AppError;
 const MAX_LEN: usize = 1024;
 /// Mais nomes aceitos num `?fields=`.
 const MAX_NAMES: usize = 64;
+/// Mais níveis num caminho (`a.b.c.d`).
+const MAX_DEPTH: usize = 4;
 
 /// Os campos pedidos em `?fields=id,name,price`; sem o parâmetro, todos.
 ///
@@ -28,20 +33,27 @@ const MAX_NAMES: usize = 64;
 /// }
 /// ```
 ///
-/// Um `?fields=` vazio, repetido, com mais de 64 nomes, acima de 1 KiB ou com um nome fora de
-/// letras ASCII, dígitos e `_` é `400` (`RORS-WEB-400`).
+/// Um caminho com `.` escolhe os campos de um objeto aninhado, ou de cada objeto de uma lista
+/// aninhada: `?fields=id,author.name,tags.slug` (ADR 0199). `author` sozinho mantém o objeto
+/// inteiro, mesmo junto de `author.name`, e um aninhado `null` fica `null`. Um nome que o objeto
+/// aninhado não tem também é `400`, com o caminho e os nomes disponíveis naquele nível.
+///
+/// Um `?fields=` vazio, repetido, com mais de 64 nomes, acima de 1 KiB, com mais de 4 níveis
+/// num caminho ou com um nome fora de letras ASCII, dígitos e `_` é `400` (`RORS-WEB-400`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fields(Option<Vec<String>>);
 
 impl Fields {
-    /// Os nomes pedidos, na ordem do `?fields=` e sem repetições; `None` sem o parâmetro.
+    /// Os nomes pedidos (`author.name` inteiro), na ordem do `?fields=` e sem repetições;
+    /// `None` sem o parâmetro.
     pub fn names(&self) -> Option<&[String]> {
         self.0.as_deref()
     }
 
-    /// Se o campo `name` vai na resposta (sempre, sem o parâmetro): para pular trabalho caro.
+    /// Se o campo de primeiro nível `name` vai na resposta, inteiro ou em parte (`author` com
+    /// `?fields=author.name`); sempre, sem o parâmetro. Para pular trabalho caro.
     pub fn includes(&self, name: &str) -> bool {
-        self.0.as_ref().is_none_or(|names| names.iter().any(|n| n == name))
+        self.0.as_ref().is_none_or(|names| names.iter().any(|n| n.split('.').next() == Some(name)))
     }
 
     /// Só os campos pedidos de `value`, um objeto ou uma lista de objetos.
@@ -72,10 +84,17 @@ impl Fields {
         }
         let mut names: Vec<String> = Vec::new();
         for name in raw.split(',').map(str::trim) {
-            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            let valid =
+                |segment: &str| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !name.split('.').all(valid) {
                 return Err(AppError::bad_request(
-                    "`fields` é uma lista de nomes separados por vírgula, com letras ASCII, dígitos e `_`: `?fields=id,name`.",
+                    "`fields` é uma lista de nomes separados por vírgula, com letras ASCII, dígitos e `_`, e `.` para um campo aninhado: `?fields=id,author.name`.",
                 ));
+            }
+            if name.split('.').count() > MAX_DEPTH {
+                return Err(AppError::bad_request(format!(
+                    "`{name}` passa de {MAX_DEPTH} níveis; `fields` aceita caminhos como `author.name`."
+                )));
             }
             if !names.iter().any(|n| n == name) {
                 names.push(name.to_owned());
@@ -112,7 +131,8 @@ impl<T: Serialize> IntoResponse for Sparse<T> {
             Err(e) => return AppError::internal(format!("resposta não serializável: {e}")).into_response(),
         };
         let target = if self.items { value.get_mut("items") } else { Some(&mut value) };
-        match target.map(|t| keep(t, &names)) {
+        let tree = Tree::of(&names);
+        match target.map(|t| keep(t, &tree, "")) {
             Some(Ok(())) => axum::Json(value).into_response(),
             Some(Err(e)) => e.into_response(),
             None => AppError::internal("`select_items` numa resposta sem `items`").into_response(),
@@ -120,16 +140,53 @@ impl<T: Serialize> IntoResponse for Sparse<T> {
     }
 }
 
-/// Deixa só `names` em `value` (um objeto ou uma lista de objetos). Um nome que nenhum objeto
-/// tem é `400` com os disponíveis; uma lista vazia aceita qualquer nome.
-fn keep(value: &mut Value, names: &[String]) -> Result<(), AppError> {
+/// Os caminhos pedidos como árvore: `None` é o campo inteiro, `Some` só os campos de dentro.
+#[derive(Debug, Default)]
+struct Tree(BTreeMap<String, Option<Tree>>);
+
+impl Tree {
+    fn of(paths: &[String]) -> Self {
+        let mut tree = Self::default();
+        for path in paths {
+            tree.insert(&path.split('.').collect::<Vec<_>>());
+        }
+        tree
+    }
+
+    fn insert(&mut self, segments: &[&str]) {
+        let Some((first, rest)) = segments.split_first() else { return };
+        if rest.is_empty() {
+            // O campo inteiro vence os caminhos dentro dele.
+            self.0.insert((*first).to_owned(), None);
+            return;
+        }
+        let entry = self.0.entry((*first).to_owned()).or_insert_with(|| Some(Self::default()));
+        if let Some(sub) = entry {
+            sub.insert(rest);
+        }
+    }
+}
+
+/// Deixa só os campos de `tree` em `value` (um objeto, uma lista de objetos ou `null`). Um nome
+/// que nenhum objeto tem é `400` com os disponíveis; uma lista vazia aceita qualquer nome.
+/// `path` é o caminho até `value`, para a mensagem (vazio no primeiro nível).
+fn keep(value: &mut Value, tree: &Tree, path: &str) -> Result<(), AppError> {
     let objects: Vec<&mut Map<String, Value>> = match value {
         Value::Object(map) => vec![map],
         Value::Array(list) => list.iter_mut().filter_map(Value::as_object_mut).collect(),
-        _ => return Err(AppError::internal("campos esparsos numa resposta que não é objeto nem lista")),
+        Value::Null if !path.is_empty() => return Ok(()),
+        _ if path.is_empty() => {
+            return Err(AppError::internal("campos esparsos numa resposta que não é objeto nem lista"));
+        }
+        _ => {
+            return Err(AppError::bad_request(format!(
+                "`{path}` não é um objeto: peça o campo inteiro, sem `.` depois dele."
+            )));
+        }
     };
+    let qualified = |name: &str| if path.is_empty() { name.to_owned() } else { format!("{path}.{name}") };
     if !objects.is_empty()
-        && let Some(unknown) = names.iter().find(|n| !objects.iter().any(|o| o.contains_key(n.as_str())))
+        && let Some(unknown) = tree.0.keys().find(|n| !objects.iter().any(|o| o.contains_key(n.as_str())))
     {
         let mut available: Vec<&str> = objects
             .iter()
@@ -138,13 +195,20 @@ fn keep(value: &mut Value, names: &[String]) -> Result<(), AppError> {
             .into_iter()
             .collect();
         available.truncate(MAX_NAMES);
+        let place = if path.is_empty() { "desta resposta".to_owned() } else { format!("de `{path}`") };
         return Err(AppError::bad_request(format!(
-            "`{unknown}` não é um campo desta resposta; use `fields` com: {}.",
+            "`{}` não é um campo {place}; use `fields` com: {}.",
+            qualified(unknown),
             available.join(", ")
         )));
     }
     for object in objects {
-        object.retain(|k, _| names.iter().any(|n| n == k));
+        object.retain(|k, _| tree.0.contains_key(k));
+        for (name, sub) in &tree.0 {
+            if let (Some(sub), Some(inner)) = (sub, object.get_mut(name)) {
+                keep(inner, sub, &qualified(name))?;
+            }
+        }
     }
     Ok(())
 }
@@ -171,7 +235,16 @@ mod tests {
         assert_eq!(fields("fields=id,%20name,id").names(), Some(&["id".to_owned(), "name".to_owned()][..]));
         assert!(fields("fields=id").includes("id") && !fields("fields=id").includes("name"));
         assert!(fields("").includes("qualquer"));
-        for bad in ["fields=", "fields=id,,name", "fields=a.b", "fields=id&fields=name", "fields=n%C3%A3o"] {
+        for bad in [
+            "fields=",
+            "fields=id,,name",
+            "fields=a.",
+            "fields=.a",
+            "fields=a..b",
+            "fields=a.b.c.d.e",
+            "fields=id&fields=name",
+            "fields=n%C3%A3o",
+        ] {
             assert!(Fields::parse(Some(bad)).is_err(), "{bad}");
         }
         let many = (0..=MAX_NAMES).map(|i| format!("c{i}")).collect::<Vec<_>>().join(",");
@@ -191,6 +264,55 @@ mod tests {
         assert_eq!(page, json!({ "items": [{ "id": 1 }], "total": 1 }));
         let (_, all) = body(Fields::default().select(row.clone()).into_response()).await;
         assert_eq!(all, row);
+    }
+
+    #[test]
+    fn nested_paths_count_their_first_level_and_keep_their_depth() {
+        let f = fields("fields=id,author.name,a.b.c.d");
+        assert!(f.includes("author") && f.includes("a") && !f.includes("name"));
+        assert_eq!(f.names().map(<[String]>::len), Some(3));
+    }
+
+    #[tokio::test]
+    async fn nested_paths_keep_only_the_requested_fields_inside() {
+        let post = json!({
+            "id": 1, "title": "Oi",
+            "author": { "id": 7, "name": "Ana", "email": "ana@exemplo.test" },
+            "tags": [{ "slug": "a", "hits": 1 }, { "slug": "b", "hits": 2 }],
+            "editor": null,
+        });
+        let (status, one) =
+            body(fields("fields=id,author.name,tags.slug,editor.name").select(post.clone()).into_response()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            one,
+            json!({ "id": 1, "author": { "name": "Ana" }, "tags": [{ "slug": "a" }, { "slug": "b" }], "editor": null })
+        );
+        // O campo inteiro vence o caminho dentro dele, em qualquer ordem.
+        for query in ["fields=author.name,author", "fields=author,author.name"] {
+            let (_, whole) = body(fields(query).select(post.clone()).into_response()).await;
+            assert_eq!(whole, json!({ "author": post["author"] }), "{query}");
+        }
+        // Numa página, vale para cada item.
+        let page = json!({ "items": [post.clone()], "total": 1 });
+        let (_, page) = body(fields("fields=author.id").select_items(page).into_response()).await;
+        assert_eq!(page, json!({ "items": [{ "author": { "id": 7 } }], "total": 1 }));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_nested_field_is_a_400_with_the_path_and_the_names_of_that_level() {
+        let post = json!({ "id": 1, "author": { "id": 7, "name": "Ana" } });
+        let (status, problem) = body(fields("fields=author.senha").select(post.clone()).into_response()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("`author.senha`") && detail.contains("de `author`") && detail.contains("id, name"),
+            "{detail}"
+        );
+        // Campos de um valor que não é objeto.
+        let (status, problem) = body(fields("fields=id.valor").select(post).into_response()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(problem["detail"].as_str().unwrap().contains("`id` não é um objeto"), "{problem}");
     }
 
     #[tokio::test]
