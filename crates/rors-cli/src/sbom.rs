@@ -35,9 +35,13 @@ pub struct Boms {
 const CRATES_IO: [&str; 2] =
     ["registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/"];
 
-/// O SBOM e o CBOM do projeto em `root`, com o horário do build.
-pub fn collect(root: &Path, built_at: &str) -> Result<Boms> {
-    let host = host_triple()?;
+/// O SBOM e o CBOM do projeto em `root`, com o horário do build, para a plataforma do build:
+/// `target` (`rors build --target`, ADR 0238) ou a do `rustc`.
+pub fn collect(root: &Path, built_at: &str, target: Option<&str>) -> Result<Boms> {
+    let host = match target {
+        Some(target) => target.to_owned(),
+        None => host_triple()?,
+    };
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).args(["metadata", "--format-version", "1", "--filter-platform", &host]);
     if root.join("Cargo.lock").is_file() {
@@ -57,7 +61,7 @@ pub fn collect(root: &Path, built_at: &str) -> Result<Boms> {
         .map(|text| text.parse::<toml::Table>())
         .transpose()
         .context("Cargo.lock inválido")?;
-    boms(&meta, lock.as_ref(), tree_packages(root)?, built_at)
+    boms(&meta, lock.as_ref(), tree_packages(root, &host)?, built_at)
 }
 
 /// O SBOM e, das mesmas crates (sem o app), o CBOM.
@@ -73,9 +77,10 @@ fn boms(meta: &Value, lock: Option<&toml::Table>, mut keep: BTreeSet<String>, bu
 }
 
 /// As crates (`nome@versão`) que o `cargo build` compila para a plataforma do build.
-fn tree_packages(root: &Path) -> Result<BTreeSet<String>> {
+fn tree_packages(root: &Path, target: &str) -> Result<BTreeSet<String>> {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).args(["tree", "--edges", "normal,build", "--prefix", "none", "--format", "{p}"]);
+    cmd.args(["--target", target]);
     if root.join("Cargo.lock").is_file() {
         cmd.arg("--locked");
     }

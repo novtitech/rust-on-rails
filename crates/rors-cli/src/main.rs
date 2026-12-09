@@ -191,6 +191,9 @@ enum Cmd {
         /// Não grava o SBOM (sbom.cdx.json, CycloneDX) no pacote
         #[arg(long)]
         no_sbom: bool,
+        /// Plataforma do binário (ex.: x86_64-unknown-linux-musl), instalada com `rustup target add`
+        #[arg(long, value_name = "PLATAFORMA")]
+        target: Option<String>,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
@@ -1107,8 +1110,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, json, .. }) => {
             onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, json })
         }
-        Cmd::Build { skip_verify, docker, no_sbom, json } => {
-            release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json, sbom: !no_sbom })
+        Cmd::Build { skip_verify, docker, no_sbom, target, json } => {
+            release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json, sbom: !no_sbom, target })
         }
         Cmd::Doctor => Ok(doctor()),
         Cmd::Crypto(CryptoCmd::Inventory { json }) => crypto_inventory::run(&project_root()?, json),

@@ -281,6 +281,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0235-cbom-no-rors-build",
     "decisoes/0236-escala-do-web-por-rps",
     "decisoes/0237-canary-com-argo-rollouts",
+    "decisoes/0238-rors-build-target",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

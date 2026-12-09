@@ -1228,6 +1228,7 @@ mod tests {
             commit: None,
             dirty: false,
             built_at: String::new(),
+            target: None,
             files: vec![FileEntry { path: "loja".into(), bytes: 3, sha256: "aa".into() }],
         }
     }

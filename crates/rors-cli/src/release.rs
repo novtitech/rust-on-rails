@@ -18,7 +18,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub const MANIFEST: &str = "build-manifest.json";
 
 /// Opções do `rors build`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BuildOpts {
     pub skip_verify: bool,
     pub docker: bool,
@@ -26,6 +26,25 @@ pub struct BuildOpts {
     /// Grava o SBOM (`sbom.cdx.json`, ADR 0234) e o CBOM (`cbom.cdx.json`, ADR 0235) no pacote;
     /// `--no-sbom` desliga os dois.
     pub sbom: bool,
+    /// A plataforma do binário (`--target x86_64-unknown-linux-musl`, ADR 0238); sem ela, a do
+    /// `rustc`.
+    pub target: Option<String>,
+}
+
+/// Uma plataforma do Rust (`arquitetura-fornecedor-sistema[-abi]`): só letras minúsculas,
+/// dígitos, `_`, `.` e `-`, com ao menos um `-`, até 80 caracteres. O nome vai para o `cargo` e
+/// vira pasta em `target/`.
+pub(crate) fn validate_target(target: &str) -> Result<()> {
+    let ok = (3..=80).contains(&target.len())
+        && target.contains('-')
+        && !target.starts_with(['-', '.'])
+        && target.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-'));
+    if !ok {
+        bail!(
+            "--target `{target}` inválido: use uma plataforma do Rust, como x86_64-unknown-linux-musl (veja `rustc --print target-list`)"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -109,6 +128,9 @@ pub struct Manifest {
     /// Havia mudanças não commitadas no momento do build.
     pub dirty: bool,
     pub built_at: String,
+    /// A plataforma do binário, quando o build foi com `--target` (ADR 0238).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub files: Vec<FileEntry>,
 }
 
@@ -140,7 +162,7 @@ pub fn run(root: &Path, opts: BuildOpts) -> Result<ExitCode> {
         image: None,
         insecure: Vec::new(),
     };
-    let result = pipeline(root, opts, &mut report);
+    let result = pipeline(root, &opts, &mut report);
     let ok = result.is_ok();
     if ok {
         report.status = "passed";
@@ -184,7 +206,8 @@ pub fn build_for_deploy(root: &Path, skip_verify: bool) -> Result<(PathBuf, Mani
         image: None,
         insecure: Vec::new(),
     };
-    pipeline(root, BuildOpts { skip_verify, docker: false, json: false, sbom: true }, &mut report)?;
+    let opts = BuildOpts { skip_verify, docker: false, json: false, sbom: true, target: None };
+    pipeline(root, &opts, &mut report)?;
     let dir = report.bundle_dir.context("o build não gerou o pacote")?;
     let manifest = report.manifest.context("o build não gerou o manifest")?;
     Ok((dir, manifest))
@@ -209,8 +232,17 @@ pub fn app_name(root: &Path) -> Result<String> {
     Ok(package(root)?.name)
 }
 
-fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
+fn pipeline(root: &Path, opts: &BuildOpts, report: &mut Report) -> Result<()> {
     let progress = !opts.json;
+    if let Some(target) = &opts.target {
+        validate_target(target)?;
+        if opts.docker {
+            bail!(
+                "--target e --docker juntos: o Dockerfile compila o binário dentro da imagem, para a plataforma dela; \
+                 rode um ou outro"
+            );
+        }
+    }
     if opts.docker && !root.join("Dockerfile").is_file() {
         bail!("--docker precisa de um Dockerfile na raiz do projeto: crie com `rors generate dockerfile`");
     }
@@ -243,19 +275,37 @@ fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
 
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).args(["build", "--release", "--bin", &pkg.name]);
+    if let Some(target) = &opts.target {
+        cmd.args(["--target", target]);
+    }
     if root.join("Cargo.lock").is_file() {
         cmd.arg("--locked");
     }
-    step(report, progress, "cargo", cmd, "o `cargo build --release` falhou")?;
+    let failure = match &opts.target {
+        Some(target) => format!(
+            "o `cargo build --release --target {target}` falhou (a plataforma está instalada? `rustup target add {target}`; \
+             o linker dela também precisa estar no PATH)"
+        ),
+        None => "o `cargo build --release` falhou".to_owned(),
+    };
+    step(report, progress, "cargo", cmd, &failure)?;
 
     let start = Instant::now();
-    let binary = pkg.target_dir.join("release").join(format!("{}{}", pkg.name, std::env::consts::EXE_SUFFIX));
+    let binary = release_binary(&pkg, opts.target.as_deref());
     let dest = pkg.target_dir.join("rors").join(&pkg.name);
     let (commit, dirty) = git_state(root);
     let built_at =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
-    let sbom = if opts.sbom { Some(crate::sbom::collect(root, &built_at)?) } else { None };
-    let meta = BundleMeta { app: &pkg.name, version: &pkg.version, commit, dirty, built_at, sbom };
+    let sbom = if opts.sbom { Some(crate::sbom::collect(root, &built_at, opts.target.as_deref())?) } else { None };
+    let meta = BundleMeta {
+        app: &pkg.name,
+        version: &pkg.version,
+        commit,
+        dirty,
+        built_at,
+        sbom,
+        target: opts.target.clone(),
+    };
     let manifest = bundle(root, &binary, &dest, &meta)?;
     let seconds = rounded(start);
     let shown = display(root, &dest);
@@ -275,6 +325,18 @@ fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
         report.image = Some(image);
     }
     Ok(())
+}
+
+/// Onde o `cargo build --release` grava o binário: `target/release/` ou, com `--target`,
+/// `target/<plataforma>/release/`. O `.exe` só quando o binário é para Windows.
+fn release_binary(pkg: &Package, target: Option<&str>) -> PathBuf {
+    match target {
+        None => pkg.target_dir.join("release").join(format!("{}{}", pkg.name, std::env::consts::EXE_SUFFIX)),
+        Some(target) => {
+            let suffix = if target.contains("-windows") { ".exe" } else { "" };
+            pkg.target_dir.join(target).join("release").join(format!("{}{suffix}", pkg.name))
+        }
+    }
 }
 
 /// Roda uma etapa externa com prazo; a saída só aparece se falhar.
@@ -388,6 +450,8 @@ pub struct BundleMeta<'a> {
     /// O SBOM e o CBOM CycloneDX, gravados como `sbom.cdx.json` e `cbom.cdx.json` e listados no
     /// manifest (ADRs 0234 e 0235).
     pub sbom: Option<crate::sbom::Boms>,
+    /// A plataforma do `--target`, gravada no manifest.
+    pub target: Option<String>,
 }
 
 /// Monta o pacote em `dest`: o binário, `rors.toml`, os `config/*.toml`, `public/build` e o
@@ -442,6 +506,7 @@ pub fn bundle(root: &Path, binary: &Path, dest: &Path, meta: &BundleMeta<'_>) ->
         commit: meta.commit.clone(),
         dirty: meta.dirty,
         built_at: meta.built_at.clone(),
+        target: meta.target.clone(),
         files,
     };
     let json = serde_json::to_string_pretty(&manifest)? + "\n";
@@ -548,6 +613,7 @@ mod tests {
             dirty: false,
             built_at: "2026-12-07T00:00:00Z".into(),
             sbom: None,
+            target: None,
         }
     }
 
@@ -601,6 +667,79 @@ mod tests {
         let without = bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
         assert!(without.files.iter().all(|f| !f.path.ends_with(".cdx.json")));
         assert!(!dest.join("sbom.cdx.json").exists() && !dest.join("cbom.cdx.json").exists());
+    }
+
+    #[test]
+    fn the_target_is_validated_and_moves_the_binary_path() {
+        for good in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-gnu", "thumbv7em-none-eabihf", "wasm32-wasip1"]
+        {
+            assert!(validate_target(good).is_ok(), "{good}");
+        }
+        for bad in
+            ["", "musl", "X86_64-unknown-linux-gnu", "../x-y", ".x-y", "-x-y", "x86_64 linux", "a-b;rm", "x-y/../z"]
+        {
+            let err = validate_target(bad).unwrap_err().to_string();
+            assert!(err.contains("--target"), "{bad}: {err}");
+        }
+        let pkg = Package { name: "loja".into(), version: "0.1.0".into(), target_dir: PathBuf::from("/t") };
+        assert_eq!(
+            release_binary(&pkg, Some("x86_64-unknown-linux-musl")),
+            PathBuf::from("/t/x86_64-unknown-linux-musl/release/loja")
+        );
+        assert_eq!(
+            release_binary(&pkg, Some("x86_64-pc-windows-gnu")),
+            PathBuf::from("/t/x86_64-pc-windows-gnu/release/loja.exe")
+        );
+        assert_eq!(
+            release_binary(&pkg, None),
+            PathBuf::from(format!("/t/release/loja{}", std::env::consts::EXE_SUFFIX))
+        );
+    }
+
+    #[test]
+    fn a_bad_target_or_target_with_docker_stops_before_any_step() {
+        let dir = project();
+        let mut report = Report {
+            tool: "build",
+            status: "failed",
+            steps: Vec::new(),
+            verify: None,
+            bundle: None,
+            bundle_dir: None,
+            manifest: None,
+            image: None,
+            insecure: Vec::new(),
+        };
+        let opts = |target: &str, docker: bool| BuildOpts {
+            skip_verify: false,
+            docker,
+            json: true,
+            sbom: true,
+            target: Some(target.to_owned()),
+        };
+        let err = pipeline(dir.path(), &opts("musl;id", false), &mut report).unwrap_err().to_string();
+        assert!(err.contains("--target"), "{err}");
+        let err = pipeline(dir.path(), &opts("x86_64-unknown-linux-musl", true), &mut report).unwrap_err().to_string();
+        assert!(err.contains("--target e --docker juntos"), "{err}");
+        assert!(report.steps.is_empty() && report.verify.is_none(), "nenhuma etapa rodou");
+    }
+
+    #[test]
+    fn the_manifest_records_the_target_only_when_there_is_one() {
+        let dir = project();
+        let root = dir.path();
+        let dest = root.join("target/rors/loja");
+        let plain = bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("\"target\""));
+        let musl = BundleMeta { target: Some("x86_64-unknown-linux-musl".into()), ..meta() };
+        bundle(root, &root.join("target/release/loja"), &dest, &musl).unwrap();
+        let written: Manifest = serde_json::from_str(&fs::read_to_string(dest.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(written.target.as_deref(), Some("x86_64-unknown-linux-musl"));
+        let old: Manifest = serde_json::from_str(
+            r#"{"app":"loja","version":"0.1.0","rors":"0.4.0","commit":null,"dirty":false,"built_at":"","files":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.target, None, "manifests antigos continuam válidos");
     }
 
     #[test]
