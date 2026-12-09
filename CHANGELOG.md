@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `web.traceparent` e o extrator `TraceContext`: um `traceparent` válido (W3C, versão `00`) põe o `trace_id` no span `request` dos logs, e a action continua o trace numa chamada de saída com `trace.traceparent()?`; sem ele, abre um trace novo ([ADR 0183](docs/decisoes/0183-traceparent.md)).
 - Negociação de conteúdo com `rors::Accept` e `rors::Negotiate<A, B>` ([ADR 0182](docs/decisoes/0182-negociacao-de-conteudo.md)): HTML ou JSON na mesma rota conforme o `Accept`, com `Vary: Accept` e `406` (`RORS-WEB-406`).
 - O `rors contracts` recusa uma quebra de compatibilidade no `openapi.json` versionado (`RORS-CONTRACT-006`, com a lista das quebras), salvo com `--allow-breaking`; o `--check` também lista as quebras ([ADR 0181](docs/decisoes/0181-quebra-de-compatibilidade-do-openapi.md)).
 - Extrator `rors::Filter<T>` ([ADR 0180](docs/decisoes/0180-filtros-pedidos-pelo-cliente.md)): `?filter[price][gte]=10` lido para os campos de `T` (`price_gte`), com `400` fora do tipo e os parâmetros `filter[..]` no OpenAPI.

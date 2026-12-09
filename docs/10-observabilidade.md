@@ -148,6 +148,8 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 | LLM e ferramentas | `gen_ai.*` (modelo, tokens, ferramentas chamadas) |
 
 - **Propagação:** W3C Trace Context e Baggage na entrada e na saída (HTTP, brokers de mensagens, jobs).
+
+> **Estado:** existe a leitura do `traceparent` na entrada: o `trace_id` vai para o span `request` dos logs, e o extrator `TraceContext` monta o `traceparent` que a action passa a uma chamada HTTP de saída (`web.traceparent`, [ADR 0183](decisoes/0183-traceparent.md)). Os spans OpenTelemetry, o `tracestate`, o Baggage e a propagação para jobs e brokers são planejados.
 - **Amostragem:** *parent-based* + taxa configurável, com **tail sampling** recomendado no Collector (manter 100% dos erros e das requisições lentas).
 - **Spans manuais:** `#[instrument]` (do `tracing`) funciona normalmente. `rors::span!("pricing.calculate")` é um atalho.
 

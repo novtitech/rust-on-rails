@@ -185,4 +185,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0180](0180-filtros-pedidos-pelo-cliente.md) | Filtros pedidos pelo cliente (`?filter[campo][op]=`) | Proposta |
 | [0181](0181-quebra-de-compatibilidade-do-openapi.md) | Quebra de compatibilidade do `openapi.json` | Proposta |
 | [0182](0182-negociacao-de-conteudo.md) | Negociação de conteúdo (`Accept` e `Negotiate`) | Proposta |
+| [0183](0183-traceparent.md) | Propagação do `traceparent` (W3C Trace Context) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

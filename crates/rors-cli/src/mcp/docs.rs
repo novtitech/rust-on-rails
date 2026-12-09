@@ -226,6 +226,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0180-filtros-pedidos-pelo-cliente",
     "decisoes/0181-quebra-de-compatibilidade-do-openapi",
     "decisoes/0182-negociacao-de-conteudo",
+    "decisoes/0183-traceparent",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
