@@ -952,11 +952,17 @@ pub struct LogSection {
     /// Campos dos logs com o valor trocado por `[FILTERED]`: os cujo nome contém um destes
     /// textos, sem diferenciar maiúsculas (ADR 0197). Vazio desliga.
     pub filter_fields: Vec<String>,
+    /// Mais eventos por segundo de cada callsite (cada `info!(..)` do código); o excedente é
+    /// descartado e resumido (ADR 0198). `0` desliga.
+    pub callsite_limit: u32,
 }
 
 /// Os nomes filtrados por padrão nos logs, os mesmos do `#[derive(RedactedDebug)]` (ADR 0191).
 pub const DEFAULT_FILTER_FIELDS: [&str; 7] =
     ["password", "token", "secret", "authorization", "api_key", "cpf", "card_number"];
+
+/// O padrão de `log.callsite_limit`: eventos por segundo de cada callsite.
+pub const DEFAULT_CALLSITE_LIMIT: u32 = 200;
 
 /// Mais nomes em `log.filter_fields`: cada campo de cada evento é comparado com todos.
 pub const MAX_FILTER_FIELDS: usize = 64;
@@ -967,6 +973,7 @@ impl Default for LogSection {
             level: "info".into(),
             format: LogFormat::Pretty,
             filter_fields: DEFAULT_FILTER_FIELDS.iter().map(|&name| name.to_owned()).collect(),
+            callsite_limit: DEFAULT_CALLSITE_LIMIT,
         }
     }
 }
@@ -1719,6 +1726,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "log.filter_fields",
         description: "Campos dos logs cujo valor sai como `[FILTERED]`: os que têm no nome um destes textos, sem diferenciar maiúsculas (padrão: `password`, `token`, `secret`, `authorization`, `api_key`, `cpf` e `card_number`). Vale para os eventos e spans no terminal, em `pretty` e `json`, e para as linhas do painel e do `logs_tail`. Cada item tem letras ASCII, dígitos ou `_`, até 64 itens; a lista substitui o padrão, e vazia desliga.",
         kind: "string[]",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "log.callsite_limit",
+        description: "Mais eventos de log por segundo de cada callsite (cada `tracing::info!(..)` do código, padrão 200). O excedente é descartado antes de ser formatado, no terminal e no painel, e um aviso no alvo `rors.log` resume a cada segundo quantos foram descartados e de onde. Cada callsite tem o próprio contador, e o alvo `rors.audit` nunca é descartado. `0` desliga; no máximo 1000000.",
+        kind: "integer",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -2576,6 +2591,12 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
     validate_filter_fields(&framework.log.filter_fields)?;
+    if framework.log.callsite_limit > 1_000_000 {
+        return Err(ConfigError::Invalid(format!(
+            "`log.callsite_limit = {}` precisa ficar entre 0 (desligado) e 1000000",
+            framework.log.callsite_limit
+        )));
+    }
     // O semáforo do limite não aceita qualquer `usize`; um milhão já é mais que um processo atende.
     if framework.web.max_concurrent_requests > 1_000_000 {
         return Err(ConfigError::Invalid(format!(
@@ -3167,6 +3188,18 @@ mod tests {
             let err = loader(&dir).load().expect_err(toml).to_string();
             assert!(err.contains(needle), "{toml}: {err}");
         }
+    }
+
+    #[test]
+    fn log_callsite_limit_defaults_to_200_and_can_be_changed_or_turned_off() {
+        assert_eq!(LogSection::default().callsite_limit, 200);
+        let dir = project(&[("rors.toml", "[log]\ncallsite_limit = 50\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.callsite_limit, 50);
+        let dir = project(&[("rors.toml", "[log]\ncallsite_limit = 0\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.callsite_limit, 0, "0 desliga");
+        let dir = project(&[("rors.toml", "[log]\ncallsite_limit = 1000001\n")]);
+        let err = loader(&dir).load().expect_err("acima do máximo").to_string();
+        assert!(err.contains("log.callsite_limit"), "{err}");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use axum::Router;
 use axum::http::HeaderName;
 use axum::routing::get;
 use rors_core::admin::{DatabaseAdmin, LintSeverity, MigrationLint, MigrationState};
-use rors_core::config::{Config, ConfigError, ConfigLoader, LogFormat};
+use rors_core::config::{Config, ConfigError, ConfigLoader, LogFormat, LogSection};
 use rors_core::{Ctx, Services};
 use serde::de::DeserializeOwned;
 use toml::Value;
@@ -592,7 +592,7 @@ impl App {
 
     async fn serve_with(self, jobs: Option<Arc<dyn rors_core::JobsAdmin>>) -> std::io::Result<()> {
         let fw = self.ctx.config().framework().clone();
-        init_tracing_filtered(&fw.log.level, fw.log.format, &fw.log.filter_fields);
+        init_tracing_with(&fw.log);
         let listener = tokio::net::TcpListener::bind((fw.server.host.as_str(), fw.server.port)).await?;
         let addr = listener.local_addr()?;
         let scheme = if self.tls.is_some() { "https" } else { "http" };
@@ -654,38 +654,46 @@ impl App {
     }
 }
 
-/// Inicializa os logs (idempotente), com os campos sensíveis padrão de `log.filter_fields`
-/// trocados por `[FILTERED]` (ADR 0197).
+/// Inicializa os logs (idempotente), com os padrões da seção `[log]` para o resto: os campos
+/// sensíveis trocados por `[FILTERED]` (ADR 0197) e o limite por callsite (ADR 0198).
 pub fn init_tracing(level: &str, format: LogFormat) {
-    init_tracing_filtered(level, format, &rors_core::config::DEFAULT_FILTER_FIELDS);
+    init_tracing_with(&LogSection { level: level.to_owned(), format, ..LogSection::default() });
 }
 
-/// O [`init_tracing`] com a lista de `log.filter_fields` da configuração.
-pub(crate) fn init_tracing_filtered<S: AsRef<str>>(level: &str, format: LogFormat, filter_fields: &[S]) {
+/// O [`init_tracing`] com a seção `[log]` da configuração.
+pub(crate) fn init_tracing_with(log: &LogSection) {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
 
+    use crate::log_limit::{CallsiteLimit, LimitLayer};
     use crate::log_redaction::{RedactingFields, RedactingJson, Redaction};
-    let filter = EnvFilter::try_new(level).unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_new(&log.level).unwrap_or_else(|_| EnvFilter::new("info"));
     // Já fixada (outro boot no mesmo processo): a primeira vale, como o subscriber.
-    let redaction = Redaction::new(filter_fields).install().clone();
+    let redaction = Redaction::new(&log.filter_fields).install().clone();
+    let limit = Arc::new(CallsiteLimit::new(log.callsite_limit));
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
     let capture = crate::log_capture::Capture::global();
+    // A camada do limite fica por fora: o evento recusado não chega ao terminal nem ao painel.
+    let limit_layer = LimitLayer(Arc::clone(&limit));
     // Já inicializado (outro boot no mesmo processo): o primeiro vale.
-    let _ = match (format, redaction.is_empty()) {
-        (LogFormat::Json, true) => builder.json().finish().with(capture).try_init(),
+    let installed = match (log.format, redaction.is_empty()) {
+        (LogFormat::Json, true) => builder.json().finish().with(capture).with(limit_layer).try_init(),
         (LogFormat::Json, false) => builder
             .json()
             .event_format(RedactingJson { inner: tracing_subscriber::fmt::format().json(), redaction })
             .finish()
             .with(capture)
+            .with(limit_layer)
             .try_init(),
-        (LogFormat::Pretty, true) => builder.compact().finish().with(capture).try_init(),
+        (LogFormat::Pretty, true) => builder.compact().finish().with(capture).with(limit_layer).try_init(),
         (LogFormat::Pretty, false) => {
-            builder.fmt_fields(RedactingFields(redaction)).compact().finish().with(capture).try_init()
+            builder.fmt_fields(RedactingFields(redaction)).compact().finish().with(capture).with(limit_layer).try_init()
         }
     };
+    if installed.is_ok() && log.callsite_limit > 0 {
+        crate::log_limit::spawn_reporter(limit);
+    }
 }
 
 /// Variável que o `rors server` define ao subir a aplicação (ADR 0051): com `stdin`, o fim da

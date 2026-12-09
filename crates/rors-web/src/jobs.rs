@@ -28,7 +28,7 @@ pub(crate) async fn run_worker(app: &App) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let fw = app.ctx().config().framework();
-    crate::app::init_tracing_filtered(&fw.log.level, fw.log.format, &fw.log.filter_fields);
+    crate::app::init_tracing_with(&fw.log);
     println!(
         "  RoRs {} · worker · {} · filas {} · {} por vez",
         env!("CARGO_PKG_VERSION"),
@@ -52,7 +52,7 @@ pub(crate) async fn run_scheduler(app: &App) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let fw = app.ctx().config().framework();
-    crate::app::init_tracing_filtered(&fw.log.level, fw.log.format, &fw.log.filter_fields);
+    crate::app::init_tracing_with(&fw.log);
     println!("  RoRs {} · scheduler · {}", env!("CARGO_PKG_VERSION"), app.ctx().env());
     let schedules = match admin.schedules().await {
         Ok(schedules) => schedules,

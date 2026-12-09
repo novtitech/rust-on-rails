@@ -24,6 +24,7 @@ pub mod html;
 mod idempotency;
 mod jobs;
 mod log_capture;
+mod log_limit;
 mod log_redaction;
 mod metrics;
 mod middleware;
