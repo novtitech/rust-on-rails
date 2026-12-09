@@ -253,6 +253,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0207-sticky-reads",
     "decisoes/0208-escopos-por-recurso",
     "decisoes/0209-confirmacao-de-email",
+    "decisoes/0210-update-nested",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

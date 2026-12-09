@@ -600,7 +600,24 @@ let bia = Author::create_nested(form("bia@exemplo.com", vec![draft("  Go "), dra
 - Devolve o autor; os posts são lidos por `bia.posts()`.
 - A chave é um campo `Id` do Record de fora no changeset de dentro: o valor com que ele chega (`AuthorId::new(0)` no teste) é sobrescrito.
 - Só compila quando todo campo `nested` declara a `foreign_key`: um campo de dentro nunca fica para trás em silêncio.
-- Atualizar e apagar os de dentro, e gravar mais de um nível, ainda não existem.
+- Gravar mais de um nível ainda não existe.
+
+Para editar, `record.update_nested(changeset, &db)` altera o de fora e **troca** os de dentro dele pelos do changeset, na mesma transação ([ADR 0210](decisoes/0210-update-nested.md)). O exemplo é o teste `update_nested_replaces_only_the_inner_rows_of_the_record`:
+
+```rust
+// crates/rors/tests/records.rs
+bia.update_nested(form("Bia Lima", "bia@exemplo.com", vec![draft(" SQL "), draft("Zig")], Some(draft("Novo"))), &db)
+    .await
+    .unwrap();
+let posts = bia.posts().order(posts::id.asc()).all(&db).await.unwrap();
+assert_eq!(titles(posts), ["SQL", "Zig", "Novo"], "preparados, na ordem dos campos");
+assert_eq!(titles(caio.posts().all(&db).await.unwrap()), ["Go"], "só as linhas de `bia`");
+```
+
+- Apaga só as linhas de dentro do próprio registro, pela chave, nunca por `id`s vindos do formulário; depois inclui as novas. Cada tabela é apagada uma vez, antes das inclusões: `posts` e `pinned`, na mesma tabela, não se apagam.
+- Um campo vazio apaga os de dentro dele; num Record com `soft_delete`, as antigas são marcadas.
+- Os de dentro ganham `id`s novos: se outra tabela aponta para eles, a gravação é desfeita com `RORS-DB-014` (`409`).
+- Em qualquer erro (`422` com o campo, `404` se o de fora sumiu), nada é gravado e `self` não muda.
 
 Sem a `foreign_key`, a gravação continua explícita: o de fora primeiro, depois os de dentro com a chave dele, na mesma transação. O exemplo é o teste `nested_changesets_are_prepared_and_validated_with_the_outer_one`:
 
@@ -620,10 +637,10 @@ O `validate` não chama o `prepare`: valide o que chega antes da normalização,
 
 ### Ainda planejado
 
-O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)), o `belongs_to_poly`, o join tipado do query builder (§4.4, [ADR 0155](decisoes/0155-join-tipado.md)) e a escrita aninhada (acima), também num passo só com o `create_nested` ([ADR 0162](decisoes/0162-gravacao-aninhada.md)), já existem. Estão previstos:
+O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)), o `belongs_to_poly`, o join tipado do query builder (§4.4, [ADR 0155](decisoes/0155-join-tipado.md)) e a escrita aninhada (acima), também num passo só com o `create_nested` ([ADR 0162](decisoes/0162-gravacao-aninhada.md)) e o `update_nested` ([ADR 0210](decisoes/0210-update-nested.md)), já existem. Estão previstos:
 
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`update_all([products::reviews_count.increment(1)], ..)`, que já existe: §4.4) ou uma view materializada;
-- **Atualizar e apagar os changesets de dentro** na gravação aninhada (o `_destroy` do Rails).
+- **Casar os changesets de dentro por `id`** na gravação aninhada (o `_destroy` do Rails), se a troca do `update_nested` não bastar.
 
 ## 4.8 Navegação (explícita e visível)
 

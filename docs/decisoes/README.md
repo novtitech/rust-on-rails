@@ -212,4 +212,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0207](0207-sticky-reads.md) | *Sticky reads*: leituras no primário depois de uma escrita | Proposta |
 | [0208](0208-escopos-por-recurso.md) | Tokens de API restritos a recursos | Proposta |
 | [0209](0209-confirmacao-de-email.md) | Confirmação de e-mail com `rors generate email-confirmation` | Proposta |
+| [0210](0210-update-nested.md) | `update_nested`: alterar o de fora e trocar os changesets de dentro | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
