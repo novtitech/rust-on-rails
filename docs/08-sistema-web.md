@@ -134,6 +134,8 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 | `Load<Product>` | Record carregado pelo path, já com o escopo da policy aplicado |
 | `Locale`, `Headers`, `Cookies`, `ClientIp`, `IdempotencyKey` | Contexto da requisição |
 
+> **Estado:** dos extratores de contexto, existem o `Locale` ([ADR 0026](decisoes/0026-i18n-fluent.md)) e o `ClientIp` ([ADR 0169](decisoes/0169-client-ip.md)): o IP da conexão ou, só quando ela vem de um proxy de `security.rate_limit.trusted_proxies`, o primeiro endereço não confiável do `X-Forwarded-For`, lido da direita para a esquerda (a mesma regra do limite de requisições); sem o IP da conexão, `500`, e `Option<ClientIp>` dá `None`. `Headers`, `Cookies` e `IdempotencyKey` são planejados.
+
 ### Respostas disponíveis
 
 | Tipo | Uso |

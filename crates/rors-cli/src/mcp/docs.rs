@@ -212,6 +212,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0166-if-match",
     "decisoes/0167-idempotency-key",
     "decisoes/0168-campos-esparsos",
+    "decisoes/0169-client-ip",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -171,4 +171,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0166](0166-if-match.md) | `If-Match` com `412` e `428`: `IfMatch` e `ETag::of_json` para a concorrência otimista | Proposta |
 | [0167](0167-idempotency-key.md) | `Idempotency-Key` em `POST` e `PATCH`: a repetição recebe a resposta guardada (`web.idempotency`) | Proposta |
 | [0168](0168-campos-esparsos.md) | Campos esparsos com `?fields=`: o extrator `Fields` e a resposta `Sparse<T>` | Proposta |
+| [0169](0169-client-ip.md) | Extrator `ClientIp`: o IP da conexão, e o `X-Forwarded-For` só atrás de proxy declarado | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
