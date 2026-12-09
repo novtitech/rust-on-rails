@@ -341,3 +341,43 @@ async fn each_recorded_query_links_to_its_plan_without_running_it() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
 }
+
+/// O trace de uma requisição (ADR 0204): ela, as consultas e as linhas de log, pelo `request_id`.
+#[tokio::test]
+async fn each_request_links_to_its_trace_by_request_id() {
+    let app = TestApp::new(hello::app());
+    let res = app.get("/products/1").await.assert_status(StatusCode::OK);
+    let id = res.header("x-request-id").expect("x-request-id").to_owned();
+    app.get("/products/2").await.assert_status(StatusCode::OK);
+
+    let page = panel(&app, "/_rors", Some(LOOPBACK), None).await.assert_status(StatusCode::OK).text();
+    assert!(page.contains(&format!("href=\"/_rors/trace?request_id={id}\"")), "{page}");
+
+    let json: Value = panel(&app, &format!("/_rors/api/trace?request_id={id}"), Some(LOOPBACK), None)
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(json["request_id"], id.as_str());
+    let requests = json["requests"].as_array().expect("lista");
+    assert_eq!(requests.len(), 1, "só a requisição do id: {json}");
+    assert_eq!(requests[0]["path"], "/products/1");
+    assert!(json["logs"].is_array(), "{json}");
+
+    let html = panel(&app, &format!("/_rors/trace?request_id={id}"), Some(LOOPBACK), None).await;
+    assert_eq!(html.header("cache-control"), Some("no-store"));
+    let html = html.assert_status(StatusCode::OK).text();
+    assert!(html.contains("/products/1") && !html.contains("/products/2"), "{html}");
+
+    // Um id que nada tem é 404; um fora do formato é 400; fora do loopback, o painel não existe.
+    let gone = panel(&app, "/_rors/api/trace?request_id=nao-existe", Some(LOOPBACK), None).await;
+    gone.assert_status(StatusCode::NOT_FOUND);
+    for bad in [
+        "/_rors/trace",
+        "/_rors/trace?request_id=%3Cscript%3E",
+        &format!("/_rors/trace?request_id={}", "a".repeat(129)),
+    ] {
+        panel(&app, bad, Some(LOOPBACK), None).await.assert_status(StatusCode::BAD_REQUEST);
+    }
+    let remote = panel(&app, &format!("/_rors/trace?request_id={id}"), Some("10.0.0.7:50000"), None).await;
+    remote.assert_status(StatusCode::NOT_FOUND);
+}

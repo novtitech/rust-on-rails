@@ -167,10 +167,14 @@ pub(crate) enum View {
     Plan,
     /// O mesmo plano em JSON, para agentes (ADR 0172).
     ApiPlan,
+    /// Uma requisição com as consultas e as linhas de log dela (`?request_id=`, ADR 0204).
+    Trace,
+    /// O mesmo trace em JSON.
+    ApiTrace,
 }
 
 impl View {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Page,
         Self::Requests,
         Self::Routes,
@@ -182,6 +186,8 @@ impl View {
         Self::Logs,
         Self::Plan,
         Self::ApiPlan,
+        Self::Trace,
+        Self::ApiTrace,
     ];
 
     pub(crate) fn path(self, base: &str) -> String {
@@ -197,6 +203,8 @@ impl View {
             Self::Logs => format!("{base}/api/logs"),
             Self::Plan => format!("{base}/plan"),
             Self::ApiPlan => format!("{base}/api/plan"),
+            Self::Trace => format!("{base}/trace"),
+            Self::ApiTrace => format!("{base}/api/trace"),
         }
     }
 }
@@ -409,6 +417,70 @@ impl Panel {
         out
     }
 
+    fn trace_page(&self, nonce: Option<&str>, trace: &Trace) -> String {
+        let mut out = self.head(nonce, "Trace da requisição");
+        let _ = write!(
+            out,
+            "<section><h2>Requisição <code>{id}</code></h2><p class=\"hint\">A requisição, as consultas e as linhas de \
+             log dela, na ordem em que aconteceram. JSON: <a href=\"{api}\"><code>{api}</code></a> \
+             <a href=\"{back}#requisicoes\">Voltar</a></p>",
+            id = escape(&trace.request_id),
+            api = escape(&format!("{}?request_id={}", View::ApiTrace.path(&self.base), trace.request_id)),
+            back = escape(&View::Page.path(&self.base)),
+        );
+        if trace.requests.is_empty() {
+            out.push_str(
+                "<p class=\"empty\">A requisição já saiu da lista do painel; só as linhas de log ficaram.</p>",
+            );
+        } else {
+            out.push_str(
+                "<table><thead><tr><th>Hora (UTC)</th><th>Método</th><th>Caminho</th><th>Rota</th>\
+                 <th>Status</th><th>Duração</th><th>Consultas</th></tr></thead><tbody>",
+            );
+            for r in &trace.requests {
+                let _ = write!(
+                    out,
+                    "<tr><td>{at}</td><td>{method}</td><td><code>{path}</code></td><td><code>{route}</code></td>\
+                     <td class=\"s{class}\">{status}</td><td>{ms:.1} ms</td><td>{queries}</td></tr>",
+                    at = clock(r.at_ms),
+                    method = r.method,
+                    path = escape(&r.path),
+                    route = escape(r.route.as_deref().unwrap_or("—")),
+                    class = r.status / 100,
+                    status = r.status,
+                    ms = r.duration_ms,
+                    queries = queries_cell(&r.queries, &View::Plan.path(&self.base), r.id),
+                );
+            }
+            out.push_str("</tbody></table>");
+        }
+        out.push_str("<h3>Logs</h3>");
+        if trace.logs.is_empty() {
+            out.push_str("<p class=\"empty\">Nenhuma linha de log desta requisição entre as guardadas.</p>");
+        } else {
+            out.push_str(
+                "<table><thead><tr><th>Hora (UTC)</th><th>Nível</th><th>Alvo</th><th>Mensagem</th><th>Campos</th></tr></thead><tbody>",
+            );
+            for line in &trace.logs {
+                let fields: Vec<String> =
+                    line.fields.iter().map(|(k, v)| format!("{}={}", escape(k), escape(v))).collect();
+                let _ = write!(
+                    out,
+                    "<tr><td>{at}</td><td class=\"l{level}\">{level}</td><td><code>{target}</code></td><td>{message}</td>\
+                     <td><code>{fields}</code></td></tr>",
+                    at = clock(line.at_ms),
+                    level = line.level,
+                    target = escape(&line.target),
+                    message = escape(&line.message),
+                    fields = fields.join(" "),
+                );
+            }
+            out.push_str("</tbody></table>");
+        }
+        out.push_str("</section></main></body></html>");
+        out
+    }
+
     /// Responde a um caminho do painel: `404` fora do acesso permitido ou para métodos que não
     /// são `GET`/`HEAD` (não revela que o painel existe).
     pub(crate) async fn respond(self: Arc<Self>, view: View, req: Request) -> Response {
@@ -495,6 +567,24 @@ impl Panel {
                     },
                     None => AppError::bad_request("Use `?request=<id>&query=<n>`, como nos links do painel.")
                         .into_response(),
+                }
+            }
+            View::Trace | View::ApiTrace => {
+                let Some(id) = trace_query(&req) else {
+                    return AppError::bad_request(
+                        "Use `?request_id=<id>`, com o id do cabeçalho `x-request-id` (até 128 letras, dígitos, `.`, `_`, `:` ou `-`).",
+                    )
+                    .into_response();
+                };
+                let trace = Trace::of(&id, self.recorder.snapshot(), crate::log_capture::snapshot());
+                match trace {
+                    None => AppError::not_found("Nada com este `request_id`: a requisição já saiu do painel.")
+                        .into_response(),
+                    Some(trace) if view == View::ApiTrace => axum::Json(trace).into_response(),
+                    Some(trace) => {
+                        let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
+                        Html(self.trace_page(nonce.as_deref(), &trace)).into_response()
+                    }
                 }
             }
             View::MailHtml => match self.requested(&MailQuery::parse(&req)).await {
@@ -681,7 +771,7 @@ impl Panel {
                 let _ = write!(
                     out,
                     "<tr><td>{at}</td><td>{method}</td><td><code>{path}</code></td><td><code>{route}</code></td>\
-                     <td class=\"s{class}\">{status}</td><td>{ms:.1} ms</td><td>{queries}</td><td><code>{rid}</code></td></tr>",
+                     <td class=\"s{class}\">{status}</td><td>{ms:.1} ms</td><td>{queries}</td><td>{rid}</td></tr>",
                     at = clock(r.at_ms),
                     method = r.method,
                     path = escape(&r.path),
@@ -690,7 +780,7 @@ impl Panel {
                     status = r.status,
                     ms = r.duration_ms,
                     queries = queries_cell(&r.queries, &View::Plan.path(&self.base), r.id),
-                    rid = escape(r.request_id.as_deref().unwrap_or("—")),
+                    rid = request_id_cell(r.request_id.as_deref(), &View::Trace.path(&self.base)),
                 );
             }
             out.push_str("</tbody></table>");
@@ -869,6 +959,55 @@ fn queries_cell(q: &QuerySummary, plan: &str, request: u64) -> String {
     out
 }
 
+/// Uma requisição com o que ela fez (ADR 0204): as entradas do painel com o `request_id` e as
+/// linhas de log dele, da mais antiga à mais nova.
+#[derive(Debug, Serialize)]
+struct Trace {
+    request_id: String,
+    /// Normalmente uma; mais de uma se o cliente repetiu o mesmo `x-request-id`.
+    requests: Vec<Entry>,
+    logs: Vec<crate::log_capture::LogLine>,
+}
+
+impl Trace {
+    /// `None` se nada tem o `request_id` (a requisição e os logs já saíram da janela).
+    fn of(id: &str, entries: Vec<Entry>, logs: Vec<crate::log_capture::LogLine>) -> Option<Self> {
+        // As duas listas vêm da mais nova à mais antiga; o trace lê-se na ordem dos fatos.
+        let mut requests: Vec<Entry> = entries.into_iter().filter(|e| e.request_id.as_deref() == Some(id)).collect();
+        requests.reverse();
+        let mut logs: Vec<_> = logs.into_iter().filter(|l| l.request_id.as_deref() == Some(id)).collect();
+        logs.reverse();
+        (!requests.is_empty() || !logs.is_empty()).then(|| Self { request_id: id.to_owned(), requests, logs })
+    }
+}
+
+/// Um `request_id` que pode ir num link sem escapar: até 128 letras, dígitos, `.`, `_`, `:` ou
+/// `-`. Os gerados pelo framework passam; um id do cliente fora disso fica sem link.
+fn linkable_request_id(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b".:_-".contains(&b))
+}
+
+/// `?request_id=<id>` da página do trace.
+fn trace_query(req: &Request) -> Option<String> {
+    req.uri()
+        .query()?
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("request_id="))
+        .filter(|id| linkable_request_id(id))
+        .map(str::to_owned)
+}
+
+/// Célula do `request_id`: link para o trace quando o id é seguro para a URL.
+fn request_id_cell(id: Option<&str>, trace: &str) -> String {
+    match id {
+        Some(id) if linkable_request_id(id) => {
+            format!("<a href=\"{}?request_id={id}\"><code>{id}</code></a>", escape(trace), id = escape(id))
+        }
+        Some(id) => format!("<code>{}</code>", escape(id)),
+        None => "<code>—</code>".to_owned(),
+    }
+}
+
 /// `?request=<id>&query=<n>` da página do plano.
 fn plan_query(req: &Request) -> Option<(u64, usize)> {
     let (mut request, mut query) = (None, None);
@@ -953,6 +1092,53 @@ mod tests {
         assert_eq!(truncate("/abc", 10), "/abc");
         let cut = truncate("/ação", 3);
         assert_eq!(cut, "/a…");
+    }
+
+    fn log(id: Option<&str>, message: &str) -> crate::log_capture::LogLine {
+        crate::log_capture::LogLine {
+            at_ms: 0,
+            level: "INFO",
+            target: "app".into(),
+            message: message.into(),
+            fields: std::collections::BTreeMap::new(),
+            request_id: id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_trace_gathers_the_request_and_its_logs_in_order() {
+        let with_id = |path: &str, id: &str| Entry { request_id: Some(id.into()), ..entry(path) };
+        // Como o painel guarda: da mais nova à mais antiga.
+        let entries = vec![with_id("/b", "req-b"), with_id("/a", "req-a")];
+        let logs = vec![
+            log(Some("req-a"), "fim"),
+            log(Some("req-b"), "outra"),
+            log(None, "fora"),
+            log(Some("req-a"), "início"),
+        ];
+        let trace = Trace::of("req-a", entries.clone(), logs.clone()).unwrap();
+        assert_eq!(trace.requests.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["/a"]);
+        assert_eq!(trace.logs.iter().map(|l| l.message.as_str()).collect::<Vec<_>>(), ["início", "fim"]);
+        // A requisição saiu da lista, os logs não: o trace mostra o que sobrou.
+        let only_logs = Trace::of("req-a", Vec::new(), logs.clone()).unwrap();
+        assert!(only_logs.requests.is_empty() && only_logs.logs.len() == 2);
+        assert!(Trace::of("req-z", entries, logs).is_none());
+    }
+
+    #[test]
+    fn only_url_safe_request_ids_get_a_link() {
+        for good in ["req-42", "0b3f6a52-7a1e-4c55-9f5e-3f8a1d2b9c10", "a.b:c_d"] {
+            assert!(linkable_request_id(good), "{good}");
+        }
+        for bad in ["", "<script>", "a b", "a&b=c", "a\"b", &"x".repeat(129)] {
+            assert!(!linkable_request_id(bad), "{bad}");
+        }
+        assert_eq!(
+            request_id_cell(Some("req-42"), "/_rors/trace"),
+            "<a href=\"/_rors/trace?request_id=req-42\"><code>req-42</code></a>"
+        );
+        assert_eq!(request_id_cell(Some("<b>"), "/_rors/trace"), "<code>&lt;b&gt;</code>", "sem link, escapado");
+        assert_eq!(request_id_cell(None, "/_rors/trace"), "<code>—</code>");
     }
 
     #[test]
