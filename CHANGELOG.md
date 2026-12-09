@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy k8s --external-secrets <ClusterSecretStore>`: `ExternalSecret`s em `deploy/k8s/secrets/`, aplicados antes da migração, que criam o Secret `<app>-env` da chave remota `<app>/env` e, com `--keda`, o `<app>-keda` (ADR 0229).
 - `rors deploy k8s --host <domínio> --gateway <[namespace/]nome>`: um `HTTPRoute` do Gateway API ligado ao Gateway da plataforma, que cuida do TLS, no lugar do `Ingress` (ADR 0228).
 - `rors deploy k8s --image registro/app@sha256:<digest>`: a imagem presa ao conteúdo exato, gravada como `digest:` na `kustomization.yaml`; o digest é conferido (só `sha256` com 64 hex) e `latest` continua recusado sem ele (ADR 0227).
 - `rors g monitoring --grafana` grava também `deploy/monitoring/grafana/kustomization.yaml`: um `ConfigMap` por dashboard, gerado dos próprios JSON, com o rótulo `grafana_dashboard: "1"` do sidecar do Grafana e nomes estáveis; o `slo.json` entra quando existe, e o `--slo` depois do `--grafana` avisa o que acrescentar (ADR 0226).
