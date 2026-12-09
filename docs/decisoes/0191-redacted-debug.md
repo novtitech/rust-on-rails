@@ -33,3 +33,4 @@ A docs/10 prevê que campos sensíveis e tipos marcados com `#[sensitive]` saiam
 
 - **Positivas:** uma linha troca o `Debug` que vaza por um que filtra, e os campos com nome de segredo já saem filtrados.
 - **Negativas:** um campo inofensivo com nome parecido sai como `[FILTERED]` até receber `#[sensitive(false)]`.
+- **Templates:** o `rors generate auth` e o `rors generate api-tokens` trocam os `Debug` escritos à mão pelo derive. O `CreatedApiToken` marca `api_token` com `#[sensitive(false)]`, porque o `Debug` do `ApiToken` já esconde o hash.
