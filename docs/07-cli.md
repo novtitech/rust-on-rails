@@ -420,7 +420,7 @@ app = "ecommerce-staging"
 
 ```bash
 rors routes -g products                  # filtra rotas
-rors contracts [--check]                 # contracts.ts, routes.ts e, com `.i18n(..)`, i18n.ts em web/src/generated (ADRs 0016 e 0047)
+rors contracts [--check] [--allow-breaking]  # contracts.ts, routes.ts e, com `.i18n(..)`, i18n.ts em web/src/generated (ADRs 0016 e 0047); recusa quebra de compatibilidade no openapi.json sem --allow-breaking (ADR 0181)
 rors explain action products.create      # rota, acesso e pilha de middleware efetiva (M3.4; o código expandido é planejado)
 rors explain model Product               # colunas, associações, schema e SQL das operações (M3.4)
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
