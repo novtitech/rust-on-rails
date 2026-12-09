@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Métricas do runtime e do processo no `/metrics` ([ADR 0165](docs/decisoes/0165-metricas-de-runtime.md)): `rors_runtime_workers`, `rors_runtime_alive_tasks`, `rors_runtime_global_queue_depth` e, no Linux, `process_resident_memory_bytes` e `process_cpu_seconds_total`.
 - `[[web.deprecations]]` ([ADR 0164](docs/decisoes/0164-deprecation-e-sunset.md)): prefixos depreciados, como uma versão antiga da API, com `Deprecation` (RFC 9745), `Sunset` (RFC 8594) e `Link` com `rel="deprecation"` em toda resposta do prefixo, e `deprecated: true` nas operações do OpenAPI.
 - `ETag` automático ([ADR 0163](docs/decisoes/0163-etag.md)): respostas `200` de `GET` com corpo de até 1 MiB recebem um `ETag` forte, e o `If-None-Match` com a mesma etiqueta recebe `304` sem corpo. Chave `web.etag` (padrão `true`). O teto de alocações do `rors-bench-allocs` passa de 32 para 35.
 - `Record::create_nested` e `#[changeset(nested(foreign_key = ..))]` ([ADR 0162](docs/decisoes/0162-gravacao-aninhada.md)): o changeset de fora e os de dentro gravados numa transação, com a chave preenchida e os erros sob o campo.

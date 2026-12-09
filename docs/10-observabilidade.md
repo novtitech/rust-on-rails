@@ -122,7 +122,11 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > rors_jobs_duration_seconds_count{queue="audit",job="RecordAudit"} 2
 > ```
 >
-> As demais métricas da tabela (espera por conexão, runtime, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
+> **Estado ([ADR 0165](decisoes/0165-metricas-de-runtime.md)):** o `/metrics` também publica o runtime Tokio e o processo, calculados na leitura:
+> - `rors_runtime_workers`, `rors_runtime_alive_tasks` e `rors_runtime_global_queue_depth` (gauges da API estável do Tokio; a fila global crescendo é o runtime saturado);
+> - no Linux, `process_resident_memory_bytes` (do `VmRSS`) e `process_cpu_seconds_total` (de `utime + stime`), com os nomes padrão dos clientes Prometheus. Nos demais sistemas, essas duas séries são omitidas.
+>
+> As demais métricas da tabela (espera por conexão, latência do scheduler, memória por alocador, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
