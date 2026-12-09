@@ -344,21 +344,24 @@ pub fn groups(app: &str, slos: &[Slo]) -> String {
     let mut out = String::from("groups:\n");
     for slo in slos {
         let name = &slo.name;
+        // As regras somam as séries e perdem o `job`: ele volta como rótulo fixo, para que dois
+        // apps no mesmo Prometheus com SLOs de mesmo nome não se misturem.
+        let sel = format!("job=\"{app}\",slo=\"{name}\"");
         let _ = write!(out, "  - name: {app}.slo.{name}\n    rules:\n"); // escrever numa String não falha
         let mut windows: Vec<String> = WINDOWS.iter().map(|w| (*w).to_owned()).collect();
         windows.push(format!("{}d", slo.days));
         for window in &windows {
             let _ = write!(
                 out,
-                "      - record: slo:sli_error:ratio_rate{window}\n        labels:\n          slo: {name}\n        expr: |\n{}",
+                "      - record: slo:sli_error:ratio_rate{window}\n        labels:\n          job: {app}\n          slo: {name}\n        expr: |\n{}",
                 indent(&slo.error_ratio(app, window), 10)
             );
         }
         let _ = write!(
             out,
             "      # Fração do error budget que resta na janela de {days} dias (negativa: estourou).\n      \
-             - record: slo:error_budget:remaining\n        labels:\n          slo: {name}\n        expr: |\n          \
-             1 - slo:sli_error:ratio_rate{days}d{{slo=\"{name}\"}} / {budget}\n",
+             - record: slo:error_budget:remaining\n        labels:\n          job: {app}\n          slo: {name}\n        expr: |\n          \
+             1 - slo:sli_error:ratio_rate{days}d{{{sel}}} / {budget}\n",
             days = slo.days,
             budget = num(slo.budget()),
         );
@@ -370,8 +373,8 @@ pub fn groups(app: &str, slos: &[Slo]) -> String {
                 .map(|(long, short, factor, _)| {
                     let limit = num(factor * slo.budget());
                     format!(
-                        "(\n  slo:sli_error:ratio_rate{long}{{slo=\"{name}\"}} > {limit}\n  and\n  \
-                         slo:sli_error:ratio_rate{short}{{slo=\"{name}\"}} > {limit}\n)"
+                        "(\n  slo:sli_error:ratio_rate{long}{{{sel}}} > {limit}\n  and\n  \
+                         slo:sli_error:ratio_rate{short}{{{sel}}} > {limit}\n)"
                     )
                 })
                 .collect();
@@ -443,8 +446,14 @@ latency = { threshold = "250ms", objective = 99.0 }
         assert_eq!(factors, ["14.4", "6", "3", "1"]);
         let rules = groups("loja", &slos);
         // 14,4 × 0,001 e 6 × 0,001 no alerta rápido.
-        assert!(rules.contains("slo:sli_error:ratio_rate1h{slo=\"checkout-disponibilidade\"} > 0.0144\n"), "{rules}");
-        assert!(rules.contains("slo:sli_error:ratio_rate30m{slo=\"checkout-disponibilidade\"} > 0.006\n"), "{rules}");
+        assert!(
+            rules.contains("slo:sli_error:ratio_rate1h{job=\"loja\",slo=\"checkout-disponibilidade\"} > 0.0144\n"),
+            "{rules}"
+        );
+        assert!(
+            rules.contains("slo:sli_error:ratio_rate30m{job=\"loja\",slo=\"checkout-disponibilidade\"} > 0.006\n"),
+            "{rules}"
+        );
         // Numa janela de 7 dias, os pares lentos não chegariam a fator 1.
         let week = parse("[[slo]]\nname = \"a\"\nobjective = 99.9\nwindow = \"7d\"\n").unwrap();
         let tiers: Vec<&str> = week[0].tiers().iter().map(|t| t.0).collect();
@@ -468,7 +477,10 @@ latency = { threshold = "250ms", objective = 99.0 }
             "{rules}"
         );
         assert!(rules.contains("- record: slo:sli_error:ratio_rate30d\n"), "{rules}");
-        assert!(rules.contains("1 - slo:sli_error:ratio_rate30d{slo=\"catalogo-latencia\"} / 0.01\n"), "{rules}");
+        assert!(
+            rules.contains("1 - slo:sli_error:ratio_rate30d{job=\"loja\",slo=\"catalogo-latencia\"} / 0.01\n"),
+            "{rules}"
+        );
         assert_eq!(rules.matches("- alert: RorsSloBurnRateFast\n").count(), 2);
         assert_eq!(rules.matches("- alert: RorsSloBurnRateSlow\n").count(), 2);
         assert!(!rules.lines().any(|l| l.ends_with(' ') || l.contains('\t')), "{rules}");
@@ -527,5 +539,25 @@ latency = { threshold = "250ms", objective = 99.0 }
             std::os::unix::fs::symlink(&outside, dir.path().join(SLO_TOML)).unwrap();
             assert!(load(dir.path()).unwrap_err().to_string().contains("link simbólico"));
         }
+    }
+
+    #[test]
+    fn every_slo_series_carries_the_job_of_the_app() {
+        // Regressão: as regras somam as séries e perdiam o `job`, e SLOs de mesmo nome em dois
+        // apps do mesmo Prometheus se misturavam.
+        let rules = groups("loja", &parse(EXAMPLE).unwrap());
+        let records = rules.matches("      - record: ").count();
+        assert_eq!(records, 18);
+        assert_eq!(rules.matches("        labels:\n          job: loja\n          slo: ").count(), records, "{rules}");
+        let mut uses = 0;
+        for (i, _) in rules.match_indices("slo:sli_error:ratio_rate") {
+            let rest = &rules[i..];
+            let line = rest.lines().next().unwrap();
+            if line.contains('{') {
+                assert!(line.contains("{job=\"loja\",slo=\""), "{line}");
+                uses += 1;
+            }
+        }
+        assert_eq!(uses, 2 + 2 * 8, "o budget restante e os dois lados dos quatro pares, nos dois SLOs");
     }
 }

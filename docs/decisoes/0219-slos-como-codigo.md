@@ -33,7 +33,7 @@ As regras do ADR 0217 alertam por limites fixos (mais de 5% de `5xx`, p99 acima 
    - O arquivo é conferido inteiro e recusado na primeira falha, com uma mensagem que diz como corrigir. As conferências cobrem: campos desconhecidos, nome em minúsculas e `-` sem repetir, objetivo entre 0 e 100 sem incluir 100, rotas com caracteres seguros (a rota entra numa consulta PromQL), método conhecido, até 50 SLOs e 50 rotas por SLO, arquivo de até 256 KiB e sem link simbólico.
    - `match.slice`, `match.kind` e `match.action` são recusados com uma mensagem que diz que são planejados.
 2. **`rors generate monitoring --slo`** cria, sem sobrescrever, `deploy/monitoring/prometheus/slo-rules.yml` e `deploy/monitoring/kubernetes/slo-prometheus-rule.yaml` (`<app>-slo`), com as mesmas regras. Pode vir com `--prometheus` e `--grafana`.
-3. **Regras por SLO**, num grupo próprio:
+3. **Regras por SLO**, num grupo próprio, com os rótulos fixos `job` (o do app) e `slo`. As somas perdem o `job` do alvo, e sem ele SLOs de mesmo nome em dois apps do mesmo Prometheus se misturariam:
    - `slo:sli_error:ratio_rate<janela>{slo="<nome>"}`, a fração de requisições ruins em 5m, 30m, 1h, 2h, 6h, 1d, 3d e na janela do SLO;
    - `slo:error_budget:remaining{slo="<nome>"}`, a fração do error budget que resta na janela (negativa quando estourou).
 4. **Alertas de burn rate em múltiplas janelas** (SRE Workbook, cap. 5). O fator de cada par é `fração do budget × janela do SLO / janela longa`, e o alerta dispara quando as duas janelas do par passam de `fator × budget`:
