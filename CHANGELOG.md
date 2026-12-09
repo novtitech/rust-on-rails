@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors::PageLinks` ([ADR 0178](docs/decisoes/0178-link-da-paginacao.md)): a página por cursor leva `Link: <…&cursor=…>; rel="next"`, com a query preservada; o `rors g api` já o usa.
 - Resposta `rors::Download` ([ADR 0177](docs/decisoes/0177-resposta-download.md)): arquivo com `Content-Disposition: attachment`, nome limpo (`filename` e `filename*`) e `Cache-Control: no-store`.
 - `security.rate_limit.forwarded_header = "forwarded"` ([ADR 0176](docs/decisoes/0176-cabecalho-forwarded.md)): atrás de proxies confiáveis, o limite de requisições e o `ClientIp` leem o `for=` do `Forwarded` (RFC 7239) no lugar do `X-Forwarded-For`.
 - O documento OpenAPI mostra o cabeçalho `Idempotency-Key` nas operações cuja action recebe `IdempotencyKey` ou `Option<IdempotencyKey>` ([ADR 0175](docs/decisoes/0175-idempotency-key-no-openapi.md)).

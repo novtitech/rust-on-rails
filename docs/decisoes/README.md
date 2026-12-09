@@ -180,4 +180,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0175](0175-idempotency-key-no-openapi.md) | `Idempotency-Key` no documento OpenAPI | Proposta |
 | [0176](0176-cabecalho-forwarded.md) | Cabeçalho `Forwarded` (RFC 7239) atrás de proxies confiáveis | Proposta |
 | [0177](0177-resposta-download.md) | Resposta `Download` | Proposta |
+| [0178](0178-link-da-paginacao.md) | Cabeçalho `Link` na paginação por cursor | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
