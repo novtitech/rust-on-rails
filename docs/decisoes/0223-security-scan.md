@@ -27,7 +27,7 @@ A docs/09 §9.10 planeja o `rors security scan` como a varredura contínua do pr
 3. **Sem `deny.toml`, sem licenças:** o padrão do `cargo deny` recusaria toda licença. O projeto que quer conferir licenças escreve o próprio `deny.toml`.
 4. **`--offline`:** o `cargo deny` usa o banco local do RustSec (`--offline`) e o `cargo audit` também (`--no-fetch --stale`). O `npm audit`, que precisa de rede, sai como `skipped` com o motivo. O que foi pulado aparece no relatório.
 5. **Saída:** as etapas no formato do `rors verify` (`▸ nome ✔/✗/⚠`). `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps` (`name`, `status`, `seconds`, `reason` e `output`). O código de saída é `1` com alguma etapa `failed`.
-6. **Fora deste incremento:** o baseline DAST (OWASP ZAP), o `pnpm audit` (chegou no [ADR 0241](0241-pnpm-audit-no-security-scan.md)) e a ferramenta MCP.
+6. **Fora deste incremento:** o baseline DAST (OWASP ZAP), o `pnpm audit` (chegou no [ADR 0241](0241-pnpm-audit-no-security-scan.md)) e a ferramenta MCP (chegou no [ADR 0242](0242-security-scan-no-mcp.md)).
 
 ## Alternativas consideradas
 

@@ -285,6 +285,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0239-plataforma-no-deploy-onprem",
     "decisoes/0240-espera-por-conexao-do-pool",
     "decisoes/0241-pnpm-audit-no-security-scan",
+    "decisoes/0242-security-scan-no-mcp",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -884,7 +884,7 @@ $ rors security scan --offline
 ✔ varredura de segurança limpa
 ```
 
-O `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps`, como o `rors verify`. O baseline DAST é planejado.
+O `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps`, como o `rors verify`. Pelo MCP, é a ferramenta `security_scan`, com `offline` e `no_authz` ([ADR 0242](decisoes/0242-security-scan-no-mcp.md)). O baseline DAST é planejado.
 
 ### `rors check authz`
 
