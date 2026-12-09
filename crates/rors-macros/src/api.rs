@@ -46,6 +46,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
         }
     }
     let (status, response) = response(&func.sig.output);
+    let links = returns_page_links(&func.sig.output);
     let summary = match crate::contract::doc_text(&func.attrs).as_deref().and_then(first_line) {
         Some(text) => quote! { ::core::option::Option::Some(#text) },
         None => quote! { ::core::option::Option::None },
@@ -69,6 +70,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             fields: #fields,
             sort: #sort,
             idempotency_key: #idempotency_key,
+            links: #links,
         }
     }
 }
@@ -83,20 +85,32 @@ fn response(output: &ReturnType) -> (&'static str, Option<&Type>) {
     };
     match ty {
         Type::Tuple(tuple) => {
-            let json = tuple.elems.last().and_then(|t| match last(t) {
+            let elems: Vec<&Type> = tuple.elems.iter().collect();
+            let Some((body, parts)) = elems.split_last() else { return ("200", None) };
+            // Só partes da resposta antes do corpo (`(PageLinks, Json<T>)`): o status é o do
+            // corpo (ADR 0187). Um `StatusCode` na tupla deixa a action escolher: `2XX`.
+            if parts.iter().all(|t| matches!(last(t), Some(("PageLinks" | "ETag" | "Cookie", _)))) {
+                return single(body);
+            }
+            let json = match last(body) {
                 Some(("Json", inner)) => inner,
                 _ => None,
-            });
+            };
             ("2XX", json)
         }
-        _ => match last(ty) {
-            Some(("Json" | "Sparse", inner)) => ("200", inner),
-            Some(("StatusCode", _)) => ("2XX", None),
-            Some(("Created", inner)) => ("201", inner),
-            Some(("Accepted", inner)) => ("202", inner),
-            Some(("NoContent", _)) => ("204", None),
-            _ => ("200", None),
-        },
+        _ => single(ty),
+    }
+}
+
+/// O status e o corpo de um tipo de resposta que não é tupla.
+fn single(ty: &Type) -> (&'static str, Option<&Type>) {
+    match last(ty) {
+        Some(("Json" | "Sparse", inner)) => ("200", inner),
+        Some(("StatusCode", _)) => ("2XX", None),
+        Some(("Created", inner)) => ("201", inner),
+        Some(("Accepted", inner)) => ("202", inner),
+        Some(("NoContent", _)) => ("204", None),
+        _ => ("200", None),
     }
 }
 
@@ -121,6 +135,9 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         "Filter",
         "Created",
         "Accepted",
+        "PageLinks",
+        "ETag",
+        "Cookie",
         "NoContent",
         "Body",
         "Query",
@@ -135,6 +152,17 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
     .into_iter()
     .find(|n| seg.ident == n)?;
     Some((name, inner))
+}
+
+/// Se o retorno (dentro de um `Result`) é uma tupla com `PageLinks`, que põe o `Link`.
+fn returns_page_links(output: &ReturnType) -> bool {
+    let ReturnType::Type(_, ty) = output else { return false };
+    let ty = match last(ty) {
+        Some(("Result", Some(ok))) => ok,
+        _ => &**ty,
+    };
+    let Type::Tuple(tuple) = ty else { return false };
+    tuple.elems.iter().any(|t| matches!(last(t), Some(("PageLinks", _))))
 }
 
 /// `Some(|| esquema de T, se T tiver um)` ou `None`.
@@ -228,6 +256,17 @@ mod tests {
             deleted.contains("status : \"2XX\"") && deleted.contains("response : :: core :: option :: Option :: None"),
             "{deleted}"
         );
+    }
+
+    #[test]
+    fn page_links_in_the_response_document_the_link_header() {
+        let paged = shape_of("async fn f(links: PageLinks) -> Result<(rors::PageLinks, Json<CursorPage<Item>>)> {}");
+        assert!(paged.contains("links : true"), "{paged}");
+        assert!(paged.contains("status : \"200\"") && paged.contains("Probe :: < CursorPage < Item > >"), "{paged}");
+        let tagged = shape_of("async fn f() -> Result<(ETag, Cookie, Created<Item>)> {}");
+        assert!(tagged.contains("status : \"201\"") && tagged.contains("links : false"), "{tagged}");
+        let plain = shape_of("async fn f(links: PageLinks) -> Result<Json<Vec<Item>>> {}");
+        assert!(plain.contains("links : false"), "só o extrator não põe o cabeçalho: {plain}");
     }
 
     #[test]

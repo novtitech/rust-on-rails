@@ -60,8 +60,12 @@ fn note() -> Note {
 
 /// Lista as notas.
 #[action(GET "/api/v1/notes", name = "api.v1.notes.index", skip_authz = "exemplo sem dados")]
-pub async fn list_notes(Query(_q): Query<NotesQuery>, Filter(_f): Filter<NoteFilter>) -> Result<Json<Vec<Note>>> {
-    Ok(Json(vec![note()]))
+pub async fn list_notes(
+    links: PageLinks,
+    Query(_q): Query<NotesQuery>,
+    Filter(_f): Filter<NoteFilter>,
+) -> Result<(PageLinks, Json<Vec<Note>>)> {
+    Ok((links.next(None), Json(vec![note()])))
 }
 
 /// Cria uma nota.
@@ -128,6 +132,8 @@ async fn the_list_has_query_parameters_and_a_list_of_notes() {
     assert_eq!(op["parameters"][3]["required"], false);
     let page = &op["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(*page, json!({ "type": "array", "items": { "$ref": "#/components/schemas/Note" } }));
+    // `(PageLinks, Json<T>)` é `200`, não `2XX`, e documenta o `Link` (ADR 0187).
+    assert_eq!(op["responses"]["200"]["headers"]["Link"]["schema"], json!({ "type": "string" }));
     assert_eq!(
         op["responses"]["default"]["content"]["application/problem+json"]["schema"]["$ref"],
         "#/components/schemas/RorsProblem"

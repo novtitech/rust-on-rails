@@ -84,7 +84,9 @@ fn operation(label: &str, old: &Value, new: &Value, out: &mut Vec<String>) {
             .unwrap_or_default()
     };
     let (old_ok, new_ok) = (success(old), success(new));
-    if !old_ok.is_empty() && old_ok != new_ok {
+    // Trocar `2XX` por um status dele (`200`) só estreita o que o cliente já aceitava (ADR 0187).
+    let covered = new_ok.iter().all(|n| old_ok.iter().any(|o| o == n || o == "2XX"));
+    if !old_ok.is_empty() && !(covered && !new_ok.is_empty()) {
         let list = |s: &BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
         out.push(format!("{label}: o status de sucesso mudou de {} para {}", list(&old_ok), list(&new_ok)));
     }
@@ -201,7 +203,16 @@ mod tests {
             .push(json!({ "name": "q", "in": "query", "required": false }));
         new["components"]["schemas"]["Note"]["properties"]["color"] = json!({ "type": "string" });
         new["components"]["schemas"]["Note"]["required"] = json!(["id", "text", "color"]);
+        // `2XX` que passa a `201`: o cliente já aceitava qualquer `2XX` (ADR 0187).
+        new["paths"]["/api/v1/notes"]["post"]["responses"] = json!({ "201": {} });
         assert_eq!(breaking_changes(&doc(), &new), Vec::<String>::new());
+        let mut widened = doc();
+        widened["paths"]["/api/v1/notes"]["get"]["responses"] = json!({ "2XX": {} });
+        assert_eq!(
+            breaking_changes(&doc(), &widened),
+            ["`GET /api/v1/notes`: o status de sucesso mudou de 200 para 2XX"],
+            "o contrário alarga: é quebra"
+        );
     }
 
     #[test]

@@ -42,6 +42,8 @@ pub struct Shape {
     /// Se a action recebe `IdempotencyKey` (obrigatório) ou `Option<IdempotencyKey>` (ADR 0175):
     /// o cabeçalho `Idempotency-Key`.
     pub idempotency_key: Option<Requirement>,
+    /// Se a resposta leva `PageLinks` (ADR 0187): o cabeçalho `Link` da paginação.
+    pub links: bool,
 }
 
 /// Se um parâmetro é obrigatório.
@@ -68,6 +70,7 @@ impl Shape {
         fields: false,
         sort: false,
         idempotency_key: None,
+        links: false,
     };
 }
 
@@ -335,6 +338,17 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
     if let (Some(schema), Some(object)) = (shape.response.and_then(|f| f()), ok.as_object_mut()) {
         object.insert("content".to_owned(), json!({ "application/json": { "schema": schema } }));
     }
+    if let (true, Some(object)) = (shape.links, ok.as_object_mut()) {
+        object.insert(
+            "headers".to_owned(),
+            json!({
+                "Link": {
+                    "description": "Os endereços das páginas vizinhas (RFC 8288): `rel=\"next\"` na paginação por cursor; `first`, `prev`, `next` e `last` na paginação por página. Ausente quando não há vizinha.",
+                    "schema": { "type": "string" }
+                }
+            }),
+        );
+    }
     out.insert(
         "responses".to_owned(),
         json!({
@@ -496,6 +510,7 @@ mod tests {
             fields: true,
             sort: true,
             idempotency_key: Some(Requirement::Required),
+            links: true,
         };
         let doc = doc(&[Operation {
             name: "api.v1.products.update",
@@ -533,6 +548,8 @@ mod tests {
             op["responses"]["default"]["content"]["application/problem+json"]["schema"]["$ref"],
             "#/components/schemas/RorsProblem"
         );
+        assert_eq!(op["responses"]["200"]["headers"]["Link"]["schema"], json!({ "type": "string" }));
+        assert!(op["responses"]["default"].get("headers").is_none(), "o `Link` é só da resposta de sucesso");
         assert_eq!(op["security"], json!([{ "bearerAuth": [] }, {}]));
         assert_eq!(doc["components"]["securitySchemes"]["bearerAuth"]["scheme"], "bearer");
         let names: Vec<&String> = doc["components"]["schemas"].as_object().expect("schemas").keys().collect();
@@ -554,7 +571,7 @@ mod tests {
             deprecated: false,
         }]);
         let op = &doc["paths"]["/api/x/{rest}"]["delete"];
-        assert_eq!(op["responses"]["2XX"], json!({ "description": "Sucesso" }));
+        assert_eq!(op["responses"]["2XX"], json!({ "description": "Sucesso" }), "sem `PageLinks`, sem `headers`");
         assert_eq!(op["parameters"][0]["schema"], json!({ "type": "string" }), "sem `Path<T>`, texto");
         assert!(op.get("security").is_none());
         assert!(op.get("deprecated").is_none(), "fora dos prefixos depreciados, o campo não aparece");
