@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Os extratores `Current<T>` (identidade obrigatória, `401` sem ela) e `MaybeCurrent<T>` (opcional), com o trait `Authenticated` que a aplicação implementa no próprio tipo; a identidade é resolvida uma vez por requisição, e uma isenção de CSRF sobre uma action de comando com eles é recusada no boot (`RORS-SEC-001`). O `rors generate auth` implementa `Authenticated` para `User` pela sessão, e o `GET /me` gerado usa `Current<User>` ([ADR 0201](docs/decisoes/0201-current-user.md)).
 - A página de troca de senha no `rors generate auth` em projetos com o `@rors/react`: `accounts/ChangePassword` em `GET /password/edit`, só com login (sem ele, `303` para o login), com a senha atual e a nova pelo `PUT /password`, e o teste que a confere.
 - A amostragem dos eventos `debug` e `trace` em `log.debug_sample` (padrão `1`, que grava todos): só 1 de cada N eventos de cada callsite é gravado, antes do limite por callsite; `info` e acima e o alvo `rors.audit` passam todos. O `config/production.toml` gerado pelo `rors new` usa `10` ([ADR 0200](docs/decisoes/0200-amostragem-do-debug.md)).
 - Os campos esparsos aninhados: `?fields=id,author.name,tags.slug` escolhe os campos de um objeto aninhado e de cada objeto de uma lista aninhada, até 4 níveis; `author` sozinho mantém o objeto inteiro, e um nome que o aninhado não tem é `400` com o caminho e os nomes daquele nível ([ADR 0199](docs/decisoes/0199-campos-esparsos-aninhados.md)).
