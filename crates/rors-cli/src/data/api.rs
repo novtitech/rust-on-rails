@@ -488,9 +488,14 @@ fn policy_actions(names: &Names, version: &str, resource: &str, access: Access) 
         r#"
 /// Lista os `{record}` em páginas por cursor.
 #[action(GET "/api/{version}/{path}", name = "api.{version}.{table}.index")]
-pub async fn list_{table}_{version}(ctx: Ctx, Query(params): Query<ListParams>) -> Result<Json<CursorPage<{resource}>>> {{
+pub async fn list_{table}_{version}(
+    ctx: Ctx,
+    links: PageLinks,
+    Query(params): Query<ListParams>,
+) -> Result<(PageLinks, Json<CursorPage<{resource}>>)> {{
     let page = {record}::query().cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db()).await?;
-    Ok(Json(page.map({resource}::from)))
+    // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178).
+    Ok((links.next(page.next_cursor.as_deref()), Json(page.map({resource}::from))))
 }}
 
 /// Um `{record}` pelo id.
@@ -610,7 +615,9 @@ async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api(
 
     let shown: Value = app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
-    let page: Value = app.get("{base}?limit=1").await.assert_status(StatusCode::OK).json();
+    let res = app.get("{base}?limit=1").await.assert_status(StatusCode::OK);
+    assert_eq!(res.header("link"), None, "a última página não aponta para outra");
+    let page: Value = res.json();
     assert_eq!(page["items"], json!([created]));
     assert_eq!(page["next_cursor"], Value::Null, "não há uma segunda linha");
 

@@ -24,7 +24,7 @@ O gerador cria:
 - as escritas protegidas pela policy `manage_<record>` da fatia;
 - o teste `tests/api_v1_<tabela>.rs`.
 
-A lista é paginada por cursor: `?cursor=` (o `next_cursor` da página anterior) e `?limit=` (padrão 20).
+A lista é paginada por cursor: `?cursor=` (o `next_cursor` da página anterior) e `?limit=` (padrão 20). Enquanto houver página seguinte, a resposta traz o endereço dela em `Link: <…&cursor=…>; rel="next"` (o extrator `PageLinks`).
 
 ## 3. Acesso
 

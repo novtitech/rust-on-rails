@@ -1218,14 +1218,14 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "use crate::features::products::records::{Product, ProductForm, ProductId};",
         "#[derive(Debug, Serialize, Contract)]\npub struct ProductResource {\n    pub id: ProductId,\n    pub name: String,\n    pub price: i32,\n    pub born_on: Option<Date>,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}",
         "            born_on: product.born_on,\n",
-        "Ok(Json(page.map(ProductResource::from)))",
+        "Ok((links.next(page.next_cursor.as_deref()), Json(page.map(ProductResource::from))))",
         // paginação por cursor (ADR 0072): sem total nem deslocamento
         "#[derive(Debug, Deserialize, Contract)]\n#[serde(deny_unknown_fields)]\n#[contract(rename = \"ProductResourceListParams\")]\npub struct ListParams {",
         "    pub cursor: Option<String>,\n",
         "    pub limit: Option<u32>,\n",
         // o `///` de cada action vira o `summary` no OpenAPI (ADR 0075)
         "/// Lista os `Product` em páginas por cursor.\n#[action(GET",
-        "-> Result<Json<CursorPage<ProductResource>>>",
+        "-> Result<(PageLinks, Json<CursorPage<ProductResource>>)>",
         ".cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())",
         ") -> Result<Created<ProductResource>> {",
         "    let location = format!(\"/api/v1/products/{}\", product.id);\n    Ok(Created::new(ProductResource::from(product)).at(location))",

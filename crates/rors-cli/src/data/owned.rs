@@ -542,14 +542,16 @@ pub(super) fn api_actions(names: &Names, version: &str, resource: &str, refs: &[
 pub async fn list_{table}_{version}(
     ctx: Ctx,
     session: Session,
+    links: PageLinks,
     Query(params): Query<ListParams>,
-) -> Result<Json<CursorPage<{resource}>>> {{
+) -> Result<(PageLinks, Json<CursorPage<{resource}>>)> {{
     let user = current_user(&ctx, &session).await?;
     let page = {record}::query()
         .filter({table}::user_id.eq(user.id))
         .cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())
         .await?;
-    Ok(Json(page.map({resource}::from)))
+    // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178).
+    Ok((links.next(page.next_cursor.as_deref()), Json(page.map({resource}::from))))
 }}
 
 /// Um `{record}` pelo id.

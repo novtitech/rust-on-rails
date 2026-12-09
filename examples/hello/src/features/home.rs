@@ -104,3 +104,21 @@ pub async fn receipt(key: IdempotencyKey) -> Accepted<rors::serde_json::Value> {
 pub async fn download(Path(nome): Path<String>) -> Download {
     Download::new(&nome, format!("Nota: {nome}\n")).content_type("text/plain; charset=utf-8")
 }
+
+/// Query de `GET /numeros`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NumbersQuery {
+    pub cursor: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+/// Os números de 1 a 10 em páginas por cursor, com o `Link` da página seguinte (ADR 0178).
+#[action(GET "/numeros", name = "home.numbers")]
+pub async fn numbers(links: PageLinks, Query(q): Query<NumbersQuery>) -> (PageLinks, Json<rors::serde_json::Value>) {
+    let start = q.cursor.unwrap_or(0).min(10);
+    let end = start.saturating_add(q.limit.unwrap_or(4).clamp(1, 10)).min(10);
+    let items: Vec<u32> = (start + 1..=end).collect();
+    let next = (end < 10).then(|| end.to_string());
+    (links.next(next.as_deref()), Json(rors::serde_json::json!({ "items": items, "next_cursor": next })))
+}
