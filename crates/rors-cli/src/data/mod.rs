@@ -7,6 +7,7 @@ mod api;
 mod api_tokens;
 mod auth;
 mod data_migration;
+mod decision;
 mod email_confirmation;
 mod factory;
 mod fields;
@@ -31,6 +32,7 @@ pub use api::{ApiOpts, api_with_warning};
 pub use api_tokens::api_tokens;
 pub use auth::{AuthPlan, auth};
 pub use data_migration::{DataMigrationPlan, data_migration};
+pub use decision::decision;
 pub use email_confirmation::email_confirmation;
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,

@@ -244,14 +244,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job"] },
+                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job", "decision"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -1074,6 +1074,12 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             warnings = migration.warnings;
             migration.plan
         }
+        "decision" => {
+            if !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`decision` não aceita `fields` nem `slice`"));
+            }
+            data::decision(root, args.required_str("name")?, now)?
+        }
         "data_migration" => {
             if !fields.is_empty() || slice.is_some() {
                 return Err(ToolError::args("`data_migration` não aceita `fields` nem `slice`"));
@@ -1145,7 +1151,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer ou job"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer, job ou decision"
             )));
         }
     };
@@ -1722,6 +1728,29 @@ mod tests {
         let bad = json!({ "kind": "job", "slice": "orders", "name": "Nightly", "cron": "99 * * * *" });
         assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008", "cron inválido é erro de argumento");
         assert_eq!(call(&read, "generate", &json!({ "kind": "job", "name": "X" })).unwrap_err().code, "RORS-AI-008");
+    }
+
+    #[test]
+    fn generate_decision_simulates_the_next_adr_and_applies_in_develop() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs/decisions")).unwrap();
+        std::fs::write(dir.path().join("docs/decisions/0004-filas.md"), "# 0004. Filas\n").unwrap();
+        let args = json!({ "kind": "decision", "name": "Cache de sessão" });
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let sim = call(&read, "generate", &args).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        let adr = changes.iter().find(|c| c["path"] == "docs/decisions/0005-cache-de-sessao.md").expect("o ADR");
+        assert!(adr["content"].as_str().is_some_and(|t| t.starts_with("# 0005. Cache de sessão\n")), "{adr}");
+        assert!(!dir.path().join("docs/decisions/0005-cache-de-sessao.md").exists(), "nada gravado");
+
+        let dev = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Develop, client: String::new() };
+        let mut apply = args.clone();
+        apply["apply"] = json!(true);
+        call(&dev, "generate", &apply).unwrap();
+        assert!(dir.path().join("docs/decisions/0005-cache-de-sessao.md").is_file());
+        let bad = json!({ "kind": "decision", "name": "X", "slice": "orders" });
+        assert_eq!(call(&dev, "generate", &bad).unwrap_err().code, "RORS-AI-008");
+        assert_eq!(call(&dev, "generate", &json!({ "kind": "decision" })).unwrap_err().code, "RORS-AI-008");
     }
 
     #[test]

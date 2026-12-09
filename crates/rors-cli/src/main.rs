@@ -268,6 +268,17 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Novo ADR em docs/decisions/ com o número seguinte e o modelo (Contexto, Decisão, Alternativas, Consequências)
+    Decision {
+        /// Título da decisão, como "Filas no PostgreSQL"
+        title: String,
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Novo Record: migration, Record, changeset e teste de persistência
     Model {
         /// Nome do Record em CamelCase, como Product
@@ -1425,6 +1436,11 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             let next = "escreva o lote no arquivo gerado e rode `rors db data`";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Decision { title, dry_run, json } => {
+            let plan = data::decision(&root, &title, now_secs())?;
+            let next = "escreva o Contexto, a Decisão e as Alternativas e abra o PR; o ADR entra no `memory_search`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
         GenerateCmd::Model { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
