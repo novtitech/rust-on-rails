@@ -331,6 +331,8 @@ catalog! {
         "A política de acesso da action negou a operação para este usuário.";
     "RORS-WEB-404", "docs/08-sistema-web.md", "Rota ou recurso não encontrado (`404`).",
         "Confira o path com `rors routes`.";
+    "RORS-WEB-406", "docs/08-sistema-web.md", "O `Accept` da requisição não aceita nenhum dos formatos da action (`406`).",
+        "Inclua no `Accept` um dos formatos da rota (`text/html` ou `application/json`), ou envie `*/*`.";
     "RORS-WEB-409", "docs/08-sistema-web.md", "Conflito com o estado atual (`409`).",
         "Recarregue o recurso e tente de novo.";
     "RORS-WEB-412", "docs/08-sistema-web.md", "O `If-Match` não traz o `ETag` da versão atual do recurso (`412`).",

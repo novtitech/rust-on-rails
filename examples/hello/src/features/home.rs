@@ -122,3 +122,14 @@ pub async fn numbers(links: PageLinks, Query(q): Query<NumbersQuery>) -> (PageLi
     let next = (end < 10).then(|| end.to_string());
     (links.next(next.as_deref()), Json(rors::serde_json::json!({ "items": items, "next_cursor": next })))
 }
+
+/// O nome da loja em HTML para o navegador ou em JSON para quem pede `Accept:
+/// application/json` (ADR 0182); `406` para quem não aceita nenhum dos dois.
+#[action(GET "/sobre", name = "home.about")]
+pub async fn about(ctx: Ctx, accept: Accept) -> Negotiate<Html<String>, Json<rors::serde_json::Value>> {
+    let name = ctx.get::<Settings>().store_name.clone();
+    accept.negotiate(
+        || Html(format!("<h1>{}</h1>", rors::html::escape(&name))),
+        || Json(rors::serde_json::json!({ "loja": name })),
+    )
+}

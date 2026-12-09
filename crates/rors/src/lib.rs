@@ -21,10 +21,11 @@ pub use rors_macros::{Contract, action, locales, t};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
-    Accepted, ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, ClientIp, Cookie,
-    Cookies, Created, CspNonce, CsrfField, Download, ETag, FieldErrors, Fields, Filter, HttpMethod, IdempotencyKey,
-    IfMatch, Json, MAX_BEARER_TOKEN_BYTES, NoContent, Page, PageLinks, Path, Query, RequestId, Result, RouteInfo,
-    RouteTable, SeedError, Session, Sorting, Sparse, TypeScriptFile, Validation, run, testing,
+    Accept, Accepted, ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, ClientIp,
+    Cookie, Cookies, Created, CspNonce, CsrfField, Download, ETag, FieldErrors, Fields, Filter, HttpMethod,
+    IdempotencyKey, IfMatch, Json, MAX_BEARER_TOKEN_BYTES, Negotiate, NoContent, Page, PageLinks, Path, Query,
+    RequestId, Result, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, TypeScriptFile, Validation, run,
+    testing,
 };
 
 /// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];
@@ -381,9 +382,9 @@ pub mod prelude {
     pub use crate::policy::Decision;
     pub use crate::t;
     pub use crate::{
-        Accepted, App, AppError, BearerToken, Body, ClientIp, Contract, Cookie, Cookies, Created, Ctx, Download, ETag,
-        Fields, Filter, IdempotencyKey, IfMatch, Json, NoContent, Page, PageLinks, Path, Query, RequestId, Result,
-        Session, Sorting, Sparse, Validation, action, authorize,
+        Accept, Accepted, App, AppError, BearerToken, Body, ClientIp, Contract, Cookie, Cookies, Created, Ctx,
+        Download, ETag, Fields, Filter, IdempotencyKey, IfMatch, Json, Negotiate, NoContent, Page, PageLinks, Path,
+        Query, RequestId, Result, Session, Sorting, Sparse, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
