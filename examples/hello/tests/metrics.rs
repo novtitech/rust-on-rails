@@ -147,3 +147,23 @@ async fn enqueued_failed_and_performed_jobs_are_counted_by_queue_and_job() {
         "{after}"
     );
 }
+
+#[tokio::test]
+async fn runtime_and_process_series_are_published() {
+    let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
+    let text = scrape(&app, Some(&format!("Bearer {TOKEN}"))).await.assert_status(StatusCode::OK).text();
+    // O `#[tokio::test]` roda num runtime de uma thread: o Tokio informa 1 worker.
+    assert!(text.contains("rors_runtime_workers 1\n"), "{text}");
+    for series in ["rors_runtime_alive_tasks ", "rors_runtime_global_queue_depth "] {
+        assert!(text.contains(series), "{series}: {text}");
+    }
+    if cfg!(target_os = "linux") {
+        let rss: u64 = text
+            .lines()
+            .find_map(|l| l.strip_prefix("process_resident_memory_bytes "))
+            .and_then(|v| v.parse().ok())
+            .expect("memória residente no Linux");
+        assert!(rss > 1024 * 1024, "um processo de teste usa mais de 1 MiB: {rss}");
+        assert!(text.contains("# TYPE process_cpu_seconds_total counter"), "{text}");
+    }
+}

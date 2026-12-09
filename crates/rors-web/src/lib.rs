@@ -24,6 +24,7 @@ pub mod policy;
 mod queries;
 mod rate_limit;
 mod ready;
+mod runtime_metrics;
 mod security;
 mod seeds;
 mod session;
