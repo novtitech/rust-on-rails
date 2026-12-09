@@ -257,6 +257,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0211-adaptadores-do-projeto",
     "decisoes/0212-metricas-da-aplicacao",
     "decisoes/0213-gauges-e-histogramas-da-aplicacao",
+    "decisoes/0214-generate-decision",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

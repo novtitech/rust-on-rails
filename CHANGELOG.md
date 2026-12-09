@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate decision "<título>"` cria o ADR seguinte em `docs/decisions/` com o modelo em pt-BR; também pela ferramenta MCP `generate` (`kind: "decision"`) (ADR 0214).
 - Gauges e histogramas da aplicação: `rors::metrics::Gauge<N>` e `rors::metrics::Histogram<N>` no `/metrics`, com as regras e os limites dos contadores, baldes conferidos na compilação e `DURATION_BUCKETS` (ADR 0213).
 - Métricas da aplicação: `rors::metrics::Counter<N>` publica contadores próprios no `/metrics`, com o nome conferido na compilação (`RORS-OBS-001`), até 1000 séries por contador e o excedente em `__other__` (ADR 0212).
 - `rors ai adapters add <nome> [--path]` e `rors ai adapters list`: adaptadores de ferramentas de IA do próprio projeto em `.rors/ai/adapters/<nome>.toml`, instalados pelo `rors ai sync` com caminho confinado (ADR 0211).

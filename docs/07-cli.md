@@ -44,7 +44,7 @@ rors
 │   ├── document   <Nome>              documento MongoDB · `wide_row` Cassandra · `kv` Redis
 │   ├── rbac                           papéis, permissões e enum Permission
 │   ├── data_migration <Nome>          backfill em lotes, retomável
-│   ├── decision   "<título>"          ADR em docs/decisions/ (memória de decisões)
+│   ├── decision   "<título>"          ADR em docs/decisions/ com o número seguinte (ADR 0214)
 │   ├── monitoring [--grafana --prometheus]  dashboards, alertas, ServiceMonitor
 │   ├── otel-collector                 configuração do Collector
 │   ├── ci         github|gitlab|azure-devops
@@ -191,6 +191,10 @@ O nome é interpretado por convenção, como no Rails. A tabela abaixo é o plan
 ### `rors generate data_migration BackfillProductSlugs`
 
 Disponível desde o [ADR 0104](decisoes/0104-generate-data-migration.md). Cria `db/data_migrations/d<carimbo>_backfill_product_slugs.rs` com a função `#[rors::data_migration]` e o exemplo de lote no comentário, registra o módulo em `db/data_migrations/mod.rs` (criado na primeira vez) e, na primeira vez, declara `mod data_migrations;` em `src/lib.rs`, logo depois de `mod migrations;`. Até ser escrita, a função gerada devolve `RORS-DB-035`: o `rors db data` para nela sem gravar nada, e ela nunca fica marcada como concluída vazia. Aceita `--dry-run` e `--json`, e também `rors g data-migration`; no MCP, `kind: "data_migration"`.
+
+### `rors generate decision "Filas no PostgreSQL"`
+
+Disponível desde o [ADR 0214](decisoes/0214-generate-decision.md). Cria `docs/decisions/0001-filas-no-postgresql.md`, com o número seguinte ao maior ADR da pasta e o nome tirado do título (minúsculas, sem acentos, até 60 caracteres). O arquivo traz o título, o status `Proposta`, a data de hoje e as seções `Contexto`, `Decisão`, `Alternativas consideradas` e `Consequências`. O `memory_search` e o recurso `rors://decisions/{id}` do MCP já o encontram. Um título vazio, com mais de 120 caracteres ou com quebra de linha é recusado sem gravar nada. `--dry-run` e `--json` funcionam como nos demais geradores, e a ferramenta MCP `generate` aceita `kind: "decision"` com o título em `name`.
 
 ### `rors generate api Product`
 
