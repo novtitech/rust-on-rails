@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors ai adapters add <nome> [--path]` e `rors ai adapters list`: adaptadores de ferramentas de IA do próprio projeto em `.rors/ai/adapters/<nome>.toml`, instalados pelo `rors ai sync` com caminho confinado (ADR 0211).
 - `record.update_nested(changeset, &db)`: altera o de fora e troca os changesets de dentro dele (só as linhas do próprio registro, pela chave), numa transação (ADR 0210).
 - `rors g email-confirmation` (e `kind: "email_confirmation"` no MCP): confirmação de e-mail por link de uso único, presa ao endereço atual da conta, com `confirmed_user` (`403` sem a confirmação), limites por IP e, com as páginas do `auth`, a página `accounts/ConfirmEmail` (ADR 0209).
 - Tokens de API restritos a recursos: `"resources": ["products"]` na criação, e `ApiScope::Read.on("products")` nas actions (o `rors g api` já gera); um token restrito é `403` fora dos seus recursos e nas actions que não declaram o recurso (ADR 0208).

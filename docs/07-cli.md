@@ -83,6 +83,7 @@ rors
 ├── mcp [--transport stdio|http]   servidor MCP do projeto (ver 14-ia-nativa.md)
 ├── ai
 │   ├── sync                       atualiza AGENTS.md e os adaptadores (Claude, Copilot, Cursor…)
+│   ├── adapters list|add <nome>   adaptadores do framework e do projeto (.rors/ai/adapters/)
 │   ├── context "<tarefa>"         pacote de contexto mínimo para uma tarefa
 │   ├── skills list                árvore efetiva de skills (framework → org → projeto → fatia); hoje: `rors ai skills`
 │   ├── memory check|compact       obsolescência e consolidação da memória do projeto
@@ -635,6 +636,8 @@ O `--json` traz os passos em ordem:
 | `rors explain model <Record> [--json] [--env]` | colunas e tipos Rust, associações, a tabela em `db/schema.rs` e o SQL de `find`, `all`, `count`, `create`, `update` e `delete` no dialeto do banco configurado, sem abrir conexão. Aceita o struct (`Product`) ou a tabela (`products`); alvo desconhecido sai com `1` e `RORS-AI-006` |
 | `rors ai sync [--force] [--json]` | instala as skills efetivas (oficiais e de `.rors/ai/skills/`) em `.claude/skills/` e registra o que instalou em `.rors/ai/skills.lock` (versione os dois). Cópias antigas são atualizadas; arquivo editado à mão fica `skipped` (`status: "partial"` no `--json`) sem `--force` ([ADR 0010](decisoes/0010-skills-essenciais.md)) |
 | `rors ai skills [--json]` | lista as skills efetivas, com a origem (`framework` ou `project`) |
+| `rors ai adapters list [--json]` | lista os adaptadores de ferramentas de IA, com a origem, o caminho e se `ai.adapters` os liga ([ADR 0211](decisoes/0211-adaptadores-do-projeto.md)) |
+| `rors ai adapters add <nome> [--path <arquivo>] [--json]` | liga o adaptador em `ai.adapters`; um nome novo exige `--path` e ganha a definição em `.rors/ai/adapters/<nome>.toml` (`path` e `text`, nunca sobrescrita). No `rors.toml`, troca só a linha `adapters` de `[ai]` e confere que o resto não mudou; o próximo passo é o `rors ai sync` |
 | `rors ai context "<tarefa>" [--budget 30k] [--json]` | pacote mínimo de contexto para a tarefa: fatias escolhidas pelos termos, convenções, rotas, recorte do schema e dos contratos, memórias revisadas, código e skills sugeridas, dentro do orçamento ([ADR 0131](decisoes/0131-pacote-de-contexto.md)) |
 | `rors ai memory check [--json]` | confere as memórias de `.rors/ai/memory/`: obsoletas (`refs` que sumiram, `RORS-AI-012`) e inválidas (`RORS-AI-013`); sai com `1` se houver alguma ([ADR 0011](decisoes/0011-memoria-versionada.md)). O `rors verify` roda a mesma conferência como etapa `memory`, com status `warning`, que não bloqueia: o status geral do `verify --json` continua `passed` ou `failed` |
 
