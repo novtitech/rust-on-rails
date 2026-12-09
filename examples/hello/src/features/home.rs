@@ -97,3 +97,10 @@ pub async fn clear_theme() -> Result<(Cookie, NoContent)> {
 pub async fn receipt(key: IdempotencyKey) -> Accepted<rors::serde_json::Value> {
     Accepted(rors::serde_json::json!({ "chave": key.as_str() }))
 }
+
+/// Baixa uma nota de texto com o nome pedido (ADR 0177): o nome vem limpo no
+/// `Content-Disposition`, mesmo com acentos, aspas ou `../`.
+#[action(GET "/notas/{nome}", name = "home.download")]
+pub async fn download(Path(nome): Path<String>) -> Download {
+    Download::new(&nome, format!("Nota: {nome}\n")).content_type("text/plain; charset=utf-8")
+}
