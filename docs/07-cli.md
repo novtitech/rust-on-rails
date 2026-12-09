@@ -241,7 +241,7 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 > - `current_api_user(&ctx, &session, token.as_ref(), ApiScope::Read)`, que aceita `Authorization: Bearer` (`token: Option<BearerToken>` na action) ou, sem ele, a sessão. Cada token tem o escopo `read` (o padrão) ou `write`, escolhido na criação com `"scope"`; um token `read` numa action que pede `ApiScope::Write` é `403`, e o `rors g api` pede `Read` nas actions `GET` e `Write` nas demais ([ADR 0189](decisoes/0189-escopos-dos-tokens-de-api.md)). Um token desconhecido, vencido, apagado ou criado antes da última troca de senha é `401` com `WWW-Authenticate: Bearer`;
 > - `tests/api_tokens.rs`.
 >
-> Depois disso, o `rors g api` gera as actions com login aceitando o token, com e sem dono, e um teste com um token de verdade; APIs geradas antes continuam só com a sessão. Também pela ferramenta MCP `generate` (`kind: "api_tokens"`). O limite de requisições por token é uma regra com `key = ["token"]` em `[[security.rate_limit.rules]]` ([ADR 0151](decisoes/0151-rate-limit-por-token.md)); escopos por token são planejados.
+> Depois disso, o `rors g api` gera as actions com login aceitando o token, com e sem dono, e um teste com um token de verdade; APIs geradas antes continuam só com a sessão. Também pela ferramenta MCP `generate` (`kind: "api_tokens"`). O limite de requisições por token é uma regra com `key = ["token"]` em `[[security.rate_limit.rules]]` ([ADR 0151](decisoes/0151-rate-limit-por-token.md)). Cada token tem o escopo `read` (padrão) ou `write` ([ADR 0189](decisoes/0189-escopos-dos-tokens-de-api.md)); escopos por recurso ou por action são planejados.
 
 ### `rors generate mailer accounts boas_vindas`
 
