@@ -1,6 +1,7 @@
 //! `rors`: CLI do Rust on Rails.
 
 mod adapters;
+mod adapters_add;
 mod bootstrap;
 mod boundaries;
 mod budgets;
@@ -545,6 +546,9 @@ enum AiCmd {
     /// Memória versionada do projeto (.rors/ai/memory/)
     #[command(subcommand)]
     Memory(MemoryCmd),
+    /// Adaptadores para ferramentas de IA (do framework e de .rors/ai/adapters/)
+    #[command(subcommand)]
+    Adapters(AdaptersCmd),
     /// Resume a proveniência pelos trailers: commits com IA, revisados e aprovados
     Report {
         /// Só os commits depois desta referência (ex.: origin/develop); sem ela, todo o histórico
@@ -561,6 +565,30 @@ enum AiCmd {
         /// Orçamento de tokens (ex.: 30k); sem ele, `ai.budgets.context_default_tokens` ou 30k
         #[arg(long)]
         budget: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AdaptersCmd {
+    /// Lista os adaptadores, onde cada um grava e se `ai.adapters` o liga
+    List {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Liga um adaptador em `ai.adapters`; um novo ganha a definição em .rors/ai/adapters/<nome>.toml
+    #[command(after_help = "Exemplos:
+  rors ai adapters add copilot                                  liga o adaptador do framework
+  rors ai adapters add windsurf --path .windsurf/rules/rors.md  cria um adaptador do projeto")]
+    Add {
+        /// Nome do adaptador (minúsculas, dígitos e `-`)
+        name: String,
+        /// Onde a ferramenta lê as instruções, relativo à raiz (só para um adaptador novo)
+        #[arg(long)]
+        path: Option<String>,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
@@ -920,6 +948,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Ai(AiCmd::Report { since, json }) => cmd_ai_report(since.as_deref(), json),
         Cmd::Ai(AiCmd::Memory(MemoryCmd::Check { json })) => cmd_memory_check(json),
         Cmd::Ai(AiCmd::Memory(MemoryCmd::Compact { json })) => cmd_memory_compact(json),
+        Cmd::Ai(AiCmd::Adapters(AdaptersCmd::List { json })) => cmd_ai_adapters_list(json),
+        Cmd::Ai(AiCmd::Adapters(AdaptersCmd::Add { name, path, json })) => {
+            cmd_ai_adapters_add(&name, path.as_deref(), json)
+        }
     }
 }
 
@@ -959,6 +991,55 @@ fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
             skills::PROJECT_DIR
         );
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_adapters_list(json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let mut warnings = Vec::new();
+    let list = adapters::resolve(&root, &mut warnings);
+    if json {
+        let report =
+            serde_json::json!({ "tool": "ai.adapters", "status": "ok", "adapters": list, "warnings": warnings });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for w in &warnings {
+        eprintln!("⚠ {w}");
+    }
+    for a in &list {
+        let origin = if a.origin == skills::Origin::Framework { "framework" } else { "projeto" };
+        let state = if a.enabled { "ligado" } else { "desligado" };
+        println!("  {:<16} {:<9} {:<9} {}", a.name, origin, state, a.path);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_adapters_add(name: &str, path: Option<&str>, json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let added = adapters_add::add(&root, name, path)?;
+    if json {
+        let report = serde_json::json!({
+            "tool": "ai.adapters.add",
+            "status": "ok",
+            "name": added.name,
+            "created": added.created,
+            "updated": added.updated,
+            "next": "rors ai sync",
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for file in &added.created {
+        println!("  create   {file}");
+    }
+    for file in &added.updated {
+        println!("  update   {file}");
+    }
+    if added.created.is_empty() && added.updated.is_empty() {
+        println!("  ok       `{name}` já estava ligado");
+    }
+    println!("\n  ✔ Próximo passo: rors ai sync");
     Ok(ExitCode::SUCCESS)
 }
 

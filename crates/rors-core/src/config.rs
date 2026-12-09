@@ -2313,7 +2313,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "ai.adapters",
-        description: "Ferramentas de IA para as quais o `rors ai sync` instala adaptadores: `agents-md` e `claude` estão sempre ativos; `copilot` grava `.github/copilot-instructions.md` e `cursor` grava `.cursor/rules/rors.mdc`, ambos apontando para o `AGENTS.md`. Lida só do `rors.toml`; nome desconhecido gera aviso `RORS-AI-003`. Padrão: nenhum adaptador extra.",
+        description: "Ferramentas de IA para as quais o `rors ai sync` instala adaptadores: `agents-md` e `claude` estão sempre ativos; `copilot` grava `.github/copilot-instructions.md` e `cursor` grava `.cursor/rules/rors.mdc`, ambos apontando para o `AGENTS.md`; os demais nomes são os adaptadores do projeto, em `.rors/ai/adapters/<nome>.toml` (`path` e `text`; `rors ai adapters add`). Lida só do `rors.toml`; nome desconhecido ou definição inválida geram aviso `RORS-AI-003`. Padrão: nenhum adaptador extra.",
         kind: "array de string",
         reloadable: false,
         sensitive: false,

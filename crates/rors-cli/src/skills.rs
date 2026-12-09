@@ -383,13 +383,13 @@ pub(crate) fn sync(root: &Path, force: bool) -> Result<(Vec<Synced>, Vec<String>
     }
     // Adaptadores de outras ferramentas (ADR 0127): ligados instalam, desligados saem se
     // a cópia é nossa (registrada no lock); um arquivo da pessoa nunca é tocado.
-    let enabled = crate::adapters::enabled(root, &mut warnings);
-    for adapter in crate::adapters::ADAPTERS {
-        let rel = adapter.path.to_owned();
-        if enabled.contains(&adapter.name) {
-            out.push(install(root, rel, adapter.text, Origin::Framework, force, &mut lock, &mut warnings)?);
+    // Os do projeto (ADR 0211) seguem a mesma regra.
+    for adapter in crate::adapters::resolve(root, &mut warnings) {
+        let rel = adapter.path;
+        if adapter.enabled {
+            out.push(install(root, rel, &adapter.text, adapter.origin, force, &mut lock, &mut warnings)?);
         } else if lock.contains_key(&rel)
-            && let Some(synced) = uninstall(root, rel, Origin::Framework, false, &mut lock, &mut warnings)?
+            && let Some(synced) = uninstall(root, rel, adapter.origin, false, &mut lock, &mut warnings)?
         {
             out.push(synced);
         }
