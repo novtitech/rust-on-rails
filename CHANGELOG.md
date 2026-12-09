@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- HTTPS embutido: em Unix, o `SIGHUP` relê o certificado e a chave de `[server.tls]` sem reiniciar; as conexões novas recebem o par novo, e uma recarga recusada (`RORS-TLS-004` no log) mantém o certificado em uso ([ADR 0244](docs/decisoes/0244-recarga-do-certificado-no-https-embutido.md)).
 - MCP: ferramenta `security_scan` (perfil `read`), o `rors security scan` com `offline` e `no_authz`, com o relatório por etapa do `--json` e registro na auditoria antes de rodar ([ADR 0242](docs/decisoes/0242-security-scan-no-mcp.md)).
 - `rors security scan`: com `web/` gerenciado pelo pnpm (só o `pnpm-lock.yaml`), a etapa `pnpm-audit` roda `pnpm audit --audit-level high` no lugar do `npm audit`, com as mesmas regras de ausência, achados e `--offline` ([ADR 0241](docs/decisoes/0241-pnpm-audit-no-security-scan.md)).
 - `/metrics`: `db_client_connection_wait_time_seconds`, o histograma da espera por uma conexão do pool nas consultas fora de transação, com os baldes de `db_client_operation_duration_seconds`; um pedido que esgota o tempo também conta ([ADR 0240](docs/decisoes/0240-espera-por-conexao-do-pool.md)).

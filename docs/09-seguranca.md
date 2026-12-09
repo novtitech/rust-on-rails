@@ -342,7 +342,8 @@ flowchart TB
 > - O handshake tem prazo (`server.tls.handshake_timeout`, padrão `10s`) e corre fora do `accept`. Os limites `server.tls.max_handshakes` (1024) e `server.tls.max_handshakes_per_ip` (16) fecham as conexões excedentes na hora, e um host sozinho não ocupa todas as vagas.
 > - Clientes que negociam o TLS 1.2 ficam sem proteção pós-quântica; sem clientes antigos, use `server.tls.min_version = "1.3"`.
 > - Certificado ou chave inválidos impedem o boot (`RORS-TLS-001`), e um binário sem a feature recusa subir com `[server.tls]` (`RORS-TLS-002`).
-> - Planejados: HTTP/2, troca do certificado sem reiniciar, ACME, mTLS e os perfis de `crypto.profile`. As demais linhas da tabela seguem planejadas.
+> - Em Unix, `SIGHUP` (`systemctl kill --signal=HUP <unidade>` ou `kill -HUP <pid>`) relê o certificado e a chave dos mesmos caminhos sem reiniciar ([ADR 0244](decisoes/0244-recarga-do-certificado-no-https-embutido.md)). As conexões novas recebem o par novo, e as abertas continuam. Uma recarga recusada (`RORS-TLS-004` no log `rors.tls`) mantém o certificado em uso. Sem `[server.tls]`, o `SIGHUP` continua encerrando o processo.
+> - Planejados: HTTP/2, ACME, mTLS e os perfis de `crypto.profile`. As demais linhas da tabela seguem planejadas.
 
 | Superfície | Padrão RoRs | Observação |
 |------------|-------------|------------|
