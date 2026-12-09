@@ -4,7 +4,7 @@
 
 O `rors build` produz um **binário estático** (Linux musl ou glibc, amd64 e arm64) contendo código, assets fingerprintados e pré-comprimidos, migrations, locales e templates. Toda estratégia de deploy é uma forma diferente de executar esse mesmo artefato:
 
-> **Estado (M6.4, [ADR 0031](decisoes/0031-rors-build.md)):** o `rors build` roda o `rors verify`, o `npm run build` (com `web/`) e o `cargo build --release`. Ele monta `target/rors/<app>/` com o binário, `rors.toml`, `config/*.toml`, `public/build` e um `build-manifest.json` com o SHA-256 de cada arquivo, o commit e as versões. Para rodar, entre na pasta (ou defina `RORS_ROOT`) com `RORS_ENV=production`. Migrations e locales já vão no binário; os assets e a configuração ficam ao lado dele. O binário estático (musl), o multi-arch e o papel `all` são planejados. Hoje os papéis são `serve`, `worker`, `scheduler` e `db migrate`. O agendador dos jobs com `cron` roda por padrão dentro do `worker` (`jobs.scheduler_in_worker`), e o `scheduler` é opcional: vários processos agendando enfileiram cada horário uma vez só ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)).
+> **Estado (M6.4, [ADR 0031](decisoes/0031-rors-build.md)):** o `rors build` roda o `rors verify`, o `npm run build` (com `web/`) e o `cargo build --release`. Ele monta `target/rors/<app>/` com o binário, `rors.toml`, `config/*.toml`, `public/build` e um `build-manifest.json` com o SHA-256 de cada arquivo, o commit e as versões. Para rodar, entre na pasta (ou defina `RORS_ROOT`) com `RORS_ENV=production`. Migrations e locales já vão no binário; os assets e a configuração ficam ao lado dele. O binário estático (musl) e o multi-arch são planejados. Os papéis são `serve`, `worker`, `scheduler`, `db migrate` e `all`, que aplica as migrations pendentes e sobe o servidor com o worker (e o agendador) no mesmo processo, qualquer que seja `jobs.worker_in_server` ([ADR 0190](decisoes/0190-papel-all.md)). O agendador dos jobs com `cron` roda por padrão dentro do `worker` (`jobs.scheduler_in_worker`), e o `scheduler` é opcional: vários processos agendando enfileiram cada horário uma vez só ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)).
 
 | Papel | Comando | Escala | Observação |
 |-------|---------|--------|------------|
@@ -12,7 +12,7 @@ O `rors build` produz um **binário estático** (Linux musl ou glibc, amd64 e ar
 | `worker` | `./ecommerce worker --queues default,mailers` | Por profundidade de fila | Jobs e assinantes assíncronos |
 | `scheduler` | `./ecommerce scheduler` | Opcional: o `worker` já agenda; várias instâncias não repetem horários | Cron (M5.9); despacho do outbox planejado |
 | `migrate` | `./ecommerce migrate` | Uma vez por release | Roda antes de o tráfego ir para a nova versão |
-| `all` | `./ecommerce all` | Vertical | Apps pequenos: tudo em um processo |
+| `all` | `./ecommerce all` | Vertical | Apps pequenos: migrations, HTTP, worker e agendador em um processo |
 
 O shutdown é gracioso: ao receber `SIGTERM`, `/ready` passa a falhar, as requisições em andamento são drenadas, as conexões Cable recebem um aviso de reconexão e os jobs em execução terminam ou voltam para a fila.
 

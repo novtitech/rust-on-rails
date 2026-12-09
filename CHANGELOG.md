@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O papel `all` do binário da aplicação: aplica as migrations pendentes e sobe o servidor com o worker de jobs (e o agendador) no mesmo processo, qualquer que seja `jobs.worker_in_server` ([ADR 0190](docs/decisoes/0190-papel-all.md)).
 - Escopos nos tokens de API do `rors g api-tokens`: cada token é `read` (o padrão) ou `write` (`"scope": "write"` na criação), e `current_api_user(.., ApiScope::Write)` recusa com `403` um token `read`; o `rors g api` pede `Read` nas actions `GET` e `Write` nas demais ([ADR 0189](docs/decisoes/0189-escopos-dos-tokens-de-api.md)).
 - O `rors check security` confere, em `production` e em cada `config/<env>.toml` fora de `development` e `test`, a proteção desligada sem motivo (`RORS-SEC-003`) e as senhas abaixo do mínimo da OWASP (`RORS-SEC-006`), com a mesma regra do boot ([ADR 0188](docs/decisoes/0188-check-security-confere-as-regras-do-boot.md)).
 - O OpenAPI documenta o cabeçalho `Link` das respostas com `PageLinks`, e uma tupla com só `PageLinks`, `ETag` ou `Cookie` antes do corpo tem o status do corpo (`200`, `201`…) em vez de `2XX`; o `rors contracts` aceita essa troca sem acusar quebra ([ADR 0187](docs/decisoes/0187-link-e-status-das-tuplas-no-openapi.md)).
