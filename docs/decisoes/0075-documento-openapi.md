@@ -15,7 +15,7 @@ A action já declara tudo isso na assinatura: `Path<ProductId>`, `Query<ListPara
 
 1. **O `#[action]` lê a assinatura** e grava uma `Shape` no `ActionDef` (campo `api`):
    - `Json<T>` ou `Body<T>` nos argumentos é o corpo; `Query<T>`, a query; `Path<T>`, o caminho; `BearerToken` ou `Option<BearerToken>` marca a operação com `bearerAuth`.
-   - No retorno (dentro de `Result`): `Json<T>` é `200` com `T`; `(StatusCode, .., Json<T>)` é `2XX` com `T` e `StatusCode` é `2XX` sem corpo, porque o status é escolhido em tempo de execução; o resto é `200` sem corpo descrito.
+   - No retorno (dentro de `Result`): `Json<T>` é `200` com `T`; `(StatusCode, .., Json<T>)` é `2XX` com `T` (uma tupla com só partes da resposta antes do corpo tem o status do corpo, [ADR 0187](0187-link-e-status-das-tuplas-no-openapi.md)) e `StatusCode` é `2XX` sem corpo, porque o status é escolhido em tempo de execução; o resto é `200` sem corpo descrito.
    - A primeira linha do `///` da action vira o `summary`; o nome da rota vira o `operationId`.
    - A leitura é pelo nome do último segmento do tipo (`rors::Json`, `Json`). Um apelido (`type J<T> = Json<T>`) não é reconhecido.
 2. **Um tipo sem `Contract` não quebra a compilação.** O macro chama o esquema por uma sonda (`Probe::<T>`) resolvida por auto-referência: com `T: TsType`, o esquema; sem, nada. O corpo vira `{}` e a query não gera parâmetros.
