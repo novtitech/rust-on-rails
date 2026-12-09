@@ -151,6 +151,9 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
     if let Some(store) = opts.external_secrets {
         check_store(store)?;
     }
+    if let Some(gateway) = opts.gateway {
+        gateway_ref(gateway)?;
+    }
     let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default();
     Ok(Project {
         port: crate::deploy::server_port(root),
@@ -884,6 +887,11 @@ mod tests {
             let opts = Options { host: Some("loja.exemplo.com.br"), gateway: Some(bad), ..NONE };
             assert!(kustomize(dir.path(), &opts).is_err(), "{bad:?}");
         }
+        // A referência é conferida antes dos arquivos: o erro diz o que está errado, não "já existe".
+        kustomize(dir.path(), &NONE).unwrap().apply(dir.path(), false).unwrap();
+        let opts = Options { host: Some("loja.exemplo.com.br"), gateway: Some("Infra/publico"), ..NONE };
+        let err = kustomize(dir.path(), &opts).unwrap_err().to_string();
+        assert!(err.contains("Gateway inválido"), "{err}");
         assert_eq!(
             gateway_ref("infra/publico").unwrap(),
             GatewayRef { namespace: Some("infra".into()), name: "publico".into() }
