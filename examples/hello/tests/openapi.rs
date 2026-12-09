@@ -89,6 +89,12 @@ pub async fn show_note(Path(_id): Path<Id<Note>>, Query(_u): Query<Untyped>, fie
     Ok(fields.select(note()))
 }
 
+/// Sem `Contract` no corpo: o cliente ainda recebe o argumento, como `unknown` (ADR 0196).
+#[action(PUT "/api/v1/notes/{id}", name = "api.v1.notes.replace", skip_authz = "exemplo sem dados")]
+pub async fn replace_note(Path(_id): Path<Id<Note>>, Json(_body): Json<Untyped>) -> Result<NoContent> {
+    Ok(NoContent)
+}
+
 #[action(DELETE "/api/v1/notes/{id}", name = "api.v1.notes.delete", skip_authz = "exemplo sem dados")]
 pub async fn delete_note(Path(_id): Path<Id<Note>>) -> Result<NoContent> {
     Ok(NoContent)
@@ -98,9 +104,39 @@ fn document() -> Value {
     let app = TestApp::new(hello::app());
     let files = app.app().typescript().expect("arquivos gerados");
     let names: Vec<&str> = files.iter().map(|f| f.name).collect();
-    assert_eq!(names, ["contracts.ts", "routes.ts", "i18n.ts", "openapi.json"]);
+    assert_eq!(names, ["contracts.ts", "routes.ts", "i18n.ts", "openapi.json", "api-client.ts"]);
     let text = &files.iter().find(|f| f.name == "openapi.json").expect("openapi.json").content;
     serde_json::from_str(text).expect("JSON válido")
+}
+
+/// O `api-client.ts` gerado (ADR 0196).
+fn api_client() -> String {
+    let app = TestApp::new(hello::app());
+    let files = app.app().typescript().expect("arquivos gerados");
+    files.into_iter().find(|f| f.name == "api-client.ts").expect("api-client.ts").content
+}
+
+#[tokio::test]
+async fn the_api_client_has_one_typed_function_per_api_action() {
+    let ts = api_client();
+    assert!(ts.contains("from \"./contracts\";"), "importa os contratos: {ts}");
+    for expected in [
+        // a query tipada, com `sort` e o filtro declarado (ADR 0193 e 0194), e a lista na resposta
+        "index: (query?: NotesQuery, options?: ApiOptions): Promise<Note[]> => request<Note[]>(\"get\", `/api/v1/notes`, query, undefined, options),",
+        // o corpo do `Body<NoteInput>` e o `Created`/`(StatusCode, Json<Note>)` na resposta
+        "create: (body: NoteInput, options?: ApiOptions): Promise<Note> => request<Note>(\"post\", `/api/v1/notes`, undefined, body, options),",
+        // o parâmetro do caminho; a query sem `Contract` é um objeto qualquer
+        "show: (params: { \"id\": string | number }, query?: Record<string, string | number | boolean | null | undefined>, options?: ApiOptions): Promise<Note>",
+        // o corpo sem `Contract` continua um argumento
+        "replace: (params: { \"id\": string | number }, body: unknown, options?: ApiOptions): Promise<void>",
+        // sem corpo na resposta (`NoContent`)
+        "delete: (params: { \"id\": string | number }, options?: ApiOptions): Promise<void>",
+        "export class ApiError extends Error",
+        "headers[\"Authorization\"] = `Bearer ${options.token}`;",
+    ] {
+        assert!(ts.contains(expected), "falta {expected}:\n{ts}");
+    }
+    assert!(!ts.contains("categories"), "só as actions em `/api`: {ts}");
 }
 
 #[tokio::test]
@@ -297,7 +333,7 @@ async fn operations_under_a_deprecated_prefix_are_marked_deprecated() {
     let doc: Value = app.get("/api/openapi.json").await.json();
     let paths = doc["paths"].as_object().expect("paths");
     let ops: Vec<&Value> = paths.values().flat_map(|p| p.as_object().expect("métodos").values()).collect();
-    assert_eq!(ops.len(), 4);
+    assert_eq!(ops.len(), 5);
     assert!(ops.iter().all(|op| op["deprecated"] == true), "ADR 0164: {ops:?}");
     // As rotas do prefixo também avisam nos cabeçalhos.
     assert!(app.get("/api/v1/notes").await.header("deprecation").is_some());

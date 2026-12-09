@@ -4,6 +4,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use rors_contract::client::{ClientOp, api_client_ts};
 use rors_contract::openapi::{Operation, openapi_json};
 use rors_contract::{CONTRACTS, ContractError, RouteSpec, contracts_ts, routes_ts};
 
@@ -21,7 +22,8 @@ pub struct TypeScriptFile {
 impl App {
     /// Os arquivos gerados da aplicação: `contracts.ts` (todo `#[derive(Contract)]` do
     /// binário), `routes.ts` (toda action, pelo nome), com `.i18n(..)` o `i18n.ts` (as
-    /// mensagens dos `.ftl`) e, com actions em `/api`, o `openapi.json` (ADR 0075).
+    /// mensagens dos `.ftl`) e, com actions em `/api`, o `openapi.json` (ADR 0075) e o
+    /// `api-client.ts` (ADR 0196).
     ///
     /// # Errors
     ///
@@ -40,6 +42,7 @@ impl App {
         }
         if let Some(openapi) = self.openapi()? {
             files.push(TypeScriptFile { name: "openapi.json", content: openapi });
+            files.push(TypeScriptFile { name: "api-client.ts", content: api_client(self.routes().actions()) });
         }
         Ok(files)
     }
@@ -81,6 +84,29 @@ pub(crate) fn openapi_document(
         return Ok(None);
     }
     openapi_json(title, &ops, &CONTRACTS).map(Some)
+}
+
+/// O `api-client.ts` (ADR 0196): uma função tipada por action em `/api`.
+fn api_client(actions: &[&'static crate::action::ActionDef]) -> String {
+    let ops: Vec<ClientOp<'_>> = actions
+        .iter()
+        .filter(|d| is_api_path(d.path))
+        .map(|d| ClientOp {
+            name: d.name,
+            method: d.method.as_str(),
+            path: d.path,
+            // Um corpo ou uma query sem tipo TypeScript (sem `Contract`) continua um argumento,
+            // sem tipo: a action ainda os lê.
+            body: d.api.body_ts.and_then(|f| f()).or_else(|| d.api.body.map(|_| "unknown".to_owned())),
+            query: d.api.query_ts.and_then(|f| f()).or_else(|| {
+                d.api.query.map(|_| "Record<string, string | number | boolean | null | undefined>".to_owned())
+            }),
+            // Uma resposta descrita mas sem tipo TypeScript é `unknown`; sem corpo, `void`.
+            response: d.api.response_ts.and_then(|f| f()).or_else(|| d.api.response.map(|_| "unknown".to_owned())),
+        })
+        .collect();
+    let names: Vec<&str> = CONTRACTS.iter().map(|c| c.name).collect();
+    api_client_ts(&ops, &names)
 }
 
 /// `/api` e tudo abaixo dele (`/api/v1/…`), mas não `/apis`.

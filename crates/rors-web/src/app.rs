@@ -874,7 +874,7 @@ Comandos:
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
   contracts [--check] [--allow-breaking]
-                            grava contracts.ts, routes.ts, i18n.ts e openapi.json em frontend.generated_dir (--check: só confere;
+                            grava contracts.ts, routes.ts, i18n.ts, openapi.json e api-client.ts em frontend.generated_dir (--check: só confere;
                             uma quebra de compatibilidade no openapi.json é recusada sem --allow-breaking)
   explain action <nome> [--json]
                             rota, acesso e pilha de middleware efetiva de uma action
