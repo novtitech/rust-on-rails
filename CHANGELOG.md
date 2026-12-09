@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `api-client.ts` gravado pelo `rors contracts` com as actions em `/api`: uma função tipada por action (`await api.v1.products.show({ id })`), com os tipos do `contracts.ts`, o `Authorization: Bearer`, o `Idempotency-Key`, o token contra CSRF e o `ApiError` com o `code` do problem+json ([ADR 0196](docs/decisoes/0196-api-client-ts.md)).
 - A página do OpenAPI em `web.openapi_docs_path` (padrão `/api/docs`; vazio desliga): operações, parâmetros, respostas e esquemas em HTML montado no servidor a partir do `openapi.json`, sem JavaScript e com o `<style>` no nonce da CSP, servida quando o documento é ([ADR 0195](docs/decisoes/0195-pagina-do-openapi.md)).
 - O `rors generate api` gera os filtros no `ListParams`, cada um com o nome da query no `#[serde(rename = "filter[..]")]`: igualdade nos textos e `gte`/`lte` nos inteiros e datas, aplicados pela função `filtered`. Um filtro não declarado continua `400`, e o OpenAPI lista cada um ([ADR 0194](docs/decisoes/0194-filtros-na-query-tipada.md)).
 - `Sorting` também é campo de uma struct de query (`pub sort: Option<Sorting>`), que mantém o `deny_unknown_fields`, e `Sorting::single(&campos)` devolve o único critério pedido para a paginação por cursor. O `rors generate api` gera o `sort` no `ListParams`, a lista `SORTABLE` e o `page_of`, que pagina por cursor na ordem pedida, com `?limit=` até 100 ([ADR 0193](docs/decisoes/0193-ordenacao-e-paginacao-na-query-tipada.md)).
