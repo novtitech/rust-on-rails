@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `TraceContext::tracestate()`: o `tracestate` (W3C) recebido junto de um `traceparent` válido, normalizado e validado (até 32 membros e 512 bytes; inválido, descartado inteiro), para repassar na chamada de saída (ADR 0203).
 - `Idempotency-Key` compartilhada entre instâncias: `web.idempotency.store = "database"` guarda as chaves (só hashes) e as respostas na tabela `rors_idempotency` (`rors::idempotency::create_idempotency_table`), com reserva atômica, prazo derivado do maior timeout das rotas e `503` (`RORS-WEB-009`) se o banco falha; a porta `rors::idempotency::IdempotencyStore` aceita outros armazenamentos (ADR 0202).
 - Os extratores `Current<T>` (identidade obrigatória, `401` sem ela) e `MaybeCurrent<T>` (opcional), com o trait `Authenticated` que a aplicação implementa no próprio tipo; a identidade é resolvida uma vez por requisição, e uma isenção de CSRF sobre uma action de comando com eles é recusada no boot (`RORS-SEC-001`). O `rors generate auth` implementa `Authenticated` para `User` pela sessão, e o `GET /me` gerado usa `Current<User>` ([ADR 0201](docs/decisoes/0201-current-user.md)).
 - A página de troca de senha no `rors generate auth` em projetos com o `@rors/react`: `accounts/ChangePassword` em `GET /password/edit`, só com login (sem ele, `303` para o login), com a senha atual e a nova pelo `PUT /password`, e o teste que a confere.

@@ -153,7 +153,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 
 - **Propagação:** W3C Trace Context e Baggage na entrada e na saída (HTTP, brokers de mensagens, jobs).
 
-> **Estado:** existe a leitura do `traceparent` na entrada: o `trace_id` vai para o span `request` dos logs, e o extrator `TraceContext` monta o `traceparent` que a action passa a uma chamada HTTP de saída (`web.traceparent`, [ADR 0183](decisoes/0183-traceparent.md)). Os spans OpenTelemetry, o `tracestate`, o Baggage e a propagação para jobs e brokers são planejados.
+> **Estado:** existe a leitura do `traceparent` na entrada: o `trace_id` vai para o span `request` dos logs, e o extrator `TraceContext` monta o `traceparent` que a action passa a uma chamada HTTP de saída (`web.traceparent`, [ADR 0183](decisoes/0183-traceparent.md)). O `tracestate` também existe ([ADR 0203](decisoes/0203-tracestate.md)): com um `traceparent` válido, `trace.tracestate()` dá o `tracestate` recebido, com os cabeçalhos repetidos juntados numa lista e sem espaços nem membros vazios, para repassar sem mudança na chamada de saída. Um `tracestate` inválido (chave fora do formato, chave repetida, valor com `,` ou `=`) ou acima de 32 membros ou 512 bytes é descartado inteiro, e um trace aberto aqui não tem `tracestate`. Os spans OpenTelemetry, o Baggage e a propagação para jobs e brokers são planejados.
 - **Amostragem:** *parent-based* + taxa configurável, com **tail sampling** recomendado no Collector (manter 100% dos erros e das requisições lentas).
 - **Spans manuais:** `#[instrument]` (do `tracing`) funciona normalmente. `rors::span!("pricing.calculate")` é um atalho.
 
