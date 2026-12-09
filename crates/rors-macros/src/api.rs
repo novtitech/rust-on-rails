@@ -26,7 +26,9 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             Some(("Filter", Some(inner))) => filter = Some(inner),
             Some(("BearerToken", _)) => bearer = true,
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("BearerToken", _))) => bearer = true,
-            Some(("Session" | "CsrfField", _)) => cookies = true,
+            // `Current<T>` e `MaybeCurrent<T>` podem ler a sessão (ADR 0201): contam como cookie,
+            // para o `RORS-SEC-001` recusar uma isenção de CSRF sobre a action.
+            Some(("Session" | "CsrfField" | "Current" | "MaybeCurrent", _)) => cookies = true,
             Some(("Fields", _)) => fields = true,
             Some(("Sorting", _)) => sort = true,
             Some(("IdempotencyKey", _)) => {
@@ -149,6 +151,8 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         "BearerToken",
         "Session",
         "CsrfField",
+        "Current",
+        "MaybeCurrent",
         "Option",
         "Result",
         "StatusCode",
@@ -301,6 +305,8 @@ mod tests {
         assert!(shape_of("async fn f(session: Session) -> Page {}").contains("cookies : true"));
         assert!(shape_of("async fn f(form: rors::CsrfField) -> Page {}").contains("cookies : true"));
         assert!(shape_of("async fn f(s: Option<rors::Session>) -> Page {}").contains("cookies : true"));
+        assert!(shape_of("async fn f(Current(u): Current<User>) -> Page {}").contains("cookies : true"));
+        assert!(shape_of("async fn f(u: rors::MaybeCurrent<User>) -> Page {}").contains("cookies : true"));
         assert!(shape_of("async fn f(t: BearerToken) -> Page {}").contains("cookies : false"));
     }
 }
