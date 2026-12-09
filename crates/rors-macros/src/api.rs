@@ -13,6 +13,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
     let mut bearer = false;
     let mut cookies = false;
     let mut fields = false;
+    let mut idempotency_key = quote! { ::core::option::Option::None };
     for input in &func.sig.inputs {
         let FnArg::Typed(arg) = input else { continue };
         let ty = &*arg.ty;
@@ -24,6 +25,16 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("BearerToken", _))) => bearer = true,
             Some(("Session" | "CsrfField", _)) => cookies = true,
             Some(("Fields", _)) => fields = true,
+            Some(("IdempotencyKey", _)) => {
+                idempotency_key = quote! {
+                    ::core::option::Option::Some(::rors::__private::contract::openapi::Requirement::Required)
+                }
+            }
+            Some(("Option", Some(inner))) if matches!(last(inner), Some(("IdempotencyKey", _))) => {
+                idempotency_key = quote! {
+                    ::core::option::Option::Some(::rors::__private::contract::openapi::Requirement::Optional)
+                }
+            }
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("Session" | "CsrfField", _))) => {
                 cookies = true
             }
@@ -50,6 +61,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             bearer: #bearer,
             cookies: #cookies,
             fields: #fields,
+            idempotency_key: #idempotency_key,
         }
     }
 }
@@ -97,6 +109,7 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         "Json",
         "Sparse",
         "Fields",
+        "IdempotencyKey",
         "Created",
         "Accepted",
         "NoContent",
@@ -175,6 +188,16 @@ mod tests {
         assert!(out.contains("Probe :: < Paginated < Item > >"), "{out}");
         assert!(out.contains("fields : true"), "{out}");
         assert!(out.contains("status : \"200\""), "{out}");
+    }
+
+    #[test]
+    fn the_idempotency_key_extractor_documents_the_header() {
+        let required = shape_of("async fn f(key: IdempotencyKey) -> Accepted<Job> {}");
+        assert!(required.contains("Requirement :: Required"), "{required}");
+        let optional = shape_of("async fn f(key: Option<rors::IdempotencyKey>) -> Accepted<Job> {}");
+        assert!(optional.contains("Requirement :: Optional"), "{optional}");
+        let none = shape_of("async fn f() -> Accepted<Job> {}");
+        assert!(none.contains("idempotency_key : :: core :: option :: Option :: None"), "{none}");
     }
 
     #[test]

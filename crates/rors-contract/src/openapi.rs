@@ -35,6 +35,18 @@ pub struct Shape {
     pub cookies: bool,
     /// Se a action recebe `Fields` (ADR 0168): o parâmetro `fields` na query.
     pub fields: bool,
+    /// Se a action recebe `IdempotencyKey` (obrigatório) ou `Option<IdempotencyKey>` (ADR 0175):
+    /// o cabeçalho `Idempotency-Key`.
+    pub idempotency_key: Option<Requirement>,
+}
+
+/// Se um parâmetro é obrigatório.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requirement {
+    /// Sem ele, a action responde com erro.
+    Required,
+    /// Pode faltar.
+    Optional,
 }
 
 impl Shape {
@@ -49,6 +61,7 @@ impl Shape {
         bearer: false,
         cookies: false,
         fields: false,
+        idempotency_key: None,
     };
 }
 
@@ -247,6 +260,21 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
             "description": "Só estes campos na resposta, separados por vírgula (`?fields=id,name`); um campo que a resposta não tem é `400`."
         }));
     }
+    if let Some(requirement) = shape.idempotency_key {
+        let required = requirement == Requirement::Required;
+        let description = if required {
+            "Um UUID novo por operação; repita a mesma chave só ao repetir a mesma requisição. Sem ela, `428` (`RORS-WEB-008`)."
+        } else {
+            "Um UUID novo por operação; repita a mesma chave só ao repetir a mesma requisição."
+        };
+        params.push(json!({
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": required,
+            "schema": { "type": "string", "minLength": 16, "maxLength": 255, "pattern": "^[\\x21-\\x7E]+$" },
+            "description": description
+        }));
+    }
     if !params.is_empty() {
         out.insert("parameters".to_owned(), Value::Array(params));
     }
@@ -395,6 +423,7 @@ mod tests {
             bearer: true,
             cookies: false,
             fields: true,
+            idempotency_key: Some(Requirement::Required),
         };
         let doc = doc(&[Operation {
             name: "api.v1.products.update",
@@ -419,6 +448,8 @@ mod tests {
         assert_eq!(op["parameters"][2]["required"], true);
         assert_eq!(op["parameters"][3]["name"], "fields", "a action recebe `Fields`");
         assert_eq!(op["parameters"][3]["explode"], false);
+        assert_eq!(op["parameters"][4]["name"], "Idempotency-Key", "a action recebe `IdempotencyKey`");
+        assert_eq!((&op["parameters"][4]["in"], &op["parameters"][4]["required"]), (&json!("header"), &json!(true)));
         assert_eq!(op["requestBody"]["content"]["application/json"]["schema"]["$ref"], "#/components/schemas/Product");
         assert_eq!(
             op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],

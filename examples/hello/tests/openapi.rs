@@ -57,7 +57,11 @@ pub async fn list_notes(Query(_q): Query<NotesQuery>) -> Result<Json<Vec<Note>>>
 
 /// Cria uma nota.
 #[action(POST "/api/v1/notes", name = "api.v1.notes.create", skip_authz = "exemplo sem dados")]
-pub async fn create_note(token: Option<BearerToken>, body: Body<NoteInput>) -> Result<(StatusCode, Json<Note>)> {
+pub async fn create_note(
+    token: Option<BearerToken>,
+    _key: Option<IdempotencyKey>,
+    body: Body<NoteInput>,
+) -> Result<(StatusCode, Json<Note>)> {
     let _ = (token, body);
     Ok((StatusCode::CREATED, Json(note())))
 }
@@ -125,6 +129,10 @@ async fn the_create_takes_a_body_and_a_token_and_picks_its_status() {
         json!({ "$ref": "#/components/schemas/Note" })
     );
     assert_eq!(op["security"], json!([{ "bearerAuth": [] }, {}]), "token ou sessão");
+    let key = &op["parameters"][0];
+    assert_eq!(key["name"], "Idempotency-Key", "`Option<IdempotencyKey>` vira o cabeçalho (ADR 0175)");
+    assert_eq!((&key["in"], &key["required"]), (&json!("header"), &json!(false)));
+    assert_eq!(key["schema"]["minLength"], 16);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearerAuth"],
         json!({ "type": "http", "scheme": "bearer", "description": "Token de API pessoal (`rors_pat_…`)" })
