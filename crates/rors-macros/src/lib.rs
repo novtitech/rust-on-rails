@@ -10,6 +10,7 @@ mod i18n;
 mod job;
 mod mail;
 mod record;
+mod redacted;
 mod schema;
 mod scopes;
 mod sql;
@@ -577,6 +578,29 @@ pub fn scopes(args: TokenStream, item: TokenStream) -> TokenStream {
     }
     let item = parse_macro_input!(item as syn::ItemImpl);
     scopes::expand(&item).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Um `Debug` que mostra `[FILTERED]` no lugar dos campos sensíveis (ADR 0191), para que um
+/// `{:?}` num log não vaze o valor.
+///
+/// Sai filtrado o campo com `#[sensitive]` e o campo cujo nome contém `password`, `token`,
+/// `secret`, `authorization`, `api_key`, `cpf` ou `card_number`; `#[sensitive(false)]` mostra um
+/// campo que só parece sensível (`token_count`). Aceita structs com campos nomeados, tuplas e
+/// unitárias.
+///
+/// ```ignore
+/// #[derive(RedactedDebug)]
+/// pub struct Account {
+///     pub email: String,
+///     pub password_hash: String, // [FILTERED] pelo nome
+///     #[sensitive]
+///     pub phone: String,
+/// }
+/// ```
+#[proc_macro_derive(RedactedDebug, attributes(sensitive))]
+pub fn derive_redacted_debug(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    redacted::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Enum sem dados gravado como texto numa coluna `string` (ADR 0076): cada variante vira o seu

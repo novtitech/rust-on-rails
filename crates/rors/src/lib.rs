@@ -17,7 +17,7 @@
 //! ```
 
 pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
-pub use rors_macros::{Contract, action, locales, t};
+pub use rors_macros::{Contract, RedactedDebug, action, locales, t};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
@@ -384,8 +384,8 @@ pub mod prelude {
     pub use crate::{
         Accept, Accepted, App, AppError, BearerToken, Body, ClientIp, Contract, Cookie, Cookies, Created, Ctx,
         Download, ETag, Fields, Filter, FilterList, Headers, IdempotencyKey, IfMatch, Json, Negotiate, NoContent, Page,
-        PageLinks, Path, Query, RequestId, Result, Session, Sorting, Sparse, TraceContext, Validation, action,
-        authorize,
+        PageLinks, Path, Query, RedactedDebug, RequestId, Result, Session, Sorting, Sparse, TraceContext, Validation,
+        action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
