@@ -201,6 +201,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0155-join-tipado",
     "decisoes/0156-indice-na-coluna",
     "decisoes/0157-replica-de-leitura",
+    "decisoes/0158-changeset-aninhado",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

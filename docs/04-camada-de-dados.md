@@ -564,12 +564,46 @@ let about_ana = Note::query().filter(notes::subject.is(ana.id)).all(&db).await?;
 
 Não há chave estrangeira no banco (a coluna aponta para tabelas diferentes): a integridade fica com a aplicação, e o índice em (`<nome>_type`, `<nome>_id`) fica com a migration.
 
+### Escrita aninhada
+
+No lugar do `accepts_nested_attributes_for`, um changeset composto ([ADR 0158](decisoes/0158-changeset-aninhado.md)). Um campo `#[changeset(nested)]` guarda outro changeset, um `Option` ou um `Vec` deles. Esse campo:
+
+- fica fora das colunas gravadas;
+- tem o `prepare` dos changesets de dentro chamado antes do `prepare` de fora, que já os vê preparados;
+- é validado junto com o de fora, com os erros no `422` sob o nome do campo e a posição: `posts.1.title`, `pinned.title`. As regras do próprio campo também valem, como `length(max = 3)` na lista.
+
+Gravar os de dentro continua explícito: o de fora primeiro, depois os de dentro com a chave dele, na mesma transação. O exemplo é o teste `nested_changesets_are_prepared_and_validated_with_the_outer_one`:
+
+```rust
+// crates/rors/tests/records.rs
+#[derive(Changeset, Debug)]
+#[changeset(for = Author, prepare)]
+pub struct AuthorWithPosts {
+    #[validate(not_blank)]
+    pub name: String,
+    // …
+    #[changeset(nested)]
+    #[validate(length(max = 3))]
+    pub posts: Vec<PostDraft>,
+}
+
+whole.validate().unwrap();                          // o autor e os posts, antes de gravar
+let mut tx = db.begin().await.unwrap();
+let posts = std::mem::take(&mut whole.posts);
+let author = Author::create(whole, &mut tx).await.unwrap();
+let posts = posts.into_iter().map(|p| PostDraft { author_id: author.id, ..p });
+let posts = Post::insert_all(posts, &mut tx).await.unwrap();
+tx.commit().await.unwrap();
+```
+
+O `validate` não chama o `prepare`: valide o que chega antes da normalização, ou deixe o `create` e o `insert_all` validarem cada parte já preparada.
+
 ### Ainda planejado
 
-O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)), o `belongs_to_poly` e o join tipado do query builder (§4.4, [ADR 0155](decisoes/0155-join-tipado.md)) já existem. Estão previstos:
+O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)), o `belongs_to_poly`, o join tipado do query builder (§4.4, [ADR 0155](decisoes/0155-join-tipado.md)) e a escrita aninhada (acima) já existem. Estão previstos:
 
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`update_all([products::reviews_count.increment(1)], ..)`, que já existe: §4.4) ou uma view materializada;
-- **Escrita aninhada explícita:** `accepts_nested_attributes_for` vira um changeset composto (`OrderForm { items: Vec<OrderItemForm> }`) com `insert_all` dentro da transação.
+- **Gravação dos changesets aninhados num passo só** (o de fora e os de dentro com a chave preenchida), hoje feita à mão como acima.
 
 ## 4.8 Navegação (explícita e visível)
 

@@ -57,7 +57,7 @@ A ADR 0003 dividiu o M2 em quatro incrementos e pôs no M2.4 o `sql!`, as associ
    - `has_many through`, entregue pelo [ADR 0081](0081-has-many-through.md), `scope` e `order`, entregues pelo [ADR 0082](0082-escopo-e-ordem-de-associacoes.md), `many_to_many`, entregue pelo [ADR 0150](0150-many-to-many.md), e associações polimórficas, entregues pelo [ADR 0154](0154-belongs-to-poly.md);
    - preload filtrado ou com limite por pai (`limit_per`) e preload aninhado (`then`);
    - joins no `QueryOf` e projeções (`select`), que continuam previstos na ADR 0005;
-   - `counter_cache` e escrita aninhada.
+   - `counter_cache` e escrita aninhada; a validação aninhada chegou com o [ADR 0158](0158-changeset-aninhado.md).
 
 ## Alternativas consideradas
 
