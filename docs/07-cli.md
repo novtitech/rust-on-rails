@@ -1054,6 +1054,7 @@ Com `--prometheus`, cria as regras do Prometheus e os objetos do Prometheus Oper
 Com `--grafana` ([ADR 0218](decisoes/0218-generate-monitoring-grafana.md)), o comando cria os dashboards do Grafana como código:
 - **`deploy/monitoring/grafana/dashboards/`:** `overview.json` (taxa, `5xx` e latência por rota), `database.json` (pool, operações e N+1), `jobs.json` (filas, falhas e duração) e `runtime.json` (processo e Tokio). Cada painel usa a fonte de dados da variável `datasource`, e o `uid` é `<app>-<dashboard>`.
 - **`deploy/monitoring/grafana/provisioning/dashboards.yaml`:** o provisionamento por arquivo, com edição pela interface desligada: o JSON do repositório é a fonte da verdade.
+- **`deploy/monitoring/grafana/kustomization.yaml`:** no Kubernetes, um `ConfigMap` por dashboard, gerado dos mesmos JSON, com o rótulo `grafana_dashboard: "1"` que o sidecar do Grafana carrega (`kubectl apply -k deploy/monitoring/grafana -n <namespace>`); o `slo.json` entra quando existe, e um `--slo` depois do `--grafana` avisa o que acrescentar ([ADR 0226](decisoes/0226-dashboards-como-configmap.md)).
 
 Com `--slo` ([ADR 0219](decisoes/0219-slos-como-codigo.md)), o comando lê os SLOs de `config/slo.toml` (docs/10 §10.8) e cria:
 - **`deploy/monitoring/prometheus/slo-rules.yml`:** a fração de requisições ruins de cada SLO em várias janelas, o error budget restante e os alertas `RorsSloBurnRateFast` e `RorsSloBurnRateSlow`, de burn rate em múltiplas janelas;

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors g monitoring --grafana` grava também `deploy/monitoring/grafana/kustomization.yaml`: um `ConfigMap` por dashboard, gerado dos próprios JSON, com o rótulo `grafana_dashboard: "1"` do sidecar do Grafana e nomes estáveis; o `slo.json` entra quando existe, e o `--slo` depois do `--grafana` avisa o que acrescentar (ADR 0226).
 - `rors deploy k8s --eject kustomize --keda`: `ScaledObject` do KEDA que escala o worker de 1 a 10 réplicas pela fila `rors_jobs` (jobs prontos e em execução), uma réplica a cada `jobs.concurrency` jobs, com a conexão num Secret próprio; exige `.jobs()` e PostgreSQL (ADR 0225).
 - `rors deploy k8s --eject kustomize`: manifests Kustomize em `deploy/k8s/` com os Deployments `web` e, com jobs, `worker`, o `Service` que o `ServiceMonitor` gerado coleta, HPA, PDB, `NetworkPolicy`, `Ingress` com TLS (`--host`) e a migração num `Job` à parte; todo pod no Pod Security `restricted`, segredos pelo Secret `<app>-env` e imagem com tag fixa (ADR 0224).
 - `rors security scan [--json] [--offline] [--no-authz]`: `check security`, `crypto` e `authz`, `cargo deny`, `cargo audit` e `npm audit` numa varredura só; uma ferramenta obrigatória ausente é aviso localmente e falha no CI (ADR 0223).
