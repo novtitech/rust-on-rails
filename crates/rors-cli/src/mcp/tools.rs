@@ -244,14 +244,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job", "decision"] },
+                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job", "port", "decision"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -1105,6 +1105,17 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             warnings = job.warnings;
             job.plan
         }
+        "port" => {
+            if !fields.is_empty() || args.optional_str("version")?.is_some() {
+                return Err(ToolError::args("`port` não aceita `fields` nem `version`"));
+            }
+            let slice = slice.ok_or_else(|| ToolError::args("`port` exige `slice`: a fatia existente"))?;
+            let krate = generate::crate_name(root)?;
+            let opts = data::PortOpts { slice, name: args.required_str("name")?, crate_name: &krate };
+            let port = data::port(root, &opts)?;
+            warnings = port.warnings;
+            port.plan
+        }
         "mailer" => {
             if !fields.is_empty() || args.optional_str("version")?.is_some() {
                 return Err(ToolError::args("`mailer` não aceita `fields` nem `version`"));
@@ -1151,7 +1162,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer, job ou decision"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer, job, port ou decision"
             )));
         }
     };
@@ -1728,6 +1739,36 @@ mod tests {
         let bad = json!({ "kind": "job", "slice": "orders", "name": "Nightly", "cron": "99 * * * *" });
         assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008", "cron inválido é erro de argumento");
         assert_eq!(call(&read, "generate", &json!({ "kind": "job", "name": "X" })).unwrap_err().code, "RORS-AI-008");
+    }
+
+    #[test]
+    fn generate_port_simulates_the_trait_the_adapters_and_the_wiring() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = crate::generate::NewProject {
+            name: "loja",
+            preset: "api",
+            rors_dep: crate::generate::rors_dependency(None, crate::generate::Database::Sqlite),
+            rors_dev_dep: crate::generate::rors_dev_dependency(None, crate::generate::Database::Sqlite),
+            database: crate::generate::Database::Sqlite,
+        };
+        crate::generate::new_project(dir.path(), &opts).unwrap();
+        crate::generate::slice(dir.path(), "orders").unwrap();
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let args = json!({ "kind": "port", "slice": "orders", "name": "PaymentGateway" });
+        let sim = call(&read, "generate", &args).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        for path in
+            ["src/features/orders/ports.rs", "src/infra/payment_gateway/fake.rs", "tests/port_payment_gateway.rs"]
+        {
+            assert!(changes.iter().any(|c| c["path"] == path), "{path}: {sim}");
+        }
+        let lib = changes.iter().find(|c| c["path"] == "src/lib.rs").expect("lib.rs");
+        assert!(
+            lib["content"].as_str().is_some_and(|t| t.contains(".require::<dyn features::orders::PaymentGateway>()"))
+        );
+        assert!(!dir.path().join("src/features/orders/ports.rs").exists(), "nada gravado");
+        let no_slice = json!({ "kind": "port", "name": "PaymentGateway" });
+        assert_eq!(call(&read, "generate", &no_slice).unwrap_err().code, "RORS-AI-008");
     }
 
     #[test]

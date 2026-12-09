@@ -14,6 +14,7 @@ mod fields;
 mod job;
 mod mailer;
 mod owned;
+mod port;
 mod render;
 mod scaffold;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use fields::{
 };
 pub use job::{JobOpts, JobPlan, job};
 pub use mailer::{MailerPlan, mailer};
+pub use port::{PortOpts, PortPlan, port};
 pub use scaffold::{
     OWNER_WARNING as SCAFFOLD_OWNER_WARNING, Owner, WARNING as SCAFFOLD_WARNING, scaffold, scaffold_with,
 };

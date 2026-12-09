@@ -375,6 +375,19 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Porta de uma fatia: trait em ports.rs, adaptador e falso em src/infra/, registro no app e teste (nível 3)
+    Port {
+        /// Fatia existente, como `orders`
+        slice: String,
+        /// Nome da porta em CamelCase, como `PaymentGateway`
+        name: String,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// E-mails de uma fatia: struct com `#[derive(MailTemplate)]` em mailers.rs, templates de texto e HTML e teste
     Mailer {
         /// Fatia existente, como `accounts`
@@ -1348,7 +1361,7 @@ fn format_rust(root: &Path, changes: &[generate::Change], quiet: bool) {
 }
 
 /// Edição do Rust declarada no `Cargo.toml` do projeto (padrão: 2024).
-fn project_edition(root: &Path) -> String {
+pub(crate) fn project_edition(root: &Path) -> String {
     std::fs::read_to_string(root.join("Cargo.toml"))
         .ok()
         .and_then(|manifest| {
@@ -1495,6 +1508,14 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let data::JobPlan { plan, warnings } = data::job(&root, &opts, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Port { slice, name, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::PortOpts { slice: &slice, name: &name, crate_name: &krate };
+            let data::PortPlan { plan, warnings } = data::port(&root, &opts)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "declare as operações na trait, implemente o adaptador e o falso e rode `rors test`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Mailer { slice, emails, dry_run, json } => {
             let data::MailerPlan { plan, warnings } = data::mailer(&root, &slice, &emails)?;
