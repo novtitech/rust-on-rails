@@ -56,7 +56,7 @@ Cada um desses itens é um incremento próprio. O primeiro passo útil é a base
    - autenticação por token de API ou JWT;
    - OpenAPI 3.1 em `/api/openapi.json` e o snapshot como teste de contrato;
    - paginação por cursor com `Link`, filtros, ordenação e campos esparsos;
-   - `ETag`/`If-Match`, `Idempotency-Key`, `Deprecation`/`Sunset`;
+   - `ETag`/`If-Match`, `Idempotency-Key`, `Deprecation`/`Sunset` (o `ETag` com `If-None-Match` chegou depois, em toda resposta: [ADR 0163](0163-etag.md));
    - rate limit por token;
    - a skill `rors-api`.
 

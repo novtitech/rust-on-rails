@@ -105,6 +105,8 @@ alocações da pilha padrão em /ping: +32.00 por requisição em relação ao A
 alocações da pilha padrão em /json: +32.00 por requisição em relação ao Axum puro
 ```
 
+Depois, o `ETag` ligado por padrão ([ADR 0163](0163-etag.md)) somou 3 alocações nas respostas `200` de `GET`, e o teto foi para 35; com `web.etag = false`, a contagem volta a 32.
+
 O que sobra, pelo perfil:
 
 - do Axum: o roteador de fora e o de cada rota (as caixas da `Route`), as extensões que ele insere (`MatchedPath`, `OriginalUri`, `UrlParams`) e a conversão dos corpos;

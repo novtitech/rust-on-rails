@@ -206,6 +206,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0160-rate-limit-por-parametro",
     "decisoes/0161-explain-analyze",
     "decisoes/0162-gravacao-aninhada",
+    "decisoes/0163-etag",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
