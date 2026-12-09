@@ -191,4 +191,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0186](0186-listas-nos-filtros.md) | Listas nos filtros (`filter[campo][in]`) | Proposta |
 | [0187](0187-link-e-status-das-tuplas-no-openapi.md) | O `Link` e o status das respostas em tupla no OpenAPI | Proposta |
 | [0188](0188-check-security-confere-as-regras-do-boot.md) | O `rors check security` confere as regras que o boot recusaria | Proposta |
+| [0189](0189-escopos-dos-tokens-de-api.md) | Escopos dos tokens de API (`read` e `write`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
