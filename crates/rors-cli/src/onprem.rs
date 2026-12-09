@@ -70,6 +70,9 @@ pub struct OnpremConfig {
     /// Node exporter da distribuição, instalado pelo `--bootstrap` (ADR 0065).
     #[serde(default)]
     pub node_exporter: Option<crate::firewall::NodeExporterConfig>,
+    /// Testes de fumaça depois do `/ready` da release nova, como `"GET /products"` (ADR 0230).
+    #[serde(default)]
+    pub smoke: Vec<String>,
 }
 
 /// Seção `[onprem.proxy]`: duas portas no loopback e o `rors-proxy` escolhendo a ativa.
@@ -125,6 +128,25 @@ pub struct Target {
     pub proxy: Option<ProxyTarget>,
     pub firewall: Option<crate::firewall::FirewallTarget>,
     pub node_exporter: Option<crate::firewall::NodeExporterTarget>,
+    /// Os caminhos dos testes de fumaça (`GET`), já conferidos.
+    pub smoke: Vec<String>,
+}
+
+/// Limite de testes de fumaça: cada um é uma requisição a mais por host no deploy.
+const MAX_SMOKE: usize = 20;
+
+/// `"GET /caminho"` em caminho: só `GET` (o teste não pode mudar dados), caminho absoluto com
+/// caracteres de URL comuns, sem espaço, `#` nem nada que o shell ou o `curl` leiam diferente.
+fn smoke_path(entry: &str) -> Result<String> {
+    let path = entry.strip_prefix("GET ").filter(|p| {
+        p.starts_with('/')
+            && !p.starts_with("//")
+            && p.len() <= 512
+            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.~?=&%+,:@".contains(&b))
+    });
+    path.map(str::to_owned).with_context(|| {
+        format!("[onprem] smoke: `{entry}` inválido; use `GET /caminho`, como \"GET /products\" (só GET: o teste não muda dados)")
+    })
 }
 
 /// Lê e valida `config/deploy.toml`.
@@ -180,6 +202,10 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
     };
     let (firewall, node_exporter) =
         crate::firewall::resolve(cfg.firewall, cfg.node_exporter, port, proxy.as_ref().map(|px| px.ports))?;
+    if cfg.smoke.len() > MAX_SMOKE {
+        bail!("[onprem] smoke tem {} testes; o limite é {MAX_SMOKE}", cfg.smoke.len());
+    }
+    let smoke = cfg.smoke.iter().map(|entry| smoke_path(entry)).collect::<Result<Vec<_>>>()?;
     let ssh_config = match &cfg.ssh_config {
         None => None,
         Some(rel) => {
@@ -204,6 +230,7 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         proxy,
         firewall,
         node_exporter,
+        smoke,
     })
 }
 
@@ -628,12 +655,44 @@ fn ready_script(t: &Target, port: u16) -> String {
     )
 }
 
-/// Troca para `id`, reinicia e espera o `/ready`.
-fn activate<R: Remote>(run: &mut HostRun<'_, R>, t: &Target, id: &str) -> Result<()> {
+/// Os testes de fumaça na porta da release nova, um `curl` por caminho; para no primeiro que
+/// não responde 2xx ou 3xx.
+fn smoke_script(t: &Target, port: u16) -> String {
+    let (scheme, insecure) = if t.https { ("https", "-k ") } else { ("http", "") };
+    let checks: Vec<String> = t
+        .smoke
+        .iter()
+        .map(|path| {
+            let url = q(&format!("{scheme}://127.0.0.1:{port}{path}"));
+            let label = q(&format!("GET {path}"));
+            format!("curl -fsS {insecure}-o /dev/null --max-time 10 {url} || {{ echo \"teste de fumaça falhou: \"{label}; exit 1; }}")
+        })
+        .collect();
+    format!("set -u; {}", checks.join("; "))
+}
+
+/// Quais testes rodar: os de fumaça só na release nova do deploy. A volta automática e o
+/// `--rollback` levam a uma release que já passou neles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    ReadyAndSmoke,
+    ReadyOnly,
+}
+
+/// O `/ready` e, se pedido e configurado, os testes de fumaça na `port`.
+fn check_release<R: Remote>(run: &mut HostRun<'_, R>, t: &Target, port: u16, checks: Checks) -> Result<()> {
+    run.step("ready", &ready_script(t, port), "a release não ficou pronta (/ready)")?;
+    if checks == Checks::ReadyAndSmoke && !t.smoke.is_empty() {
+        run.step("smoke", &smoke_script(t, port), "a release não passou nos testes de fumaça ([onprem] smoke)")?;
+    }
+    Ok(())
+}
+
+/// Troca para `id`, reinicia e espera o `/ready` (e os testes de fumaça).
+fn activate<R: Remote>(run: &mut HostRun<'_, R>, t: &Target, id: &str, checks: Checks) -> Result<()> {
     run.step("switch", &switch_script(t, "current", id), "não foi possível trocar o link current")?;
     run.step("restart", &restart_script(t), "o systemctl restart falhou (confira o sudo do usuário do ssh)")?;
-    run.step("ready", &ready_script(t, t.port), "a release não ficou pronta (/ready)")?;
-    Ok(())
+    check_release(run, t, t.port, checks)
 }
 
 /// A porta ativa no `rors-proxy`, lida do `status --json` (saída do servidor, não confiável):
@@ -665,6 +724,7 @@ fn activate_slot<R: Remote>(
     px: &ProxyTarget,
     id: &str,
     active: Option<u16>,
+    checks: Checks,
 ) -> Result<()> {
     let [a, b] = px.ports;
     let port = if active == Some(a) { b } else { a };
@@ -680,7 +740,8 @@ fn activate_slot<R: Remote>(
             &format!("set -eu; sudo -n systemctl restart {unit} && sudo -n systemctl enable {unit}"),
             "o systemctl restart/enable falhou (confira o sudo do usuário do ssh)",
         )?;
-        run.step("ready", &ready_script(t, port), "a release não ficou pronta (/ready)")?;
+        // Antes da troca: com uma falha aqui, o tráfego nunca chegou à release nova.
+        check_release(run, t, port, checks)?;
         run.step(
             "proxy",
             &format!(
@@ -771,13 +832,13 @@ fn deploy_host<R: Remote>(
     }
 
     if let Some(px) = &t.proxy {
-        activate_slot(run, t, px, id, listing.active_port)?;
-    } else if let Err(e) = activate(run, t, id) {
+        activate_slot(run, t, px, id, listing.active_port, Checks::ReadyAndSmoke)?;
+    } else if let Err(e) = activate(run, t, id, Checks::ReadyAndSmoke) {
         let Some(prev) = previous else { return Err(e) };
         if run.progress {
             println!("    ↩ voltando para {prev}");
         }
-        let back = activate(run, t, &prev);
+        let back = activate(run, t, &prev, Checks::ReadyOnly);
         let note =
             if back.is_ok() { format!("voltou para {prev}") } else { format!("e a volta para {prev} também falhou") };
         bail!("{e}; {note}");
@@ -819,13 +880,13 @@ fn rollback_host<R: Remote>(run: &mut HostRun<'_, R>, t: &Target) -> Result<()> 
     run.report.previous = Some(current.clone());
     run.report.release = Some(prev.clone());
     if let Some(px) = &t.proxy {
-        return activate_slot(run, t, px, &prev, listing.active_port);
+        return activate_slot(run, t, px, &prev, listing.active_port, Checks::ReadyOnly);
     }
-    if let Err(e) = activate(run, t, &prev) {
+    if let Err(e) = activate(run, t, &prev, Checks::ReadyOnly) {
         if run.progress {
             println!("    ↩ voltando para {current}");
         }
-        let back = activate(run, t, &current);
+        let back = activate(run, t, &current, Checks::ReadyOnly);
         let note = if back.is_ok() {
             format!("voltou para {current}")
         } else {
@@ -944,6 +1005,7 @@ mod tests {
             proxy: None,
             firewall: None,
             node_exporter: None,
+            smoke: Vec::new(),
         }
     }
 
@@ -1451,5 +1513,112 @@ mod tests {
             assert!(err.contains(expected), "{text}: {err}");
         }
         assert!(toml::from_str::<DeployFile>("[onprem]\nhosts = [\"a\"]\nhots = 1\n").is_err(), "chave desconhecida");
+    }
+
+    fn smoked(base: Target) -> Target {
+        Target { smoke: vec!["/up".into(), "/products?page=1".into()], ..base }
+    }
+
+    #[test]
+    fn smoke_tests_run_after_ready_on_the_new_release() {
+        let mut fake = healthy();
+        let report = deploy(&mut fake, &smoked(target()));
+        assert_eq!(report.status, "passed", "{report:#?}");
+        let names: Vec<&str> = report.hosts[0].steps.iter().map(|s| s.name).collect();
+        assert_eq!(names, ["preflight", "upload", "verify", "migrate", "switch", "restart", "ready", "smoke", "mark"]);
+        for host in ["deploy@app1", "deploy@app2"] {
+            assert_eq!(fake.ran(host, "curl -fsS -o /dev/null --max-time 10 'http://127.0.0.1:3000/up' || "), 1);
+            assert_eq!(fake.ran(host, "'http://127.0.0.1:3000/products?page=1'"), 1);
+        }
+        // Cada teste para o script no primeiro que falha: `exit 1` depois do aviso. Conferido num
+        // shell de verdade contra um servidor local no desenvolvimento (ADR 0230).
+        let script = smoke_script(&smoked(target()), 3000);
+        assert_eq!(script.matches("curl -fsS").count(), 2);
+        assert_eq!(script.matches("|| { echo \"teste de fumaça falhou: \"'GET ").count(), 2, "{script}");
+        assert_eq!(script.matches("; exit 1; }").count(), 2, "{script}");
+        // Sem `smoke`, nenhum passo a mais.
+        let mut plain = healthy();
+        let report = deploy(&mut plain, &target());
+        assert!(report.hosts[0].steps.iter().all(|s| s.name != "smoke"));
+    }
+
+    #[test]
+    fn a_failed_smoke_test_rolls_back_without_smoking_the_old_release() {
+        let mut fake = healthy().on("*", "teste de fumaça", false, "teste de fumaça falhou: GET /products?page=1");
+        let report = deploy(&mut fake, &smoked(target()));
+        assert_eq!(report.status, "failed");
+        assert_eq!(report.hosts.len(), 1, "o segundo host não pode ser tocado");
+        let h = "deploy@app1";
+        assert_eq!(fake.ran(h, &format!("ln -sfn 'releases/{OLD}'")), 1, "voltou o link");
+        assert_eq!(fake.ran(h, "teste de fumaça"), 1, "a anterior volta só com o /ready");
+        assert_eq!(fake.ran(h, "/ready"), 2);
+        assert_eq!(fake.ran(h, ".rors-ok'"), 0, "a release que falhou não ganha a marca");
+        let error = report.hosts[0].error.as_deref().unwrap();
+        assert!(error.contains("testes de fumaça") && error.contains(&format!("voltou para {OLD}")), "{error}");
+    }
+
+    #[test]
+    fn with_the_proxy_a_release_that_fails_smoke_never_gets_traffic() {
+        let mut fake = proxied_fake("127.0.0.1:3001").on("*", "teste de fumaça", false, "falhou");
+        let report = deploy(&mut fake, &smoked(proxied()));
+        assert_eq!(report.status, "failed");
+        let h = "deploy@app1";
+        assert_eq!(fake.ran(h, "'http://127.0.0.1:3002/up'"), 1, "na porta nova, antes da troca");
+        assert_eq!(fake.ran(h, "rors-proxy switch"), 0, "o proxy não é tocado");
+        assert_eq!(fake.ran(h, "sudo -n systemctl disable --now 'loja@3002.service'"), 1, "a nova é desligada");
+        assert_eq!(fake.ran(h, "current.tmp"), 0);
+
+        let mut ok = proxied_fake("127.0.0.1:3001");
+        assert_eq!(deploy(&mut ok, &smoked(proxied())).status, "passed");
+        let log: Vec<&str> = ok.log.iter().filter(|(host, _)| host == h).map(|(_, s)| s.as_str()).collect();
+        let at = |needle: &str| log.iter().position(|s| s.contains(needle)).unwrap();
+        assert!(at("/ready") < at("teste de fumaça") && at("teste de fumaça") < at("rors-proxy switch"));
+    }
+
+    #[test]
+    fn rollback_does_not_run_the_smoke_tests() {
+        let mut fake = Fake::default().on(
+            "*",
+            "command -v",
+            true,
+            &format!("current=/srv/loja/releases/{ID}\nok:{OLD}\nok:{ID}\n"),
+        );
+        let report = execute(&mut fake, &smoked(target()), None, None, false);
+        assert_eq!(report.status, "passed", "{report:#?}");
+        assert_eq!(fake.ran("deploy@app1", "teste de fumaça"), 0);
+    }
+
+    #[test]
+    fn smoke_entries_are_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rors.toml"), "").unwrap();
+        let cfg = |text: &str| -> OnpremConfig { toml::from_str::<DeployFile>(text).unwrap().onprem.unwrap() };
+        let t = resolve(
+            dir.path(),
+            "loja",
+            cfg("[onprem]\nhosts = [\"a\"]\nsmoke = [\"GET /up\", \"GET /a/b?c=1&d=%20\"]\n"),
+        )
+        .unwrap();
+        assert_eq!(t.smoke, ["/up", "/a/b?c=1&d=%20"]);
+        for bad in [
+            "POST /orders",
+            "/up",
+            "GET up",
+            "GET //evil.com/x",
+            "GET /a b",
+            "GET /a'b",
+            "GET /a;rm",
+            "GET /a#b",
+            "GET /a$(x)",
+            "get /up",
+            "GET  /up",
+        ] {
+            let text = format!("[onprem]\nhosts = [\"a\"]\nsmoke = [{}]\n", toml::Value::String(bad.into()));
+            let err = format!("{:#}", resolve(dir.path(), "loja", cfg(&text)).unwrap_err());
+            assert!(err.contains("smoke") && err.contains("GET /caminho"), "{bad}: {err}");
+        }
+        let many: Vec<String> = (0..=MAX_SMOKE).map(|i| format!("\"GET /{i}\"")).collect();
+        let text = format!("[onprem]\nhosts = [\"a\"]\nsmoke = [{}]\n", many.join(", "));
+        assert!(format!("{:#}", resolve(dir.path(), "loja", cfg(&text)).unwrap_err()).contains("limite"));
     }
 }

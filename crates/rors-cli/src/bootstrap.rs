@@ -539,6 +539,7 @@ mod tests {
             proxy: None,
             firewall: None,
             node_exporter: None,
+            smoke: Vec::new(),
         }
     }
 
