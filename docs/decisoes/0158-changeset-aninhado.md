@@ -24,7 +24,7 @@ A docs/04 §4.7 previa a escrita aninhada explícita: no lugar do `accepts_neste
 
 ## Alternativas consideradas
 
-- **Gravar os de dentro no `create` do de fora:** exigiria declarar a associação e a chave no changeset e decidir, no framework, entre criar, atualizar e apagar os filhos (o `_destroy` do Rails). Fica planejado para quando houver um caso claro. Este incremento resolve a parte que dá mais erro, a validação conjunta.
+- **Gravar os de dentro no `create` do de fora:** exigiria declarar a associação e a chave no changeset e decidir, no framework, entre criar, atualizar e apagar os filhos (o `_destroy` do Rails). Fica planejado para quando houver um caso claro (a criação num passo só chegou depois, com a chave declarada no campo: [ADR 0162](0162-gravacao-aninhada.md)). Este incremento resolve a parte que dá mais erro, a validação conjunta.
 - **Validar só no `insert_all` dos filhos:** os erros chegariam depois de gravado o de fora (ou exigiriam desfazer a transação) e sem o prefixo do campo.
 
 ## Consequências

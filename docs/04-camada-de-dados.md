@@ -572,7 +572,7 @@ No lugar do `accepts_nested_attributes_for`, um changeset composto ([ADR 0158](d
 - tem o `prepare` dos changesets de dentro chamado antes do `prepare` de fora, que já os vê preparados;
 - é validado junto com o de fora, com os erros no `422` sob o nome do campo e a posição: `posts.1.title`, `pinned.title`. As regras do próprio campo também valem, como `length(max = 3)` na lista.
 
-Gravar os de dentro continua explícito: o de fora primeiro, depois os de dentro com a chave dele, na mesma transação. O exemplo é o teste `nested_changesets_are_prepared_and_validated_with_the_outer_one`:
+Com `nested(foreign_key = <campo>)`, o `Record::create_nested` grava tudo num passo só ([ADR 0162](decisoes/0162-gravacao-aninhada.md)). O exemplo é o teste `create_nested_writes_the_outer_and_inner_changesets_in_one_transaction`:
 
 ```rust
 // crates/rors/tests/records.rs
@@ -582,10 +582,29 @@ pub struct AuthorWithPosts {
     #[validate(not_blank)]
     pub name: String,
     // …
-    #[changeset(nested)]
+    #[changeset(nested(foreign_key = author_id))]
     #[validate(length(max = 3))]
     pub posts: Vec<PostDraft>,
+    #[changeset(nested(foreign_key = author_id))]
+    pub pinned: Option<PostDraft>,
 }
+
+let bia = Author::create_nested(form("bia@exemplo.com", vec![draft("  Go "), draft("SQL")], Some(draft("Fixo"))), &db)
+    .await
+    .unwrap();
+```
+
+- Prepara e valida o conjunto, grava o autor e depois os posts com o `author_id` dele, campo a campo, na ordem da struct.
+- No pool, abre a própria transação; com `&mut tx`, grava nela. Um post recusado pelo banco (título repetido no mesmo autor) desfaz o autor também, com o erro sob o campo (`pinned.title`).
+- Devolve o autor; os posts são lidos por `bia.posts()`.
+- A chave é um campo `Id` do Record de fora no changeset de dentro: o valor com que ele chega (`AuthorId::new(0)` no teste) é sobrescrito.
+- Só compila quando todo campo `nested` declara a `foreign_key`: um campo de dentro nunca fica para trás em silêncio.
+- Atualizar e apagar os de dentro, e gravar mais de um nível, ainda não existem.
+
+Sem a `foreign_key`, a gravação continua explícita: o de fora primeiro, depois os de dentro com a chave dele, na mesma transação. O exemplo é o teste `nested_changesets_are_prepared_and_validated_with_the_outer_one`:
+
+```rust
+// crates/rors/tests/records.rs
 
 whole.validate().unwrap();                          // o autor e os posts, antes de gravar
 let mut tx = db.begin().await.unwrap();
@@ -600,10 +619,10 @@ O `validate` não chama o `prepare`: valide o que chega antes da normalização,
 
 ### Ainda planejado
 
-O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)), o `belongs_to_poly`, o join tipado do query builder (§4.4, [ADR 0155](decisoes/0155-join-tipado.md)) e a escrita aninhada (acima) já existem. Estão previstos:
+O `has_many(.., through = ..)`, as opções `scope` e `order`, o `many_to_many` ([ADR 0150](decisoes/0150-many-to-many.md)), o `belongs_to_poly`, o join tipado do query builder (§4.4, [ADR 0155](decisoes/0155-join-tipado.md)) e a escrita aninhada (acima), também num passo só com o `create_nested` ([ADR 0162](decisoes/0162-gravacao-aninhada.md)), já existem. Estão previstos:
 
 - **Sem `counter_cache` por callback:** contadores usam colunas atualizadas no mesmo comando SQL (`update_all([products::reviews_count.increment(1)], ..)`, que já existe: §4.4) ou uma view materializada;
-- **Gravação dos changesets aninhados num passo só** (o de fora e os de dentro com a chave preenchida), hoje feita à mão como acima.
+- **Atualizar e apagar os changesets de dentro** na gravação aninhada (o `_destroy` do Rails).
 
 ## 4.8 Navegação (explícita e visível)
 
