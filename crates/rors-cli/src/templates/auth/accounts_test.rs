@@ -112,6 +112,20 @@ async fn changing_the_password_ends_every_other_session() {
 }
 
 #[tokio::test]
+async fn the_debug_of_a_user_never_shows_the_password_hash() {
+    use rors::prelude::*;
+    let app = app().await;
+    sign_up(&app.client(), "ana@example.com").await.assert_status(StatusCode::CREATED);
+    let user = __CRATE__::features::accounts::User::query().first(&app.ctx().db())
+        .await
+        .expect("a consulta roda")
+        .expect("a conta existe");
+    let debug = format!("{user:?}");
+    assert!(debug.contains("ana@example.com") && debug.contains("[FILTERED]"), "{debug}");
+    assert!(!debug.contains(&user.password_hash), "o hash não aparece: {debug}");
+}
+
+#[tokio::test]
 async fn a_session_from_before_a_password_change_is_refused() {
     use rors::record::CtxDbExt as _;
     let app = app().await;

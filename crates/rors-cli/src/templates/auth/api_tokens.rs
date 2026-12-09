@@ -11,7 +11,6 @@
 //! - Um pedido só com o token, sem cookie, não passa pela proteção contra CSRF: o navegador não
 //!   envia o token sozinho.
 
-use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rors::auth::OneTimeToken;
@@ -47,7 +46,7 @@ pub enum ApiScope {
 }
 
 /// Token de API: só o hash do segredo, a versão da senha na criação, o escopo e o vencimento.
-#[derive(Record, Clone, PartialEq, Serialize)]
+#[derive(Record, Clone, PartialEq, Serialize, RedactedDebug)]
 #[record(table = "api_tokens", timestamps)]
 pub struct ApiToken {
     pub id: ApiTokenId,
@@ -67,17 +66,6 @@ pub struct ApiToken {
     pub updated_at: Timestamp,
 }
 
-impl fmt::Debug for ApiToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ApiToken")
-            .field("id", &self.id)
-            .field("user_id", &self.user_id)
-            .field("name", &self.name)
-            .field("scope", &self.scope)
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
-}
 
 /// Token novo, gravado por [`create_api_token`].
 #[derive(Changeset)]
@@ -103,18 +91,15 @@ pub struct ApiTokenRequest {
 }
 
 /// Resposta da criação: o único momento em que o token aparece.
-#[derive(Serialize)]
+#[derive(Serialize, RedactedDebug)]
 pub struct CreatedApiToken {
+    /// O `Debug` do `ApiToken` já esconde o hash: o nome só parece sensível.
     #[serde(flatten)]
+    #[sensitive(false)]
     pub api_token: ApiToken,
     pub token: String,
 }
 
-impl fmt::Debug for CreatedApiToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CreatedApiToken").field("api_token", &self.api_token).finish_non_exhaustive()
-    }
-}
 
 /// O usuário do token de `Authorization: Bearer` ou, sem ele, o da sessão. Um token
 /// inexistente, vencido, apagado ou anterior à última troca de senha é `401`, sem tentar a

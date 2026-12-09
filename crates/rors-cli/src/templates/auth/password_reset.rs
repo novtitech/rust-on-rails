@@ -48,18 +48,13 @@ pub struct ResetRequest {
 }
 
 /// Corpo da redefinição: o token do link e a senha nova.
-#[derive(Deserialize)]
+#[derive(Deserialize, RedactedDebug)]
 #[serde(deny_unknown_fields)]
 pub struct ResetForm {
     pub token: String,
     pub password: Password,
 }
 
-impl std::fmt::Debug for ResetForm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ResetForm").finish_non_exhaustive()
-    }
-}
 
 /// Pede o link de redefinição. Responde `202` mesmo sem conta para o e-mail.
 #[action(POST "/password/reset", name = "accounts.request_password_reset", skip_authz = "redefinição de senha")]

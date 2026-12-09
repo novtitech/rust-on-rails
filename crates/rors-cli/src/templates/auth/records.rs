@@ -1,11 +1,9 @@
-use std::fmt;
-
 use rors::prelude::*;
 use serde::Serialize;
 
-/// Conta de usuário (gerada por `rors generate auth`). O hash da senha nunca sai nas respostas
-/// nem no `Debug`.
-#[derive(Record, Clone, PartialEq, Serialize)]
+/// Conta de usuário (gerada por `rors generate auth`). O hash da senha nunca sai nas respostas,
+/// e o `RedactedDebug` mostra `[FILTERED]` no lugar dele no `Debug` (ADR 0191).
+#[derive(Record, Clone, PartialEq, Serialize, RedactedDebug)]
 #[record(table = "users", timestamps)]
 pub struct User {
     pub id: UserId,
@@ -19,14 +17,6 @@ pub struct User {
     pub updated_at: Timestamp,
 }
 
-impl fmt::Debug for User {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("User")
-            .field("id", &self.id)
-            .field("email", &self.email)
-            .finish_non_exhaustive()
-    }
-}
 
 /// Conta nova: o e-mail já normalizado e o hash calculado pela action.
 #[derive(Changeset)]
@@ -46,7 +36,7 @@ pub struct NewPassword {
 }
 
 /// Pedido de redefinição de senha: só o hash do token, que vale uma vez e até `expires_at`.
-#[derive(Record, Clone, PartialEq)]
+#[derive(Record, Clone, PartialEq, RedactedDebug)]
 #[record(table = "password_resets", timestamps)]
 pub struct PasswordReset {
     pub id: PasswordResetId,
@@ -58,15 +48,6 @@ pub struct PasswordReset {
     pub updated_at: Timestamp,
 }
 
-impl fmt::Debug for PasswordReset {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PasswordReset")
-            .field("id", &self.id)
-            .field("user_id", &self.user_id)
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
-}
 
 /// Pedido novo, gravado pelo job `accounts.SendPasswordReset`.
 #[derive(Changeset)]
