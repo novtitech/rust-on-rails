@@ -1,9 +1,12 @@
 //! A resposta [`Download`]: um arquivo para o navegador salvar, com o nome seguro no
 //! `Content-Disposition` (ADR 0177).
 
-use axum::body::Bytes;
-use axum::http::{HeaderValue, StatusCode, header};
+use std::path::{Component, Path};
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use tower_http::services::ServeFile;
 
 use crate::error::AppError;
 
@@ -18,8 +21,9 @@ const MAX_NAME: usize = 200;
 /// usuário não injeta parâmetros nem cabeçalhos.
 ///
 /// O padrão é `application/octet-stream` e `Cache-Control: no-store`: um arquivo costuma ter
-/// dados do usuário, que não devem ficar em caches compartilhados. O arquivo vai inteiro na
-/// memória; para arquivos grandes, o streaming é planejado.
+/// dados do usuário, que não devem ficar em caches compartilhados. Com [`Download::new`], o
+/// conteúdo vai inteiro na memória; [`Download::file`] lê um arquivo do disco em blocos, sem
+/// carregá-lo todo (ADR 0206).
 ///
 /// ```ignore
 /// #[action(GET "/relatorios/{id}.csv", name = "reports.download")]
@@ -28,17 +32,79 @@ const MAX_NAME: usize = 200;
 ///     Ok(Download::new(&format!("{}.csv", report.title), report.to_csv()).content_type("text/csv; charset=utf-8"))
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Download {
     filename: String,
     content_type: String,
-    body: Bytes,
+    content: Content,
+}
+
+/// O conteúdo: em memória ou lido do disco em blocos.
+#[derive(Debug)]
+enum Content {
+    Memory(Bytes),
+    /// O corpo do arquivo aberto e o `Content-Length` dele.
+    File(Body, Option<HeaderValue>),
 }
 
 impl Download {
     /// O arquivo `filename` com o conteúdo `body`, como `application/octet-stream`.
     pub fn new(filename: &str, body: impl Into<Bytes>) -> Self {
-        Self { filename: clean(filename), content_type: "application/octet-stream".to_owned(), body: body.into() }
+        Self::with(filename, Content::Memory(body.into()))
+    }
+
+    /// O arquivo em `path`, lido do disco em blocos enquanto a resposta é enviada, com o nome
+    /// `filename` para o navegador e `Content-Length`.
+    ///
+    /// `path` é escolhido pela aplicação: um caminho com `..` é recusado, e um nome vindo do
+    /// cliente deve ser conferido contra uma lista ou um registro no banco antes de virar
+    /// caminho.
+    ///
+    /// ```ignore
+    /// #[action(GET "/backups/{id}", name = "backups.download")]
+    /// pub async fn download(ctx: Ctx, Path(id): Path<BackupId>) -> Result<Download> {
+    ///     let backup = Backup::find(id, &ctx.db()).await?;
+    ///     Download::file(&backup.name, &backup.path).await
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `404` se o arquivo não existe (ou é um diretório); `500` para um caminho com `..` ou se
+    /// o arquivo não pode ser aberto (o motivo vai para o log, não para a resposta).
+    pub async fn file(filename: &str, path: impl AsRef<Path>) -> Result<Self, AppError> {
+        let path = path.as_ref();
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(AppError::internal("`Download::file` recebeu um caminho com `..`"));
+        }
+        // Um diretório abre como arquivo no Linux, e o erro só viria no meio do envio, com o
+        // `200` já mandado: confere antes, fora do runtime (é uma chamada de sistema bloqueante).
+        let owned = path.to_owned();
+        let is_file = tokio::task::spawn_blocking(move || std::fs::metadata(owned).is_ok_and(|m| m.is_file()))
+            .await
+            .unwrap_or(false);
+        if !is_file {
+            return Err(AppError::not_found("Arquivo não encontrado."));
+        }
+        let response = ServeFile::new(path).try_call(Request::new(Body::empty())).await.map_err(|e| {
+            tracing::error!(error = %e, "não foi possível abrir o arquivo do `Download::file`");
+            AppError::internal("não foi possível abrir o arquivo para download")
+        })?;
+        match response.status() {
+            StatusCode::OK => {
+                let length = response.headers().get(header::CONTENT_LENGTH).cloned();
+                Ok(Self::with(filename, Content::File(Body::new(response.into_body()), length)))
+            }
+            StatusCode::NOT_FOUND => Err(AppError::not_found("Arquivo não encontrado.")),
+            status => {
+                tracing::error!(%status, "resposta inesperada ao abrir o arquivo do `Download::file`");
+                Err(AppError::internal("não foi possível abrir o arquivo para download"))
+            }
+        }
+    }
+
+    fn with(filename: &str, content: Content) -> Self {
+        Self { filename: clean(filename), content_type: "application/octet-stream".to_owned(), content }
     }
 
     /// Troca o `Content-Type` (`text/csv; charset=utf-8`). Um valor que não cabe num cabeçalho
@@ -87,7 +153,16 @@ impl IntoResponse for Download {
         let Ok(disposition) = HeaderValue::try_from(self.disposition()) else {
             return AppError::internal("`Content-Disposition` inválido").into_response();
         };
-        let mut response = (StatusCode::OK, self.body).into_response();
+        let mut response = match self.content {
+            Content::Memory(bytes) => (StatusCode::OK, bytes).into_response(),
+            Content::File(body, length) => {
+                let mut response = Response::new(body);
+                if let Some(length) = length {
+                    response.headers_mut().insert(header::CONTENT_LENGTH, length);
+                }
+                response
+            }
+        };
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, content_type);
         headers.insert(header::CONTENT_DISPOSITION, disposition);
@@ -148,5 +223,53 @@ mod tests {
         let bad = Download::new("a", "x").content_type("text/plain\r\nX: y").into_response();
         assert_eq!(bad.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(Download::new("a", "x").into_response().headers()[header::CONTENT_TYPE], "application/octet-stream");
+    }
+
+    /// Lê o corpo quadro a quadro: (bytes, quantos quadros).
+    async fn frames(body: Body) -> (Vec<u8>, usize) {
+        use axum::body::HttpBody as _;
+        let mut body = std::pin::pin!(body);
+        let (mut out, mut count) = (Vec::new(), 0);
+        while let Some(frame) = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
+            out.extend_from_slice(&frame.unwrap().into_data().unwrap());
+            count += 1;
+        }
+        (out, count)
+    }
+
+    #[tokio::test]
+    async fn a_file_is_sent_in_chunks_with_its_length_and_the_same_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grande.bin");
+        let data: Vec<u8> = (0..200_000u32).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        std::fs::write(&path, &data).unwrap();
+
+        let res = Download::file("backup ç.bin", &path).await.unwrap().into_response();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_LENGTH], "200000");
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/octet-stream", "não o tipo adivinhado");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(
+            res.headers()[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .contains("filename*=UTF-8''backup%20%C3%A7.bin")
+        );
+        let (body, count) = frames(res.into_body()).await;
+        assert_eq!(body, data);
+        assert!(count > 1, "em blocos, não inteiro na memória: {count} quadro(s)");
+    }
+
+    #[tokio::test]
+    async fn missing_files_directories_and_parent_paths_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = Download::file("x", dir.path().join("nao-existe")).await.unwrap_err().into_response();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let folder = Download::file("x", dir.path()).await.unwrap_err().into_response();
+        assert_eq!(folder.status(), StatusCode::NOT_FOUND);
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let sneaky = dir.path().join("sub").join("..").join("a.txt");
+        let parent = Download::file("x", sneaky).await.unwrap_err().into_response();
+        assert_eq!(parent.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

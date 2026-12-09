@@ -105,6 +105,12 @@ pub async fn download(Path(nome): Path<String>) -> Download {
     Download::new(&nome, format!("Nota: {nome}\n")).content_type("text/plain; charset=utf-8")
 }
 
+/// Um arquivo do disco, lido em blocos (ADR 0206): o caminho é fixo, nunca vindo do cliente.
+#[action(GET "/arquivos/rors.toml", name = "home.download_file")]
+pub async fn download_file() -> Result<Download> {
+    Download::file("rors.toml", concat!(env!("CARGO_MANIFEST_DIR"), "/rors.toml")).await
+}
+
 /// Query de `GET /numeros`.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

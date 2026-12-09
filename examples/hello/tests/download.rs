@@ -31,3 +31,18 @@ async fn a_hostile_name_is_cleaned() {
         Some("attachment; filename=\"relat_rio.txt\"; filename*=UTF-8''relat%C3%B3rio.txt")
     );
 }
+
+/// `Download::file` (ADR 0206): o arquivo do disco, lido em blocos, com `Content-Length` e os
+/// mesmos cabeçalhos do `Download::new`.
+#[tokio::test]
+async fn a_file_from_disk_is_streamed_with_its_length() {
+    let app = TestApp::new(hello::app());
+    let res = app.get("/arquivos/rors.toml").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/rors.toml")).expect("rors.toml");
+    assert_eq!(res.text(), expected);
+    assert_eq!(res.header("content-length"), Some(expected.len().to_string().as_str()));
+    assert_eq!(res.header("content-disposition"), Some("attachment; filename=\"rors.toml\""));
+    assert_eq!(res.header("content-type"), Some("application/octet-stream"));
+    assert_eq!(res.header("cache-control"), Some("no-store"));
+}
