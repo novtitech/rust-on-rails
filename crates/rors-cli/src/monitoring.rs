@@ -1,0 +1,261 @@
+//! `rors generate monitoring --prometheus` (ADR 0217): regras de gravação e de alerta do
+//! Prometheus sobre as métricas que o `/metrics` publica, e o `ServiceMonitor` e o
+//! `PrometheusRule` do Prometheus Operator. Nada é sobrescrito.
+
+use std::path::Path;
+
+use anyhow::{Result, bail};
+
+use crate::data::Plan;
+
+const RULES: &str = "deploy/monitoring/prometheus/rules.yml";
+const SERVICE_MONITOR: &str = "deploy/monitoring/kubernetes/service-monitor.yaml";
+const PROMETHEUS_RULE: &str = "deploy/monitoring/kubernetes/prometheus-rule.yaml";
+
+/// `rors generate monitoring --prometheus`.
+///
+/// # Errors
+///
+/// Fora de um projeto, nome de crate que não vira nome do Kubernetes ou arquivo que já existe.
+pub fn prometheus(root: &Path) -> Result<Plan> {
+    if !root.join("rors.toml").is_file() {
+        bail!("rors.toml não encontrado: execute dentro de um projeto RoRs");
+    }
+    let app = k8s_name(&crate::generate::crate_name(root)?)?;
+    let groups = groups(&app);
+    let mut plan = Plan::default();
+    plan.create(root, RULES, format!("{}{groups}", rules_header(&app)))?;
+    plan.create(root, SERVICE_MONITOR, service_monitor(&app))?;
+    plan.create(root, PROMETHEUS_RULE, prometheus_rule(&app, &groups))?;
+    Ok(plan)
+}
+
+/// O nome da crate como nome do Kubernetes (RFC 1123: minúsculas, dígitos e `-`, até 63).
+fn k8s_name(krate: &str) -> Result<String> {
+    let name = krate.replace('_', "-");
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-');
+    if !ok {
+        bail!("o nome da crate `{krate}` não vira um nome do Kubernetes (minúsculas, dígitos e `-`, até 63)");
+    }
+    Ok(name)
+}
+
+fn rules_header(app: &str) -> String {
+    format!(
+        "# Regras do Prometheus para `{app}` (geradas por `rors generate monitoring --prometheus`, ADR 0217).\n\
+         # Sobre as métricas do `/metrics` (docs/10 §10.3). Carregue em `rule_files` do prometheus.yml; no\n\
+         # Kubernetes, use ../kubernetes/prometheus-rule.yaml. Os limites são um ponto de partida: ajuste-os.\n\
+         # Confira com: promtool check rules deploy/monitoring/prometheus/rules.yml\n"
+    )
+}
+
+/// Os grupos de regras, com o `job` da aplicação no alvo (o `ServiceMonitor` gerado usa o nome
+/// do serviço, `{app}`).
+fn groups(app: &str) -> String {
+    let job = format!("job=\"{app}\"");
+    format!(
+        r#"groups:
+  - name: {app}.recording
+    rules:
+      # Requisições por segundo, por rota modelo.
+      - record: http_route:http_server_requests:rate5m
+        expr: sum by (job, http_route) (rate(http_server_request_duration_seconds_count{{{job}}}[5m]))
+      # Fração de respostas 5xx, por rota modelo.
+      - record: http_route:http_server_errors:ratio_rate5m
+        expr: |
+          sum by (job, http_route) (rate(http_server_request_duration_seconds_count{{{job},http_response_status_code=~"5.."}}[5m]))
+          /
+          sum by (job, http_route) (rate(http_server_request_duration_seconds_count{{{job}}}[5m]))
+      # Latência p50, p95 e p99, por rota modelo.
+      - record: http_route:http_server_request_duration_seconds:p50_5m
+        expr: histogram_quantile(0.5, sum by (job, http_route, le) (rate(http_server_request_duration_seconds_bucket{{{job}}}[5m])))
+      - record: http_route:http_server_request_duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (job, http_route, le) (rate(http_server_request_duration_seconds_bucket{{{job}}}[5m])))
+      - record: http_route:http_server_request_duration_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (job, http_route, le) (rate(http_server_request_duration_seconds_bucket{{{job}}}[5m])))
+  - name: {app}.alerts
+    rules:
+      - alert: RorsTargetDown
+        expr: up{{{job}}} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{app}: a instância {{{{ $labels.instance }}}} não responde ao scrape do /metrics"
+          description: "Confira o processo, o /ready e o acesso ao /metrics (metrics.token ou metrics.allow_networks)."
+      - alert: RorsHighErrorRate
+        expr: |
+          sum by (job) (rate(http_server_request_duration_seconds_count{{{job},http_response_status_code=~"5.."}}[5m]))
+          /
+          sum by (job) (rate(http_server_request_duration_seconds_count{{{job}}}[5m]))
+          > 0.05
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{app}: mais de 5% das respostas são 5xx"
+          description: "Veja a regra http_route:http_server_errors:ratio_rate5m para achar a rota e os logs com o request_id."
+      - alert: RorsHighLatency
+        expr: |
+          histogram_quantile(0.99, sum by (job, le) (rate(http_server_request_duration_seconds_bucket{{{job}}}[5m])))
+          > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: p99 das requisições acima de 1s"
+          description: "Veja a regra http_route:http_server_request_duration_seconds:p99_5m e o histograma do banco (db_client_operation_duration_seconds)."
+      - alert: RorsJobsFailing
+        # O nome do job vem no rótulo `exported_job`: o `job` é o do alvo do scrape.
+        expr: sum by (job, queue) (increase(rors_jobs_failed_total{{{job}}}[30m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: mais de 5 falhas de jobs em 30 minutos na fila {{{{ $labels.queue }}}}"
+          description: "Veja os jobs que falharam com `<app> jobs failed` e o erro de cada um."
+      - alert: RorsJobsQueueStuck
+        expr: max by (job, queue) (rors_jobs_queue_latency_seconds{{{job}}}) > 300
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: o job pronto mais antigo da fila {{{{ $labels.queue }}}} espera há mais de 5 minutos"
+          description: "Falta worker, ou os jobs demoram mais que a chegada; veja rors_jobs_queue_depth e rors_jobs_duration_seconds."
+      - alert: RorsDbPoolSaturated
+        expr: |
+          sum by (job, instance) (db_client_connection_count{{{job},db_client_connection_state="used"}})
+          /
+          sum by (job, instance) (db_client_connection_max{{{job}}})
+          > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: mais de 90% das conexões do pool em uso em {{{{ $labels.instance }}}}"
+          description: "Aumente database.pool.max_connections ou procure consultas lentas e N+1 (rors_db_n_plus_one_total)."
+      - alert: RorsMetricsCollectorFailing
+        expr: rors_metrics_collector_success{{{job}}} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: o /metrics não consegue ler {{{{ $labels.collector }}}} (as métricas de filas ficam desatualizadas)"
+          description: "Veja o log da aplicação: o banco pode estar fora ou lento."
+"#
+    )
+}
+
+fn service_monitor(app: &str) -> String {
+    format!(
+        r#"# ServiceMonitor do Prometheus Operator para `{app}` (gerado por `rors generate monitoring --prometheus`).
+# Espera um Service com o rótulo app.kubernetes.io/name: {app} e a porta de nome `http`. O /metrics
+# exige o token de `metrics.token` (RORS__METRICS__TOKEN no app): guarde-o no Secret {app}-metrics,
+# chave `token`, por exemplo com
+#   kubectl create secret generic {app}-metrics --from-literal=token="$(openssl rand -hex 32)"
+# e use o mesmo valor em RORS__METRICS__TOKEN. Nunca escreva o token neste arquivo.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {app}
+  labels:
+    app.kubernetes.io/name: {app}
+spec:
+  jobLabel: app.kubernetes.io/name
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {app}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      authorization:
+        type: Bearer
+        credentials:
+          name: {app}-metrics
+          key: token
+"#
+    )
+}
+
+fn prometheus_rule(app: &str, groups: &str) -> String {
+    let spec: String =
+        groups.lines().map(|line| if line.is_empty() { "\n".to_owned() } else { format!("  {line}\n") }).collect();
+    format!(
+        "# PrometheusRule do Prometheus Operator para `{app}`: as mesmas regras de ../prometheus/rules.yml\n\
+         # (geradas por `rors generate monitoring --prometheus`). Mude as duas cópias juntas.\n\
+         apiVersion: monitoring.coreos.com/v1\n\
+         kind: PrometheusRule\n\
+         metadata:\n  name: {app}\n  labels:\n    app.kubernetes.io/name: {app}\n\
+         spec:\n{spec}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("rors.toml"), "[app]\n").unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), format!("[package]\nname = \"{name}\"\n")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_rules_the_service_monitor_and_the_prometheus_rule_are_planned() {
+        let dir = project("minha_loja");
+        let plan = prometheus(dir.path()).unwrap();
+        let files = plan.preview();
+        let file = |rel: &str| files.iter().find(|(p, _)| p == rel).map(|(_, c)| c.clone()).expect(rel);
+        let rules = file(RULES);
+        assert!(rules.contains("  - name: minha-loja.alerts\n"), "{rules}");
+        assert!(rules.contains("up{job=\"minha-loja\"} == 0"), "{rules}");
+        for alert in ["RorsHighErrorRate", "RorsHighLatency", "RorsJobsQueueStuck", "RorsDbPoolSaturated"] {
+            assert!(rules.contains(&format!("- alert: {alert}\n")), "{alert}");
+        }
+        // Só métricas que o `/metrics` publica.
+        for metric in [
+            "http_server_request_duration_seconds_count",
+            "http_server_request_duration_seconds_bucket",
+            "rors_jobs_failed_total",
+            "rors_jobs_queue_latency_seconds",
+            "db_client_connection_count",
+            "db_client_connection_max",
+            "rors_metrics_collector_success",
+        ] {
+            assert!(rules.contains(metric), "{metric}");
+        }
+        assert!(rules.contains("{{ $labels.queue }}"), "o template do Alertmanager sobrevive ao format!");
+
+        let monitor = file(SERVICE_MONITOR);
+        assert!(monitor.contains("kind: ServiceMonitor\n") && monitor.contains("name: minha-loja-metrics\n"));
+        assert!(monitor.contains("jobLabel: app.kubernetes.io/name"), "{monitor}");
+
+        let rule = file(PROMETHEUS_RULE);
+        assert!(
+            rule.contains("kind: PrometheusRule\n")
+                && rule.contains("spec:\n  groups:\n    - name: minha-loja.recording\n")
+        );
+        let body = rules.split_once("groups:\n").unwrap().1;
+        let nested = rule.split_once("  groups:\n").unwrap().1;
+        let unindented: String = nested.lines().map(|l| l.strip_prefix("  ").unwrap_or(l).to_owned() + "\n").collect();
+        assert_eq!(unindented, body, "as duas cópias das regras são iguais");
+        assert!(!rule.lines().any(|l| l.ends_with(' ')), "sem espaço no fim da linha");
+    }
+
+    #[test]
+    fn nothing_is_overwritten_and_bad_names_are_refused() {
+        let dir = project("loja");
+        prometheus(dir.path()).unwrap().apply(dir.path(), false).unwrap();
+        assert!(prometheus(dir.path()).unwrap_err().to_string().contains("já existe"));
+        assert!(k8s_name("Loja").is_err() && k8s_name("-loja").is_err() && k8s_name(&"a".repeat(64)).is_err());
+        assert_eq!(k8s_name("minha_loja").unwrap(), "minha-loja");
+        let outside = tempfile::tempdir().unwrap();
+        assert!(prometheus(outside.path()).unwrap_err().to_string().contains("rors.toml"));
+    }
+}
