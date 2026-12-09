@@ -62,8 +62,27 @@ pub fn generate(root: &Path, targets: Targets) -> Result<Plan> {
             plan.create(root, &rel, content)?;
         }
         plan.create(root, grafana::PROVISIONING, grafana::provisioning(&app))?;
+        let mut stems = vec!["overview", "database", "jobs", "runtime"];
+        if targets.slo || root.join(grafana::SLO_DASHBOARD).is_file() {
+            stems.push("slo");
+        }
+        plan.create(root, grafana::KUSTOMIZATION, grafana::kustomization(&app, &stems))?;
     }
     Ok(plan)
+}
+
+/// Os avisos do que o gerador não pode fazer sozinho: com `--slo` depois do `--grafana`, a
+/// `kustomization.yaml` dos dashboards (que nunca é sobrescrita) não tem o `slo.json`.
+pub fn warnings(root: &Path, targets: Targets) -> Vec<String> {
+    let kustomization = std::fs::read_to_string(root.join(grafana::KUSTOMIZATION)).unwrap_or_default();
+    if targets.slo && !targets.grafana && !kustomization.is_empty() && !kustomization.contains("dashboards/slo.json") {
+        return vec![format!(
+            "acrescente o dashboard dos SLOs ao configMapGenerator de {}: \
+             `- name: <app>-dashboard-slo` com `files: [dashboards/slo.json]`",
+            grafana::KUSTOMIZATION
+        )];
+    }
+    Vec::new()
 }
 
 /// O próximo passo mostrado depois de gerar.
@@ -73,7 +92,10 @@ pub fn next_step(targets: Targets) -> &'static str {
             "promtool check rules nos arquivos de deploy/monitoring/prometheus/, ajuste os limites e provisione os \
              dashboards"
         }
-        (false, true) => "provisione deploy/monitoring/grafana/ no Grafana e escolha a fonte de dados Prometheus",
+        (false, true) => {
+            "provisione deploy/monitoring/grafana/ no Grafana (no Kubernetes, kubectl apply -k deploy/monitoring/grafana) \
+             e escolha a fonte de dados Prometheus"
+        }
         _ if !targets.prometheus => "promtool check rules deploy/monitoring/prometheus/slo-rules.yml",
         _ => "promtool check rules deploy/monitoring/prometheus/rules.yml e ajuste os limites dos alertas",
     }
@@ -325,10 +347,11 @@ mod tests {
                 "deploy/monitoring/grafana/dashboards/jobs.json",
                 "deploy/monitoring/grafana/dashboards/runtime.json",
                 "deploy/monitoring/grafana/provisioning/dashboards.yaml",
+                "deploy/monitoring/grafana/kustomization.yaml",
             ]
         );
         let both = Targets { prometheus: true, grafana: true, slo: false };
-        assert_eq!(generate(dir.path(), both).unwrap().preview().len(), 8);
+        assert_eq!(generate(dir.path(), both).unwrap().preview().len(), 9);
         let none = generate(dir.path(), Targets::default()).unwrap_err().to_string();
         assert!(none.contains("--grafana") && none.contains("--prometheus"), "{none}");
         // Prometheus já gerado não impede o Grafana, e vice-versa.
@@ -359,5 +382,56 @@ mod tests {
         let general = generate(dir.path(), PROMETHEUS).unwrap().preview();
         assert!(general[2].1.contains("metadata:\n  name: minha-loja\n"));
         assert!(general[2].1.contains("../prometheus/rules.yml"));
+    }
+
+    fn kustomization_of(files: &[(String, String)]) -> &str {
+        &files.iter().find(|(p, _)| p == grafana::KUSTOMIZATION).expect("kustomization.yaml").1
+    }
+
+    #[test]
+    fn grafana_ships_each_dashboard_as_a_configmap_the_sidecar_loads() {
+        let dir = project("minha_loja");
+        let files = generate(dir.path(), GRAFANA).unwrap().preview();
+        let k = kustomization_of(&files);
+        assert!(
+            k.contains("generatorOptions:\n  disableNameSuffixHash: true\n"),
+            "nomes estáveis: o apply troca, não acumula"
+        );
+        assert!(k.contains("  labels:\n    grafana_dashboard: \"1\"\n"), "{k}");
+        assert!(k.contains("  annotations:\n    grafana_folder: minha-loja\n"), "{k}");
+        for stem in ["overview", "database", "jobs", "runtime"] {
+            let entry = format!("  - name: minha-loja-dashboard-{stem}\n    files:\n      - dashboards/{stem}.json\n");
+            assert!(k.contains(&entry), "{stem}: {k}");
+            let json = format!("{}/{stem}.json", grafana::DASHBOARDS);
+            assert!(files.iter().any(|(p, _)| *p == json), "o arquivo citado é gerado: {json}");
+        }
+        assert!(!k.contains("slo.json"), "sem --slo, sem o dashboard dos SLOs");
+        assert!(k.lines().all(|l| !l.ends_with(' ') && !l.contains('\t')));
+    }
+
+    #[test]
+    fn the_slo_dashboard_joins_the_configmaps_or_a_warning_says_how() {
+        let dir = project("minha_loja");
+        std::fs::create_dir(dir.path().join("config")).unwrap();
+        std::fs::write(dir.path().join("config/slo.toml"), "[[slo]]\nname = \"api\"\nobjective = 99.9\n").unwrap();
+        let together = generate(dir.path(), Targets { prometheus: false, grafana: true, slo: true }).unwrap().preview();
+        assert!(
+            kustomization_of(&together)
+                .contains("  - name: minha-loja-dashboard-slo\n    files:\n      - dashboards/slo.json\n")
+        );
+
+        // --grafana primeiro, --slo depois: a kustomization não é sobrescrita, e o aviso diz o que acrescentar.
+        assert!(warnings(dir.path(), SLO).is_empty(), "sem kustomization, nada a avisar");
+        generate(dir.path(), GRAFANA).unwrap().apply(dir.path(), false).unwrap();
+        let warned = warnings(dir.path(), SLO);
+        assert!(warned.len() == 1 && warned[0].contains("dashboards/slo.json"), "{warned:?}");
+        generate(dir.path(), SLO).unwrap().apply(dir.path(), false).unwrap();
+        assert!(warnings(dir.path(), GRAFANA).is_empty());
+
+        // Com o slo.json já gerado, um --grafana novo o inclui.
+        let later = project("minha_loja");
+        std::fs::create_dir_all(later.path().join(grafana::DASHBOARDS)).unwrap();
+        std::fs::write(later.path().join(grafana::SLO_DASHBOARD), "{}").unwrap();
+        assert!(kustomization_of(&generate(later.path(), GRAFANA).unwrap().preview()).contains("dashboards/slo.json"));
     }
 }

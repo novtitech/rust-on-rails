@@ -1624,7 +1624,9 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let targets = monitoring::Targets { prometheus, grafana, slo };
             let plan = monitoring::generate(&root, targets)?;
             let next = monitoring::next_step(targets);
-            return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
+            let warnings = monitoring::warnings(&root, targets);
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Page { page, path, dry_run, json } => {
             let krate = generate::crate_name(&root)?;

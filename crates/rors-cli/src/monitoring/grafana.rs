@@ -13,6 +13,8 @@ pub const DASHBOARDS: &str = "deploy/monitoring/grafana/dashboards";
 pub const PROVISIONING: &str = "deploy/monitoring/grafana/provisioning/dashboards.yaml";
 /// O dashboard dos SLOs, gerado com `--slo` (ADR 0220).
 pub const SLO_DASHBOARD: &str = "deploy/monitoring/grafana/dashboards/slo.json";
+/// Os dashboards como `ConfigMap`s para o sidecar do Grafana (ADR 0226).
+pub const KUSTOMIZATION: &str = "deploy/monitoring/grafana/kustomization.yaml";
 
 /// Limite do `uid` de um dashboard no Grafana.
 const MAX_UID: usize = 40;
@@ -425,6 +427,27 @@ fn runtime(s: &Sel<'_>) -> Vec<Panel> {
             vec![(s.of("rors_runtime_workers"), "{{instance}}")],
         ),
     ]
+}
+
+/// Um `ConfigMap` por dashboard (`stems`: os arquivos sem `.json`), com o rótulo que o sidecar do
+/// Grafana procura e nomes sem o hash do kustomize: cada `apply` troca o mesmo `ConfigMap`, em vez
+/// de deixar o anterior para trás com um dashboard repetido.
+pub fn kustomization(app: &str, stems: &[&str]) -> String {
+    let generators: String = stems
+        .iter()
+        .map(|stem| format!("  - name: {app}-dashboard-{stem}\n    files:\n      - dashboards/{stem}.json\n"))
+        .collect();
+    format!(
+        "# Os dashboards de `{app}` como ConfigMaps (gerado por `rors generate monitoring --grafana`, ADR 0226),\n\
+         # para o sidecar do Grafana (kube-prometheus-stack), que carrega os ConfigMaps com o rótulo\n\
+         # grafana_dashboard: \"1\" e, com sidecar.dashboards.folderAnnotation=grafana_folder, os põe na pasta\n\
+         # do app. Aplique no namespace que o sidecar observa:\n\
+         #   kubectl apply -k deploy/monitoring/grafana -n <namespace>\n\
+         # Os JSON são a fonte: edite-os aqui e aplique de novo.\n\
+         apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\ngeneratorOptions:\n  \
+         disableNameSuffixHash: true\n  labels:\n    grafana_dashboard: \"1\"\n  annotations:\n    grafana_folder: {app}\n\
+         configMapGenerator:\n{generators}"
+    )
 }
 
 /// O provisionamento por arquivo: o Grafana lê os JSON de `path`.
