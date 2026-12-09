@@ -55,6 +55,7 @@ pub fn generate(root: &Path, targets: Targets) -> Result<Plan> {
         plan.create(root, slo::SLO_RULES, format!("{}{groups}", slo::header(&app)))?;
         let name = format!("{}-slo", app.get(..59).unwrap_or(&app).trim_end_matches('-'));
         plan.create(root, slo::SLO_PROMETHEUS_RULE, prometheus_rule(&app, &name, "slo-rules.yml", &groups))?;
+        plan.create(root, grafana::SLO_DASHBOARD, grafana::slo_dashboard(&app, &slos))?;
     }
     if targets.grafana {
         for (rel, content) in grafana::dashboards(&app) {
@@ -345,7 +346,7 @@ mod tests {
         std::fs::write(dir.path().join("config/slo.toml"), "[[slo]]\nname = \"api\"\nobjective = 99.9\n").unwrap();
         let files = generate(dir.path(), SLO).unwrap().preview();
         let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(paths, [slo::SLO_RULES, slo::SLO_PROMETHEUS_RULE]);
+        assert_eq!(paths, [slo::SLO_RULES, slo::SLO_PROMETHEUS_RULE, grafana::SLO_DASHBOARD]);
         let (rules, rule) = (&files[0].1, &files[1].1);
         assert!(rules.contains("  - name: minha-loja.slo.api\n"), "{rules}");
         assert!(rule.contains("metadata:\n  name: minha-loja-slo\n"), "{rule}");

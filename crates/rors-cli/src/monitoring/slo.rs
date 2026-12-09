@@ -249,8 +249,21 @@ fn bucket(name: &str, threshold: Duration) -> Result<&'static str> {
 }
 
 impl Slo {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) const fn days(&self) -> u64 {
+        self.days
+    }
+
     fn budget(&self) -> f64 {
         1.0 - self.objective
+    }
+
+    /// O budget como aparece nas regras (`0.001`).
+    pub(super) fn budget_text(&self) -> String {
+        num(self.budget())
     }
 
     /// Os pares de janelas que podem disparar: fator ≥ 1 e limite de erro abaixo de 100%.
@@ -363,7 +376,7 @@ pub fn groups(app: &str, slos: &[Slo]) -> String {
              - record: slo:error_budget:remaining\n        labels:\n          job: {app}\n          slo: {name}\n        expr: |\n          \
              1 - slo:sli_error:ratio_rate{days}d{{{sel}}} / {budget}\n",
             days = slo.days,
-            budget = num(slo.budget()),
+            budget = slo.budget_text(),
         );
         for tier in [Tier::Fast, Tier::Slow] {
             let pairs: Vec<String> = slo
@@ -401,9 +414,10 @@ pub fn groups(app: &str, slos: &[Slo]) -> String {
 pub fn header(app: &str) -> String {
     format!(
         "# SLOs de `{app}` como regras do Prometheus (geradas de {SLO_TOML} por `rors generate monitoring --slo`,\n\
-         # ADR 0219). Não edite à mão: mude {SLO_TOML}, apague este arquivo e\n\
-         # ../kubernetes/slo-prometheus-rule.yaml e gere de novo. Alertas de burn rate em múltiplas janelas\n\
-         # (SRE Workbook): RorsSloBurnRateFast (critical) e RorsSloBurnRateSlow (warning).\n\
+         # ADR 0219). Não edite à mão: mude {SLO_TOML}, apague este arquivo,\n\
+         # ../kubernetes/slo-prometheus-rule.yaml e ../../grafana/dashboards/slo.json e gere de novo.\n\
+         # Alertas de burn rate em múltiplas janelas (SRE Workbook): RorsSloBurnRateFast (critical) e\n\
+         # RorsSloBurnRateSlow (warning).\n\
          # Confira com: promtool check rules {SLO_RULES}\n"
     )
 }

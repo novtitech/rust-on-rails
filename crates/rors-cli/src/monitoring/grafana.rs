@@ -1,12 +1,18 @@
 //! `rors generate monitoring --grafana` (ADR 0218): dashboards do Grafana como código (JSON
 //! provisionável) sobre as métricas que o `/metrics` publica, e o arquivo de provisionamento.
 
+use std::borrow::Cow;
+
 use serde_json::{Value, json};
+
+use super::slo::Slo;
 
 /// Pasta dos dashboards gerados.
 pub const DASHBOARDS: &str = "deploy/monitoring/grafana/dashboards";
 /// Provisionamento dos dashboards por arquivo.
 pub const PROVISIONING: &str = "deploy/monitoring/grafana/provisioning/dashboards.yaml";
+/// O dashboard dos SLOs, gerado com `--slo` (ADR 0220).
+pub const SLO_DASHBOARD: &str = "deploy/monitoring/grafana/dashboards/slo.json";
 
 /// Limite do `uid` de um dashboard no Grafana.
 const MAX_UID: usize = 40;
@@ -19,7 +25,7 @@ struct Panel {
     description: &'static str,
     unit: &'static str,
     kind: Kind,
-    targets: Vec<(String, &'static str)>,
+    targets: Vec<(String, Cow<'static, str>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -51,13 +57,72 @@ pub fn dashboards(app: &str) -> Vec<(String, String)> {
         ("runtime", "Runtime", runtime(&sel)),
     ]
     .into_iter()
-    .map(|(file, title, panels)| {
-        let dashboard = dashboard(app, file, title, &panels);
-        // `to_string_pretty` de um `Value` não falha: as chaves são sempre strings.
-        let text = serde_json::to_string_pretty(&dashboard).unwrap_or_default();
-        (format!("{DASHBOARDS}/{file}.json"), text + "\n")
-    })
+    .map(|(file, title, panels)| (format!("{DASHBOARDS}/{file}.json"), pretty(&dashboard(app, file, title, &panels))))
     .collect()
+}
+
+fn pretty(dashboard: &Value) -> String {
+    // `to_string_pretty` de um `Value` não falha: as chaves são sempre strings.
+    serde_json::to_string_pretty(dashboard).unwrap_or_default() + "\n"
+}
+
+/// O dashboard dos SLOs (ADR 0220): error budget restante e burn rate de cada SLO, sobre as
+/// regras de `slo-rules.yml`. O burn rate é o erro dividido pelo budget: 1 gasta o budget
+/// exatamente na janela do SLO.
+pub fn slo_dashboard(app: &str, slos: &[Slo]) -> String {
+    let each = |record: &dyn Fn(&Slo) -> String| -> Vec<(String, Cow<'static, str>)> {
+        slos.iter().map(|slo| (record(slo), Cow::Owned(slo.name().to_owned()))).collect()
+    };
+    let sel = |slo: &Slo| format!("{{job=\"{app}\",slo=\"{}\"}}", slo.name());
+    let burn = |window: &'static str| {
+        move |slo: &Slo| format!("slo:sli_error:ratio_rate{window}{} / {}", sel(slo), slo.budget_text())
+    };
+    let remaining = |slo: &Slo| format!("slo:error_budget:remaining{}", sel(slo));
+    let panels = vec![
+        Panel {
+            title: "Error budget restante",
+            description: "Fração do error budget que resta na janela de cada SLO (negativa: estourou).",
+            unit: "percentunit",
+            kind: Kind::Stat,
+            targets: each(&remaining),
+        },
+        Panel {
+            title: "Error budget restante ao longo do tempo",
+            description: "A mesma fração, para ver quando o budget começou a cair.",
+            unit: "percentunit",
+            kind: Kind::TimeSeries,
+            targets: each(&remaining),
+        },
+        Panel {
+            title: "Burn rate em 1h",
+            description: "Erro em 1h dividido pelo budget; RorsSloBurnRateFast dispara acima de 14,4 numa janela de 30 dias.",
+            unit: "short",
+            kind: Kind::TimeSeries,
+            targets: each(&burn("1h")),
+        },
+        Panel {
+            title: "Burn rate em 6h",
+            description: "Erro em 6h dividido pelo budget; RorsSloBurnRateFast dispara acima de 6 numa janela de 30 dias.",
+            unit: "short",
+            kind: Kind::TimeSeries,
+            targets: each(&burn("6h")),
+        },
+        Panel {
+            title: "Burn rate em 3d",
+            description: "Erro em 3 dias dividido pelo budget; acima de 1, o budget acaba antes do fim da janela.",
+            unit: "short",
+            kind: Kind::TimeSeries,
+            targets: each(&burn("3d")),
+        },
+        Panel {
+            title: "Requisições ruins na janela do SLO",
+            description: "Fração de requisições ruins (5xx ou acima do limite de latência) na janela de cada SLO.",
+            unit: "percentunit",
+            kind: Kind::TimeSeries,
+            targets: each(&|slo: &Slo| format!("slo:sli_error:ratio_rate{}d{}", slo.days(), sel(slo))),
+        },
+    ];
+    pretty(&dashboard(app, "slo", "SLOs", &panels))
 }
 
 /// O `uid` estável do dashboard: o nome do app (até 31 bytes, ASCII) e o sufixo.
@@ -78,9 +143,9 @@ fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
             let targets: Vec<Value> = p
                 .targets
                 .iter()
-                .zip('A'..='Z')
-                .map(|((expr, legend), id)| {
-                    json!({ "datasource": datasource, "expr": expr, "legendFormat": legend, "refId": id.to_string() })
+                .enumerate()
+                .map(|(n, (expr, legend))| {
+                    json!({ "datasource": datasource, "expr": expr, "legendFormat": legend, "refId": ref_id(n) })
                 })
                 .collect();
             let options = match p.kind {
@@ -128,13 +193,22 @@ fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
     })
 }
 
+/// `A` a `Z` e depois `R26`, `R27`…: o Grafana só exige que sejam únicos no painel.
+fn ref_id(n: usize) -> String {
+    u8::try_from(n).ok().filter(|n| *n < 26).map_or_else(|| format!("R{n}"), |n| char::from(b'A' + n).to_string())
+}
+
 fn ts(
     title: &'static str,
     description: &'static str,
     unit: &'static str,
     targets: Vec<(String, &'static str)>,
 ) -> Panel {
-    Panel { title, description, unit, kind: Kind::TimeSeries, targets }
+    Panel { title, description, unit, kind: Kind::TimeSeries, targets: borrowed(targets) }
+}
+
+fn borrowed(targets: Vec<(String, &'static str)>) -> Vec<(String, Cow<'static, str>)> {
+    targets.into_iter().map(|(expr, legend)| (expr, Cow::Borrowed(legend))).collect()
 }
 
 const RATE: &str = "[$__rate_interval]";
@@ -303,10 +377,10 @@ fn jobs(s: &Sel<'_>) -> Vec<Panel> {
             description: "1 quando o /metrics leu as filas no último scrape em todas as instâncias; 0 se alguma falhou.",
             unit: "short",
             kind: Kind::Stat,
-            targets: vec![(
+            targets: borrowed(vec![(
                 format!("min by (collector) ({})", s.of("rors_metrics_collector_success")),
                 "{{collector}}",
-            )],
+            )]),
         },
     ]
 }
@@ -318,7 +392,7 @@ fn runtime(s: &Sel<'_>) -> Vec<Panel> {
             description: "Alvos que responderam ao último scrape do /metrics.",
             unit: "short",
             kind: Kind::Stat,
-            targets: vec![(format!("sum({})", s.of("up")), "instâncias")],
+            targets: borrowed(vec![(format!("sum({})", s.of("up")), "instâncias")]),
         },
         ts(
             "Memória residente",
@@ -401,7 +475,7 @@ mod tests {
         "rors_runtime_workers",
     ];
 
-    /// Os nomes seguidos de `{` numa expressão: as métricas selecionadas.
+    /// Os nomes seguidos de `{` numa expressão (com `:` das regras de gravação): as métricas selecionadas.
     fn selected(expr: &str) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let mut rest = expr;
@@ -410,7 +484,7 @@ mod tests {
             let name: String = before
                 .chars()
                 .rev()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
@@ -490,5 +564,56 @@ mod tests {
         assert!(text.contains("apiVersion: 1\nproviders:\n  - name: loja\n"), "{text}");
         assert!(text.contains("      path: /var/lib/grafana/dashboards/loja\n"), "{text}");
         assert!(text.contains("    allowUiUpdates: false\n"), "{text}");
+    }
+
+    fn slos(text: &str) -> Vec<Slo> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("config")).unwrap();
+        std::fs::write(dir.path().join("config/slo.toml"), text).unwrap();
+        super::super::slo::load(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn the_slo_dashboard_reads_the_recorded_series_of_each_slo() {
+        let slos = slos(
+            "[[slo]]\nname = \"api\"\nobjective = 99.9\n\n[[slo]]\nname = \"lento\"\nwindow = \"28d\"\n\
+             latency = { threshold = \"500ms\", objective = 99.0 }\n",
+        );
+        let rules = super::super::slo::groups("loja", &slos);
+        let d: Value = serde_json::from_str(&slo_dashboard("loja", &slos)).unwrap();
+        assert_eq!(d["uid"], "loja-slo");
+        let mut exprs = Vec::new();
+        for panel in d["panels"].as_array().unwrap() {
+            assert_eq!(panel["datasource"]["uid"], "${datasource}");
+            let legends: Vec<&str> =
+                panel["targets"].as_array().unwrap().iter().map(|t| t["legendFormat"].as_str().unwrap()).collect();
+            assert_eq!(legends, ["api", "lento"], "uma série por SLO");
+            for target in panel["targets"].as_array().unwrap() {
+                exprs.push(target["expr"].as_str().unwrap().to_owned());
+            }
+        }
+        for expr in &exprs {
+            for (name, labels) in selected(expr) {
+                assert!(rules.contains(&format!("- record: {name}\n")), "`{name}` não é gravada por slo-rules.yml");
+                assert!(labels.starts_with("job=\"loja\",slo=\""), "{expr}");
+            }
+        }
+        assert!(
+            exprs.contains(&"slo:sli_error:ratio_rate1h{job=\"loja\",slo=\"api\"} / 0.001".to_owned()),
+            "{exprs:?}"
+        );
+        assert!(exprs.contains(&"slo:sli_error:ratio_rate28d{job=\"loja\",slo=\"lento\"}".to_owned()), "{exprs:?}");
+    }
+
+    #[test]
+    fn many_slos_get_unique_ref_ids() {
+        let text: String = (0..40).map(|i| format!("[[slo]]\nname = \"s{i}\"\nobjective = 99.0\n")).collect();
+        let d: Value = serde_json::from_str(&slo_dashboard("loja", &slos(&text))).unwrap();
+        let ids: std::collections::BTreeSet<&str> =
+            d["panels"][0]["targets"].as_array().unwrap().iter().map(|t| t["refId"].as_str().unwrap()).collect();
+        assert_eq!(ids.len(), 40);
+        assert_eq!(ref_id(0), "A");
+        assert_eq!(ref_id(25), "Z");
+        assert_eq!(ref_id(26), "R26");
     }
 }
