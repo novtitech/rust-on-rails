@@ -95,3 +95,19 @@ async fn the_tracestate_follows_a_valid_traceparent_and_is_dropped_otherwise() {
     let off = TestApp::new(hello::app().set("web.traceparent", false));
     assert!(trace_with_state(&off, &valid, &["rojo=1"]).await["tracestate"].is_null(), "desligado");
 }
+
+#[tokio::test]
+async fn the_baggage_is_normalized_and_independent_of_the_traceparent() {
+    let app = TestApp::new(hello::app());
+    let get = |baggage: &'static str| {
+        Request::get("/trace").header("baggage", baggage).body(Body::empty()).expect("requisição")
+    };
+    let json: Value = app.request(get("userId = alice, tenant=acme;ttl=30")).await.json();
+    assert_eq!(json["baggage"], "userId=alice,tenant=acme;ttl=30");
+    assert!(json["parent_id"].is_null(), "sem traceparent, trace novo, e o baggage continua");
+
+    let bad: Value = app.request(get("ok=1,a=x y")).await.json();
+    assert!(bad["baggage"].is_null(), "inválido: descartado inteiro");
+    let off = TestApp::new(hello::app().set("web.traceparent", false));
+    assert!(off.request(get("a=1")).await.json::<Value>()["baggage"].is_null(), "desligado");
+}

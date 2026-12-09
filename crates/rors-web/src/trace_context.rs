@@ -50,6 +50,65 @@ pub(crate) fn tracestate(headers: &HeaderMap) -> Option<String> {
     (!joined.is_empty() && joined.len() <= MAX_TRACESTATE_BYTES).then_some(joined)
 }
 
+/// O cabeçalho W3C Baggage: pares `chave=valor` que acompanham a requisição pelos serviços
+/// (ADR 0205).
+pub(crate) const BAGGAGE: &str = "baggage";
+
+/// Membros aceitos no `baggage` (o limite da especificação).
+const MAX_BAGGAGE_MEMBERS: usize = 64;
+
+/// Tamanho máximo do `baggage` repassado, em bytes (o limite da especificação).
+const MAX_BAGGAGE_BYTES: usize = 8192;
+
+/// O `baggage` normalizado (membros separados por `,`, sem espaços em volta de `=`, `;` e `,`
+/// nem membros vazios), ou `None` se algum cabeçalho for inválido ou passar dos limites: como o
+/// `tracestate`, um `baggage` inválido é descartado inteiro.
+pub(crate) fn baggage(headers: &HeaderMap) -> Option<String> {
+    let mut members: Vec<String> = Vec::new();
+    for value in headers.get_all(BAGGAGE) {
+        for member in value.to_str().ok()?.split(',') {
+            let member = member.trim_matches([' ', '\t']);
+            if member.is_empty() {
+                continue;
+            }
+            let mut parts = member.split(';');
+            let mut normalized = baggage_pair(parts.next()?, false)?;
+            for property in parts {
+                normalized.push(';');
+                normalized.push_str(&baggage_pair(property, true)?);
+            }
+            members.push(normalized);
+            if members.len() > MAX_BAGGAGE_MEMBERS {
+                return None;
+            }
+        }
+    }
+    let joined = members.join(",");
+    (!joined.is_empty() && joined.len() <= MAX_BAGGAGE_BYTES).then_some(joined)
+}
+
+/// `chave=valor` (ou só `chave`, numa propriedade) sem os espaços em volta.
+fn baggage_pair(raw: &str, property: bool) -> Option<String> {
+    let raw = raw.trim_matches([' ', '\t']);
+    match raw.split_once('=') {
+        Some((key, value)) => {
+            let (key, value) = (key.trim_matches([' ', '\t']), value.trim_matches([' ', '\t']));
+            (token(key) && value.bytes().all(baggage_octet)).then(|| format!("{key}={value}"))
+        }
+        None => (property && token(raw)).then(|| raw.to_owned()),
+    }
+}
+
+/// `token` da RFC 9110: um ou mais `tchar`.
+fn token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// `baggage-octet`: ASCII visível sem `"`, `,`, `;` e `\` (o resto vai em percent-encoding).
+fn baggage_octet(b: u8) -> bool {
+    (0x21..=0x7e).contains(&b) && !b"\",;\\".contains(&b)
+}
+
 /// `simple-key` ou `tenant-id@system-id`, em minúsculas.
 fn valid_key(key: &str) -> bool {
     let rest = |s: &str, max: usize| {
@@ -103,7 +162,7 @@ pub(crate) fn trace_id(headers: &HeaderMap) -> Option<&str> {
 /// Com um `traceparent` válido na entrada (e `web.traceparent` ligado), continua aquele trace;
 /// sem ele, abre um trace novo. [`TraceContext::traceparent`] dá o cabeçalho para a chamada de
 /// saída, com um `parent-id` novo a cada chamada, e [`TraceContext::tracestate`] o
-/// `tracestate` recebido, que segue junto sem mudança.
+/// `tracestate` recebido, que segue junto sem mudança, e [`TraceContext::baggage`] o `baggage`.
 ///
 /// ```ignore
 /// #[action(POST "/pedidos", name = "orders.create")]
@@ -111,6 +170,9 @@ pub(crate) fn trace_id(headers: &HeaderMap) -> Option<&str> {
 ///     let mut req = http.post(url).header("traceparent", trace.traceparent()?);
 ///     if let Some(state) = trace.tracestate() {
 ///         req = req.header("tracestate", state);
+///     }
+///     if let Some(baggage) = trace.baggage() {
+///         req = req.header("baggage", baggage);
 ///     }
 ///     let res = req.send().await?;
 ///     ..
@@ -122,6 +184,7 @@ pub struct TraceContext {
     parent_id: Option<String>,
     flags: String,
     state: Option<String>,
+    baggage: Option<String>,
 }
 
 impl TraceContext {
@@ -148,6 +211,16 @@ impl TraceContext {
         self.state.as_deref()
     }
 
+    /// O `baggage` (W3C) recebido, para repassar na chamada de saída: os pares `chave=valor`
+    /// como chegaram, com os valores ainda em percent-encoding. Independe do `traceparent`;
+    /// `None` sem o cabeçalho ou se ele era inválido ou passava de 64 membros ou 8192 bytes.
+    ///
+    /// O conteúdo vem do cliente: não confie nele para autorização e não o repasse a serviços
+    /// de terceiros sem saber o que leva.
+    pub fn baggage(&self) -> Option<&str> {
+        self.baggage.as_deref()
+    }
+
     /// O `traceparent` para uma chamada de saída: o mesmo `trace-id` e as mesmas flags, com um
     /// `parent-id` novo.
     ///
@@ -160,6 +233,7 @@ impl TraceContext {
     }
 
     fn read(parts: &Parts, enabled: bool) -> Result<Self, AppError> {
+        let baggage = enabled.then(|| baggage(&parts.headers)).flatten();
         let incoming =
             enabled.then(|| parts.headers.get(TRACEPARENT)).flatten().and_then(|v| v.to_str().ok()).and_then(parse);
         match incoming {
@@ -169,8 +243,15 @@ impl TraceContext {
                 flags: flags.to_owned(),
                 // Só acompanha um `traceparent` válido: sem ele, o estado não tem a que se referir.
                 state: tracestate(&parts.headers),
+                baggage,
             }),
-            None => Ok(Self { trace_id: random_hex::<16>()?, parent_id: None, flags: "01".to_owned(), state: None }),
+            None => Ok(Self {
+                trace_id: random_hex::<16>()?,
+                parent_id: None,
+                flags: "01".to_owned(),
+                state: None,
+                baggage,
+            }),
         }
     }
 }
@@ -288,6 +369,44 @@ mod tests {
         assert!(state(&[&thirty_two]).is_some());
         let long = format!("a={},b={}", "x".repeat(256), "y".repeat(256));
         assert_eq!(state(&[&long]), None, "mais de 512 bytes");
+    }
+
+    fn bag(values: &[&str]) -> Option<String> {
+        let mut headers = HeaderMap::new();
+        for v in values {
+            headers.append(BAGGAGE, HeaderValue::from_str(v).unwrap());
+        }
+        baggage(&headers)
+    }
+
+    #[test]
+    fn baggage_is_normalized_with_properties_and_combined_across_headers() {
+        assert_eq!(
+            bag(&["userId = alice , serverNode=DF%2028;meta ; ttl = 30", "isProduction=false"]).as_deref(),
+            Some("userId=alice,serverNode=DF%2028;meta;ttl=30,isProduction=false")
+        );
+        assert_eq!(bag(&["a=", " , "]).as_deref(), Some("a="), "valor vazio vale");
+        assert_eq!(bag(&[]), None);
+        assert_eq!(bag(&[" , "]), None);
+    }
+
+    #[test]
+    fn an_invalid_or_oversized_baggage_is_dropped_whole() {
+        for bad in ["semvalor", "=x", "a b=1", "a=x y", "a=\"x\"", "a=x\\y", "a=1;=p", "a=1;p q", "chave(1)=x"] {
+            assert_eq!(bag(&["ok=1", bad]), None, "{bad}");
+        }
+        let many: Vec<String> = (0..65).map(|i| format!("k{i}=v")).collect();
+        assert_eq!(bag(&[&many.join(",")]), None, "mais de 64 membros");
+        assert!(bag(&[&many.get(..64).unwrap().join(",")]).is_some());
+        let long = format!("a={}", "x".repeat(8191));
+        assert_eq!(bag(&[&long]), None, "mais de 8192 bytes");
+    }
+
+    #[test]
+    fn baggage_is_read_without_a_traceparent_but_not_when_turned_off() {
+        let (parts, ()) = Request::get("/").header(BAGGAGE, "a=1").body(()).unwrap().into_parts();
+        assert_eq!(TraceContext::read(&parts, true).unwrap().baggage(), Some("a=1"), "independe do traceparent");
+        assert_eq!(TraceContext::read(&parts, false).unwrap().baggage(), None, "web.traceparent desligado");
     }
 
     #[test]

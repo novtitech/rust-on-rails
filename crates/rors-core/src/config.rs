@@ -1715,7 +1715,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "web.traceparent",
-        description: "Lê o `traceparent` (W3C Trace Context) da requisição (padrão `true`): um cabeçalho válido da versão `00` põe o `trace_id` no span `request` dos logs, e o extrator `TraceContext` continua aquele trace nas chamadas de saída, com o `tracestate` recebido (validado; inválido ou acima de 32 membros ou 512 bytes, é descartado). Um cabeçalho inválido é ignorado. `false` ignora todos, e cada `TraceContext` abre um trace novo.",
+        description: "Lê o `traceparent` (W3C Trace Context) da requisição (padrão `true`): um cabeçalho válido da versão `00` põe o `trace_id` no span `request` dos logs, e o extrator `TraceContext` continua aquele trace nas chamadas de saída, com o `tracestate` recebido (validado; inválido ou acima de 32 membros ou 512 bytes, é descartado), e dá o `baggage` (W3C Baggage; inválido ou acima de 64 membros ou 8192 bytes, é descartado). Um cabeçalho inválido é ignorado. `false` ignora todos, e cada `TraceContext` abre um trace novo.",
         kind: "bool",
         reloadable: false,
         sensitive: false,
