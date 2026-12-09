@@ -8,7 +8,8 @@
 //!   do `rors g monitoring --prometheus` seleciona;
 //! - `HorizontalPodAutoscaler` (CPU), `PodDisruptionBudget` e `NetworkPolicy` (só o web
 //!   recebe tráfego, e só na porta `http`);
-//! - `Ingress` com TLS, só com `--host`;
+//! - `Ingress` com TLS, só com `--host`; com `--gateway` (ADR 0228), um `HTTPRoute` do Gateway API
+//!   no lugar dele;
 //! - a migração num `Job` à parte, em `deploy/k8s/migrate/`, aplicado e esperado antes do resto;
 //! - com `--keda` (ADR 0225), o `ScaledObject` do KEDA que escala o worker pela fila `rors_jobs`.
 //!
@@ -32,6 +33,8 @@ pub(crate) struct Options<'a> {
     pub(crate) host: Option<&'a str>,
     /// Escalar o worker pela fila com o KEDA (ADR 0225).
     pub(crate) keda: bool,
+    /// O Gateway (`[namespace/]nome`) do `HTTPRoute`, no lugar do `Ingress` (ADR 0228).
+    pub(crate) gateway: Option<&'a str>,
 }
 
 /// Os fatos do projeto que os manifestos usam.
@@ -85,9 +88,18 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
     plan.create(root, &format!("{DIR}/hpa.yaml"), hpa(&p))?;
     plan.create(root, &format!("{DIR}/pdb.yaml"), pdb(&p))?;
     plan.create(root, &format!("{DIR}/networkpolicy.yaml"), network_policy(&p))?;
-    if let Some(host) = opts.host {
-        resources.push("ingress.yaml");
-        plan.create(root, &format!("{DIR}/ingress.yaml"), ingress(&p, host))?;
+    match (opts.host, opts.gateway) {
+        (Some(host), Some(gateway)) => {
+            let gateway = gateway_ref(gateway)?;
+            resources.push("httproute.yaml");
+            plan.create(root, &format!("{DIR}/httproute.yaml"), http_route(&p, host, &gateway))?;
+        }
+        (Some(host), None) => {
+            resources.push("ingress.yaml");
+            plan.create(root, &format!("{DIR}/ingress.yaml"), ingress(&p, host))?;
+        }
+        (None, Some(_)) => bail!("--gateway liga o domínio do --host ao Gateway: informe também o --host"),
+        (None, None) => {}
     }
     plan.create(root, &format!("{DIR}/kustomization.yaml"), kustomization(&p, &resources))?;
     plan.create(root, &format!("{DIR}/migrate/job.yaml"), migrate_job(&p))?;
@@ -461,6 +473,48 @@ fn ingress(p: &Project, host: &str) -> String {
     )
 }
 
+/// O Gateway de um `HTTPRoute`: o namespace (se outro) e o nome.
+#[derive(Debug, PartialEq, Eq)]
+struct GatewayRef {
+    namespace: Option<String>,
+    name: String,
+}
+
+/// `[namespace/]nome`, cada parte um rótulo DNS (RFC 1123, até 63).
+fn gateway_ref(text: &str) -> Result<GatewayRef> {
+    let label = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 63
+            && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !part.starts_with('-')
+            && !part.ends_with('-')
+    };
+    let (namespace, name) = match text.split_once('/') {
+        Some((namespace, name)) => (Some(namespace), name),
+        None => (None, text),
+    };
+    if !label(name) || !namespace.is_none_or(label) {
+        bail!("Gateway inválido `{text}`: use `nome` ou `namespace/nome`, em minúsculas, como `infra/publico`");
+    }
+    Ok(GatewayRef { namespace: namespace.map(str::to_owned), name: name.to_owned() })
+}
+
+/// O `HTTPRoute` do Gateway API: o domínio no Gateway da plataforma, que cuida do TLS.
+fn http_route(p: &Project, host: &str, gateway: &GatewayRef) -> String {
+    let namespace = gateway.namespace.as_deref().map(|ns| format!("      namespace: {ns}\n")).unwrap_or_default();
+    format!(
+        "# Liga {host} ao Gateway {gateway} (Gateway API, ADR 0228). O TLS e o redirecionamento do HTTP\n\
+         # ficam no listener do Gateway, que precisa aceitar rotas deste namespace (allowedRoutes).\n\
+         apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: {app}\nspec:\n  parentRefs:\n    \
+         - name: {name}\n{namespace}  hostnames: [\"{host}\"]\n  rules:\n    - matches:\n        - path:\n            \
+         type: PathPrefix\n            value: /\n      backendRefs:\n        - name: {app}\n          port: 80\n",
+        gateway =
+            gateway.namespace.as_deref().map_or_else(|| gateway.name.clone(), |ns| format!("{ns}/{}", gateway.name)),
+        app = p.app,
+        name = gateway.name,
+    )
+}
+
 fn kustomization(p: &Project, resources: &[&str]) -> String {
     let list: String = resources.iter().map(|r| format!("  - {r}\n")).collect();
     let (hint, pin) = match &p.image_pin {
@@ -505,7 +559,7 @@ mod tests {
         &files.iter().find(|(p, _)| p.ends_with(name)).unwrap_or_else(|| panic!("{name}")).1
     }
 
-    const NONE: Options<'static> = Options { image: None, host: None, keda: false };
+    const NONE: Options<'static> = Options { image: None, host: None, keda: false, gateway: None };
 
     #[test]
     fn the_web_deployment_runs_restricted_with_probes_on_the_project_port() {
@@ -711,5 +765,40 @@ mod tests {
         let dir = postgres_project("rors::app()\n    .jobs()\n", "[jobs]\nconcurrency = 3\n");
         std::fs::write(dir.path().join("config/production.toml"), "[jobs]\nconcurrency = 12\n").unwrap();
         assert_eq!(jobs_concurrency(dir.path()), 12, "production.toml vence o rors.toml");
+    }
+
+    #[test]
+    fn gateway_routes_the_host_through_an_httproute_instead_of_an_ingress() {
+        let dir = project_dir("rors::app()\n");
+        let opts = Options { host: Some("loja.exemplo.com.br"), gateway: Some("infra/publico"), ..NONE };
+        let all = files(dir.path(), &opts);
+        assert!(!all.iter().any(|(p, _)| p.ends_with("ingress.yaml")), "um ou outro, nunca os dois");
+        let route = file(&all, "httproute.yaml");
+        assert!(route.contains("kind: HTTPRoute\nmetadata:\n  name: minha-loja\n"), "{route}");
+        assert!(route.contains("  parentRefs:\n    - name: publico\n      namespace: infra\n  hostnames:"), "{route}");
+        assert!(route.contains("hostnames: [\"loja.exemplo.com.br\"]\n"), "{route}");
+        // O backendRef usa a porta do Service (80), não a do contêiner.
+        assert!(route.contains("backendRefs:\n        - name: minha-loja\n          port: 80\n"), "{route}");
+        let main = file(&all, "deploy/k8s/kustomization.yaml");
+        assert!(main.contains("  - httproute.yaml\n") && !main.contains("ingress.yaml"), "{main}");
+
+        let local = files(dir.path(), &Options { gateway: Some("publico"), ..opts });
+        let route = file(&local, "httproute.yaml");
+        assert!(route.contains("    - name: publico\n  hostnames:"), "mesmo namespace, sem namespace: {route}");
+    }
+
+    #[test]
+    fn a_gateway_needs_a_host_and_a_valid_reference() {
+        let dir = project_dir("rors::app()\n");
+        let alone = kustomize(dir.path(), &Options { gateway: Some("publico"), ..NONE }).unwrap_err().to_string();
+        assert!(alone.contains("--host"), "{alone}");
+        for bad in ["", "/", "infra/", "/publico", "a/b/c", "Infra/publico", "infra/publico\nx: y", "-a/b"] {
+            let opts = Options { host: Some("loja.exemplo.com.br"), gateway: Some(bad), ..NONE };
+            assert!(kustomize(dir.path(), &opts).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            gateway_ref("infra/publico").unwrap(),
+            GatewayRef { namespace: Some("infra".into()), name: "publico".into() }
+        );
     }
 }
