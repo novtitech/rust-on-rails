@@ -262,6 +262,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0216-generate-page",
     "decisoes/0217-generate-monitoring-prometheus",
     "decisoes/0218-generate-monitoring-grafana",
+    "decisoes/0219-slos-como-codigo",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

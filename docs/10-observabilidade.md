@@ -210,7 +210,7 @@ prometheus = { enabled = true, path = "/metrics" }
   - **regras de gravação** (taxas e percentis pré-calculados);
   - **regras de alerta** derivadas dos SLOs (§10.8).
 
-> **Estado ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)):** `rors g monitoring --prometheus` cria `deploy/monitoring/prometheus/rules.yml` e, para o Prometheus Operator, `deploy/monitoring/kubernetes/service-monitor.yaml` (o token do `/metrics` vem do Secret `<app>-metrics`) e `prometheus-rule.yaml`, com as mesmas regras. As regras de gravação calculam a taxa, a fração de `5xx` e a latência p50, p95 e p99 por rota modelo. Os alertas cobrem o alvo fora do ar, mais de 5% de `5xx`, p99 acima de 1 s, falhas de jobs, fila parada, pool do banco acima de 90% e o `/metrics` sem conseguir ler as filas. Todos usam só métricas que o `/metrics` publica, e os limites são um ponto de partida. Os alertas dos SLOs (§10.8) são planejados.
+> **Estado ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)):** `rors g monitoring --prometheus` cria `deploy/monitoring/prometheus/rules.yml` e, para o Prometheus Operator, `deploy/monitoring/kubernetes/service-monitor.yaml` (o token do `/metrics` vem do Secret `<app>-metrics`) e `prometheus-rule.yaml`, com as mesmas regras. As regras de gravação calculam a taxa, a fração de `5xx` e a latência p50, p95 e p99 por rota modelo. Os alertas cobrem o alvo fora do ar, mais de 5% de `5xx`, p99 acima de 1 s, falhas de jobs, fila parada, pool do banco acima de 90% e o `/metrics` sem conseguir ler as filas. Todos usam só métricas que o `/metrics` publica, e os limites são um ponto de partida. Os alertas dos SLOs saem do `--slo` (§10.8).
 
 ## 10.7 Grafana
 
@@ -246,6 +246,8 @@ name = "catalog-latency"
 match = { action = "catalog::list_products" }
 latency = { threshold = "200ms", objective = 99.0 }
 ```
+
+> **Estado ([ADR 0219](decisoes/0219-slos-como-codigo.md)):** o `/metrics` ainda não tem a fatia nem a action. Por isso, hoje um SLO casa as requisições por rota modelo e método: `match = { routes = ["/orders", "/orders/{id}"], method = "POST" }`, ou o app inteiro sem `match`. O limite de latência precisa ser um dos limites do histograma do `/metrics` (5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms, 500 ms, 750 ms, 1 s, 2,5 s, 5 s, 7,5 s ou 10 s; `200ms` seria recusado). A janela vai de 7 a 90 dias inteiros, com 30 por padrão. `rors g monitoring --slo` gera as regras do erro em cada janela, `slo:error_budget:remaining` e os alertas `RorsSloBurnRateFast` (pares 1h/5m e 6h/30m) e `RorsSloBurnRateSlow` (1d/2h e 3d/6h), com fatores 14,4, 6, 3 e 1 numa janela de 30 dias. Ainda são planejados: casar por fatia, tipo ou action, os painéis de error budget e o `deploy.guard = "slo"`.
 
 A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas janelas** (padrão do Google SRE Workbook) e painéis de error budget. O `rors deploy` pode **bloquear deploys** quando o error budget estiver esgotado (`deploy.guard = "slo"`).
 

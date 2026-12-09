@@ -45,7 +45,7 @@ rors
 │   ├── rbac                           papéis, permissões e enum Permission
 │   ├── data_migration <Nome>          backfill em lotes, retomável
 │   ├── decision   "<título>"          ADR em docs/decisions/ com o número seguinte (ADR 0214)
-│   ├── monitoring [--grafana --prometheus]  dashboards, alertas, ServiceMonitor (ADRs 0217 e 0218)
+│   ├── monitoring [--grafana --prometheus --slo]  dashboards, alertas, ServiceMonitor, SLOs (ADRs 0217 a 0219)
 │   ├── otel-collector                 configuração do Collector
 │   ├── ci         github|gitlab|azure-devops
 │   └── sdk        --lang <linguagem>  cliente a partir do OpenAPI
@@ -1004,7 +1004,13 @@ Com `--grafana` ([ADR 0218](decisoes/0218-generate-monitoring-grafana.md)), o co
 - **`deploy/monitoring/grafana/dashboards/`:** `overview.json` (taxa, `5xx` e latência por rota), `database.json` (pool, operações e N+1), `jobs.json` (filas, falhas e duração) e `runtime.json` (processo e Tokio). Cada painel usa a fonte de dados da variável `datasource`, e o `uid` é `<app>-<dashboard>`.
 - **`deploy/monitoring/grafana/provisioning/dashboards.yaml`:** o provisionamento por arquivo, com edição pela interface desligada: o JSON do repositório é a fonte da verdade.
 
-As duas opções podem vir juntas. Sem nenhuma, o comando pede a escolha.
+Com `--slo` ([ADR 0219](decisoes/0219-slos-como-codigo.md)), o comando lê os SLOs de `config/slo.toml` (docs/10 §10.8) e cria:
+- **`deploy/monitoring/prometheus/slo-rules.yml`:** a fração de requisições ruins de cada SLO em várias janelas, o error budget restante e os alertas `RorsSloBurnRateFast` e `RorsSloBurnRateSlow`, de burn rate em múltiplas janelas;
+- **`deploy/monitoring/kubernetes/slo-prometheus-rule.yaml`:** as mesmas regras, no `PrometheusRule` `<app>-slo`.
+
+Um SLO inválido é recusado com uma mensagem que diz como corrigir. As regras são derivadas do `config/slo.toml`: para mudá-las, apague os dois arquivos e gere de novo.
+
+As opções podem vir juntas. Sem nenhuma, o comando pede a escolha.
 
 ```text
 $ rors generate monitoring --prometheus

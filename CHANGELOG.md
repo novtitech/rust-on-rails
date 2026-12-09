@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- SLOs como código: `config/slo.toml` e `rors generate monitoring --slo`, com as regras do erro de cada SLO em várias janelas, o error budget restante e os alertas de burn rate em múltiplas janelas (ADR 0219).
 - `rors generate monitoring --grafana`: dashboards do Grafana como código (visão geral, banco, jobs e runtime) sobre as métricas do `/metrics`, com a fonte de dados por variável e o provisionamento por arquivo (ADR 0218).
 - `rors generate monitoring --prometheus`: regras de gravação e de alerta do Prometheus sobre as métricas do `/metrics`, com o `ServiceMonitor` (token lido de um Secret) e o `PrometheusRule` do Prometheus Operator (ADR 0217).
 - `rors generate page <fatia>/<Pagina>`: a action `GET` e as props `Contract` em `pages.rs`, o componente em `web/src/pages/` e um teste que visita a página pelo Bridge; também pela ferramenta MCP `generate` (`kind: "page"`) (ADR 0216).
