@@ -227,6 +227,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0181-quebra-de-compatibilidade-do-openapi",
     "decisoes/0182-negociacao-de-conteudo",
     "decisoes/0183-traceparent",
+    "decisoes/0184-extrator-headers",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
