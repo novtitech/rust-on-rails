@@ -8,6 +8,8 @@
 //! - `config/default.toml` limita as tentativas em `/session` e `/registration`.
 
 use rors::auth::{Password, PasswordHash, Verification};
+use rors::axum::extract::FromRequestParts as _;
+use rors::axum::http::request::Parts;
 use rors::prelude::*;
 use serde::Deserialize;
 
@@ -54,6 +56,19 @@ pub async fn current_user(ctx: &Ctx, session: &Session) -> Result<User> {
         _ => {
             session.logout();
             Err(sign_in_required())
+        }
+    }
+}
+
+/// O usuário da sessão para `Current<User>` (login obrigatório, `401` sem ele) e
+/// `MaybeCurrent<User>` (opcional), resolvido uma vez por requisição (ADR 0201).
+impl Authenticated for User {
+    async fn authenticate(ctx: &Ctx, parts: &mut Parts) -> Result<Option<Self>> {
+        let session = Session::from_request_parts(parts, &()).await?;
+        match current_user(ctx, &session).await {
+            Ok(user) => Ok(Some(user)),
+            Err(e) if e.status() == StatusCode::UNAUTHORIZED => Ok(None),
+            Err(e) => Err(e),
         }
     }
 }
@@ -142,8 +157,8 @@ pub async fn sign_out(session: Session) -> StatusCode {
 
 /// Quem está logado.
 #[action(GET "/me", name = "accounts.me")]
-pub async fn me(ctx: Ctx, session: Session) -> Result<Json<User>> {
-    Ok(Json(current_user(&ctx, &session).await?))
+pub async fn me(Current(user): Current<User>) -> Json<User> {
+    Json(user)
 }
 
 /// Troca a senha: confere a atual, encerra todas as sessões da conta e abre uma nova.
