@@ -51,6 +51,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
         Some(text) => quote! { ::core::option::Option::Some(#text) },
         None => quote! { ::core::option::Option::None },
     };
+    let (body_ts, query_ts, response_ts) = (ts_fn(body), ts_fn(query), ts_fn(response));
     let body = schema_fn(body);
     let query = schema_fn(query);
     let path = schema_fn(path);
@@ -71,6 +72,9 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             sort: #sort,
             idempotency_key: #idempotency_key,
             links: #links,
+            body_ts: #body_ts,
+            query_ts: #query_ts,
+            response_ts: #response_ts,
         }
     }
 }
@@ -172,6 +176,19 @@ fn schema_fn(ty: Option<&Type>) -> TokenStream {
             ::core::option::Option::Some(|| {
                 use ::rors::__private::contract::openapi::{WithSchema as _, WithoutSchema as _};
                 (&&::rors::__private::contract::openapi::Probe::<#ty>::NEW).schema_or_none()
+            })
+        },
+        None => quote! { ::core::option::Option::None },
+    }
+}
+
+/// `Some(|| tipo TypeScript de T, se T tiver um)` ou `None` (ADR 0196).
+fn ts_fn(ty: Option<&Type>) -> TokenStream {
+    match ty {
+        Some(ty) => quote! {
+            ::core::option::Option::Some(|| {
+                use ::rors::__private::contract::openapi::{WithSchema as _, WithoutSchema as _};
+                (&&::rors::__private::contract::openapi::Probe::<#ty>::NEW).ts_or_none()
             })
         },
         None => quote! { ::core::option::Option::None },

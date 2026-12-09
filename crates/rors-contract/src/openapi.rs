@@ -11,6 +11,10 @@ use crate::{ContractDef, ContractError, TsType, schema};
 /// Esquema de um tipo, se ele tiver um (`None` quando o tipo não implementa [`TsType`]).
 pub type SchemaFn = fn() -> Option<Value>;
 
+/// A expressão TypeScript de um tipo, se ele tiver uma (`TsType`), para o `api-client.ts`
+/// (ADR 0196).
+pub type TsFn = fn() -> Option<String>;
+
 /// O que a assinatura de uma action diz sobre a API: corpo, query, caminho e resposta.
 ///
 /// Montado pelo `#[action]`; cada campo é `None` quando a assinatura não tem o extrator.
@@ -44,6 +48,12 @@ pub struct Shape {
     pub idempotency_key: Option<Requirement>,
     /// Se a resposta leva `PageLinks` (ADR 0187): o cabeçalho `Link` da paginação.
     pub links: bool,
+    /// O tipo TypeScript do corpo da requisição, para o `api-client.ts` (ADR 0196).
+    pub body_ts: Option<TsFn>,
+    /// O tipo TypeScript da query (`Query<T>`).
+    pub query_ts: Option<TsFn>,
+    /// O tipo TypeScript do corpo da resposta.
+    pub response_ts: Option<TsFn>,
 }
 
 /// Se um parâmetro é obrigatório.
@@ -71,6 +81,9 @@ impl Shape {
         sort: false,
         idempotency_key: None,
         links: false,
+        body_ts: None,
+        query_ts: None,
+        response_ts: None,
     };
 }
 
@@ -104,21 +117,31 @@ impl<T: ?Sized> Probe<T> {
 #[doc(hidden)]
 pub trait WithSchema {
     fn schema_or_none(&self) -> Option<Value>;
+    fn ts_or_none(&self) -> Option<String>;
 }
 
 impl<T: TsType + ?Sized> WithSchema for &Probe<T> {
     fn schema_or_none(&self) -> Option<Value> {
         Some(T::json_schema())
     }
+
+    fn ts_or_none(&self) -> Option<String> {
+        Some(T::ts_type())
+    }
 }
 
 #[doc(hidden)]
 pub trait WithoutSchema {
     fn schema_or_none(&self) -> Option<Value>;
+    fn ts_or_none(&self) -> Option<String>;
 }
 
 impl<T: ?Sized> WithoutSchema for Probe<T> {
     fn schema_or_none(&self) -> Option<Value> {
+        None
+    }
+
+    fn ts_or_none(&self) -> Option<String> {
         None
     }
 }
@@ -511,6 +534,7 @@ mod tests {
             sort: true,
             idempotency_key: Some(Requirement::Required),
             links: true,
+            ..Shape::EMPTY
         };
         let doc = doc(&[Operation {
             name: "api.v1.products.update",
