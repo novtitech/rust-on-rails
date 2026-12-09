@@ -115,6 +115,17 @@ impl Traced {
     }
 }
 
+/// Pede uma conexão ao pool medindo a espera (`db.client.connection.wait_time`, ADR 0240).
+///
+/// A espera conta mesmo quando o pedido falha (tempo esgotado ou pool fechado): é justamente
+/// a saturação que a métrica precisa mostrar.
+async fn acquire<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) -> Result<sqlx::pool::PoolConnection<DB>, sqlx::Error> {
+    let started = Instant::now();
+    let conn = pool.acquire().await;
+    rors_core::db_metrics::record_wait(started.elapsed());
+    conn
+}
+
 impl sealed::Sealed for Conn<'_> {}
 
 /// A conexão já emprestada de um executor, para várias consultas na mesma conexão ou
@@ -181,7 +192,7 @@ impl Conn<'_> {
         match self {
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
-                .fetch_optional(pool)
+                .fetch_optional(&mut *acquire(pool).await?)
                 .await
                 .map(|r| r.map(|r| Row(RowInner::Sqlite(r), None))),
             #[cfg(feature = "sqlite")]
@@ -191,7 +202,7 @@ impl Conn<'_> {
                 .map(|r| r.map(|r| Row(RowInner::Sqlite(r), None))),
             #[cfg(feature = "postgres")]
             Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params)
-                .fetch_optional(pool)
+                .fetch_optional(&mut *acquire(pool).await?)
                 .await
                 .map(|r| r.map(|r| Row(RowInner::Postgres(r), None))),
             #[cfg(feature = "postgres")]
@@ -214,7 +225,7 @@ impl Conn<'_> {
         match self {
             #[cfg(feature = "sqlite")]
             Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
-                .fetch_all(pool)
+                .fetch_all(&mut *acquire(pool).await?)
                 .await
                 .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r), None)).collect()),
             #[cfg(feature = "sqlite")]
@@ -224,7 +235,7 @@ impl Conn<'_> {
                 .map(|rows| rows.into_iter().map(|r| Row(RowInner::Sqlite(r), None)).collect()),
             #[cfg(feature = "postgres")]
             Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params)
-                .fetch_all(pool)
+                .fetch_all(&mut *acquire(pool).await?)
                 .await
                 .map(|rows| rows.into_iter().map(|r| Row(RowInner::Postgres(r), None)).collect()),
             #[cfg(feature = "postgres")]
@@ -247,15 +258,19 @@ impl Conn<'_> {
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]
-            Conn::SqlitePool(pool) => {
-                bind_params!(sqlx::query(sql), sqlite_params(params)).execute(pool).await.map(|r| r.rows_affected())
-            }
+            Conn::SqlitePool(pool) => bind_params!(sqlx::query(sql), sqlite_params(params))
+                .execute(&mut *acquire(pool).await?)
+                .await
+                .map(|r| r.rows_affected()),
             #[cfg(feature = "sqlite")]
             Conn::Sqlite(conn) => {
                 bind_params!(sqlx::query(sql), sqlite_params(params)).execute(conn).await.map(|r| r.rows_affected())
             }
             #[cfg(feature = "postgres")]
-            Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params).execute(pool).await.map(|r| r.rows_affected()),
+            Conn::PgPool(pool) => bind_params!(sqlx::query(sql), params)
+                .execute(&mut *acquire(pool).await?)
+                .await
+                .map(|r| r.rows_affected()),
             #[cfg(feature = "postgres")]
             Conn::Postgres(conn) => {
                 bind_params!(sqlx::query(sql), params).execute(conn).await.map(|r| r.rows_affected())

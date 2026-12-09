@@ -1,5 +1,5 @@
 //! Duração das operações no banco, para o `db.client.operation.duration` do `/metrics`
-//! (ADR 0111).
+//! (ADR 0111), e espera por conexão do pool, para o `db.client.connection.wait_time` (ADR 0240).
 //!
 //! A camada de dados registra cada execução com [`record`]; o `/metrics` lê [`snapshot`]. Os
 //! contadores são atômicos e estáticos: registrar não aloca nem trava. Os valores são do
@@ -82,21 +82,61 @@ impl Series {
             sum_micros: AtomicU64::new(0),
         }
     }
+
+    fn observe(&self, elapsed: Duration) {
+        let seconds = elapsed.as_secs_f64();
+        for (bucket, limit) in self.buckets.iter().zip(BUCKETS) {
+            if seconds <= limit {
+                bucket.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.sum_micros.fetch_add(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// Os baldes e a soma (em segundos).
+    fn read(&self) -> ([u64; BUCKETS.len()], f64) {
+        (
+            std::array::from_fn(|i| self.buckets.get(i).map_or(0, |b| b.load(Ordering::Relaxed))),
+            Duration::from_micros(self.sum_micros.load(Ordering::Relaxed)).as_secs_f64(),
+        )
+    }
 }
 
 static SERIES: [Series; 5] = [const { Series::new() }; 5];
 
 /// Registra uma execução de `operation` que levou `elapsed`.
 pub fn record(operation: Operation, elapsed: Duration) {
-    let Some(series) = SERIES.get(operation.index()) else { return };
-    let seconds = elapsed.as_secs_f64();
-    for (bucket, limit) in series.buckets.iter().zip(BUCKETS) {
-        if seconds <= limit {
-            bucket.fetch_add(1, Ordering::Relaxed);
-        }
+    if let Some(series) = SERIES.get(operation.index()) {
+        series.observe(elapsed);
     }
-    series.count.fetch_add(1, Ordering::Relaxed);
-    series.sum_micros.fetch_add(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
+static WAIT: Series = Series::new();
+
+/// Registra uma espera de `elapsed` por uma conexão do pool (`db.client.connection.wait_time`).
+pub fn record_wait(elapsed: Duration) {
+    WAIT.observe(elapsed);
+}
+
+/// O histograma da espera por conexão, ou `None` se nenhuma conexão foi pedida ao pool.
+pub fn wait_snapshot() -> Option<WaitStats> {
+    let count = WAIT.count.load(Ordering::Relaxed);
+    (count > 0).then(|| {
+        let (buckets, sum_seconds) = WAIT.read();
+        WaitStats { buckets, count, sum_seconds }
+    })
+}
+
+/// O histograma da espera por conexão do pool, em um instante.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct WaitStats {
+    /// Esperas em cada balde de [`BUCKETS`] (cumulativo, como no Prometheus).
+    pub buckets: [u64; BUCKETS.len()],
+    pub count: u64,
+    /// Tempo somado, em segundos.
+    pub sum_seconds: f64,
 }
 
 /// O histograma de uma operação, em um instante.
@@ -119,11 +159,9 @@ pub fn snapshot() -> Vec<OperationStats> {
         .filter_map(|operation| {
             let series = SERIES.get(operation.index())?;
             let count = series.count.load(Ordering::Relaxed);
-            (count > 0).then(|| OperationStats {
-                operation,
-                buckets: std::array::from_fn(|i| series.buckets.get(i).map_or(0, |b| b.load(Ordering::Relaxed))),
-                count,
-                sum_seconds: Duration::from_micros(series.sum_micros.load(Ordering::Relaxed)).as_secs_f64(),
+            (count > 0).then(|| {
+                let (buckets, sum_seconds) = series.read();
+                OperationStats { operation, buckets, count, sum_seconds }
             })
         })
         .collect()
@@ -154,5 +192,17 @@ mod tests {
         assert_eq!(stats.count, 2);
         assert_eq!(stats.buckets, [0, 1, 1, 1, 1, 2, 2, 2, 2]);
         assert!((stats.sum_seconds - 0.203).abs() < 1e-9, "{}", stats.sum_seconds);
+    }
+
+    #[test]
+    fn the_wait_has_its_own_histogram() {
+        // Nenhum outro teste deste crate pede conexão ao pool.
+        assert_eq!(wait_snapshot(), None);
+        record_wait(Duration::from_micros(500));
+        record_wait(Duration::from_secs(2));
+        let stats = wait_snapshot().expect("registrado");
+        assert_eq!(stats.count, 2);
+        assert_eq!(stats.buckets, [1, 1, 1, 1, 1, 1, 1, 2, 2]);
+        assert!((stats.sum_seconds - 2.0005).abs() < 1e-9, "{}", stats.sum_seconds);
     }
 }

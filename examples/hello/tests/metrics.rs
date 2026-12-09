@@ -92,6 +92,16 @@ async fn jobs_queues_and_the_database_pool_are_collected_at_scrape_time() {
     assert!(inserts >= 2, "{text}");
     assert!(text.contains(r#"db_client_operation_duration_seconds_bucket{db_operation_name="INSERT",le="+Inf"} "#));
     assert!(text.contains(r#"db_client_operation_duration_seconds_bucket{db_operation_name="SELECT",le="0.001"} "#));
+
+    // Espera por conexão do pool (ADR 0240): cada consulta fora de transação pede uma.
+    assert!(text.contains("# TYPE db_client_connection_wait_time_seconds histogram"), "{text}");
+    let waits: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("db_client_connection_wait_time_seconds_count "))
+        .and_then(|n| n.parse().ok())
+        .expect("contagem das esperas");
+    assert!(waits >= 2, "{text}");
+    assert!(text.contains(r#"db_client_connection_wait_time_seconds_bucket{le="+Inf"} "#), "{text}");
 }
 
 #[tokio::test]

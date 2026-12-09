@@ -408,9 +408,24 @@ fn render_collected(jobs: Option<Result<&[QueueStatus], ()>>, pool: Option<PoolS
         let _ = writeln!(out, "# HELP db_client_connection_max Máximo de conexões do pool.");
         let _ = writeln!(out, "# TYPE db_client_connection_max gauge");
         let _ = writeln!(out, "db_client_connection_max {}", pool.max);
+        render_wait(&mut out, rors_core::db_metrics::wait_snapshot());
         render_operations(&mut out, &rors_core::db_metrics::snapshot());
     }
     out
+}
+
+/// `db_client_connection_wait_time_seconds`: a espera por uma conexão do pool (ADR 0240).
+fn render_wait(out: &mut String, wait: Option<rors_core::db_metrics::WaitStats>) {
+    let Some(wait) = wait else { return };
+    let name = "db_client_connection_wait_time_seconds";
+    let _ = writeln!(out, "# HELP {name} Espera por uma conexão do pool do banco, neste processo.");
+    let _ = writeln!(out, "# TYPE {name} histogram");
+    for (limit, count) in rors_core::db_metrics::BUCKETS.iter().zip(wait.buckets) {
+        let _ = writeln!(out, "{name}_bucket{{le=\"{limit}\"}} {count}");
+    }
+    let _ = writeln!(out, "{name}_bucket{{le=\"+Inf\"}} {}", wait.count);
+    let _ = writeln!(out, "{name}_sum {}", wait.sum_seconds);
+    let _ = writeln!(out, "{name}_count {}", wait.count);
 }
 
 /// `db_client_operation_duration_seconds` por operação (ADR 0111).
