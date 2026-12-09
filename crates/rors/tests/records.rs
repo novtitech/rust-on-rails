@@ -82,6 +82,45 @@ impl NewAuthor {
     }
 }
 
+/// Escrita aninhada (ADR 0158): o autor e os posts dele num formulário só.
+#[derive(Changeset, Debug)]
+#[changeset(for = Author, prepare)]
+pub struct AuthorWithPosts {
+    #[validate(not_blank)]
+    pub name: String,
+    pub email: String,
+    pub score: f64,
+    pub active: bool,
+    #[changeset(nested)]
+    #[validate(length(max = 3))]
+    pub posts: Vec<PostDraft>,
+    #[changeset(nested)]
+    pub pinned: Option<PostDraft>,
+}
+
+impl AuthorWithPosts {
+    /// Roda depois do `prepare` dos posts: o título já vem sem espaços.
+    fn prepare(&mut self) {
+        if self.name.is_empty() {
+            self.name = self.posts.first().map(|p| format!("Autor de {}", p.title)).unwrap_or_default();
+        }
+    }
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Post, prepare)]
+pub struct PostDraft {
+    pub author_id: AuthorId,
+    #[validate(not_blank, length(max = 20))]
+    pub title: String,
+}
+
+impl PostDraft {
+    fn prepare(&mut self) {
+        self.title = self.title.trim().to_owned();
+    }
+}
+
 /// Atualização parcial: outro changeset, com menos campos.
 #[derive(Changeset, Debug)]
 #[changeset(for = Author)]
@@ -968,6 +1007,52 @@ async fn join_leaves_out_records_whose_target_was_soft_deleted() {
         let titles: Vec<(&str, &str)> = titles.iter().map(|(t, n)| (t.as_str(), n.as_str())).collect();
         assert_eq!(titles, [("Duna", "Ficção"), ("Solaris", "Ficção")]);
         assert_eq!(Book::query().join(books::shelf).count(&db).await.unwrap(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn nested_changesets_are_prepared_and_validated_with_the_outer_one() {
+    both("nested", |db| async move {
+        let draft = |title: &str| PostDraft { author_id: AuthorId::new(0), title: title.into() };
+        let form = |posts: Vec<PostDraft>, pinned: Option<PostDraft>| AuthorWithPosts {
+            name: String::new(),
+            email: "ana@exemplo.com".into(),
+            score: 1.0,
+            active: true,
+            posts,
+            pinned,
+        };
+
+        // Os erros dos posts aparecem com o índice; nada é gravado.
+        let bad = form(vec![draft(" Rust "), draft("   "), draft(&"x".repeat(30))], Some(draft("")));
+        let Err(DbError::Validation(class)) = Author::create(bad, &db).await else { panic!("esperava 422") };
+        let keys: Vec<&str> = class.fields.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["pinned.title", "posts.1.title", "posts.2.title"]);
+        let too_many = form(vec![draft("a"), draft("b"), draft("c"), draft("d")], None);
+        let Err(DbError::Validation(class)) = too_many.validate() else { panic!("esperava 422") };
+        assert!(class.fields.contains_key("posts"), "{:?}", class.fields);
+        assert_eq!(Author::count(&db).await.unwrap(), 0);
+
+        // O `prepare` de fora roda depois dos de dentro e já os vê preparados.
+        let named = Author::create(form(vec![draft("  Rust  ")], None), &db).await.unwrap();
+        assert_eq!(named.name, "Autor de Rust");
+
+        // O padrão: valida tudo, e grava o autor e os posts na mesma transação, com a chave
+        // preenchida depois.
+        let mut whole = form(vec![draft("  Go  "), draft("SQL")], None);
+        whole.name = "Bia".into();
+        whole.email = "bia@exemplo.com".into();
+        whole.validate().unwrap();
+        let mut tx = db.begin().await.unwrap();
+        let posts = std::mem::take(&mut whole.posts);
+        let author = Author::create(whole, &mut tx).await.unwrap();
+        let posts = posts.into_iter().map(|p| PostDraft { author_id: author.id, ..p });
+        let posts = Post::insert_all(posts, &mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let titles: Vec<&str> = posts.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["Go", "SQL"]);
+        assert_eq!(author.posts().count(&db).await.unwrap(), 2);
     })
     .await;
 }

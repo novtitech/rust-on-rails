@@ -1385,23 +1385,46 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
     let mut checks = Vec::new();
     let mut errors_on: Vec<(String, LitStr)> = Vec::new();
     let mut written: Vec<&str> = Vec::new();
+    let mut nested_prepares = Vec::new();
     let fields = named_fields(input, "Changeset")?;
     for f in &fields {
         let mut skip = false;
+        let mut nested = false;
         let mut error_key: Option<String> = None;
         for attr in f.attrs.iter().filter(|a| a.path().is_ident("changeset")) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("skip") {
                     skip = true;
+                } else if meta.path.is_ident("nested") {
+                    nested = true;
                 } else if meta.path.is_ident("errors_on") {
                     let target: LitStr = meta.value()?.parse()?;
                     error_key = Some(target.value());
                     errors_on.push((f.column.clone(), target));
                 } else {
-                    return Err(meta.error("em campos, `#[changeset(...)]` aceita `skip` e `errors_on = \"campo\"`"));
+                    return Err(
+                        meta.error("em campos, `#[changeset(...)]` aceita `skip`, `nested` e `errors_on = \"campo\"`")
+                    );
                 }
                 Ok(())
             })?;
+        }
+        if nested && error_key.is_some() {
+            return Err(syn::Error::new_spanned(
+                f.ident,
+                "um campo `nested` guarda os erros dos changesets de dentro com o próprio nome; tire o `errors_on`",
+            ));
+        }
+        if nested {
+            // Fora das colunas: os changesets de dentro são gravados à parte (ADR 0158).
+            skip = true;
+            let (ident, key) = (f.ident, &f.column);
+            validations.push(quote_spanned! {f.ty.span()=>
+                ::rors::__private::record::validate::Nested::__validate_nested(&self.#ident, &mut __errors, #key);
+            });
+            nested_prepares.push(quote_spanned! {f.ty.span()=>
+                ::rors::__private::record::validate::Nested::__prepare_nested(&mut self.#ident);
+            });
         }
         if f.column == "id" && !skip {
             return Err(syn::Error::new_spanned(f.ident, "o `id` é gerado pelo banco: remova-o do changeset"));
@@ -1453,11 +1476,18 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
 
     let name = &input.ident;
     // O erro de assinatura aponta para o `prepare` do atributo, com o formato esperado.
+    // Os changesets de dentro são preparados antes do `prepare` de fora, que pode usá-los.
     let prepare_fn = match prepare {
         Some(span) => quote_spanned! {span=>
             fn __prepare(&mut self) {
+                #(#nested_prepares)*
                 let prepare: fn(&mut Self) = Self::prepare;
                 prepare(self)
+            }
+        },
+        None if !nested_prepares.is_empty() => quote! {
+            fn __prepare(&mut self) {
+                #(#nested_prepares)*
             }
         },
         None => quote! {},
@@ -1691,6 +1721,22 @@ mod tests {
     }
 
     #[test]
+    fn nested_changeset_fields_are_validated_prepared_and_not_written() {
+        let src = "#[changeset(for = A)] struct F { name: String, #[changeset(nested)] posts: Vec<P> }";
+        let out = expand_changeset(&syn::parse_str(src).unwrap()).unwrap().to_string();
+        assert!(out.contains("Nested :: __validate_nested (& self . posts , & mut __errors , \"posts\")"), "{out}");
+        assert!(out.contains("Nested :: __prepare_nested (& mut self . posts)"), "{out}");
+        assert!(out.contains("const __FIELDS : & 'static [& 'static str] = & [\"name\"]"), "{out}");
+
+        let e = changeset_err(
+            "#[changeset(for = A)] struct F { #[changeset(nested, errors_on = \"name\")] posts: Vec<P>, name: String }",
+        );
+        assert!(e.contains("tire o `errors_on`"), "{e}");
+        let e = changeset_err("#[changeset(for = A)] struct F { #[changeset(nest)] posts: Vec<P> }");
+        assert!(e.contains("`skip`, `nested` e `errors_on"), "{e}");
+    }
+
+    #[test]
     fn changeset_rules_are_checked() {
         assert!(changeset_err("struct F { name: String }").contains("falta `#[changeset(for"));
         assert!(changeset_err("#[changeset(for = P)] struct F { id: PId }").contains("gerado pelo banco"));
@@ -1704,7 +1750,7 @@ mod tests {
         assert!(e.contains("precisa de `min`"), "{e}");
         assert!(
             changeset_err("#[changeset(for = P)] struct F { #[changeset(rename = \"x\")] n: String }")
-                .contains("aceita `skip` e `errors_on")
+                .contains("aceita `skip`, `nested` e `errors_on")
         );
     }
 

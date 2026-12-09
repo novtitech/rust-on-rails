@@ -13,6 +13,73 @@ pub fn push(errors: &mut FieldErrors, field: &str, message: impl Into<String>) {
     errors.entry(field.to_owned()).or_default().push(message.into());
 }
 
+/// Campo `#[changeset(nested)]` (ADR 0158): um changeset, um `Option` ou uma lista deles. O
+/// changeset de fora prepara e valida os de dentro junto com os próprios campos.
+#[diagnostic::on_unimplemented(
+    message = "`#[changeset(nested)]` em `{Self}`, que não é um changeset nem uma lista deles",
+    label = "use um tipo com `#[derive(Changeset)]`, `Option<..>` ou `Vec<..>` dele"
+)]
+pub trait Nested {
+    /// Roda o `prepare` dos changesets de dentro.
+    #[doc(hidden)]
+    fn __prepare_nested(&mut self);
+    /// Registra os erros dos changesets de dentro sob `field` (`itens.0.nome` numa lista).
+    #[doc(hidden)]
+    fn __validate_nested(&self, errors: &mut FieldErrors, field: &str);
+}
+
+/// Junta os erros de um changeset de dentro aos de fora, com o prefixo `prefix.`.
+fn merge(errors: &mut FieldErrors, prefix: &str, result: Result<(), DbError>) {
+    match result {
+        Ok(()) => {}
+        Err(DbError::Validation(class)) => {
+            for (field, messages) in class.fields {
+                errors.entry(format!("{prefix}.{field}")).or_default().extend(messages);
+            }
+        }
+        // `validate` só devolve erros de validação; outro erro fica no campo, sem detalhes.
+        Err(_) => push(errors, prefix, "não pôde ser validado"),
+    }
+}
+
+impl<C: crate::record::Changeset> Nested for C {
+    fn __prepare_nested(&mut self) {
+        self.__prepare();
+    }
+
+    fn __validate_nested(&self, errors: &mut FieldErrors, field: &str) {
+        merge(errors, field, self.validate());
+    }
+}
+
+impl<C: crate::record::Changeset> Nested for Option<C> {
+    fn __prepare_nested(&mut self) {
+        if let Some(inner) = self {
+            inner.__prepare();
+        }
+    }
+
+    fn __validate_nested(&self, errors: &mut FieldErrors, field: &str) {
+        if let Some(inner) = self {
+            merge(errors, field, inner.validate());
+        }
+    }
+}
+
+impl<C: crate::record::Changeset> Nested for Vec<C> {
+    fn __prepare_nested(&mut self) {
+        for inner in self {
+            inner.__prepare();
+        }
+    }
+
+    fn __validate_nested(&self, errors: &mut FieldErrors, field: &str) {
+        for (index, inner) in self.iter().enumerate() {
+            merge(errors, &format!("{field}.{index}"), inner.validate());
+        }
+    }
+}
+
 /// `Ok(())` sem erros; senão `DbError::Validation` (`RORS-VAL-001`, `422`).
 ///
 /// # Errors
