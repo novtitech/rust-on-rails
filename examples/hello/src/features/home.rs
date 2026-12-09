@@ -60,3 +60,33 @@ pub async fn greeting(ctx: Ctx, locale: Locale, Path(name): Path<String>) -> Res
 pub async fn client_ip(ClientIp(ip): ClientIp) -> Json<rors::serde_json::Value> {
     Json(rors::serde_json::json!({ "ip": ip.to_string() }))
 }
+
+/// O tema guardado no cookie `__Host-tema` (ADR 0173); `claro` quando não há.
+#[action(GET "/tema", name = "home.theme")]
+pub async fn theme(cookies: Cookies) -> Json<rors::serde_json::Value> {
+    Json(rors::serde_json::json!({ "tema": cookies.get("tema").unwrap_or("claro") }))
+}
+
+/// Corpo de `PUT /tema`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeInput {
+    pub tema: String,
+}
+
+/// Grava o tema num cookie com os padrões seguros: `__Host-`, `Secure`, `HttpOnly` e
+/// `SameSite=Lax`, guardado por um ano.
+#[action(PUT "/tema", name = "home.set_theme", skip_authz = "cookie do próprio navegador")]
+pub async fn set_theme(Json(input): Json<ThemeInput>) -> Result<(Cookie, NoContent)> {
+    if !["claro", "escuro"].contains(&input.tema.as_str()) {
+        return Err(AppError::bad_request("tema inválido: use `claro` ou `escuro`"));
+    }
+    let cookie = Cookie::new("tema", &input.tema)?.max_age(std::time::Duration::from_secs(365 * 86_400));
+    Ok((cookie, NoContent))
+}
+
+/// Apaga o cookie do tema (`Max-Age=0`).
+#[action(DELETE "/tema", name = "home.clear_theme", skip_authz = "cookie do próprio navegador")]
+pub async fn clear_theme() -> Result<(Cookie, NoContent)> {
+    Ok((Cookie::removal("tema")?, NoContent))
+}
