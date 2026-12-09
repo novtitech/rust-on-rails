@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Negociação de conteúdo com `rors::Accept` e `rors::Negotiate<A, B>` ([ADR 0182](docs/decisoes/0182-negociacao-de-conteudo.md)): HTML ou JSON na mesma rota conforme o `Accept`, com `Vary: Accept` e `406` (`RORS-WEB-406`).
 - O `rors contracts` recusa uma quebra de compatibilidade no `openapi.json` versionado (`RORS-CONTRACT-006`, com a lista das quebras), salvo com `--allow-breaking`; o `--check` também lista as quebras ([ADR 0181](docs/decisoes/0181-quebra-de-compatibilidade-do-openapi.md)).
 - Extrator `rors::Filter<T>` ([ADR 0180](docs/decisoes/0180-filtros-pedidos-pelo-cliente.md)): `?filter[price][gte]=10` lido para os campos de `T` (`price_gte`), com `400` fora do tipo e os parâmetros `filter[..]` no OpenAPI.
 - Extrator `rors::Sorting` e `coluna.by(Sort)` ([ADR 0179](docs/decisoes/0179-ordenacao-pedida-pelo-cliente.md)): `?sort=-created_at,name` com a lista de campos aceitos na action (`400` fora dela) e o parâmetro `sort` no OpenAPI; o `Sort` passa a morar no `rors-core` (`rors::record::Sort` continua).
