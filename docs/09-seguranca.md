@@ -222,6 +222,8 @@ Quando o JWT é usado, as regras são obrigatórias e não configuráveis para b
 
 ### Outros fatores
 
+> **Estado ([ADR 0209](decisoes/0209-confirmacao-de-email.md)):** a confirmação de e-mail existe pelo `rors g email-confirmation`: link de uso único (256 bits, só o SHA-256 no banco, 24 horas) no fragmento da URL, enviado por job, preso ao endereço do pedido, e `confirmed_user`, que é `403` enquanto o e-mail atual da conta não estiver confirmado. O restante deste parágrafo é planejado.
+
 Passkeys (WebAuthn) como método preferencial, MFA TOTP com códigos de recuperação, magic links de uso único e expiração curta, e autenticação mTLS para serviços internos.
 
 ## 9.8 Autorização: RBAC e ABAC

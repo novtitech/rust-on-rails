@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors g email-confirmation` (e `kind: "email_confirmation"` no MCP): confirmação de e-mail por link de uso único, presa ao endereço atual da conta, com `confirmed_user` (`403` sem a confirmação), limites por IP e, com as páginas do `auth`, a página `accounts/ConfirmEmail` (ADR 0209).
 - Tokens de API restritos a recursos: `"resources": ["products"]` na criação, e `ApiScope::Read.on("products")` nas actions (o `rors g api` já gera); um token restrito é `403` fora dos seus recursos e nas actions que não declaram o recurso (ADR 0208).
 - *Sticky reads* com réplica de leitura: numa requisição de escrita, e por `database.sticky_reads` (padrão `5s`) nas seguintes do mesmo cliente (cookie `__Host-rors_primary`), o `db.reader()` usa o primário (ADR 0207).
 - `Download::file(nome, caminho).await?`: um arquivo do disco enviado em blocos, com `Content-Length`, sem carregá-lo inteiro na memória; `404` se não existe ou é diretório, e caminho com `..` recusado (ADR 0206). O `Download` deixa de implementar `Clone` e `PartialEq`.

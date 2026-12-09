@@ -217,7 +217,7 @@ rors g api Product --version v1 --auth token
 > - `tests/accounts.rs`, que confere também que o `Debug` do `User` (`#[derive(RedactedDebug)]`, [ADR 0191](decisoes/0191-redacted-debug.md)) não mostra o hash;
 > - em projetos com o `@rors/react` (M4.11), as páginas `accounts/SignIn` (`GET /session/new`), `accounts/SignUp` (`GET /registration/new`), `accounts/ForgotPassword` (`GET /password/reset/new`), `accounts/ResetPassword` (`GET /password/reset/edit`) e `accounts/ChangePassword` (`GET /password/edit`, só com login; sem ele, `303` para `/session/new`), com formulários pelo `useForm`. Depois, rode `rors contracts`.
 >
-> Configuração já declarada nunca é trocada: vira aviso. Em produção, defina `RORS__APP__URL` (https), `RORS__MAILER__FROM` e o SMTP, e rode o worker (`<app> worker`). Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. O `User` gerado implementa `Authenticated`: uma action exige login com `Current<User>` na assinatura (`401` sem ele) e o aceita opcional com `MaybeCurrent<User>`, e o `GET /me` gerado é o exemplo ([ADR 0201](decisoes/0201-current-user.md)). Confirmação de e-mail, passkeys, MFA, OAuth e `require_login()` são planejados.
+> Configuração já declarada nunca é trocada: vira aviso. Em produção, defina `RORS__APP__URL` (https), `RORS__MAILER__FROM` e o SMTP, e rode o worker (`<app> worker`). Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. O `User` gerado implementa `Authenticated`: uma action exige login com `Current<User>` na assinatura (`401` sem ele) e o aceita opcional com `MaybeCurrent<User>`, e o `GET /me` gerado é o exemplo ([ADR 0201](decisoes/0201-current-user.md)). A confirmação de e-mail vem com o `rors g email-confirmation`, abaixo. Passkeys, MFA, OAuth e `require_login()` são planejados.
 
 ```bash
 rors g auth                                   # e-mail + senha + confirmação + reset + sessões
@@ -242,6 +242,16 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 > - `tests/api_tokens.rs`.
 >
 > Depois disso, o `rors g api` gera as actions com login aceitando o token, com e sem dono, e um teste com um token de verdade; APIs geradas antes continuam só com a sessão. Também pela ferramenta MCP `generate` (`kind: "api_tokens"`). O limite de requisições por token é uma regra com `key = ["token"]` em `[[security.rate_limit.rules]]` ([ADR 0151](decisoes/0151-rate-limit-por-token.md)). Cada token tem o escopo `read` (padrão) ou `write` ([ADR 0189](decisoes/0189-escopos-dos-tokens-de-api.md)); e pode ficar restrito a recursos com `"resources"` ([ADR 0208](decisoes/0208-escopos-por-recurso.md)); escopos por action são planejados.
+
+### `rors generate email-confirmation`
+
+> **Estado ([ADR 0209](decisoes/0209-confirmacao-de-email.md)):** `rors g email-confirmation [--dry-run] [--json]`, num projeto com `rors g auth`, gera na fatia `accounts`:
+> - a migration `create_email_confirmations`, com os links pendentes (`email_confirmations`: dono com `ON DELETE CASCADE`, o endereço do pedido, SHA-256 do token e vencimento) e a confirmação de cada conta (`confirmed_emails`, uma por conta, com o endereço confirmado);
+> - `accounts/email_confirmation.rs` com `POST /email/confirmation` (com login: `202` e o job `accounts.SendEmailConfirmation`, que envia o link `{app.url}/email/confirmation/edit#token=…`, válido por 24 horas, até 3 por conta), `PUT /email/confirmation` (`{"token"}`, sem login: confirma e consome o token), `GET /email/confirmation` (`{"email", "confirmed"}`) e `confirmed_user(&ctx, &session)`, que é `403` enquanto o e-mail atual não estiver confirmado;
+> - os templates do e-mail em `accounts/templates/email_confirmation.txt` e `.html`, os limites `5/min` (`POST`) e `10/min` (`PUT`) por IP em `config/default.toml` e `tests/email_confirmation.rs`;
+> - com as páginas do `auth`, a página `accounts/ConfirmEmail` (`GET /email/confirmation/edit`).
+>
+> A confirmação é do endereço: se o e-mail da conta mudar, ela deixa de valer, e um link do endereço antigo não confirma o novo. O gerador avisa como enviar o link no cadastro e como exigir a confirmação numa action. Também pela ferramenta MCP `generate` (`kind: "email_confirmation"`).
 
 ### `rors generate mailer accounts boas_vindas`
 
