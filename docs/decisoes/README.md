@@ -168,4 +168,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0163](0163-etag.md) | `ETag` automático nas respostas `200` de `GET` e `304` com `If-None-Match` (`web.etag`) | Proposta |
 | [0164](0164-deprecation-e-sunset.md) | `Deprecation`, `Sunset` e `Link` nos prefixos de `[[web.deprecations]]` | Proposta |
 | [0165](0165-metricas-de-runtime.md) | Métricas do runtime Tokio e do processo (memória e CPU no Linux) no `/metrics` | Proposta |
+| [0166](0166-if-match.md) | `If-Match` com `412` e `428`: `IfMatch` e `ETag::of_json` para a concorrência otimista | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

@@ -209,6 +209,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0163-etag",
     "decisoes/0164-deprecation-e-sunset",
     "decisoes/0165-metricas-de-runtime",
+    "decisoes/0166-if-match",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
