@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Sorting` também é campo de uma struct de query (`pub sort: Option<Sorting>`), que mantém o `deny_unknown_fields`, e `Sorting::single(&campos)` devolve o único critério pedido para a paginação por cursor. O `rors generate api` gera o `sort` no `ListParams`, a lista `SORTABLE` e o `page_of`, que pagina por cursor na ordem pedida, com `?limit=` até 100 ([ADR 0193](docs/decisoes/0193-ordenacao-e-paginacao-na-query-tipada.md)).
 - Etapa `security` no `rors verify` (e, portanto, no `rors build`): roda o `rors check security` sem compilar e falha, também fora do CI, com a configuração que o boot recusaria num ambiente estrito ou um `[[security.csrf.skip]]` sem motivo; desligável em `[verify] skip` (ADR 0192).
 - `#[derive(RedactedDebug)]`: o `Debug` mostra `[FILTERED]` no lugar dos campos com `#[sensitive]` ou com nome de segredo (`password`, `token`, `secret`, `authorization`, `api_key`, `cpf`, `card_number`); `#[sensitive(false)]` mostra o campo ([ADR 0191](docs/decisoes/0191-redacted-debug.md)).
 - O papel `all` do binário da aplicação: aplica as migrations pendentes e sobe o servidor com o worker de jobs (e o agendador) no mesmo processo, qualquer que seja `jobs.worker_in_server` ([ADR 0190](docs/decisoes/0190-papel-all.md)).
@@ -559,6 +560,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- O `next_cursor` do `cursor_page_by` leva a coluna e a direção (`<coluna>.<a|d>.<valor>_<id>`): um cursor de outra ordem é `422` (`RORS-DB-026`) em vez de uma página errada, e um cursor emitido antes desta versão é recusado uma vez; o cliente recomeça da primeira página ([ADR 0193](docs/decisoes/0193-ordenacao-e-paginacao-na-query-tipada.md)).
 - `SecuritySection` ganhou o campo `cors` ([ADR 0143](docs/decisoes/0143-cors.md)); quem monta a seção campo a campo precisa acrescentá-lo (o `Default` já o preenche).
 - `WebSection` ganhou o campo `max_concurrent_requests` ([ADR 0142](docs/decisoes/0142-limite-de-requisicoes-simultaneas.md)), e o `ActionDef` os campos `body_limit`, `timeout` e `rate_limit` (ADRs 0139 a 0141). Quem monta essas structs campo a campo precisa acrescentá-los; o `#[action]` e o `Default` já os preenchem.
 - Os extratores `Json` e `Body` respondem o `413` com `RORS-WEB-413`, e não mais com `RORS-WEB-400` ([ADR 0139](docs/decisoes/0139-body-limit-por-action.md)). Quem conferia o código antigo nessa resposta deve trocar para o novo.

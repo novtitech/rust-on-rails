@@ -195,4 +195,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0190](0190-papel-all.md) | O papel `all`: tudo num processo | Proposta |
 | [0191](0191-redacted-debug.md) | `#[derive(RedactedDebug)]` e `#[sensitive]` | Proposta |
 | [0192](0192-etapa-security-no-verify.md) | Etapa `security` no `rors verify` | Proposta |
+| [0193](0193-ordenacao-e-paginacao-na-query-tipada.md) | Ordenação na query tipada e cursor preso à ordem | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
