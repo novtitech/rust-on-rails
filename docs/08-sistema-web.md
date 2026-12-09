@@ -149,7 +149,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 | `NoContent`, `Created<T>`, `Accepted<T>` | Semântica REST |
 | `Negotiate<A, B>` | Negociação de conteúdo |
 
-> **Estado:** existem `Page` ([ADR 0015](decisoes/0015-bridge-servidor.md)), `Json<T>`, `Sparse<T>` (§8.4, [ADR 0168](decisoes/0168-campos-esparsos.md)) e as respostas REST ([ADR 0170](decisoes/0170-respostas-rest.md)): `NoContent` (`204`), `Created<T>` (`201`, com `Created::new(valor).at("/categories/7")` para o `Location`; um endereço que não cabe num cabeçalho vira `500`) e `Accepted<T>` (`202`). O `#[action]` documenta no OpenAPI o status de cada uma, em vez do `2XX` de `(StatusCode, Json<T>)`. O prelude reexporta `Html` e `Redirect` do Axum (`Html<String>`, sem template Askama). As demais linhas da tabela são planejadas.
+> **Estado:** existem `Page` ([ADR 0015](decisoes/0015-bridge-servidor.md)), `Json<T>`, `Sparse<T>` (§8.4, [ADR 0168](decisoes/0168-campos-esparsos.md)) e as respostas REST ([ADR 0170](decisoes/0170-respostas-rest.md)): `NoContent` (`204`), `Created<T>` (`201`, com `Created::new(valor).at("/categories/7")` para o `Location`; um endereço que não cabe num cabeçalho vira `500`) e `Accepted<T>` (`202`). O `#[action]` documenta no OpenAPI o status de cada uma, em vez do `2XX` de `(StatusCode, Json<T>)`, e o código gerado pelo `rors g resource`, pelo `rors g scaffold` e pelo `rors g api` já usa `Created` (com o `Location`) e `NoContent`. O prelude reexporta `Html` e `Redirect` do Axum (`Html<String>`, sem template Askama). As demais linhas da tabela são planejadas.
 
 ## 8.4 APIs REST
 

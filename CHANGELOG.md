@@ -519,6 +519,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O `rors g resource`, o `rors g scaffold` e o `rors g api` geram o `create` com `Created` e o `Location` do recurso, e o `delete` com `NoContent` ([ADR 0170](docs/decisoes/0170-respostas-rest.md)); o OpenAPI do código gerado passa a documentar `201` e `204`.
 - `rors generate migration AddXToY` também acrescenta os campos novos ao Record da tabela, antes de `created_at`. Referências, campos que já existem e o changeset ficam para quem gerou, com aviso na saída e no `--json` ([ADR 0007](docs/decisoes/0007-geradores-de-dados.md), [ADR 0066](docs/decisoes/0066-e-commerce-de-referencia.md), lacuna 1).
 - Num projeto com `rors generate auth`, o `rors generate scaffold` e o `rors generate api` geram as escritas com login: a action chama `current_user` (`401` sem login), a policy recebe o `User` e continua negando fora do desenvolvimento local até a regra ser escrita, e os testes escrevem com um cliente logado ([ADR 0042](docs/decisoes/0042-generate-scaffold.md), [ADR 0066](docs/decisoes/0066-e-commerce-de-referencia.md), lacuna 3).
 - O `config/development.toml` gerado com `--db postgres` indica `PGUSER` e `PGPASSWORD` ou o `~/.pgpass` para o usuário e a senha, no lugar de `RORS__DATABASE__URL`, que vale também nos testes. O `rors test` e o `rors verify` avisam quando essa variável está definida ([ADR 0066](docs/decisoes/0066-e-commerce-de-referencia.md), lacuna 5).

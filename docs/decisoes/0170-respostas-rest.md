@@ -16,9 +16,8 @@ A tabela de respostas da docs/08 prevê `NoContent`, `Created<T>` e `Accepted<T>
 3. **`rors::Accepted<T>(valor)`**: `202` com um corpo que diz como acompanhar o pedido (um job, por exemplo).
 4. **No OpenAPI:** o `#[action]` lê o tipo de retorno e documenta `201` e `202` com o esquema de `T`, e `204` sem corpo. `(StatusCode, Json<T>)` continua `2XX`, porque ali a action escolhe o status.
 5. **No exemplo:** o `categories.create` do `hello` devolve `Created` com o `Location`, e o `categories.delete` devolve `NoContent`.
-6. **Fora deste incremento:**
-   - o código gerado pelo `rors g api` e pelo `rors g resource` (continua com `(StatusCode, Json<T>)`);
-   - o `Location` montado pelo nome da rota.
+6. **No código gerado:** o `rors g resource`, o `rors g scaffold` (com e sem `--owner`) e o `rors g api` geram o `create` com `Created::new(..).at(location)`, o endereço do recurso criado (`/products/7`, `/api/v1/products/7`), e o `delete` com `NoContent`. O teste HTTP gerado pelo `rors g resource` confere o `Location`. Os templates de autenticação (`rors g auth`, `rors g api-tokens`) continuam com `StatusCode`: ali o `201` e o `204` não descrevem um recurso com endereço.
+7. **Fora deste incremento:** o `Location` montado pelo nome da rota.
 
 ## Alternativas consideradas
 
