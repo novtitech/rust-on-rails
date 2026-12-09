@@ -88,6 +88,8 @@ Os segredos são referenciados, nunca copiados: `secret://aws-sm/…`, `secret:/
 
 `rors deploy --target k8s` aplica direto, ou `--eject helm|kustomize` grava os manifests em `deploy/k8s/`.
 
+> **Estado:** existe o `rors deploy k8s --eject kustomize` ([ADR 0224](decisoes/0224-deploy-k8s-kustomize.md)): Deployments `web` e `worker` (o agendador roda no worker), a migração num `Job` em `deploy/k8s/migrate/` aplicado antes do resto, probes, HPA por CPU, PDB, `topologySpreadConstraints`, `Service`, `Ingress` com TLS, `NetworkPolicy` e `securityContext` restritivo; o `ServiceMonitor` sai do `rors g monitoring --prometheus`. São planejados: aplicar no cluster direto, Helm, KEDA, escala por RPS, Gateway API, `ExternalSecret`, anotações OTel, dashboards como `ConfigMap`, Argo Rollouts e imagem por digest.
+
 | Recurso gerado | Detalhe |
 |----------------|---------|
 | `Deployment` por papel | `web`, `worker`, `scheduler` (`replicas: 1` + lock no banco) |

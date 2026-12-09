@@ -79,7 +79,7 @@ gantt
 | Produto | Mailer, storage, cache, eventos de domínio + **outbox**, RBAC + ABAC em Rust, passkeys, MFA, OAuth2/OIDC cliente, auditoria |
 | Segurança | **`rors-crypto`** com perfis `hybrid`/`pq`/`cnsa2`/`fips`, colunas criptografadas, inventário CBOM (o das dependências existe: `rors crypto inventory`, [ADR 0221](decisoes/0221-crypto-inventory.md); o `rors check crypto` também, [ADR 0222](decisoes/0222-check-crypto.md)), `rors security scan` (sem o DAST, [ADR 0223](decisoes/0223-security-scan.md)), mapeamento OWASP ASVS |
 | Observabilidade | OpenTelemetry completo, dashboards Grafana e alertas gerados, SLOs como código |
-| Deploy | Kubernetes (Helm/Kustomize + KEDA), AWS, Azure, GCP, Fly.io, Railway, IaC (OpenTofu), previews por PR, rollback guiado por SLO |
+| Deploy | Kubernetes (Helm e KEDA; os manifests Kustomize existem: `rors deploy k8s --eject kustomize`, [ADR 0224](decisoes/0224-deploy-k8s-kustomize.md)), AWS, Azure, GCP, Fly.io, Railway, IaC (OpenTofu), previews por PR, rollback guiado por SLO |
 | IA | Biblioteca completa de skills e papéis de agente, **memória do projeto** com detecção de obsolescência, zonas protegidas, perfis de permissão, auditoria, `rors ai context`, **`rors-ai`** runtime (provedores, saída estruturada, `#[action(tool)]`, MCP da aplicação, RAG com pgvector, evals) |
 | DX | Hot-patching de funções (estável em Linux e macOS, beta em Windows), extensão para VS Code e JetBrains (diagnósticos `RORS-*`, navegação action ↔ página) |
 
