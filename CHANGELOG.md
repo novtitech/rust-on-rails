@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `[onprem] smoke = ["GET /caminho", …]` no `rors deploy onprem`: testes de fumaça na porta da release nova, depois do `/ready`; uma falha volta o host para a release anterior ou, com o `rors-proxy`, impede a troca do tráfego. Só `GET`, até 20 caminhos, conferidos antes de conectar (ADR 0230).
 - `rors deploy k8s --external-secrets <ClusterSecretStore>`: `ExternalSecret`s em `deploy/k8s/secrets/`, aplicados antes da migração, que criam o Secret `<app>-env` da chave remota `<app>/env` e, com `--keda`, o `<app>-keda` (ADR 0229).
 - `rors deploy k8s --host <domínio> --gateway <[namespace/]nome>`: um `HTTPRoute` do Gateway API ligado ao Gateway da plataforma, que cuida do TLS, no lugar do `Ingress` (ADR 0228).
 - `rors deploy k8s --image registro/app@sha256:<digest>`: a imagem presa ao conteúdo exato, gravada como `digest:` na `kustomization.yaml`; o digest é conferido (só `sha256` com 64 hex) e `latest` continua recusado sem ele (ADR 0227).

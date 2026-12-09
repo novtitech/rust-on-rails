@@ -232,4 +232,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0227](0227-imagem-por-digest.md) | Imagem por digest no `rors deploy k8s` | Proposta |
 | [0228](0228-gateway-api.md) | `HTTPRoute` do Gateway API no `rors deploy k8s` | Proposta |
 | [0229](0229-external-secrets.md) | `ExternalSecret` no `rors deploy k8s` | Proposta |
+| [0230](0230-testes-de-fumaca-no-deploy.md) | Testes de fumaça no `rors deploy onprem` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

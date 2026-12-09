@@ -31,6 +31,8 @@ flowchart LR
 
 - **Migrations compatíveis com a versão anterior** são exigidas pelo lint (expand/contract, ver [Camada de dados](04-camada-de-dados.md)). Assim, o rollback de código nunca precisa reverter o schema.
 - **Verificação pós-deploy:** health, smoke tests declarados (`config/deploy.toml → smoke = ["GET /up", "GET /products"]`) e observação do SLO por N minutos. Uma degradação dispara rollback automático.
+
+  > **Estado ([ADR 0230](decisoes/0230-testes-de-fumaca-no-deploy.md)):** no `rors deploy onprem`, `[onprem] smoke` roda os testes de fumaça (`GET`) na porta da release nova, depois do `/ready`, e uma falha volta o host ou impede a troca no `rors-proxy`. A observação do SLO e os testes nos demais alvos são planejados.
 - **Ambientes de preview por PR:** `rors deploy preview --pr 123` cria um ambiente efêmero (Fly, Railway, namespace k8s ou Cloud Run com tag de revisão) com banco semeado, que é destruído quando o PR é fechado.
 - **CI gerado:** `rors g ci github|gitlab|azure-devops` cria o workflow com cache de compilação (`sccache`), testes, `rors check`, build multi-arch e deploy.
 
@@ -179,7 +181,7 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > 1. confere as ferramentas e a pasta de releases;
 > 2. envia o pacote do `rors build` por `tar` sobre `ssh` para `<path>/releases/<data>-<versão>` e confere o SHA-256 de cada arquivo contra o `build-manifest.json`;
 > 3. no primeiro host, roda as migrations pela `<app>-migrate.service`. Se falharem, nada é trocado;
-> 4. troca o link `current` de forma atômica, reinicia o serviço e espera o `/ready`. Se o `/ready` não responde, volta para a release anterior;
+> 4. troca o link `current` de forma atômica, reinicia o serviço e espera o `/ready` e, com `smoke`, os testes de fumaça ([ADR 0230](decisoes/0230-testes-de-fumaca-no-deploy.md)). Se algum falha, volta para a release anterior; com o `rors-proxy`, os testes rodam antes da troca do tráfego;
 > 5. apaga as releases além de `keep_releases`.
 >
 > Um host que falha interrompe os seguintes. `--rollback` volta cada host para a release anterior, sem migrations. A troca tem uma janela curta de indisponibilidade no reinício; sem essa janela, use o `rors-proxy` (M6.12, abaixo). Os acessórios e o modo contêiner continuam planejados.

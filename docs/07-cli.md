@@ -1111,9 +1111,10 @@ hosts = ["deploy@app1.exemplo.com", "deploy@app2.exemplo.com"]
 # worker = false              # reinicia também loja-worker.service
 # ready_timeout = "60s"
 # ssh_config = "deploy/ssh_config"   # ssh -F, útil no CI
+# smoke = ["GET /up", "GET /products"]   # testes de fumaça depois do /ready (ADR 0230)
 ```
 
-O comando roda o `rors build` (`--skip-build` usa o último pacote, `--skip-verify` pula o `verify`). Depois, um host por vez: `preflight`, `upload` (`tar` sobre `ssh`), `verify` (SHA-256 de cada arquivo contra o `build-manifest.json`), `migrate` (só no primeiro), `switch` (troca atômica do link `current`), `restart`, `ready`, `mark` e `prune`. Se a release nova não responde no `/ready`, o host volta para a anterior, e o deploy para antes do host seguinte.
+O comando roda o `rors build` (`--skip-build` usa o último pacote, `--skip-verify` pula o `verify`). Depois, um host por vez: `preflight`, `upload` (`tar` sobre `ssh`), `verify` (SHA-256 de cada arquivo contra o `build-manifest.json`), `migrate` (só no primeiro), `switch` (troca atômica do link `current`), `restart`, `ready`, `smoke` (só com `smoke`), `mark` e `prune`. Se a release nova não responde no `/ready` ou falha num teste de fumaça, o host volta para a anterior, e o deploy para antes do host seguinte. Os testes de fumaça são só `GET`, na porta da release nova, e não rodam na volta nem no `--rollback` ([ADR 0230](decisoes/0230-testes-de-fumaca-no-deploy.md)).
 
 ```text
   release 20261207T131340Z-0.1.0

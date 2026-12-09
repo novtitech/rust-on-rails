@@ -273,6 +273,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0227-imagem-por-digest",
     "decisoes/0228-gateway-api",
     "decisoes/0229-external-secrets",
+    "decisoes/0230-testes-de-fumaca-no-deploy",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
