@@ -37,6 +37,11 @@ struct RustField {
     max_len: Option<u32>,
 }
 
+/// Aviso da CLI sobre a ordenação da lista (ADR 0193).
+pub const SORT_WARNING: &str = "a lista aceita `?sort=` por um dos campos de `SORTABLE` (`-` na frente para decrescente), \
+     com o cursor preso à ordem pedida; em tabelas grandes, crie um índice para cada campo da lista (o `id` já tem) \
+     ou tire-o de `SORTABLE`";
+
 /// Aviso da CLI a cada `generate api` de um Record com dono (ADR 0071).
 pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e ver, \
      alterar ou apagar o de outro usuário dá `403`; a lista é paginada por cursor; o OpenAPI sai em `/api/openapi.json` (development e test) e no `rors contracts`";
@@ -93,7 +98,7 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
     };
     // Sem dono, as escritas recebem o `<Record>Form`. Com dono, recebem o `<Record>Input` de
     // `actions.rs`, e a lista filtra pela coluna do dono.
-    let local = if owned.is_some() { names.table.clone() } else { form };
+    let local = if owned.is_some() { vec![names.table.clone()] } else { vec![names.table.clone(), form] };
     let imports = resource_imports(root, &names, &record_fields, local, &records)?;
     let dir = format!("src/features/{slice}/api");
     add_module(
@@ -126,7 +131,7 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
         test_code.push_str(&token_test(&names, opts.version));
     }
     plan.create(root, &test_rel, test_code)?;
-    let mut warnings = vec![if owned.is_some() { OWNER_WARNING } else { WARNING }];
+    let mut warnings = vec![if owned.is_some() { OWNER_WARNING } else { WARNING }, SORT_WARNING];
     if access != Access::Anyone {
         warnings.push(if tokens { WITH_TOKENS } else { WITHOUT_TOKENS });
     }
@@ -382,7 +387,7 @@ fn resource_imports(
     root: &Path,
     names: &Names,
     fields: &[RustField],
-    local_extra: String,
+    local_extra: Vec<String>,
     records: &str,
 ) -> Result<Vec<String>> {
     let mut imports = Vec::new();
@@ -391,7 +396,8 @@ fn resource_imports(
         imports.push("use rors::record::Date;".to_owned());
     }
     let own = format!("{}Id", names.record);
-    let mut local = vec![names.record.clone(), own.clone(), local_extra];
+    let mut local = vec![names.record.clone(), own.clone()];
+    local.extend(local_extra);
     for field in fields {
         let ty = types(field);
         if enum_values(records, &ty).is_some() {
@@ -420,6 +426,21 @@ fn resource_imports(
     imports.sort();
     imports.dedup();
     Ok(imports)
+}
+
+/// Os campos que o `cursor_page_by` ordena: o `id` do Record, texto, inteiros, `Timestamp` e
+/// `Date`, sem `Option` (`NULL` não entra numa comparação). Referências a outros Records ficam
+/// de fora: ordenar por elas raramente serve e cada uma pediria outro índice.
+fn sortable(names: &Names, fields: &[RustField]) -> Vec<String> {
+    let own = format!("{}Id", names.record);
+    fields
+        .iter()
+        .filter(|f| {
+            let ty = f.ty.as_str();
+            ty == own || matches!(ty, "String" | "i16" | "i32" | "i64" | "Timestamp" | "Date")
+        })
+        .map(|f| f.name.clone())
+        .collect()
 }
 
 fn resource_name(names: &Names, version: &str) -> String {
@@ -454,6 +475,17 @@ fn module(
         }
     };
     let path = &names.path;
+    let table = &names.table;
+    let sortable_fields = sortable(names, fields);
+    let sortable: String = sortable_fields.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ");
+    let arms: String = sortable_fields
+        .iter()
+        .map(|f| {
+            format!(
+                "        Some((\"{f}\", sort)) => query.cursor_page_by({table}::{f}, sort, cursor, limit, db).await?,\n"
+            )
+        })
+        .collect();
     let struct_fields: String = fields.iter().map(|f| format!("    pub {}: {},\n", f.name, f.ty)).collect();
     let moves: String = fields.iter().map(|f| format!("            {0}: {var}.{0},\n", f.name)).collect();
     let (external, internal): (Vec<&String>, Vec<&String>) =
@@ -485,15 +517,33 @@ impl From<{record}> for {resource} {{
     }}
 }}
 
-/// A query da lista (`?cursor=…&limit=…`).
+/// A query da lista (`?cursor=…&limit=…&sort=…`).
 #[derive(Debug, Deserialize, Contract)]
 #[serde(deny_unknown_fields)]
 #[contract(rename = "{resource}ListParams")]
 pub struct ListParams {{
-    /// O `next_cursor` da página anterior; sem ele, a primeira página.
+    /// O `next_cursor` da página anterior; sem ele, a primeira página. Só vale na mesma ordem.
     pub cursor: Option<String>,
     /// Itens por página: padrão 20, no máximo 100.
     pub limit: Option<u32>,
+    /// Um campo de `SORTABLE`, com `-` na frente para decrescente (`-created_at`); sem ele, o `id`.
+    pub sort: Option<Sorting>,
+}}
+
+/// Campos aceitos em `?sort=`. Só os que saem no `{resource}`: ordenar por um campo revela a
+/// ordem dos valores. Em tabelas grandes, cada um precisa de um índice (o `id` já tem).
+const SORTABLE: &[&str] = &[{sortable}];
+
+/// Uma página de `query` por cursor, na ordem de `?sort=`: sem total nem `OFFSET`, o custo não
+/// cresce com a página, e o cursor de uma ordem é `422` em outra (ADR 0193).
+async fn page_of(query: QueryOf<{record}>, params: ListParams, db: &rors::record::Db) -> Result<CursorPage<{record}>> {{
+    let (cursor, limit) = (params.cursor.as_deref(), params.limit.unwrap_or(20).min(100));
+    let sorting = params.sort.unwrap_or_default();
+    let page = match sorting.single(SORTABLE)? {{
+        None => query.cursor_page(cursor, limit, db).await?,
+{arms}        Some((field, _)) => return Err(AppError::bad_request(format!("não dá para ordenar por `{{field}}`."))),
+    }};
+    Ok(page)
 }}
 {actions}"#
     )
@@ -513,7 +563,7 @@ pub async fn list_{table}_{version}(
     links: PageLinks,
     Query(params): Query<ListParams>,
 ) -> Result<(PageLinks, Json<CursorPage<{resource}>>)> {{
-    let page = {record}::query().cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db()).await?;
+    let page = page_of({record}::query(), params, &ctx.db()).await?;
     // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178).
     Ok((links.next(page.next_cursor.as_deref()), Json(page.map({resource}::from))))
 }}
@@ -602,6 +652,14 @@ async fn the_{version}_api_lists_{table}_and_answers_404_for_unknown_ids() {{
     app.get("{base}/999").await.assert_status(StatusCode::NOT_FOUND);
     // o cursor vem do `next_cursor`: um inventado é 422
     let res = app.get("{base}?cursor=abc").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-026"));
+    // `?sort=` aceita um campo de `SORTABLE`; o cursor da ordem do `id` não vale em outra (ADR 0193)
+    app.get("{base}?sort=-id").await.assert_status(StatusCode::OK);
+    for bad in ["nope", "id,-nope", "a;b"] {{
+        let res = app.get(&format!("{base}?sort={{bad}}")).await.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"), "{{bad}}");
+    }}
+    let res = app.get("{base}?sort=-id&cursor=1").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-026"));
 }}
 {login_test}"#

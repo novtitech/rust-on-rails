@@ -1218,7 +1218,7 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
     for expected in [
         "use rors::record::Date;",
         "use crate::features::products::policies::manage_product;",
-        "use crate::features::products::records::{Product, ProductForm, ProductId};",
+        "use crate::features::products::records::{Product, ProductForm, ProductId, products};",
         "#[derive(Debug, Serialize, Contract)]\npub struct ProductResource {\n    pub id: ProductId,\n    pub name: String,\n    pub price: i32,\n    pub born_on: Option<Date>,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}",
         "            born_on: product.born_on,\n",
         "Ok((links.next(page.next_cursor.as_deref()), Json(page.map(ProductResource::from))))",
@@ -1226,10 +1226,16 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "#[derive(Debug, Deserialize, Contract)]\n#[serde(deny_unknown_fields)]\n#[contract(rename = \"ProductResourceListParams\")]\npub struct ListParams {",
         "    pub cursor: Option<String>,\n",
         "    pub limit: Option<u32>,\n",
+        // ordenação pedida pelo cliente, com o cursor preso à ordem (ADR 0193): `Option<Date>` fica de fora
+        "    pub sort: Option<Sorting>,\n",
+        "const SORTABLE: &[&str] = &[\"id\", \"name\", \"price\", \"created_at\", \"updated_at\"];",
+        "params.limit.unwrap_or(20).min(100)",
+        "        None => query.cursor_page(cursor, limit, db).await?,\n",
+        "        Some((\"price\", sort)) => query.cursor_page_by(products::price, sort, cursor, limit, db).await?,\n",
         // o `///` de cada action vira o `summary` no OpenAPI (ADR 0075)
         "/// Lista os `Product` em páginas por cursor.\n#[action(GET",
         "-> Result<(PageLinks, Json<CursorPage<ProductResource>>)>",
-        ".cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())",
+        "let page = page_of(Product::query(), params, &ctx.db()).await?;",
         ") -> Result<Created<ProductResource>> {",
         "    let location = format!(\"/api/v1/products/{}\", product.id);\n    Ok(Created::new(ProductResource::from(product)).at(location))",
         "-> Result<NoContent> {",
@@ -1730,7 +1736,10 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     let module = read(root, "src/features/notes/api/v1/notes.rs");
     assert!(module.contains("use crate::features::notes::actions::NoteInput;"), "{module}");
     assert!(!module.contains("NoteForm"), "o Form não é usado:\n{module}");
-    assert!(module.contains(".filter(notes::user_id.eq(user.id))\n        .cursor_page("), "{module}");
+    assert!(
+        module.contains("page_of(Note::query().filter(notes::user_id.eq(user.id)), params, &ctx.db())"),
+        "{module}"
+    );
     assert_eq!(module.matches("authorize!(manage_note(&user, &note))?;").count(), 3, "{module}");
     assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
     assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");

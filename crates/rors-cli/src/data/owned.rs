@@ -546,10 +546,7 @@ pub async fn list_{table}_{version}(
     Query(params): Query<ListParams>,
 ) -> Result<(PageLinks, Json<CursorPage<{resource}>>)> {{
     let user = current_user(&ctx, &session).await?;
-    let page = {record}::query()
-        .filter({table}::user_id.eq(user.id))
-        .cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())
-        .await?;
+    let page = page_of({record}::query().filter({table}::user_id.eq(user.id)), params, &ctx.db()).await?;
     // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178).
     Ok((links.next(page.next_cursor.as_deref()), Json(page.map({resource}::from))))
 }}
