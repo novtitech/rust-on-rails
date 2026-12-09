@@ -240,7 +240,7 @@ A partir disso, o RoRs gera alertas Prometheus de **burn rate em múltiplas jane
 
 ## 10.10 Painel de desenvolvimento (`/_rors`)
 
-> **Estado (M6.8 e M6.9, ADRs [0035](decisoes/0035-painel-de-desenvolvimento.md) e [0036](decisoes/0036-consultas-por-requisicao-e-n-mais-1.md)):** existem as requisições recentes com as consultas de cada uma e o N+1 marcado, as rotas, as filas de jobs, as migrations e os e-mails capturados (M6.10, [ADR 0037](decisoes/0037-preview-de-emails-no-painel.md)), em HTML e em JSON. O `EXPLAIN`, os eventos e os traces são planejados.
+> **Estado (M6.8 e M6.9, ADRs [0035](decisoes/0035-painel-de-desenvolvimento.md) e [0036](decisoes/0036-consultas-por-requisicao-e-n-mais-1.md)):** existem as requisições recentes com as consultas de cada uma e o N+1 marcado, as rotas, as filas de jobs, as migrations e os e-mails capturados (M6.10, [ADR 0037](decisoes/0037-preview-de-emails-no-painel.md)), em HTML e em JSON, e o plano de cada consulta gravada ([ADR 0171](decisoes/0171-plano-no-painel.md)). Os eventos e os traces são planejados.
 
 O painel só existe em `development` e `test`. Em outro ambiente não há rota nem gravação, e o caminho responde `404`. Ele só atende conexões diretas do loopback (`127.0.0.1`, `::1`): de outra rede, com um cabeçalho de proxy ou com método diferente de `GET`/`HEAD`, a resposta também é `404`.
 
@@ -248,6 +248,7 @@ O painel só existe em `development` e `test`. Em outro ambiente não há rota n
 |---------|----------|
 | `/_rors` | Página HTML, sem JavaScript, com as seções abaixo e as 100 linhas de log mais recentes (seção "Logs") |
 | `/_rors/api/requests` | As `panel.max_requests` requisições mais recentes, da mais nova à mais antiga: método, caminho sem a query string, modelo da rota, status, duração, id da requisição e as consultas ao banco (`queries`), agrupadas pelo SQL, com o tempo e a marca de N+1 ([docs/04 §4.7](04-camada-de-dados.md#47-relacionamentos)). Só o SQL com os marcadores, nunca os valores. As do próprio painel não entram |
+| `/_rors/plan?request=<id>&query=<n>` | O plano da consulta `n` da requisição `id`, pelo link "plano" de cada SQL ([ADR 0171](decisoes/0171-plano-no-painel.md)): `EXPLAIN QUERY PLAN` no SQLite e `EXPLAIN (GENERIC_PLAN)` no PostgreSQL 16 ou mais novo, sem os valores dos parâmetros e sem executar o comando. Só o SQL que o painel gravou; `404` se a requisição já saiu do painel, `500` com a mensagem do banco (`RORS-DB-039`) se o plano não sai |
 | `/_rors/api/routes` | As rotas, no formato do `rors routes --json` |
 | `/_rors/api/jobs` | As filas (`ready`, `scheduled`, `running`, `failed`) e os 20 últimos jobs que falharam; `enabled: false` sem `.jobs()` |
 | `/_rors/api/migrations` | O estado das migrations, como no `db status`; `enabled: false` sem banco |

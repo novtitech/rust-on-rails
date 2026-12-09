@@ -173,4 +173,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0168](0168-campos-esparsos.md) | Campos esparsos com `?fields=`: o extrator `Fields` e a resposta `Sparse<T>` | Proposta |
 | [0169](0169-client-ip.md) | Extrator `ClientIp`: o IP da conexão, e o `X-Forwarded-For` só atrás de proxy declarado | Proposta |
 | [0170](0170-respostas-rest.md) | Respostas `NoContent`, `Created<T>` (com `Location`) e `Accepted<T>`, com o status exato no OpenAPI | Proposta |
+| [0171](0171-plano-no-painel.md) | Plano das consultas no painel `/_rors`, sem os valores e sem executar (`DatabaseAdmin::plan`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

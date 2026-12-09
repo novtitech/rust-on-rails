@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Plano das consultas no painel `/_rors` ([ADR 0171](docs/decisoes/0171-plano-no-painel.md)): cada SQL gravado ganha o link "plano", com `EXPLAIN QUERY PLAN` (SQLite) ou `EXPLAIN (GENERIC_PLAN)` (PostgreSQL 16+), sem os valores e sem executar; `DatabaseAdmin::plan` e o código `RORS-DB-039`.
 - Respostas `rors::NoContent`, `rors::Created` e `rors::Accepted` ([ADR 0170](docs/decisoes/0170-respostas-rest.md)): `204`, `201` (com `Location` por `Created::at`) e `202`, documentadas no OpenAPI com o status exato.
 - Extrator `rors::ClientIp` ([ADR 0169](docs/decisoes/0169-client-ip.md)): o IP da conexão ou, atrás de um proxy de `security.rate_limit.trusted_proxies`, o do `X-Forwarded-For`, com a mesma regra do limite de requisições.
 - Campos esparsos com `rors::Fields` e `rors::Sparse` ([ADR 0168](docs/decisoes/0168-campos-esparsos.md)): `?fields=id,name` devolve só esses campos de um objeto, de uma lista ou dos `items` de uma página; um campo que a resposta não tem é `400` com os disponíveis.

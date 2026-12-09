@@ -447,7 +447,7 @@ let rows: Vec<CategoryStats> = sql!(
 | Insert em massa | `Product::insert_all(forms, &tx)` (existe: §4.4, [ADR 0089](decisoes/0089-insert-all.md)) | `INSERT … VALUES (…),(…)` em lotes pelo limite de parâmetros |
 | Upsert | `Product::upsert(form).on_conflict(products::slug).update(products::price).save(&db)` (existe: §4.4, [ADR 0088](decisoes/0088-upsert.md)) | `ON CONFLICT … DO UPDATE` |
 | Update em massa | `Product::query().filter(…).update_all([products::published.set(false)], &tx)` (existe: §4.4, [ADR 0085](decisoes/0085-update-all.md)) | `UPDATE … WHERE …` (validações não rodam) |
-| Explain | `.explain(&db)` e `.explain_analyze(&db)` (§4.4, ADRs [0096](decisoes/0096-explain.md) e [0161](decisoes/0161-explain-analyze.md)); planejado: o plano mostrado no painel `/_rors` | `EXPLAIN` / `EXPLAIN QUERY PLAN` |
+| Explain | `.explain(&db)` e `.explain_analyze(&db)` (§4.4, ADRs [0096](decisoes/0096-explain.md) e [0161](decisoes/0161-explain-analyze.md)); no painel `/_rors`, o link "plano" de cada consulta gravada ([ADR 0171](decisoes/0171-plano-no-painel.md)) | `EXPLAIN` / `EXPLAIN QUERY PLAN` |
 
 ## 4.7 Relacionamentos
 
