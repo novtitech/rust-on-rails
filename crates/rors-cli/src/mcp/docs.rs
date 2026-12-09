@@ -218,6 +218,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0172-query-plan-no-mcp",
     "decisoes/0173-cookies",
     "decisoes/0174-extrator-idempotency-key",
+    "decisoes/0175-idempotency-key-no-openapi",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

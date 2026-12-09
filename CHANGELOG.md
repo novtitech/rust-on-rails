@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O documento OpenAPI mostra o cabeçalho `Idempotency-Key` nas operações cuja action recebe `IdempotencyKey` ou `Option<IdempotencyKey>` ([ADR 0175](docs/decisoes/0175-idempotency-key-no-openapi.md)).
 - Extrator `rors::IdempotencyKey` ([ADR 0174](docs/decisoes/0174-extrator-idempotency-key.md)): a action que exige `Idempotency-Key` responde `428` (`RORS-WEB-008`) sem ela e recebe a chave para repassar adiante.
 - `rors::Cookies` e `rors::Cookie` ([ADR 0173](docs/decisoes/0173-cookies.md)): cookies da aplicação com `__Host-`, `Secure`, `HttpOnly` e `SameSite=Lax` por padrão, valor codificado e leitura só do cookie com o prefixo.
 - Ferramenta MCP `query_plan` e `/_rors/api/plan` ([ADR 0172](docs/decisoes/0172-query-plan-no-mcp.md)): o plano de uma consulta gravada pelo painel, em JSON, pelo `id` da requisição de `requests_recent` e a posição da consulta.

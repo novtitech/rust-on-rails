@@ -30,4 +30,4 @@ O [ADR 0167](0167-idempotency-key.md) guarda e repete a resposta de um `POST` ou
 ## Consequências
 
 - **Positivas:** a action declara na assinatura que exige a chave, e quem lê o código (pessoa ou agente) vê isso sem procurar a configuração.
-- **Negativas:** o parâmetro `Idempotency-Key` ainda não aparece no documento OpenAPI da operação.
+- **Negativas:** o parâmetro `Idempotency-Key` ainda não aparecia no documento OpenAPI da operação; o [ADR 0175](0175-idempotency-key-no-openapi.md) o acrescentou.
