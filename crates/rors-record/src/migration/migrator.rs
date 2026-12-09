@@ -69,6 +69,7 @@ impl Migrator {
         let mut findings = super::lint::lint(&self.migrations, self.db.dialect());
         let records: Vec<&crate::registry::RecordDef> = crate::registry::RECORDS.iter().collect();
         findings.extend(super::lint::records(&self.migrations, &records));
+        findings.extend(super::lint::queries(&self.migrations, &crate::registry::sql_queries()));
         findings
     }
 

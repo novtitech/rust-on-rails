@@ -12,7 +12,7 @@ use super::MigrationDef;
 use super::dsl::Op;
 use super::sql;
 use crate::db::Dialect;
-use crate::registry::RecordDef;
+use crate::registry::{RecordDef, SqlDef};
 
 /// Um risco que o lint aponta. Uma migration revisada o aceita com [`Migration::allow`](super::Migration::allow).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,14 +70,21 @@ const ALLOW_WITHOUT_REASON: &str = "allow_without_reason";
 /// Regra do Record que lê uma tabela ou coluna que as migrations apagam (ADR 0102).
 const GONE_IN_RECORD: &str = "record_reads_removed_column";
 
+/// Regra da consulta `sql!` que cita uma tabela ou coluna que as migrations apagam (ADR 0159).
+const GONE_IN_SQL: &str = "sql_reads_removed_column";
+
 /// Onde uma tabela ou coluna deixou de existir: a migration e a operação.
 type Removal = (usize, String);
 
-/// Tabelas e colunas que as migrations, aplicadas em ordem, apagam ou renomeiam sem recriar,
-/// cruzadas com os Records do binário: um Record que ainda as lê falha em toda consulta (ADR 0102).
-///
+/// Tabelas e colunas apagadas, com onde cada uma deixou de existir.
+struct Removals {
+    tables: HashMap<String, Removal>,
+    columns: HashMap<(String, String), Removal>,
+}
+
+/// Tabelas e colunas que as migrations, aplicadas em ordem, apagam ou renomeiam sem recriar.
 /// SQL escrito à mão (`m.sql`) não entra na conta.
-pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Vec<MigrationLint> {
+fn removals(migrations: &[MigrationDef]) -> Removals {
     let mut tables: HashMap<String, Removal> = HashMap::new();
     let mut columns: HashMap<(String, String), Removal> = HashMap::new();
     let built: Vec<_> = migrations.iter().map(MigrationDef::build).collect();
@@ -118,7 +125,13 @@ pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Ve
             }
         }
     }
+    Removals { tables, columns }
+}
 
+/// Os Records do binário cruzados com as tabelas e colunas apagadas: um Record que ainda as lê
+/// falha em toda consulta (ADR 0102).
+pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let Removals { tables, columns } = removals(migrations);
     let mut findings = Vec::new();
     let mut sorted: Vec<&&RecordDef> = records.iter().collect();
     sorted.sort_by_key(|r| r.name);
@@ -151,6 +164,110 @@ pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Ve
         }
     }
     findings
+}
+
+/// As consultas `sql!` do binário cruzadas com as tabelas e colunas apagadas (ADR 0159).
+///
+/// O SQL não é interpretado: a consulta que cita a tabela apagada, ou a tabela e a coluna
+/// apagada dela, como identificadores fora de textos e comentários, provavelmente as lê. Por
+/// isso é aviso, não erro: uma coluna de mesmo nome noutra tabela da consulta também casa.
+pub(crate) fn queries(migrations: &[MigrationDef], queries: &[&SqlDef]) -> Vec<MigrationLint> {
+    let Removals { tables, columns } = removals(migrations);
+    if tables.is_empty() && columns.is_empty() {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    for query in queries {
+        let names = identifiers(query.sqlite);
+        let mut hits: Vec<(&Removal, String)> = Vec::new();
+        for (table, removal) in &tables {
+            if names.contains(table) {
+                hits.push((removal, format!("a tabela `{table}`")));
+            }
+        }
+        for ((table, column), removal) in &columns {
+            if names.contains(table) && names.contains(column) && !tables.contains_key(table) {
+                hits.push((removal, format!("`{table}.{column}`")));
+            }
+        }
+        hits.sort_by(|a, b| a.0.0.cmp(&b.0.0).then_with(|| a.1.cmp(&b.1)));
+        for ((index, op), what) in hits {
+            let Some(def) = migrations.get(*index) else { continue };
+            findings.push(MigrationLint::new(
+                def.id(),
+                tidy_path(def.file),
+                GONE_IN_SQL,
+                LintSeverity::Warning,
+                format!(
+                    "o `sql!` de {}:{} cita {what}, que `{op}` apaga; se a consulta a lê, vai falhar",
+                    tidy_path(query.file),
+                    query.line
+                ),
+                "tire a tabela ou a coluna do SQL num deploy e só então apague-a (expand/contract, docs/04 §4.11); \
+                 o `rors check sql` confere a consulta contra o banco migrado"
+                    .to_owned(),
+            ));
+        }
+    }
+    findings
+}
+
+/// Os identificadores do SQL, em minúsculas: palavras e nomes entre aspas duplas, fora de
+/// textos (`'...'`) e comentários (`--` e `/* */`).
+fn identifiers(sql: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                // `''` dentro do texto é a aspa escapada: o laço só sai na aspa que fecha.
+                while let Some(inner) = chars.next() {
+                    if inner == '\'' && chars.next_if_eq(&'\'').is_none() {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                let mut name = String::new();
+                while let Some(inner) = chars.next() {
+                    if inner == '"' && chars.next_if_eq(&'"').is_none() {
+                        break;
+                    }
+                    name.push(inner);
+                }
+                names.insert(name.to_lowercase());
+            }
+            '-' if chars.next_if_eq(&'-').is_some() => {
+                for inner in chars.by_ref() {
+                    if inner == '\n' {
+                        break;
+                    }
+                }
+            }
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                let mut star = false;
+                for inner in chars.by_ref() {
+                    if star && inner == '/' {
+                        break;
+                    }
+                    star = inner == '*';
+                }
+            }
+            c if c.is_alphabetic() || c == '_' => {
+                let mut name = String::from(c);
+                while let Some(inner) = chars.next_if(|n| n.is_alphanumeric() || *n == '_' || *n == '$') {
+                    name.push(inner);
+                }
+                names.insert(name.to_lowercase());
+            }
+            // números e `$1`: o resto da palavra não é identificador
+            c if c.is_ascii_digit() || c == '$' => {
+                while chars.next_if(|n| n.is_alphanumeric() || *n == '_').is_some() {}
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// Confere as migrations, na ordem das versões.
@@ -409,6 +526,58 @@ mod tests {
         );
         assert_eq!(findings.get(1).unwrap().allowed.as_deref(), Some("nenhuma release lê a coluna desde a v1.4"));
         assert_eq!(findings.first().unwrap().severity, LintSeverity::Error);
+    }
+
+    #[test]
+    fn identifiers_skip_text_comments_and_parameters() {
+        let names = identifiers(
+            "SELECT \"p\".\"Title\", stock -- legacy\n FROM products p /* old_col */ \
+             WHERE note = 'legacy ''x'' text' AND id = $1 AND qty > 10e3",
+        );
+        let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        assert_eq!(sorted, ["and", "from", "id", "note", "p", "products", "qty", "select", "stock", "title", "where"]);
+    }
+
+    #[test]
+    fn sql_queries_that_cite_a_removed_table_or_column_are_warned_about() {
+        fn cleanup(m: &mut Migration) {
+            m.drop_column("products", "name");
+            m.drop_table("legacy");
+        }
+        let query =
+            |line: u32, sql: &'static str| SqlDef { file: "src/../src/report.rs", line, sqlite: sql, postgres: sql };
+        let queries = [
+            query(1, "SELECT \"name\" FROM \"products\""),
+            query(2, "SELECT count(*) FROM legacy"),
+            query(3, "SELECT quantity FROM products WHERE sku = 'name'"),
+            query(4, "SELECT name FROM categories"),
+        ];
+        let refs: Vec<&SqlDef> = queries.iter().collect();
+        let migrations = [def(1, "create_products", create), def(2, "cleanup", cleanup)];
+        let findings = super::queries(&migrations, &refs);
+        let lines: Vec<(&str, &str, bool)> = findings
+            .iter()
+            .map(|f| (f.migration.as_str(), f.rule.as_str(), f.severity == LintSeverity::Warning))
+            .collect();
+        assert_eq!(lines, [("2_cleanup", GONE_IN_SQL, true), ("2_cleanup", GONE_IN_SQL, true)]);
+        let first = findings.first().unwrap();
+        assert!(
+            first.message.contains("src/report.rs:1") && first.message.contains("`products.name`"),
+            "{}",
+            first.message
+        );
+        assert!(findings.get(1).unwrap().message.contains("a tabela `legacy`"));
+
+        // a coluna recriada depois deixa de contar
+        fn recreate(m: &mut Migration) {
+            m.alter_table("products", |t| {
+                t.string("name").nullable();
+            });
+        }
+        let migrations = [def(1, "create_products", create), def(2, "cleanup", cleanup), def(3, "recreate", recreate)];
+        let refs: Vec<&SqlDef> = queries.iter().take(1).collect();
+        assert!(super::queries(&migrations, &refs).is_empty());
     }
 
     #[test]

@@ -144,3 +144,31 @@ fn records_match_the_versioned_schema() {
     assert_eq!(parent.references.as_ref().map(|(t, c)| (t.as_ref(), c.as_ref())), Some(("categories", "id")));
     let _: CategoryForm; // o changeset continua sendo o caminho para gravar com validação
 }
+
+#[tokio::test]
+async fn db_lint_warns_about_sql_queries_that_read_a_removed_column() {
+    use rors::__private::MigrationDef;
+    use rors::record::{Migration, Migrator};
+    fn categories(m: &mut Migration) {
+        m.create_table("categories", |t| {
+            t.string("name");
+            t.references("parent_id", "categories").nullable();
+        });
+    }
+    fn drop_parent(m: &mut Migration) {
+        m.drop_column("categories", "parent_id");
+    }
+    let app = TestApp::new(hello::app());
+    let migrations = [
+        MigrationDef { version: 20261209100000, name: "categories", file: file!(), define: categories },
+        MigrationDef { version: 20261209110000, name: "drop_parent", file: file!(), define: drop_parent },
+    ];
+    let findings = Migrator::with_migrations((*db(&app)).clone(), migrations).expect("migrations válidas").lint();
+    let sql: Vec<_> = findings.iter().filter(|f| f.rule == "sql_reads_removed_column").collect();
+    // As consultas deste arquivo que leem `parent_id` de `categories`, com o arquivo e a linha.
+    assert!(sql.iter().any(|f| f.message.contains("tests/sql.rs:")), "{sql:#?}");
+    assert!(
+        sql.iter().all(|f| f.migration == "20261209110000_drop_parent" && f.message.contains("`categories.parent_id`")),
+        "{sql:#?}"
+    );
+}
