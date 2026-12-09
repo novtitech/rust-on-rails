@@ -561,6 +561,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- Os geradores que criam páginas ou componentes (`rors generate auth`, `scaffold`…) atualizam o bloco gerado do `web/AGENTS.md`; antes, o `rors verify` de um projeto `fullstack` terminava com o aviso `RORS-AI-010` até um `rors ai sync` manual.
 - O `password_reset.rs` gerado pelo `rors generate auth` cabe no orçamento de 60 linhas por função depois do `rustfmt`: a busca do pedido válido virou a função `valid_reset`, e o `rors verify` de um projeto novo com auth deixa de avisar `RORS-AI-016` em `reset_password`. Um teste gera o auth e os tokens, formata e confere os orçamentos.
 - `rors-proxy`: o `SIGTERM` e o `SIGINT` passam a ser tratados desde a partida, junto com o `SIGHUP`. Antes, um `systemctl stop` logo depois de subir podia chegar antes do tratador e encerrar o proxy pela ação padrão do sinal, sem o desligamento gracioso e com saída de falha.
 - `rors new caminho/loja`, sem `--path`: o caminho inteiro virava o nome do pacote (`tmp_projetos_loja`), que o `rors deploy onprem --bootstrap` depois recusa como usuário de sistema. Agora a última parte é o nome e o caminho é a pasta, como no `cargo new`.
