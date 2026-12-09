@@ -243,11 +243,11 @@ catalog! {
         "Chame `.mailer()` em `App::builder()` e defina `mailer.from`.";
     "RORS-MAIL-005", "docs/03-arquitetura-interna.md", "O template do e-mail (`#[derive(MailTemplate)]`) não renderizou: o `Display` de um valor falhou ou um filtro recusou o valor.",
         "Veja a causa na mensagem; confira os valores passados ao template e os filtros usados nele.";
-    "RORS-OBS-001", "docs/10-observabilidade.md", "Declaração inválida de métrica da aplicação (`Counter::new`): nome fora de minúsculas, dígitos e `_`, sem o sufixo `_total` ou com prefixo do framework (`rors_`, `http_`, `db_`, `tokio_`, `process_`, `jobs_`), descrição vazia, longa ou com quebra de linha, ou rótulos inválidos, repetidos ou acima de 5.",
+    "RORS-OBS-001", "docs/10-observabilidade.md", "Declaração inválida de métrica da aplicação (`Counter::new`, `Gauge::new`, `Histogram::new`): nome fora de minúsculas, dígitos e `_` ou com prefixo do framework (`rors_`, `http_`, `db_`, `tokio_`, `process_`, `jobs_`), contador sem o sufixo `_total` (ou gauge e histograma com ele), descrição vazia, longa ou com quebra de linha, rótulos inválidos, repetidos ou acima de 5, ou baldes de histograma fora de 1 a 20 limites finitos e crescentes.",
         "Corrija o `static` da métrica: num `static`, o erro aparece na compilação. Ex.: `Counter::new(\"orders_placed_total\", \"Pedidos feitos.\", [\"payment_method\"])`.";
     "RORS-OBS-002", "docs/10-observabilidade.md", "Duas métricas da aplicação com o mesmo nome; só a primeira usada aparece no `/metrics`.",
-        "Dê nomes diferentes aos contadores, ou use um só `static` com um rótulo a mais.";
-    "RORS-OBS-003", "docs/10-observabilidade.md", "Uma métrica da aplicação passou de 1000 combinações de valores de rótulo, ou recebeu um valor acima de 128 bytes; o excedente soma na série com os rótulos em `__other__`.",
+        "Dê nomes diferentes às métricas, ou use um só `static` com um rótulo a mais.";
+    "RORS-OBS-003", "docs/10-observabilidade.md", "Uma métrica da aplicação passou de 1000 combinações de valores de rótulo, ou recebeu um valor acima de 128 bytes; o excedente vai para a série com os rótulos em `__other__`.",
         "Use valores de um conjunto fechado (forma de pagamento, plano), nunca ids, e-mails ou texto livre vindo do usuário.";
     "RORS-PROXY-001", "docs/11-deploy.md", "`proxy.toml` inválido, porta em uso ou caminho do socket de controle ocupado; o `rors-proxy` não sobe.",
         "Rode `rors-proxy check --config <arquivo>` e corrija a chave indicada; libere a porta de `server.http` ou apague o arquivo que ocupa `server.control`.";

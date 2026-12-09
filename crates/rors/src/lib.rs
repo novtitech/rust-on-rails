@@ -394,19 +394,29 @@ pub mod i18n {
     }
 }
 
-/// Métricas da aplicação no `/metrics` (ADR 0212): contadores declarados como `static`.
+/// Métricas da aplicação no `/metrics` (ADR 0212 e ADR 0213): contadores, gauges e
+/// histogramas declarados como `static`.
 ///
 /// ```
-/// use rors::metrics::Counter;
+/// use rors::metrics::{Counter, DURATION_BUCKETS, Gauge, Histogram};
 ///
 /// /// Pedidos feitos, por forma de pagamento.
 /// static ORDERS_PLACED: Counter<1> = Counter::new("orders_placed_total", "Pedidos feitos.", ["payment_method"]);
+/// /// Carrinhos abertos agora.
+/// static OPEN_CARTS: Gauge<0> = Gauge::new("open_carts", "Carrinhos abertos.", []);
+/// /// Duração do checkout.
+/// static CHECKOUT: Histogram<0> =
+///     Histogram::new("checkout_duration_seconds", "Duração do checkout.", [], &DURATION_BUCKETS);
 ///
 /// ORDERS_PLACED.inc(["pix"]);
+/// OPEN_CARTS.set([], 3);
+/// CHECKOUT.observe([], 0.042);
 /// assert_eq!(ORDERS_PLACED.get(["pix"]), 1);
 /// ```
 pub mod metrics {
-    pub use rors_core::app_metrics::{Counter, MAX_LABEL_VALUE, MAX_LABELS, MAX_SERIES, OTHER};
+    pub use rors_core::app_metrics::{
+        Counter, DURATION_BUCKETS, Gauge, Histogram, MAX_BUCKETS, MAX_LABEL_VALUE, MAX_LABELS, MAX_SERIES, OTHER,
+    };
 }
 
 /// Escape de HTML para `Html(format!(..))`: `rors::html::escape(&valor)`.

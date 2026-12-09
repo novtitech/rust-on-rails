@@ -169,7 +169,7 @@ async fn runtime_and_process_series_are_published() {
 }
 
 #[tokio::test]
-async fn application_counters_are_published_with_the_framework_metrics() {
+async fn application_metrics_are_published_with_the_framework_metrics() {
     use rors::record::DatabaseAdmin;
 
     let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
@@ -191,7 +191,13 @@ async fn application_counters_are_published_with_the_framework_metrics() {
         "{text}"
     );
     assert!(value(&text, "hello_categories_created_total") >= 1.0, "{text}");
+    // "Mochilas" tem 8 bytes: cai no primeiro balde do histograma.
+    assert!(hello::features::categories::CATEGORY_NAME_BYTES.count([]) >= 1);
+    assert!(text.contains("# TYPE hello_category_name_bytes histogram\n"), "{text}");
+    assert!(value(&text, "hello_category_name_bytes_bucket{le=\"8\"}") >= 1.0, "{text}");
+    assert!(value(&text, "hello_category_name_bytes_count") >= 1.0, "{text}");
     // Sem acesso, nada sai, nem as métricas da aplicação.
     let hidden = scrape(&app, None).await.assert_status(StatusCode::NOT_FOUND).text();
     assert!(!hidden.contains("hello_categories_created_total"), "{hidden}");
+    assert!(!hidden.contains("hello_category_name_bytes"), "{hidden}");
 }

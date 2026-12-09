@@ -4,5 +4,5 @@
 mod actions;
 mod records;
 
-pub use actions::CATEGORIES_CREATED;
+pub use actions::{CATEGORIES_CREATED, CATEGORY_NAME_BYTES};
 pub use records::{Category, CategoryForm, CategoryId, categories};

@@ -221,10 +221,20 @@ pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<Json<
 pub static CATEGORIES_CREATED: rors::metrics::Counter<0> =
     rors::metrics::Counter::new("hello_categories_created_total", "Categorias criadas.", []);
 
+/// Tamanho dos nomes das categorias criadas, em bytes (histograma da aplicação, ADR 0213).
+pub static CATEGORY_NAME_BYTES: rors::metrics::Histogram<0> = rors::metrics::Histogram::new(
+    "hello_category_name_bytes",
+    "Tamanho dos nomes das categorias criadas.",
+    [],
+    &[8.0, 32.0, 128.0],
+);
+
 #[action(POST "/categories", name = "categories.create")]
 pub async fn create_category(ctx: Ctx, Json(form): Json<CategoryForm>) -> Result<Created<Category>> {
     let category = Category::create(form, &ctx.db()).await?;
     CATEGORIES_CREATED.inc([]);
+    #[expect(clippy::cast_precision_loss, reason = "o nome cabe com folga nos 52 bits do f64")]
+    CATEGORY_NAME_BYTES.observe([], category.name.len() as f64);
     let location = format!("/categories/{}", category.id);
     Ok(Created::new(category).at(location))
 }
