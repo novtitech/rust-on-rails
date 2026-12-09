@@ -33,6 +33,7 @@ mod db;
 mod error;
 mod lifecycle;
 pub mod migration;
+mod plan;
 mod read_query;
 mod record;
 mod registry;
@@ -216,5 +217,9 @@ impl DatabaseAdmin for Admin {
 
     fn query(&self, sql: String, limit: usize) -> AdminFuture<'_, rors_core::admin::QueryResult> {
         Box::pin(async move { read_query::run(self.migrator.db(), &sql, limit).await.map_err(boxed) })
+    }
+
+    fn plan(&self, sql: String) -> AdminFuture<'_, String> {
+        Box::pin(async move { plan::plan(self.migrator.db(), &sql).await.map_err(boxed) })
     }
 }

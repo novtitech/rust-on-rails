@@ -163,10 +163,12 @@ pub(crate) enum View {
     ApiMail,
     /// As últimas linhas de log (ADR 0152).
     Logs,
+    /// O plano de uma consulta gravada (`?request=<id>&query=<n>`, ADR 0171).
+    Plan,
 }
 
 impl View {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Page,
         Self::Requests,
         Self::Routes,
@@ -176,6 +178,7 @@ impl View {
         Self::MailHtml,
         Self::ApiMail,
         Self::Logs,
+        Self::Plan,
     ];
 
     pub(crate) fn path(self, base: &str) -> String {
@@ -189,6 +192,7 @@ impl View {
             Self::MailHtml => format!("{base}/mail/html"),
             Self::ApiMail => format!("{base}/api/mail"),
             Self::Logs => format!("{base}/api/logs"),
+            Self::Plan => format!("{base}/plan"),
         }
     }
 }
@@ -360,6 +364,47 @@ impl Panel {
         }
     }
 
+    /// O plano da consulta `query` da requisição `request`, ainda guardada (ADR 0171). Só o SQL
+    /// que o próprio painel gravou chega ao `EXPLAIN`, nunca um texto vindo da requisição.
+    async fn plan(&self, request: u64, query: usize) -> Option<(String, Result<String, String>)> {
+        let sql = self
+            .recorder
+            .snapshot()
+            .into_iter()
+            .find(|e| e.id == request)
+            .and_then(|e| e.queries.templates.into_iter().nth(query))
+            .map(|t| t.sql)?;
+        let Some(db) = self.ctx.try_get::<dyn DatabaseAdmin>() else {
+            return Some((sql, Err("a aplicação não tem banco (`.database()`)".to_owned())));
+        };
+        let plan = match tokio::time::timeout(self.timeout, db.plan(sql.clone())).await {
+            Ok(result) => result.map_err(|e| e.to_string()),
+            Err(_) => Err(format!("o plano passou de {}", rors_core::HumanDuration(self.timeout))),
+        };
+        Some((sql, plan))
+    }
+
+    fn plan_page(&self, nonce: Option<&str>, sql: &str, plan: &Result<String, String>) -> String {
+        let mut out = self.head(nonce, "Plano da consulta");
+        let _ = write!(
+            out,
+            "<section><h2>Plano da consulta</h2><p class=\"hint\">Sem os valores dos parâmetros: o banco planeja para \
+             valores genéricos, e nada é executado. <a href=\"{back}#requisicoes\">Voltar</a></p><pre><code>{sql}</code></pre>",
+            back = escape(&View::Page.path(&self.base)),
+            sql = escape(sql),
+        );
+        match plan {
+            Ok(steps) => {
+                let _ = write!(out, "<pre class=\"plan\">{}</pre>", escape(steps));
+            }
+            Err(error) => {
+                let _ = write!(out, "<p class=\"error\">{}</p>", escape(error));
+            }
+        }
+        out.push_str("</section></main></body></html>");
+        out
+    }
+
     /// Responde a um caminho do painel: `404` fora do acesso permitido ou para métodos que não
     /// são `GET`/`HEAD` (não revela que o painel existe).
     pub(crate) async fn respond(self: Arc<Self>, view: View, req: Request) -> Response {
@@ -403,6 +448,25 @@ impl Panel {
                         }
                         None => AppError::not_found("E-mail não encontrado.").into_response(),
                     }
+                }
+            }
+            View::Plan => {
+                let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
+                match plan_query(&req) {
+                    Some((request, query)) => match self.plan(request, query).await {
+                        Some((sql, plan)) => {
+                            let failed = plan.is_err();
+                            let mut response = Html(self.plan_page(nonce.as_deref(), &sql, &plan)).into_response();
+                            if failed {
+                                *response.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                            }
+                            response
+                        }
+                        None => AppError::not_found("Consulta não encontrada: a requisição já saiu do painel.")
+                            .into_response(),
+                    },
+                    None => AppError::bad_request("Use `?request=<id>&query=<n>`, como nos links do painel.")
+                        .into_response(),
                 }
             }
             View::MailHtml => match self.requested(&MailQuery::parse(&req)).await {
@@ -597,7 +661,7 @@ impl Panel {
                     class = r.status / 100,
                     status = r.status,
                     ms = r.duration_ms,
-                    queries = queries_cell(&r.queries),
+                    queries = queries_cell(&r.queries, &View::Plan.path(&self.base), r.id),
                     rid = escape(r.request_id.as_deref().unwrap_or("—")),
                 );
             }
@@ -751,22 +815,23 @@ impl Panel {
 
 /// Célula das consultas: o total e, num `<details>`, cada SQL com as vezes e o tempo; N+1 em
 /// destaque.
-fn queries_cell(q: &QuerySummary) -> String {
+fn queries_cell(q: &QuerySummary, plan: &str, request: u64) -> String {
     if q.count == 0 {
         return "—".to_owned();
     }
     let n1 = q.n_plus_one().count();
     let flag = if n1 > 0 { " <strong class=\"n1\">N+1</strong>" } else { "" };
     let mut out = format!("<details><summary>{} · {:.1} ms{flag}</summary><ul>", q.count, q.total_ms);
-    for t in &q.templates {
+    for (i, t) in q.templates.iter().enumerate() {
         let class = if t.n_plus_one { " class=\"n1\"" } else { "" };
         let _ = write!(
             out,
-            "<li{class}><code>{}</code> × {} ({:.1} ms){}</li>",
+            "<li{class}><code>{}</code> × {} ({:.1} ms){} <a href=\"{}?request={request}&amp;query={i}\">plano</a></li>",
             escape(&t.sql),
             t.count,
             t.total_ms,
-            if t.errors > 0 { format!(", {} com erro", t.errors) } else { String::new() }
+            if t.errors > 0 { format!(", {} com erro", t.errors) } else { String::new() },
+            escape(plan),
         );
     }
     if q.untracked > 0 {
@@ -774,6 +839,19 @@ fn queries_cell(q: &QuerySummary) -> String {
     }
     out.push_str("</ul></details>");
     out
+}
+
+/// `?request=<id>&query=<n>` da página do plano.
+fn plan_query(req: &Request) -> Option<(u64, usize)> {
+    let (mut request, mut query) = (None, None);
+    for pair in req.uri().query()?.split('&') {
+        match pair.split_once('=') {
+            Some(("request", v)) => request = v.parse().ok(),
+            Some(("query", v)) => query = v.parse().ok(),
+            _ => {}
+        }
+    }
+    Some((request?, query?))
 }
 
 /// `HH:MM:SS` em UTC.

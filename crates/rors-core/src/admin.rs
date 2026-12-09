@@ -110,6 +110,15 @@ pub trait DatabaseAdmin: Send + Sync {
         let _ = (sql, limit); // Sem camada de dados, não há o que consultar.
         Box::pin(async { Err("esta camada de dados não executa consultas avulsas".into()) })
     }
+
+    /// O plano de um SQL com marcadores de parâmetro, sem executá-lo (painel `/_rors`, ADR 0171).
+    ///
+    /// Só um comando de dados (`SELECT`, `WITH`, `INSERT`, `UPDATE`, `DELETE`), sem os valores
+    /// dos parâmetros. A implementação padrão responde que a operação não é suportada.
+    fn plan(&self, sql: String) -> AdminFuture<'_, String> {
+        let _ = sql; // Sem camada de dados, não há plano.
+        Box::pin(async { Err("esta camada de dados não mostra planos de consulta".into()) })
+    }
 }
 
 /// Resultado de uma consulta somente leitura (`db query`, ADR 0144).

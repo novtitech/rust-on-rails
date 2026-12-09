@@ -286,3 +286,43 @@ async fn test_app_in_another_env_boots_with_that_env_rules() {
     panel(&app, "/_rors", Some(LOOPBACK), None).await.assert_status(StatusCode::NOT_FOUND);
     panel(&TestApp::new(hello::app()), "/_rors", Some(LOOPBACK), None).await.assert_status(StatusCode::OK);
 }
+
+#[tokio::test]
+async fn each_recorded_query_links_to_its_plan_without_running_it() {
+    use rors::record::DatabaseAdmin;
+
+    let app = TestApp::new(hello::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("hello tem banco");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    app.get("/categories/slug/meias").await.assert_status(StatusCode::NOT_FOUND);
+
+    let body: Value = panel(&app, "/_rors/api/requests", Some(LOOPBACK), None).await.json();
+    let request = &body["requests"][0];
+    let id = request["id"].as_u64().expect("id");
+    assert!(request["queries"]["templates"][0]["sql"].as_str().is_some_and(|s| s.contains("slug")), "{request}");
+
+    // O link de cada SQL no painel leva ao plano, pelo id da requisição e a posição da consulta.
+    let html = panel(&app, "/_rors", Some(LOOPBACK), None).await.text();
+    let link = format!("/_rors/plan?request={id}&amp;query=0");
+    assert!(html.contains(&link), "{html}");
+
+    let res = panel(&app, &format!("/_rors/plan?request={id}&query=0"), Some(LOOPBACK), None)
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(res.header("cache-control"), Some("no-store"));
+    let page = res.text();
+    assert!(page.contains("Plano da consulta") && page.contains("categories"), "{page}");
+    assert!(page.contains("<pre class=\"plan\">") && page.contains("SEARCH categories"), "{page}");
+
+    // Só consultas gravadas: um par que não existe é 404, e sem os parâmetros é 400.
+    panel(&app, &format!("/_rors/plan?request={id}&query=99"), Some(LOOPBACK), None)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    panel(&app, "/_rors/plan?sql=DROP%20TABLE%20categories", Some(LOOPBACK), None)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    // Fora do loopback, o painel não existe.
+    panel(&app, &format!("/_rors/plan?request={id}&query=0"), Some("203.0.113.9:4000"), None)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+}

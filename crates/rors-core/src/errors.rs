@@ -197,6 +197,8 @@ catalog! {
         "Passe uma única consulta `SELECT` ou `WITH`, sem `;` no meio; para alterar dados, use uma migration ou `db console --write`.";
     "RORS-DB-038", "docs/07-cli.md", "`db query` fora dos ambientes `development` e `test`.",
         "Rode com `--env development` (ou `test`); para consultar outro banco, use `db console`, que fora deles abre só para leitura.";
+    "RORS-DB-039", "docs/10-observabilidade.md", "O plano de uma consulta do painel `/_rors` não saiu: o SQL não é um único comando de dados, passou do prazo ou o banco recusou o `EXPLAIN`.",
+        "No PostgreSQL, o plano sem os valores exige a versão 16 ou mais nova (`EXPLAIN (GENERIC_PLAN)`); em versões antigas, rode `.explain(&db)` na consulta, que usa os valores.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

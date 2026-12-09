@@ -221,6 +221,10 @@ pub enum DbError {
     /// `db query` recusou a consulta, ou o banco não a executou (ADR 0144).
     #[error("[RORS-DB-037] {0}")]
     ReadOnlyQuery(String),
+
+    /// O plano de uma consulta gravada pelo painel não saiu (ADR 0171).
+    #[error("[RORS-DB-039] {0}")]
+    Plan(String),
 }
 
 impl DbError {
