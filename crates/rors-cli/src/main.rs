@@ -6,6 +6,7 @@ mod bootstrap;
 mod boundaries;
 mod budgets;
 mod context;
+mod crypto_inventory;
 mod data;
 mod deploy;
 mod devserver;
@@ -156,6 +157,9 @@ enum Cmd {
     /// Configuração efetiva, origem dos valores e documentação das chaves
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// Criptografia do projeto: inventário (CBOM)
+    #[command(subcommand)]
+    Crypto(CryptoCmd),
     /// Banco de dados: migrations
     #[command(subcommand)]
     Db(DbCmd),
@@ -525,6 +529,16 @@ enum DeployCmd {
         #[arg(long, conflicts_with = "rollback")]
         skip_verify: bool,
         /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CryptoCmd {
+    /// CBOM (CycloneDX 1.6) dos algoritmos que as crates do Cargo.lock proveem, com o estado quântico de cada um
+    Inventory {
+        /// O documento CycloneDX 1.6 em JSON
         #[arg(long)]
         json: bool,
     },
@@ -984,6 +998,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json })
         }
         Cmd::Doctor => Ok(doctor()),
+        Cmd::Crypto(CryptoCmd::Inventory { json }) => crypto_inventory::run(&project_root()?, json),
         Cmd::Mcp { profile } => mcp::run(profile.as_deref()),
         Cmd::Explain { target, json, env } => match target.as_slice() {
             [kind, name] if kind == "action" || kind == "model" => {
