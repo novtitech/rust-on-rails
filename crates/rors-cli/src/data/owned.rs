@@ -248,12 +248,13 @@ pub async fn {new_fn}() -> Page {{
 
 /// Cria um `{record}` do usuário logado: o dono vem da sessão.
 #[action(POST "/{path}", name = "{table}.create"{create_attr})]
-pub async fn {create}(ctx: Ctx, session: Session, body: Body<{record}Input>) -> Result<(StatusCode, Json<{record}>)> {{
+pub async fn {create}(ctx: Ctx, session: Session, body: Body<{record}Input>) -> Result<Created<{record}>> {{
     let user = current_user(&ctx, &session).await?;
     let input = body.parse()?;
     let db = ctx.db();
 {checks}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
-    Ok((StatusCode::CREATED, Json({var})))
+    let location = format!("/{path}/{{}}", {var}.id);
+    Ok(Created::new({var}).at(location))
 }}
 
 /// Detalhe (`web/src/pages/{table}/Show.tsx`), só para o dono.
@@ -292,13 +293,13 @@ pub async fn {update}(
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+pub async fn {delete}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
     let {var} = {record}::find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     {var}.delete(&db).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(NoContent)
 }}
 "#
     )
@@ -566,12 +567,13 @@ pub async fn create_{var}_{version}(
     ctx: Ctx,
     session: Session,
     body: Body<{record}Input>,
-) -> Result<(StatusCode, Json<{resource}>)> {{
+) -> Result<Created<{resource}>> {{
     let user = current_user(&ctx, &session).await?;
     let input = body.parse()?;
     let db = ctx.db();
 {checks}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
-    Ok((StatusCode::CREATED, Json({var}.into())))
+    let location = format!("/api/{version}/{path}/{{}}", {var}.id);
+    Ok(Created::new({resource}::from({var})).at(location))
 }}
 
 /// Altera um `{record}`.
@@ -594,13 +596,13 @@ pub async fn update_{var}_{version}(
 
 /// Apaga um `{record}`.
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
-pub async fn delete_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+pub async fn delete_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
     let {var} = {record}::find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     {var}.delete(&db).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(NoContent)
 }}
 "#
     )

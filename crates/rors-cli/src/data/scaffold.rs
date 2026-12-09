@@ -453,11 +453,12 @@ pub async fn {new_fn}() -> Page {{
 }}
 
 #[action(POST "/{path}", name = "{table}.create")]
-pub async fn {create}(ctx: Ctx, {session}body: Body<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{
+pub async fn {create}(ctx: Ctx, {session}body: Body<{record}Form>) -> Result<Created<{record}>> {{
     {guard}
     let form = body.parse()?;
     let {var} = {record}::create(form, &ctx.db()).await?;
-    Ok((StatusCode::CREATED, Json({var})))
+    let location = format!("/{path}/{{}}", {var}.id);
+    Ok(Created::new({var}).at(location))
 }}
 
 /// Detalhe (`web/src/pages/{table}/Show.tsx`).
@@ -489,11 +490,11 @@ pub async fn {update}(
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+pub async fn {delete}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<NoContent> {{
     {guard}
     let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(NoContent)
 }}
 "#
     )

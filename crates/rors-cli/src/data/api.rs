@@ -504,11 +504,12 @@ pub async fn show_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Resul
 pub async fn create_{var}_{version}(
     ctx: Ctx,
     {session}body: Body<{record}Form>,
-) -> Result<(StatusCode, Json<{resource}>)> {{
+) -> Result<Created<{resource}>> {{
     {guard}
     let form = body.parse()?;
     let {var} = {record}::create(form, &ctx.db()).await?;
-    Ok((StatusCode::CREATED, Json({var}.into())))
+    let location = format!("/api/{version}/{path}/{{}}", {var}.id);
+    Ok(Created::new({resource}::from({var})).at(location))
 }}
 
 /// Altera um `{record}`.
@@ -528,11 +529,11 @@ pub async fn update_{var}_{version}(
 
 /// Apaga um `{record}`.
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
-pub async fn delete_{var}_{version}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+pub async fn delete_{var}_{version}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<NoContent> {{
     {guard}
     let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(NoContent)
 }}
 "#
     )

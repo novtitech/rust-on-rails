@@ -502,6 +502,10 @@ fn resource_adds_the_five_actions_and_the_http_test() {
         "#[action(PUT \"/order-items/{id}\", name = \"order_items.update\")]",
         "pub async fn update_order_item(\n    ctx: Ctx,\n    Path(id): Path<OrderItemId>,\n    Json(form): Json<OrderItemForm>,\n) -> Result<Json<OrderItem>> {",
         "#[action(DELETE \"/order-items/{id}\", name = \"order_items.delete\")]",
+        // status na assinatura e `Location` no `201` (ADR 0170)
+        "-> Result<Created<OrderItem>> {",
+        "    let location = format!(\"/order-items/{}\", order_item.id);\n    Ok(Created::new(order_item).at(location))",
+        "pub async fn delete_order_item(ctx: Ctx, Path(id): Path<OrderItemId>) -> Result<NoContent> {",
     ] {
         assert!(actions.contains(expected), "falta {expected}:\n{actions}");
     }
@@ -511,6 +515,10 @@ fn resource_adds_the_five_actions_and_the_http_test() {
     let test = read(root, "tests/order_items.rs");
     assert!(test.contains("async fn order_items_are_created_listed_updated_and_deleted()"), "{test}");
     assert!(test.contains("app.post_json(\"/order-items\", &valid())"));
+    assert!(
+        test.contains("assert_eq!(res.header(\"location\"), Some(format!(\"/order-items/{id}\").as_str()));"),
+        "{test}"
+    );
     assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"));
 }
 
@@ -1219,6 +1227,9 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "/// Lista os `Product` em páginas por cursor.\n#[action(GET",
         "-> Result<Json<CursorPage<ProductResource>>>",
         ".cursor_page(params.cursor.as_deref(), params.limit.unwrap_or(20), &ctx.db())",
+        ") -> Result<Created<ProductResource>> {",
+        "    let location = format!(\"/api/v1/products/{}\", product.id);\n    Ok(Created::new(ProductResource::from(product)).at(location))",
+        "-> Result<NoContent> {",
     ] {
         assert!(code.contains(expected), "falta {expected}:\n{code}");
     }

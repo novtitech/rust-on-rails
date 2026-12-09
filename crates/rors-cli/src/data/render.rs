@@ -194,12 +194,10 @@ pub fn actions(names: &Names) -> String {
         &format!(") -> Result<Json<Paginated<{record}>>> {{"),
     );
     let create_sig = one_line_or_split(
-        &format!(
-            "pub async fn {create}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{"
-        ),
+        &format!("pub async fn {create}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<Created<{record}>> {{"),
         &["ctx: Ctx", &format!("Json(form): Json<{record}Form>")],
         &format!("pub async fn {create}("),
-        &format!(") -> Result<(StatusCode, Json<{record}>)> {{"),
+        &format!(") -> Result<Created<{record}>> {{"),
     );
     let update_sig = one_line_or_split(
         &format!(
@@ -235,7 +233,8 @@ pub async fn {show}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{record
 #[action(POST "/{path}", name = "{table}.create")]
 {create_sig}
     let {var} = {record}::create(form, &ctx.db()).await?;
-    Ok((StatusCode::CREATED, Json({var})))
+    let location = format!("/{path}/{{}}", {var}.id);
+    Ok(Created::new({var}).at(location))
 }}
 
 #[action(PUT "/{path}/{{id}}", name = "{table}.update")]
@@ -247,10 +246,10 @@ pub async fn {show}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{record
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(NoContent)
 }}
 "#
     )
@@ -380,8 +379,10 @@ async fn {table}_need_an_existing_{name}() {{
 #[tokio::test]
 async fn {table}_are_created_listed_updated_and_deleted() {{
     let app = app().await;
-    let created: Value = app.post_json("/{path}", &valid()).await.assert_status(StatusCode::CREATED).json();
+    let res = app.post_json("/{path}", &valid()).await.assert_status(StatusCode::CREATED);
+    let created: Value = res.json();
     let id = created["id"].as_i64().expect("id numérico");
+    assert_eq!(res.header("location"), Some(format!("/{path}/{{id}}").as_str()));
     let shown: Value = app.get(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
     let page: Value = app.get("/{path}").await.assert_status(StatusCode::OK).json();
