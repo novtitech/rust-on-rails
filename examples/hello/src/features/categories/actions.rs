@@ -217,9 +217,14 @@ pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<Json<
     Ok(Json(Category::find(id, ctx.db().reader()).await?))
 }
 
+/// Categorias criadas, no `/metrics` (métrica da aplicação, ADR 0212).
+pub static CATEGORIES_CREATED: rors::metrics::Counter<0> =
+    rors::metrics::Counter::new("hello_categories_created_total", "Categorias criadas.", []);
+
 #[action(POST "/categories", name = "categories.create")]
 pub async fn create_category(ctx: Ctx, Json(form): Json<CategoryForm>) -> Result<Created<Category>> {
     let category = Category::create(form, &ctx.db()).await?;
+    CATEGORIES_CREATED.inc([]);
     let location = format!("/categories/{}", category.id);
     Ok(Created::new(category).at(location))
 }

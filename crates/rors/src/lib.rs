@@ -394,6 +394,21 @@ pub mod i18n {
     }
 }
 
+/// Métricas da aplicação no `/metrics` (ADR 0212): contadores declarados como `static`.
+///
+/// ```
+/// use rors::metrics::Counter;
+///
+/// /// Pedidos feitos, por forma de pagamento.
+/// static ORDERS_PLACED: Counter<1> = Counter::new("orders_placed_total", "Pedidos feitos.", ["payment_method"]);
+///
+/// ORDERS_PLACED.inc(["pix"]);
+/// assert_eq!(ORDERS_PLACED.get(["pix"]), 1);
+/// ```
+pub mod metrics {
+    pub use rors_core::app_metrics::{Counter, MAX_LABEL_VALUE, MAX_LABELS, MAX_SERIES, OTHER};
+}
+
 /// Escape de HTML para `Html(format!(..))`: `rors::html::escape(&valor)`.
 pub mod html {
     pub use rors_web::html::escape;

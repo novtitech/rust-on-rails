@@ -449,7 +449,10 @@ pub(crate) fn endpoint(
                 return AppError::not_found("Rota não encontrada.").into_response();
             }
             // A coleta no banco só acontece para quem tem acesso: um anônimo não gera consultas.
-            let body = metrics.render(&info) + &crate::runtime_metrics::render().await + &collect(&ctx, timeout).await;
+            let body = metrics.render(&info)
+                + &crate::runtime_metrics::render().await
+                + &collect(&ctx, timeout).await
+                + &rors_core::app_metrics::render();
             let mut response = (StatusCode::OK, body).into_response();
             response
                 .headers_mut()

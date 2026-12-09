@@ -2,6 +2,7 @@
 //! aplicação e registro de serviços.
 
 pub mod admin;
+pub mod app_metrics;
 pub mod config;
 mod ctx;
 pub mod db_metrics;

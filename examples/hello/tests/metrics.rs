@@ -167,3 +167,31 @@ async fn runtime_and_process_series_are_published() {
         assert!(text.contains("# TYPE process_cpu_seconds_total counter"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn application_counters_are_published_with_the_framework_metrics() {
+    use rors::record::DatabaseAdmin;
+
+    let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("hello tem banco");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    let before = hello::features::categories::CATEGORIES_CREATED.get([]);
+    let create = Request::post("/categories")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"name":"Mochilas"}"#))
+        .expect("requisição");
+    app.request(create).await.assert_status(StatusCode::CREATED);
+    assert!(hello::features::categories::CATEGORIES_CREATED.get([]) > before, "a action conta");
+
+    let text = scrape(&app, Some(&format!("Bearer {TOKEN}"))).await.assert_status(StatusCode::OK).text();
+    assert!(
+        text.contains(
+            "# HELP hello_categories_created_total Categorias criadas.\n# TYPE hello_categories_created_total counter\n"
+        ),
+        "{text}"
+    );
+    assert!(value(&text, "hello_categories_created_total") >= 1.0, "{text}");
+    // Sem acesso, nada sai, nem as métricas da aplicação.
+    let hidden = scrape(&app, None).await.assert_status(StatusCode::NOT_FOUND).text();
+    assert!(!hidden.contains("hello_categories_created_total"), "{hidden}");
+}
