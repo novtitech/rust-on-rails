@@ -552,8 +552,7 @@ impl App {
     ///
     /// Falha ao abrir a porta, ou `RORS-JOB-003` com `jobs.worker_in_server` sem `.jobs()`.
     pub async fn serve(self) -> std::io::Result<()> {
-        let fw = self.ctx.config().framework().clone();
-        let jobs = if fw.jobs.worker_in_server {
+        let jobs = if self.ctx.config().framework().jobs.worker_in_server {
             match self.ctx.try_get::<dyn rors_core::JobsAdmin>() {
                 Some(admin) => Some(admin),
                 None => return Err(std::io::Error::other(crate::jobs::MISSING_IN_SERVER)),
@@ -561,6 +560,18 @@ impl App {
         } else {
             None
         };
+        self.serve_with(jobs).await
+    }
+
+    /// O papel `all` (ADR 0190): o servidor com o worker de jobs no mesmo processo sempre que
+    /// a aplicação tem `.jobs()`, qualquer que seja `jobs.worker_in_server`.
+    async fn serve_all(self) -> std::io::Result<()> {
+        let jobs = self.ctx.try_get::<dyn rors_core::JobsAdmin>();
+        self.serve_with(jobs).await
+    }
+
+    async fn serve_with(self, jobs: Option<Arc<dyn rors_core::JobsAdmin>>) -> std::io::Result<()> {
+        let fw = self.ctx.config().framework().clone();
         init_tracing(&fw.log.level, fw.log.format);
         let listener = tokio::net::TcpListener::bind((fw.server.host.as_str(), fw.server.port)).await?;
         let addr = listener.local_addr()?;
@@ -789,11 +800,31 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// O papel `all` (ADR 0190): aplica as migrations pendentes e sobe o servidor com o worker
+/// (e o agendador, com `jobs.scheduler_in_worker`) no mesmo processo. Para apps pequenos.
+async fn run_all(app: App, cli: &Cli) -> ExitCode {
+    if app.ctx().try_get::<dyn DatabaseAdmin>().is_some() {
+        let migrated = run_db(&app, "migrate", cli).await;
+        if migrated != ExitCode::SUCCESS {
+            return migrated;
+        }
+    }
+    match app.serve_all().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("✗ erro no servidor: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 const HELP: &str = "\
 Uso: <app> [comando] [opções]
 
 Comandos:
   serve                     sobe o servidor HTTP (padrão)
+  all                       aplica as migrations e sobe o servidor com o worker e o agendador
+                            no mesmo processo (apps pequenos)
   routes [--json]           lista as rotas
   config show [chave] [--origin] [--json]
                             mostra a configuração efetiva e de onde veio cada valor
@@ -1350,6 +1381,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        ["all"] => run_all(app, &cli).await,
         ["routes"] => {
             let infos = app.routes().infos();
             if cli.json {

@@ -765,3 +765,54 @@ fn db_query_reads_with_a_row_limit_masks_sensitive_columns_and_refuses_writes() 
     assert!(!out.status.success());
     assert!(stderr(&out).contains("RORS-DB-038"), "{}", stderr(&out));
 }
+
+/// O papel `all` (ADR 0190): aplica as migrations e sobe o servidor com o worker, e o agendador
+/// dele, no mesmo processo, mesmo com `jobs.worker_in_server = false`.
+#[test]
+fn the_all_role_migrates_and_serves_with_the_worker_in_one_process() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = sqlite_url(dir.path());
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    let mut child = cmd
+        .env("RORS__DATABASE__URL", &url)
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
+        .env("RORS__JOBS__WORKER_IN_SERVER", "false")
+        .env("RORS__SERVER__PORT", port.to_string())
+        .args(["--env", "test", "all"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("o binário do exemplo executa");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(child.try_wait().unwrap().is_none(), "o `all` encerrou antes de escutar");
+        assert!(std::time::Instant::now() < deadline, "o `all` não escutou em 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let report: Value =
+        serde_json::from_slice(&hello(&url, &["db", "status", "--json"]).stdout).expect("status --json é JSON");
+    let migrations = report["migrations"].as_array().expect("lista");
+    assert!(!migrations.is_empty() && migrations.iter().all(|m| m["state"] == "applied"), "{report}");
+
+    // O agendador do worker embutido registra a primeira passada.
+    let ran = loop {
+        let out = hello(&url, &["jobs", "schedules", "--json"]);
+        let schedules: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        let ran = schedules.as_array().is_some_and(|s| s.iter().any(|j| j["last_run_at_ms"].is_i64()));
+        if ran || std::time::Instant::now() > deadline {
+            break ran;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    // O processo pode já ter saído; o que importa é não deixá-lo rodando.
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(ran, "o worker (com o agendador) roda no mesmo processo");
+}
