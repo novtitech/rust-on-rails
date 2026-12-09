@@ -881,6 +881,30 @@ fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
 }
 
 #[test]
+fn the_generated_auth_code_fits_the_default_budgets() {
+    // O `rors verify` do projeto gerado não deve começar com aviso de `budgets` (RORS-AI-015,
+    // 016 e 018) no código que o próprio gerador escreveu.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    api_tokens(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    // Como o `rors generate` faz depois de gravar: o `rustfmt` do projeto (largura 100) quebra
+    // linhas que no template cabem numa só, e o orçamento conta as linhas formatadas.
+    let accounts = root.join("src/features/accounts");
+    let files: Vec<_> = fs::read_dir(&accounts)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "rs") && !p.ends_with("mod.rs"))
+        .collect();
+    let status = std::process::Command::new("rustfmt").args(["--edition", "2024"]).args(&files).status();
+    assert!(status.is_ok_and(|s| s.success()), "rustfmt formata o código gerado");
+    let report = crate::budgets::check(root);
+    assert!(report.oversized.is_empty(), "{:?}", report.oversized);
+    assert!(report.long_fns.is_empty(), "{:?}", report.long_fns);
+    assert!(report.complex_fns.is_empty(), "{:?}", report.complex_fns);
+}
+
+#[test]
 fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_test() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();

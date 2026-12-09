@@ -70,6 +70,16 @@ pub async fn request_password_reset(
     Ok(StatusCode::ACCEPTED)
 }
 
+/// O pedido de redefinição com este hash de token, ainda dentro do prazo. Conferido antes do
+/// Argon2id, que é caro, e fora da transação, que não fica aberta durante o cálculo.
+async fn valid_reset(ctx: &Ctx, token_hash: &str) -> Result<PasswordReset> {
+    PasswordReset::query()
+        .filter(password_resets::token_hash.eq(token_hash).and(password_resets::expires_at.gt(now_secs())))
+        .first(&ctx.db())
+        .await?
+        .ok_or_else(invalid_token)
+}
+
 /// Troca a senha com o token do link e encerra todas as sessões da conta.
 #[action(PUT "/password/reset", name = "accounts.reset_password", skip_authz = "redefinição de senha por token")]
 pub async fn reset_password(
@@ -88,19 +98,7 @@ pub async fn reset_password(
     let Some(token_hash) = token_hash else {
         return Err(invalid_token());
     };
-    // Confere o token antes do Argon2id, que é caro, e fora da transação, que não fica aberta
-    // durante o cálculo.
-    let Some(reset) = PasswordReset::query()
-        .filter(
-            password_resets::token_hash
-                .eq(&token_hash)
-                .and(password_resets::expires_at.gt(now_secs())),
-        )
-        .first(&ctx.db())
-        .await?
-    else {
-        return Err(invalid_token());
-    };
+    let reset = valid_reset(&ctx, &token_hash).await?;
     let hash = ctx.passwords().hash_async(form.password).await?;
 
     let mut tx = ctx.db().begin().await?;
