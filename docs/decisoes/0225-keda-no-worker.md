@@ -19,8 +19,10 @@ O `rors deploy k8s --eject kustomize` (ADR 0224) gera o worker com uma réplica 
 2. **A métrica é a fila, com o critério do worker:**
 
    ```sql
-   SELECT COUNT(*) FROM rors_jobs WHERE failed_at IS NULL AND run_at <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint
+   SELECT COUNT(*) FROM rors_jobs WHERE failed_at IS NULL AND run_at <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint AND queue IN ('default', 'mailers')
    ```
+
+   Só as filas que o worker atende (`jobs.queues`, de `config/production.toml`, senão do `rors.toml`, senão `default` e `mailers`) entram na contagem. Um job numa fila sem worker não pede réplicas que nunca o pegariam. Os nomes seguem a regra do `rors-jobs` (letras minúsculas, dígitos, `_` e `-`), e um `jobs.queues` inválido é recusado.
 
    A métrica conta os jobs prontos e os em execução. Os em execução contam para o KEDA não encolher o worker no meio de um job. Ficam de fora os agendados para depois e os falhos, que ninguém vai pegar.
 3. **Uma réplica a cada `jobs.concurrency` jobs:** o `targetQueryValue` vem de `jobs.concurrency`, lido de `config/production.toml`, senão do `rors.toml`, senão o padrão 5. Um valor fora de 1 a 1000 também vira 5.

@@ -56,6 +56,8 @@ struct Project {
     postgres: bool,
     /// `jobs.concurrency`: os jobs ao mesmo tempo em cada worker.
     concurrency: u32,
+    /// `jobs.queues`: as filas que o worker atende (só com `--keda`).
+    queues: Vec<String>,
     keda: bool,
     /// Os Secrets vêm de um `ExternalSecret` (ADR 0229).
     external_secrets: bool,
@@ -161,6 +163,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         jobs: lib.contains(".jobs()"),
         postgres: uses_postgres(&manifest),
         concurrency: jobs_concurrency(root),
+        queues: if opts.keda { jobs_queues(root)? } else { Vec::new() },
         keda: opts.keda,
         external_secrets: opts.external_secrets.is_some(),
         app,
@@ -268,6 +271,37 @@ fn jobs_concurrency(root: &Path) -> u32 {
         u32::try_from(value).ok().filter(|n| (1..=1000).contains(n))
     };
     from("config/production.toml").or_else(|| from("rors.toml")).unwrap_or(5)
+}
+
+/// `jobs.queues` de `config/production.toml`, senão do `rors.toml`, senão `default` e `mailers` (o
+/// padrão). Os nomes seguem a regra do `rors-jobs` (o app nem sobe com outro), e um valor
+/// inválido é recusado: a consulta do KEDA contaria filas que o worker não atende.
+fn jobs_queues(root: &Path) -> Result<Vec<String>> {
+    for rel in ["config/production.toml", "rors.toml"] {
+        let Ok(text) = std::fs::read_to_string(root.join(rel)) else { continue };
+        let doc: toml::Table = text.parse().with_context(|| format!("{rel} inválido"))?;
+        let Some(value) = doc.get("jobs").and_then(|j| j.get("queues")) else { continue };
+        let invalid = || {
+            anyhow::anyhow!(
+                "`jobs.queues` em {rel}: use de 1 a 64 filas com 1 a 64 letras minúsculas ASCII, dígitos, `_` ou `-`, \
+                 como [\"default\", \"mailers\"]"
+            )
+        };
+        let list = value.as_array().filter(|l| (1..=64).contains(&l.len())).ok_or_else(invalid)?;
+        return list
+            .iter()
+            .map(|q| {
+                q.as_str()
+                    .filter(|q| {
+                        (1..=64).contains(&q.len())
+                            && q.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+                    })
+                    .map(str::to_owned)
+                    .ok_or_else(invalid)
+            })
+            .collect();
+    }
+    Ok(vec!["default".into(), "mailers".into()])
 }
 
 fn labels(p: &Project, component: &str, indent: usize) -> String {
@@ -430,7 +464,8 @@ fn service(p: &Project) -> String {
 fn keda(p: &Project) -> String {
     format!(
         "# Escala o worker pela fila de jobs (ADR 0225), com o KEDA (keda.sh) instalado no cluster.\n\
-         # Conta em rors_jobs os jobs prontos e os em execução, sem os falhos: uma réplica a cada {n} jobs\n\
+         # Conta em rors_jobs os jobs prontos e os em execução, sem os falhos, das filas que o worker\n\
+         # atende (jobs.queues): uma réplica a cada {n} jobs\n\
          # (jobs.concurrency), de 1 a 10. Nunca zero: o agendador dos jobs com cron roda no worker.\n\
          # O KEDA lê o banco com a conexão do Secret {app}-keda, criado fora do repositório, de\n\
          # preferência com um usuário que só lê essa tabela:\n\
@@ -440,16 +475,24 @@ fn keda(p: &Project) -> String {
          secretTargetRef:\n    - parameter: connection\n      name: {app}-keda\n      key: connection\n---\n\
          apiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-worker\nspec:\n  scaleTargetRef:\n    \
          name: {app}-worker\n  minReplicaCount: 1\n  maxReplicaCount: 10\n  pollingInterval: 15\n  triggers:\n    \
-         - type: postgresql\n      metadata:\n        query: \"{QUEUE_DEPTH}\"\n        targetQueryValue: \"{n}\"\n      \
+         - type: postgresql\n      metadata:\n        query: \"{query}\"\n        targetQueryValue: \"{n}\"\n      \
          authenticationRef:\n        name: {app}-keda\n",
         app = p.app,
         n = p.concurrency,
+        query = queue_depth(&p.queues),
     )
 }
 
 /// Os jobs prontos ou em execução (`run_at` em milissegundos), com o mesmo critério do worker.
 const QUEUE_DEPTH: &str =
     "SELECT COUNT(*) FROM rors_jobs WHERE failed_at IS NULL AND run_at <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint";
+
+/// A consulta só nas filas do worker: um job numa fila que ninguém atende não pede réplicas que
+/// nunca o pegariam. Os nomes já foram conferidos (letras minúsculas, dígitos, `_` e `-`).
+fn queue_depth(queues: &[String]) -> String {
+    let list: Vec<String> = queues.iter().map(|q| format!("'{q}'")).collect();
+    format!("{QUEUE_DEPTH} AND queue IN ({})", list.join(", "))
+}
 
 fn hpa(p: &Project) -> String {
     format!(
@@ -811,7 +854,8 @@ mod tests {
         );
         assert!(keda.contains("minReplicaCount: 1\n"), "o agendador vive no worker: nunca zero");
         assert!(keda.contains("- type: postgresql\n"), "{keda}");
-        assert!(keda.contains(&format!("query: \"{QUEUE_DEPTH}\"\n")), "{keda}");
+        let query = format!("{QUEUE_DEPTH} AND queue IN ('default', 'mailers')");
+        assert!(keda.contains(&format!("query: \"{query}\"\n")), "o padrão de jobs.queues: {keda}");
         assert!(keda.contains("targetQueryValue: \"8\"\n"), "uma réplica a cada jobs.concurrency jobs");
         assert!(keda.contains("authenticationRef:\n        name: minha-loja-keda\n"));
         assert!(
@@ -949,5 +993,22 @@ mod tests {
         kustomize(dir.path(), &NONE).unwrap().apply(dir.path(), false).unwrap();
         let err = kustomize(dir.path(), &Options { external_secrets: Some("Vault"), ..NONE }).unwrap_err().to_string();
         assert!(err.contains("ClusterSecretStore inválido"), "{err}");
+    }
+
+    #[test]
+    fn keda_counts_only_the_queues_the_worker_serves() {
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "[jobs]\nqueues = [\"critical\", \"default\"]\n");
+        let keda = files(dir.path(), &KEDA).into_iter().find(|(p, _)| p.ends_with("keda.yaml")).unwrap().1;
+        assert!(keda.contains("AND queue IN ('critical', 'default')\"\n"), "{keda}");
+        std::fs::write(dir.path().join("config/production.toml"), "[jobs]\nqueues = [\"relatorios\"]\n").unwrap();
+        assert_eq!(jobs_queues(dir.path()).unwrap(), ["relatorios"], "production.toml vence o rors.toml");
+
+        for bad in ["[]", "[\"Default\"]", "[\"a'b\"]", "[\"a b\"]", "[1]", "\"default\"", "[\"\"]"] {
+            std::fs::write(dir.path().join("config/production.toml"), format!("[jobs]\nqueues = {bad}\n")).unwrap();
+            let err = kustomize(dir.path(), &KEDA).unwrap_err().to_string();
+            assert!(err.contains("jobs.queues"), "{bad}: {err}");
+        }
+        // Sem --keda, as filas não importam.
+        assert!(kustomize(dir.path(), &NONE).is_ok());
     }
 }
