@@ -264,7 +264,7 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
     steps.push(security);
 
     // Criptografia (ADR 0222): o `rors check crypto` sem compilar. Algoritmo depreciado, chave
-    // RSA/ECDSA nova ou chave privada em `src/` sem `// rors:allow-crypto: <motivo>` é falha.
+    // RSA/ECDSA nova ou chave privada no código (`src/`, `build.rs`, testes, ADR 0243) sem `// rors:allow-crypto: <motivo>` é falha.
     let crypto = gate("crypto", &|| crypto_step(root));
     failed |= crypto.status == "failed";
     if !json {

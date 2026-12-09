@@ -1,5 +1,6 @@
 //! `rors check crypto` (ADR 0222): o uso de criptografia no código do app que a docs/09 §9.9
-//! recusa, lido de `src/` sem compilar.
+//! recusa, lido sem compilar de `src/` e, desde o ADR 0243, também do `build.rs` e de `tests/`,
+//! `benches/` e `examples/`.
 //!
 //! - `RORS-SEC-030`: algoritmo depreciado (SHA-1, MD5, AES-CBC sem MAC);
 //! - `RORS-SEC-031`: geração de uma chave RSA ou ECDSA nova, vulnerável a um computador
@@ -75,7 +76,7 @@ pub(crate) fn run(root: &Path, json: bool) -> Result<ExitCode> {
     }
     let refused = report.findings.iter().filter(|f| f.allowed.is_none()).count();
     match (refused, report.findings.len()) {
-        (0, 0) => println!("✔ nenhum uso de criptografia recusado em src/"),
+        (0, 0) => println!("✔ nenhum uso de criptografia recusado no código"),
         (0, n) => println!("✔ {n} exceção(ões) de criptografia, todas com motivo; revise-as no PR"),
         (n, _) => println!(
             "✗ {n} uso(s) de criptografia recusado(s): corrija ou, por decisão revisada, use `// {ALLOW} <motivo>`"
@@ -92,10 +93,26 @@ fn message(code: &str) -> &'static str {
     }
 }
 
-pub(crate) fn check(root: &Path) -> Report {
+/// As pastas de código do pacote, além do `build.rs`: o `build.rs` roda na compilação, e os
+/// testes, benchmarks e exemplos também têm chaves e algoritmos que vazam ou viram cópia.
+const CODE_DIRS: &[&str] = &["src", "tests", "benches", "examples"];
+
+/// Os `.rs` do pacote: o `build.rs` (sem seguir link simbólico) e os de [`CODE_DIRS`].
+fn code_files(root: &Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
-    collect_rs(&root.join("src"), &mut files);
+    let build = root.join("build.rs");
+    if std::fs::symlink_metadata(&build).is_ok_and(|m| m.is_file()) {
+        files.push(build);
+    }
+    for dir in CODE_DIRS {
+        collect_rs(&root.join(dir), &mut files);
+    }
     files.sort();
+    files
+}
+
+pub(crate) fn check(root: &Path) -> Report {
+    let files = code_files(root);
     let mut findings = Vec::new();
     for path in files {
         let Some(text) = read_small(&path) else { continue };
@@ -368,17 +385,45 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_project_is_ok_and_files_outside_src_are_ignored() {
+    fn a_clean_project_is_ok() {
         let dir = project(&[
             (
                 "src/lib.rs",
                 "use sha2::{Digest, Sha256};\npub fn h(b: &[u8]) -> Vec<u8> { Sha256::digest(b).to_vec() }\n",
             ),
-            ("tests/x.rs", "fn t() { md5::compute(b\"\"); }\n"),
             ("src/quebrado.rs", "fn (\n"),
         ]);
         let report = check(dir.path());
         assert_eq!(report.status, "ok");
         assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn build_rs_tests_benches_and_examples_are_read_too() {
+        let md5 = "fn t() { md5::compute(b\"\"); }\n";
+        let dir = project(&[
+            ("build.rs", md5),
+            ("tests/x.rs", md5),
+            ("benches/b.rs", md5),
+            ("examples/e.rs", md5),
+            ("target/debug/build/gerado.rs", md5),
+            ("vendor/outra/lib.rs", md5),
+        ]);
+        let report = check(dir.path());
+        assert_eq!(report.status, "error");
+        let files: Vec<&str> = report.findings.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(
+            files,
+            ["benches/b.rs", "build.rs", "examples/e.rs", "tests/x.rs"],
+            "target/ e vendor/ ficam de fora"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_rs_symlink_is_not_followed() {
+        let dir = project(&[("fora/build.rs", "fn t() { md5::compute(b\"\"); }\n")]);
+        std::os::unix::fs::symlink(dir.path().join("fora/build.rs"), dir.path().join("build.rs")).unwrap();
+        assert!(check(dir.path()).findings.is_empty());
     }
 }
