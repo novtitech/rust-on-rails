@@ -366,10 +366,10 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 
 ### `rors build`
 
-> **Estado (M6.4, [ADR 0031](decisoes/0031-rors-build.md)):** existe `rors build [--skip-verify] [--docker] [--no-sbom] [--json]`. As etapas param na primeira falha:
+> **Estado (M6.4, [ADR 0031](decisoes/0031-rors-build.md)):** existe `rors build [--skip-verify] [--docker] [--no-sbom] [--target <plataforma>] [--json]`. As etapas param na primeira falha:
 > 1. `rors verify`, pulado com `--skip-verify`;
 > 2. `npm run build` em `web/`, se o projeto tem frontend (exige `node_modules`);
-> 3. `cargo build --release --bin <app>`, com `--locked` quando há `Cargo.lock`;
+> 3. `cargo build --release --bin <app>`, com `--locked` quando há `Cargo.lock` e, com `--target x86_64-unknown-linux-musl` (ou outra plataforma instalada pelo `rustup target add`), para essa plataforma: o binário vem de `target/<plataforma>/release/`, o SBOM e o CBOM são os dela e o manifest ganha `target` ([ADR 0238](decisoes/0238-rors-build-target.md)). `--target` com `--docker` é recusado, porque o `Dockerfile` compila dentro da imagem;
 > 4. o pacote em `<target>/rors/<app>/`: o binário, `rors.toml`, os `config/*.toml`, `public/build`, o SBOM `sbom.cdx.json`, o CBOM `cbom.cdx.json` e o `build-manifest.json` (app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo). O pacote anterior é trocado inteiro, sem sobras;
 > 5. com `--docker`, `docker build -t <app>:<versão> .` a partir do `Dockerfile` (seção 7.5).
 >
@@ -377,7 +377,7 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 >
 > O SBOM é um CycloneDX 1.6 com as crates que o `cargo build` compila, segundo o `cargo tree --edges normal,build`, sem as de desenvolvimento ([ADR 0234](decisoes/0234-sbom-no-rors-build.md)). Cada crate traz licença e, se vem do crates.io, `purl` e o SHA-256 do `Cargo.lock`; o documento traz também o grafo de dependências. URLs de git e caminhos locais não entram. O `cbom.cdx.json` é o CBOM do `rors crypto inventory` restrito a essas mesmas crates ([ADR 0235](decisoes/0235-cbom-no-rors-build.md)): num projeto SQLite, sem o MD5 e o SHA-1 do driver PostgreSQL que o `Cargo.lock` traz. `--no-sbom` desliga os dois.
 >
-> Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. O `db lint` entra pela etapa `migrations` do `verify` ([ADR 0043](decisoes/0043-lint-de-migrations.md)). Como o build começa pelo `verify`, o pipeline já roda o `rors check authz`, o `boundaries`, o `i18n` e o `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)) sem compilar. `--target`, musl, o `rors check sql` no pipeline (precisa de um banco) e assets embutidos no binário são planejados.
+> Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. O `db lint` entra pela etapa `migrations` do `verify` ([ADR 0043](decisoes/0043-lint-de-migrations.md)). Como o build começa pelo `verify`, o pipeline já roda o `rors check authz`, o `boundaries`, o `i18n` e o `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)) sem compilar. Musl e multi-arch na imagem Docker, o `rors check sql` no pipeline (precisa de um banco) e assets embutidos no binário são planejados.
 >
 > ```text
 > $ rors build
