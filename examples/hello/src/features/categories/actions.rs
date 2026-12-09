@@ -30,6 +30,19 @@ pub struct CategoryFilter {
     pub name_contains: Option<String>,
 }
 
+/// A query de `GET /categories/feed`: o `sort` é campo da struct (ADR 0193), que mantém o
+/// `deny_unknown_fields`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedParams {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+    pub sort: Option<Sorting>,
+}
+
+/// Campos aceitos no `?sort=` do feed.
+const FEED_SORTABLE: &[&str] = &["id", "name", "created_at"];
+
 #[derive(Debug, Deserialize)]
 pub struct StatsParams {
     /// Só as categorias com pelo menos este número de filhas.
@@ -124,6 +137,26 @@ pub async fn list_categories(
             CategoryWithParent { category, parent }
         })),
     ))
+}
+
+/// Categorias por cursor, na ordem de `?sort=` (um campo de `FEED_SORTABLE`; sem ele, o `id`):
+/// sem total nem `OFFSET`, e o cursor de uma ordem é `422` em outra (ADR 0193).
+#[action(GET "/categories/feed", name = "categories.feed")]
+pub async fn category_feed(
+    ctx: Ctx,
+    links: PageLinks,
+    Query(params): Query<FeedParams>,
+) -> Result<(PageLinks, Json<CursorPage<Category>>)> {
+    let (cursor, limit) = (params.cursor.as_deref(), params.limit.unwrap_or(20).min(100));
+    let sorting = params.sort.unwrap_or_default();
+    let (query, db) = (Category::query(), ctx.db());
+    let page = match sorting.single(FEED_SORTABLE)? {
+        None => query.cursor_page(cursor, limit, &db).await?,
+        Some(("name", sort)) => query.cursor_page_by(categories::name, sort, cursor, limit, &db).await?,
+        Some(("created_at", sort)) => query.cursor_page_by(categories::created_at, sort, cursor, limit, &db).await?,
+        Some((_, sort)) => query.cursor_page_by(categories::id, sort, cursor, limit, &db).await?,
+    };
+    Ok((links.next(page.next_cursor.as_deref()), Json(page)))
 }
 
 /// Quantas filhas cada categoria tem: um relatório com `JOIN` e `GROUP BY` em SQL livre,

@@ -43,6 +43,8 @@ pub struct NotesQuery {
     /// De onde a página continua.
     pub cursor: Option<String>,
     pub limit: Option<u32>,
+    /// A ordem pedida (ADR 0193).
+    pub sort: Option<Sorting>,
 }
 
 /// Os filtros da lista (ADR 0180).
@@ -117,7 +119,7 @@ async fn the_list_has_query_parameters_and_a_list_of_notes() {
         op["parameters"].as_array().expect("parâmetros").iter().filter_map(|p| p["name"].as_str()).collect();
     assert_eq!(
         names,
-        ["cursor", "limit", "filter[color]", "filter[text][contains]"],
+        ["cursor", "limit", "sort", "filter[color]", "filter[text][contains]"],
         "`Filter<NoteFilter>` vira `filter[..]` (ADR 0180)"
     );
     assert_eq!(
@@ -128,8 +130,12 @@ async fn the_list_has_query_parameters_and_a_list_of_notes() {
         op["parameters"][1],
         json!({ "name": "limit", "in": "query", "required": false, "schema": { "type": ["integer", "null"], "format": "int64", "minimum": 0 } })
     );
-    assert_eq!(op["parameters"][3]["description"], "Só as notas com este texto.");
-    assert_eq!(op["parameters"][3]["required"], false);
+    // `Sorting` como campo da query é um texto opcional no contrato (ADR 0193).
+    assert_eq!(op["parameters"][2]["required"], false);
+    assert_eq!(op["parameters"][2]["schema"]["type"], json!(["string", "null"]));
+    assert_eq!(op["parameters"][2]["description"], "A ordem pedida (ADR 0193).");
+    assert_eq!(op["parameters"][4]["description"], "Só as notas com este texto.");
+    assert_eq!(op["parameters"][4]["required"], false);
     let page = &op["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(*page, json!({ "type": "array", "items": { "$ref": "#/components/schemas/Note" } }));
     // `(PageLinks, Json<T>)` é `200`, não `2XX`, e documenta o `Link` (ADR 0187).

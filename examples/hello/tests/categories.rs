@@ -329,3 +329,66 @@ async fn filters_are_typed_and_limited_to_the_declared_fields() {
         .await
         .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+/// Os nomes de uma página do feed.
+fn feed_names(page: &Value) -> Vec<String> {
+    page["items"].as_array().expect("itens").iter().map(|c| c["name"].as_str().expect("nome").to_owned()).collect()
+}
+
+#[tokio::test]
+async fn the_feed_walks_the_requested_order_and_binds_the_cursor_to_it() {
+    let app = app().await;
+    for name in ["Bolsas", "Acessórios", "Calçados"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+
+    // `?sort=-name`, uma por página, seguindo o `next_cursor` (ADR 0193)
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let uri = match &cursor {
+            Some(c) => format!("/categories/feed?sort=-name&limit=1&cursor={c}"),
+            None => "/categories/feed?sort=-name&limit=1".to_owned(),
+        };
+        let page: Value = app.get(&uri).await.assert_status(StatusCode::OK).json();
+        seen.extend(feed_names(&page));
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, ["Calçados", "Bolsas", "Acessórios"]);
+
+    // sem `sort`, a ordem do `id`
+    let page: Value = app.get("/categories/feed").await.assert_status(StatusCode::OK).json();
+    assert_eq!(feed_names(&page), ["Bolsas", "Acessórios", "Calçados"]);
+
+    // o cursor de uma ordem não vale em outra: 422, não uma página errada
+    let first: Value = app.get("/categories/feed?sort=-name&limit=1").await.assert_status(StatusCode::OK).json();
+    let cursor = first["next_cursor"].as_str().expect("há mais páginas");
+    for other in ["name", "-created_at", "-id"] {
+        let res = app
+            .get(&format!("/categories/feed?sort={other}&cursor={cursor}"))
+            .await
+            .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-026"), "{other}");
+    }
+    let res = app.get(&format!("/categories/feed?cursor={cursor}")).await;
+    res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn the_feed_refuses_bad_sorts_and_unknown_parameters() {
+    let app = app().await;
+    for (query, why) in [
+        ("sort=slug", "não dá para ordenar por `slug`"),
+        ("sort=name,id", "um campo só"),
+        ("sort=name;id", "letras ASCII"),
+        ("sort=name&sort=id", "duplicate field"),
+        ("sorte=name", "unknown field"),
+    ] {
+        let res = app.get(&format!("/categories/feed?{query}")).await.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"), "{query}");
+        assert!(res.text().contains(why), "{query}: {}", res.text());
+    }
+}

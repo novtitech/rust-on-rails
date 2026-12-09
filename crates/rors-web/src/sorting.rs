@@ -1,8 +1,11 @@
 //! A ordenação pedida pelo cliente: `?sort=-created_at,name` (ADR 0179).
 
+use std::fmt;
+
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use rors_core::Sort;
+use serde::de::{self, Deserializer, Visitor};
 
 use crate::error::AppError;
 
@@ -34,6 +37,18 @@ const MAX_KEYS: usize = 8;
 ///
 /// Um `?sort=` vazio, repetido, com mais de 8 critérios, acima de 512 bytes, com um campo fora
 /// de letras ASCII, dígitos e `_` ou com o mesmo campo duas vezes é `400` (`RORS-WEB-400`).
+///
+/// Também é um campo de uma struct de query (ADR 0193), com as mesmas regras: assim a struct
+/// mantém o `#[serde(deny_unknown_fields)]` e declara o `sort` no contrato.
+///
+/// ```ignore
+/// #[derive(Debug, Deserialize, Contract)]
+/// #[serde(deny_unknown_fields)]
+/// pub struct ListParams {
+///     pub cursor: Option<String>,
+///     pub sort: Option<Sorting>,
+/// }
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sorting(Vec<(String, Sort)>);
 
@@ -54,6 +69,20 @@ impl Sorting {
         Ok(self.0.iter().map(|(field, sort)| (field.as_str(), *sort)).collect())
     }
 
+    /// O único critério pedido, desde que esteja em `allowed`; sem o parâmetro, `None`. Para a
+    /// paginação por cursor, que ordena por uma coluna (`cursor_page_by`).
+    ///
+    /// # Errors
+    ///
+    /// `400` (`RORS-WEB-400`) se houver mais de um critério ou um fora de `allowed`.
+    pub fn single<'a>(&'a self, allowed: &[&str]) -> Result<Option<(&'a str, Sort)>, AppError> {
+        let keys = self.check(allowed)?;
+        if keys.len() > 1 {
+            return Err(AppError::bad_request("`sort` aceita um campo só aqui: `?sort=name` ou `?sort=-name`."));
+        }
+        Ok(keys.into_iter().next())
+    }
+
     /// Se o cliente não pediu ordenação.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -71,8 +100,13 @@ impl Sorting {
             found = Some(value);
         }
         let Some(raw) = found else { return Ok(Self::default()) };
+        Self::from_value(&raw).map_err(AppError::bad_request)
+    }
+
+    /// Lê o valor de um `sort` (`-created_at,name`); o erro é a mensagem para o cliente.
+    fn from_value(raw: &str) -> Result<Self, String> {
         if raw.len() > MAX_LEN {
-            return Err(AppError::bad_request(format!("`sort` passa de {MAX_LEN} bytes.")));
+            return Err(format!("`sort` passa de {MAX_LEN} bytes."));
         }
         let mut keys: Vec<(String, Sort)> = Vec::new();
         for item in raw.split(',').map(str::trim) {
@@ -81,19 +115,54 @@ impl Sorting {
                 None => (item, Sort::Asc),
             };
             if field.is_empty() || !field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                return Err(AppError::bad_request(
-                    "`sort` é uma lista de campos separados por vírgula, com letras ASCII, dígitos e `_`, e `-` na frente para decrescente: `?sort=-created_at,name`.",
-                ));
+                return Err(
+                    "`sort` é uma lista de campos separados por vírgula, com letras ASCII, dígitos e `_`, e `-` na frente para decrescente: `?sort=-created_at,name`."
+                    .to_owned());
             }
             if keys.iter().any(|(k, _)| k == field) {
-                return Err(AppError::bad_request(format!("`sort` repete o campo `{field}`.")));
+                return Err(format!("`sort` repete o campo `{field}`."));
             }
             if keys.len() == MAX_KEYS {
-                return Err(AppError::bad_request(format!("`sort` aceita no máximo {MAX_KEYS} campos.")));
+                return Err(format!("`sort` aceita no máximo {MAX_KEYS} campos."));
             }
             keys.push((field.to_owned(), sort));
         }
         Ok(Self(keys))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Sorting {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SortVisitor;
+
+        impl Visitor<'_> for SortVisitor {
+            type Value = Sorting;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("campos separados por vírgula, como `-created_at,name`")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Sorting, E> {
+                Sorting::from_value(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(SortVisitor)
+    }
+}
+
+impl rors_contract::TsType for Sorting {
+    fn ts_type() -> String {
+        "string".to_owned()
+    }
+
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "string",
+            "description": format!(
+                "Campos separados por vírgula, `-` na frente para decrescente (até {MAX_KEYS} campos e {MAX_LEN} bytes)."
+            ),
+        })
     }
 }
 
@@ -117,6 +186,47 @@ mod tests {
         assert_eq!(s.check(&["name", "created_at"]).unwrap(), vec![("created_at", Sort::Desc), ("name", Sort::Asc)]);
         let none = Sorting::parse(Some("page=2")).unwrap();
         assert!(none.is_empty() && none.check(&[]).unwrap().is_empty());
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ListParams {
+        cursor: Option<String>,
+        sort: Option<Sorting>,
+    }
+
+    fn params(query: &str) -> Result<ListParams, String> {
+        let uri: axum::http::Uri = format!("/?{query}").parse().unwrap();
+        axum::extract::Query::<ListParams>::try_from_uri(&uri).map(|q| q.0).map_err(|e| e.body_text())
+    }
+
+    #[test]
+    fn the_sort_is_a_field_of_a_query_struct_with_the_same_rules() {
+        let p = params("cursor=x&sort=-created_at").unwrap();
+        assert_eq!(p.cursor.as_deref(), Some("x"));
+        assert_eq!(p.sort.unwrap().single(&["created_at"]).unwrap(), Some(("created_at", Sort::Desc)));
+        assert!(params("").unwrap().sort.is_none());
+        for (bad, why) in [
+            ("sort=a;b", "letras ASCII"),
+            ("sort=a,-a", "repete o campo"),
+            ("sort=a&sort=b", "duplicate field"),
+            ("filtro=1", "unknown field"),
+        ] {
+            let err = params(bad).unwrap_err();
+            assert!(err.contains(why), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn single_accepts_one_allowed_field() {
+        let one = Sorting::parse(Some("sort=-name")).unwrap();
+        assert_eq!(one.single(&["name"]).unwrap(), Some(("name", Sort::Desc)));
+        assert_eq!(Sorting::default().single(&["name"]).unwrap(), None);
+        let two = Sorting::parse(Some("sort=name,id")).unwrap();
+        let err = two.single(&["name", "id"]).unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        assert!(err.to_string().contains("um campo só"), "{err}");
+        assert!(one.single(&["id"]).is_err(), "fora da lista");
     }
 
     #[test]
