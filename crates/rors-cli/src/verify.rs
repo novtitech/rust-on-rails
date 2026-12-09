@@ -8,14 +8,14 @@ use anyhow::Result;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
-struct Step {
-    name: &'static str,
-    status: &'static str,
-    seconds: f64,
+pub(crate) struct Step {
+    pub(crate) name: &'static str,
+    pub(crate) status: &'static str,
+    pub(crate) seconds: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
+    pub(crate) reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output: Option<String>,
+    pub(crate) output: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,7 +123,7 @@ const STEPS: &[Spec] = &[
     Spec { name: "config", args: &["run", "--quiet", "--", "config", "check"], probe: None },
 ];
 
-fn tail(text: &str, lines: usize) -> String {
+pub(crate) fn tail(text: &str, lines: usize) -> String {
     let total = text.lines().count();
     text.lines().skip(total.saturating_sub(lines)).collect::<Vec<_>>().join("\n")
 }
@@ -455,7 +455,7 @@ fn impact_test_step(root: &Path, reference: &str) -> Step {
     }
 }
 
-fn print_step(step: &Step) {
+pub(crate) fn print_step(step: &Step) {
     let mark = match step.status {
         "passed" => format!("✔ {}s", step.seconds),
         "failed" => format!("✗ {}s", step.seconds),
@@ -468,12 +468,12 @@ fn print_step(step: &Step) {
     }
 }
 
-fn rounded(start: Instant) -> f64 {
+pub(crate) fn rounded(start: Instant) -> f64 {
     (start.elapsed().as_secs_f64() * 10.0).round() / 10.0
 }
 
 /// Resultado de um comando de etapa.
-enum Ran {
+pub(crate) enum Ran {
     /// Terminou: sucesso, stdout e stderr.
     Done(bool, String, String),
     /// Passou do prazo e foi interrompido.
@@ -482,7 +482,7 @@ enum Ran {
     NotStarted(String),
 }
 
-fn run_step(cmd: Command) -> Ran {
+pub(crate) fn run_step(cmd: Command) -> Ran {
     match crate::process::output_with_timeout(cmd, STEP_TIMEOUT) {
         Ok(Some(out)) => Ran::Done(
             out.status.success(),
@@ -495,7 +495,7 @@ fn run_step(cmd: Command) -> Ran {
 }
 
 /// Status, motivo e saída de uma etapa.
-type Outcome = (&'static str, Option<String>, Option<String>);
+pub(crate) type Outcome = (&'static str, Option<String>, Option<String>);
 
 /// `contracts`: confere (`contracts --check --json`, sem gravar nada) se `contracts.ts` e
 /// `routes.ts` estão em dia com o binário. Desatualizados são aviso, com a dica de rodar
@@ -514,7 +514,7 @@ fn contracts_step(root: &Path) -> Step {
 /// `authz`: `check authz --json`. Actions sem autorização são aviso, com a dica de rodar
 /// `rors check authz`; no CI (`CI` definida), são falha. Uma falha de compilação ou de boot é
 /// falha.
-fn authz_step(root: &Path) -> Step {
+pub(crate) fn authz_step(root: &Path) -> Step {
     let start = Instant::now();
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).args(["run", "--quiet", "--", "check", "authz", "--json"]);
@@ -529,7 +529,7 @@ fn authz_step(root: &Path) -> Step {
 /// `security`: o `rors check security` sem compilar (ADR 0192). Os erros (`RORS-SEC-003`,
 /// `RORS-SEC-004`, `RORS-SEC-006`) são o que o boot recusaria em produção: falha, também fora do
 /// CI. As exceções com motivo passam, contadas no motivo, para revisão no PR.
-fn security_step(root: &Path) -> Step {
+pub(crate) fn security_step(root: &Path) -> Step {
     let start = Instant::now();
     let report = crate::security_check::check(root);
     let (status, reason) = match report.errors.first() {
@@ -547,7 +547,7 @@ fn security_step(root: &Path) -> Step {
 
 /// `crypto`: o `rors check crypto` sem compilar (ADR 0222). Um uso recusado sem motivo é falha,
 /// também fora do CI; as exceções com motivo passam, contadas no motivo, para revisão no PR.
-fn crypto_step(root: &Path) -> Step {
+pub(crate) fn crypto_step(root: &Path) -> Step {
     let start = Instant::now();
     let report = crate::crypto_check::check(root);
     let refused: Vec<&crate::crypto_check::Finding> = report.findings.iter().filter(|f| f.allowed.is_none()).collect();

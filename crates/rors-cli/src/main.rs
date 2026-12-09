@@ -28,6 +28,7 @@ mod quality;
 mod release;
 mod report;
 mod security_check;
+mod security_scan;
 mod skills;
 mod slice_agents;
 mod templates;
@@ -161,6 +162,9 @@ enum Cmd {
     /// Criptografia do projeto: inventário (CBOM)
     #[command(subcommand)]
     Crypto(CryptoCmd),
+    /// Segurança do projeto: varredura completa
+    #[command(subcommand)]
+    Security(SecurityCmd),
     /// Banco de dados: migrations
     #[command(subcommand)]
     Db(DbCmd),
@@ -532,6 +536,22 @@ enum DeployCmd {
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SecurityCmd {
+    /// check security, crypto e authz, cargo deny, cargo audit e npm audit numa varredura só
+    Scan {
+        /// Relatório estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+        /// Sem rede: banco local do RustSec e sem npm audit
+        #[arg(long)]
+        offline: bool,
+        /// Pula o check authz, que compila o app
+        #[arg(long)]
+        no_authz: bool,
     },
 }
 
@@ -1006,6 +1026,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Doctor => Ok(doctor()),
         Cmd::Crypto(CryptoCmd::Inventory { json }) => crypto_inventory::run(&project_root()?, json),
+        Cmd::Security(SecurityCmd::Scan { json, offline, no_authz }) => {
+            security_scan::run(&project_root()?, json, security_scan::Options { offline, no_authz })
+        }
         Cmd::Mcp { profile } => mcp::run(profile.as_deref()),
         Cmd::Explain { target, json, env } => match target.as_slice() {
             [kind, name] if kind == "action" || kind == "model" => {
