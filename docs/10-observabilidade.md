@@ -43,6 +43,8 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 
 **Proteções:**
 - **Redação:** campos configurados (`password`, `token`, `authorization`, `cpf`, `card_number`…) e tipos marcados com `#[sensitive]` são substituídos por `[FILTERED]` **no tipo**: o `Debug` gerado já omite o valor.
+
+  > **Estado ([ADR 0191](decisoes/0191-redacted-debug.md)):** existe o `#[derive(RedactedDebug)]`, no lugar do `#[derive(Debug)]`. Ele filtra os campos com `#[sensitive]` e os cujo nome contém `password`, `token`, `secret`, `authorization`, `api_key`, `cpf` ou `card_number`, e `#[sensitive(false)]` mostra o campo. Um tipo sensível é uma tupla com o campo marcado (`struct Cpf(#[sensitive] String)`). A lista de nomes configurável e a redação dos campos dos logs estruturados são planejadas.
 - **Amostragem de logs** de alto volume (`debug` amostrado em produção) e limite de taxa por callsite para evitar tempestades de logs.
 - **Log de auditoria:** eventos com o alvo `rors.audit` e o campo `event` com o tipo ([ADR 0136](decisoes/0136-log-de-auditoria.md)). Hoje existe `security.insecure`: no boot, fora de `development` e `test`, cada proteção desligada em `[security.allow_insecure]`, com `env`, `protection` e `reason`. O coletor o separa filtrando pelo alvo.
 - **Nível dinâmico:** `rors ops log-level catalog=debug --for 10m` altera o filtro em tempo de execução, sem restart, com expiração automática.

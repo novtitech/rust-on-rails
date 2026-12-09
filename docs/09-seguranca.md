@@ -233,7 +233,7 @@ Passkeys (WebAuthn) como método preferencial, MFA TOTP com códigos de recupera
 > - `#[action(POST "/session", skip_authz = "login")]` declara, com o motivo, uma action que não decide acesso a dados de terceiros;
 > - `rors check authz [--json]` (e `check authz` no binário da aplicação) lista as actions de comando sem a instrução `authorize!(..)?;` nem `skip_authz`, e falha com `RORS-SEC-020`; também lista as `skip_authz` com o motivo, para revisão. Outro uso de `authorize!` no corpo da action (sem `?`, em closure, descartado) é erro de compilação. No `rors verify` isso é aviso, e falha no CI (`CI` definida). Leituras (`GET`) e rotas de `.routes(..)` não são conferidas.
 >
-> RBAC, ABAC com `Subject`/`Env`, a trait `Policy<R>` com `scope`, `Load<T>`, Cedar, `#[sensitive]` e a auditoria de decisões em banco, descritos abaixo, são planejados.
+> RBAC, ABAC com `Subject`/`Env`, a trait `Policy<R>` com `scope`, `Load<T>`, Cedar, a marcação de ações sensíveis e a auditoria de decisões em banco, descritos abaixo, são planejados. O `#[sensitive]` de campos, que os tira do `Debug`, já existe com o `#[derive(RedactedDebug)]` ([ADR 0191](decisoes/0191-redacted-debug.md)).
 
 Os dois modelos coexistem. A **policy** é o ponto único de decisão, e o RBAC é só uma das fontes de atributos dela.
 

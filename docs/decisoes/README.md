@@ -193,4 +193,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0188](0188-check-security-confere-as-regras-do-boot.md) | O `rors check security` confere as regras que o boot recusaria | Proposta |
 | [0189](0189-escopos-dos-tokens-de-api.md) | Escopos dos tokens de API (`read` e `write`) | Proposta |
 | [0190](0190-papel-all.md) | O papel `all`: tudo num processo | Proposta |
+| [0191](0191-redacted-debug.md) | `#[derive(RedactedDebug)]` e `#[sensitive]` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
