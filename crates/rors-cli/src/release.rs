@@ -23,7 +23,8 @@ pub struct BuildOpts {
     pub skip_verify: bool,
     pub docker: bool,
     pub json: bool,
-    /// Grava o SBOM (`sbom.cdx.json`) no pacote (ADR 0234); `--no-sbom` desliga.
+    /// Grava o SBOM (`sbom.cdx.json`, ADR 0234) e o CBOM (`cbom.cdx.json`, ADR 0235) no pacote;
+    /// `--no-sbom` desliga os dois.
     pub sbom: bool,
 }
 
@@ -384,8 +385,9 @@ pub struct BundleMeta<'a> {
     pub commit: Option<String>,
     pub dirty: bool,
     pub built_at: String,
-    /// O SBOM CycloneDX, gravado como `sbom.cdx.json` e listado no manifest (ADR 0234).
-    pub sbom: Option<String>,
+    /// O SBOM e o CBOM CycloneDX, gravados como `sbom.cdx.json` e `cbom.cdx.json` e listados no
+    /// manifest (ADRs 0234 e 0235).
+    pub sbom: Option<crate::sbom::Boms>,
 }
 
 /// Monta o pacote em `dest`: o binário, `rors.toml`, os `config/*.toml`, `public/build` e o
@@ -423,11 +425,13 @@ pub fn bundle(root: &Path, binary: &Path, dest: &Path, meta: &BundleMeta<'_>) ->
     if fs::symlink_metadata(&assets).is_ok_and(|m| m.is_dir()) {
         copy_tree(&assets, &staging, "public/build", &mut files)?;
     }
-    if let Some(sbom) = &meta.sbom {
-        let to = staging.join(crate::sbom::FILE);
-        fs::write(&to, sbom).context("gravando o SBOM")?;
-        let bytes = fs::metadata(&to).context("lendo o SBOM gravado")?.len();
-        files.push(FileEntry { path: crate::sbom::FILE.to_owned(), bytes, sha256: sha256_file(&to)? });
+    if let Some(boms) = &meta.sbom {
+        for (name, text) in [(crate::sbom::FILE, &boms.sbom), (crate::sbom::CBOM_FILE, &boms.cbom)] {
+            let to = staging.join(name);
+            fs::write(&to, text).with_context(|| format!("gravando {name}"))?;
+            let bytes = fs::metadata(&to).with_context(|| format!("lendo {name}"))?.len();
+            files.push(FileEntry { path: name.to_owned(), bytes, sha256: sha256_file(&to)? });
+        }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -584,15 +588,19 @@ mod tests {
         let root = dir.path();
         let dest = root.join("target/rors/loja");
         let sbom = "{\"bomFormat\": \"CycloneDX\"}\n".to_owned();
-        let with_sbom = BundleMeta { sbom: Some(sbom.clone()), ..meta() };
+        let cbom = "{\"components\": []}\n".to_owned();
+        let boms = crate::sbom::Boms { sbom: sbom.clone(), cbom: cbom.clone() };
+        let with_sbom = BundleMeta { sbom: Some(boms), ..meta() };
         let manifest = bundle(root, &root.join("target/release/loja"), &dest, &with_sbom).unwrap();
-        assert_eq!(fs::read_to_string(dest.join("sbom.cdx.json")).unwrap(), sbom);
-        let entry = manifest.files.iter().find(|f| f.path == "sbom.cdx.json").expect("o SBOM está no manifest");
-        assert_eq!(entry.bytes, sbom.len() as u64);
-        assert_eq!(entry.sha256, sha256_file(&dest.join("sbom.cdx.json")).unwrap());
+        for (file, text) in [("sbom.cdx.json", &sbom), ("cbom.cdx.json", &cbom)] {
+            assert_eq!(&fs::read_to_string(dest.join(file)).unwrap(), text);
+            let entry = manifest.files.iter().find(|f| f.path == file).expect("o documento está no manifest");
+            assert_eq!(entry.bytes, text.len() as u64);
+            assert_eq!(entry.sha256, sha256_file(&dest.join(file)).unwrap());
+        }
         let without = bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
-        assert!(without.files.iter().all(|f| f.path != "sbom.cdx.json"));
-        assert!(!dest.join("sbom.cdx.json").exists());
+        assert!(without.files.iter().all(|f| !f.path.ends_with(".cdx.json")));
+        assert!(!dest.join("sbom.cdx.json").exists() && !dest.join("cbom.cdx.json").exists());
     }
 
     #[test]

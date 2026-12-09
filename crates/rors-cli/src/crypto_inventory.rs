@@ -277,13 +277,49 @@ fn bom_ref(asset: &Asset) -> String {
     format!("crypto/{}/{}", if asset.primitive.is_some() { "algorithm" } else { "protocol" }, asset.id)
 }
 
+/// De onde vêm as crates do inventário.
+#[derive(Debug, Clone, Copy)]
+enum Scope<'a> {
+    /// `rors crypto inventory`: todas as crates do `Cargo.lock`.
+    Lock,
+    /// O pacote do `rors build` (ADR 0235): só as crates que o build compila, com o horário dele.
+    Build { built_at: &'a str },
+}
+
+/// O CBOM do pacote do `rors build` (ADR 0235): as crates de criptografia entre as que o build
+/// compila (`nome@versão`, como no `cargo tree`), em CycloneDX 1.6.
+pub(crate) fn bundle_cbom(app: &str, compiled: &BTreeSet<String>, built_at: &str) -> Value {
+    let mut found: Vec<Found> = compiled
+        .iter()
+        .filter_map(|id| {
+            let (name, version) = id.split_once('@')?;
+            let known = KNOWN.iter().find(|k| k.krate == name)?;
+            Some(Found { name: name.to_owned(), version: version.to_owned(), known })
+        })
+        .collect();
+    found.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    cyclonedx(app, &found, Scope::Build { built_at })
+}
+
 /// O documento CycloneDX 1.6.
-fn cyclonedx(app: &str, found: &[Found]) -> Value {
+fn cyclonedx(app: &str, found: &[Found], scope: Scope<'_>) -> Value {
+    let (origin, scope_text, timestamp) = match scope {
+        Scope::Lock => (
+            "Cargo.lock",
+            "crates de criptografia do Cargo.lock: o que as dependências podem fazer, não o que o app usa",
+            None,
+        ),
+        Scope::Build { built_at } => (
+            "cargo tree",
+            "crates de criptografia compiladas no binário: o que as dependências podem fazer, não o que o app usa",
+            Some(built_at),
+        ),
+    };
     let mut used: BTreeSet<&'static str> = BTreeSet::new();
     let mut components = Vec::new();
     let mut dependencies = Vec::new();
     for f in found {
-        let mut properties = vec![json!({ "name": "rors:origem", "value": "Cargo.lock" })];
+        let mut properties = vec![json!({ "name": "rors:origem", "value": origin })];
         if let Some(note) = f.known.note {
             properties.push(json!({ "name": "rors:observacao", "value": note }));
         }
@@ -321,18 +357,21 @@ fn cyclonedx(app: &str, found: &[Found]) -> Value {
             "properties": [{ "name": "rors:estado", "value": asset.status.label() }]
         }));
     }
+    let mut metadata = serde_json::Map::new();
+    if let Some(timestamp) = timestamp {
+        metadata.insert("timestamp".into(), json!(timestamp));
+    }
+    metadata.insert(
+        "tools".into(),
+        json!({ "components": [{ "type": "application", "name": "rors", "version": env!("CARGO_PKG_VERSION") }] }),
+    );
+    metadata.insert("component".into(), json!({ "type": "application", "bom-ref": app, "name": app }));
+    metadata.insert("properties".into(), json!([{ "name": "rors:escopo", "value": scope_text }]));
     json!({
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
         "version": 1,
-        "metadata": {
-            "tools": { "components": [{ "type": "application", "name": "rors", "version": env!("CARGO_PKG_VERSION") }] },
-            "component": { "type": "application", "bom-ref": app, "name": app },
-            "properties": [{
-                "name": "rors:escopo",
-                "value": "crates de criptografia do Cargo.lock: o que as dependências podem fazer, não o que o app usa"
-            }]
-        },
+        "metadata": metadata,
         "components": components,
         "dependencies": dependencies
     })
@@ -385,7 +424,7 @@ pub fn run(root: &Path, json: bool) -> Result<ExitCode> {
     let found = read_lock(root)?;
     if json {
         let app = crate::generate::crate_name(root)?;
-        println!("{}", serde_json::to_string_pretty(&cyclonedx(&app, &found))?);
+        println!("{}", serde_json::to_string_pretty(&cyclonedx(&app, &found, Scope::Lock))?);
     } else {
         print!("{}", human(&found));
     }
@@ -395,6 +434,34 @@ pub fn run(root: &Path, json: bool) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bundle_cbom_has_only_the_compiled_crypto_crates() {
+        let compiled: BTreeSet<String> =
+            ["argon2@0.6.0", "serde@1.0.200", "sha2@0.11.0"].iter().map(|s| (*s).to_owned()).collect();
+        let bom = bundle_cbom("loja", &compiled, "2026-12-09T00:00:00Z");
+        assert_eq!(bom["metadata"]["timestamp"], "2026-12-09T00:00:00Z");
+        let libs: Vec<&str> = bom["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["type"] == "library")
+            .map(|c| c["bom-ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(libs, ["pkg:cargo/argon2@0.6.0", "pkg:cargo/sha2@0.11.0"]);
+        assert_eq!(bom["components"][0]["properties"][0], json!({ "name": "rors:origem", "value": "cargo tree" }));
+        let assets: Vec<&str> = bom["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["type"] == "cryptographic-asset")
+            .map(|c| c["bom-ref"].as_str().unwrap())
+            .collect();
+        assert!(assets.contains(&"crypto/algorithm/argon2id"), "{assets:?}");
+        assert!(!assets.iter().any(|a| a.contains("md5")), "o que não é compilado não entra");
+        let scope = bom["metadata"]["properties"][0]["value"].as_str().unwrap();
+        assert!(scope.contains("compiladas"), "{scope}");
+    }
 
     const LOCK: &str = r#"
 version = 4
@@ -468,7 +535,7 @@ version = "0.4.3"
             ],
             "só as crates de criptografia, cada versão uma vez"
         );
-        let bom = cyclonedx("loja", &found);
+        let bom = cyclonedx("loja", &found, Scope::Lock);
         assert_eq!(bom["bomFormat"], "CycloneDX");
         assert_eq!(bom["specVersion"], "1.6");
         let components = bom["components"].as_array().unwrap();
@@ -500,7 +567,7 @@ version = "0.4.3"
     fn rustls_alone_claims_no_algorithm_the_provider_decides() {
         // Com o ring como provedor, não há X25519MLKEM768: o rustls não pode afirmá-lo.
         let lock = "[[package]]\nname = \"rustls\"\nversion = \"0.23.0\"\n\n[[package]]\nname = \"ring\"\nversion = \"0.17.0\"\n";
-        let bom = cyclonedx("loja", &found(lock).unwrap());
+        let bom = cyclonedx("loja", &found(lock).unwrap(), Scope::Lock);
         let refs: Vec<&str> =
             bom["components"].as_array().unwrap().iter().map(|c| c["bom-ref"].as_str().unwrap()).collect();
         assert!(!refs.iter().any(|r| r.contains("mlkem") || r.contains("ml-kem")), "{refs:?}");
@@ -543,7 +610,7 @@ version = "0.4.3"
                     [[package]]\nname = \"sha2\"\nversion = \"0.11.0\"\nsource = \"git+https://example.com/sha2\"\n";
         let found = found(lock).unwrap();
         assert_eq!(found.len(), 1);
-        let bom = cyclonedx("loja", &found);
+        let bom = cyclonedx("loja", &found, Scope::Lock);
         assert_eq!(bom["dependencies"].as_array().unwrap().len(), 1);
     }
 }

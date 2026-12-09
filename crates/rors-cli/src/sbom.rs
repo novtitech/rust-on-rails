@@ -19,12 +19,24 @@ use serde_json::{Map, Value, json};
 /// Nome do SBOM dentro do pacote.
 pub const FILE: &str = "sbom.cdx.json";
 
+/// Nome do CBOM dentro do pacote (ADR 0235).
+pub const CBOM_FILE: &str = "cbom.cdx.json";
+
+/// Os documentos do pacote, em JSON.
+#[derive(Debug, Clone)]
+pub struct Boms {
+    /// O SBOM: todas as crates compiladas.
+    pub sbom: String,
+    /// O CBOM: os algoritmos e protocolos das crates de criptografia compiladas (ADR 0235).
+    pub cbom: String,
+}
+
 /// A origem do crates.io no `cargo metadata` e no `Cargo.lock`, nos dois protocolos.
 const CRATES_IO: [&str; 2] =
     ["registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/"];
 
-/// O SBOM do projeto em `root`, em JSON, com o horário do build.
-pub fn collect(root: &Path, built_at: &str) -> Result<String> {
+/// O SBOM e o CBOM do projeto em `root`, com o horário do build.
+pub fn collect(root: &Path, built_at: &str) -> Result<Boms> {
     let host = host_triple()?;
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).args(["metadata", "--format-version", "1", "--filter-platform", &host]);
@@ -45,9 +57,19 @@ pub fn collect(root: &Path, built_at: &str) -> Result<String> {
         .map(|text| text.parse::<toml::Table>())
         .transpose()
         .context("Cargo.lock inválido")?;
-    let keep = tree_packages(root)?;
-    let doc = document(&meta, lock.as_ref(), Some(&keep), built_at)?;
-    Ok(serde_json::to_string_pretty(&doc)? + "\n")
+    boms(&meta, lock.as_ref(), tree_packages(root)?, built_at)
+}
+
+/// O SBOM e, das mesmas crates (sem o app), o CBOM.
+fn boms(meta: &Value, lock: Option<&toml::Table>, mut keep: BTreeSet<String>, built_at: &str) -> Result<Boms> {
+    let doc = document(meta, lock, Some(&keep), built_at)?;
+    let app =
+        doc.pointer("/metadata/component/name").and_then(Value::as_str).context("SBOM sem o nome do app")?.to_owned();
+    if let Some(version) = doc.pointer("/metadata/component/version").and_then(Value::as_str) {
+        keep.remove(&format!("{app}@{version}"));
+    }
+    let cbom = crate::crypto_inventory::bundle_cbom(&app, &keep, built_at);
+    Ok(Boms { sbom: serde_json::to_string_pretty(&doc)? + "\n", cbom: serde_json::to_string_pretty(&cbom)? + "\n" })
 }
 
 /// As crates (`nome@versão`) que o `cargo build` compila para a plataforma do build.
@@ -402,6 +424,31 @@ mod tests {
         assert_eq!(app["dependsOn"], json!(["pkg:cargo/serde@1.0.200", "util@0.1.0#path"]));
         let serde = deps.iter().find(|d| d["ref"] == "pkg:cargo/serde@1.0.200").unwrap();
         assert_eq!(serde["dependsOn"], json!([]), "sem referência a componente que não está no SBOM");
+    }
+
+    #[test]
+    fn the_cbom_covers_the_same_compiled_crates() {
+        let mut meta = metadata();
+        let hmac = pkg("hmac", "hmac", "0.13.0", Some(IO), Some("MIT"));
+        meta["packages"].as_array_mut().unwrap().push(hmac);
+        meta["resolve"]["nodes"].as_array_mut().unwrap().push(json!({ "id": "hmac", "deps": [] }));
+        meta["resolve"]["nodes"][0]["deps"].as_array_mut().unwrap().push(dep("hmac", &[None]));
+        let keep: BTreeSet<String> =
+            ["loja@0.1.0", "serde@1.0.200", "hmac@0.13.0"].iter().map(|s| (*s).to_owned()).collect();
+        let boms = boms(&meta, None, keep, "t").unwrap();
+        let cbom: Value = serde_json::from_str(&boms.cbom).unwrap();
+        assert_eq!(cbom["metadata"]["component"]["name"], "loja");
+        let libs: Vec<&str> = cbom["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["type"] == "library")
+            .map(|c| c["bom-ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(libs, ["pkg:cargo/hmac@0.13.0"]);
+        let sbom: Value = serde_json::from_str(&boms.sbom).unwrap();
+        assert_eq!(sbom["components"].as_array().unwrap().len(), 2, "serde e hmac");
+        assert!(boms.sbom.ends_with("}\n") && boms.cbom.ends_with("}\n"));
     }
 
     #[test]

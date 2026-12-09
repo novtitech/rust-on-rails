@@ -278,6 +278,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0232-grupos-de-worker-no-k8s",
     "decisoes/0233-grupos-de-worker-no-systemd",
     "decisoes/0234-sbom-no-rors-build",
+    "decisoes/0235-cbom-no-rors-build",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
