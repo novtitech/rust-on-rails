@@ -33,7 +33,7 @@ rors
 │   ├── channel    <Nome>
 │   ├── event      <fatia> <Nome>
 │   ├── port       <fatia> <Nome>      trait + adapter + fake (sobe a fatia para o nível 3; ADR 0215)
-│   ├── page       <fatia/Pagina>
+│   ├── page       <fatia/Pagina>      página React pelo Bridge, com action, props e teste (ADR 0216)
 │   ├── slice      <nome>
 │   ├── graphql    <Record>            tipo, queries, mutations (rors-graphql)
 │   ├── flag       <Nome>              feature flag tipada (rors-flags)
@@ -191,6 +191,10 @@ O nome é interpretado por convenção, como no Rails. A tabela abaixo é o plan
 ### `rors generate data_migration BackfillProductSlugs`
 
 Disponível desde o [ADR 0104](decisoes/0104-generate-data-migration.md). Cria `db/data_migrations/d<carimbo>_backfill_product_slugs.rs` com a função `#[rors::data_migration]` e o exemplo de lote no comentário, registra o módulo em `db/data_migrations/mod.rs` (criado na primeira vez) e, na primeira vez, declara `mod data_migrations;` em `src/lib.rs`, logo depois de `mod migrations;`. Até ser escrita, a função gerada devolve `RORS-DB-035`: o `rors db data` para nela sem gravar nada, e ela nunca fica marcada como concluída vazia. Aceita `--dry-run` e `--json`, e também `rors g data-migration`; no MCP, `kind: "data_migration"`.
+
+### `rors generate page orders/Checkout`
+
+Disponível desde o [ADR 0216](decisoes/0216-generate-page.md), para uma fatia que já existe de um projeto com `web/` (preset `fullstack`). Em `src/features/orders/pages.rs`, criado ou estendido, gera as props `CheckoutProps` (`Serialize` e `Contract`) e a action `GET /orders/checkout` (`orders.checkout`), que devolve `Page::new("orders/Checkout", ..)`. Também cria o componente `web/src/pages/orders/Checkout.tsx`, com as props tipadas de `@/generated/contracts`, e o teste `tests/page_orders_checkout.rs`, que visita a página como o Inertia e confere o componente. `--path /carrinho` troca o caminho, que aceita minúsculas, dígitos, `-`, `_` e `/`, sem parâmetros: páginas com `{id}` são escritas à mão, como no `scaffold`. A página nasce pública, e o gerador avisa para exigir o login antes de mostrar dados de alguém. Uma rota, função, props, componente ou teste que já existem são recusados sem gravar nada. O próximo passo é o `rors contracts`. Também pela ferramenta MCP `generate` (`kind: "page"`).
 
 ### `rors generate port orders PaymentGateway`
 
