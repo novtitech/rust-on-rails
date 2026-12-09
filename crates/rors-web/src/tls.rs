@@ -353,6 +353,22 @@ mod imp {
         }
 
         /// GET / por HTTPS; devolve o grupo negociado e a resposta.
+        /// Tenta `check` até ele dar `true`, por até 5 s: a espera fixa falharia sob carga.
+        async fn eventually<F, Fut>(mut check: F) -> bool
+        where
+            F: FnMut() -> Fut,
+            Fut: std::future::Future<Output = bool>,
+        {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if check().await {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        }
+
         async fn get_with(
             addr: SocketAddr,
             ca: &CertificateDer<'static>,
@@ -427,12 +443,20 @@ mod imp {
             let addr = serve(tls).await;
             let all = aws_lc_rs::default_provider().kx_groups;
             let silent = [TcpStream::connect(addr).await.unwrap(), TcpStream::connect(addr).await.unwrap()];
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            assert!(get_with(addr, &fx.ca, all.clone()).await.is_err(), "terceira conexão do mesmo IP é fechada");
+            // Tenta até o servidor aceitar as duas silenciosas (sob carga, pode demorar): sem o
+            // limite por IP, a terceira nunca seria fechada e o prazo estouraria.
+            assert!(
+                eventually(|| async { get_with(addr, &fx.ca, all.clone()).await.is_err() }).await,
+                "terceira conexão do mesmo IP é fechada"
+            );
             drop(silent);
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let (_, response) = get_with(addr, &fx.ca, all).await.unwrap();
-            assert!(response.starts_with("HTTP/1.1 200"), "as vagas voltam: {response}");
+            assert!(
+                eventually(|| async {
+                    get_with(addr, &fx.ca, all.clone()).await.is_ok_and(|(_, r)| r.starts_with("HTTP/1.1 200"))
+                })
+                .await,
+                "as vagas voltam"
+            );
         }
 
         #[tokio::test]
@@ -442,11 +466,13 @@ mod imp {
             tls.max_handshakes = 1;
             let addr = serve(tls).await;
             let _silent = TcpStream::connect(addr).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(200)).await;
             let all = aws_lc_rs::default_provider().kx_groups;
-            let started = std::time::Instant::now();
-            assert!(get_with(addr, &fx.ca, all).await.is_err());
-            assert!(started.elapsed() < Duration::from_secs(5), "fechada na hora, sem esperar o prazo");
+            // Cada tentativa é fechada na hora (sem fila), assim que o servidor aceitou a silenciosa.
+            let closed_at_once = || async {
+                let started = std::time::Instant::now();
+                get_with(addr, &fx.ca, all.clone()).await.is_err() && started.elapsed() < Duration::from_secs(5)
+            };
+            assert!(eventually(closed_at_once).await, "fechada na hora, sem esperar o prazo");
         }
 
         #[test]
