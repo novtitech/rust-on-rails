@@ -1006,9 +1006,10 @@ Com `--grafana` ([ADR 0218](decisoes/0218-generate-monitoring-grafana.md)), o co
 
 Com `--slo` ([ADR 0219](decisoes/0219-slos-como-codigo.md)), o comando lê os SLOs de `config/slo.toml` (docs/10 §10.8) e cria:
 - **`deploy/monitoring/prometheus/slo-rules.yml`:** a fração de requisições ruins de cada SLO em várias janelas, o error budget restante e os alertas `RorsSloBurnRateFast` e `RorsSloBurnRateSlow`, de burn rate em múltiplas janelas;
-- **`deploy/monitoring/kubernetes/slo-prometheus-rule.yaml`:** as mesmas regras, no `PrometheusRule` `<app>-slo`.
+- **`deploy/monitoring/kubernetes/slo-prometheus-rule.yaml`:** as mesmas regras, no `PrometheusRule` `<app>-slo`;
+- **`deploy/monitoring/grafana/dashboards/slo.json`:** o dashboard do Grafana com o error budget restante e o burn rate em 1h, 6h e 3d de cada SLO ([ADR 0220](decisoes/0220-dashboard-de-slos.md)).
 
-Um SLO inválido é recusado com uma mensagem que diz como corrigir. As regras são derivadas do `config/slo.toml`: para mudá-las, apague os dois arquivos e gere de novo.
+Um SLO inválido é recusado com uma mensagem que diz como corrigir. As regras e o dashboard são derivados do `config/slo.toml`: para mudá-los, apague os três arquivos e gere de novo.
 
 As opções podem vir juntas. Sem nenhuma, o comando pede a escolha.
 

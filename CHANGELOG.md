@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate monitoring --slo` cria também o dashboard `slo.json` do Grafana, com o error budget restante e o burn rate de cada SLO (ADR 0220).
 - SLOs como código: `config/slo.toml` e `rors generate monitoring --slo`, com as regras do erro de cada SLO em várias janelas, o error budget restante e os alertas de burn rate em múltiplas janelas (ADR 0219).
 - `rors generate monitoring --grafana`: dashboards do Grafana como código (visão geral, banco, jobs e runtime) sobre as métricas do `/metrics`, com a fonte de dados por variável e o provisionamento por arquivo (ADR 0218).
 - `rors generate monitoring --prometheus`: regras de gravação e de alerta do Prometheus sobre as métricas do `/metrics`, com o `ServiceMonitor` (token lido de um Secret) e o `PrometheusRule` do Prometheus Operator (ADR 0217).
