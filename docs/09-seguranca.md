@@ -23,6 +23,8 @@
 
 Na cadeia de suprimentos: `cargo-audit` (RustSec), `cargo-deny` (licenças, fontes, duplicatas) e `cargo-vet` opcional rodam no `rors check`, e o build gera um **SBOM CycloneDX**.
 
+> **Estado ([ADR 0234](decisoes/0234-sbom-no-rors-build.md)):** o `rors build` grava `sbom.cdx.json` (CycloneDX 1.6) no pacote, com as crates que o build compila, licença, `purl` e SHA-256, e o lista no `build-manifest.json`. As attestations da imagem e a assinatura são planejadas.
+
 ## 9.3 CSRF
 
 | Camada | Mecanismo |

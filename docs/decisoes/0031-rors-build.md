@@ -40,7 +40,7 @@ As migrations e os locales já vão embutidos no binário. Os assets do frontend
    - multi-arch;
    - assets e configuração embutidos no binário;
    - `rors check` e `db lint` no pipeline;
-   - assinatura, SBOM e CBOM;
+   - assinatura, SBOM e CBOM (o SBOM chegou no [ADR 0234](0234-sbom-no-rors-build.md));
    - os papéis `scheduler` e `all`.
 
 ## Alternativas consideradas
