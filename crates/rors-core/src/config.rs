@@ -811,6 +811,9 @@ pub struct DatabaseSection {
     /// URL de conexão (`postgres://usuario:senha@host/banco`, `sqlite://db/dev.sqlite3`).
     /// Sensível: prefira `RORS__DATABASE__URL` a gravá-la em arquivo versionado.
     pub url: String,
+    /// URL de uma réplica de leitura, usada por `db.reader()` (ADR 0157). Vazia: as leituras
+    /// vão para o primário. Sensível, como a `url`.
+    pub reader_url: String,
     /// Permite PostgreSQL remoto sem TLS verificado fora de `development`/`test`. **Inseguro.**
     pub allow_insecure_tls: bool,
     /// Regenera `db/schema.rs` depois de `db migrate` e `db rollback` em `development`, quando
@@ -859,6 +862,7 @@ impl Default for DatabaseSection {
     fn default() -> Self {
         Self {
             url: String::new(),
+            reader_url: String::new(),
             allow_insecure_tls: false,
             dump_schema: true,
             allow_drop: false,
@@ -885,6 +889,7 @@ impl fmt::Debug for DatabaseSection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatabaseSection")
             .field("url", &self.masked_url())
+            .field("reader_url", &mask_url(&self.reader_url))
             .field("allow_insecure_tls", &self.allow_insecure_tls)
             .field("allow_drop", &self.allow_drop)
             .field("dump_schema", &self.dump_schema)
@@ -1483,6 +1488,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: true,
         since: "0.3",
+    },
+    KeyDoc {
+        key: "database.reader_url",
+        description: "URL de uma réplica de leitura, do mesmo banco que `database.url`, usada por `db.reader()` e `ctx.db().reader()` (ADR 0157). Vazia (padrão): as leituras vão para o primário. Usa o mesmo `[database.pool]` e as mesmas exigências de TLS. Sensível: defina por `RORS__DATABASE__READER_URL`.",
+        kind: "string (URL)",
+        reloadable: false,
+        sensitive: true,
+        since: "0.5",
     },
     KeyDoc {
         key: "database.allow_insecure_tls",
@@ -2923,6 +2936,19 @@ mod tests {
         assert_eq!(db.pool.max_connections, 10);
         assert_eq!(db.pool.acquire_timeout, HumanDuration::from_secs(3));
         assert!(db.dump_schema, "db/schema.rs é regenerado por padrão");
+    }
+
+    #[test]
+    fn reader_url_is_empty_by_default_and_masked_when_set() {
+        assert_eq!(DatabaseSection::default().reader_url, "");
+        let toml =
+            "[database]\nurl = \"sqlite://db/app.sqlite3\"\nreader_url = \"postgres://app:s3nh4@replica/loja\"\n";
+        let dir = project(&[("rors.toml", toml)]);
+        let cfg = loader(&dir).load().unwrap();
+        let db = &cfg.framework().database;
+        assert_eq!(db.reader_url, "postgres://app:s3nh4@replica/loja");
+        assert!(!format!("{db:?}").contains("s3nh4"), "{db:?}");
+        assert!(Config::is_sensitive("database.reader_url"));
     }
 
     #[test]

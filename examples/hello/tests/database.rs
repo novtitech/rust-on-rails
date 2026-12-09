@@ -90,6 +90,17 @@ async fn remote_postgres_outside_development_requires_verified_tls() {
     build("postgres://app:s3nh4@localhost/loja", None).expect("banco local");
     build("postgres://app:s3nh4@db.interno/loja", Some(("RORS__DATABASE__ALLOW_INSECURE_TLS", "true")))
         .expect("opt-in explícito");
+    // A réplica de leitura (ADR 0157) passa pela mesma exigência.
+    let primary = "postgres://app:s3nh4@db.interno/loja?sslmode=verify-full";
+    let err = build(primary, Some(("RORS__DATABASE__READER_URL", "postgres://app:s3nh4@replica.interno/loja")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("[RORS-DB-011]") && err.contains("replica.interno") && !err.contains("s3nh4"), "{err}");
+    build(
+        primary,
+        Some(("RORS__DATABASE__READER_URL", "postgres://app:s3nh4@replica.interno/loja?sslmode=verify-full")),
+    )
+    .expect("réplica com TLS verificado");
 }
 
 #[tokio::test]
