@@ -15,7 +15,7 @@ Uma consulta lenta quase sempre é um índice faltando. Para ver o plano, era pr
 2. **Não executa a consulta:** `EXPLAIN QUERY PLAN` no SQLite e `EXPLAIN` no PostgreSQL. Sem `ANALYZE`, chamar `explain` não custa o tempo da consulta nem pode ter efeito colateral, e pode rodar em produção.
 3. **O texto é do banco,** sem tradução nem estrutura. Ele muda entre versões dos bancos, então a documentação diz para ler em desenvolvimento, não para comparar em teste.
 4. **Fora deste incremento:**
-   - `ANALYZE`, que executa a consulta;
+   - `ANALYZE`, que executa a consulta (chegou depois como `explain_analyze`, [ADR 0161](0161-explain-analyze.md));
    - o plano no painel `/_rors`;
    - `explain` em projeções (`select`) e agrupamentos.
 

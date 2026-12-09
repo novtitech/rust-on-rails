@@ -283,7 +283,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Lotes | `.batches(tamanho)` → `Batches<T>`; `while let Some(lote) = lotes.next(&db).await? { … }` percorre na ordem do `id`, sem `OFFSET`, até `tamanho` linhas por consulta (entre 1 e 1000); ordem e limite da consulta não contam ([ADR 0087](decisoes/0087-lotes.md)) |
 | Busca única | `Record::find_by(expr, &db)` → o Record ou `404` (`RORS-DB-012`); `query().filter(..).first(..)` para `Option` |
 | Trava | `.for_update()` trava as linhas lidas até o fim da transação; `.skip_locked()` pula as que outra transação travou. Só com `&mut tx` (no pool, `RORS-DB-032`); `FOR UPDATE [SKIP LOCKED]` no PostgreSQL; o SQLite serializa as escritas no banco inteiro e omite a cláusula ([ADR 0097](decisoes/0097-for-update.md)) |
-| Plano | `.explain(&db)` → `String`: o plano que o banco escolheria para o `all`, sem executar (`EXPLAIN QUERY PLAN` no SQLite, `EXPLAIN` no PostgreSQL); o texto é do banco, para ler em desenvolvimento ([ADR 0096](decisoes/0096-explain.md)) |
+| Plano | `.explain(&db)` → `String`: o plano que o banco escolheria para o `all`, sem executar (`EXPLAIN QUERY PLAN` no SQLite, `EXPLAIN` no PostgreSQL); o texto é do banco, para ler em desenvolvimento ([ADR 0096](decisoes/0096-explain.md)). `.explain_analyze(&db)` **executa** a consulta e mostra o que aconteceu: `EXPLAIN ANALYZE` no PostgreSQL, com tempo e linhas reais de cada passo; no SQLite, o plano seguido de `execução: <n> linhas em <t> ms` ([ADR 0161](decisoes/0161-explain-analyze.md)) |
 
 - **Tipos verificados na compilação:** o operando tem o tipo da coluna (`&str` vale em colunas de texto; referências, como `eq_any(&ids)`, também). Numa coluna `Option<T>`, `eq` recebe `T`, e `= NULL` não compila. Uma condição de `Product` não entra numa consulta de `Category`.
 - **`QueryOf<R>`:** é o tipo da consulta (no prelude). Um escopo é uma função `fn publicados() -> QueryOf<Self>`. O nome evita conflito com o extrator `Query`.
@@ -361,7 +361,7 @@ let rows = Post::query()
 - O lado de cada item sai do tipo do Record dele. Num join da tabela com ela mesma (`nodes::parent`), o compilador não tem como saber, e o lado vem explícito: `.filter::<OnJoined>(..)`, `.order::<OnBase>(..)` e `.select::<(OnBase, OnJoined), _>(..)`.
 - A projeção aceita colunas, em tuplas de até 4. Agregações e `group_by` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
 
-Ainda não disponível: `stream` e o `explain` com `ANALYZE` e no painel `/_rors`.
+Ainda não disponível: `stream` e o plano no painel `/_rors`.
 
 ### Design completo (planejado)
 
@@ -447,7 +447,7 @@ let rows: Vec<CategoryStats> = sql!(
 | Insert em massa | `Product::insert_all(forms, &tx)` (existe: §4.4, [ADR 0089](decisoes/0089-insert-all.md)) | `INSERT … VALUES (…),(…)` em lotes pelo limite de parâmetros |
 | Upsert | `Product::upsert(form).on_conflict(products::slug).update(products::price).save(&db)` (existe: §4.4, [ADR 0088](decisoes/0088-upsert.md)) | `ON CONFLICT … DO UPDATE` |
 | Update em massa | `Product::query().filter(…).update_all([products::published.set(false)], &tx)` (existe: §4.4, [ADR 0085](decisoes/0085-update-all.md)) | `UPDATE … WHERE …` (validações não rodam) |
-| Explain | `.explain(&db)` (existe sem `ANALYZE`: §4.4, [ADR 0096](decisoes/0096-explain.md)); planejado: `EXPLAIN ANALYZE` mostrado no painel `/_rors` | `EXPLAIN` / `EXPLAIN QUERY PLAN` |
+| Explain | `.explain(&db)` e `.explain_analyze(&db)` (§4.4, ADRs [0096](decisoes/0096-explain.md) e [0161](decisoes/0161-explain-analyze.md)); planejado: o plano mostrado no painel `/_rors` | `EXPLAIN` / `EXPLAIN QUERY PLAN` |
 
 ## 4.7 Relacionamentos
 

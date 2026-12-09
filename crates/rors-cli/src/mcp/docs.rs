@@ -204,6 +204,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0158-changeset-aninhado",
     "decisoes/0159-lint-de-sql-com-coluna-apagada",
     "decisoes/0160-rate-limit-por-parametro",
+    "decisoes/0161-explain-analyze",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

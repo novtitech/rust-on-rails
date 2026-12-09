@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `query.explain_analyze(&db)` ([ADR 0161](docs/decisoes/0161-explain-analyze.md)): executa a consulta e devolve o plano com o que aconteceu (`EXPLAIN ANALYZE` no PostgreSQL; no SQLite, o plano seguido das linhas e do tempo medidos).
 - Chave `query:<nome>` no limite de requisições ([ADR 0160](docs/decisoes/0160-rate-limit-por-parametro.md)): cada valor de um parâmetro da query string tem a própria cota, decodificado e só como hash.
 - Aviso `sql_reads_removed_column` no `rors db lint` ([ADR 0159](docs/decisoes/0159-lint-de-sql-com-coluna-apagada.md)): consultas `sql!` que citam uma tabela ou coluna apagada pelas migrations, com o arquivo e a linha.
 - `#[changeset(nested)]` ([ADR 0158](docs/decisoes/0158-changeset-aninhado.md)): um campo com outro changeset, `Option` ou `Vec` deles, fora das colunas, preparado antes do `prepare` de fora e validado junto, com os erros em `posts.1.title`.
