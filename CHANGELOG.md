@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Chave `query:<nome>` no limite de requisições ([ADR 0160](docs/decisoes/0160-rate-limit-por-parametro.md)): cada valor de um parâmetro da query string tem a própria cota, decodificado e só como hash.
 - Aviso `sql_reads_removed_column` no `rors db lint` ([ADR 0159](docs/decisoes/0159-lint-de-sql-com-coluna-apagada.md)): consultas `sql!` que citam uma tabela ou coluna apagada pelas migrations, com o arquivo e a linha.
 - `#[changeset(nested)]` ([ADR 0158](docs/decisoes/0158-changeset-aninhado.md)): um campo com outro changeset, `Option` ou `Vec` deles, fora das colunas, preparado antes do `prepare` de fora e validado junto, com os erros em `posts.1.title`.
 - Réplica de leitura ([ADR 0157](docs/decisoes/0157-replica-de-leitura.md)): `database.reader_url` e `db.reader()` (ou `ctx.db().reader()`), que devolve o pool da réplica ou o primário sem ela; mesmas exigências de TLS, e o `ping` confere as duas.

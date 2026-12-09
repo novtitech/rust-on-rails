@@ -46,7 +46,7 @@ O MVP pede "rate limit local". Até aqui a aplicação aceitava qualquer volume,
      - casam por prefixo de path, segmento a segmento, e por método. O path precisa ser ASCII e sem `%`, porque o path da requisição chega codificado e uma regra com `é` nunca casaria;
      - `GET` cobre também `HEAD`, que o axum responde com a mesma action;
      - toda regra que casa se aplica. A checagem tem duas fases: decide com todas as tabelas travadas, em ordem fixa, e só grava se todas aceitarem. Assim uma recusa (no login, por exemplo) não consome a cota da regra global.
-   - **Chaves:** `ip`, `path` e `header:<nome>`.
+   - **Chaves:** `ip`, `path` e `header:<nome>`; depois vieram `token` ([ADR 0151](0151-rate-limit-por-token.md)) e `query:<nome>` ([ADR 0160](0160-rate-limit-por-parametro.md)).
      - Sem o cabeçalho, a parte vale `-` e a regra continua valendo: omitir o cabeçalho não escapa das outras partes da chave.
      - O valor do cabeçalho vem do cliente, que pode alternar valores. Por isso `header:` deve vir combinado com `ip`.
      - O IPv6 conta pela rede `ipv6_prefix` (padrão `/64`), e o IPv4 por endereço.
