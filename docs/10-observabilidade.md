@@ -210,7 +210,7 @@ prometheus = { enabled = true, path = "/metrics" }
   - **regras de gravação** (taxas e percentis pré-calculados);
   - **regras de alerta** derivadas dos SLOs (§10.8).
 
-> **Estado ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)):** `rors g monitoring --prometheus` cria `deploy/monitoring/prometheus/rules.yml` e, para o Prometheus Operator, `deploy/monitoring/kubernetes/service-monitor.yaml` (o token do `/metrics` vem do Secret `<app>-metrics`) e `prometheus-rule.yaml`, com as mesmas regras. As regras de gravação calculam a taxa, a fração de `5xx` e a latência p50, p95 e p99 por rota modelo. Os alertas cobrem o alvo fora do ar, mais de 5% de `5xx`, p99 acima de 1 s, falhas de jobs, fila parada, pool do banco acima de 90% e o `/metrics` sem conseguir ler as filas. Todos usam só métricas que o `/metrics` publica, e os limites são um ponto de partida. Os alertas dos SLOs (§10.8) e os dashboards do Grafana (§10.7) são planejados.
+> **Estado ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)):** `rors g monitoring --prometheus` cria `deploy/monitoring/prometheus/rules.yml` e, para o Prometheus Operator, `deploy/monitoring/kubernetes/service-monitor.yaml` (o token do `/metrics` vem do Secret `<app>-metrics`) e `prometheus-rule.yaml`, com as mesmas regras. As regras de gravação calculam a taxa, a fração de `5xx` e a latência p50, p95 e p99 por rota modelo. Os alertas cobrem o alvo fora do ar, mais de 5% de `5xx`, p99 acima de 1 s, falhas de jobs, fila parada, pool do banco acima de 90% e o `/metrics` sem conseguir ler as filas. Todos usam só métricas que o `/metrics` publica, e os limites são um ponto de partida. Os alertas dos SLOs (§10.8) são planejados.
 
 ## 10.7 Grafana
 
@@ -226,6 +226,8 @@ prometheus = { enabled = true, path = "/metrics" }
 | **Runtime** | Tokio (tarefas, latência do scheduler), memória, CPU, por instância |
 | **Segurança** | Logins falhos, rate limits acionados, negações de autorização, violações de CSP |
 | **IA** | Tokens e custo por modelo e por feature, latência de LLM, ferramentas mais chamadas, taxa de erro |
+
+> **Estado ([ADR 0218](decisoes/0218-generate-monitoring-grafana.md)):** `rors g monitoring --grafana` cria em `deploy/monitoring/grafana/dashboards/` quatro dashboards sobre as métricas que o `/metrics` publica: **Visão geral** (taxa, fração de `5xx` e latência p50/p95/p99, por rota modelo e do app), **Banco** (pool, operações e N+1), **Jobs** (profundidade, espera, falhas e duração por fila e job) e **Runtime** (processo e Tokio). Também cria `deploy/monitoring/grafana/provisioning/dashboards.yaml`, com edição pela interface desligada. A fonte de dados vem da variável `datasource`. Ainda são planejados: os painéis por fatia, SLOs e error budget, os deploys anotados, os links para traces e os dashboards de tempo real, segurança e IA, que dependem de métricas que ainda não existem. O `rors observability up` também é planejado.
 
 **Ambiente local:** `rors observability up` sobe Grafana + Prometheus + Tempo + Loki (stack LGTM) via Docker Compose com os dashboards provisionados. Isso permite ver a telemetria real no desenvolvimento, além do painel `/_rors`.
 

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate monitoring --grafana`: dashboards do Grafana como código (visão geral, banco, jobs e runtime) sobre as métricas do `/metrics`, com a fonte de dados por variável e o provisionamento por arquivo (ADR 0218).
 - `rors generate monitoring --prometheus`: regras de gravação e de alerta do Prometheus sobre as métricas do `/metrics`, com o `ServiceMonitor` (token lido de um Secret) e o `PrometheusRule` do Prometheus Operator (ADR 0217).
 - `rors generate page <fatia>/<Pagina>`: a action `GET` e as props `Contract` em `pages.rs`, o componente em `web/src/pages/` e um teste que visita a página pelo Bridge; também pela ferramenta MCP `generate` (`kind: "page"`) (ADR 0216).
 - `rors generate port <fatia> <Nome>`: a porta em `ports.rs`, o adaptador e o falso em `src/infra/<nome>/`, o registro com `.provide` e `.require` no `App::builder()` e um teste que troca o adaptador pelo falso; a fatia sobe para o nível 3. Também pela ferramenta MCP `generate` (`kind: "port"`) (ADR 0215).

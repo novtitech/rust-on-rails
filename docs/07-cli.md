@@ -45,7 +45,7 @@ rors
 │   ├── rbac                           papéis, permissões e enum Permission
 │   ├── data_migration <Nome>          backfill em lotes, retomável
 │   ├── decision   "<título>"          ADR em docs/decisions/ com o número seguinte (ADR 0214)
-│   ├── monitoring [--grafana --prometheus]  dashboards, alertas, ServiceMonitor (hoje: --prometheus, ADR 0217)
+│   ├── monitoring [--grafana --prometheus]  dashboards, alertas, ServiceMonitor (ADRs 0217 e 0218)
 │   ├── otel-collector                 configuração do Collector
 │   ├── ci         github|gitlab|azure-devops
 │   └── sdk        --lang <linguagem>  cliente a partir do OpenAPI
@@ -993,14 +993,18 @@ $ docker compose -f deploy/docker-compose.yml config
 error while interpolating services.postgres.environment.POSTGRES_USER: required variable PGUSER is missing a value: defina PGUSER no shell
 ```
 
-### `rors generate monitoring --prometheus`
+### `rors generate monitoring`
 
-Cria as regras do Prometheus e os objetos do Prometheus Operator sobre as métricas do `/metrics` ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)). Um arquivo que já existe impede a gravação de todos. `--dry-run` e `--json` funcionam como nos demais geradores.
+Com `--prometheus`, cria as regras do Prometheus e os objetos do Prometheus Operator sobre as métricas do `/metrics` ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)). Um arquivo que já existe impede a gravação de todos. `--dry-run` e `--json` funcionam como nos demais geradores.
 - **`deploy/monitoring/prometheus/rules.yml`:** regras de gravação (taxa, fração de `5xx` e p50, p95 e p99 por rota modelo) e os alertas `RorsTargetDown`, `RorsHighErrorRate`, `RorsHighLatency`, `RorsJobsFailing`, `RorsJobsQueueStuck`, `RorsDbPoolSaturated` e `RorsMetricsCollectorFailing`, com limites de partida.
 - **`deploy/monitoring/kubernetes/service-monitor.yaml`:** coleta o `/metrics` da porta `http` do Service `app.kubernetes.io/name: <app>`, com o token lido do Secret `<app>-metrics`, nunca escrito no arquivo.
 - **`deploy/monitoring/kubernetes/prometheus-rule.yaml`:** as mesmas regras, para o Prometheus Operator.
 
-Sem `--prometheus`, o comando pede a escolha; os dashboards do Grafana (`--grafana`) são planejados.
+Com `--grafana` ([ADR 0218](decisoes/0218-generate-monitoring-grafana.md)), o comando cria os dashboards do Grafana como código:
+- **`deploy/monitoring/grafana/dashboards/`:** `overview.json` (taxa, `5xx` e latência por rota), `database.json` (pool, operações e N+1), `jobs.json` (filas, falhas e duração) e `runtime.json` (processo e Tokio). Cada painel usa a fonte de dados da variável `datasource`, e o `uid` é `<app>-<dashboard>`.
+- **`deploy/monitoring/grafana/provisioning/dashboards.yaml`:** o provisionamento por arquivo, com edição pela interface desligada: o JSON do repositório é a fonte da verdade.
+
+As duas opções podem vir juntas. Sem nenhuma, o comando pede a escolha.
 
 ```text
 $ rors generate monitoring --prometheus
