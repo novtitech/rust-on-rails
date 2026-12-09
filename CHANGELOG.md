@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy onprem`: `[onprem] target` faz o build do deploy para outra plataforma, o `--skip-build` recusa um pacote de outra plataforma e o `preflight` confere o `uname -m` de cada servidor contra a arquitetura do pacote antes do envio ([ADR 0239](docs/decisoes/0239-plataforma-no-deploy-onprem.md)).
 - `rors build --target <plataforma>` (ex.: `x86_64-unknown-linux-musl`): compila para outra plataforma, com o SBOM e o CBOM dela e `target` no `build-manifest.json`; recusado com `--docker` ([ADR 0238](docs/decisoes/0238-rors-build-target.md)).
 - `rors deploy k8s --rollouts --prometheus <url>`: o web vira um `Rollout` do Argo Rollouts em canary (20%, 50%, 100%), com um `AnalysisTemplate` por SLO de `config/slo.toml` que aborta a troca quando a fração de erros em 5 min passa do limite do alerta de burn rate rápido; sem a série no Prometheus, o canary não é aprovado ([ADR 0237](docs/decisoes/0237-canary-com-argo-rollouts.md)).
 - `rors deploy k8s --rps <alvo> --prometheus <url>`: o web escala por CPU e por requisições por segundo com um `ScaledObject` do KEDA (scaler Prometheus sobre `http_server_request_duration_seconds_count` do app), no lugar do HPA ([ADR 0236](docs/decisoes/0236-escala-do-web-por-rps.md)).

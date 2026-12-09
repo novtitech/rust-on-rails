@@ -22,9 +22,9 @@ O SBOM e o CBOM (ADRs 0234 e 0235) dependem da plataforma, porque as dependênci
    - `--target` com `--docker` é recusado. O `Dockerfile` gerado compila dentro da imagem, para a plataforma dela, e ignoraria o `--target`.
 5. **Sem instalar nada.** O comando não roda o `rustup target add` nem escolhe o linker. Se o `cargo` falha com `--target`, a mensagem lembra as duas coisas.
 6. **Fora deste incremento:**
-   - o `rors deploy onprem` com `--target` (ele constrói para a plataforma local);
+   - o `rors deploy onprem` com `--target` (ele constrói para a plataforma local), que chegou no [ADR 0239](0239-plataforma-no-deploy-onprem.md);
    - imagens multi-arch e musl no `Dockerfile`;
-   - conferir se a plataforma do pacote é a do servidor.
+   - conferir se a plataforma do pacote é a do servidor (também no ADR 0239).
 
 ## Alternativas consideradas
 

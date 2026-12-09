@@ -1126,7 +1126,10 @@ hosts = ["deploy@app1.exemplo.com", "deploy@app2.exemplo.com"]
 # ready_timeout = "60s"
 # ssh_config = "deploy/ssh_config"   # ssh -F, útil no CI
 # smoke = ["GET /up", "GET /products"]   # testes de fumaça depois do /ready (ADR 0230)
+# target = "aarch64-unknown-linux-gnu"   # plataforma do binário: rors build --target (ADR 0239)
 ```
+
+Com `target`, o build do deploy é para essa plataforma, e o `--skip-build` só aceita um pacote dela. O `preflight` de cada host confere o `uname -m` contra a arquitetura do pacote (a de `target` ou a da máquina que fez o build) e para antes do envio se o servidor não roda o binário ([ADR 0239](decisoes/0239-plataforma-no-deploy-onprem.md)).
 
 O comando roda o `rors build` (`--skip-build` usa o último pacote, `--skip-verify` pula o `verify`). Depois, um host por vez: `preflight`, `upload` (`tar` sobre `ssh`), `verify` (SHA-256 de cada arquivo contra o `build-manifest.json`), `migrate` (só no primeiro), `switch` (troca atômica do link `current`), `restart`, `ready`, `smoke` (só com `smoke`), `mark` e `prune`. Se a release nova não responde no `/ready` ou falha num teste de fumaça, o host volta para a anterior, e o deploy para antes do host seguinte. Os testes de fumaça são só `GET`, na porta da release nova, e não rodam na volta nem no `--rollback` ([ADR 0230](decisoes/0230-testes-de-fumaca-no-deploy.md)).
 
