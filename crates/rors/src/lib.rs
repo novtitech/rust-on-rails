@@ -24,7 +24,7 @@ pub use rors_web::{
     Accepted, ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, ClientIp, Cookie,
     Cookies, Created, CspNonce, CsrfField, Download, ETag, FieldErrors, Fields, HttpMethod, IdempotencyKey, IfMatch,
     Json, MAX_BEARER_TOKEN_BYTES, NoContent, Page, PageLinks, Path, Query, RequestId, Result, RouteInfo, RouteTable,
-    SeedError, Session, Sparse, TypeScriptFile, Validation, run, testing,
+    SeedError, Session, Sorting, Sparse, TypeScriptFile, Validation, run, testing,
 };
 
 /// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];
@@ -383,7 +383,7 @@ pub mod prelude {
     pub use crate::{
         Accepted, App, AppError, BearerToken, Body, ClientIp, Contract, Cookie, Cookies, Created, Ctx, Download, ETag,
         Fields, IdempotencyKey, IfMatch, Json, NoContent, Page, PageLinks, Path, Query, RequestId, Result, Session,
-        Sparse, Validation, action, authorize,
+        Sorting, Sparse, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{

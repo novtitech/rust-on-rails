@@ -10,6 +10,7 @@ pub mod error_class;
 pub mod errors;
 pub mod job_metrics;
 pub mod query_log;
+mod sort;
 
 pub use admin::{
     CapturedMail, DatabaseAdmin, FailedJob, I18nTypeScript, JobSchedule, JobsAdmin, JobsRun, LintSeverity, MailOutbox,
@@ -22,6 +23,7 @@ pub use config::{
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;
 pub use error_class::{ErrorClass, ErrorKind, FieldErrors};
+pub use sort::Sort;
 
 /// Versão dos padrões do framework definidos por esta versão do crate.
 pub const DEFAULTS_VERSION: &str = "0.3";

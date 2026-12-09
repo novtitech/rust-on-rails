@@ -259,3 +259,27 @@ async fn fields_keeps_only_the_requested_fields_of_each_item() {
     let full: Value = app.get("/categories").await.json();
     assert!(full["items"][0]["id"].is_i64(), "{full}");
 }
+
+#[tokio::test]
+async fn sort_orders_by_the_allowed_fields_only() {
+    let app = app().await;
+    for name in ["Bolsas", "Anéis", "Cintos"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+    let names = |page: &Value| -> Vec<String> {
+        page["items"].as_array().expect("items").iter().filter_map(|c| c["name"].as_str().map(str::to_owned)).collect()
+    };
+    let default: Value = app.get("/categories").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&default), ["Anéis", "Bolsas", "Cintos"], "padrão: pelo nome");
+    let desc: Value = app.get("/categories?sort=-name").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&desc), ["Cintos", "Bolsas", "Anéis"]);
+    let by_slug: Value = app.get("/categories?sort=-slug,name&fields=name").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&by_slug), ["Cintos", "Bolsas", "Anéis"], "com `fields` junto");
+
+    // Fora da lista da action: 400, com os campos aceitos.
+    let res = app.get("/categories?sort=description").await.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"));
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("`description`") && detail.contains("`created_at`"), "{detail}");
+    app.get("/categories?sort=name,name").await.assert_status(StatusCode::BAD_REQUEST);
+}

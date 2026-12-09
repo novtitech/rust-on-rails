@@ -13,6 +13,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
     let mut bearer = false;
     let mut cookies = false;
     let mut fields = false;
+    let mut sort = false;
     let mut idempotency_key = quote! { ::core::option::Option::None };
     for input in &func.sig.inputs {
         let FnArg::Typed(arg) = input else { continue };
@@ -25,6 +26,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("BearerToken", _))) => bearer = true,
             Some(("Session" | "CsrfField", _)) => cookies = true,
             Some(("Fields", _)) => fields = true,
+            Some(("Sorting", _)) => sort = true,
             Some(("IdempotencyKey", _)) => {
                 idempotency_key = quote! {
                     ::core::option::Option::Some(::rors::__private::contract::openapi::Requirement::Required)
@@ -61,6 +63,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             bearer: #bearer,
             cookies: #cookies,
             fields: #fields,
+            sort: #sort,
             idempotency_key: #idempotency_key,
         }
     }
@@ -110,6 +113,7 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         "Sparse",
         "Fields",
         "IdempotencyKey",
+        "Sorting",
         "Created",
         "Accepted",
         "NoContent",
@@ -187,6 +191,9 @@ mod tests {
         let out = shape_of("async fn f(fields: Fields) -> Result<rors::Sparse<Paginated<Item>>> {}");
         assert!(out.contains("Probe :: < Paginated < Item > >"), "{out}");
         assert!(out.contains("fields : true"), "{out}");
+        assert!(out.contains("sort : false"), "{out}");
+        let sorted = shape_of("async fn f(sorting: rors::Sorting) -> Json<Vec<Item>> {}");
+        assert!(sorted.contains("sort : true"), "{sorted}");
         assert!(out.contains("status : \"200\""), "{out}");
     }
 

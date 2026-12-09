@@ -196,6 +196,15 @@ impl<R: Record, T: FieldType> TypedColumn<R, T> {
     pub fn desc(self) -> Order<R> {
         Order::new(self.name, Direction::Desc)
     }
+
+    /// Ordem na direção `sort`: [`Self::asc`] ou [`Self::desc`]. Serve à ordenação pedida pelo
+    /// cliente (`?sort=-created_at`, ADR 0179), cuja direção só se sabe na requisição.
+    pub fn by(self, sort: Sort) -> Order<R> {
+        match sort {
+            Sort::Asc => self.asc(),
+            Sort::Desc => self.desc(),
+        }
+    }
 }
 
 impl<R: Record, T: FieldType> TypedColumn<R, Option<T>> {
@@ -1964,14 +1973,9 @@ fn parse_keyed_cursor<T: CursorKey>(cursor: &str) -> Option<(T, i64)> {
     Some((T::from_cursor(value)?, parse_cursor(id)?))
 }
 
-/// Direção do [`QueryOf::cursor_page_by`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Sort {
-    /// Do menor para o maior (`ASC`).
-    Asc,
-    /// Do maior para o menor (`DESC`), como "os mais recentes primeiro".
-    Desc,
-}
+/// Direção do [`QueryOf::cursor_page_by`] e de [`TypedColumn::by`]; mora no `rors-core` para
+/// que o extrator `Sorting` do `rors-web` a entregue (ADR 0179).
+pub use rors_core::Sort;
 
 /// Tipo de coluna que pode ordenar um [`QueryOf::cursor_page_by`]: `String`, `i16`, `i32`,
 /// `i64`, [`Timestamp`](crate::record::Timestamp), [`Date`](crate::record::Date) e

@@ -55,14 +55,26 @@ fn page_size(ctx: &Ctx) -> u32 {
 }
 
 /// Categorias paginadas, cada uma com a mãe: duas consultas e a contagem, qualquer que seja
-/// o tamanho da página. `?fields=id,name` devolve só esses campos de cada categoria (ADR 0168).
+/// o tamanho da página. `?fields=id,name` devolve só esses campos de cada categoria (ADR 0168),
+/// e `?sort=-created_at,name` ordena por esses campos (ADR 0179; padrão: `name`).
 #[action(GET "/categories", name = "categories.index")]
 pub async fn list_categories(
     ctx: Ctx,
     Query(params): Query<ListParams>,
     fields: Fields,
+    sorting: Sorting,
 ) -> Result<Sparse<Paginated<CategoryWithParent>>> {
-    let mut query = Category::query().order(categories::name.asc());
+    let mut query = Category::query();
+    for (field, sort) in sorting.check(&["name", "slug", "created_at"])? {
+        query = query.order(match field {
+            "name" => categories::name.by(sort),
+            "slug" => categories::slug.by(sort),
+            _ => categories::created_at.by(sort),
+        });
+    }
+    if sorting.is_empty() {
+        query = query.order(categories::name.asc());
+    }
     if let Some(term) = params.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Validation::new()
             .check("q", term.chars().count() <= MAX_SEARCH, &format!("deve ter no máximo {MAX_SEARCH} caracteres"))

@@ -35,6 +35,8 @@ pub struct Shape {
     pub cookies: bool,
     /// Se a action recebe `Fields` (ADR 0168): o parâmetro `fields` na query.
     pub fields: bool,
+    /// Se a action recebe `Sorting` (ADR 0179): o parâmetro `sort` na query.
+    pub sort: bool,
     /// Se a action recebe `IdempotencyKey` (obrigatório) ou `Option<IdempotencyKey>` (ADR 0175):
     /// o cabeçalho `Idempotency-Key`.
     pub idempotency_key: Option<Requirement>,
@@ -61,6 +63,7 @@ impl Shape {
         bearer: false,
         cookies: false,
         fields: false,
+        sort: false,
         idempotency_key: None,
     };
 }
@@ -260,6 +263,22 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
             "description": "Só estes campos na resposta, separados por vírgula (`?fields=id,name`); um campo que a resposta não tem é `400`."
         }));
     }
+    if shape.sort && !params.iter().any(|p| p["in"] == "query" && p["name"] == "sort") {
+        params.push(json!({
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "style": "form",
+            "explode": false,
+            "schema": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^-?[A-Za-z0-9_]+$" },
+                "minItems": 1,
+                "maxItems": 8
+            },
+            "description": "Ordenação, separada por vírgula, com `-` na frente para decrescente (`?sort=-created_at,name`); um campo que a action não aceita é `400`."
+        }));
+    }
     if let Some(requirement) = shape.idempotency_key {
         let required = requirement == Requirement::Required;
         let description = if required {
@@ -423,6 +442,7 @@ mod tests {
             bearer: true,
             cookies: false,
             fields: true,
+            sort: true,
             idempotency_key: Some(Requirement::Required),
         };
         let doc = doc(&[Operation {
@@ -448,8 +468,10 @@ mod tests {
         assert_eq!(op["parameters"][2]["required"], true);
         assert_eq!(op["parameters"][3]["name"], "fields", "a action recebe `Fields`");
         assert_eq!(op["parameters"][3]["explode"], false);
-        assert_eq!(op["parameters"][4]["name"], "Idempotency-Key", "a action recebe `IdempotencyKey`");
-        assert_eq!((&op["parameters"][4]["in"], &op["parameters"][4]["required"]), (&json!("header"), &json!(true)));
+        assert_eq!(op["parameters"][4]["name"], "sort", "a action recebe `Sorting`");
+        assert_eq!(op["parameters"][4]["schema"]["maxItems"], 8);
+        assert_eq!(op["parameters"][5]["name"], "Idempotency-Key", "a action recebe `IdempotencyKey`");
+        assert_eq!((&op["parameters"][5]["in"], &op["parameters"][5]["required"]), (&json!("header"), &json!(true)));
         assert_eq!(op["requestBody"]["content"]["application/json"]["schema"]["$ref"], "#/components/schemas/Product");
         assert_eq!(
             op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
