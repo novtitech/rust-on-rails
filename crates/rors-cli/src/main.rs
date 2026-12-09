@@ -593,12 +593,12 @@ enum DeployCmd {
 
 #[derive(Debug, Subcommand)]
 enum SecurityCmd {
-    /// check security, crypto e authz, cargo deny, cargo audit e npm audit numa varredura só
+    /// check security, crypto e authz, cargo deny, cargo audit e npm (ou pnpm) audit numa varredura só
     Scan {
         /// Relatório estruturado para agentes e CI
         #[arg(long)]
         json: bool,
-        /// Sem rede: banco local do RustSec e sem npm audit
+        /// Sem rede: banco local do RustSec e sem npm (ou pnpm) audit
         #[arg(long)]
         offline: bool,
         /// Pula o check authz, que compila o app

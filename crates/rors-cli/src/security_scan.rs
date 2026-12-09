@@ -5,11 +5,12 @@
 //! - `cargo deny`: vulnerabilidades do RustSec, crates banidas e fontes; com o `deny.toml` do
 //!   projeto, também as licenças;
 //! - `cargo audit`: o RustSec de novo, opcional (o `cargo deny` já o cobre);
-//! - `npm audit`: as dependências de `web/`, quando há `web/package.json`.
+//! - `npm audit` ou `pnpm audit`: as dependências de `web/`, quando há `web/package.json`; o
+//!   `pnpm` quando `web/` tem só o `pnpm-lock.yaml` (ADR 0241).
 //!
 //! Uma ferramenta obrigatória ausente é aviso localmente e falha no CI (`CI` definida): sem ela,
 //! a varredura não viu a cadeia de suprimentos. Com `--offline`, o `cargo deny` usa o banco
-//! local do RustSec e o `npm audit`, que exige rede, fica de fora, com o motivo.
+//! local do RustSec e a auditoria de `web/`, que exige rede, fica de fora, com o motivo.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -23,7 +24,7 @@ use crate::verify::{Outcome, Ran, Step, in_ci, print_step, rounded, run_step, ta
 /// Opções da varredura.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Options {
-    /// Sem rede: banco local do RustSec e sem `npm audit`.
+    /// Sem rede: banco local do RustSec e sem a auditoria de `web/`.
     pub(crate) offline: bool,
     /// Pula o `check authz`, que compila o app.
     pub(crate) no_authz: bool,
@@ -49,6 +50,54 @@ struct Report {
     /// `passed`, `warning` ou `failed`.
     status: &'static str,
     steps: Vec<Step>,
+}
+
+/// O gerenciador de pacotes de `web/`, pelo lockfile: o `pnpm` só com o `pnpm-lock.yaml` e
+/// sem o `package-lock.json`; nos demais casos, o `npm`, como antes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebManager {
+    Npm,
+    Pnpm,
+}
+
+impl WebManager {
+    /// `None` sem `web/package.json`.
+    fn of(root: &Path) -> Option<Self> {
+        let web = root.join("web");
+        if !web.join("package.json").is_file() {
+            return None;
+        }
+        let pnpm = web.join("pnpm-lock.yaml").is_file() && !web.join("package-lock.json").exists();
+        Some(if pnpm { Self::Pnpm } else { Self::Npm })
+    }
+
+    fn step(self) -> &'static str {
+        match self {
+            Self::Npm => "npm-audit",
+            Self::Pnpm => "pnpm-audit",
+        }
+    }
+
+    fn tool(self) -> Tool {
+        match self {
+            Self::Npm => Tool {
+                name: self.step(),
+                program: "npm",
+                args: vec!["audit", "--audit-level=high"],
+                dir: "web",
+                install: "instale o Node.js com o npm",
+                required: true,
+            },
+            Self::Pnpm => Tool {
+                name: self.step(),
+                program: "pnpm",
+                args: vec!["audit", "--audit-level", "high"],
+                dir: "web",
+                install: "instale o pnpm (`corepack enable pnpm`)",
+                required: true,
+            },
+        }
+    }
 }
 
 /// As ferramentas externas para este projeto.
@@ -84,15 +133,8 @@ fn tools(root: &Path, opts: Options) -> Vec<Tool> {
             required: false,
         },
     ];
-    if root.join("web/package.json").is_file() && !opts.offline {
-        out.push(Tool {
-            name: "npm-audit",
-            program: "npm",
-            args: vec!["audit", "--audit-level=high"],
-            dir: "web",
-            install: "instale o Node.js com o npm",
-            required: true,
-        });
+    if let Some(web) = WebManager::of(root).filter(|_| !opts.offline) {
+        out.push(web.tool());
     }
     out
 }
@@ -138,8 +180,9 @@ fn skipped(root: &Path, opts: Options) -> Vec<Step> {
     if opts.no_authz {
         out.push(step("authz", "pulada com --no-authz"));
     }
-    if opts.offline && root.join("web/package.json").is_file() {
-        out.push(step("npm-audit", "--offline: o `npm audit` precisa de rede"));
+    if let Some(web) = WebManager::of(root).filter(|_| opts.offline) {
+        let reason = format!("--offline: o `{} audit` precisa de rede", web.tool().program);
+        out.push(step(web.step(), &reason));
     }
     out
 }
@@ -273,5 +316,30 @@ mod tests {
         std::fs::create_dir(dir.path().join("web")).unwrap();
         std::fs::write(dir.path().join("web/package.json"), "{}").unwrap();
         assert_eq!(names(Options { offline: true, no_authz: false }), [("npm-audit", "skipped")]);
+        std::fs::write(dir.path().join("web/pnpm-lock.yaml"), "").unwrap();
+        let steps = skipped(dir.path(), Options { offline: true, no_authz: false });
+        assert_eq!(steps[0].name, "pnpm-audit");
+        assert!(steps[0].reason.as_deref().unwrap().contains("`pnpm audit` precisa de rede"));
+    }
+
+    #[test]
+    fn the_web_audit_follows_the_lockfile() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(WebManager::of(dir.path()), None, "sem web/");
+        let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap();
+        std::fs::write(web.join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(WebManager::of(dir.path()), None, "sem package.json, nada");
+        std::fs::write(web.join("package.json"), "{}").unwrap();
+        let pnpm = tools(dir.path(), Options::default()).pop().unwrap();
+        assert_eq!((pnpm.name, pnpm.program, pnpm.dir), ("pnpm-audit", "pnpm", "web"));
+        assert_eq!(pnpm.args, ["audit", "--audit-level", "high"]);
+        assert!(pnpm.required, "obrigatória, como o npm audit");
+        assert!(pnpm.install.contains("corepack enable pnpm"));
+        std::fs::write(web.join("package-lock.json"), "{}").unwrap();
+        assert_eq!(WebManager::of(dir.path()), Some(WebManager::Npm), "os dois lockfiles: o npm, como antes");
+        let (status, reason, _) = classify(&WebManager::Pnpm.tool(), Ran::NotStarted("No such file".into()), false);
+        assert_eq!(status, "warning");
+        assert!(reason.unwrap().contains("`pnpm audit` não encontrado"));
     }
 }
