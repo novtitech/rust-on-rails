@@ -237,6 +237,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0191-redacted-debug",
     "decisoes/0192-etapa-security-no-verify",
     "decisoes/0193-ordenacao-e-paginacao-na-query-tipada",
+    "decisoes/0194-filtros-na-query-tipada",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

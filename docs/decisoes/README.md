@@ -196,4 +196,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0191](0191-redacted-debug.md) | `#[derive(RedactedDebug)]` e `#[sensitive]` | Proposta |
 | [0192](0192-etapa-security-no-verify.md) | Etapa `security` no `rors verify` | Proposta |
 | [0193](0193-ordenacao-e-paginacao-na-query-tipada.md) | Ordenação na query tipada e cursor preso à ordem | Proposta |
+| [0194](0194-filtros-na-query-tipada.md) | Filtros declarados na query tipada | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

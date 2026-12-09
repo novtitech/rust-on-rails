@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `rors generate api` gera os filtros no `ListParams`, cada um com o nome da query no `#[serde(rename = "filter[..]")]`: igualdade nos textos e `gte`/`lte` nos inteiros e datas, aplicados pela função `filtered`. Um filtro não declarado continua `400`, e o OpenAPI lista cada um ([ADR 0194](docs/decisoes/0194-filtros-na-query-tipada.md)).
 - `Sorting` também é campo de uma struct de query (`pub sort: Option<Sorting>`), que mantém o `deny_unknown_fields`, e `Sorting::single(&campos)` devolve o único critério pedido para a paginação por cursor. O `rors generate api` gera o `sort` no `ListParams`, a lista `SORTABLE` e o `page_of`, que pagina por cursor na ordem pedida, com `?limit=` até 100 ([ADR 0193](docs/decisoes/0193-ordenacao-e-paginacao-na-query-tipada.md)).
 - Etapa `security` no `rors verify` (e, portanto, no `rors build`): roda o `rors check security` sem compilar e falha, também fora do CI, com a configuração que o boot recusaria num ambiente estrito ou um `[[security.csrf.skip]]` sem motivo; desligável em `[verify] skip` (ADR 0192).
 - `#[derive(RedactedDebug)]`: o `Debug` mostra `[FILTERED]` no lugar dos campos com `#[sensitive]` ou com nome de segredo (`password`, `token`, `secret`, `authorization`, `api_key`, `cpf`, `card_number`); `#[sensitive(false)]` mostra o campo ([ADR 0191](docs/decisoes/0191-redacted-debug.md)).
