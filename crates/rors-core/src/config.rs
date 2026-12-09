@@ -1272,7 +1272,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "server.tls.cert",
-        description: "Cadeia de certificados do HTTPS embutido, em PEM (o certificado do servidor primeiro), relativa à raiz do projeto ou absoluta. Com `server.tls.key`, o servidor passa a aceitar só HTTPS; vazia (padrão), serve HTTP, para ficar atrás de um proxy com TLS. Exige a feature `tls` do `rors` (`RORS-TLS-002`).",
+        description: "Cadeia de certificados do HTTPS embutido, em PEM (o certificado do servidor primeiro), relativa à raiz do projeto ou absoluta. Com `server.tls.key`, o servidor passa a aceitar só HTTPS; vazia (padrão), serve HTTP, para ficar atrás de um proxy com TLS. Exige a feature `tls` do `rors` (`RORS-TLS-002`). Em Unix, o `SIGHUP` relê o certificado e a chave dos mesmos caminhos sem reiniciar (ADR 0244); trocar o caminho exige reiniciar.",
         kind: "string (caminho)",
         reloadable: false,
         sensitive: false,

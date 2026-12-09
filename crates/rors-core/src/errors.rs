@@ -309,6 +309,8 @@ catalog! {
         "Ative a feature: `rors = { version = \"…\", features = [\"tls\"] }` no `Cargo.toml`, ou remova `server.tls.cert` e `server.tls.key` para servir HTTP atrás de um proxy com TLS.";
     "RORS-TLS-003", "docs/09-seguranca.md", "Aviso no boot: a chave privada de `server.tls.key` pode ser lida por outros usuários da máquina (Unix).",
         "Restrinja ao usuário do processo: `chmod 600 <arquivo>` (num Secret do Kubernetes, `defaultMode: 0400`).";
+    "RORS-TLS-004", "docs/09-seguranca.md", "Log: a recarga do certificado do HTTPS embutido (`SIGHUP`) foi recusada; o certificado em uso continua.",
+        "Confira os arquivos de `server.tls.cert` e `server.tls.key` (cadeia PEM não vazia, chave do mesmo certificado) e envie o `SIGHUP` de novo (`systemctl kill --signal=HUP <unidade>`).";
     "RORS-VAL-001", "docs/04-camada-de-dados.md", "Dados inválidos (`422`), com erros por campo.",
         "Corrija os campos listados em `errors` do problem+json.";
     "RORS-VIEW-001", "docs/05-frontend.md", "Seção `[frontend]` inválida; a aplicação não sobe.",

@@ -58,14 +58,17 @@ mod imp {
     use std::fmt;
     use std::net::{IpAddr, Ipv6Addr, SocketAddr};
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, PoisonError, RwLock};
     use std::time::Duration;
 
     use rors_core::config::TlsSection;
     use rustls::ServerConfig;
+    use rustls::crypto::CryptoProvider;
     use rustls::crypto::aws_lc_rs::{self, kx_group};
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use rustls::server::{ClientHello, ResolvesServerCert};
+    use rustls::sign::CertifiedKey;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{Semaphore, mpsc};
     use tokio_rustls::TlsAcceptor;
@@ -79,6 +82,43 @@ mod imp {
         pub(crate) key_exchange: &'static str,
         pub(crate) max_handshakes: u32,
         pub(crate) max_handshakes_per_ip: u32,
+        reloader: CertReloader,
+    }
+
+    /// O certificado em uso, trocado inteiro na recarga (ADR 0244): as conexões abertas seguem
+    /// com o do handshake, e as novas recebem o recarregado.
+    #[derive(Debug)]
+    struct Reloadable {
+        current: RwLock<Arc<CertifiedKey>>,
+    }
+
+    impl ResolvesServerCert for Reloadable {
+        fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner)))
+        }
+    }
+
+    /// Relê o certificado e a chave dos mesmos arquivos do boot.
+    #[derive(Clone)]
+    struct CertReloader {
+        resolver: Arc<Reloadable>,
+        provider: Arc<CryptoProvider>,
+        cert_path: PathBuf,
+        key_path: PathBuf,
+        /// Os valores de `server.tls.cert` e `server.tls.key`, para as mensagens.
+        cert: String,
+        key: String,
+    }
+
+    impl CertReloader {
+        /// Relê `server.tls.cert` e `server.tls.key` e troca o certificado das conexões novas.
+        /// Com erro (`RORS-TLS-004`), nada muda: o certificado em uso continua.
+        fn reload(&self) -> Result<(), String> {
+            let fresh = certified_key(&self.cert_path, &self.key_path, &self.cert, &self.key, &self.provider)
+                .map_err(|e| format!("[RORS-TLS-004] recarga recusada, o certificado em uso continua: {e}"))?;
+            *self.resolver.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(fresh);
+            Ok(())
+        }
     }
 
     impl fmt::Debug for Tls {
@@ -95,21 +135,38 @@ mod imp {
         if path.is_absolute() { path.to_path_buf() } else { root.join(path) }
     }
 
+    /// O par certificado e chave dos arquivos, conferido: a cadeia PEM não vazia, a chave
+    /// suportada e do certificado. A mensagem de erro não tem o conteúdo dos arquivos.
+    fn certified_key(
+        cert_path: &Path,
+        key_path: &Path,
+        cert: &str,
+        key: &str,
+        provider: &CryptoProvider,
+    ) -> Result<CertifiedKey, String> {
+        // Os caminhos vêm da configuração, não de requisições; aparecem na mensagem para o
+        // operador saber qual arquivo corrigir.
+        let chain = CertificateDer::pem_file_iter(cert_path)
+            .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
+            .map_err(|_| format!("não foi possível ler a cadeia PEM de `server.tls.cert` ({cert})"))?;
+        if chain.is_empty() {
+            return Err(format!("`server.tls.cert` ({cert}) não tem nenhum certificado PEM"));
+        }
+        warn_if_key_is_readable_by_others(key_path, key);
+        let private = PrivateKeyDer::from_pem_file(key_path)
+            .map_err(|_| format!("não foi possível ler a chave PEM de `server.tls.key` ({key})"))?;
+        let mismatch =
+            || "a chave de `server.tls.key` não é válida ou não é a do certificado de `server.tls.cert`".to_owned();
+        let signing = provider.key_provider.load_private_key(private).map_err(|_| mismatch())?;
+        let certified = CertifiedKey::new(chain, signing);
+        certified.keys_match().map_err(|_| mismatch())?;
+        Ok(certified)
+    }
+
     pub(crate) fn load(cfg: &TlsSection, root: &Path) -> Result<Tls, String> {
         let invalid = |what: &str| format!("[RORS-TLS-001] {what}");
         let cert_path = resolve(root, &cfg.cert);
         let key_path = resolve(root, &cfg.key);
-        // Os caminhos vêm da configuração, não de requisições; aparecem na mensagem para o
-        // operador saber qual arquivo corrigir.
-        let certs = CertificateDer::pem_file_iter(&cert_path)
-            .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
-            .map_err(|_| invalid(&format!("não foi possível ler a cadeia PEM de `server.tls.cert` ({})", cfg.cert)))?;
-        if certs.is_empty() {
-            return Err(invalid(&format!("`server.tls.cert` ({}) não tem nenhum certificado PEM", cfg.cert)));
-        }
-        warn_if_key_is_readable_by_others(&key_path, &cfg.key);
-        let key = PrivateKeyDer::from_pem_file(&key_path)
-            .map_err(|_| invalid(&format!("não foi possível ler a chave PEM de `server.tls.key` ({})", cfg.key)))?;
 
         let mut provider = aws_lc_rs::default_provider();
         let (groups, key_exchange) = match cfg.key_exchange.as_str() {
@@ -122,21 +179,25 @@ mod imp {
         } else {
             &[&rustls::version::TLS13, &rustls::version::TLS12]
         };
-        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+        let provider = Arc::new(provider);
+        let certified =
+            certified_key(&cert_path, &key_path, &cfg.cert, &cfg.key, &provider).map_err(|e| invalid(&e))?;
+        let resolver = Arc::new(Reloadable { current: RwLock::new(Arc::new(certified)) });
+        let mut config = ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_protocol_versions(versions)
             .map_err(|e| invalid(&format!("combinação de versões e algoritmos recusada ({e})")))?
             .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .map_err(|_| {
-                invalid("a chave de `server.tls.key` não é válida ou não é a do certificado de `server.tls.cert`")
-            })?;
+            .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let reloader =
+            CertReloader { resolver, provider, cert_path, key_path, cert: cfg.cert.clone(), key: cfg.key.clone() };
         Ok(Tls {
             acceptor: TlsAcceptor::from(Arc::new(config)),
             handshake_timeout: cfg.handshake_timeout.as_duration(),
             key_exchange,
             max_handshakes: cfg.max_handshakes,
             max_handshakes_per_ip: cfg.max_handshakes_per_ip,
+            reloader,
         })
     }
 
@@ -217,21 +278,53 @@ mod imp {
         rx: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
         local: SocketAddr,
         task: tokio::task::JoinHandle<()>,
+        reload: Option<tokio::task::JoinHandle<()>>,
     }
 
     impl TlsListener {
         pub(crate) fn new(tcp: TcpListener, tls: Tls) -> std::io::Result<Self> {
             let local = tcp.local_addr()?;
             let (tx, rx) = mpsc::channel(64);
+            let reload = reload_on_sighup(tls.reloader.clone());
             let task = tokio::spawn(accept_loop(tcp, tls, tx));
-            Ok(Self { rx, local, task })
+            Ok(Self { rx, local, task, reload })
         }
     }
 
     impl Drop for TlsListener {
         fn drop(&mut self) {
             self.task.abort();
+            if let Some(reload) = &self.reload {
+                reload.abort();
+            }
         }
+    }
+
+    /// Em Unix, `SIGHUP` relê o certificado e a chave (ADR 0244), como no `rors-proxy`
+    /// (ADR 0063). Um erro aparece no log e mantém o certificado em uso.
+    #[cfg(unix)]
+    fn reload_on_sighup(reloader: CertReloader) -> Option<tokio::task::JoinHandle<()>> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut hangup = match signal(SignalKind::hangup()) {
+            Ok(hangup) => hangup,
+            Err(error) => {
+                tracing::warn!(target: "rors.tls", %error, "sem o tratador de SIGHUP: trocar o certificado exige reiniciar");
+                return None;
+            }
+        };
+        Some(tokio::spawn(async move {
+            while hangup.recv().await.is_some() {
+                match reloader.reload() {
+                    Ok(()) => tracing::info!(target: "rors.tls", "certificado TLS recarregado"),
+                    Err(error) => tracing::error!(target: "rors.tls", code = "RORS-TLS-004", %error),
+                }
+            }
+        }))
+    }
+
+    #[cfg(not(unix))]
+    fn reload_on_sighup(_reloader: CertReloader) -> Option<tokio::task::JoinHandle<()>> {
+        None
     }
 
     async fn accept_loop(tcp: TcpListener, tls: Tls, tx: mpsc::Sender<(TlsStream<TcpStream>, SocketAddr)>) {
@@ -484,6 +577,68 @@ mod imp {
             assert_ne!(origin(a), origin(c));
             let mapped: IpAddr = "::ffff:10.0.0.1".parse().unwrap();
             assert_eq!(origin(mapped), "10.0.0.1".parse::<IpAddr>().unwrap());
+        }
+
+        /// Um certificado novo para `localhost`, gravado sobre os arquivos da fixture.
+        fn rotate(fx: &Fixture) -> CertificateDer<'static> {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap().self_signed(&key).unwrap();
+            std::fs::write(fx.root.join("cert.pem"), cert.pem()).unwrap();
+            std::fs::write(fx.root.join("key.pem"), key.serialize_pem()).unwrap();
+            cert.der().clone()
+        }
+
+        fn all_groups() -> Vec<&'static dyn rustls::crypto::SupportedKxGroup> {
+            aws_lc_rs::default_provider().kx_groups
+        }
+
+        #[tokio::test]
+        async fn reloading_swaps_the_certificate_for_new_connections() {
+            let fx = fixture();
+            let tls = load(&section("hybrid", "1.2"), &fx.root).unwrap();
+            let addr = serve(tls.clone()).await;
+            assert!(get_with(addr, &fx.ca, all_groups()).await.is_ok());
+            let new_ca = rotate(&fx);
+            // Sem conferir que o antigo continua antes da recarga: o `SIGHUP` de outro teste
+            // deste processo também recarregaria este listener.
+            tls.reloader.reload().unwrap();
+            assert!(get_with(addr, &fx.ca, all_groups()).await.is_err(), "o certificado antigo saiu");
+            let (_, response) = get_with(addr, &new_ca, all_groups()).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        }
+
+        #[tokio::test]
+        async fn a_refused_reload_keeps_the_certificate_in_use() {
+            let fx = fixture();
+            let tls = load(&section("hybrid", "1.2"), &fx.root).unwrap();
+            let addr = serve(tls.clone()).await;
+            let other = rcgen::KeyPair::generate().unwrap();
+            std::fs::write(fx.root.join("key.pem"), other.serialize_pem()).unwrap();
+            let err = tls.reloader.reload().unwrap_err();
+            assert!(err.contains("RORS-TLS-004") && err.contains("não é a do certificado"), "{err}");
+            assert!(!err.contains("BEGIN"), "sem conteúdo da chave na mensagem: {err}");
+            std::fs::write(fx.root.join("cert.pem"), "").unwrap();
+            assert!(tls.reloader.reload().unwrap_err().contains("nenhum certificado PEM"));
+            assert!(get_with(addr, &fx.ca, all_groups()).await.is_ok(), "o certificado em uso continua");
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn sighup_reloads_the_certificate() {
+            let fx = fixture();
+            let addr = serve(load(&section("hybrid", "1.2"), &fx.root).unwrap()).await;
+            let new_ca = rotate(&fx);
+            // O `kill` do sistema, para não usar `unsafe`; o tratador já está instalado pelo
+            // `TlsListener`, então o sinal não encerra o processo dos testes.
+            let status =
+                std::process::Command::new("kill").args(["-HUP", &std::process::id().to_string()]).status().unwrap();
+            assert!(status.success());
+            let swapped = eventually(|| {
+                let ca = new_ca.clone();
+                async move { get_with(addr, &ca, all_groups()).await.is_ok() }
+            })
+            .await;
+            assert!(swapped, "o SIGHUP trocou o certificado");
         }
 
         #[test]
