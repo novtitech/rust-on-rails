@@ -454,6 +454,8 @@ pub struct RateLimitSection {
     pub enabled: bool,
     /// Proxies (IP ou CIDR) cujo `X-Forwarded-For` é aceito para descobrir o IP do cliente.
     pub trusted_proxies: Vec<String>,
+    /// O cabeçalho que os proxies confiáveis preenchem (ADR 0176).
+    pub forwarded_header: ForwardedHeader,
     /// Mais chaves acompanhadas por regra (memória limitada).
     pub max_keys: usize,
     /// Prefixo que agrupa endereços IPv6 numa mesma chave (padrão `/64`).
@@ -467,11 +469,25 @@ impl Default for RateLimitSection {
         Self {
             enabled: true,
             trusted_proxies: Vec::new(),
+            forwarded_header: ForwardedHeader::XForwardedFor,
             max_keys: 100_000,
             ipv6_prefix: 64,
             rules: vec![RateLimitRule::new("global", "300/min")],
         }
     }
+}
+
+/// O cabeçalho em que os proxies de `trusted_proxies` registram o cliente (ADR 0176).
+///
+/// Só um vale: um proxy que acrescenta a um deles repassa o outro como o cliente o escreveu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForwardedHeader {
+    /// `X-Forwarded-For: 203.0.113.7, 10.0.0.2` (padrão).
+    #[default]
+    XForwardedFor,
+    /// `Forwarded: for=203.0.113.7, for=10.0.0.2` (RFC 7239).
+    Forwarded,
 }
 
 /// Regra de limite: quais requisições (`path`, `methods`), por qual chave e com qual taxa.
@@ -1958,8 +1974,16 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "security.rate_limit.trusted_proxies",
-        description: "Proxies (IP ou CIDR, ex.: `10.0.0.0/8`) cujo `X-Forwarded-For` é aceito para descobrir o IP do cliente, no limite de requisições e no extrator `ClientIp`. Vazio (padrão): vale o IP da conexão, e o cabeçalho é ignorado.",
+        description: "Proxies (IP ou CIDR, ex.: `10.0.0.0/8`) cujo `X-Forwarded-For` (ou `Forwarded`, conforme `security.rate_limit.forwarded_header`) é aceito para descobrir o IP do cliente, no limite de requisições e no extrator `ClientIp`. Vazio (padrão): vale o IP da conexão, e o cabeçalho é ignorado.",
         kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.forwarded_header",
+        description: "O cabeçalho em que os proxies de `trusted_proxies` registram o cliente: `x-forwarded-for` (padrão) ou `forwarded` (RFC 7239, o parâmetro `for=` de cada elemento). Só o escolhido é lido, da direita para a esquerda, no limite de requisições e no extrator `ClientIp`; o outro é ignorado, porque um proxy que só acrescenta a um deles repassa o outro como o cliente o escreveu. Um `for=` oculto (`_nome`) ou `unknown` encerra a leitura no último proxy confiável.",
+        kind: "string",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -3464,6 +3488,17 @@ mod tests {
             let err = loader(&dir).load().unwrap_err().to_string();
             assert!(err.contains(expected), "{rule}: {err}");
         }
+    }
+
+    #[test]
+    fn forwarded_header_defaults_to_x_forwarded_for() {
+        let dir = project(&[]);
+        let section = loader(&dir).load().unwrap().framework().security.rate_limit.clone();
+        assert_eq!(section.forwarded_header, ForwardedHeader::XForwardedFor);
+        let set = loader(&dir).set("security.rate_limit.forwarded_header", "forwarded").load().unwrap();
+        assert_eq!(set.framework().security.rate_limit.forwarded_header, ForwardedHeader::Forwarded);
+        let err = loader(&dir).set("security.rate_limit.forwarded_header", "x-real-ip").load().unwrap_err().to_string();
+        assert!(err.contains("forwarded_header") || err.contains("x-real-ip"), "{err}");
     }
 
     #[test]

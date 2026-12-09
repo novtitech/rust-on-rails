@@ -13,7 +13,8 @@ use crate::rate_limit::{Cidr, canonical, forwarded_client};
 ///
 /// É o IP da conexão. Só quando a conexão vem de um proxy declarado em
 /// `security.rate_limit.trusted_proxies`, o mesmo usado pelo limite de requisições, vale o
-/// `X-Forwarded-For`, lido da direita para a esquerda até o primeiro endereço não confiável.
+/// `X-Forwarded-For` (ou o `for=` do `Forwarded`, com `security.rate_limit.forwarded_header =
+/// "forwarded"`), lido da direita para a esquerda até o primeiro endereço não confiável.
 /// Sem proxies declarados, o cabeçalho é ignorado: qualquer cliente poderia escrevê-lo.
 ///
 /// ```ignore
@@ -41,7 +42,7 @@ impl ClientIp {
         let trusted: Vec<Cidr> =
             config.framework().security.rate_limit.trusted_proxies.iter().filter_map(|p| Cidr::parse(p)).collect();
         let ip = if trusted.iter().any(|c| c.contains(peer)) {
-            forwarded_client(peer, &parts.headers, &trusted)
+            forwarded_client(peer, &parts.headers, &trusted, config.framework().security.rate_limit.forwarded_header)
         } else {
             peer
         };

@@ -16,8 +16,8 @@ pub use admin::{
     MailPreview, MigrationInfo, MigrationLint, MigrationState, PoolStats, QueueStatus,
 };
 pub use config::{
-    Config, ConfigError, ConfigLoader, DatabaseSection, FrameworkConfig, JobsSection, LogFormat, MailerSection,
-    NPlusOneMode, PanelSection, PoolSection, SmtpSection, Source,
+    Config, ConfigError, ConfigLoader, DatabaseSection, ForwardedHeader, FrameworkConfig, JobsSection, LogFormat,
+    MailerSection, NPlusOneMode, PanelSection, PoolSection, SmtpSection, Source,
 };
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;

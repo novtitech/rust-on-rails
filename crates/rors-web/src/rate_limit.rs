@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rors_core::config::{RateLimitRule, RateLimitSection};
+use rors_core::config::{ForwardedHeader, RateLimitRule, RateLimitSection};
 
 use crate::error::AppError;
 use crate::middleware::{Inner, Next};
@@ -43,6 +43,7 @@ pub(crate) struct LimiterEnv {
 pub(crate) struct RateLimiter {
     rules: Vec<Rule>,
     trusted: Vec<Cidr>,
+    forwarded_header: ForwardedHeader,
     max_keys: usize,
     ipv6_prefix: u8,
     env: LimiterEnv,
@@ -453,6 +454,7 @@ impl RateLimiter {
         Ok(Some(Self {
             rules,
             trusted,
+            forwarded_header: cfg.forwarded_header,
             max_keys: cfg.max_keys,
             ipv6_prefix: cfg.ipv6_prefix,
             env,
@@ -482,17 +484,18 @@ impl RateLimiter {
         if !self.trusted.iter().any(|c| c.contains(peer)) {
             // Atrás de um proxy não declarado, todos os clientes dividiriam o IP do proxy.
             let now = self.now();
-            if headers.contains_key("x-forwarded-for") && self.next_xff_warning.load(Ordering::Relaxed) <= now {
+            let forwarded = headers.contains_key("x-forwarded-for") || headers.contains_key(header::FORWARDED);
+            if forwarded && self.next_xff_warning.load(Ordering::Relaxed) <= now {
                 self.next_xff_warning.store(now.saturating_add(WARN_INTERVAL), Ordering::Relaxed);
                 tracing::warn!(
                     code = "RORS-SEC-005",
                     %peer,
-                    "X-Forwarded-For recebido de uma conexão fora de `security.rate_limit.trusted_proxies`; o limite usa o IP da conexão. Atrás de proxy, declare-o"
+                    "X-Forwarded-For ou Forwarded recebido de uma conexão fora de `security.rate_limit.trusted_proxies`; o limite usa o IP da conexão. Atrás de proxy, declare-o"
                 );
             }
             return Some(peer);
         }
-        Some(forwarded_client(peer, headers, &self.trusted))
+        Some(forwarded_client(peer, headers, &self.trusted, self.forwarded_header))
     }
 
     /// Confere todas as regras que casam em duas fases: decide com todas as tabelas travadas (em
@@ -550,24 +553,42 @@ impl RateLimiter {
 }
 
 /// O cliente atrás de `peer`, um proxy confiável: o primeiro endereço não confiável do
-/// `X-Forwarded-For`, lido da direita para a esquerda (cada proxy acrescenta à direita; o que
-/// está à esquerda do primeiro não confiável pode ter sido escrito pelo próprio cliente).
-pub(crate) fn forwarded_client(peer: IpAddr, headers: &HeaderMap, trusted: &[Cidr]) -> IpAddr {
-    let hops: Vec<&str> = headers
-        .get_all(HeaderName::from_static("x-forwarded-for"))
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .collect();
+/// `X-Forwarded-For` (ou do `for=` do `Forwarded`, conforme `header`), lido da direita para a
+/// esquerda (cada proxy acrescenta à direita; o que está à esquerda do primeiro não confiável
+/// pode ter sido escrito pelo próprio cliente). Um salto que não é um IP encerra a leitura.
+pub(crate) fn forwarded_client(peer: IpAddr, headers: &HeaderMap, trusted: &[Cidr], header: ForwardedHeader) -> IpAddr {
+    let name = match header {
+        ForwardedHeader::XForwardedFor => HeaderName::from_static("x-forwarded-for"),
+        ForwardedHeader::Forwarded => header::FORWARDED,
+    };
+    let hops: Vec<&str> =
+        headers.get_all(name).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).collect();
     let mut client = peer;
-    for hop in hops.iter().rev() {
-        let Some(ip) = parse_hop(hop) else { break };
+    // Da direita: os saltos à esquerda podem ter sido escritos pelo cliente.
+    for hop in hops.iter().rev().take(MAX_HOPS) {
+        let hop = match header {
+            ForwardedHeader::XForwardedFor => Some(*hop),
+            ForwardedHeader::Forwarded => forwarded_for(hop),
+        };
+        let Some(ip) = hop.and_then(parse_hop) else { break };
         client = ip;
         if !trusted.iter().any(|c| c.contains(ip)) {
             break;
         }
     }
     client
+}
+
+/// Mais saltos lidos de uma requisição, a partir da direita: uma cadeia real de proxies é curta.
+const MAX_HOPS: usize = 64;
+
+/// O valor de `for=` de um elemento do `Forwarded` (`for="[2001:db8::1]:443";proto=https`),
+/// sem as aspas. O nome do parâmetro não distingue maiúsculas (RFC 7239 §4).
+fn forwarded_for(element: &str) -> Option<&str> {
+    element.split(';').find_map(|pair| {
+        let (name, value) = pair.trim().split_once('=')?;
+        name.trim().eq_ignore_ascii_case("for").then(|| value.trim().trim_matches('"'))
+    })
 }
 
 fn parse_hop(hop: &str) -> Option<IpAddr> {
@@ -1027,6 +1048,37 @@ mod tests {
         assert_eq!(l.client_ip(ip("::ffff:10.0.0.5"), &xff("198.51.100.7")), ip("198.51.100.7"), "IPv4 mapeado");
         assert_eq!(l.client_ip(ip("192.168.3.4"), &xff("198.51.100.8")), ip("198.51.100.8"), "CIDR mapeado vira v4");
         assert_eq!(l.client_ip(None, &xff("1.1.1.1")), None);
+    }
+
+    #[test]
+    fn the_forwarded_header_is_read_only_when_chosen() {
+        let trusted = [Cidr::parse("10.0.0.0/8").unwrap(), Cidr::parse("2001:db8:ffff::/48").unwrap()];
+        let headers = |pairs: &[(&str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.append(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+            }
+            h
+        };
+        let peer: IpAddr = "10.0.0.5".parse().unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let fwd = ForwardedHeader::Forwarded;
+        let xff = ForwardedHeader::XForwardedFor;
+        let both = headers(&[("x-forwarded-for", "198.51.100.7"), ("forwarded", "for=203.0.113.9")]);
+        assert_eq!(forwarded_client(peer, &both, &trusted, xff), ip("198.51.100.7"), "o padrão ignora `Forwarded`");
+        assert_eq!(forwarded_client(peer, &both, &trusted, fwd), ip("203.0.113.9"), "e o `forwarded` ignora o XFF");
+        let chain =
+            headers(&[("forwarded", "for=1.1.1.1, For=\"[2001:db8::7]:443\";proto=https, for=10.0.0.2;by=10.0.0.5")]);
+        assert_eq!(forwarded_client(peer, &chain, &trusted, fwd), ip("2001:db8::7"), "da direita, com aspas e porta");
+        let split = headers(&[("forwarded", "for=198.51.100.1"), ("forwarded", "proto=https;for=10.0.0.3")]);
+        assert_eq!(forwarded_client(peer, &split, &trusted, fwd), ip("198.51.100.1"), "vários cabeçalhos");
+        for hidden in ["for=_proxy1", "for=unknown", "proto=https"] {
+            let h = headers(&[("forwarded", &format!("for=198.51.100.1, {hidden}, for=10.0.0.3"))]);
+            assert_eq!(forwarded_client(peer, &h, &trusted, fwd), ip("10.0.0.3"), "{hidden} encerra a leitura");
+        }
+        let long = std::iter::repeat_n("for=10.0.0.9", 100).collect::<Vec<_>>().join(", ");
+        let h = headers(&[("forwarded", &format!("for=198.51.100.1, {long}"))]);
+        assert_eq!(forwarded_client(peer, &h, &trusted, fwd), ip("10.0.0.9"), "no máximo 64 saltos");
     }
 
     #[test]

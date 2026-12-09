@@ -56,3 +56,27 @@ async fn without_the_connection_address_it_is_a_500() {
     let res = ask(&app, None, None).await.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-500"));
 }
+
+#[tokio::test]
+async fn with_forwarded_chosen_only_the_rfc_7239_header_counts() {
+    let proxies = toml::Value::from(vec!["10.0.0.0/8"]);
+    let app = TestApp::new(
+        hello::app()
+            .set("security.rate_limit.trusted_proxies", proxies)
+            .set("security.rate_limit.forwarded_header", "forwarded"),
+    );
+    let ask_forwarded = |forwarded: &'static str, xff: Option<&'static str>| {
+        let mut req = Request::get("/meu-ip").header("forwarded", forwarded);
+        if let Some(xff) = xff {
+            req = req.header("x-forwarded-for", xff);
+        }
+        let mut req = req.body(Body::empty()).expect("requisição");
+        req.extensions_mut().insert(ConnectInfo("10.0.0.5:443".parse::<SocketAddr>().expect("endereço")));
+        app.request(req)
+    };
+    // O proxy acrescenta ao `Forwarded`; o `X-Forwarded-For` que o cliente forjou não vale.
+    let res = ask_forwarded("for=6.6.6.6, for=\"[2001:db8::9]:5000\";proto=https", Some("1.2.3.4")).await;
+    assert_eq!(ip(&res), "2001:db8::9");
+    // Um `for=` oculto encerra a leitura no último proxy confiável.
+    assert_eq!(ip(&ask_forwarded("for=198.51.100.9, for=_edge", None).await), "10.0.0.5");
+}
