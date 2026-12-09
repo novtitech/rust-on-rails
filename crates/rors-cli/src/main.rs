@@ -376,7 +376,7 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Monitoramento: regras e alertas do Prometheus, ServiceMonitor, PrometheusRule e dashboards do Grafana
+    /// Monitoramento: regras e alertas do Prometheus, ServiceMonitor, PrometheusRule, dashboards do Grafana e SLOs
     Monitoring {
         /// Regras do Prometheus e objetos do Prometheus Operator
         #[arg(long)]
@@ -384,6 +384,9 @@ enum GenerateCmd {
         /// Dashboards do Grafana (visão geral, banco, jobs e runtime) e o provisionamento
         #[arg(long)]
         grafana: bool,
+        /// Alertas de burn rate em múltiplas janelas dos SLOs de config/slo.toml
+        #[arg(long)]
+        slo: bool,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1539,8 +1542,8 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }
-        GenerateCmd::Monitoring { prometheus, grafana, dry_run, json } => {
-            let targets = monitoring::Targets { prometheus, grafana };
+        GenerateCmd::Monitoring { prometheus, grafana, slo, dry_run, json } => {
+            let targets = monitoring::Targets { prometheus, grafana, slo };
             let plan = monitoring::generate(&root, targets)?;
             let next = monitoring::next_step(targets);
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);

@@ -1,9 +1,11 @@
-//! `rors generate monitoring` (ADRs 0217 e 0218): com `--prometheus`, regras de gravação e de
-//! alerta do Prometheus sobre as métricas que o `/metrics` publica, e o `ServiceMonitor` e o
+//! `rors generate monitoring` (ADRs 0217, 0218 e 0219): com `--prometheus`, regras de gravação e
+//! de alerta do Prometheus sobre as métricas que o `/metrics` publica, e o `ServiceMonitor` e o
 //! `PrometheusRule` do Prometheus Operator; com `--grafana`, dashboards do Grafana como código e
-//! o provisionamento. Nada é sobrescrito.
+//! o provisionamento; com `--slo`, os alertas de burn rate dos SLOs de `config/slo.toml`. Nada é
+//! sobrescrito.
 
 mod grafana;
+mod slo;
 
 use std::path::Path;
 
@@ -20,18 +22,20 @@ const PROMETHEUS_RULE: &str = "deploy/monitoring/kubernetes/prometheus-rule.yaml
 pub struct Targets {
     pub prometheus: bool,
     pub grafana: bool,
+    pub slo: bool,
 }
 
-/// `rors generate monitoring [--prometheus] [--grafana]`.
+/// `rors generate monitoring [--prometheus] [--grafana] [--slo]`.
 ///
 /// # Errors
 ///
-/// Nada escolhido, fora de um projeto, nome de crate que não vira nome do Kubernetes ou arquivo
-/// que já existe.
+/// Nada escolhido, fora de um projeto, nome de crate que não vira nome do Kubernetes, SLOs
+/// inválidos ou arquivo que já existe.
 pub fn generate(root: &Path, targets: Targets) -> Result<Plan> {
-    if !targets.prometheus && !targets.grafana {
+    if !targets.prometheus && !targets.grafana && !targets.slo {
         bail!(
-            "escolha o que gerar: `--prometheus` (regras e Prometheus Operator), `--grafana` (dashboards) ou os dois"
+            "escolha o que gerar: `--prometheus` (regras e Prometheus Operator), `--grafana` (dashboards) ou `--slo` \
+             (alertas de burn rate de config/slo.toml), um ou mais"
         );
     }
     if !root.join("rors.toml").is_file() {
@@ -43,7 +47,14 @@ pub fn generate(root: &Path, targets: Targets) -> Result<Plan> {
         let groups = groups(&app);
         plan.create(root, RULES, format!("{}{groups}", rules_header(&app)))?;
         plan.create(root, SERVICE_MONITOR, service_monitor(&app))?;
-        plan.create(root, PROMETHEUS_RULE, prometheus_rule(&app, &groups))?;
+        plan.create(root, PROMETHEUS_RULE, prometheus_rule(&app, &app, "rules.yml", &groups))?;
+    }
+    if targets.slo {
+        let slos = slo::load(root)?;
+        let groups = slo::groups(&app, &slos);
+        plan.create(root, slo::SLO_RULES, format!("{}{groups}", slo::header(&app)))?;
+        let name = format!("{}-slo", app.get(..59).unwrap_or(&app).trim_end_matches('-'));
+        plan.create(root, slo::SLO_PROMETHEUS_RULE, prometheus_rule(&app, &name, "slo-rules.yml", &groups))?;
     }
     if targets.grafana {
         for (rel, content) in grafana::dashboards(&app) {
@@ -56,11 +67,13 @@ pub fn generate(root: &Path, targets: Targets) -> Result<Plan> {
 
 /// O próximo passo mostrado depois de gerar.
 pub fn next_step(targets: Targets) -> &'static str {
-    match (targets.prometheus, targets.grafana) {
+    match (targets.prometheus || targets.slo, targets.grafana) {
         (true, true) => {
-            "promtool check rules deploy/monitoring/prometheus/rules.yml, ajuste os limites e provisione os dashboards"
+            "promtool check rules nos arquivos de deploy/monitoring/prometheus/, ajuste os limites e provisione os \
+             dashboards"
         }
         (false, true) => "provisione deploy/monitoring/grafana/ no Grafana e escolha a fonte de dados Prometheus",
+        _ if !targets.prometheus => "promtool check rules deploy/monitoring/prometheus/slo-rules.yml",
         _ => "promtool check rules deploy/monitoring/prometheus/rules.yml e ajuste os limites dos alertas",
     }
 }
@@ -217,15 +230,16 @@ spec:
     )
 }
 
-fn prometheus_rule(app: &str, groups: &str) -> String {
+/// O `PrometheusRule` de nome `name` com os grupos de `../prometheus/<source>`.
+fn prometheus_rule(app: &str, name: &str, source: &str, groups: &str) -> String {
     let spec: String =
         groups.lines().map(|line| if line.is_empty() { "\n".to_owned() } else { format!("  {line}\n") }).collect();
     format!(
-        "# PrometheusRule do Prometheus Operator para `{app}`: as mesmas regras de ../prometheus/rules.yml\n\
-         # (geradas por `rors generate monitoring --prometheus`). Mude as duas cópias juntas.\n\
+        "# PrometheusRule do Prometheus Operator para `{app}`: as mesmas regras de ../prometheus/{source}\n\
+         # (geradas por `rors generate monitoring`). Mude as duas cópias juntas.\n\
          apiVersion: monitoring.coreos.com/v1\n\
          kind: PrometheusRule\n\
-         metadata:\n  name: {app}\n  labels:\n    app.kubernetes.io/name: {app}\n\
+         metadata:\n  name: {name}\n  labels:\n    app.kubernetes.io/name: {app}\n\
          spec:\n{spec}"
     )
 }
@@ -234,8 +248,9 @@ fn prometheus_rule(app: &str, groups: &str) -> String {
 mod tests {
     use super::*;
 
-    const PROMETHEUS: Targets = Targets { prometheus: true, grafana: false };
-    const GRAFANA: Targets = Targets { prometheus: false, grafana: true };
+    const PROMETHEUS: Targets = Targets { prometheus: true, grafana: false, slo: false };
+    const GRAFANA: Targets = Targets { prometheus: false, grafana: true, slo: false };
+    const SLO: Targets = Targets { prometheus: false, grafana: false, slo: true };
 
     fn project(name: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -311,7 +326,7 @@ mod tests {
                 "deploy/monitoring/grafana/provisioning/dashboards.yaml",
             ]
         );
-        let both = Targets { prometheus: true, grafana: true };
+        let both = Targets { prometheus: true, grafana: true, slo: false };
         assert_eq!(generate(dir.path(), both).unwrap().preview().len(), 8);
         let none = generate(dir.path(), Targets::default()).unwrap_err().to_string();
         assert!(none.contains("--grafana") && none.contains("--prometheus"), "{none}");
@@ -319,5 +334,29 @@ mod tests {
         generate(dir.path(), PROMETHEUS).unwrap().apply(dir.path(), false).unwrap();
         generate(dir.path(), GRAFANA).unwrap().apply(dir.path(), false).unwrap();
         assert!(generate(dir.path(), GRAFANA).unwrap_err().to_string().contains("já existe"));
+    }
+
+    #[test]
+    fn slo_plans_the_rules_and_the_prometheus_rule_from_config_slo_toml() {
+        let dir = project("minha_loja");
+        let missing = format!("{:#}", generate(dir.path(), SLO).unwrap_err());
+        assert!(missing.contains("config/slo.toml não encontrado"), "{missing}");
+        std::fs::create_dir(dir.path().join("config")).unwrap();
+        std::fs::write(dir.path().join("config/slo.toml"), "[[slo]]\nname = \"api\"\nobjective = 99.9\n").unwrap();
+        let files = generate(dir.path(), SLO).unwrap().preview();
+        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, [slo::SLO_RULES, slo::SLO_PROMETHEUS_RULE]);
+        let (rules, rule) = (&files[0].1, &files[1].1);
+        assert!(rules.contains("  - name: minha-loja.slo.api\n"), "{rules}");
+        assert!(rule.contains("metadata:\n  name: minha-loja-slo\n"), "{rule}");
+        assert!(rule.contains("../prometheus/slo-rules.yml"), "{rule}");
+        let body = rules.split_once("groups:\n").unwrap().1;
+        let nested = rule.split_once("  groups:\n").unwrap().1;
+        let unindented: String = nested.lines().map(|l| l.strip_prefix("  ").unwrap_or(l).to_owned() + "\n").collect();
+        assert_eq!(unindented, body, "as duas cópias das regras são iguais");
+        // O `PrometheusRule` das regras gerais continua com o nome do app.
+        let general = generate(dir.path(), PROMETHEUS).unwrap().preview();
+        assert!(general[2].1.contains("metadata:\n  name: minha-loja\n"));
+        assert!(general[2].1.contains("../prometheus/rules.yml"));
     }
 }
