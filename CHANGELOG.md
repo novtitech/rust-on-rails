@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors security scan [--json] [--offline] [--no-authz]`: `check security`, `crypto` e `authz`, `cargo deny`, `cargo audit` e `npm audit` numa varredura só; uma ferramenta obrigatória ausente é aviso localmente e falha no CI (ADR 0223).
 - `rors check crypto [--json]` e a etapa `crypto` do `rors verify`: algoritmos depreciados (`RORS-SEC-030`), chaves RSA/ECDSA novas (`RORS-SEC-031`) e chaves privadas (`RORS-SEC-032`) no código de `src/`, com a exceção revisada `// rors:allow-crypto: <motivo>`; também pela ferramenta MCP `check` com `kind: "crypto"` (ADR 0222).
 - `rors crypto inventory [--json]`: CBOM em CycloneDX 1.6 dos algoritmos e protocolos que as crates de criptografia do `Cargo.lock` proveem, com o estado de cada um (pós-quântico, vulnerável a quântico, simétrico, depreciado ou protocolo) (ADR 0221).
 - `rors generate monitoring --slo` cria também o dashboard `slo.json` do Grafana, com o error budget restante e o burn rate de cada SLO (ADR 0220).

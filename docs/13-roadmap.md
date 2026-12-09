@@ -77,7 +77,7 @@ gantt
 | Frontend | SSR com streaming (V8 embutido ou sidecar), islands, orçamento de bundle, 103 Early Hints |
 | Mensageria e NoSQL | `rors-messaging` com **RabbitMQ, Kafka, NATS JetStream, Redis Streams e SQS/SNS**, inbox idempotente, DLQ, AsyncAPI. **`rors-kv` (Redis/Valkey)**. **`rors-es` com PostgreSQL** como event store |
 | Produto | Mailer, storage, cache, eventos de domínio + **outbox**, RBAC + ABAC em Rust, passkeys, MFA, OAuth2/OIDC cliente, auditoria |
-| Segurança | **`rors-crypto`** com perfis `hybrid`/`pq`/`cnsa2`/`fips`, colunas criptografadas, inventário CBOM (o das dependências existe: `rors crypto inventory`, [ADR 0221](decisoes/0221-crypto-inventory.md); o `rors check crypto` também, [ADR 0222](decisoes/0222-check-crypto.md)), `rors security scan`, mapeamento OWASP ASVS |
+| Segurança | **`rors-crypto`** com perfis `hybrid`/`pq`/`cnsa2`/`fips`, colunas criptografadas, inventário CBOM (o das dependências existe: `rors crypto inventory`, [ADR 0221](decisoes/0221-crypto-inventory.md); o `rors check crypto` também, [ADR 0222](decisoes/0222-check-crypto.md)), `rors security scan` (sem o DAST, [ADR 0223](decisoes/0223-security-scan.md)), mapeamento OWASP ASVS |
 | Observabilidade | OpenTelemetry completo, dashboards Grafana e alertas gerados, SLOs como código |
 | Deploy | Kubernetes (Helm/Kustomize + KEDA), AWS, Azure, GCP, Fly.io, Railway, IaC (OpenTofu), previews por PR, rollback guiado por SLO |
 | IA | Biblioteca completa de skills e papéis de agente, **memória do projeto** com detecção de obsolescência, zonas protegidas, perfis de permissão, auditoria, `rors ai context`, **`rors-ai`** runtime (provedores, saída estruturada, `#[action(tool)]`, MCP da aplicação, RAG com pgvector, evals) |
