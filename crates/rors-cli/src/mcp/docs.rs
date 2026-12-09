@@ -240,6 +240,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0194-filtros-na-query-tipada",
     "decisoes/0195-pagina-do-openapi",
     "decisoes/0196-api-client-ts",
+    "decisoes/0197-redacao-dos-campos-dos-logs",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
