@@ -1232,6 +1232,12 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "params.limit.unwrap_or(20).min(100)",
         "        None => query.cursor_page(cursor, limit, db).await?,\n",
         "        Some((\"price\", sort)) => query.cursor_page_by(products::price, sort, cursor, limit, db).await?,\n",
+        // filtros declarados na query (ADR 0194): igualdade no texto, intervalo nos números e datas
+        "    #[serde(rename = \"filter[name]\")]\n    pub filter_name: Option<String>,\n",
+        "    #[serde(rename = \"filter[price][gte]\")]\n    pub filter_price_gte: Option<i32>,\n",
+        "    #[serde(rename = \"filter[created_at][lte]\")]\n    pub filter_created_at_lte: Option<Timestamp>,\n",
+        "    if let Some(value) = params.filter_price_lte.take() {\n        query = query.filter(products::price.le(value));\n    }\n",
+        "fn filtered(mut query: QueryOf<Product>, params: &mut ListParams) -> QueryOf<Product> {",
         // o `///` de cada action vira o `summary` no OpenAPI (ADR 0075)
         "/// Lista os `Product` em páginas por cursor.\n#[action(GET",
         "-> Result<(PageLinks, Json<CursorPage<ProductResource>>)>",
@@ -1241,6 +1247,9 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "-> Result<NoContent> {",
     ] {
         assert!(code.contains(expected), "falta {expected}:\n{code}");
+    }
+    for absent in ["filter[id]", "filter[born_on]", "filter[name][contains]"] {
+        assert!(!code.contains(absent), "{absent} não é filtro:\n{code}");
     }
     for (route, writes) in [
         ("GET \"/api/v1/products\", name = \"api.v1.products.index\"", false),

@@ -45,6 +45,9 @@ pub struct NotesQuery {
     pub limit: Option<u32>,
     /// A ordem pedida (ADR 0193).
     pub sort: Option<Sorting>,
+    /// Um filtro declarado na própria query (ADR 0194).
+    #[serde(rename = "filter[id][gte]")]
+    pub min_id: Option<i64>,
 }
 
 /// Os filtros da lista (ADR 0180).
@@ -119,7 +122,7 @@ async fn the_list_has_query_parameters_and_a_list_of_notes() {
         op["parameters"].as_array().expect("parâmetros").iter().filter_map(|p| p["name"].as_str()).collect();
     assert_eq!(
         names,
-        ["cursor", "limit", "sort", "filter[color]", "filter[text][contains]"],
+        ["cursor", "filter[id][gte]", "limit", "sort", "filter[color]", "filter[text][contains]"],
         "`Filter<NoteFilter>` vira `filter[..]` (ADR 0180)"
     );
     assert_eq!(
@@ -127,15 +130,18 @@ async fn the_list_has_query_parameters_and_a_list_of_notes() {
         json!({ "name": "cursor", "in": "query", "required": false, "schema": { "type": ["string", "null"], "description": "De onde a página continua." }, "description": "De onde a página continua." })
     );
     assert_eq!(
-        op["parameters"][1],
+        op["parameters"][2],
         json!({ "name": "limit", "in": "query", "required": false, "schema": { "type": ["integer", "null"], "format": "int64", "minimum": 0 } })
     );
     // `Sorting` como campo da query é um texto opcional no contrato (ADR 0193).
-    assert_eq!(op["parameters"][2]["required"], false);
-    assert_eq!(op["parameters"][2]["schema"]["type"], json!(["string", "null"]));
-    assert_eq!(op["parameters"][2]["description"], "A ordem pedida (ADR 0193).");
-    assert_eq!(op["parameters"][4]["description"], "Só as notas com este texto.");
-    assert_eq!(op["parameters"][4]["required"], false);
+    assert_eq!(op["parameters"][3]["required"], false);
+    assert_eq!(op["parameters"][3]["schema"]["type"], json!(["string", "null"]));
+    assert_eq!(op["parameters"][3]["description"], "A ordem pedida (ADR 0193).");
+    // um campo com `#[serde(rename = "filter[..]")]` sai com o nome da query (ADR 0194)
+    assert_eq!(op["parameters"][1]["description"], "Um filtro declarado na própria query (ADR 0194).");
+    assert_eq!(op["parameters"][1]["schema"]["type"], json!(["integer", "null"]));
+    assert_eq!(op["parameters"][5]["description"], "Só as notas com este texto.");
+    assert_eq!(op["parameters"][5]["required"], false);
     let page = &op["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(*page, json!({ "type": "array", "items": { "$ref": "#/components/schemas/Note" } }));
     // `(PageLinks, Json<T>)` é `200`, não `2XX`, e documenta o `Link` (ADR 0187).

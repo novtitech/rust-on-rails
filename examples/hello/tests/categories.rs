@@ -386,9 +386,34 @@ async fn the_feed_refuses_bad_sorts_and_unknown_parameters() {
         ("sort=name;id", "letras ASCII"),
         ("sort=name&sort=id", "duplicate field"),
         ("sorte=name", "unknown field"),
+        ("filter[name]=x", "unknown field"),
+        ("filter[slug]=a&filter[slug]=b", "duplicate field"),
+        ("filter[created_at][gte]=ontem", "filter[created_at][gte]"),
     ] {
         let res = app.get(&format!("/categories/feed?{query}")).await.assert_status(StatusCode::BAD_REQUEST);
         assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"), "{query}");
         assert!(res.text().contains(why), "{query}: {}", res.text());
     }
+}
+
+#[tokio::test]
+async fn the_feed_applies_the_filters_declared_in_the_query() {
+    let app = app().await;
+    for name in ["Bolsas", "Acessórios"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+    let page: Value = app.get("/categories/feed?filter[slug]=bolsas").await.assert_status(StatusCode::OK).json();
+    assert_eq!(feed_names(&page), ["Bolsas"]);
+    let page: Value = app
+        .get("/categories/feed?sort=-name&filter[created_at][gte]=2000-01-01T00:00:00Z")
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(feed_names(&page), ["Bolsas", "Acessórios"]);
+    let page: Value = app
+        .get("/categories/feed?filter[created_at][gte]=9999-01-01T00:00:00Z")
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(feed_names(&page), Vec::<String>::new());
 }

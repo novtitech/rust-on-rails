@@ -38,6 +38,11 @@ pub struct FeedParams {
     pub cursor: Option<String>,
     pub limit: Option<u32>,
     pub sort: Option<Sorting>,
+    /// `filter[slug]=..`: os filtros também são campos da struct, com o nome da query (ADR 0194).
+    #[serde(rename = "filter[slug]")]
+    pub filter_slug: Option<String>,
+    #[serde(rename = "filter[created_at][gte]")]
+    pub filter_created_at_gte: Option<Timestamp>,
 }
 
 /// Campos aceitos no `?sort=` do feed.
@@ -149,7 +154,13 @@ pub async fn category_feed(
 ) -> Result<(PageLinks, Json<CursorPage<Category>>)> {
     let (cursor, limit) = (params.cursor.as_deref(), params.limit.unwrap_or(20).min(100));
     let sorting = params.sort.unwrap_or_default();
-    let (query, db) = (Category::query(), ctx.db());
+    let (mut query, db) = (Category::query(), ctx.db());
+    if let Some(slug) = params.filter_slug {
+        query = query.filter(categories::slug.eq(slug));
+    }
+    if let Some(since) = params.filter_created_at_gte {
+        query = query.filter(categories::created_at.ge(since));
+    }
     let page = match sorting.single(FEED_SORTABLE)? {
         None => query.cursor_page(cursor, limit, &db).await?,
         Some(("name", sort)) => query.cursor_page_by(categories::name, sort, cursor, limit, &db).await?,

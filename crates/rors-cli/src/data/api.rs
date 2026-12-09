@@ -39,8 +39,9 @@ struct RustField {
 
 /// Aviso da CLI sobre a ordenação da lista (ADR 0193).
 pub const SORT_WARNING: &str = "a lista aceita `?sort=` por um dos campos de `SORTABLE` (`-` na frente para decrescente), \
-     com o cursor preso à ordem pedida; em tabelas grandes, crie um índice para cada campo da lista (o `id` já tem) \
-     ou tire-o de `SORTABLE`";
+     com o cursor preso à ordem pedida, e os filtros `filter[..]` declarados no `ListParams` (igualdade nos textos, \
+     intervalo nos números e datas); em tabelas grandes, crie um índice para cada campo ordenado ou filtrado (o `id` \
+     já tem) ou tire-o da lista";
 
 /// Aviso da CLI a cada `generate api` de um Record com dono (ADR 0071).
 pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e ver, \
@@ -431,7 +432,7 @@ fn resource_imports(
 /// Os campos que o `cursor_page_by` ordena: o `id` do Record, texto, inteiros, `Timestamp` e
 /// `Date`, sem `Option` (`NULL` não entra numa comparação). Referências a outros Records ficam
 /// de fora: ordenar por elas raramente serve e cada uma pediria outro índice.
-fn sortable(names: &Names, fields: &[RustField]) -> Vec<String> {
+fn sortable<'a>(names: &Names, fields: &'a [RustField]) -> Vec<&'a RustField> {
     let own = format!("{}Id", names.record);
     fields
         .iter()
@@ -439,8 +440,27 @@ fn sortable(names: &Names, fields: &[RustField]) -> Vec<String> {
             let ty = f.ty.as_str();
             ty == own || matches!(ty, "String" | "i16" | "i32" | "i64" | "Timestamp" | "Date")
         })
-        .map(|f| f.name.clone())
         .collect()
+}
+
+/// Os filtros da lista (ADR 0194), declarados no `ListParams` com o nome de `filter[..]`: os
+/// campos ordenáveis menos o `id`, com igualdade nos textos e `gte`/`lte` nos números e datas.
+/// `contains` fica de fora: um `LIKE '%termo%'` não usa índice e varre a tabela.
+fn filters(names: &Names, sortable: &[&RustField]) -> Vec<(String, String, &'static str, String)> {
+    let own = format!("{}Id", names.record);
+    let mut out = Vec::new();
+    for f in sortable.iter().filter(|f| f.ty != own) {
+        let ops: &[(&str, &str)] = if f.ty == "String" { &[("eq", "eq")] } else { &[("gte", "ge"), ("lte", "le")] };
+        for (op, method) in ops {
+            let (key, ident) = if *op == "eq" {
+                (format!("filter[{}]", f.name), format!("filter_{}", f.name))
+            } else {
+                (format!("filter[{}][{op}]", f.name), format!("filter_{}_{op}", f.name))
+            };
+            out.push((key, ident, *method, f.name.clone()));
+        }
+    }
+    out
 }
 
 fn resource_name(names: &Names, version: &str) -> String {
@@ -477,15 +497,39 @@ fn module(
     let path = &names.path;
     let table = &names.table;
     let sortable_fields = sortable(names, fields);
-    let sortable: String = sortable_fields.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ");
+    let sortable: String = sortable_fields.iter().map(|f| format!("\"{}\"", f.name)).collect::<Vec<_>>().join(", ");
     let arms: String = sortable_fields
         .iter()
         .map(|f| {
             format!(
-                "        Some((\"{f}\", sort)) => query.cursor_page_by({table}::{f}, sort, cursor, limit, db).await?,\n"
+                "        Some((\"{0}\", sort)) => query.cursor_page_by({table}::{0}, sort, cursor, limit, db).await?,\n",
+                f.name
             )
         })
         .collect();
+    let filter_list = filters(names, &sortable_fields);
+    let filter_fields: String = filter_list
+        .iter()
+        .map(|(key, ident, method, column)| {
+            let ty = &fields.iter().find(|f| &f.name == column).map_or("String", |f| f.ty.as_str());
+            let what = match *method {
+                "eq" => format!("`{column}` igual ao valor"),
+                "ge" => format!("`{column}` maior ou igual ao valor"),
+                _ => format!("`{column}` menor ou igual ao valor"),
+            };
+            format!("    /// Só os com {what}.\n    #[serde(rename = \"{key}\")]\n    pub {ident}: Option<{ty}>,\n")
+        })
+        .collect();
+    let apply: String = filter_list
+        .iter()
+        .map(|(_, ident, method, column)| {
+            format!(
+                "    if let Some(value) = params.{ident}.take() {{\n        query = query.filter({table}::{column}.{method}(value));\n    }}\n"
+            )
+        })
+        .collect();
+    // Sem filtro, a função só devolve a consulta: sem `mut` nem parâmetro usado.
+    let (query_param, params_param) = if apply.is_empty() { ("query", "_params") } else { ("mut query", "params") };
     let struct_fields: String = fields.iter().map(|f| format!("    pub {}: {},\n", f.name, f.ty)).collect();
     let moves: String = fields.iter().map(|f| format!("            {0}: {var}.{0},\n", f.name)).collect();
     let (external, internal): (Vec<&String>, Vec<&String>) =
@@ -517,7 +561,7 @@ impl From<{record}> for {resource} {{
     }}
 }}
 
-/// A query da lista (`?cursor=…&limit=…&sort=…`).
+/// A query da lista (`?cursor=…&limit=…&sort=…&filter[…]=…`). Um parâmetro fora daqui é `400`.
 #[derive(Debug, Deserialize, Contract)]
 #[serde(deny_unknown_fields)]
 #[contract(rename = "{resource}ListParams")]
@@ -528,7 +572,7 @@ pub struct ListParams {{
     pub limit: Option<u32>,
     /// Um campo de `SORTABLE`, com `-` na frente para decrescente (`-created_at`); sem ele, o `id`.
     pub sort: Option<Sorting>,
-}}
+{filter_fields}}}
 
 /// Campos aceitos em `?sort=`. Só os que saem no `{resource}`: ordenar por um campo revela a
 /// ordem dos valores. Em tabelas grandes, cada um precisa de um índice (o `id` já tem).
@@ -536,7 +580,8 @@ const SORTABLE: &[&str] = &[{sortable}];
 
 /// Uma página de `query` por cursor, na ordem de `?sort=`: sem total nem `OFFSET`, o custo não
 /// cresce com a página, e o cursor de uma ordem é `422` em outra (ADR 0193).
-async fn page_of(query: QueryOf<{record}>, params: ListParams, db: &rors::record::Db) -> Result<CursorPage<{record}>> {{
+async fn page_of(query: QueryOf<{record}>, mut params: ListParams, db: &rors::record::Db) -> Result<CursorPage<{record}>> {{
+    let query = filtered(query, &mut params);
     let (cursor, limit) = (params.cursor.as_deref(), params.limit.unwrap_or(20).min(100));
     let sorting = params.sort.unwrap_or_default();
     let page = match sorting.single(SORTABLE)? {{
@@ -544,6 +589,11 @@ async fn page_of(query: QueryOf<{record}>, params: ListParams, db: &rors::record
 {arms}        Some((field, _)) => return Err(AppError::bad_request(format!("não dá para ordenar por `{{field}}`."))),
     }};
     Ok(page)
+}}
+
+/// `query` com os filtros `filter[..]` pedidos (ADR 0194).
+fn filtered({query_param}: QueryOf<{record}>, {params_param}: &mut ListParams) -> QueryOf<{record}> {{
+{apply}    query
 }}
 {actions}"#
     )
@@ -661,6 +711,11 @@ async fn the_{version}_api_lists_{table}_and_answers_404_for_unknown_ids() {{
     }}
     let res = app.get("{base}?sort=-id&cursor=1").await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-026"));
+    // só os filtros declarados no `ListParams` (ADR 0194): o resto é 400
+    for bad in ["filter[id]=1", "filter[nope]=1", "outro=1"] {{
+        let res = app.get(&format!("{base}?{{bad}}")).await.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"), "{{bad}}");
+    }}
 }}
 {login_test}"#
     );
