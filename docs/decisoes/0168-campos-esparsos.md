@@ -24,11 +24,10 @@ A docs/08 §8.4 prevê campos esparsos: `?fields=id,name,price` devolve só os c
    `fields.includes("nome")` deixa a action pular um trabalho caro quando o campo não vai na resposta.
 3. **A lista de campos aceitos é a do tipo serializado.** Um nome que nenhum objeto da resposta tem é `400`, com os nomes disponíveis. Uma lista vazia aceita qualquer nome, porque não há o que conferir. A seleção só remove campos, e o DTO separado do Record ([ADR 0044](0044-generate-api.md)) continua sendo a fronteira do que pode sair.
 4. **Seleção depois da serialização:** o tipo é serializado para `serde_json::Value`, filtrado e escrito. Isso custa uma serialização intermediária só quando o parâmetro vem; sem ele, `Sparse<T>` escreve como `Json<T>`.
-5. **No OpenAPI:** o `#[action]` trata `Sparse<T>` como `Json<T>`, e o documento mostra o esquema completo de `T`. O parâmetro `fields` ainda não aparece entre os parâmetros da operação.
+5. **No OpenAPI:** o `#[action]` trata `Sparse<T>` como `Json<T>`, e o documento mostra o esquema completo de `T`. A action que recebe `Fields` ganha o parâmetro de query `fields` (`style: form`, `explode: false`: uma lista separada por vírgula, de 1 a 64 nomes).
 6. **No exemplo:** o `categories.index` do `hello` aceita `?fields=`.
 7. **Fora deste incremento:**
    - campos aninhados (`fields=parent.name`);
-   - o parâmetro `fields` no OpenAPI;
    - a projeção na consulta SQL (o `SELECT` ainda traz todas as colunas);
    - o `Fields` no código gerado pelo `rors g api`.
 
