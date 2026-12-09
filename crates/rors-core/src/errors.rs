@@ -117,6 +117,8 @@ catalog! {
         "Confira `frontend.generated_dir` (relativo à raiz, sem `.` nem `..`) e a permissão de escrita na pasta.";
     "RORS-CONTRACT-005", "docs/05-frontend.md", "Tipo não suportado por `#[derive(Contract)]` (genéricos, `flatten`, enums com dados ou `tag`).",
         "Use uma struct concreta, um newtype ou um enum sem dados; o suporte aos demais casos é planejado.";
+    "RORS-CONTRACT-006", "docs/08-sistema-web.md", "O `openapi.json` novo quebra a compatibilidade com o versionado (operação, parâmetro ou campo removido, ou exigência nova).",
+        "Publique a mudança numa versão nova da API (`rors g api <Record> --version v2`) ou, se a quebra for intencional, rode `rors contracts --allow-breaking`.";
     "RORS-CORE-001", "docs/03-arquitetura-interna.md", "Serviço pedido com `ctx.get` sem ter sido registrado.",
         "Registre com `App::builder().provide::<dyn Porta>(Arc::new(Adaptador))` e declare `.require::<dyn Porta>()`.";
     "RORS-CORE-002", "docs/03-arquitetura-interna.md", "Serviços exigidos com `.require` não foram registrados (o boot falha).",

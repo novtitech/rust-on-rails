@@ -821,7 +821,9 @@ Comandos:
   jobs schedules [--json]   jobs com `cron`, o último e o próximo horário (UTC)
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
-  contracts [--check]       grava contracts.ts, routes.ts, i18n.ts e openapi.json em frontend.generated_dir (--check: só confere)
+  contracts [--check] [--allow-breaking]
+                            grava contracts.ts, routes.ts, i18n.ts e openapi.json em frontend.generated_dir (--check: só confere;
+                            uma quebra de compatibilidade no openapi.json é recusada sem --allow-breaking)
   explain action <nome> [--json]
                             rota, acesso e pilha de middleware efetiva de uma action
   explain model <Record> [--json]
@@ -841,6 +843,7 @@ pub(crate) struct Cli {
     pub(crate) json: bool,
     origin: bool,
     pub(crate) check: bool,
+    pub(crate) allow_breaking: bool,
     pub(crate) steps: Option<u32>,
     write: bool,
     limit: Option<usize>,
@@ -850,12 +853,14 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
     let mut positional = Vec::new();
     let (mut json, mut origin, mut check, mut steps, mut write) = (false, false, false, None, false);
     let mut limit = None;
+    let mut allow_breaking = false;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => json = true,
             "--origin" => origin = true,
             "--check" => check = true,
+            "--allow-breaking" => allow_breaking = true,
             "--write" => write = true,
             "--steps" => {
                 let n: u32 = it
@@ -887,7 +892,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             other => positional.push(other.to_owned()),
         }
     }
-    Ok((builder, Cli { positional, json, origin, check, steps, write, limit }))
+    Ok((builder, Cli { positional, json, origin, check, allow_breaking, steps, write, limit }))
 }
 
 /// Valor de configuração pronto para exibir, com segredos mascarados.

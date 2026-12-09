@@ -143,6 +143,9 @@ enum Cmd {
         /// Só confere se os arquivos estão em dia (falha com RORS-CONTRACT-003)
         #[arg(long)]
         check: bool,
+        /// Grava o openapi.json mesmo com quebras de compatibilidade (sem isto, RORS-CONTRACT-006)
+        #[arg(long, conflicts_with = "check")]
+        allow_breaking: bool,
         #[arg(long)]
         json: bool,
         #[arg(long)]
@@ -725,11 +728,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Test { slice, filter, watch, no_web, json, impact } => {
             testcmd::run(&project_root()?, &testcmd::Options { slice, filter, watch, json, no_web, impact })
         }
-        Cmd::Contracts { check, json, env } => {
+        Cmd::Contracts { check, allow_breaking, json, env } => {
             let root = project_root()?;
             let mut args = vec!["contracts".to_owned()];
             if check {
                 args.push("--check".into());
+            }
+            if allow_breaking {
+                args.push("--allow-breaking".into());
             }
             if json {
                 args.push("--json".into());

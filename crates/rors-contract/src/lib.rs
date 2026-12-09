@@ -16,6 +16,7 @@ mod i18n;
 pub use i18n::{FtlCatalog, FtlSource, ftl_catalog, i18n_ts};
 pub use serde_json;
 
+pub mod breaking;
 pub mod openapi;
 pub mod schema;
 pub use linkme;

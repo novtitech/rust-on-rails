@@ -125,8 +125,14 @@ pub(crate) async fn run_contracts(app: &App, cli: &Cli) -> ExitCode {
         (_, Err(e)) => Err(e),
         (Ok(files), Ok(dir)) => {
             names = files.iter().map(|f| f.name).collect();
-            let check = cli.check;
-            tokio::task::spawn_blocking(move || sync_files(&dir, &files, check))
+            let mode = if cli.check {
+                Sync::Check
+            } else if cli.allow_breaking {
+                Sync::WriteAllowingBreaks
+            } else {
+                Sync::Write
+            };
+            tokio::task::spawn_blocking(move || sync_files(&dir, &files, mode))
                 .await
                 .unwrap_or_else(|_| Err("[RORS-CONTRACT-004] gravação interrompida".into()))
         }
@@ -168,23 +174,59 @@ fn list(names: &[&str]) -> String {
     }
 }
 
-/// Grava (ou, com `check`, só confere) os arquivos; devolve `written`, `unchanged` ou `up_to_date`.
-fn sync_files(dir: &Path, files: &[TypeScriptFile], check: bool) -> Result<String, String> {
+/// O que o `rors contracts` faz com os arquivos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sync {
+    /// `--check`: só confere.
+    Check,
+    /// Grava, mas recusa uma quebra de compatibilidade no `openapi.json` (ADR 0181).
+    Write,
+    /// `--allow-breaking`: grava mesmo com quebras.
+    WriteAllowingBreaks,
+}
+
+/// As quebras de compatibilidade do `openapi.json` versionado em `dir` para o novo `content`.
+/// Sem arquivo anterior, nenhuma; um arquivo anterior que não é JSON conta como quebra.
+fn openapi_breaks(dir: &Path, content: &str) -> Vec<String> {
+    let Some(old) = read_normalized(&dir.join("openapi.json")) else { return Vec::new() };
+    match (serde_json::from_str(&old), serde_json::from_str(content)) {
+        (Ok(old), Ok(new)) => rors_contract::breaking::breaking_changes(&old, &new),
+        _ => vec!["o `openapi.json` versionado não é um JSON válido".to_owned()],
+    }
+}
+
+/// Grava (ou, com [`Sync::Check`], só confere) os arquivos; devolve `written`, `unchanged` ou
+/// `up_to_date`.
+fn sync_files(dir: &Path, files: &[TypeScriptFile], mode: Sync) -> Result<String, String> {
     let stale: Vec<&TypeScriptFile> =
         files.iter().filter(|f| read_normalized(&dir.join(f.name)).as_deref() != Some(f.content.as_str())).collect();
-    if check {
+    let breaks =
+        stale.iter().find(|f| f.name == "openapi.json").map(|f| openapi_breaks(dir, &f.content)).unwrap_or_default();
+    let listed = || breaks.iter().map(|b| format!("\n  - {b}")).collect::<String>();
+    if mode == Sync::Check {
         if stale.is_empty() {
             return Ok("up_to_date".into());
         }
         let names: Vec<_> = stale.iter().map(|f| f.name).collect();
+        let breaks = if breaks.is_empty() {
+            String::new()
+        } else {
+            format!("; o `openapi.json` novo quebra a compatibilidade:{}", listed())
+        };
         return Err(format!(
-            "[RORS-CONTRACT-003] {} desatualizado(s) ou ausente(s) em `{}`; rode `rors contracts` e versione os arquivos",
+            "[RORS-CONTRACT-003] {} desatualizado(s) ou ausente(s) em `{}`; rode `rors contracts` e versione os arquivos{breaks}",
             names.join(" e "),
             dir.display()
         ));
     }
     if stale.is_empty() {
         return Ok("unchanged".into());
+    }
+    if mode == Sync::Write && !breaks.is_empty() {
+        return Err(format!(
+            "[RORS-CONTRACT-006] o `openapi.json` novo quebra clientes da versão publicada:{}\nPublique a mudança numa versão nova (`rors g api <Record> --version v2`) ou, se a quebra for intencional, rode `rors contracts --allow-breaking`",
+            listed()
+        ));
     }
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("[RORS-CONTRACT-004] não foi possível criar `{}`: {e}", dir.display()))?;
@@ -233,15 +275,44 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("gen");
         let files = [TypeScriptFile { name: "routes.ts", content: "x".into() }];
-        assert!(sync_files(&out, &files, true).unwrap_err().contains("RORS-CONTRACT-003"));
-        assert_eq!(sync_files(&out, &files, false).unwrap(), "written");
-        assert_eq!(sync_files(&out, &files, false).unwrap(), "unchanged");
-        assert_eq!(sync_files(&out, &files, true).unwrap(), "up_to_date");
+        assert!(sync_files(&out, &files, Sync::Check).unwrap_err().contains("RORS-CONTRACT-003"));
+        assert_eq!(sync_files(&out, &files, Sync::Write).unwrap(), "written");
+        assert_eq!(sync_files(&out, &files, Sync::Write).unwrap(), "unchanged");
+        assert_eq!(sync_files(&out, &files, Sync::Check).unwrap(), "up_to_date");
         assert!(!out.join(".routes.ts.tmp").exists());
         // CRLF de um checkout no Windows não conta como diferença.
         std::fs::write(out.join("routes.ts"), "a\r\nb\r\n").unwrap();
         let crlf = [TypeScriptFile { name: "routes.ts", content: "a\nb\n".into() }];
-        assert_eq!(sync_files(&out, &crlf, true).unwrap(), "up_to_date");
+        assert_eq!(sync_files(&out, &crlf, Sync::Check).unwrap(), "up_to_date");
+    }
+
+    #[test]
+    fn a_breaking_openapi_change_is_refused_unless_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("gen");
+        let doc = |paths: &str| TypeScriptFile { name: "openapi.json", content: format!("{{\"paths\":{paths}}}") };
+        let v1 =
+            [doc(r#"{"/api/v1/a":{"get":{"responses":{"200":{}}}},"/api/v1/b":{"get":{"responses":{"200":{}}}}}"#)];
+        assert_eq!(sync_files(&out, &v1, Sync::Write).unwrap(), "written", "sem versão anterior, grava");
+
+        // Uma operação nova é compatível.
+        let added = [doc(
+            r#"{"/api/v1/a":{"get":{"responses":{"200":{}}}},"/api/v1/b":{"get":{"responses":{"200":{}}}},"/api/v1/c":{"get":{"responses":{"200":{}}}}}"#,
+        )];
+        assert_eq!(sync_files(&out, &added, Sync::Write).unwrap(), "written");
+
+        // Tirar uma é quebra: recusada, e o arquivo versionado fica como estava.
+        let removed = [doc(r#"{"/api/v1/a":{"get":{"responses":{"200":{}}}}}"#)];
+        let err = sync_files(&out, &removed, Sync::Write).unwrap_err();
+        assert!(err.contains("RORS-CONTRACT-006") && err.contains("`GET /api/v1/b` foi removida"), "{err}");
+        assert_eq!(read_normalized(&out.join("openapi.json")).as_deref(), Some(added[0].content.as_str()));
+        let check = sync_files(&out, &removed, Sync::Check).unwrap_err();
+        assert!(check.contains("RORS-CONTRACT-003") && check.contains("`GET /api/v1/c` foi removida"), "{check}");
+        assert_eq!(sync_files(&out, &removed, Sync::WriteAllowingBreaks).unwrap(), "written");
+
+        // Um `openapi.json` versionado que não é JSON também exige a confirmação.
+        std::fs::write(out.join("openapi.json"), "{").unwrap();
+        assert!(sync_files(&out, &v1, Sync::Write).unwrap_err().contains("não é um JSON válido"));
     }
 
     #[cfg(unix)]
@@ -257,7 +328,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::os::unix::fs::symlink(outside.path().join("alvo.ts"), dir.join("routes.ts")).unwrap();
         let files = [TypeScriptFile { name: "routes.ts", content: "x".into() }];
-        assert!(sync_files(&dir, &files, false).unwrap_err().contains("link simbólico"));
+        assert!(sync_files(&dir, &files, Sync::Write).unwrap_err().contains("link simbólico"));
         assert!(!outside.path().join("alvo.ts").exists());
     }
 }
