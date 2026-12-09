@@ -135,3 +135,24 @@ async fn a_token_is_read_only_unless_created_with_the_write_scope() {
         with_token(&app, "GET", "/api_tokens/current", token).await.assert_status(StatusCode::OK).json();
     assert_eq!(current["scope"], "write");
 }
+
+#[tokio::test]
+async fn a_token_can_be_limited_to_some_resources() {
+    let app = app().await;
+    let ana = signed_in(&app, "ana@example.com").await;
+    let body = json!({ "name": "relatórios", "resources": ["products", "orders", "products"] });
+    let created: Value = ana.post_json("/api_tokens", &body).await.assert_status(StatusCode::CREATED).json();
+    assert_eq!(created["resources"], json!(["orders", "products"]), "sem repetição, em ordem");
+    // O próprio token se vê, mesmo restrito.
+    let token = created["token"].as_str().expect("token");
+    let current: Value =
+        with_token(&app, "GET", "/api_tokens/current", token).await.assert_status(StatusCode::OK).json();
+    assert_eq!(current["resources"], json!(["orders", "products"]));
+    assert_eq!(create_token(&ana, "todos").await["resources"], Value::Null, "sem o campo, todos os recursos");
+
+    for resources in [json!([]), json!(["Products"]), json!(["a b"]), json!((0..21).map(|i| format!("r{i}")).collect::<Vec<_>>())] {
+        let body = json!({ "name": "x", "resources": resources });
+        let res = ana.post_json("/api_tokens", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"), "{body}");
+    }
+}

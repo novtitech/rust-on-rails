@@ -117,7 +117,7 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
     let tokens = access != Access::Anyone
         && plan.current(root, "src/features/accounts/mod.rs")?.is_some_and(|m| m.contains("current_api_user"));
     if tokens {
-        code = with_api_tokens(&code);
+        code = with_api_tokens(&code, &names.table);
     }
     plan.create(root, &format!("{dir}/{}/{}.rs", opts.version, names.table), code)?;
     declare_modules(&mut plan, root, &slice, &["mod api;"])?;
@@ -141,8 +141,9 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
 
 /// As actions com login aceitam também o token de API: `current_api_user` no lugar do
 /// `current_user`, com o `Option<BearerToken>` ao lado da sessão. As actions `GET` pedem o
-/// escopo `ApiScope::Read`; as demais, `ApiScope::Write` (ADR 0189).
-fn with_api_tokens(code: &str) -> String {
+/// escopo `ApiScope::Read`; as demais, `ApiScope::Write` (ADR 0189), sempre sobre o recurso da
+/// tabela (`.on("products")`, ADR 0208).
+fn with_api_tokens(code: &str, table: &str) -> String {
     let code = code
         .replace(
             "use crate::features::accounts::current_user;",
@@ -156,6 +157,7 @@ fn with_api_tokens(code: &str) -> String {
             out.push_str("#[action(");
         }
         let scope = if part.starts_with("GET ") { "ApiScope::Read" } else { "ApiScope::Write" };
+        let scope = format!("{scope}.on(\"{table}\")");
         out.push_str(&part.replace(
             "current_user(&ctx, &session)",
             &format!("current_api_user(&ctx, &session, token.as_ref(), {scope})"),
@@ -196,6 +198,15 @@ async fn the_{version}_api_of_{table}_accepts_an_api_token() {{
     let read: Value = client.post_json("/api_tokens", &json!({{ "name": "leitura" }})).await.json();
     let read = read["token"].as_str().expect("token criado");
     assert_eq!(delete_with_token(&app, "{base}/999", read).await, StatusCode::FORBIDDEN);
+    // Restrito a outro recurso, não passa; restrito a este, passa (ADR 0208).
+    let other = json!({{ "name": "outro", "scope": "write", "resources": ["outro_recurso"] }});
+    let other: Value = client.post_json("/api_tokens", &other).await.json();
+    let other = other["token"].as_str().expect("token criado");
+    assert_eq!(delete_with_token(&app, "{base}/999", other).await, StatusCode::FORBIDDEN);
+    let own = json!({{ "name": "este", "scope": "write", "resources": ["{table}"] }});
+    let own: Value = client.post_json("/api_tokens", &own).await.json();
+    let own = own["token"].as_str().expect("token criado");
+    assert_eq!(delete_with_token(&app, "{base}/999", own).await, StatusCode::NOT_FOUND);
 }}
 "#,
         table = names.table,

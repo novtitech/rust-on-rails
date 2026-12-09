@@ -8,6 +8,8 @@
 //!   nas actions de API (o `rors generate api` já usa).
 //! - Cada token tem um escopo ([`ApiScope`], ADR 0189): `read` (o padrão) só passa nas actions
 //!   que pedem `ApiScope::Read`; `write` passa nas duas. A sessão não tem escopo.
+//! - Um token pode ficar restrito a alguns recursos (`"resources": ["products"]`, ADR 0208): ele
+//!   só passa nas actions que declaram um deles, com `ApiScope::Read.on("products")`.
 //! - Um pedido só com o token, sem cookie, não passa pela proteção contra CSRF: o navegador não
 //!   envia o token sozinho.
 
@@ -19,6 +21,7 @@ use rors::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::actions::current_user;
+use super::api_scopes::{ApiAccess, ApiScope, reaches, resources, resources_list};
 use super::records::{User, UserId, users};
 
 /// Prefixo dos tokens: ajuda a reconhecê-los num vazamento (varredura de segredos).
@@ -35,16 +38,6 @@ const MAX_TOKENS_PER_USER: i64 = 25;
 /// vira uma escrita no banco.
 const LAST_USED_RESOLUTION_SECS: i64 = 300;
 
-/// O que um token pode fazer (ADR 0189). `Write` inclui a leitura.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DbEnum)]
-#[serde(rename_all = "snake_case")]
-pub enum ApiScope {
-    /// Só as actions de leitura (`GET`).
-    Read,
-    /// Leitura e escrita.
-    Write,
-}
-
 /// Token de API: só o hash do segredo, a versão da senha na criação, o escopo e o vencimento.
 #[derive(Record, Clone, PartialEq, Serialize, RedactedDebug)]
 #[record(table = "api_tokens", timestamps)]
@@ -58,6 +51,9 @@ pub struct ApiToken {
     #[serde(skip)]
     pub password_version: i64,
     pub scope: ApiScope,
+    /// Os recursos que o token alcança, separados por vírgula; `None` alcança todos (ADR 0208).
+    #[serde(serialize_with = "resources_list")]
+    pub resources: Option<String>,
     /// Segundos desde 1970-01-01 (UTC).
     pub expires_at: i64,
     /// Segundos desde 1970-01-01 (UTC), com resolução de alguns minutos.
@@ -77,6 +73,7 @@ pub struct NewApiToken {
     pub token_hash: String,
     pub password_version: i64,
     pub scope: ApiScope,
+    pub resources: Option<String>,
     pub expires_at: i64,
 }
 
@@ -88,6 +85,8 @@ pub struct ApiTokenRequest {
     pub expires_in_days: Option<i64>,
     /// Padrão `read`: o menor privilégio que serve.
     pub scope: Option<ApiScope>,
+    /// Os recursos que o token alcança (nomes de tabela, como `products`); sem o campo, todos.
+    pub resources: Option<Vec<String>>,
 }
 
 /// Resposta da criação: o único momento em que o token aparece.
@@ -103,20 +102,36 @@ pub struct CreatedApiToken {
 
 /// O usuário do token de `Authorization: Bearer` ou, sem ele, o da sessão. Um token
 /// inexistente, vencido, apagado ou anterior à última troca de senha é `401`, sem tentar a
-/// sessão. Um token `read` numa action que pede `ApiScope::Write` é `403`.
+/// sessão. Um token `read` numa action que pede `ApiScope::Write` é `403`, e um token restrito
+/// a recursos é `403` numa action de outro recurso ou que não declara o recurso
+/// (`ApiScope::Read.on("products")`).
 ///
 /// # Errors
 ///
-/// `401` sem token nem sessão válidos; `403` sem o escopo; erros do banco.
+/// `401` sem token nem sessão válidos; `403` sem o escopo ou o recurso; erros do banco.
 pub async fn current_api_user(
     ctx: &Ctx,
     session: &Session,
     token: Option<&BearerToken>,
-    needs: ApiScope,
+    needs: impl Into<ApiAccess>,
 ) -> Result<User> {
     let Some(token) = token else {
         return current_user(ctx, session).await;
     };
+    let needs = needs.into();
+    let (user, api_token) = token_owner(ctx, token).await?;
+    if needs.scope == ApiScope::Write && api_token.scope != ApiScope::Write {
+        return Err(AppError::forbidden(
+            "O token só tem o escopo `read`; para alterar dados, crie um token com `\"scope\": \"write\"`.",
+        ));
+    }
+    reaches(api_token.resources.as_deref(), needs.resource)?;
+    Ok(user)
+}
+
+/// O dono do token e o token, conferidos: existe, não venceu e é posterior à última troca de
+/// senha. Registra o último uso.
+async fn token_owner(ctx: &Ctx, token: &BearerToken) -> Result<(User, ApiToken)> {
     let hash = token.as_str().strip_prefix(TOKEN_PREFIX).and_then(OneTimeToken::hash_of).ok_or_else(invalid_token)?;
     let db = ctx.db();
     let now = now_secs();
@@ -131,11 +146,6 @@ pub async fn current_api_user(
     let Some(user) = user.filter(|u| u.password_version == api_token.password_version) else {
         return Err(invalid_token());
     };
-    if needs == ApiScope::Write && api_token.scope != ApiScope::Write {
-        return Err(AppError::forbidden(
-            "O token só tem o escopo `read`; para alterar dados, crie um token com `\"scope\": \"write\"`.",
-        ));
-    }
     let (id, cutoff) = (api_token.id.get(), now - LAST_USED_RESOLUTION_SECS);
     if api_token.last_used_at.is_none_or(|t| t < cutoff) {
         // O `WHERE` repete a condição: entre requisições simultâneas, só uma grava. O último uso
@@ -144,7 +154,7 @@ pub async fn current_api_user(
             .execute(&db)
             .await;
     }
-    Ok(user)
+    Ok((user, api_token))
 }
 
 /// Cria um token para a conta logada pela sessão e o devolve uma vez só.
@@ -157,6 +167,7 @@ pub async fn create_api_token(
     let user = current_user(&ctx, &session).await?;
     let form = body.parse()?;
     let days = form.expires_in_days.unwrap_or(DEFAULT_DAYS);
+    let resources = resources(form.resources)?;
     let db = ctx.db();
     drop_stale_tokens(&db, &user).await?;
     // Contagem e inclusão não são atômicas: pedidos simultâneos da mesma sessão podem passar
@@ -174,6 +185,7 @@ pub async fn create_api_token(
             token_hash: secret.hash().to_owned(),
             password_version: user.password_version,
             scope: form.scope.unwrap_or(ApiScope::Read),
+            resources,
             expires_at: now_secs() + days * 86_400,
         },
         &db,
@@ -209,11 +221,10 @@ pub async fn list_api_tokens(ctx: Ctx, session: Session) -> Result<Json<Vec<ApiT
 
 /// O token usado na requisição, para o cliente conferir nome e vencimento.
 #[action(GET "/api_tokens/current", name = "accounts.api_tokens.current")]
-pub async fn current_api_token(ctx: Ctx, session: Session, token: BearerToken) -> Result<Json<ApiToken>> {
-    current_api_user(&ctx, &session, Some(&token), ApiScope::Read).await?;
-    let hash = token.as_str().strip_prefix(TOKEN_PREFIX).and_then(OneTimeToken::hash_of).ok_or_else(invalid_token)?;
-    let api_token = ApiToken::query().filter(api_tokens::token_hash.eq(&hash)).first(&ctx.db()).await?;
-    api_token.map(Json).ok_or_else(invalid_token)
+pub async fn current_api_token(ctx: Ctx, token: BearerToken) -> Result<Json<ApiToken>> {
+    // Todo token válido se vê, mesmo o restrito a outros recursos.
+    let (_, api_token) = token_owner(&ctx, &token).await?;
+    Ok(Json(api_token))
 }
 
 /// Apaga um token da conta logada pela sessão; o de outra conta é `404`.

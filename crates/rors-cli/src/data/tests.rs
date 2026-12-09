@@ -915,11 +915,20 @@ fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_t
     plan.apply(root, false).unwrap();
     let module = read(root, "src/features/accounts/mod.rs");
     assert!(
-        module.contains("mod api_tokens;") && module.contains("pub use api_tokens::{ApiScope, current_api_user};"),
+        module.contains("mod api_tokens;")
+            && module.contains("mod api_scopes;")
+            && module.contains("pub use api_scopes::{ApiAccess, ApiScope};")
+            && module.contains("pub use api_tokens::current_api_user;"),
         "{module}"
     );
     let code = read(root, "src/features/accounts/api_tokens.rs");
-    assert!(code.contains("pub async fn current_api_user(\n    ctx: &Ctx,\n    session: &Session,\n    token: Option<&BearerToken>,\n    needs: ApiScope,\n) -> Result<User>"));
+    assert!(code.contains("pub async fn current_api_user(\n    ctx: &Ctx,\n    session: &Session,\n    token: Option<&BearerToken>,\n    needs: impl Into<ApiAccess>,\n) -> Result<User>"));
+    let scopes = read(root, "src/features/accounts/api_scopes.rs");
+    assert!(
+        scopes.contains("pub const fn on(self, resource: &'static str) -> ApiAccess"),
+        "recursos por token (ADR 0208)"
+    );
+    assert!(scopes.contains("fn a_restricted_token_reaches_only_the_resources_it_lists()"), "{scopes}");
     assert!(code.contains("#[serde(skip)]\n    pub token_hash: String,"), "o hash nunca sai nas respostas");
     let migration = fs::read_dir(root.join("db/migrations"))
         .unwrap()
@@ -929,6 +938,7 @@ fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_t
         .expect("migration create_api_tokens");
     assert!(migration.contains("t.string(\"token_hash\").unique();"), "{migration}");
     assert!(migration.contains("on_delete(OnDelete::Cascade)"), "{migration}");
+    assert!(migration.contains("t.text(\"resources\").nullable();"), "{migration}");
     assert!(read(root, "tests/api_tokens.rs").contains("TestApp::new(loja::app())"));
     assert!(warnings.iter().any(|w| w.contains("Authorization: Bearer")), "{warnings:?}");
 
@@ -1645,8 +1655,8 @@ fn with_api_tokens_the_generated_api_also_accepts_a_bearer_token() {
         v1.contains("use crate::features::accounts::{ApiScope, current_api_user};") && !v1.contains("current_user;"),
         "{v1}"
     );
-    // As três actions de escrita pedem o escopo `write` (ADR 0189).
-    let guard = "let user = current_api_user(&ctx, &session, token.as_ref(), ApiScope::Write).await?;";
+    // As três actions de escrita pedem o escopo `write` (ADR 0189) sobre o recurso (ADR 0208).
+    let guard = "let user = current_api_user(&ctx, &session, token.as_ref(), ApiScope::Write.on(\"products\")).await?;";
     assert_eq!(v1.matches(guard).count(), 3, "{v1}");
     assert_eq!(v1.matches("token: Option<BearerToken>").count(), 3, "{v1}");
     // As páginas continuam só com a sessão.

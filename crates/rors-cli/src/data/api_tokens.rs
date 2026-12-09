@@ -9,6 +9,7 @@ use super::{Plan, append_line, plan_migration};
 
 const SLICE: &str = "src/features/accounts";
 const MODULE_RS: &str = include_str!("../templates/auth/api_tokens.rs");
+const SCOPES_RS: &str = include_str!("../templates/auth/api_scopes.rs");
 const TEST_RS: &str = include_str!("../templates/auth/api_tokens_test.rs");
 const TEST_PATH: &str = "tests/api_tokens.rs";
 
@@ -21,6 +22,8 @@ const MIGRATION: &str = r#"    m.create_table("api_tokens", |t| {
         t.big_integer("password_version");
         // `read` ou `write` (ADR 0189).
         t.string("scope");
+        // Os recursos que o token alcança, separados por vírgula; NULL alcança todos (ADR 0208).
+        t.text("resources").nullable();
         // Segundos desde 1970-01-01 (UTC).
         t.big_integer("expires_at");
         t.big_integer("last_used_at").nullable();
@@ -29,7 +32,8 @@ const MIGRATION: &str = r#"    m.create_table("api_tokens", |t| {
     m.add_index("api_tokens", &["user_id"]);
 "#;
 
-/// `rors generate api-tokens`: o módulo `accounts/api_tokens.rs`, a migration e o teste.
+/// `rors generate api-tokens`: os módulos `accounts/api_tokens.rs` e `accounts/api_scopes.rs`, a
+/// migration e o teste.
 pub fn api_tokens(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     super::require_database(root)?;
     let mod_rel = format!("{SLICE}/mod.rs");
@@ -51,8 +55,11 @@ pub fn api_tokens(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     let doc = "Tabela `api_tokens` dos tokens de API pessoais (gerada por `rors generate api-tokens`).";
     plan_migration(&mut plan, root, "create_api_tokens", MIGRATION, doc, now)?;
     plan.create(root, &format!("{SLICE}/api_tokens.rs"), MODULE_RS.to_owned())?;
+    plan.create(root, &format!("{SLICE}/api_scopes.rs"), SCOPES_RS.to_owned())?;
+    let module = append_line(&module, "mod api_scopes;", "mod ");
     let module = append_line(&module, "mod api_tokens;", "mod ");
-    let module = append_line(&module, "pub use api_tokens::{ApiScope, current_api_user};", "pub use ");
+    let module = append_line(&module, "pub use api_scopes::{ApiAccess, ApiScope};", "pub use ");
+    let module = append_line(&module, "pub use api_tokens::current_api_user;", "pub use ");
     plan.put(root, &mod_rel, module);
     plan.create(root, TEST_PATH, TEST_RS.replace("__CRATE__", crate_name))?;
     let warnings = vec![
@@ -62,6 +69,9 @@ pub fn api_tokens(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
             .to_owned(),
         "o token aparece uma vez só, na resposta de `POST /api_tokens`: mostre-o ao usuário e não o guarde".to_owned(),
         "um token é só de leitura por padrão; para alterar dados, crie-o com `\"scope\": \"write\"`".to_owned(),
+        "um token pode ficar restrito a recursos (`\"resources\": [\"products\"]`): ele só passa nas actions que \
+         declaram um deles, com `ApiScope::Read.on(\"products\")`"
+            .to_owned(),
     ];
     Ok(AuthPlan { plan, warnings })
 }
