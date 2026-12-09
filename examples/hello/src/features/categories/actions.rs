@@ -55,12 +55,13 @@ fn page_size(ctx: &Ctx) -> u32 {
 }
 
 /// Categorias paginadas, cada uma com a mãe: duas consultas e a contagem, qualquer que seja
-/// o tamanho da página.
+/// o tamanho da página. `?fields=id,name` devolve só esses campos de cada categoria (ADR 0168).
 #[action(GET "/categories", name = "categories.index")]
 pub async fn list_categories(
     ctx: Ctx,
     Query(params): Query<ListParams>,
-) -> Result<Json<Paginated<CategoryWithParent>>> {
+    fields: Fields,
+) -> Result<Sparse<Paginated<CategoryWithParent>>> {
     let mut query = Category::query().order(categories::name.asc());
     if let Some(term) = params.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Validation::new()
@@ -73,7 +74,7 @@ pub async fn list_categories(
     }
     let per_page = params.per_page.unwrap_or_else(|| page_size(&ctx));
     let page = query.with(categories::parent).paginate(params.page.unwrap_or(1), per_page, &ctx.db()).await?;
-    Ok(Json(page.map(|row| {
+    Ok(fields.select_items(page.map(|row| {
         let (category, parent) = row.into_parts();
         CategoryWithParent { category, parent }
     })))

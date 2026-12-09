@@ -237,3 +237,24 @@ async fn if_match_with_a_stale_etag_is_refused_with_412() {
     // Sem `If-Match`, a action continua aceitando (o `check` só confere o que vier).
     app.put_json(&format!("/categories/{id}"), &json!({ "name": "Meias" })).await.assert_status(StatusCode::OK);
 }
+
+#[tokio::test]
+async fn fields_keeps_only_the_requested_fields_of_each_item() {
+    let app = app().await;
+    app.post_json("/categories", &json!({ "name": "Cintos" })).await.assert_status(StatusCode::CREATED);
+
+    let page: Value = app.get("/categories?fields=name,slug").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["items"], json!([{ "name": "Cintos", "slug": "cintos" }]));
+    assert_eq!(page["total"], 1, "o resto da página fica");
+
+    // Um campo que a resposta não tem: 400, com os disponíveis.
+    let res = app.get("/categories?fields=name,senha").await.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"));
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("`senha`") && detail.contains("slug"), "{detail}");
+    app.get("/categories?fields=").await.assert_status(StatusCode::BAD_REQUEST);
+
+    // Sem o parâmetro, tudo.
+    let full: Value = app.get("/categories").await.json();
+    assert!(full["items"][0]["id"].is_i64(), "{full}");
+}

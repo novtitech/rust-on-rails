@@ -68,7 +68,7 @@ fn response(output: &ReturnType) -> (&'static str, Option<&Type>) {
             ("2XX", json)
         }
         _ => match last(ty) {
-            Some(("Json", inner)) => ("200", inner),
+            Some(("Json" | "Sparse", inner)) => ("200", inner),
             Some(("StatusCode", _)) => ("2XX", None),
             _ => ("200", None),
         },
@@ -87,10 +87,21 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         _ => None,
     };
     // `Ident` não empresta `&str`; os nomes que importam são poucos e fixos.
-    let name =
-        ["Json", "Body", "Query", "Path", "BearerToken", "Session", "CsrfField", "Option", "Result", "StatusCode"]
-            .into_iter()
-            .find(|n| seg.ident == n)?;
+    let name = [
+        "Json",
+        "Sparse",
+        "Body",
+        "Query",
+        "Path",
+        "BearerToken",
+        "Session",
+        "CsrfField",
+        "Option",
+        "Result",
+        "StatusCode",
+    ]
+    .into_iter()
+    .find(|n| seg.ident == n)?;
     Some((name, inner))
 }
 
@@ -133,6 +144,13 @@ mod tests {
         assert!(out.contains("Probe :: < ProductResource >"), "{out}");
         assert!(out.contains("status : \"200\""), "{out}");
         assert!(out.contains("bearer : true"), "{out}");
+    }
+
+    #[test]
+    fn a_sparse_response_documents_the_full_type() {
+        let out = shape_of("async fn f(fields: Fields) -> Result<rors::Sparse<Paginated<Item>>> {}");
+        assert!(out.contains("Probe :: < Paginated < Item > >"), "{out}");
+        assert!(out.contains("status : \"200\""), "{out}");
     }
 
     #[test]

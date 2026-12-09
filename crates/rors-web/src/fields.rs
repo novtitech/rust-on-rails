@@ -1,0 +1,208 @@
+//! Campos esparsos: `?fields=id,name` escolhe os campos da resposta (ADR 0168).
+
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::error::AppError;
+
+/// Maior `?fields=` aceito, em bytes.
+const MAX_LEN: usize = 1024;
+/// Mais nomes aceitos num `?fields=`.
+const MAX_NAMES: usize = 64;
+
+/// Os campos pedidos em `?fields=id,name,price`; sem o parâmetro, todos.
+///
+/// O extrator só lê e confere a lista; quem escolhe os campos é [`Fields::select`] (um objeto ou
+/// uma lista de objetos) ou [`Fields::select_items`] (os `items` de uma página), que devolvem
+/// um [`Sparse`]. Um nome que não é campo da resposta é `400` com os nomes disponíveis: a lista
+/// de campos aceitos é a do tipo serializado, e um DTO separado do Record não deixa vazar nada.
+///
+/// ```ignore
+/// #[action(GET "/categories", name = "categories.index")]
+/// pub async fn index(ctx: Ctx, fields: Fields) -> Result<Sparse<Paginated<Category>>> {
+///     let page = Category::query().paginate(1, 20, &ctx.db()).await?;
+///     Ok(fields.select_items(page))
+/// }
+/// ```
+///
+/// Um `?fields=` vazio, repetido, com mais de 64 nomes, acima de 1 KiB ou com um nome fora de
+/// letras ASCII, dígitos e `_` é `400` (`RORS-WEB-400`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fields(Option<Vec<String>>);
+
+impl Fields {
+    /// Os nomes pedidos, na ordem do `?fields=` e sem repetições; `None` sem o parâmetro.
+    pub fn names(&self) -> Option<&[String]> {
+        self.0.as_deref()
+    }
+
+    /// Se o campo `name` vai na resposta (sempre, sem o parâmetro): para pular trabalho caro.
+    pub fn includes(&self, name: &str) -> bool {
+        self.0.as_ref().is_none_or(|names| names.iter().any(|n| n == name))
+    }
+
+    /// Só os campos pedidos de `value`, um objeto ou uma lista de objetos.
+    pub fn select<T: Serialize>(&self, value: T) -> Sparse<T> {
+        Sparse { value, fields: self.clone(), items: false }
+    }
+
+    /// Só os campos pedidos de cada um dos `items` de uma página (`Paginated`, `CursorPage`);
+    /// o resto da página (`total`, `next_cursor`…) fica como está.
+    pub fn select_items<T: Serialize>(&self, page: T) -> Sparse<T> {
+        Sparse { value: page, fields: self.clone(), items: true }
+    }
+
+    fn parse(query: Option<&str>) -> Result<Self, AppError> {
+        let mut found = None;
+        for (key, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+            if key != "fields" {
+                continue;
+            }
+            if found.is_some() {
+                return Err(AppError::bad_request("`fields` aparece mais de uma vez; use `?fields=id,name`."));
+            }
+            found = Some(value);
+        }
+        let Some(raw) = found else { return Ok(Self(None)) };
+        if raw.len() > MAX_LEN {
+            return Err(AppError::bad_request(format!("`fields` passa de {MAX_LEN} bytes.")));
+        }
+        let mut names: Vec<String> = Vec::new();
+        for name in raw.split(',').map(str::trim) {
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return Err(AppError::bad_request(
+                    "`fields` é uma lista de nomes separados por vírgula, com letras ASCII, dígitos e `_`: `?fields=id,name`.",
+                ));
+            }
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+        if names.len() > MAX_NAMES {
+            return Err(AppError::bad_request(format!("`fields` aceita até {MAX_NAMES} nomes.")));
+        }
+        Ok(Self(Some(names)))
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Fields {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Self::parse(parts.uri.query())
+    }
+}
+
+/// Resposta JSON com só os campos pedidos em [`Fields`]. No OpenAPI, vale o esquema de `T`.
+#[derive(Debug, Clone)]
+pub struct Sparse<T> {
+    value: T,
+    fields: Fields,
+    items: bool,
+}
+
+impl<T: Serialize> IntoResponse for Sparse<T> {
+    fn into_response(self) -> Response {
+        let Some(names) = self.fields.0 else { return axum::Json(self.value).into_response() };
+        let mut value = match serde_json::to_value(&self.value) {
+            Ok(value) => value,
+            Err(e) => return AppError::internal(format!("resposta não serializável: {e}")).into_response(),
+        };
+        let target = if self.items { value.get_mut("items") } else { Some(&mut value) };
+        match target.map(|t| keep(t, &names)) {
+            Some(Ok(())) => axum::Json(value).into_response(),
+            Some(Err(e)) => e.into_response(),
+            None => AppError::internal("`select_items` numa resposta sem `items`").into_response(),
+        }
+    }
+}
+
+/// Deixa só `names` em `value` (um objeto ou uma lista de objetos). Um nome que nenhum objeto
+/// tem é `400` com os disponíveis; uma lista vazia aceita qualquer nome.
+fn keep(value: &mut Value, names: &[String]) -> Result<(), AppError> {
+    let objects: Vec<&mut Map<String, Value>> = match value {
+        Value::Object(map) => vec![map],
+        Value::Array(list) => list.iter_mut().filter_map(Value::as_object_mut).collect(),
+        _ => return Err(AppError::internal("campos esparsos numa resposta que não é objeto nem lista")),
+    };
+    if !objects.is_empty()
+        && let Some(unknown) = names.iter().find(|n| !objects.iter().any(|o| o.contains_key(n.as_str())))
+    {
+        let mut available: Vec<&str> = objects
+            .iter()
+            .flat_map(|o| o.keys().map(String::as_str))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        available.truncate(MAX_NAMES);
+        return Err(AppError::bad_request(format!(
+            "`{unknown}` não é um campo desta resposta; use `fields` com: {}.",
+            available.join(", ")
+        )));
+    }
+    for object in objects {
+        object.retain(|k, _| names.iter().any(|n| n == k));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    fn fields(query: &str) -> Fields {
+        Fields::parse(Some(query)).unwrap()
+    }
+
+    async fn body(response: Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn the_list_is_parsed_trimmed_and_deduplicated() {
+        assert_eq!(fields("page=2").names(), None);
+        assert_eq!(fields("fields=id,%20name,id").names(), Some(&["id".to_owned(), "name".to_owned()][..]));
+        assert!(fields("fields=id").includes("id") && !fields("fields=id").includes("name"));
+        assert!(fields("").includes("qualquer"));
+        for bad in ["fields=", "fields=id,,name", "fields=a.b", "fields=id&fields=name", "fields=n%C3%A3o"] {
+            assert!(Fields::parse(Some(bad)).is_err(), "{bad}");
+        }
+        let many = (0..=MAX_NAMES).map(|i| format!("c{i}")).collect::<Vec<_>>().join(",");
+        assert!(Fields::parse(Some(&format!("fields={many}"))).is_err());
+        assert!(Fields::parse(Some(&format!("fields={}", "a".repeat(MAX_LEN + 1)))).is_err());
+    }
+
+    #[tokio::test]
+    async fn objects_lists_and_page_items_keep_only_the_requested_fields() {
+        let row = json!({ "id": 1, "name": "Meias", "slug": "meias" });
+        let (_, one) = body(fields("fields=name,id").select(row.clone()).into_response()).await;
+        assert_eq!(one, json!({ "id": 1, "name": "Meias" }));
+        let (_, list) = body(fields("fields=slug").select(vec![row.clone(), row.clone()]).into_response()).await;
+        assert_eq!(list, json!([{ "slug": "meias" }, { "slug": "meias" }]));
+        let page = json!({ "items": [row.clone()], "total": 1 });
+        let (_, page) = body(fields("fields=id").select_items(page).into_response()).await;
+        assert_eq!(page, json!({ "items": [{ "id": 1 }], "total": 1 }));
+        let (_, all) = body(Fields::default().select(row.clone()).into_response()).await;
+        assert_eq!(all, row);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_field_is_a_400_with_the_available_names() {
+        let (status, problem) =
+            body(fields("fields=id,senha").select(json!({ "id": 1, "name": "x" })).into_response()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(problem["code"], "RORS-WEB-400");
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(detail.contains("`senha`") && detail.contains("id, name"), "{detail}");
+        // Lista vazia: nada para conferir.
+        let (status, _) = body(fields("fields=senha").select(Vec::<Value>::new()).into_response()).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+}
