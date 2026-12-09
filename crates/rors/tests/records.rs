@@ -3235,3 +3235,41 @@ async fn with_loads_lists_larger_than_one_block_of_keys() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// `Idempotency-Key` no banco (ADR 0202): o mesmo SQL nos dois dialetos
+// ---------------------------------------------------------------------------------------------
+
+fn idempotency_schema(m: &mut Migration) {
+    rors::idempotency::create_idempotency_table(m);
+}
+
+#[tokio::test]
+async fn the_idempotency_store_claims_once_and_replays_in_both_dialects() {
+    use rors::idempotency::{Claim, DbIdempotencyStore, IdempotencyStore, StoredResponse};
+    both("idempotency", |db| async move {
+        let def =
+            MigrationDef { version: 20261209120000, name: "idempotency", file: file!(), define: idempotency_schema };
+        Migrator::with_migrations(db.clone(), [SCHEMA, def]).unwrap().migrate().await.unwrap();
+        let store = DbIdempotencyStore::new(db.clone());
+        let lease = Duration::from_secs(60);
+        let response = StoredResponse {
+            status: 201,
+            headers: vec![("content-type".into(), b"application/json".to_vec()), ("x-bytes".into(), vec![0xff])],
+            body: vec![0, 159, 146, 150, 255],
+        };
+        assert_eq!(store.claim("s", "r", lease).await.unwrap(), Claim::Claimed);
+        assert_eq!(store.claim("s", "r", lease).await.unwrap(), Claim::Running);
+        assert_eq!(store.claim("s", "x", lease).await.unwrap(), Claim::Mismatch);
+        store.complete("s", &response, lease).await.unwrap();
+        assert_eq!(store.claim("s", "r", lease).await.unwrap(), Claim::Done(response.clone()));
+        store.release("s").await.unwrap();
+        assert_eq!(store.claim("s", "r", lease).await.unwrap(), Claim::Done(response));
+
+        assert_eq!(store.claim("t", "r", Duration::ZERO).await.unwrap(), Claim::Claimed);
+        assert_eq!(store.claim("t", "r", lease).await.unwrap(), Claim::Claimed, "reserva vencida não trava");
+        store.release("t").await.unwrap();
+        assert_eq!(store.claim("t", "r", lease).await.unwrap(), Claim::Claimed, "reserva liberada");
+    })
+    .await;
+}

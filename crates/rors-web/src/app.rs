@@ -328,6 +328,7 @@ impl AppBuilder {
         .map_err(|e| BootError::Security(e.to_string()))?
         // A sessão fica por fora do `Timeout`: a leitura do formulário tem o mesmo prazo.
         .with_body_timeout(config.framework().web.timeout.as_duration());
+        let idempotency_store = shared_idempotency(&config.framework().web.idempotency, &services)?;
 
         let web = config.framework().web.clone();
         let header = HeaderName::try_from(web.request_id_header.as_str())
@@ -506,6 +507,11 @@ impl AppBuilder {
                 idempotency: crate::idempotency::Idempotency::from_config(
                     &web.idempotency,
                     &ctx.config().framework().security.session.cookie_name,
+                    idempotency_store,
+                    // A reserva de uma execução dura o maior prazo das rotas, com folga: depois
+                    // dele, a requisição já foi cortada (ADR 0202).
+                    table.timeouts().max().unwrap_or_default().max(web.timeout.as_duration())
+                        + std::time::Duration::from_secs(30),
                 ),
                 route_timeouts: table.timeouts(),
                 request_id_header: header,
@@ -652,6 +658,21 @@ impl App {
         tracing::info!("servidor encerrado");
         Ok(())
     }
+}
+
+/// O armazenamento compartilhado da `Idempotency-Key` (ADR 0202): o registrado como
+/// `dyn IdempotencyStore`, exigido com `web.idempotency.store = "database"`.
+fn shared_idempotency(
+    section: &rors_core::config::IdempotencySection,
+    services: &rors_core::Services,
+) -> Result<Option<Arc<dyn crate::IdempotencyStore>>, BootError> {
+    let registered = services.get::<dyn crate::IdempotencyStore>();
+    if section.enabled && section.store == "database" && registered.is_none() {
+        return Err(BootError::Config(ConfigError::Invalid(
+            "`web.idempotency.store = \"database\"` precisa do banco: chame `.database()` no `App::builder()` e crie a tabela com uma migration que use `rors::idempotency::create_idempotency_table`".into(),
+        )));
+    }
+    Ok(registered)
 }
 
 /// Inicializa os logs (idempotente), com os padrões da seção `[log]` para o resto: os campos

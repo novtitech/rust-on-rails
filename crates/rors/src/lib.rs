@@ -34,6 +34,15 @@ pub mod session {
     pub use rors_web::{MemoryStore, SessionData, SessionStore, SessionStoreError, StoreFuture};
 }
 
+/// `Idempotency-Key` compartilhada entre instâncias (ADR 0202): com `.database()` e
+/// `web.idempotency.store = "database"`, as chaves ficam na tabela `rors_idempotency`; registre
+/// outro armazenamento com `.provide::<dyn rors::idempotency::IdempotencyStore>(..)`.
+pub mod idempotency {
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_auth::{DbIdempotencyStore, IDEMPOTENCY_TABLE, create_idempotency_table};
+    pub use rors_web::{Claim, IdempotencyFuture, IdempotencyStore, IdempotencyStoreError, StoredResponse};
+}
+
 pub use axum;
 pub use serde;
 pub use serde_json;
@@ -209,7 +218,7 @@ pub mod record {
 
     impl DatabaseExt for crate::AppBuilder {
         fn database(self) -> Self {
-            self.on_boot(rors_record::install).on_boot(install_session_store)
+            self.on_boot(rors_record::install).on_boot(install_session_store).on_boot(install_idempotency_store)
         }
     }
 
@@ -233,6 +242,24 @@ pub mod record {
                 session.max_age.as_duration(),
             );
             services.insert::<dyn rors_web::SessionStore>(std::sync::Arc::new(store));
+        }
+        Ok(())
+    }
+
+    /// Com `web.idempotency.store = "database"`, registra as chaves na tabela
+    /// `rors_idempotency` (sem trocar um `dyn IdempotencyStore` que a aplicação já registrou).
+    fn install_idempotency_store(
+        config: &rors_core::Config,
+        services: &mut rors_core::Services,
+    ) -> Result<(), DbError> {
+        if config.framework().web.idempotency.store != "database"
+            || services.contains::<dyn rors_web::IdempotencyStore>()
+        {
+            return Ok(());
+        }
+        if let Some(db) = services.get::<Db>() {
+            let store = rors_auth::DbIdempotencyStore::new((*db).clone());
+            services.insert::<dyn rors_web::IdempotencyStore>(std::sync::Arc::new(store));
         }
         Ok(())
     }

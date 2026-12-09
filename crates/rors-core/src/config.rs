@@ -845,11 +845,14 @@ pub struct IdempotencySection {
     pub ttl: HumanDuration,
     /// Chaves guardadas ao mesmo tempo, por processo.
     pub max_keys: usize,
+    /// Onde as chaves ficam: `memory` (por processo) ou `database` (tabela `rors_idempotency`,
+    /// compartilhada entre instâncias, com `.database()`; ADR 0202).
+    pub store: String,
 }
 
 impl Default for IdempotencySection {
     fn default() -> Self {
-        Self { enabled: true, ttl: HumanDuration::from_secs(24 * 3600), max_keys: 10_000 }
+        Self { enabled: true, ttl: HumanDuration::from_secs(24 * 3600), max_keys: 10_000, store: "memory".into() }
     }
 }
 
@@ -1354,6 +1357,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "web.idempotency.ttl",
         description: "Quanto tempo a resposta de uma `Idempotency-Key` fica guardada (padrão `24h`, de 1 s a 7 dias).",
         kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.store",
+        description: "Onde ficam as chaves e as respostas da `Idempotency-Key`: `memory` (padrão, por processo) ou `database` (tabela `rors_idempotency`, compartilhada entre instâncias; exige `.database()` e uma migration com `rors::idempotency::create_idempotency_table`). No banco, uma execução em andamento reserva a chave pelo maior prazo das rotas mais 30s, e uma falha do banco é `503` (`RORS-WEB-009`).",
+        kind: "\"memory\" | \"database\"",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -2511,6 +2522,12 @@ fn validate_idempotency(section: &IdempotencySection) -> Result<(), ConfigError>
         return Err(ConfigError::Invalid(format!(
             "`web.idempotency.ttl = \"{}\"` precisa ficar entre 1s e 7d",
             section.ttl
+        )));
+    }
+    if !matches!(section.store.as_str(), "memory" | "database") {
+        return Err(ConfigError::Invalid(format!(
+            "`web.idempotency.store = \"{}\"` não existe; use `memory` ou `database`",
+            section.store
         )));
     }
     if !(1..=1_000_000).contains(&section.max_keys) {
@@ -3749,7 +3766,16 @@ mod tests {
             .unwrap();
         let section = &set.framework().web.idempotency;
         assert_eq!((section.enabled, section.ttl, section.max_keys), (false, HumanDuration::from_secs(3600), 50));
-        for (key, value) in [("web.idempotency.ttl", toml::Value::from("8d")), ("web.idempotency.max_keys", 0.into())] {
+        assert_eq!(section.store, "memory");
+        assert_eq!(
+            loader(&dir).set("web.idempotency.store", "database").load().unwrap().framework().web.idempotency.store,
+            "database"
+        );
+        for (key, value) in [
+            ("web.idempotency.ttl", toml::Value::from("8d")),
+            ("web.idempotency.max_keys", 0.into()),
+            ("web.idempotency.store", "redis".into()),
+        ] {
             let err = loader(&dir).set(key, value).load().unwrap_err().to_string();
             assert!(err.contains(key), "{err}");
         }

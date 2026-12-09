@@ -323,6 +323,8 @@ catalog! {
         "Gere uma chave nova (um UUID) para cada operação diferente; repita a mesma chave só com o mesmo corpo.";
     "RORS-WEB-008", "docs/08-sistema-web.md", "Action que exige `Idempotency-Key` recebeu a requisição sem o cabeçalho (`428`).",
         "Envie `Idempotency-Key` com um UUID novo por operação e repita a mesma chave só ao repetir a mesma requisição.";
+    "RORS-WEB-009", "docs/08-sistema-web.md", "O armazenamento compartilhado da `Idempotency-Key` (`web.idempotency.store = \"database\"`) não respondeu (`503`); a action não executou.",
+        "O cliente repete com a mesma chave. No servidor, confira o log (`rors.idempotency`), a conexão com o banco e se a migration com `rors::idempotency::create_idempotency_table` foi aplicada.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",

@@ -293,6 +293,11 @@ impl RouteTimeouts {
         let find = |wanted: &str| routes.iter().find(|(m, _)| *m == wanted).map(|(_, t)| *t);
         find(method).or_else(|| if method == "HEAD" { find("GET") } else { None })
     }
+
+    /// O maior prazo declarado por uma action, se algum foi.
+    pub(crate) fn max(&self) -> Option<Duration> {
+        self.0.values().flatten().map(|(_, t)| *t).max()
+    }
 }
 
 /// Responde `503` em problem+json quando o prazo estoura: o da action, se ela declarou
@@ -380,5 +385,15 @@ mod tests {
         assert_eq!(t.get("/reports/{id}", "HEAD"), Some(Duration::from_secs(60)), "HEAD usa o GET");
         assert_eq!(t.get("/reports/{id}", "POST"), None);
         assert_eq!(t.get("/reports/42", "GET"), None, "só o path modelo casa");
+    }
+
+    #[test]
+    fn the_longest_route_timeout_bounds_the_idempotency_lease() {
+        let mut t = RouteTimeouts::default();
+        assert_eq!(t.max(), None);
+        t.insert("/a", "GET", Duration::from_secs(2));
+        t.insert("/b", "POST", Duration::from_secs(90));
+        t.insert("/b", "GET", Duration::from_secs(5));
+        assert_eq!(t.max(), Some(Duration::from_secs(90)));
     }
 }

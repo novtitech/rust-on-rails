@@ -27,6 +27,17 @@ rors::schema! {
         updated_at -> Timestamp,
     }
 
+    rors_idempotency {
+        id -> BigInt [primary_key],
+        scope -> Text [unique],
+        request_hash -> Text,
+        state -> Text,
+        status -> BigInt [null],
+        headers -> Text [null],
+        body -> Binary [null],
+        expires_at -> BigInt,
+    }
+
     rors_job_schedules {
         id -> BigInt [primary_key],
         name -> Text [unique],

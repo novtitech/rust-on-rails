@@ -3,6 +3,9 @@
 //! A primeira requisição com uma chave executa e a resposta fica guardada; a repetição, do
 //! mesmo cliente e com o mesmo corpo, recebe a resposta guardada sem executar a action de novo.
 //! Vive na camada do prazo, sem camada própria: requisições sem o cabeçalho não pagam nada.
+//!
+//! Com um [`IdempotencyStore`] (ADR 0202), as chaves e as respostas ficam nele, compartilhadas
+//! entre instâncias; sem ele, em memória, por processo.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,6 +20,7 @@ use rors_core::config::IdempotencySection;
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
+use crate::idempotency_store::{Claim, IdempotencyStore, StoredResponse};
 
 const HEADER: &str = "idempotency-key";
 /// Maior corpo de requisição aceito com a chave, e maior resposta guardada.
@@ -32,6 +36,10 @@ pub(crate) struct Idempotency {
     /// Nome do cookie da sessão: a chave vale por cliente, e não só pelo texto.
     session_cookie: String,
     store: Mutex<Store>,
+    /// O armazenamento compartilhado, quando há (ADR 0202); senão, o `store` em memória.
+    shared: Option<Arc<dyn IdempotencyStore>>,
+    /// Quanto vale a reserva de uma execução no armazenamento compartilhado.
+    lease: Duration,
 }
 
 #[derive(Debug, Default)]
@@ -70,13 +78,20 @@ pub(crate) enum Begin {
 }
 
 impl Idempotency {
-    pub(crate) fn from_config(section: &IdempotencySection, session_cookie: &str) -> Option<Arc<Self>> {
+    pub(crate) fn from_config(
+        section: &IdempotencySection,
+        session_cookie: &str,
+        shared: Option<Arc<dyn IdempotencyStore>>,
+        lease: Duration,
+    ) -> Option<Arc<Self>> {
         section.enabled.then(|| {
             Arc::new(Self {
                 ttl: section.ttl.as_duration(),
                 max_keys: section.max_keys,
                 session_cookie: session_cookie.to_owned(),
                 store: Mutex::new(Store::default()),
+                shared,
+                lease,
             })
         })
     }
@@ -109,26 +124,17 @@ impl Idempotency {
         };
         let request: [u8; 32] = Sha256::digest(&bytes).into();
         let req = Request::from_parts(parts, Body::from(bytes));
+        if let Some(shared) = &self.shared {
+            return self.begin_shared(shared, req, scope, &request).await;
+        }
         let now = Instant::now();
         let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = store.entries.get(&scope).filter(|e| e.expires > now) {
             if entry.request != request {
-                return Begin::Respond(
-                    AppError::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "RORS-WEB-007",
-                        "Esta `Idempotency-Key` já foi usada com outro corpo; gere uma chave nova para outra operação.",
-                    )
-                    .into_response(),
-                );
+                return Begin::Respond(mismatch());
             }
             return Begin::Respond(match &entry.state {
-                State::Running => AppError::new(
-                    StatusCode::CONFLICT,
-                    "RORS-WEB-006",
-                    "A primeira requisição com esta `Idempotency-Key` ainda está em andamento; tente de novo em instantes.",
-                )
-                .into_response(),
+                State::Running => running(),
                 State::Done(stored) => replay(stored),
             });
         }
@@ -143,6 +149,33 @@ impl Idempotency {
         store.entries.insert(scope, Entry { request, expires: now + self.ttl, state: State::Running });
         drop(store);
         Begin::Run(req, Some(Ticket { owner: Arc::clone(self), scope, finished: false }))
+    }
+
+    /// A reserva no armazenamento compartilhado. Uma falha dele é `503`: executar sem a
+    /// reserva poderia repetir a operação que a chave existe para evitar.
+    async fn begin_shared(
+        self: &Arc<Self>,
+        shared: &Arc<dyn IdempotencyStore>,
+        req: Request,
+        scope: [u8; 32],
+        request: &[u8; 32],
+    ) -> Begin {
+        match shared.claim(&hex(&scope), &hex(request), self.lease).await {
+            Ok(Claim::Claimed) => Begin::Run(req, Some(Ticket { owner: Arc::clone(self), scope, finished: false })),
+            Ok(Claim::Running) => Begin::Respond(running()),
+            Ok(Claim::Mismatch) => Begin::Respond(mismatch()),
+            Ok(Claim::Done(stored)) => Begin::Respond(replay_shared(&stored)),
+            Err(e) => {
+                tracing::error!(target: "rors.idempotency", code = "RORS-WEB-009", error = %e, "armazenamento da idempotência indisponível");
+                Begin::Respond(
+                    AppError::service_unavailable(
+                        "Não foi possível conferir a `Idempotency-Key` agora; repita a requisição com a mesma chave em instantes.",
+                    )
+                    .with_code("RORS-WEB-009")
+                    .into_response(),
+                )
+            }
+        }
     }
 
     /// Hash de método, caminho, chave e credenciais do cliente (o `Authorization` e o cookie de
@@ -201,6 +234,23 @@ impl Ticket {
         let mut headers = parts.headers.clone();
         // A repetição não renova nem troca a sessão de ninguém.
         headers.remove(header::SET_COOKIE);
+        if let Some(shared) = self.owner.shared.clone() {
+            let stored = StoredResponse {
+                status: parts.status.as_u16(),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+                    .collect(),
+                body: bytes.to_vec(),
+            };
+            // A action já executou: sem guardar, a chave fica reservada até o fim do `lease`, e
+            // a repetição recebe `409` em vez de executar de novo logo em seguida.
+            if let Err(e) = shared.complete(&hex(&self.scope), &stored, self.owner.ttl).await {
+                tracing::error!(target: "rors.idempotency", code = "RORS-WEB-009", error = %e, "a resposta não foi guardada no armazenamento da idempotência");
+            }
+            self.finished = true;
+            return Response::from_parts(parts, Body::from(bytes));
+        }
         let stored = Stored { status: parts.status, headers, body: bytes.clone() };
         let mut store = self.owner.store.lock().unwrap_or_else(PoisonError::into_inner);
         if store.bytes.saturating_add(bytes.len()) > MAX_STORED_BYTES {
@@ -222,13 +272,72 @@ impl Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        if !self.finished {
+        if self.finished {
+            return;
+        }
+        if let Some(shared) = self.owner.shared.clone() {
+            // O `Drop` não espera: a liberação roda numa task. Sem runtime (fora do servidor),
+            // a reserva vence sozinha no fim do `lease`.
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let scope = hex(&self.scope);
+                runtime.spawn(async move {
+                    if let Err(e) = shared.release(&scope).await {
+                        tracing::warn!(target: "rors.idempotency", error = %e, "a chave não foi liberada; ela vence no fim do prazo da execução");
+                    }
+                });
+            }
+            return;
+        }
+        {
             let mut store = self.owner.store.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(store.entries.get(&self.scope), Some(Entry { state: State::Running, .. })) {
                 store.entries.remove(&self.scope);
             }
         }
     }
+}
+
+fn running() -> Response {
+    AppError::new(
+        StatusCode::CONFLICT,
+        "RORS-WEB-006",
+        "A primeira requisição com esta `Idempotency-Key` ainda está em andamento; tente de novo em instantes.",
+    )
+    .into_response()
+}
+
+fn mismatch() -> Response {
+    AppError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "RORS-WEB-007",
+        "Esta `Idempotency-Key` já foi usada com outro corpo; gere uma chave nova para outra operação.",
+    )
+    .into_response()
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut out, b| {
+        // Escrever numa `String` não falha.
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// A resposta guardada no armazenamento compartilhado. Um cabeçalho que não é mais válido
+/// (gravado à mão, por outra versão) fica de fora; um status inválido é `500`.
+fn replay_shared(stored: &StoredResponse) -> Response {
+    let Ok(status) = StatusCode::from_u16(stored.status) else {
+        return AppError::internal("status inválido no armazenamento da idempotência").into_response();
+    };
+    let mut headers = HeaderMap::new();
+    for (name, value) in &stored.headers {
+        if let (Ok(name), Ok(value)) = (header::HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_bytes(value))
+        {
+            headers.append(name, value);
+        }
+    }
+    replay(&Stored { status, headers, body: Bytes::from(stored.body.clone()) })
 }
 
 fn replay(stored: &Stored) -> Response {
@@ -325,10 +434,11 @@ impl std::fmt::Display for IdempotencyKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IdempotencyStoreError;
 
     fn store(max_keys: usize) -> Arc<Idempotency> {
         let section = IdempotencySection { max_keys, ..IdempotencySection::default() };
-        Idempotency::from_config(&section, "__Host-rors_session").unwrap()
+        Idempotency::from_config(&section, "__Host-rors_session", None, Duration::from_secs(60)).unwrap()
     }
 
     fn post(key: &str, body: &str, cookie: Option<&str>) -> Request {
@@ -395,6 +505,142 @@ mod tests {
         assert_eq!(busy.status(), StatusCode::CONFLICT);
         drop(ticket); // prazo estourado ou pânico: a chave fica livre
         assert!(matches!(s.begin(post(KEY, "a", None)).await, Begin::Run(_, Some(_))));
+    }
+
+    /// Armazenamento compartilhado de teste: um mapa por escopo e, com `fail`, sempre fora do ar.
+    #[derive(Debug, Default)]
+    struct Shared {
+        rows: Mutex<HashMap<String, (String, Option<StoredResponse>)>>,
+        fail: bool,
+    }
+
+    impl Shared {
+        fn check(&self) -> Result<(), IdempotencyStoreError> {
+            if self.fail { Err(IdempotencyStoreError::new("banco fora do ar em db.interno:5432")) } else { Ok(()) }
+        }
+
+        fn rows(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Option<StoredResponse>)>> {
+            self.rows.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    impl IdempotencyStore for Shared {
+        fn claim<'a>(
+            &'a self,
+            scope: &'a str,
+            request: &'a str,
+            _lease: Duration,
+        ) -> crate::IdempotencyFuture<'a, Claim> {
+            Box::pin(async move {
+                self.check()?;
+                let mut rows = self.rows();
+                Ok(match rows.get(scope) {
+                    None => {
+                        rows.insert(scope.to_owned(), (request.to_owned(), None));
+                        Claim::Claimed
+                    }
+                    Some((r, _)) if r != request => Claim::Mismatch,
+                    Some((_, None)) => Claim::Running,
+                    Some((_, Some(done))) => Claim::Done(done.clone()),
+                })
+            })
+        }
+
+        fn complete<'a>(
+            &'a self,
+            scope: &'a str,
+            response: &'a StoredResponse,
+            _ttl: Duration,
+        ) -> crate::IdempotencyFuture<'a, ()> {
+            Box::pin(async move {
+                self.check()?;
+                if let Some(row) = self.rows().get_mut(scope) {
+                    row.1 = Some(response.clone());
+                }
+                Ok(())
+            })
+        }
+
+        fn release<'a>(&'a self, scope: &'a str) -> crate::IdempotencyFuture<'a, ()> {
+            Box::pin(async move {
+                self.check()?;
+                let mut rows = self.rows();
+                if matches!(rows.get(scope), Some((_, None))) {
+                    rows.remove(scope);
+                }
+                Ok(())
+            })
+        }
+    }
+
+    fn instance(shared: &Arc<Shared>) -> Arc<Idempotency> {
+        let shared: Arc<dyn IdempotencyStore> = Arc::clone(shared) as Arc<dyn IdempotencyStore>;
+        Idempotency::from_config(
+            &IdempotencySection::default(),
+            "__Host-rors_session",
+            Some(shared),
+            Duration::from_secs(60),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn instances_sharing_a_store_replay_each_others_responses() {
+        let shared = Arc::new(Shared::default());
+        let (a, b) = (instance(&shared), instance(&shared));
+        run(&a, post(KEY, "a", None), StatusCode::CREATED, "pedido 1").await;
+        let again = run(&b, post(KEY, "a", None), StatusCode::CREATED, "pedido 2").await;
+        assert_eq!(again.status(), StatusCode::CREATED);
+        assert_eq!(again.headers()["idempotent-replayed"], "true");
+        assert!(again.headers().get(header::SET_COOKIE).is_none(), "a repetição não traz cookies");
+        let body = axum::body::to_bytes(again.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"pedido 1");
+        assert_eq!(
+            run(&b, post(KEY, "b", None), StatusCode::CREATED, "x").await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        // O armazenamento vê só hashes: nem a chave nem o corpo.
+        let rows = shared.rows();
+        let (scope, (request, _)) = rows.iter().next().unwrap();
+        assert_eq!((scope.len(), request.len()), (64, 64));
+        assert!(!scope.contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn a_running_claim_is_a_conflict_and_server_errors_or_drops_release_it() {
+        let shared = Arc::new(Shared::default());
+        let (a, b) = (instance(&shared), instance(&shared));
+        let Begin::Run(_, Some(ticket)) = a.begin(post(KEY, "a", None)).await else { panic!("executa") };
+        let Begin::Respond(busy) = b.begin(post(KEY, "a", None)).await else { panic!("409") };
+        assert_eq!(busy.status(), StatusCode::CONFLICT);
+        // A liberação do `Drop` roda numa task.
+        drop(ticket);
+        for _ in 0..100 {
+            if shared.rows().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(shared.rows().is_empty(), "a execução cortada libera a chave");
+        run(&a, post(KEY, "a", None), StatusCode::INTERNAL_SERVER_ERROR, "falhou").await;
+        for _ in 0..100 {
+            if shared.rows().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(shared.rows().is_empty(), "um 5xx não fica guardado");
+        assert!(matches!(b.begin(post(KEY, "a", None)).await, Begin::Run(_, Some(_))));
+    }
+
+    #[tokio::test]
+    async fn a_failing_store_fails_closed_with_503_and_no_details() {
+        let s = instance(&Arc::new(Shared { fail: true, ..Shared::default() }));
+        let Begin::Respond(r) = s.begin(post(KEY, "a", None)).await else { panic!("não executa sem a reserva") };
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("RORS-WEB-009") && !body.contains("db.interno"), "{body}");
     }
 
     #[tokio::test]
