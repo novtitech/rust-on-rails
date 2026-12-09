@@ -176,4 +176,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0171](0171-plano-no-painel.md) | Plano das consultas no painel `/_rors`, sem os valores e sem executar (`DatabaseAdmin::plan`) | Proposta |
 | [0172](0172-query-plan-no-mcp.md) | Plano das consultas em JSON (`/_rors/api/plan`) e pela ferramenta MCP `query_plan` | Proposta |
 | [0173](0173-cookies.md) | `Cookies` e `Cookie` com padrões seguros | Proposta |
+| [0174](0174-extrator-idempotency-key.md) | Extrator `IdempotencyKey` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
