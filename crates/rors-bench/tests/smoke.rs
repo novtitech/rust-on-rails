@@ -79,7 +79,8 @@ fn ai_without_a_mode_exits_with_2_and_explains_the_usage() {
 
 /// Teto de alocações por requisição da pilha padrão acima do Axum puro (ADR 0062). Uma mudança
 /// que alocar mais em toda requisição falha aqui; uma que alocar menos deve baixar o teto.
-const MAX_OVERHEAD_ALLOCS: f64 = 32.0;
+/// O `ETag` ligado por padrão custa 3 nas respostas `200` de `GET` (ADR 0163); sem ele, 32.
+const MAX_OVERHEAD_ALLOCS: f64 = 35.0;
 
 #[test]
 fn allocations_per_request_stay_under_the_ceiling() {

@@ -10,6 +10,7 @@ mod db_console;
 mod db_lifecycle;
 mod db_query;
 mod error;
+mod etag;
 mod explain;
 mod extract;
 pub mod html;

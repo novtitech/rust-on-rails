@@ -754,6 +754,8 @@ pub struct WebSection {
     pub openapi_public: bool,
     /// Requisições atendidas ao mesmo tempo (ADR 0142); acima disso, `503` na hora. `0` desliga.
     pub max_concurrent_requests: usize,
+    /// `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (ADR 0163).
+    pub etag: bool,
 }
 
 impl WebSection {
@@ -775,6 +777,7 @@ impl Default for WebSection {
             openapi_path: "/api/openapi.json".into(),
             openapi_public: false,
             max_concurrent_requests: 1024,
+            etag: true,
         }
     }
 }
@@ -1141,6 +1144,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "web.max_concurrent_requests",
         description: "Requisições atendidas ao mesmo tempo por processo (padrão 1024). Acima disso, a requisição recebe `503` (`RORS-WEB-503`) com `Retry-After: 1` na hora, sem esperar vaga: sob sobrecarga, o app recusa o excesso em vez de ficar lento para todos. O health check (`web.health_path`) não conta. `0` desliga o limite.",
         kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.etag",
+        description: "`ETag` forte (hash SHA-256 do corpo) nas respostas `200` de `GET` com corpo de até 1 MiB, e `304 Not Modified` sem corpo quando o `If-None-Match` da requisição traz a mesma etiqueta: o cliente não baixa de novo o que já tem (padrão `true`). Respostas com `ETag` próprio, com `Cache-Control: no-store` ou com corpo em stream passam sem ele. `false` desliga.",
+        kind: "booleano",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -3211,6 +3222,14 @@ mod tests {
             let err = l.load().expect_err("inválido").to_string();
             assert!(err.contains("RORS-CFG-002") && err.contains("server.tls"), "{case:?}: {err}");
         }
+    }
+
+    #[test]
+    fn etag_is_on_by_default_and_can_be_turned_off() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().web.etag);
+        let off = loader(&dir).set("web.etag", false).load().unwrap();
+        assert!(!off.framework().web.etag);
     }
 
     #[test]

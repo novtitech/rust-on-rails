@@ -8,9 +8,10 @@
 //! 5. `rate_limit`: `429 RORS-SEC-005` acima do limite (GCRA), antes de qualquer trabalho
 //! 6. `timeout`: recusa com 503 acima de `web.max_concurrent_requests` simultâneas e responde
 //!    503 em problem+json quando o prazo (da action ou `web.timeout`) estoura
-//! 7. sessão: carrega antes e grava depois, inclusive depois de um pânico
-//! 8. `catch_panic`: converte panic em 500 sem derrubar o processo
-//! 9. Bridge: transforma a `Page` da action em HTML ou JSON
+//! 7. `etag`: `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (`web.etag`)
+//! 8. sessão: carrega antes e grava depois, inclusive depois de um pânico
+//! 9. `catch_panic`: converte panic em 500 sem derrubar o processo
+//! 10. Bridge: transforma a `Page` da action em HTML ou JSON
 
 use std::any::Any;
 use std::convert::Infallible;
@@ -43,6 +44,8 @@ pub(crate) struct DefaultStack {
     /// `web.max_concurrent_requests` (ADR 0142) e o path que não conta (health check).
     pub(crate) concurrency: Option<(usize, String)>,
     pub(crate) timeout: Duration,
+    /// `web.etag` (ADR 0163).
+    pub(crate) etag: bool,
     /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
     pub(crate) route_timeouts: RouteTimeouts,
     pub(crate) request_id_header: HeaderName,
@@ -63,12 +66,13 @@ pub(crate) struct DefaultStack {
 /// Todas as camadas entram num único `ServiceBuilder` e num único `Router::layer`: cada
 /// `Router::layer` encaixa as rotas numa nova caixa (`Route`), e uma chamada por camada custava
 /// cerca de 0,4 µs por camada em toda requisição (ADR 0056). A ordem é a mesma de antes, de fora
-/// para dentro: painel, consultas, métricas, request id, trace, segurança, limite, prazo, sessão,
-/// catch panic e Bridge.
+/// para dentro: painel, consultas, métricas, request id, trace, segurança, limite, prazo, `ETag`,
+/// sessão, catch panic e Bridge.
 pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router {
     let DefaultStack {
         concurrency,
         timeout,
+        etag,
         route_timeouts,
         request_id_header,
         security,
@@ -101,6 +105,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
             timeout,
             routes: Arc::new(route_timeouts),
             concurrency: concurrency.map(|(max, exempt)| Concurrency::new(max, exempt)),
+            etag,
         }))
         // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
         // por dentro do prazo (o armazenamento lento também é cortado).
@@ -287,6 +292,9 @@ struct TimeoutLayer {
     timeout: Duration,
     routes: Arc<RouteTimeouts>,
     concurrency: Option<Concurrency>,
+    /// `web.etag` (ADR 0163). Fica nesta camada, por fora da sessão: o `304` leva o `Set-Cookie`
+    /// que ela grava, e o hash vê o corpo final, já convertido pelo Bridge.
+    etag: bool,
 }
 
 impl Middleware for TimeoutLayer {
@@ -301,6 +309,7 @@ impl Middleware for TimeoutLayer {
             Some(limit) => limit.acquire(req.uri().path()),
             None => Ok(None),
         };
+        let conditional = crate::etag::Conditional::of(&req, self.etag);
         async move {
             // A vaga é devolvida quando a resposta termina (o `_permit` sai de escopo).
             let _permit = match permit {
@@ -308,7 +317,7 @@ impl Middleware for TimeoutLayer {
                 Err(overloaded) => return overloaded,
             };
             match tokio::time::timeout(timeout, next.run(req)).await {
-                Ok(response) => response,
+                Ok(response) => conditional.apply(response).await,
                 Err(_) => AppError::service_unavailable(format!(
                     "A requisição excedeu o tempo limite de {}",
                     rors_core::HumanDuration(timeout)

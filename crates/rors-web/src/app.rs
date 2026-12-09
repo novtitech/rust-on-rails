@@ -480,6 +480,7 @@ impl AppBuilder {
                 concurrency: (web.max_concurrent_requests > 0)
                     .then(|| (web.max_concurrent_requests, web.health_path.clone())),
                 timeout: web.timeout.as_duration(),
+                etag: web.etag,
                 route_timeouts: table.timeouts(),
                 request_id_header: header,
                 security,

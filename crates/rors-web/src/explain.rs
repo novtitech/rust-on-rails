@@ -29,6 +29,8 @@ pub(crate) enum Layer {
     Security,
     RateLimit,
     Timeout,
+    #[serde(rename = "etag")]
+    ETag,
     Session,
     CatchPanic,
     Bridge,
@@ -67,7 +69,11 @@ impl Stack {
         if ctx.config().framework().web.max_concurrent_requests > 0 {
             layers.push(Layer::Concurrency);
         }
-        layers.extend([Layer::Timeout, Layer::Session, Layer::CatchPanic, Layer::Bridge]);
+        layers.push(Layer::Timeout);
+        if ctx.config().framework().web.etag {
+            layers.push(Layer::ETag);
+        }
+        layers.extend([Layer::Session, Layer::CatchPanic, Layer::Bridge]);
         Self {
             layers,
             ctx: ctx.clone(),
@@ -109,6 +115,10 @@ impl Stack {
                         format!("lê `{}` (ou gera um UUIDv7) e devolve na resposta", self.request_id_header)
                     }
                     Layer::Trace => "span `request` com método, path e request id".to_owned(),
+                    Layer::ETag if method == Method::GET => {
+                        "`ETag` na resposta `200` (até 1 MiB) e `304` com `If-None-Match` (`web.etag`)".to_owned()
+                    }
+                    Layer::ETag => format!("`ETag` não se aplica a {}", def.method.as_str()),
                     Layer::Concurrency => format!(
                         "`503` com `Retry-After: 1` acima de {} requisições simultâneas (`web.max_concurrent_requests`)",
                         fw.web.max_concurrent_requests
@@ -247,6 +257,7 @@ fn layer_name(layer: Layer) -> &'static str {
         Layer::Security => "security",
         Layer::RateLimit => "rate_limit",
         Layer::Timeout => "timeout",
+        Layer::ETag => "etag",
         Layer::Session => "session",
         Layer::CatchPanic => "catch_panic",
         Layer::Bridge => "bridge",
