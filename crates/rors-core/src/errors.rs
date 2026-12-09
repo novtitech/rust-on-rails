@@ -313,6 +313,10 @@ catalog! {
         "Remova ou renomeie uma delas (a mensagem mostra os dois arquivos).";
     "RORS-WEB-005", "docs/08-sistema-web.md", "Duas actions com o mesmo nome de rota.",
         "Dê nomes únicos com `name = \"recurso.acao\"`.";
+    "RORS-WEB-006", "docs/08-sistema-web.md", "Repetição com a mesma `Idempotency-Key` enquanto a primeira requisição ainda roda (`409`).",
+        "Espere a primeira terminar e repita: a repetição recebe a resposta guardada. Se a primeira foi cortada (prazo, queda), a chave fica livre e a nova tentativa executa.";
+    "RORS-WEB-007", "docs/08-sistema-web.md", "`Idempotency-Key` já usada com outro corpo (`422`).",
+        "Gere uma chave nova (um UUID) para cada operação diferente; repita a mesma chave só com o mesmo corpo.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",

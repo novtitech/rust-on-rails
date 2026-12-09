@@ -759,6 +759,26 @@ pub struct WebSection {
     /// Prefixos depreciados (`[[web.deprecations]]`), com `Deprecation`, `Sunset` e `Link`
     /// nas respostas (ADR 0164).
     pub deprecations: Vec<Deprecation>,
+    /// `Idempotency-Key` em `POST` e `PATCH` (ADR 0167).
+    pub idempotency: IdempotencySection,
+}
+
+/// `[web.idempotency]`: a repetição de um `POST` ou `PATCH` com o mesmo `Idempotency-Key`
+/// devolve a resposta guardada em vez de executar de novo (ADR 0167).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdempotencySection {
+    pub enabled: bool,
+    /// Quanto tempo a resposta fica guardada.
+    pub ttl: HumanDuration,
+    /// Chaves guardadas ao mesmo tempo, por processo.
+    pub max_keys: usize,
+}
+
+impl Default for IdempotencySection {
+    fn default() -> Self {
+        Self { enabled: true, ttl: HumanDuration::from_secs(24 * 3600), max_keys: 10_000 }
+    }
 }
 
 /// Um prefixo de rotas depreciado, como uma versão antiga da API (ADR 0164).
@@ -844,6 +864,7 @@ impl Default for WebSection {
             max_concurrent_requests: 1024,
             etag: true,
             deprecations: Vec::new(),
+            idempotency: IdempotencySection::default(),
         }
     }
 }
@@ -1218,6 +1239,30 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "web.deprecations",
         description: "Prefixos depreciados `[[web.deprecations]]`, como uma versão antiga da API: `path` (prefixo literal, sem parâmetros `{id}`, comparado por segmento: `/api/v1` cobre `/api/v1/products`, não `/api/v10`), `since` (`AAAA-MM-DD`, UTC; obrigatório), `sunset` (`AAAA-MM-DD`, a partir de `since`; opcional) e `link` (URL `https://` ou `http://` da página de migração; opcional). Toda resposta no prefixo, inclusive as de erro, leva `Deprecation: @<segundos>` (RFC 9745), `Sunset` com a data HTTP (RFC 8594) e `Link: <url>; rel=\"deprecation\"`. Com prefixos aninhados, vale o mais longo. As operações do prefixo saem com `deprecated: true` no OpenAPI. A rota continua respondendo: desligá-la é tirar as actions. Lista vazia por padrão.",
         kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.enabled",
+        description: "`Idempotency-Key` em `POST` e `PATCH` (padrão `true`): a primeira requisição com a chave executa e a resposta (até 1 MiB, status abaixo de 500) fica guardada; uma repetição com a mesma chave e o mesmo corpo, do mesmo cliente (o mesmo `Authorization` e o mesmo cookie de sessão), recebe a resposta guardada com `Idempotent-Replayed: true`, sem executar a action de novo. A mesma chave com outro corpo é `422` (`RORS-WEB-007`); uma repetição enquanto a primeira ainda roda é `409` (`RORS-WEB-006`). A chave tem de 16 a 255 caracteres ASCII visíveis (`400` fora disso), e o corpo da requisição, até 1 MiB (`413`). Requisições sem o cabeçalho não mudam. O armazenamento é em memória, por processo. `false` desliga.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.ttl",
+        description: "Quanto tempo a resposta de uma `Idempotency-Key` fica guardada (padrão `24h`, de 1 s a 7 dias).",
+        kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.max_keys",
+        description: "Chaves de idempotência guardadas ao mesmo tempo, por processo (padrão 10000, de 1 a 1000000). Cheio, as vencidas saem primeiro; sem nenhuma vencida, a requisição executa sem guardar a resposta, e um aviso vai para o log.",
+        kind: "inteiro",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -2312,6 +2357,24 @@ impl ConfigLoader {
     }
 }
 
+/// `[web.idempotency]` (ADR 0167): limites que mantêm a memória do armazenamento sob controle.
+fn validate_idempotency(section: &IdempotencySection) -> Result<(), ConfigError> {
+    let ttl = section.ttl.as_duration();
+    if ttl < std::time::Duration::from_secs(1) || ttl > std::time::Duration::from_secs(7 * 24 * 3600) {
+        return Err(ConfigError::Invalid(format!(
+            "`web.idempotency.ttl = \"{}\"` precisa ficar entre 1s e 7d",
+            section.ttl
+        )));
+    }
+    if !(1..=1_000_000).contains(&section.max_keys) {
+        return Err(ConfigError::Invalid(format!(
+            "`web.idempotency.max_keys = {}` precisa ficar entre 1 e 1000000",
+            section.max_keys
+        )));
+    }
+    Ok(())
+}
+
 /// `[[web.deprecations]]` (ADR 0164): prefixos, datas e links que viram cabeçalhos válidos.
 fn validate_deprecations(rules: &[Deprecation]) -> Result<(), ConfigError> {
     let invalid = |i: usize, msg: String| ConfigError::Invalid(format!("`web.deprecations[{i}]`: {msg}"));
@@ -2373,6 +2436,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_ready(&framework.web, &framework.metrics)?;
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
     validate_deprecations(&framework.web.deprecations)?;
+    validate_idempotency(&framework.web.idempotency)?;
     // O semáforo do limite não aceita qualquer `usize`; um milhão já é mais que um processo atende.
     if framework.web.max_concurrent_requests > 1_000_000 {
         return Err(ConfigError::Invalid(format!(
@@ -3399,6 +3463,27 @@ mod tests {
             let dir = project(&[("config/default.toml", &format!("[[web.deprecations]]\n{rule}\n"))]);
             let err = loader(&dir).load().unwrap_err().to_string();
             assert!(err.contains(expected), "{rule}: {err}");
+        }
+    }
+
+    #[test]
+    fn idempotency_defaults_overrides_and_limits() {
+        let dir = project(&[]);
+        let section = loader(&dir).load().unwrap().framework().web.idempotency.clone();
+        assert!(section.enabled);
+        assert_eq!(section.ttl, HumanDuration::from_secs(86_400));
+        assert_eq!(section.max_keys, 10_000);
+        let set = loader(&dir)
+            .set("web.idempotency.enabled", false)
+            .set("web.idempotency.ttl", "1h")
+            .set("web.idempotency.max_keys", 50)
+            .load()
+            .unwrap();
+        let section = &set.framework().web.idempotency;
+        assert_eq!((section.enabled, section.ttl, section.max_keys), (false, HumanDuration::from_secs(3600), 50));
+        for (key, value) in [("web.idempotency.ttl", toml::Value::from("8d")), ("web.idempotency.max_keys", 0.into())] {
+            let err = loader(&dir).set(key, value).load().unwrap_err().to_string();
+            assert!(err.contains(key), "{err}");
         }
     }
 

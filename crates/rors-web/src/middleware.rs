@@ -46,6 +46,8 @@ pub(crate) struct DefaultStack {
     pub(crate) timeout: Duration,
     /// `web.etag` (ADR 0163).
     pub(crate) etag: bool,
+    /// `web.idempotency` (ADR 0167); `None` quando desligado.
+    pub(crate) idempotency: Option<Arc<crate::idempotency::Idempotency>>,
     /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
     pub(crate) route_timeouts: RouteTimeouts,
     pub(crate) request_id_header: HeaderName,
@@ -73,6 +75,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         concurrency,
         timeout,
         etag,
+        idempotency,
         route_timeouts,
         request_id_header,
         security,
@@ -106,6 +109,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
             routes: Arc::new(route_timeouts),
             concurrency: concurrency.map(|(max, exempt)| Concurrency::new(max, exempt)),
             etag,
+            idempotency,
         }))
         // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
         // por dentro do prazo (o armazenamento lento também é cortado).
@@ -295,6 +299,9 @@ struct TimeoutLayer {
     /// `web.etag` (ADR 0163). Fica nesta camada, por fora da sessão: o `304` leva o `Set-Cookie`
     /// que ela grava, e o hash vê o corpo final, já convertido pelo Bridge.
     etag: bool,
+    /// `Idempotency-Key` (ADR 0167). Por dentro do prazo: a leitura do corpo tem o mesmo prazo, e
+    /// a requisição cortada libera a chave.
+    idempotency: Option<Arc<crate::idempotency::Idempotency>>,
 }
 
 impl Middleware for TimeoutLayer {
@@ -310,13 +317,29 @@ impl Middleware for TimeoutLayer {
             None => Ok(None),
         };
         let conditional = crate::etag::Conditional::of(&req, self.etag);
+        // Só `POST` e `PATCH` com o cabeçalho pagam a idempotência: o resto não clona nada.
+        let idempotency =
+            self.idempotency.as_ref().filter(|_| crate::idempotency::Idempotency::applies(&req)).map(Arc::clone);
         async move {
             // A vaga é devolvida quando a resposta termina (o `_permit` sai de escopo).
             let _permit = match permit {
                 Ok(permit) => permit,
                 Err(overloaded) => return overloaded,
             };
-            match tokio::time::timeout(timeout, next.run(req)).await {
+            let work = async move {
+                let Some(store) = idempotency else { return next.run(req).await };
+                match store.begin(req).await {
+                    crate::idempotency::Begin::Respond(response) => response,
+                    crate::idempotency::Begin::Run(req, ticket) => {
+                        let response = next.run(req).await;
+                        match ticket {
+                            Some(ticket) => ticket.finish(response).await,
+                            None => response,
+                        }
+                    }
+                }
+            };
+            match tokio::time::timeout(timeout, work).await {
                 Ok(response) => conditional.apply(response).await,
                 Err(_) => AppError::service_unavailable(format!(
                     "A requisição excedeu o tempo limite de {}",

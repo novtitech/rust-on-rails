@@ -31,6 +31,7 @@ pub(crate) enum Layer {
     Timeout,
     #[serde(rename = "etag")]
     ETag,
+    Idempotency,
     Session,
     CatchPanic,
     Bridge,
@@ -72,6 +73,9 @@ impl Stack {
         layers.push(Layer::Timeout);
         if ctx.config().framework().web.etag {
             layers.push(Layer::ETag);
+        }
+        if ctx.config().framework().web.idempotency.enabled {
+            layers.push(Layer::Idempotency);
         }
         layers.extend([Layer::Session, Layer::CatchPanic, Layer::Bridge]);
         Self {
@@ -119,6 +123,11 @@ impl Stack {
                         "`ETag` na resposta `200` (até 1 MiB) e `304` com `If-None-Match` (`web.etag`)".to_owned()
                     }
                     Layer::ETag => format!("`ETag` não se aplica a {}", def.method.as_str()),
+                    Layer::Idempotency if matches!(method, Method::POST | Method::PATCH) => format!(
+                        "com `Idempotency-Key`, a repetição recebe a resposta guardada por {} (`web.idempotency`)",
+                        fw.web.idempotency.ttl
+                    ),
+                    Layer::Idempotency => format!("`Idempotency-Key` não se aplica a {}", def.method.as_str()),
                     Layer::Concurrency => format!(
                         "`503` com `Retry-After: 1` acima de {} requisições simultâneas (`web.max_concurrent_requests`)",
                         fw.web.max_concurrent_requests
@@ -258,6 +267,7 @@ fn layer_name(layer: Layer) -> &'static str {
         Layer::RateLimit => "rate_limit",
         Layer::Timeout => "timeout",
         Layer::ETag => "etag",
+        Layer::Idempotency => "idempotency",
         Layer::Session => "session",
         Layer::CatchPanic => "catch_panic",
         Layer::Bridge => "bridge",

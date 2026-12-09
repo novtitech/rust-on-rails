@@ -15,6 +15,7 @@ mod etag;
 mod explain;
 mod extract;
 pub mod html;
+mod idempotency;
 mod jobs;
 mod log_capture;
 mod metrics;

@@ -493,6 +493,7 @@ fn explain_action_shows_route_access_and_the_effective_stack() {
             "concurrency",
             "timeout",
             "etag",
+            "idempotency",
             "session",
             "catch_panic",
             "bridge"
@@ -503,13 +504,16 @@ fn explain_action_shows_route_access_and_the_effective_stack() {
     assert!(security.contains("CSRF conferido"), "{security}");
     let etag = report["stack"][9]["detail"].as_str().unwrap();
     assert!(etag.contains("não se aplica a POST"), "{etag}");
+    let idempotency = report["stack"][10]["detail"].as_str().unwrap();
+    assert!(idempotency.contains("`Idempotency-Key`") && idempotency.contains("1d"), "{idempotency}");
 
     // Pelo caminho do handler; GET não passa pelo CSRF.
     let text = stdout(&hello("sqlite::memory:", &["explain", "action", "categories::actions::list_categories"]));
     assert!(text.contains("GET /categories"), "{text}");
     assert!(text.contains("CSRF não se aplica a GET"), "{text}");
     assert!(text.contains("`ETag` na resposta `200`"), "{text}");
-    assert!(text.contains("14. action"), "{text}");
+    assert!(text.contains("`Idempotency-Key` não se aplica a GET"), "{text}");
+    assert!(text.contains("15. action"), "{text}");
 
     // Sem o painel (só em development e test) e sem o limite, a pilha encolhe.
     let out = hello_with(
@@ -519,13 +523,18 @@ fn explain_action_shows_route_access_and_the_effective_stack() {
             ("RORS__SECURITY__RATE_LIMIT__ENABLED", "false"),
             ("RORS__METRICS__ENABLED", "false"),
             ("RORS__WEB__ETAG", "false"),
+            ("RORS__WEB__IDEMPOTENCY__ENABLED", "false"),
         ],
         &["--env", "test", "explain", "action", "audit.create", "--json"],
     );
     let layers: Vec<String> = json(&out)["stack"].as_array().unwrap().iter().map(|l| l["layer"].to_string()).collect();
     assert!(
         !layers.iter().any(|l| {
-            l.contains("panel") || l.contains("rate_limit") || l.contains("metrics") || l.contains("etag")
+            l.contains("panel")
+                || l.contains("rate_limit")
+                || l.contains("metrics")
+                || l.contains("etag")
+                || l.contains("idempotency")
         }),
         "{layers:?}"
     );
