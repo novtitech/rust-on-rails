@@ -12,7 +12,7 @@ A docs/08 §8.4 prevê que versões depreciadas da API emitam os cabeçalhos `De
 ## Decisão
 
 1. **`[[web.deprecations]]`**, uma lista de regras na configuração, e não um atributo por action. Uma versão inteira (`/api/v1`) é depreciada de uma vez, e a data muda sem recompilar. Cada regra tem:
-   - `path`: o prefixo, comparado por segmento (`/api/v1` cobre `/api/v1/products`, não `/api/v10`);
+   - `path`: o prefixo literal, sem parâmetros (`{id}`), comparado por segmento (`/api/v1` cobre `/api/v1/products`, não `/api/v10`);
    - `since`: a data `AAAA-MM-DD` (UTC) da depreciação, obrigatória;
    - `sunset`: a data de saída, opcional, a partir de `since`;
    - `link`: a página de migração, opcional, `https://` ou `http://`.
@@ -22,12 +22,12 @@ A docs/08 §8.4 prevê que versões depreciadas da API emitam os cabeçalhos `De
    - `Link: <url>; rel="deprecation"`, somado a outros `Link` que a action tenha posto.
 
    Com prefixos aninhados, vale o mais longo.
-3. **Na camada `Security`,** que já decora toda resposta. Os cabeçalhos são montados no boot. Sem regras, a camada não copia nem o path, e o teto de alocações do `rors-bench` ([ADR 0062](0062-alocacoes-por-requisicao.md)) não muda.
-4. **Validação no carregamento** (`RORS-CFG-002`): path que começa com `/` (sem `?`, `#` nem espaços), datas que existem no calendário, `sunset` a partir de `since` e link sem espaços nem `<>"`. Uma regra inválida impede o boot, e nenhum valor da configuração gera um cabeçalho malformado.
-5. **A rota continua respondendo** depois do `sunset`. O cabeçalho avisa, e tirar a versão do ar é remover as actions. Recusar sozinho (`410 Gone`) numa data seria uma indisponibilidade agendada sem deploy.
-6. **Fora deste incremento:**
+3. **No OpenAPI,** as operações cujo caminho está num prefixo depreciado saem com `deprecated: true`, no documento servido e no `openapi.json` do `rors contracts`. O gerador de cliente e a documentação mostram o aviso antes da primeira chamada.
+4. **Na camada `Security`,** que já decora toda resposta. Os cabeçalhos são montados no boot. Sem regras, a camada não copia nem o path, e o teto de alocações do `rors-bench` ([ADR 0062](0062-alocacoes-por-requisicao.md)) não muda.
+5. **Validação no carregamento** (`RORS-CFG-002`): path que começa com `/` (sem `?`, `#`, espaços nem parâmetros `{..}`, que nunca casariam com o path real), datas que existem no calendário, `sunset` a partir de `since` e link sem espaços nem `<>"`. Uma regra inválida impede o boot, e nenhum valor da configuração gera um cabeçalho malformado.
+6. **A rota continua respondendo** depois do `sunset`. O cabeçalho avisa, e tirar a versão do ar é remover as actions. Recusar sozinho (`410 Gone`) numa data seria uma indisponibilidade agendada sem deploy.
+7. **Fora deste incremento:**
    - `deprecated` por action no `#[action]`;
-   - a depreciação no documento OpenAPI (`deprecated: true`);
    - o aviso no `rors routes`.
 
 ## Alternativas consideradas
@@ -42,7 +42,7 @@ A docs/08 §8.4 prevê que versões depreciadas da API emitam os cabeçalhos `De
 ## Consequências
 
 - **Positivas:**
-  - uma versão da API anuncia a depreciação e a data de saída em toda resposta, sem mudar as actions;
+  - uma versão da API anuncia a depreciação e a data de saída em toda resposta e no OpenAPI, sem mudar as actions;
   - o padrão (lista vazia) não muda nada nem custa nada.
 - **Negativas e riscos:**
   - os cabeçalhos são por prefixo de path, não por action; uma action fora do prefixo, numa versão depreciada, não é coberta.
