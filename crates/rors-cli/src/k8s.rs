@@ -1,0 +1,500 @@
+//! `rors deploy k8s --eject kustomize` (ADR 0224): os manifestos do Kubernetes em `deploy/k8s/`,
+//! para o `kubectl apply -k` (docs/11 §Kubernetes). Nada é sobrescrito nem aplicado.
+//!
+//! - `Deployment` por papel: `web` (`serve`) e, com `.jobs()` no app, `worker` (com o agendador,
+//!   se `jobs.scheduler_in_worker`), com `securityContext` compatível com o Pod Security
+//!   `restricted` e o sistema de arquivos só de leitura;
+//! - `Service` com a porta `http` e o rótulo `app.kubernetes.io/name`, que o `ServiceMonitor`
+//!   do `rors g monitoring --prometheus` seleciona;
+//! - `HorizontalPodAutoscaler` (CPU), `PodDisruptionBudget` e `NetworkPolicy` (só o web
+//!   recebe tráfego, e só na porta `http`);
+//! - `Ingress` com TLS, só com `--host`;
+//! - a migração num `Job` à parte, em `deploy/k8s/migrate/`, aplicado e esperado antes do resto.
+//!
+//! Os segredos nunca entram nos arquivos: o app lê `RORS__*` do Secret `<app>-env`, e o token
+//! do `/metrics` do Secret `<app>-metrics`, que a pessoa cria com o `kubectl`.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use crate::data::Plan;
+
+const DIR: &str = "deploy/k8s";
+
+/// O que gerar.
+#[derive(Debug)]
+pub(crate) struct Options<'a> {
+    /// Imagem (`registro/app:tag`); sem ela, `<app>:<versão do Cargo.toml>`.
+    pub(crate) image: Option<&'a str>,
+    /// Domínio do `Ingress`; sem ele, nada de `Ingress`.
+    pub(crate) host: Option<&'a str>,
+}
+
+/// Os fatos do projeto que os manifestos usam.
+#[derive(Debug)]
+struct Project {
+    /// Nome do Kubernetes (RFC 1123), igual ao `job` das regras do Prometheus.
+    app: String,
+    /// Nome do binário, para o `command`.
+    bin: String,
+    image_name: String,
+    image_tag: String,
+    port: u16,
+    health: String,
+    jobs: bool,
+}
+
+/// `rors deploy k8s --eject kustomize`.
+///
+/// # Errors
+///
+/// Fora de um projeto, nome que não vira nome do Kubernetes, imagem ou domínio inválidos, ou
+/// arquivo que já existe.
+pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
+    let p = project(root, opts)?;
+    let mut plan = Plan::default();
+    let mut resources = vec!["deployment-web.yaml", "service.yaml", "hpa.yaml", "pdb.yaml", "networkpolicy.yaml"];
+    plan.create(root, &format!("{DIR}/deployment-web.yaml"), web(&p))?;
+    if p.jobs {
+        resources.insert(1, "deployment-worker.yaml");
+        plan.create(root, &format!("{DIR}/deployment-worker.yaml"), worker(&p))?;
+    }
+    plan.create(root, &format!("{DIR}/service.yaml"), service(&p))?;
+    plan.create(root, &format!("{DIR}/hpa.yaml"), hpa(&p))?;
+    plan.create(root, &format!("{DIR}/pdb.yaml"), pdb(&p))?;
+    plan.create(root, &format!("{DIR}/networkpolicy.yaml"), network_policy(&p))?;
+    if let Some(host) = opts.host {
+        resources.push("ingress.yaml");
+        plan.create(root, &format!("{DIR}/ingress.yaml"), ingress(&p, host))?;
+    }
+    plan.create(root, &format!("{DIR}/kustomization.yaml"), kustomization(&p, &resources))?;
+    plan.create(root, &format!("{DIR}/migrate/job.yaml"), migrate_job(&p))?;
+    plan.create(root, &format!("{DIR}/migrate/kustomization.yaml"), kustomization(&p, &["job.yaml"]))?;
+    Ok(plan)
+}
+
+/// O próximo passo mostrado depois de gerar.
+pub(crate) const NEXT: &str = "crie o Secret <app>-env com os RORS__* (veja deploy/k8s/kustomization.yaml), rode a migração de \
+                               deploy/k8s/migrate e então kubectl apply -k deploy/k8s";
+
+fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
+    if !root.join("rors.toml").is_file() {
+        bail!("rors.toml não encontrado: execute dentro de um projeto RoRs");
+    }
+    let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+        .context("lendo Cargo.toml")?
+        .parse()
+        .context("Cargo.toml inválido")?;
+    let package = manifest.get("package").context("Cargo.toml sem [package]")?;
+    let bin = package.get("name").and_then(toml::Value::as_str).context("Cargo.toml sem package.name")?.to_owned();
+    let app = k8s_name(&bin)?;
+    let version = package.get("version").and_then(toml::Value::as_str).unwrap_or("latest");
+    let (image_name, image_tag) = match opts.image {
+        Some(image) => split_image(image)?,
+        None => (app.clone(), version.to_owned()),
+    };
+    if let Some(host) = opts.host {
+        check_host(host)?;
+    }
+    let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default();
+    Ok(Project {
+        port: crate::deploy::server_port(root),
+        health: health_path(root),
+        jobs: lib.contains(".jobs()"),
+        app,
+        bin,
+        image_name,
+        image_tag,
+    })
+}
+
+/// O nome da crate como nome do Kubernetes (RFC 1123), com folga para os sufixos (`-worker`).
+fn k8s_name(krate: &str) -> Result<String> {
+    let name = krate.replace('_', "-");
+    let ok = !name.is_empty()
+        && name.len() <= 50
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-');
+    if !ok {
+        bail!("o nome da crate `{krate}` não vira um nome do Kubernetes (minúsculas, dígitos e `-`, até 50)");
+    }
+    Ok(name)
+}
+
+/// `registro/app:tag` em nome e tag; recusa digest, espaço e o que quebraria o YAML.
+fn split_image(image: &str) -> Result<(String, String)> {
+    let safe = !image.is_empty()
+        && image.len() <= 255
+        && image.bytes().all(|b| b.is_ascii_alphanumeric() || b"./:-_".contains(&b));
+    let (name, tag) = image.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')).unwrap_or((image, ""));
+    if !safe || name.is_empty() || tag.is_empty() || tag == "latest" {
+        bail!(
+            "imagem inválida `{image}`: use `registro/app:tag` com uma tag fixa (não `latest`), como \
+             `ghcr.io/minha-org/loja:1.4.2`"
+        );
+    }
+    Ok((name.to_owned(), tag.to_owned()))
+}
+
+fn check_host(host: &str) -> Result<()> {
+    let ok = host.len() <= 253
+        && host.split('.').count() >= 2
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        });
+    if !ok {
+        bail!("domínio inválido `{host}`: use um nome como `loja.exemplo.com.br`, em minúsculas");
+    }
+    Ok(())
+}
+
+/// `web.health_path` de `config/production.toml`, senão do `rors.toml`, senão `/up`.
+fn health_path(root: &Path) -> String {
+    let from = |rel: &str| -> Option<String> {
+        let doc: toml::Table = std::fs::read_to_string(root.join(rel)).ok()?.parse().ok()?;
+        let path = doc.get("web")?.get("health_path")?.as_str()?;
+        let fixed = path.starts_with('/') && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b));
+        fixed.then(|| path.to_owned())
+    };
+    from("config/production.toml").or_else(|| from("rors.toml")).unwrap_or_else(|| "/up".into())
+}
+
+fn labels(p: &Project, component: &str, indent: usize) -> String {
+    let pad = " ".repeat(indent);
+    format!("{pad}app.kubernetes.io/name: {}\n{pad}app.kubernetes.io/component: {component}\n", p.app)
+}
+
+/// O contêiner com o `securityContext` do Pod Security `restricted`.
+fn container(p: &Project, role: &str, extra: &str) -> String {
+    format!(
+        r#"      containers:
+        - name: {role}
+          image: {app}
+          command: ["/app/{bin}"]
+          args: ["{role}"]
+          env:
+            - name: RORS_ENV
+              value: production
+            - name: RORS__METRICS__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {app}-metrics
+                  key: token
+                  optional: true
+          envFrom:
+            - secretRef:
+                name: {app}-env
+{extra}          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {{}}
+"#,
+        app = p.app,
+        bin = p.bin,
+    )
+}
+
+fn pod_security() -> &'static str {
+    "      securityContext:\n        runAsNonRoot: true\n        runAsUser: 65532\n        runAsGroup: 65532\n        \
+     fsGroup: 65532\n        seccompProfile:\n          type: RuntimeDefault\n"
+}
+
+fn web(p: &Project) -> String {
+    let probes = format!(
+        r#"          ports:
+            - name: http
+              containerPort: {port}
+          startupProbe:
+            httpGet:
+              path: {health}
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: {health}
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+"#,
+        port = p.port,
+        health = p.health,
+    );
+    format!(
+        "# O papel web (`{bin} serve`), gerado por `rors deploy k8s --eject kustomize` (ADR 0224).\n\
+         # Atrás do Ingress, o IP do cliente vem no X-Forwarded-For: liste a rede do controlador em\n\
+         # security.rate_limit.trusted_proxies para o limite de requisições usá-lo.\n\
+         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-web\n  labels:\n{labels4}spec:\n  replicas: 2\n  \
+         selector:\n    matchLabels:\n{labels6}  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
+         terminationGracePeriodSeconds: 30\n{security}      topologySpreadConstraints:\n        - maxSkew: 1\n          \
+         topologyKey: kubernetes.io/hostname\n          whenUnsatisfiable: ScheduleAnyway\n          labelSelector:\n            \
+         matchLabels:\n{labels14}{container}",
+        bin = p.bin,
+        app = p.app,
+        labels4 = labels(p, "web", 4),
+        labels6 = labels(p, "web", 6),
+        labels8 = labels(p, "web", 8),
+        labels14 = labels(p, "web", 14),
+        security = pod_security(),
+        container = container(p, "serve", &probes),
+    )
+}
+
+fn worker(p: &Project) -> String {
+    let resources = "          resources:\n            requests:\n              cpu: 100m\n              memory: 128Mi\n            \
+                     limits:\n              memory: 512Mi\n";
+    format!(
+        "# O papel worker (`{bin} worker`), gerado por `rors deploy k8s --eject kustomize` (ADR 0224).\n\
+         # Com jobs.scheduler_in_worker (padrão), o agendador roda aqui também. Uma réplica: para mais,\n\
+         # desligue o agendador no worker e rode `{bin} scheduler` num Deployment de uma réplica.\n\
+         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-worker\n  labels:\n{labels4}spec:\n  replicas: 1\n  \
+         selector:\n    matchLabels:\n{labels6}  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
+         terminationGracePeriodSeconds: 30\n{security}{container}",
+        bin = p.bin,
+        app = p.app,
+        labels4 = labels(p, "worker", 4),
+        labels6 = labels(p, "worker", 6),
+        labels8 = labels(p, "worker", 8),
+        security = pod_security(),
+        container = container(p, "worker", resources),
+    )
+}
+
+fn migrate_job(p: &Project) -> String {
+    let container = container(p, "migrate", "").replacen("args: [\"migrate\"]", "args: [\"db\", \"migrate\"]", 1);
+    format!(
+        "# A migração do banco (`{bin} db migrate`), antes de cada versão nova (ADR 0224). Um Job não muda\n\
+         # depois de criado: apague o anterior, aplique e espere antes do `kubectl apply -k deploy/k8s`:\n\
+         #   kubectl delete job {app}-migrate --ignore-not-found\n\
+         #   kubectl apply -k deploy/k8s/migrate\n\
+         #   kubectl wait --for=condition=complete job/{app}-migrate --timeout=10m\n\
+         apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: {app}-migrate\n  labels:\n{labels4}spec:\n  backoffLimit: 0\n  \
+         ttlSecondsAfterFinished: 86400\n  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
+         restartPolicy: Never\n{security}{container}",
+        bin = p.bin,
+        app = p.app,
+        labels4 = labels(p, "migrate", 4),
+        labels8 = labels(p, "migrate", 8),
+        security = pod_security(),
+    )
+}
+
+fn service(p: &Project) -> String {
+    format!(
+        "# O Service do web; o ServiceMonitor do `rors g monitoring --prometheus` o seleciona pelo\n\
+         # app.kubernetes.io/name e coleta o /metrics na porta `http`.\n\
+         apiVersion: v1\nkind: Service\nmetadata:\n  name: {app}\n  labels:\n    app.kubernetes.io/name: {app}\nspec:\n  \
+         selector:\n{labels4}  ports:\n    - name: http\n      port: 80\n      targetPort: http\n",
+        app = p.app,
+        labels4 = labels(p, "web", 4),
+    )
+}
+
+fn hpa(p: &Project) -> String {
+    format!(
+        "# Escala o web pela CPU (a escala por requisições por segundo é planejada).\n\
+         apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: {app}-web\nspec:\n  scaleTargetRef:\n    \
+         apiVersion: apps/v1\n    kind: Deployment\n    name: {app}-web\n  minReplicas: 2\n  maxReplicas: 10\n  metrics:\n    \
+         - type: Resource\n      resource:\n        name: cpu\n        target:\n          type: Utilization\n          \
+         averageUtilization: 70\n",
+        app = p.app,
+    )
+}
+
+fn pdb(p: &Project) -> String {
+    format!(
+        "apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: {app}-web\nspec:\n  minAvailable: 1\n  \
+         selector:\n    matchLabels:\n{labels6}",
+        app = p.app,
+        labels6 = labels(p, "web", 6),
+    )
+}
+
+fn network_policy(p: &Project) -> String {
+    format!(
+        "# Só o web recebe tráfego, e só na porta `http`; o worker e a migração não recebem nenhum.\n\
+         # A saída (banco, SMTP) fica liberada: restrinja-a conforme a rede do cluster.\n\
+         apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: {app}-web\nspec:\n  podSelector:\n    \
+         matchLabels:\n{labels6}  policyTypes: [\"Ingress\"]\n  ingress:\n    - ports:\n        - port: http\n---\n\
+         apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: {app}-no-ingress\nspec:\n  podSelector:\n    \
+         matchExpressions:\n      - key: app.kubernetes.io/name\n        operator: In\n        values: [\"{app}\"]\n      \
+         - key: app.kubernetes.io/component\n        operator: In\n        values: [\"worker\", \"migrate\"]\n  \
+         policyTypes: [\"Ingress\"]\n",
+        app = p.app,
+        labels6 = labels(p, "web", 6),
+    )
+}
+
+fn ingress(p: &Project, host: &str) -> String {
+    format!(
+        "# O certificado vem do Secret {app}-tls (o cert-manager pode criá-lo). Escolha o controlador\n\
+         # com spec.ingressClassName.\n\
+         apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: {app}\nspec:\n  tls:\n    - hosts: [\"{host}\"]\n      \
+         secretName: {app}-tls\n  rules:\n    - host: {host}\n      http:\n        paths:\n          - path: /\n            \
+         pathType: Prefix\n            backend:\n              service:\n                name: {app}\n                port:\n                  \
+         name: http\n",
+        app = p.app,
+    )
+}
+
+fn kustomization(p: &Project, resources: &[&str]) -> String {
+    let list: String = resources.iter().map(|r| format!("  - {r}\n")).collect();
+    format!(
+        "# Gerado por `rors deploy k8s --eject kustomize` (ADR 0224). Troque a imagem com\n\
+         #   kustomize edit set image {app}={name}:<tag>\n\
+         # O app lê a configuração sensível (RORS__*) do Secret {app}-env, que você cria fora do\n\
+         # repositório, por exemplo: kubectl create secret generic {app}-env \\\n\
+         #   --from-literal=RORS__DATABASE__URL='postgres://…' --from-literal=RORS__MAILER__SMTP__PASSWORD='…'\n\
+         apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n{list}images:\n  - name: {app}\n    \
+         newName: {name}\n    newTag: \"{tag}\"\n",
+        app = p.app,
+        name = p.image_name,
+        tag = p.image_tag,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project_dir(lib: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("rors.toml"), "[app]\n").unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"minha_loja\"\nversion = \"0.3.1\"\n")
+            .unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(dir.path().join("config/production.toml"), "[server]\nhost = \"0.0.0.0\"\nport = 8080\n")
+            .unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), lib).unwrap();
+        dir
+    }
+
+    fn files(dir: &Path, opts: &Options<'_>) -> Vec<(String, String)> {
+        kustomize(dir, opts).unwrap().preview()
+    }
+
+    fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
+        &files.iter().find(|(p, _)| p.ends_with(name)).unwrap_or_else(|| panic!("{name}")).1
+    }
+
+    const NONE: Options<'static> = Options { image: None, host: None };
+
+    #[test]
+    fn the_web_deployment_runs_restricted_with_probes_on_the_project_port() {
+        let dir = project_dir("rors::app()\n");
+        let all = files(dir.path(), &NONE);
+        let web = file(&all, "deployment-web.yaml");
+        assert!(web.contains("  name: minha-loja-web\n"), "{web}");
+        assert!(web.contains("command: [\"/app/minha_loja\"]\n          args: [\"serve\"]\n"), "{web}");
+        assert!(web.contains("containerPort: 8080\n"), "{web}");
+        assert!(web.contains("path: /up\n") && web.contains("path: /ready\n"), "{web}");
+        for restricted in [
+            "runAsNonRoot: true\n",
+            "type: RuntimeDefault\n",
+            "allowPrivilegeEscalation: false\n",
+            "readOnlyRootFilesystem: true\n",
+            "drop: [\"ALL\"]\n",
+        ] {
+            assert!(web.contains(restricted), "{restricted}");
+        }
+        assert!(web.contains("name: minha-loja-env\n"), "os RORS__* vêm do Secret");
+        assert!(
+            web.contains("name: minha-loja-metrics\n                  key: token\n                  optional: true\n")
+        );
+        assert!(!web.contains("RORS__DATABASE__URL"), "nenhum segredo no arquivo");
+        assert!(!all.iter().any(|(p, _)| p.ends_with("deployment-worker.yaml")), "sem .jobs(), sem worker");
+        assert!(!all.iter().any(|(p, _)| p.ends_with("ingress.yaml")), "sem --host, sem Ingress");
+        assert!(all.iter().all(|(_, text)| !text.lines().any(|l| l.ends_with(' ') || l.contains('\t'))));
+    }
+
+    #[test]
+    fn the_service_matches_what_the_service_monitor_selects() {
+        let dir = project_dir("rors::app()\n");
+        let all = files(dir.path(), &NONE);
+        let service = file(&all, "service.yaml");
+        assert!(service.contains("metadata:\n  name: minha-loja\n  labels:\n    app.kubernetes.io/name: minha-loja\n"));
+        assert!(service.contains("    - name: http\n      port: 80\n      targetPort: http\n"), "{service}");
+        assert!(service.contains("app.kubernetes.io/component: web\n"), "só os pods do web atrás do Service");
+    }
+
+    #[test]
+    fn jobs_add_the_worker_and_the_migration_is_a_separate_kustomization() {
+        let dir = project_dir("rors::app()\n    .jobs()\n");
+        let all = files(dir.path(), &NONE);
+        let worker = file(&all, "deployment-worker.yaml");
+        assert!(worker.contains("args: [\"worker\"]\n") && worker.contains("  replicas: 1\n"), "{worker}");
+        assert!(!worker.contains("containerPort"), "o worker não recebe tráfego");
+        let main = file(&all, "deploy/k8s/kustomization.yaml");
+        assert!(main.contains("  - deployment-worker.yaml\n") && !main.contains("job.yaml"), "{main}");
+        assert!(main.contains("  - name: minha-loja\n    newName: minha-loja\n    newTag: \"0.3.1\"\n"), "{main}");
+        let job = file(&all, "migrate/job.yaml");
+        assert!(job.contains("args: [\"db\", \"migrate\"]\n") && job.contains("restartPolicy: Never\n"), "{job}");
+        assert!(file(&all, "migrate/kustomization.yaml").contains("resources:\n  - job.yaml\n"));
+    }
+
+    #[test]
+    fn host_adds_a_tls_ingress_and_image_pins_the_tag() {
+        let dir = project_dir("rors::app()\n");
+        let opts = Options { image: Some("ghcr.io/minha-org/loja:1.4.2"), host: Some("loja.exemplo.com.br") };
+        let all = files(dir.path(), &opts);
+        let ingress = file(&all, "ingress.yaml");
+        assert!(
+            ingress.contains("    - host: loja.exemplo.com.br\n") && ingress.contains("secretName: minha-loja-tls\n")
+        );
+        let main = file(&all, "deploy/k8s/kustomization.yaml");
+        assert!(main.contains("  - ingress.yaml\n"), "{main}");
+        assert!(main.contains("newName: ghcr.io/minha-org/loja\n    newTag: \"1.4.2\"\n"), "{main}");
+    }
+
+    #[test]
+    fn bad_input_is_refused_and_nothing_is_overwritten() {
+        let dir = project_dir("rors::app()\n");
+        for image in ["loja", "loja:latest", "loja:1.0 ; rm", "ghcr.io/org/loja@sha256:abc", "loja:1\nx: y"] {
+            let opts = Options { image: Some(image), host: None };
+            assert!(kustomize(dir.path(), &opts).is_err(), "{image}");
+        }
+        assert_eq!(split_image("localhost:5000/loja:2").unwrap(), ("localhost:5000/loja".into(), "2".into()));
+        assert!(split_image("localhost:5000/loja").is_err(), "a porta do registro não é tag");
+        for host in ["Loja.com", "loja", "-a.com", "a..com", "a.com\nx"] {
+            let opts = Options { image: None, host: Some(host) };
+            assert!(kustomize(dir.path(), &opts).is_err(), "{host}");
+        }
+        assert!(k8s_name(&"a".repeat(51)).is_err());
+        kustomize(dir.path(), &NONE).unwrap().apply(dir.path(), false).unwrap();
+        assert!(kustomize(dir.path(), &NONE).unwrap_err().to_string().contains("já existe"));
+    }
+
+    #[test]
+    fn the_health_path_follows_the_config() {
+        let dir = project_dir("rors::app()\n");
+        std::fs::write(dir.path().join("rors.toml"), "[web]\nhealth_path = \"/saude\"\n").unwrap();
+        let all = files(dir.path(), &NONE);
+        assert!(file(&all, "deployment-web.yaml").contains("path: /saude\n"));
+        std::fs::write(dir.path().join("rors.toml"), "[web]\nhealth_path = \"/a b\"\n").unwrap();
+        assert_eq!(health_path(dir.path()), "/up", "um valor estranho não entra no YAML");
+    }
+}
