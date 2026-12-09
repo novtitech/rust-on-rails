@@ -165,7 +165,7 @@ fn units(root: &Path, t: &Target) -> Result<Vec<Unit>> {
     }
     let ports = t.proxy.as_ref().map(|px| px.ports);
     let mut out = Vec::new();
-    for (name, expected) in crate::deploy::systemd_units(&t.app, &t.path, ports) {
+    for (name, expected) in crate::deploy::systemd_units(&t.app, &t.path, ports, &t.workers) {
         let file = dir.join(&name);
         let Ok(meta) = fs::symlink_metadata(&file) else { continue };
         if !meta.is_file() {
@@ -231,7 +231,7 @@ fn root_script(t: &Target, deploy_user: &str, units: &[Unit]) -> String {
     let path = &t.path;
     let (a, d, p) = (q(app), q(deploy_user), q(path));
     let ports = t.proxy.as_ref().map(|px| px.ports);
-    let (_, sudo_cmds, _) = crate::deploy::systemd_header(app, path, ports);
+    let (_, sudo_cmds, _) = crate::deploy::systemd_header(app, path, ports, &t.workers);
     let rule = format!("{deploy_user} ALL=(root) NOPASSWD: {sudo_cmds}");
     let parent = path.rsplit_once('/').map_or("/", |(parent, _)| if parent.is_empty() { "/" } else { parent });
     let mut s = String::from("set -eu\numask 022\n");
@@ -334,11 +334,11 @@ fn root_script(t: &Target, deploy_user: &str, units: &[Unit]) -> String {
             ));
         }
     }
-    if t.worker && has(&format!("{app}-worker.service")) {
-        s.push_str(&format!(
-            "systemctl enable {} >/dev/null; echo \"habilitar {app}-worker.service\"\n",
-            q(&format!("{app}-worker.service"))
-        ));
+    for worker in t.workers.iter().filter(|_| t.worker) {
+        let unit = format!("{app}-{}.service", worker.component());
+        if has(&unit) {
+            s.push_str(&format!("systemctl enable {} >/dev/null; echo \"habilitar {unit}\"\n", q(&unit)));
+        }
     }
     if let Some(fw) = &t.firewall {
         s.push_str(&crate::firewall::script(fw, t.node_exporter.as_ref()));
@@ -533,6 +533,7 @@ mod tests {
             keep: 3,
             migrate: true,
             worker: false,
+            workers: vec![crate::workers::Worker::default_worker()],
             ready_secs: 5,
             ssh_config: None,
             https: false,
@@ -557,7 +558,7 @@ mod tests {
 
     /// As unidades geradas para `t`, como se lidas de `deploy/systemd/`.
     fn generated(t: &Target) -> Vec<Unit> {
-        crate::deploy::systemd_units(&t.app, &t.path, t.proxy.as_ref().map(|px| px.ports))
+        crate::deploy::systemd_units(&t.app, &t.path, t.proxy.as_ref().map(|px| px.ports), &t.workers)
             .into_iter()
             .map(|(name, content)| Unit { name, content, generated: true })
             .collect()
@@ -654,13 +655,43 @@ mod tests {
     }
 
     #[test]
+    fn worker_groups_are_installed_enabled_and_released_in_sudoers_by_name() {
+        let groups = crate::workers::workers(&["emails=mailers".to_owned(), "pagamentos=payments".to_owned()]).unwrap();
+        let t = Target { worker: true, workers: groups, ..target() };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("deploy/systemd");
+        fs::create_dir_all(&dir).unwrap();
+        for (name, content) in crate::deploy::systemd_units("loja", "/srv/loja", None, &t.workers) {
+            fs::write(dir.join(name), content).unwrap();
+        }
+        let found = units(tmp.path(), &t).unwrap();
+        let names: Vec<&str> = found.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["loja.service", "loja-worker-emails.service", "loja-worker-pagamentos.service", "loja-migrate.service"]
+        );
+        assert!(found.iter().all(|u| u.generated));
+
+        let s = root_script(&t, "deploy", &found);
+        for unit in ["loja-worker-emails.service", "loja-worker-pagamentos.service"] {
+            assert!(s.contains(&format!("systemctl enable '{unit}' >/dev/null;")), "{unit}");
+            assert!(s.contains(&format!("/usr/bin/systemctl restart {unit}")), "sudoers: {unit}");
+        }
+        assert!(!s.contains("loja-worker.service"), "sem o worker padrão");
+        let off = root_script(&Target { worker: false, ..t.clone() }, "deploy", &found);
+        assert!(!off.contains("systemctl enable 'loja-worker-"), "sem `worker`, nenhum grupo é habilitado");
+    }
+
+    #[test]
     fn only_units_with_generated_names_are_read_and_changes_are_flagged() {
         let tmp = tempfile::tempdir().unwrap();
         let t = target();
         assert!(units(tmp.path(), &t).unwrap_err().to_string().contains("rors generate systemd"));
         let dir = tmp.path().join("deploy/systemd");
         fs::create_dir_all(&dir).unwrap();
-        for (name, content) in crate::deploy::systemd_units("loja", "/srv/loja", None) {
+        for (name, content) in
+            crate::deploy::systemd_units("loja", "/srv/loja", None, &[crate::workers::Worker::default_worker()])
+        {
             fs::write(dir.join(name), content).unwrap();
         }
         for name in ["sudoers", "lojax.service", "loja-qualquer.service", "outro.service"] {

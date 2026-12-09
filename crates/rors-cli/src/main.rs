@@ -35,6 +35,7 @@ mod slice_agents;
 mod templates;
 mod testcmd;
 mod verify;
+mod workers;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -471,6 +472,10 @@ enum GenerateCmd {
         /// Duas portas para o blue/green atrás do rors-proxy (ex.: 3001,3002): gera <app>@.service
         #[arg(long, value_delimiter = ',')]
         proxy_ports: Option<Vec<u16>>,
+        /// Grupo de worker com filas próprias (repetível): gera <app>-worker-<nome>.service com
+        /// `worker --queues`, no lugar de <app>-worker.service
+        #[arg(long = "worker", value_name = "NOME=FILAS")]
+        workers: Vec<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1677,8 +1682,8 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let next = "docker build -t <nome> . (veja os comandos no topo do Dockerfile)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
-        GenerateCmd::Systemd { path, proxy_ports, dry_run, json } => {
-            let plan = deploy::systemd(&root, path.as_deref(), proxy_ports.as_deref())?;
+        GenerateCmd::Systemd { path, proxy_ports, workers, dry_run, json } => {
+            let plan = deploy::systemd(&root, path.as_deref(), proxy_ports.as_deref(), &workers)?;
             let next = "copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }

@@ -48,7 +48,8 @@ pub struct OnpremConfig {
     /// Roda as migrations (`<app>-migrate.service`) no primeiro host.
     #[serde(default = "yes")]
     pub migrate: bool,
-    /// Reinicia também `<app>-worker.service`.
+    /// Reinicia também `<app>-worker.service` ou, com grupos (ADR 0233), cada
+    /// `<app>-worker-<nome>.service` de `deploy/systemd/`.
     #[serde(default)]
     pub worker: bool,
     /// Quanto esperar o `/ready` depois do reinício.
@@ -122,6 +123,8 @@ pub struct Target {
     pub keep: usize,
     pub migrate: bool,
     pub worker: bool,
+    /// Os workers das unidades de `deploy/systemd/`: o padrão ou os grupos (ADR 0233).
+    pub workers: Vec<crate::workers::Worker>,
     pub ready_secs: u64,
     pub ssh_config: Option<PathBuf>,
     pub https: bool,
@@ -224,6 +227,7 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         keep: cfg.keep_releases,
         migrate: cfg.migrate,
         worker: cfg.worker,
+        workers: crate::workers::systemd_workers(root, app)?,
         ready_secs,
         ssh_config,
         https: cfg.https.unwrap_or_else(|| tls_configured(root)),
@@ -637,9 +641,19 @@ fn switch_script(t: &Target, link: &str, id: &str) -> String {
 fn restart_script(t: &Target) -> String {
     let mut script = format!("set -eu; sudo -n systemctl restart {}", q(&format!("{}.service", t.app)));
     if t.worker {
-        script.push_str(&format!(" && sudo -n systemctl restart {}", q(&format!("{}-worker.service", t.app))));
+        script.push_str(&format!(" && {}", worker_restart(t)));
     }
     script
+}
+
+/// `sudo -n systemctl restart` de cada unidade de worker, uma por grupo (ADR 0233): os nomes
+/// exatos que o sudoers do `--bootstrap` libera.
+fn worker_restart(t: &Target) -> String {
+    t.workers
+        .iter()
+        .map(|w| format!("sudo -n systemctl restart {}", q(&format!("{}-{}.service", t.app, w.component()))))
+        .collect::<Vec<_>>()
+        .join(" && ")
 }
 
 fn ready_script(t: &Target, port: u16) -> String {
@@ -770,11 +784,7 @@ fn activate_slot<R: Remote>(
         &format!("o tráfego já está na porta {port}, mas o link current não foi trocado"),
     )?;
     if t.worker {
-        run.step(
-            "worker",
-            &format!("sudo -n systemctl restart {}", q(&format!("{}-worker.service", t.app))),
-            "o tráfego já está na release nova, mas o worker não reiniciou",
-        )?;
+        run.step("worker", &worker_restart(t), "o tráfego já está na release nova, mas o worker não reiniciou")?;
     }
     if let Some(old) = active {
         // As requisições em andamento terminam: o app drena no SIGTERM. Uma falha aqui deixa a
@@ -999,6 +1009,7 @@ mod tests {
             keep: 3,
             migrate: true,
             worker: false,
+            workers: vec![crate::workers::Worker::default_worker()],
             ready_secs: 5,
             ssh_config: None,
             https: false,
@@ -1067,6 +1078,27 @@ mod tests {
         let log: Vec<&str> = fake.log.iter().filter(|(host, _)| host == h).map(|(_, s)| s.as_str()).collect();
         let at = |needle: &str| log.iter().position(|s| s.contains(needle)).unwrap();
         assert!(at("/ready") < at("rors-proxy switch") && at("rors-proxy switch") < at("loja@3001.service"));
+    }
+
+    #[test]
+    fn with_the_proxy_each_worker_group_restarts_after_the_switch() {
+        let workers =
+            crate::workers::workers(&["emails=mailers".to_owned(), "pagamentos=payments".to_owned()]).unwrap();
+        let t = Target { worker: true, workers, ..proxied() };
+        let mut fake = proxied_fake("127.0.0.1:3001");
+        let report = deploy(&mut fake, &t);
+        assert_eq!(report.status, "passed", "{report:#?}");
+        let names: Vec<&str> = report.hosts[0].steps.iter().map(|s| s.name).collect();
+        let switch = names.iter().position(|n| *n == "switch").unwrap();
+        assert_eq!(names.get(switch + 1), Some(&"worker"), "{names:?}");
+        assert_eq!(
+            fake.ran(
+                "deploy@app1",
+                "sudo -n systemctl restart 'loja-worker-emails.service' && sudo -n systemctl restart 'loja-worker-pagamentos.service'"
+            ),
+            1
+        );
+        assert_eq!(fake.ran("deploy@app1", "'loja-worker.service'"), 0);
     }
 
     #[test]
@@ -1466,6 +1498,15 @@ mod tests {
         assert!(!restart_script(&t).contains("worker"));
         t.worker = true;
         assert!(restart_script(&t).contains("sudo -n systemctl restart 'loja-worker.service'"));
+        t.workers = crate::workers::workers(&["emails=mailers".to_owned(), "pagamentos=payments".to_owned()]).unwrap();
+        let script = restart_script(&t);
+        assert!(
+            script.ends_with(
+                " && sudo -n systemctl restart 'loja-worker-emails.service' && sudo -n systemctl restart 'loja-worker-pagamentos.service'"
+            ),
+            "{script}"
+        );
+        assert!(!script.contains("'loja-worker.service'"));
     }
 
     #[test]
@@ -1513,6 +1554,16 @@ mod tests {
             assert!(err.contains(expected), "{text}: {err}");
         }
         assert!(toml::from_str::<DeployFile>("[onprem]\nhosts = [\"a\"]\nhots = 1\n").is_err(), "chave desconhecida");
+
+        // Os grupos de worker vêm das unidades de deploy/systemd/ (ADR 0233).
+        assert_eq!(t.workers, [crate::workers::Worker::default_worker()]);
+        fs::create_dir_all(dir.path().join("deploy/systemd")).unwrap();
+        let unit = dir.path().join("deploy/systemd/loja-worker-emails.service");
+        fs::write(&unit, "[Service]\nExecStart=/srv/loja/current/loja worker --queues mailers\n").unwrap();
+        let t = resolve(dir.path(), "loja", cfg("[onprem]\nhosts = [\"deploy@a\"]\n")).unwrap();
+        assert_eq!(t.workers, crate::workers::workers(&["emails=mailers".to_owned()]).unwrap());
+        fs::write(&unit, "[Service]\nExecStart=/srv/loja/current/loja worker\n").unwrap();
+        assert!(resolve(dir.path(), "loja", cfg("[onprem]\nhosts = [\"deploy@a\"]\n")).is_err());
     }
 
     fn smoked(base: Target) -> Target {

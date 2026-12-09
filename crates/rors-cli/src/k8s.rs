@@ -22,6 +22,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::data::Plan;
+use crate::workers::{Worker, workers};
 
 const DIR: &str = "deploy/k8s";
 
@@ -40,75 +41,6 @@ pub(crate) struct Options<'a> {
     pub(crate) external_secrets: Option<&'a str>,
     /// Grupos de workers, `nome=fila1,fila2` (ADR 0232); vazio: um worker com `jobs.queues`.
     pub(crate) workers: &'a [String],
-}
-
-/// Um Deployment de worker: o padrão (`<app>-worker`, filas de `jobs.queues`) ou um grupo
-/// (`<app>-worker-<nome>`, `worker --queues …`).
-#[derive(Debug, PartialEq, Eq)]
-struct Worker {
-    /// O nome do grupo; `None` no worker padrão.
-    group: Option<String>,
-    /// As filas do grupo; `None` no worker padrão (as de `jobs.queues`).
-    queues: Option<Vec<String>>,
-}
-
-impl Worker {
-    /// `worker` ou `worker-<nome>`: o sufixo do nome e o componente nos rótulos.
-    fn component(&self) -> String {
-        self.group.as_deref().map_or_else(|| "worker".to_owned(), |g| format!("worker-{g}"))
-    }
-}
-
-/// Limite de grupos: cada um é um Deployment (e um `ScaledObject`) a mais.
-const MAX_WORKERS: usize = 10;
-
-/// `nome=fila1,fila2`: nome de até 20 caracteres (rótulo DNS) e filas pela regra do `rors-jobs`.
-fn worker_group(spec: &str) -> Result<Worker> {
-    let invalid = || {
-        anyhow::anyhow!(
-            "grupo de worker inválido `{spec}`: use `nome=fila1,fila2`, com o nome em minúsculas (até 20) e filas \
-             com letras minúsculas, dígitos, `_` ou `-`, como `critico=critical`"
-        )
-    };
-    let (name, list) = spec.split_once('=').ok_or_else(invalid)?;
-    let name_ok = (1..=20).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-');
-    let queues: Vec<String> = list.split(',').map(str::to_owned).collect();
-    let queues_ok = queues.iter().all(|q| {
-        (1..=64).contains(&q.len())
-            && q.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-    });
-    if !name_ok || !queues_ok {
-        return Err(invalid());
-    }
-    Ok(Worker { group: Some(name.to_owned()), queues: Some(queues) })
-}
-
-/// Os workers: um por grupo, sem nome nem fila repetidos (duas fontes para a mesma fila
-/// dividiriam a contagem do KEDA), ou o padrão.
-fn workers(specs: &[String]) -> Result<Vec<Worker>> {
-    if specs.is_empty() {
-        return Ok(vec![Worker { group: None, queues: None }]);
-    }
-    if specs.len() > MAX_WORKERS {
-        bail!("{} grupos de worker; o limite é {MAX_WORKERS}", specs.len());
-    }
-    let groups = specs.iter().map(|spec| worker_group(spec)).collect::<Result<Vec<_>>>()?;
-    let mut names = std::collections::BTreeSet::new();
-    let mut queues = std::collections::BTreeSet::new();
-    for group in &groups {
-        if !names.insert(group.group.clone()) {
-            bail!("o grupo de worker `{}` aparece duas vezes", group.group.as_deref().unwrap_or_default());
-        }
-        for queue in group.queues.iter().flatten() {
-            if !queues.insert(queue.clone()) {
-                bail!("a fila `{queue}` está em dois grupos de worker: cada fila tem um grupo só");
-            }
-        }
-    }
-    Ok(groups)
 }
 
 /// Os fatos do projeto que os manifestos usam.

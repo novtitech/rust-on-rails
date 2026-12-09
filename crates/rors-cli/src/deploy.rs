@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::data::Plan;
 use crate::templates as t;
+use crate::workers::Worker;
 
 /// Plano do `generate dockerfile` e os avisos sobre o projeto.
 #[derive(Debug)]
@@ -230,7 +231,15 @@ pub(crate) fn validate_proxy_ports(ports: &[u16]) -> Result<[u16; 2]> {
 /// Com `proxy_ports`, o `serve` vira a unidade modelo `<app>@.service`: uma instância por
 /// porta (`<app>@3001.service`), cada uma com a própria release em `slots/<porta>`, para o
 /// `rors deploy onprem` subir a nova ao lado da antiga e trocar pelo `rors-proxy` (ADR 0039).
-pub fn systemd(root: &Path, install_path: Option<&str>, proxy_ports: Option<&[u16]>) -> Result<Plan> {
+///
+/// Com `workers` (`nome=fila1,fila2`, ADR 0233), uma unidade `<app>-worker-<nome>.service` por
+/// grupo, com `worker --queues …`, no lugar de `<app>-worker.service`.
+pub fn systemd(
+    root: &Path,
+    install_path: Option<&str>,
+    proxy_ports: Option<&[u16]>,
+    workers: &[String],
+) -> Result<Plan> {
     let manifest = fs::read_to_string(root.join("Cargo.toml")).context("lendo Cargo.toml")?;
     let doc: toml::Table = manifest.parse().context("Cargo.toml inválido")?;
     let bin = package_name(&doc)?;
@@ -242,8 +251,9 @@ pub fn systemd(root: &Path, install_path: Option<&str>, proxy_ports: Option<&[u1
         None => format!("{DEFAULT_INSTALL_PATH}/{bin}"),
     };
     let ports = proxy_ports.map(validate_proxy_ports).transpose()?;
+    let workers = crate::workers::workers(workers)?;
     let mut plan = Plan::default();
-    for (unit, content) in systemd_units(&bin, &path, ports) {
+    for (unit, content) in systemd_units(&bin, &path, ports, &workers) {
         plan.create(root, &format!("deploy/systemd/{unit}"), content)?;
     }
     Ok(plan)
@@ -251,12 +261,34 @@ pub fn systemd(root: &Path, install_path: Option<&str>, proxy_ports: Option<&[u1
 
 /// As unidades de `rors generate systemd` (nome e conteúdo), sem gravar: o `--bootstrap` as
 /// compara com as de `deploy/systemd/` antes de instalá-las como root (ADR 0058).
-pub(crate) fn systemd_units(bin: &str, path: &str, ports: Option<[u16; 2]>) -> Vec<(String, String)> {
-    let (enable, sudoers, layout) = systemd_header(bin, path, ports);
+pub(crate) fn systemd_units(
+    bin: &str,
+    path: &str,
+    ports: Option<[u16; 2]>,
+    workers: &[Worker],
+) -> Vec<(String, String)> {
+    let (enable, sudoers, layout) = systemd_header(bin, path, ports, workers);
     let mut units = Vec::new();
-    for role in SYSTEMD_ROLES {
+    // O papel `worker` vira uma unidade por grupo (ADR 0233).
+    let instances = SYSTEMD_ROLES.iter().flat_map(|role| {
+        if role.command == "worker" {
+            workers
+                .iter()
+                .map(|w| {
+                    let description = match &w.group {
+                        Some(group) => format!("{}, grupo {group}", role.description),
+                        None => role.description.to_owned(),
+                    };
+                    (role, format!("-{}", w.component()), w.command(), description)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            vec![(role, role.suffix.to_owned(), role.command.to_owned(), role.description.to_owned())]
+        }
+    });
+    for (role, suffix, command, description) in instances {
         let slotted = ports.is_some() && role.command == "serve";
-        let unit = if slotted { format!("{bin}@.service") } else { format!("{bin}{}.service", role.suffix) };
+        let unit = if slotted { format!("{bin}@.service") } else { format!("{bin}{suffix}.service") };
         let link = if slotted { "slots/%i" } else { role.link };
         let slot_env = if slotted {
             "# A porta vem do nome da instância; só o rors-proxy, no loopback, fala com o app.\n\
@@ -269,8 +301,8 @@ pub(crate) fn systemd_units(bin: &str, path: &str, ports: Option<[u16; 2]>) -> V
             .replace("__SUDOERS__", &sudoers)
             .replace("__LAYOUT__", &layout)
             .replace("__SLOT_ENV__", slot_env)
-            .replace("__ROLE_DESCRIPTION__", role.description)
-            .replace("__ROLE__", role.command)
+            .replace("__ROLE_DESCRIPTION__", &description)
+            .replace("__ROLE__", &command)
             .replace("__TYPE__", role.kind)
             .replace("__LINK__", link)
             .replace("__RESTART__", role.restart)
@@ -286,14 +318,22 @@ pub(crate) fn systemd_units(bin: &str, path: &str, ports: Option<[u16; 2]>) -> V
 
 /// As linhas do cabeçalho que mudam com o blue/green: `systemctl enable`, o sudo do deploy e a
 /// organização das releases.
-pub(crate) fn systemd_header(bin: &str, path: &str, ports: Option<[u16; 2]>) -> (String, String, String) {
+pub(crate) fn systemd_header(
+    bin: &str,
+    path: &str,
+    ports: Option<[u16; 2]>,
+    workers: &[Worker],
+) -> (String, String, String) {
     let systemctl = "/usr/bin/systemctl";
     let mut sudo = vec![format!("{systemctl} start {bin}-migrate.service")];
+    let worker_units = workers.iter().map(|w| format!("{bin}-{}.service", w.component())).collect::<Vec<_>>();
+    let worker_restarts = worker_units.iter().map(|unit| format!("{systemctl} restart {unit}"));
+    let worker_hint = worker_units.join(", ");
     let Some(ports) = ports else {
         sudo.push(format!("{systemctl} restart {bin}.service"));
-        sudo.push(format!("{systemctl} restart {bin}-worker.service"));
+        sudo.extend(worker_restarts);
         return (
-            format!("#   systemctl enable {bin}.service              # e {bin}-worker.service, se o app tem jobs\n"),
+            format!("#   systemctl enable {bin}.service              # e {worker_hint}, se o app tem jobs\n"),
             sudo.join(", "),
             format!(
                 "# Cada release fica em {path}/releases/<id>. O deploy aponta {path}/next para ela, roda\n\
@@ -308,14 +348,14 @@ pub(crate) fn systemd_header(bin: &str, path: &str, ports: Option<[u16; 2]>) -> 
         sudo.push(format!("{systemctl} enable {unit}"));
         sudo.push(format!("{systemctl} disable --now {unit}"));
     }
-    sudo.push(format!("{systemctl} restart {bin}-worker.service"));
+    sudo.extend(worker_restarts);
     let [a, b] = ports;
     (
         format!(
             "#   install -d -o deploy -g deploy -m 0755 {path}/slots\n\
              #   usermod -aG rors-proxy deploy                # acesso ao socket de controle do rors-proxy\n\
              #   # Não habilite {bin}@.service à mão: o deploy habilita a porta da release nova ({a} ou {b})\n\
-             #   # e desabilita a antiga. Habilite {bin}-worker.service, se o app tem jobs.\n"
+             #   # e desabilita a antiga. Habilite {worker_hint}, se o app tem jobs.\n"
         ),
         sudo.join(", "),
         format!(
@@ -549,7 +589,7 @@ mod tests {
     }
 
     fn units(dir: &Path, path: Option<&str>) -> Vec<(String, String)> {
-        systemd(dir, path, None).unwrap().preview()
+        systemd(dir, path, None, &[]).unwrap().preview()
     }
 
     #[test]
@@ -612,7 +652,7 @@ mod tests {
     #[test]
     fn systemd_with_proxy_ports_makes_one_serve_instance_per_port() {
         let dir = project(&[]);
-        let files = systemd(dir.path(), None, Some(&[3001, 3002])).unwrap().preview();
+        let files = systemd(dir.path(), None, Some(&[3001, 3002]), &[]).unwrap().preview();
         let names: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(
             names,
@@ -644,7 +684,50 @@ mod tests {
             }
         }
         for bad in [&[3001_u16][..], &[3001, 3001], &[0, 3002], &[1, 2, 3]] {
-            assert!(systemd(dir.path(), None, Some(bad)).is_err(), "{bad:?}");
+            assert!(systemd(dir.path(), None, Some(bad), &[]).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn systemd_worker_groups_get_one_unit_each_with_their_queues() {
+        let dir = project(&[]);
+        let specs = ["pagamentos=payments,refunds".to_owned(), "emails=mailers".to_owned()];
+        let plan = systemd(dir.path(), None, None, &specs).unwrap();
+        let files = plan.preview();
+        let names: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "deploy/systemd/loja-online.service",
+                "deploy/systemd/loja-online-worker-pagamentos.service",
+                "deploy/systemd/loja-online-worker-emails.service",
+                "deploy/systemd/loja-online-migrate.service"
+            ]
+        );
+        let (_, pagamentos) = &files[1];
+        assert!(
+            pagamentos.contains("ExecStart=/srv/loja-online/current/loja-online worker --queues payments,refunds\n"),
+            "{pagamentos}"
+        );
+        assert!(pagamentos.contains("Description=loja-online (jobs em segundo plano, grupo pagamentos)\n"));
+        assert!(pagamentos.contains("Restart=on-failure\n") && pagamentos.contains("WantedBy=multi-user.target"));
+        let sudoers = pagamentos.lines().find(|l| l.starts_with("#   deploy ALL=")).unwrap();
+        for unit in ["loja-online-worker-pagamentos.service", "loja-online-worker-emails.service"] {
+            assert!(sudoers.contains(&format!("/usr/bin/systemctl restart {unit}")), "{unit}: {sudoers}");
+        }
+        assert!(!sudoers.contains("loja-online-worker.service"), "{sudoers}");
+        assert!(!sudoers.contains('*'), "sem curingas: {sudoers}");
+
+        // O `--bootstrap` e o deploy leem os grupos de volta das unidades gravadas.
+        plan.apply(dir.path(), false).unwrap();
+        let read = crate::workers::systemd_workers(dir.path(), "loja-online").unwrap();
+        let expected =
+            crate::workers::workers(&["emails=mailers".to_owned(), "pagamentos=payments,refunds".to_owned()]);
+        assert_eq!(read, expected.unwrap());
+
+        let other = project(&[]);
+        for bad in [&["Pagamentos=x".to_owned()][..], &["a=x".to_owned(), "b=x".to_owned()], &["a=x;rm".to_owned()]] {
+            assert!(systemd(other.path(), None, None, bad).is_err(), "{bad:?}");
         }
     }
 
@@ -657,7 +740,7 @@ mod tests {
                 .contains("ExecStart=/opt/apps/loja/current/loja-online serve")
         );
         for bad in ["opt/loja", "/", "/srv/../etc", "/srv/lo ja", "/srv/$(id)", "/srv/a\nExecStartPre=/bin/sh"] {
-            let err = systemd(dir.path(), Some(bad), None).unwrap_err().to_string();
+            let err = systemd(dir.path(), Some(bad), None, &[]).unwrap_err().to_string();
             assert!(err.contains("inválido"), "{bad}: {err}");
         }
     }
@@ -665,7 +748,7 @@ mod tests {
     #[test]
     fn systemd_never_overwrites_a_unit() {
         let dir = project(&[("deploy/systemd/loja-online-worker.service", "[Unit]\n")]);
-        let err = systemd(dir.path(), None, None).unwrap_err().to_string();
+        let err = systemd(dir.path(), None, None, &[]).unwrap_err().to_string();
         assert!(err.contains("já existe"), "{err}");
         assert!(!dir.path().join("deploy/systemd/loja-online.service").exists());
     }
