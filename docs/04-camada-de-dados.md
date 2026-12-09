@@ -683,7 +683,17 @@ idle_timeout = "10m"
 
 - **TLS:** fora de `development` e `test`, PostgreSQL remoto exige `sslmode=verify-full` ou `verify-ca` na URL (também vale `PGSSLMODE`); sem isso, o boot falha com `RORS-DB-011`. Socket Unix e `localhost` são aceitos. Para assumir o risco explicitamente: `database.allow_insecure_tls = true`.
 
-Planejado (incrementos seguintes do M2): réplicas de leitura e bancos adicionais. O formato será decidido em ADR antes da implementação, sem misturar nomes de bancos com as chaves `url` e `pool` de `[database]` (por exemplo, `[databases.<nome>]`).
+**Réplica de leitura** ([ADR 0157](decisoes/0157-replica-de-leitura.md)): `database.reader_url` (sensível, como a `url`; defina por `RORS__DATABASE__READER_URL`) aponta para uma réplica do mesmo banco. `db.reader()` (e `ctx.db().reader()`) devolve o pool dela, ou o próprio primário quando a chave está vazia (o padrão). Assim o código escrito para a réplica funciona igual sem ela:
+
+```rust
+let products = Product::query().order(products::name.asc()).all(ctx.db().reader()).await?;
+```
+
+- A escolha é explícita, por consulta: não há roteamento automático. Leia da réplica o que tolera alguns segundos de atraso (listas, relatórios), e do primário o que a mesma requisição acabou de gravar.
+- A réplica usa o mesmo `[database.pool]` e as mesmas exigências de TLS (`RORS-DB-011` fora de `development` e `test`). Precisa ser do mesmo banco que o primário, senão o boot falha com `RORS-DB-001`. O `ping` do `/ready` confere as duas.
+- Escrever na réplica falha no próprio banco. Transações (`db.begin()`) e migrations usam sempre o primário.
+
+Planejado (incrementos seguintes do M2): bancos adicionais. O formato será decidido em ADR antes da implementação, sem misturar nomes de bancos com as chaves `url` e `pool` de `[database]` (por exemplo, `[databases.<nome>]`). Também está planejado o roteamento automático de leituras com *sticky reads* depois de uma escrita (docs/03 §3.8).
 
 ```rust
 #[derive(Record)]

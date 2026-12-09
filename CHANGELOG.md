@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Réplica de leitura ([ADR 0157](docs/decisoes/0157-replica-de-leitura.md)): `database.reader_url` e `db.reader()` (ou `ctx.db().reader()`), que devolve o pool da réplica ou o primário sem ela; mesmas exigências de TLS, e o `ping` confere as duas.
 - `index()` na coluna da migration ([ADR 0156](docs/decisoes/0156-indice-na-coluna.md)): `t.references("author_id", "authors").index()` cria `idx_<tabela>_<coluna>` junto com a coluna e o apaga antes dela no rollback.
 - Join tipado no query builder ([ADR 0155](docs/decisoes/0155-join-tipado.md)): `query.join(posts::author)` junta cada Record ao alvo do `belongs_to` (`INNER JOIN`), com `filter`, `order` e `select` sobre colunas das duas tabelas, os pares `(R, T)` no `all`, e `first` e `count`.
 - `belongs_to_poly(nome: [A, B])` nos Records ([ADR 0154](docs/decisoes/0154-belongs-to-poly.md)): associação polimórfica pelas colunas `<nome>_type` e `<nome>_id`, com o enum dos alvos gerado (`match` exaustivo), a navegação e os filtros `is` e `of_type`; tipo desconhecido ou alvo ausente dão `RORS-DB-012`.
