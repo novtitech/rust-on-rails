@@ -1455,8 +1455,9 @@ impl<R: Record> QueryOf<R> {
     /// Product::query().cursor_page_by(products::created_at, Sort::Desc, params.cursor.as_deref(), 24, &db).await?
     /// ```
     ///
-    /// O `next_cursor` leva o valor da coluna e o `id` da última linha, e só vale para a mesma
-    /// coluna e direção. Uma linha alterada entre duas páginas pode mudar de posição na ordem,
+    /// O `next_cursor` leva a coluna, a direção, o valor da coluna e o `id` da última linha
+    /// (`title.a.<valor>_<id>`), e só vale para a mesma coluna e direção: um cursor de outra
+    /// ordem é `RORS-DB-026`, em vez de páginas que pulam ou repetem linhas (ADR 0193). Uma linha alterada entre duas páginas pode mudar de posição na ordem,
     /// como em qualquer paginação por uma coluna que muda; prefira colunas que não mudam.
     ///
     /// # Errors
@@ -1481,7 +1482,8 @@ impl<R: Record> QueryOf<R> {
         };
         let mut query = self;
         if let Some(after) = after {
-            let (value, id) = parse_keyed_cursor::<T>(after).ok_or_else(|| invalid_cursor(R::TABLE))?;
+            let (value, id) =
+                parse_keyed_cursor::<T>(after, column.name, sort).ok_or_else(|| invalid_cursor(R::TABLE))?;
             let past = match sort {
                 Sort::Asc => ">",
                 Sort::Desc => "<",
@@ -1505,7 +1507,7 @@ impl<R: Record> QueryOf<R> {
         let next_cursor = match (more, rows.last(), items.last()) {
             (true, Some(row), Some(last)) => {
                 let value: T = row.get(R::TABLE, column.name)?;
-                Some(format!("{}_{}", value.to_cursor(), last.id().get()))
+                Some(format!("{}.{}.{}_{}", column.name, sort_tag(sort), value.to_cursor(), last.id().get()))
             }
             _ => None,
         };
@@ -1964,12 +1966,27 @@ fn parse_cursor(cursor: &str) -> Option<i64> {
 /// longo vindo do cliente é recusado antes de qualquer decodificação.
 const MAX_CURSOR_LEN: usize = 4096;
 
-/// O valor e o id de um cursor do `cursor_page_by`: `<valor>_<id>`.
-fn parse_keyed_cursor<T: CursorKey>(cursor: &str) -> Option<(T, i64)> {
+/// A direção no cursor do `cursor_page_by`: `a` crescente, `d` decrescente.
+fn sort_tag(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Asc => "a",
+        Sort::Desc => "d",
+    }
+}
+
+/// O valor e o id de um cursor do `cursor_page_by`: `<coluna>.<a|d>.<valor>_<id>` (ADR 0193).
+/// Um cursor de outra coluna ou direção é recusado: aplicado a outra ordem, ele pularia ou
+/// repetiria linhas sem erro.
+fn parse_keyed_cursor<T: CursorKey>(cursor: &str, column: &str, sort: Sort) -> Option<(T, i64)> {
     if cursor.len() > MAX_CURSOR_LEN {
         return None;
     }
-    let (value, id) = cursor.rsplit_once('_')?;
+    let (name, rest) = cursor.split_once('.')?;
+    let (tag, rest) = rest.split_once('.')?;
+    if name != column || tag != sort_tag(sort) {
+        return None;
+    }
+    let (value, id) = rest.rsplit_once('_')?;
     Some((T::from_cursor(value)?, parse_cursor(id)?))
 }
 
@@ -2041,7 +2058,7 @@ impl CursorKey for crate::record::Date {
     }
 }
 
-/// Texto em hexadecimal minúsculo: o cursor fica só com `[0-9a-f_-]`, sem escape na URL.
+/// Texto em hexadecimal minúsculo: o valor no cursor fica só com `[0-9a-f]`, sem escape na URL.
 impl CursorKey for String {
     fn to_cursor(&self) -> String {
         use std::fmt::Write as _;

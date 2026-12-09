@@ -1803,7 +1803,8 @@ async fn cursor_page_by_walks_another_column_with_ties_broken_by_id() {
             seen.extend(page.items.iter().map(|p| (p.title.clone(), p.id)));
             cursor = page.next_cursor;
             let Some(next) = &cursor else { break };
-            assert!(next.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_'), "{next}");
+            let value = next.strip_prefix("title.a.").expect("o cursor leva a coluna e a direção");
+            assert!(value.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_'), "{next}");
         }
         let mut expected = seen.clone();
         expected.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.get().cmp(&b.1.get())));
@@ -1843,16 +1844,35 @@ async fn cursor_page_by_walks_another_column_with_ties_broken_by_id() {
 async fn cursor_page_by_refuses_a_forged_cursor_and_an_order() {
     use rors::record::Sort;
     both("cursor_page_by_errors", |db| async move {
-        let long = format!("{}_1", "61".repeat(3000));
-        for bad in ["", "1", "61", "61_", "61_0", "6_1", "6g_1", "6A_1", "ff_1", "61_-1", long.as_str()] {
+        let long = format!("title.a.{}_1", "61".repeat(3000));
+        let forged = ["", "1", "61", "61_1", "title.a.", "title.a.61", "title.a.61_", "title.a.61_0", "title.a.6_1"];
+        let more = ["title.a.6g_1", "title.a.6A_1", "title.a.ff_1", "title.a.61_-1", "title.x.61_1", long.as_str()];
+        for bad in forged.into_iter().chain(more) {
             let err = Post::query().cursor_page_by(posts::title, Sort::Asc, Some(bad), 10, &db).await.unwrap_err();
             assert!(matches!(err, DbError::InvalidCursor { .. }), "{bad:?}: {err}");
         }
-        for bad in ["01_1", "+1_1", "x_1", "99999999999999999999_1"] {
+        let at = |v: &str| format!("created_at.a.{v}");
+        for bad in [at("01_1"), at("+1_1"), at("x_1"), at("99999999999999999999_1"), "1800000000000000_1".to_owned()] {
             let err =
-                Author::query().cursor_page_by(authors::created_at, Sort::Asc, Some(bad), 10, &db).await.unwrap_err();
+                Author::query().cursor_page_by(authors::created_at, Sort::Asc, Some(&bad), 10, &db).await.unwrap_err();
             assert!(matches!(err, DbError::InvalidCursor { .. }), "{bad:?}: {err}");
         }
+        // Um cursor verdadeiro só vale para a coluna e a direção que o geraram (ADR 0193).
+        let all = people(&db).await;
+        for (title, author) in [("a", &all[0]), ("b", &all[1]), ("c", &all[2])] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let asc = Post::query().cursor_page_by(posts::title, Sort::Asc, None, 1, &db).await.unwrap();
+        let cursor = asc.next_cursor.expect("há mais linhas");
+        let err = Post::query().cursor_page_by(posts::title, Sort::Desc, Some(&cursor), 1, &db).await.unwrap_err();
+        assert!(matches!(err, DbError::InvalidCursor { .. }), "outra direção: {err}");
+        let err = Post::query().cursor_page_by(posts::id, Sort::Asc, Some(&cursor), 1, &db).await.unwrap_err();
+        assert!(matches!(err, DbError::InvalidCursor { .. }), "outra coluna: {err}");
+        let err = Post::query().cursor_page(Some(&cursor), 1, &db).await.unwrap_err();
+        assert!(matches!(err, DbError::InvalidCursor { .. }), "sem ordem: {err}");
+        let next = Post::query().cursor_page_by(posts::title, Sort::Asc, Some(&cursor), 1, &db).await.unwrap();
+        assert_eq!(next.items.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["b"]);
+
         let err = Post::query()
             .order(posts::id.desc())
             .cursor_page_by(posts::title, Sort::Asc, None, 10, &db)
