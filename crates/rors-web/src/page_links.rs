@@ -1,4 +1,5 @@
-//! O cabeçalho `Link` (RFC 8288) da paginação por cursor (ADR 0178).
+//! O cabeçalho `Link` (RFC 8288) da paginação por cursor (ADR 0178) e por número de página
+//! (ADR 0185).
 
 use axum::extract::{FromRequestParts, OriginalUri};
 use axum::http::request::Parts;
@@ -7,12 +8,15 @@ use axum::response::{IntoResponseParts, ResponseParts};
 
 use crate::error::AppError;
 
-/// O endereço da página seguinte no cabeçalho `Link`, com `rel="next"`.
+/// Os endereços das páginas vizinhas no cabeçalho `Link` (RFC 8288).
 ///
 /// Como extrator, guarda o caminho e a query da requisição. [`PageLinks::next`] troca o
 /// `cursor` da query pelo da página seguinte e, como parte da resposta, acrescenta
 /// `Link: </api/v1/products?limit=20&cursor=42>; rel="next"`. Na última página (`None`), não
 /// acrescenta nada. O endereço é relativo: não depende do `Host`, que o cliente controla.
+///
+/// Na paginação por número de página, [`PageLinks::pages`] troca o `page` da query e põe
+/// `rel="first"`, `rel="prev"`, `rel="next"` e `rel="last"`, cada um só quando existe.
 ///
 /// ```ignore
 /// #[action(GET "/api/v1/products", name = "api.v1.products.index")]
@@ -24,25 +28,71 @@ use crate::error::AppError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageLinks {
     path: String,
+    /// Os pares `nome=valor` da query, como chegaram.
     query: Vec<String>,
-    next: Option<String>,
+    /// O valor do `Link`: os elementos já montados, separados por `, `.
+    links: String,
 }
 
 impl PageLinks {
     /// O `Link` para a página do cursor `cursor`; `None` (a última página) não põe o `Link`.
     #[must_use]
     pub fn next(mut self, cursor: Option<&str>) -> Self {
-        self.next = cursor.map(|cursor| {
-            let mut query = self.query.clone();
-            query.push(format!("cursor={}", encode(cursor)));
-            format!("<{}?{}>; rel=\"next\"", self.path, query.join("&"))
-        });
+        if let Some(cursor) = cursor {
+            let link = self.link("cursor", &encode(cursor), "next");
+            self.push(&link);
+        }
         self
     }
 
-    /// O valor do `Link`, se houver página seguinte.
+    /// Os `Link` da página `page` de `total_pages` (a paginação por número, `?page=`):
+    /// `first` e `last` quando há alguma página, `prev` depois da primeira e `next` antes da
+    /// última. Uma página além da última aponta `prev` para a última.
+    ///
+    /// ```ignore
+    /// let page = Product::query().paginate(p.page.unwrap_or(1), 20, &ctx.db()).await?;
+    /// Ok((links.pages(page.page, page.total_pages), Json(page)))
+    /// ```
+    #[must_use]
+    pub fn pages(mut self, page: u32, total_pages: u64) -> Self {
+        let page = u64::from(page.max(1));
+        if total_pages == 0 {
+            return self;
+        }
+        let mut rels = vec![(1, "first")];
+        if page > 1 {
+            rels.push((page.saturating_sub(1).min(total_pages), "prev"));
+        }
+        if page < total_pages {
+            rels.push((page.saturating_add(1), "next"));
+        }
+        rels.push((total_pages, "last"));
+        for (number, rel) in rels {
+            let link = self.link("page", &number.to_string(), rel);
+            self.push(&link);
+        }
+        self
+    }
+
+    /// O valor do `Link`, se houver alguma página vizinha: os elementos separados por `, `.
     pub fn header(&self) -> Option<&str> {
-        self.next.as_deref()
+        (!self.links.is_empty()).then_some(self.links.as_str())
+    }
+
+    fn push(&mut self, link: &str) {
+        if !self.links.is_empty() {
+            self.links.push_str(", ");
+        }
+        self.links.push_str(link);
+    }
+
+    /// `<caminho?query&nome=valor>; rel="rel"`, sem o `nome` que já estava na query.
+    fn link(&self, name: &str, value: &str, rel: &str) -> String {
+        let mut query: Vec<&str> =
+            self.query.iter().map(String::as_str).filter(|pair| pair.split('=').next() != Some(name)).collect();
+        let pair = format!("{name}={value}");
+        query.push(&pair);
+        format!("<{}?{}>; rel=\"{rel}\"", self.path, query.join("&"))
     }
 }
 
@@ -52,14 +102,9 @@ impl<S: Send + Sync> FromRequestParts<S> for PageLinks {
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         // O endereço antes de um `nest`: o que o cliente pediu.
         let uri = parts.extensions.get::<OriginalUri>().map_or(&parts.uri, |OriginalUri(uri)| uri);
-        let query = uri
-            .query()
-            .unwrap_or_default()
-            .split('&')
-            .filter(|pair| !pair.is_empty() && pair.split('=').next() != Some("cursor"))
-            .map(str::to_owned)
-            .collect();
-        Ok(Self { path: uri.path().to_owned(), query, next: None })
+        let query =
+            uri.query().unwrap_or_default().split('&').filter(|pair| !pair.is_empty()).map(str::to_owned).collect();
+        Ok(Self { path: uri.path().to_owned(), query, links: String::new() })
     }
 }
 
@@ -67,7 +112,7 @@ impl IntoResponseParts for PageLinks {
     type Error = AppError;
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
-        if let Some(link) = self.next {
+        if let Some(link) = self.header() {
             // O caminho e a query vêm de um URI já válido, e o cursor vai codificado.
             let value = HeaderValue::try_from(link).map_err(|_| AppError::internal("cabeçalho `Link` inválido"))?;
             // `append`: o prefixo depreciado também põe um `Link` (ADR 0164).
@@ -110,5 +155,27 @@ mod tests {
         assert_eq!(links("/p?cursor=9").await.next(None).header(), None, "última página");
         let other = links("/p?cursorx=1&cursor&x=2").await.next(Some("3"));
         assert_eq!(other.header(), Some("</p?cursorx=1&x=2&cursor=3>; rel=\"next\""));
+    }
+
+    #[tokio::test]
+    async fn page_links_point_to_the_neighbours_that_exist() {
+        let middle = links("/c?q=a&page=2&per_page=5").await.pages(2, 3);
+        assert_eq!(
+            middle.header(),
+            Some(
+                "</c?q=a&per_page=5&page=1>; rel=\"first\", </c?q=a&per_page=5&page=1>; rel=\"prev\", \
+                 </c?q=a&per_page=5&page=3>; rel=\"next\", </c?q=a&per_page=5&page=3>; rel=\"last\""
+            )
+        );
+        assert_eq!(
+            links("/c").await.pages(1, 2).header(),
+            Some("</c?page=1>; rel=\"first\", </c?page=2>; rel=\"next\", </c?page=2>; rel=\"last\"")
+        );
+        assert_eq!(
+            links("/c?page=9").await.pages(9, 2).header(),
+            Some("</c?page=1>; rel=\"first\", </c?page=2>; rel=\"prev\", </c?page=2>; rel=\"last\""),
+            "além da última, `prev` aponta para a última"
+        );
+        assert_eq!(links("/c").await.pages(1, 0).header(), None, "sem linhas, sem `Link`");
     }
 }

@@ -66,15 +66,17 @@ fn page_size(ctx: &Ctx) -> u32 {
 /// Categorias paginadas, cada uma com a mãe: duas consultas e a contagem, qualquer que seja
 /// o tamanho da página. `?fields=id,name` devolve só esses campos de cada categoria (ADR 0168),
 /// `?sort=-created_at,name` ordena por esses campos (ADR 0179; padrão: `name`), e
-/// `?filter[name][contains]=..` filtra pelos campos de `CategoryFilter` (ADR 0180).
+/// `?filter[name][contains]=..` filtra pelos campos de `CategoryFilter` (ADR 0180). O `Link`
+/// aponta a primeira, a anterior, a seguinte e a última página (ADR 0185).
 #[action(GET "/categories", name = "categories.index")]
 pub async fn list_categories(
     ctx: Ctx,
+    links: PageLinks,
     Query(params): Query<ListParams>,
     fields: Fields,
     sorting: Sorting,
     Filter(filter): Filter<CategoryFilter>,
-) -> Result<Sparse<Paginated<CategoryWithParent>>> {
+) -> Result<(PageLinks, Sparse<Paginated<CategoryWithParent>>)> {
     let mut query = Category::query();
     if let Some(slug) = filter.slug {
         query = query.filter(categories::slug.eq(slug));
@@ -110,10 +112,14 @@ pub async fn list_categories(
     }
     let per_page = params.per_page.unwrap_or_else(|| page_size(&ctx));
     let page = query.with(categories::parent).paginate(params.page.unwrap_or(1), per_page, &ctx.db()).await?;
-    Ok(fields.select_items(page.map(|row| {
-        let (category, parent) = row.into_parts();
-        CategoryWithParent { category, parent }
-    })))
+    let links = links.pages(page.page, page.total_pages);
+    Ok((
+        links,
+        fields.select_items(page.map(|row| {
+            let (category, parent) = row.into_parts();
+            CategoryWithParent { category, parent }
+        })),
+    ))
 }
 
 /// Quantas filhas cada categoria tem: um relatório com `JOIN` e `GROUP BY` em SQL livre,

@@ -84,7 +84,16 @@ async fn lists_updates_and_deletes() {
         app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
     }
     // ordem alfabética: Bonés, Camisetas, Meias
-    let page: Value = app.get("/categories?page=2&per_page=2").await.assert_status(StatusCode::OK).json();
+    let res = app.get("/categories?page=2&per_page=2").await.assert_status(StatusCode::OK);
+    assert_eq!(
+        res.header("link"),
+        Some(
+            "</categories?per_page=2&page=1>; rel=\"first\", </categories?per_page=2&page=1>; rel=\"prev\", \
+             </categories?per_page=2&page=2>; rel=\"last\""
+        ),
+        "a última página não tem `next` (ADR 0185)"
+    );
+    let page: Value = res.json();
     assert_eq!(
         (page["total"].as_u64(), page["total_pages"].as_u64(), page["page"].as_u64()),
         (Some(3), Some(2), Some(2))
