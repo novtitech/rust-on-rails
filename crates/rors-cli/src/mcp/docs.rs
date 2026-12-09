@@ -223,6 +223,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0177-resposta-download",
     "decisoes/0178-link-da-paginacao",
     "decisoes/0179-ordenacao-pedida-pelo-cliente",
+    "decisoes/0180-filtros-pedidos-pelo-cliente",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

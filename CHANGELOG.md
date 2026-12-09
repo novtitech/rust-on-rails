@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Extrator `rors::Filter<T>` ([ADR 0180](docs/decisoes/0180-filtros-pedidos-pelo-cliente.md)): `?filter[price][gte]=10` lido para os campos de `T` (`price_gte`), com `400` fora do tipo e os parâmetros `filter[..]` no OpenAPI.
 - Extrator `rors::Sorting` e `coluna.by(Sort)` ([ADR 0179](docs/decisoes/0179-ordenacao-pedida-pelo-cliente.md)): `?sort=-created_at,name` com a lista de campos aceitos na action (`400` fora dela) e o parâmetro `sort` no OpenAPI; o `Sort` passa a morar no `rors-core` (`rors::record::Sort` continua).
 - `rors::PageLinks` ([ADR 0178](docs/decisoes/0178-link-da-paginacao.md)): a página por cursor leva `Link: <…&cursor=…>; rel="next"`, com a query preservada; o `rors g api` já o usa.
 - Resposta `rors::Download` ([ADR 0177](docs/decisoes/0177-resposta-download.md)): arquivo com `Content-Disposition: attachment`, nome limpo (`filename` e `filename*`) e `Cache-Control: no-store`.
