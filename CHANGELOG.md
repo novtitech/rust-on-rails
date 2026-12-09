@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `TraceContext::baggage()`: o `baggage` (W3C Baggage) recebido, normalizado e validado (até 64 membros e 8192 bytes; inválido, descartado inteiro), para repassar na chamada de saída (ADR 0205).
 - Trace de cada requisição no painel: `/_rors/trace?request_id=<id>` (e `/_rors/api/trace` em JSON) mostra a requisição, as consultas e as linhas de log dela em ordem, com link a partir do `request_id` na lista de requisições (ADR 0204).
 - `TraceContext::tracestate()`: o `tracestate` (W3C) recebido junto de um `traceparent` válido, normalizado e validado (até 32 membros e 512 bytes; inválido, descartado inteiro), para repassar na chamada de saída (ADR 0203).
 - `Idempotency-Key` compartilhada entre instâncias: `web.idempotency.store = "database"` guarda as chaves (só hashes) e as respostas na tabela `rors_idempotency` (`rors::idempotency::create_idempotency_table`), com reserva atômica, prazo derivado do maior timeout das rotas e `503` (`RORS-WEB-009`) se o banco falha; a porta `rors::idempotency::IdempotencyStore` aceita outros armazenamentos (ADR 0202).
