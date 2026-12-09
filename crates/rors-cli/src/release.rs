@@ -23,6 +23,8 @@ pub struct BuildOpts {
     pub skip_verify: bool,
     pub docker: bool,
     pub json: bool,
+    /// Grava o SBOM (`sbom.cdx.json`) no pacote (ADR 0234); `--no-sbom` desliga.
+    pub sbom: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -181,7 +183,7 @@ pub fn build_for_deploy(root: &Path, skip_verify: bool) -> Result<(PathBuf, Mani
         image: None,
         insecure: Vec::new(),
     };
-    pipeline(root, BuildOpts { skip_verify, docker: false, json: false }, &mut report)?;
+    pipeline(root, BuildOpts { skip_verify, docker: false, json: false, sbom: true }, &mut report)?;
     let dir = report.bundle_dir.context("o build não gerou o pacote")?;
     let manifest = report.manifest.context("o build não gerou o manifest")?;
     Ok((dir, manifest))
@@ -251,7 +253,8 @@ fn pipeline(root: &Path, opts: BuildOpts, report: &mut Report) -> Result<()> {
     let (commit, dirty) = git_state(root);
     let built_at =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
-    let meta = BundleMeta { app: &pkg.name, version: &pkg.version, commit, dirty, built_at };
+    let sbom = if opts.sbom { Some(crate::sbom::collect(root, &built_at)?) } else { None };
+    let meta = BundleMeta { app: &pkg.name, version: &pkg.version, commit, dirty, built_at, sbom };
     let manifest = bundle(root, &binary, &dest, &meta)?;
     let seconds = rounded(start);
     let shown = display(root, &dest);
@@ -381,10 +384,12 @@ pub struct BundleMeta<'a> {
     pub commit: Option<String>,
     pub dirty: bool,
     pub built_at: String,
+    /// O SBOM CycloneDX, gravado como `sbom.cdx.json` e listado no manifest (ADR 0234).
+    pub sbom: Option<String>,
 }
 
-/// Monta o pacote em `dest`: o binário, `rors.toml`, os `config/*.toml` e `public/build`, mais
-/// o `build-manifest.json`. Monta numa pasta temporária ao lado e troca no fim: um build que
+/// Monta o pacote em `dest`: o binário, `rors.toml`, os `config/*.toml`, `public/build` e o
+/// SBOM, mais o `build-manifest.json`. Monta numa pasta temporária ao lado e troca no fim: um build que
 /// falha no meio não deixa um pacote pela metade.
 pub fn bundle(root: &Path, binary: &Path, dest: &Path, meta: &BundleMeta<'_>) -> Result<Manifest> {
     if !binary.is_file() {
@@ -417,6 +422,12 @@ pub fn bundle(root: &Path, binary: &Path, dest: &Path, meta: &BundleMeta<'_>) ->
     let assets = root.join("public/build");
     if fs::symlink_metadata(&assets).is_ok_and(|m| m.is_dir()) {
         copy_tree(&assets, &staging, "public/build", &mut files)?;
+    }
+    if let Some(sbom) = &meta.sbom {
+        let to = staging.join(crate::sbom::FILE);
+        fs::write(&to, sbom).context("gravando o SBOM")?;
+        let bytes = fs::metadata(&to).context("lendo o SBOM gravado")?.len();
+        files.push(FileEntry { path: crate::sbom::FILE.to_owned(), bytes, sha256: sha256_file(&to)? });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -532,6 +543,7 @@ mod tests {
             commit: Some("abc123".into()),
             dirty: false,
             built_at: "2026-12-07T00:00:00Z".into(),
+            sbom: None,
         }
     }
 
@@ -564,6 +576,23 @@ mod tests {
         assert_eq!(written["commit"], "abc123");
         assert_eq!(written["rors"], env!("CARGO_PKG_VERSION"));
         assert_eq!(written["files"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn the_sbom_goes_into_the_bundle_and_the_manifest() {
+        let dir = project();
+        let root = dir.path();
+        let dest = root.join("target/rors/loja");
+        let sbom = "{\"bomFormat\": \"CycloneDX\"}\n".to_owned();
+        let with_sbom = BundleMeta { sbom: Some(sbom.clone()), ..meta() };
+        let manifest = bundle(root, &root.join("target/release/loja"), &dest, &with_sbom).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("sbom.cdx.json")).unwrap(), sbom);
+        let entry = manifest.files.iter().find(|f| f.path == "sbom.cdx.json").expect("o SBOM está no manifest");
+        assert_eq!(entry.bytes, sbom.len() as u64);
+        assert_eq!(entry.sha256, sha256_file(&dest.join("sbom.cdx.json")).unwrap());
+        let without = bundle(root, &root.join("target/release/loja"), &dest, &meta()).unwrap();
+        assert!(without.files.iter().all(|f| f.path != "sbom.cdx.json"));
+        assert!(!dest.join("sbom.cdx.json").exists());
     }
 
     #[test]

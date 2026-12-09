@@ -28,6 +28,7 @@ mod protected;
 mod quality;
 mod release;
 mod report;
+mod sbom;
 mod security_check;
 mod security_scan;
 mod skills;
@@ -187,6 +188,9 @@ enum Cmd {
         /// Também gera a imagem Docker a partir do Dockerfile (`rors generate dockerfile`)
         #[arg(long)]
         docker: bool,
+        /// Não grava o SBOM (sbom.cdx.json, CycloneDX) no pacote
+        #[arg(long)]
+        no_sbom: bool,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
@@ -1076,8 +1080,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, json, .. }) => {
             onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, json })
         }
-        Cmd::Build { skip_verify, docker, json } => {
-            release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json })
+        Cmd::Build { skip_verify, docker, no_sbom, json } => {
+            release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json, sbom: !no_sbom })
         }
         Cmd::Doctor => Ok(doctor()),
         Cmd::Crypto(CryptoCmd::Inventory { json }) => crypto_inventory::run(&project_root()?, json),
