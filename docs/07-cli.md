@@ -413,7 +413,7 @@ Pipeline (falha rápido):
 ```bash
 rors deploy                          # usa o alvo padrão de config/deploy.toml
 rors deploy production --target ssh|docker|fly|k8s   # planejado
-rors deploy k8s --eject kustomize [--image ghcr.io/org/app:1.4.2|ghcr.io/org/app@sha256:…] [--host loja.exemplo.com.br] [--keda]  # ADRs 0224, 0225 e 0227
+rors deploy k8s --eject kustomize [--image ghcr.io/org/app:1.4.2|ghcr.io/org/app@sha256:…] [--host loja.exemplo.com.br [--gateway infra/publico]] [--keda]  # ADRs 0224, 0225, 0227 e 0228
 rors deploy rollback                 # volta para a release anterior
 rors deploy status | logs | exec "migrate"
 ```
@@ -438,7 +438,7 @@ app = "ecommerce-staging"
 | `ssh` | Envia o binário ou a imagem, gerencia os papéis com systemd ou containers e faz troca sem downtime atrás do proxy embutido |
 | `docker` | Build e push da imagem para o registry configurado |
 | `fly` | Gera o `fly.toml` e faz o deploy com processos por papel |
-| `k8s` | `rors deploy k8s --eject kustomize` grava em `deploy/k8s/` os Deployments `web` e `worker`, o Job de migração (em `deploy/k8s/migrate/`), Service, HPA, PDB, NetworkPolicy e, com `--host`, o Ingress com TLS ([ADR 0224](decisoes/0224-deploy-k8s-kustomize.md)); `--keda` escala o worker pela fila ([ADR 0225](decisoes/0225-keda-no-worker.md)); o Helm e aplicar no cluster são planejados |
+| `k8s` | `rors deploy k8s --eject kustomize` grava em `deploy/k8s/` os Deployments `web` e `worker`, o Job de migração (em `deploy/k8s/migrate/`), Service, HPA, PDB, NetworkPolicy e, com `--host`, o Ingress com TLS ([ADR 0224](decisoes/0224-deploy-k8s-kustomize.md)) ou, com `--gateway`, um `HTTPRoute` do Gateway API ([ADR 0228](decisoes/0228-gateway-api.md)); `--keda` escala o worker pela fila ([ADR 0225](decisoes/0225-keda-no-worker.md)); o Helm e aplicar no cluster são planejados |
 
 ### Outros comandos úteis
 
