@@ -20,6 +20,11 @@ pub fn push(errors: &mut FieldErrors, field: &str, message: impl Into<String>) {
     label = "use um tipo com `#[derive(Changeset)]`, `Option<..>` ou `Vec<..>` dele"
 )]
 pub trait Nested {
+    /// O changeset de dentro.
+    type Item: crate::record::Changeset;
+    /// Os changesets de dentro, para gravar (nenhum, um ou vários).
+    #[doc(hidden)]
+    fn __into_items(self) -> Vec<Self::Item>;
     /// Roda o `prepare` dos changesets de dentro.
     #[doc(hidden)]
     fn __prepare_nested(&mut self);
@@ -43,6 +48,12 @@ fn merge(errors: &mut FieldErrors, prefix: &str, result: Result<(), DbError>) {
 }
 
 impl<C: crate::record::Changeset> Nested for C {
+    type Item = C;
+
+    fn __into_items(self) -> Vec<C> {
+        vec![self]
+    }
+
     fn __prepare_nested(&mut self) {
         self.__prepare();
     }
@@ -53,6 +64,12 @@ impl<C: crate::record::Changeset> Nested for C {
 }
 
 impl<C: crate::record::Changeset> Nested for Option<C> {
+    type Item = C;
+
+    fn __into_items(self) -> Vec<C> {
+        self.into_iter().collect()
+    }
+
     fn __prepare_nested(&mut self) {
         if let Some(inner) = self {
             inner.__prepare();
@@ -67,6 +84,12 @@ impl<C: crate::record::Changeset> Nested for Option<C> {
 }
 
 impl<C: crate::record::Changeset> Nested for Vec<C> {
+    type Item = C;
+
+    fn __into_items(self) -> Vec<C> {
+        self
+    }
+
     fn __prepare_nested(&mut self) {
         for inner in self {
             inner.__prepare();

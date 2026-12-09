@@ -193,8 +193,8 @@ pub mod record {
         JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE, ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete,
         OnJoined, Operand, Order, Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, Ranking, Record,
         References, Schema, Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx,
-        TypedColumn, Upsert, Window, With, WithQuery, avg, count, count_distinct, count_star, dense_rank, max, min,
-        order_by, partition_by, rank, row_number, sqlx, sum,
+        TypedColumn, Upsert, Window, With, WithQuery, WritesNested, avg, count, count_distinct, count_star, dense_rank,
+        max, min, order_by, partition_by, rank, row_number, sqlx, sum,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.

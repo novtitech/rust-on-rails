@@ -91,10 +91,10 @@ pub struct AuthorWithPosts {
     pub email: String,
     pub score: f64,
     pub active: bool,
-    #[changeset(nested)]
+    #[changeset(nested(foreign_key = author_id))]
     #[validate(length(max = 3))]
     pub posts: Vec<PostDraft>,
-    #[changeset(nested)]
+    #[changeset(nested(foreign_key = author_id))]
     pub pinned: Option<PostDraft>,
 }
 
@@ -1053,6 +1053,59 @@ async fn nested_changesets_are_prepared_and_validated_with_the_outer_one() {
         let titles: Vec<&str> = posts.iter().map(|p| p.title.as_str()).collect();
         assert_eq!(titles, ["Go", "SQL"]);
         assert_eq!(author.posts().count(&db).await.unwrap(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn create_nested_writes_the_outer_and_inner_changesets_in_one_transaction() {
+    both("create_nested", |db| async move {
+        // A chave dos posts chega sem valor: o `create_nested` a preenche com o `id` do autor.
+        let draft = |title: &str| PostDraft { author_id: AuthorId::new(0), title: title.into() };
+        let form = |email: &str, posts: Vec<PostDraft>, pinned: Option<PostDraft>| AuthorWithPosts {
+            name: "Bia".into(),
+            email: email.into(),
+            score: 1.0,
+            active: true,
+            posts,
+            pinned,
+        };
+        let titles = |posts: Vec<Post>| posts.into_iter().map(|p| p.title).collect::<Vec<_>>();
+
+        let bia = Author::create_nested(
+            form("bia@exemplo.com", vec![draft("  Go "), draft("SQL")], Some(draft("Fixo"))),
+            &db,
+        )
+        .await
+        .unwrap();
+        let posts = bia.posts().order(posts::id.asc()).all(&db).await.unwrap();
+        assert!(posts.iter().all(|p| p.author_id == bia.id), "{posts:?}");
+        assert_eq!(titles(posts), ["Go", "SQL", "Fixo"], "preparados uma vez, na ordem dos campos");
+
+        // Inválido: 422 com os erros dos posts sob o campo, e nada gravado.
+        let Err(DbError::Validation(class)) =
+            Author::create_nested(form("caio@exemplo.com", vec![draft("ok"), draft(" ")], None), &db).await
+        else {
+            panic!("esperava 422")
+        };
+        assert_eq!(class.fields.keys().map(String::as_str).collect::<Vec<_>>(), ["posts.1.title"]);
+
+        // Um post recusado pelo banco (título repetido no mesmo autor) desfaz o autor também.
+        let Err(DbError::Validation(class)) =
+            Author::create_nested(form("caio@exemplo.com", vec![draft("Rust")], Some(draft("Rust"))), &db).await
+        else {
+            panic!("esperava 422 do índice único")
+        };
+        assert!(class.fields.keys().all(|k| k.starts_with("pinned.")), "o erro fica sob o campo: {:?}", class.fields);
+        assert_eq!(Author::count(&db).await.unwrap(), 1, "o autor não ficou sem os posts");
+        assert_eq!(Post::count(&db).await.unwrap(), 3);
+
+        // Numa transação do chamador, grava nela: desfeita, some tudo.
+        let mut tx = db.begin().await.unwrap();
+        Author::create_nested(form("dani@exemplo.com", vec![draft("Zig")], None), &mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        assert_eq!(Author::count(&db).await.unwrap(), 1);
+        assert_eq!(Post::count(&db).await.unwrap(), 3);
     })
     .await;
 }

@@ -55,8 +55,8 @@ pub use record::{
     JoinFilter, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinWithQuery, Joined, JoinedSelect, LimitPer, Load,
     MAX_PAGE_SIZE, ManyToMany, Nest, Numeric, OnBase, OnJoined, Operand, Order, Ordered, Over, Paginated, ParseError,
     PolyTarget, Projection, QueryOf, Ranking, Record, References, Selected, Sort, Sql, Then, Timestamp, ToParam,
-    TypedColumn, Upsert, Window, With, WithQuery, avg, count, count_distinct, count_star, dense_rank, max, min,
-    order_by, partition_by, rank, row_number, sum,
+    TypedColumn, Upsert, Window, With, WithQuery, WritesNested, avg, count, count_distinct, count_star, dense_rank,
+    max, min, order_by, partition_by, rank, row_number, sum,
 };
 #[doc(hidden)]
 pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};
@@ -112,6 +112,7 @@ pub mod __private {
     pub use crate::record::ops::*;
     pub use crate::record::validate::{self, Length};
     pub use crate::record::{Conn, DbEnum, FieldType, Param, Row, ToParam, enum_field};
+    pub use crate::record::{NestedParts, WriteNested, nested_rows};
     /// Itens usados pelo código gerado por `sql!`.
     pub mod sql {
         pub use crate::record::Sql;

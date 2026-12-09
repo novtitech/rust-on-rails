@@ -37,6 +37,7 @@ mod datetime;
 mod exec;
 mod id;
 mod join;
+pub(crate) mod nested;
 mod query;
 mod raw;
 pub(crate) mod select;
@@ -55,6 +56,9 @@ pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
 pub use id::Id;
 pub use join::{JoinColumn, JoinFilter, JoinOrder, JoinProjection, Joined, JoinedSelect, OnBase, OnJoined};
+pub use nested::WritesNested;
+#[doc(hidden)]
+pub use nested::{NestedParts, WriteNested, nested_rows};
 pub use query::{
     Assign, Batches, CursorKey, CursorPage, Expr, Numeric, Operand, Order, Ordered, Paginated, QueryOf, Sort,
     TypedColumn,
@@ -214,7 +218,22 @@ pub mod ops {
     pub async fn create<'e, C: Changeset>(mut changeset: C, exec: impl Executor<'e>) -> Result<C::Record, DbError> {
         changeset.__prepare();
         changeset.validate()?;
-        let mut params = changeset.__into_params();
+        insert_params::<C>(changeset.__into_params(), exec.conn()).await
+    }
+
+    /// O de fora e os changesets de dentro num passo só (ADR 0162).
+    pub async fn create_nested<'e, C: super::nested::WritesNested>(
+        changeset: C,
+        exec: impl Executor<'e>,
+    ) -> Result<C::Record, DbError> {
+        super::nested::create_nested(changeset, exec).await
+    }
+
+    /// Inclui uma linha com as colunas de um changeset já preparado e validado.
+    pub(crate) async fn insert_params<C: Changeset>(
+        mut params: Vec<(&'static str, Param)>,
+        conn: Conn<'_>,
+    ) -> Result<C::Record, DbError> {
         if C::Record::TIMESTAMPS {
             let now = now();
             for column in ["created_at", "updated_at"] {
@@ -224,7 +243,6 @@ pub mod ops {
             }
         }
         let (columns, values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
-        let conn = exec.conn();
         let table = C::Record::TABLE;
         let sql = sql::insert(conn.dialect(), table, &columns, C::Record::COLUMNS);
         let row = conn
@@ -242,11 +260,35 @@ pub mod ops {
         changesets: impl IntoIterator<Item = C>,
         exec: impl Executor<'e>,
     ) -> Result<Vec<C::Record>, DbError> {
+        insert_many(changesets, exec, Prepare::Run).await
+    }
+
+    /// O `insert_all` de changesets que o `prepare` já normalizou (os de dentro, ADR 0162).
+    pub(crate) async fn insert_prepared<'e, C: Changeset>(
+        changesets: impl IntoIterator<Item = C>,
+        exec: impl Executor<'e>,
+    ) -> Result<Vec<C::Record>, DbError> {
+        insert_many(changesets, exec, Prepare::Done).await
+    }
+
+    /// Se o `insert_many` chama o `prepare` de cada changeset.
+    enum Prepare {
+        Run,
+        Done,
+    }
+
+    async fn insert_many<'e, C: Changeset>(
+        changesets: impl IntoIterator<Item = C>,
+        exec: impl Executor<'e>,
+        prepare: Prepare,
+    ) -> Result<Vec<C::Record>, DbError> {
         let now = now();
         let mut errors = FieldErrors::new();
         let mut rows: Vec<Vec<(&'static str, Param)>> = Vec::new();
         for (index, mut changeset) in changesets.into_iter().enumerate() {
-            changeset.__prepare();
+            if matches!(prepare, Prepare::Run) {
+                changeset.__prepare();
+            }
             match changeset.validate() {
                 Ok(()) => {}
                 Err(DbError::Validation(class)) => {

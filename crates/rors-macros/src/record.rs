@@ -1217,6 +1217,25 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::rors::__private::record::create(changeset, exec).await
             }
 
+            /// Grava o changeset e os de dentro (`#[changeset(nested(foreign_key = ..))]`) num
+            /// passo só (ADR 0162): `prepare` e `validate` no conjunto, depois este Record e os
+            /// de dentro com a chave dele, na mesma transação (aberta aqui quando `exec` é o
+            /// pool). Devolve este Record; os de dentro ficam nas associações.
+            ///
+            /// # Errors
+            ///
+            /// `RORS-VAL-001` (`422`) se algum changeset for inválido (nada é gravado), com os
+            /// erros dos de dentro sob o campo (`posts.1.title`); `RORS-DB-003` em falha do banco.
+            pub async fn create_nested<'e, C>(
+                changeset: C,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<Self, ::rors::record::DbError>
+            where
+                C: ::rors::record::WritesNested<Record = Self>,
+            {
+                ::rors::__private::record::create_nested(changeset, exec).await
+            }
+
             /// Inclui todos os changesets num só comando por lote, validados antes; com o pool,
             /// tudo ou nada (ADR 0089). Os erros de validação vêm por posição (`"2.email"`).
             ///
@@ -1386,10 +1405,13 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
     let mut errors_on: Vec<(String, LitStr)> = Vec::new();
     let mut written: Vec<&str> = Vec::new();
     let mut nested_prepares = Vec::new();
+    // Por campo `nested`: como gravá-lo no `create_nested`, se declarou a `foreign_key`.
+    let mut nested_writes: Vec<Option<proc_macro2::TokenStream>> = Vec::new();
     let fields = named_fields(input, "Changeset")?;
     for f in &fields {
         let mut skip = false;
         let mut nested = false;
+        let mut foreign_key: Option<Ident> = None;
         let mut error_key: Option<String> = None;
         for attr in f.attrs.iter().filter(|a| a.path().is_ident("changeset")) {
             attr.parse_nested_meta(|meta| {
@@ -1397,6 +1419,16 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
                     skip = true;
                 } else if meta.path.is_ident("nested") {
                     nested = true;
+                    if meta.input.peek(syn::token::Paren) {
+                        meta.parse_nested_meta(|inner| {
+                            if inner.path.is_ident("foreign_key") {
+                                foreign_key = Some(inner.value()?.parse()?);
+                                Ok(())
+                            } else {
+                                Err(inner.error("`nested(...)` aceita `foreign_key = <campo do changeset de dentro>`"))
+                            }
+                        })?;
+                    }
                 } else if meta.path.is_ident("errors_on") {
                     let target: LitStr = meta.value()?.parse()?;
                     error_key = Some(target.value());
@@ -1425,6 +1457,15 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
             nested_prepares.push(quote_spanned! {f.ty.span()=>
                 ::rors::__private::record::validate::Nested::__prepare_nested(&mut self.#ident);
             });
+            // A chave é um `Id` do Record de fora: outro tipo não compila, no span da chave.
+            nested_writes.push(foreign_key.map(|fk| {
+                quote_spanned! {fk.span()=>
+                    ::rors::__private::record::nested_rows(#key, self.#ident, |__item, __parent| {
+                        let __fk: &mut ::rors::record::Id<#target> = &mut __item.#fk;
+                        *__fk = ::rors::record::Id::new(__parent);
+                    })
+                }
+            }));
         }
         if f.column == "id" && !skip {
             return Err(syn::Error::new_spanned(f.ident, "o `id` é gerado pelo banco: remova-o do changeset"));
@@ -1475,6 +1516,20 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
     let errors_on = errors_on.iter().map(|(column, target)| quote! { (#column, #target) });
 
     let name = &input.ident;
+    // `create_nested` só quando todo campo `nested` diz a chave (ADR 0162); senão, o
+    // `on_unimplemented` de `WritesNested` explica o que falta.
+    let writes: Option<Vec<_>> = nested_writes.into_iter().collect();
+    let writes_nested = match writes {
+        Some(writes) if !writes.is_empty() => quote! {
+            impl ::rors::record::WritesNested for #name {
+                fn __into_nested(self) -> ::rors::__private::record::NestedParts {
+                    let __nested = ::std::vec![#(#writes),*];
+                    (::std::vec![#(#params),*], __nested)
+                }
+            }
+        },
+        _ => quote! {},
+    };
     // O erro de assinatura aponta para o `prepare` do atributo, com o formato esperado.
     // Os changesets de dentro são preparados antes do `prepare` de fora, que pode usá-los.
     let prepare_fn = match prepare {
@@ -1515,6 +1570,8 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
                 ::std::vec![#(#params),*]
             }
         }
+
+        #writes_nested
     })
 }
 
@@ -1734,6 +1791,35 @@ mod tests {
         assert!(e.contains("tire o `errors_on`"), "{e}");
         let e = changeset_err("#[changeset(for = A)] struct F { #[changeset(nest)] posts: Vec<P> }");
         assert!(e.contains("`skip`, `nested` e `errors_on"), "{e}");
+    }
+
+    #[test]
+    fn create_nested_is_implemented_only_when_every_nested_field_names_its_foreign_key() {
+        let expand = |src: &str| expand_changeset(&syn::parse_str(src).unwrap()).unwrap().to_string();
+        // Sem `foreign_key`, nada de `WritesNested`: o `create_nested` não compila.
+        let out = expand("#[changeset(for = A)] struct F { name: String, #[changeset(nested)] posts: Vec<P> }");
+        assert!(!out.contains("WritesNested"), "{out}");
+
+        let out = expand(
+            "#[changeset(for = A)] struct F { name: String, #[changeset(nested(foreign_key = a_id))] posts: Vec<P> }",
+        );
+        assert!(out.contains("impl :: rors :: record :: WritesNested for F"), "{out}");
+        assert!(out.contains("nested_rows (\"posts\" , self . posts"), "{out}");
+        assert!(
+            out.contains("& mut :: rors :: record :: Id < A > = & mut __item . a_id"),
+            "a chave é um Id do de fora: {out}"
+        );
+        assert!(out.contains("const __FIELDS : & 'static [& 'static str] = & [\"name\"]"), "{out}");
+
+        // Um campo com a chave e outro sem: também não.
+        let out = expand(
+            "#[changeset(for = A)] struct F { #[changeset(nested(foreign_key = a_id))] posts: Vec<P>, \
+             #[changeset(nested)] pinned: Option<P> }",
+        );
+        assert!(!out.contains("WritesNested"), "{out}");
+
+        let e = changeset_err("#[changeset(for = A)] struct F { #[changeset(nested(fk = a_id))] posts: Vec<P> }");
+        assert!(e.contains("`nested(...)` aceita `foreign_key"), "{e}");
     }
 
     #[test]
