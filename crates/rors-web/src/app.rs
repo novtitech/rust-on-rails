@@ -520,6 +520,12 @@ impl AppBuilder {
                 rate_limiter,
                 bridge: Arc::new(bridge),
                 sessions,
+                sticky_reads: {
+                    let db = &ctx.config().framework().database;
+                    let window = db.sticky_reads.as_duration();
+                    (!db.reader_url.is_empty() && !window.is_zero())
+                        .then(|| Arc::new(crate::sticky_reads::StickyReads::new(window)))
+                },
                 metrics: metrics.map(|(registry, _, _)| registry),
                 queries,
                 panel: recorder,

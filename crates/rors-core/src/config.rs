@@ -1007,6 +1007,9 @@ pub struct DatabaseSection {
     /// URL de uma réplica de leitura, usada por `db.reader()` (ADR 0157). Vazia: as leituras
     /// vão para o primário. Sensível, como a `url`.
     pub reader_url: String,
+    /// Por quanto tempo, depois de uma requisição de escrita, as leituras de `db.reader()` do
+    /// mesmo cliente vão para o primário (*sticky reads*, ADR 0207). `0s` desliga.
+    pub sticky_reads: HumanDuration,
     /// Permite PostgreSQL remoto sem TLS verificado fora de `development`/`test`. **Inseguro.**
     pub allow_insecure_tls: bool,
     /// Regenera `db/schema.rs` depois de `db migrate` e `db rollback` em `development`, quando
@@ -1056,6 +1059,7 @@ impl Default for DatabaseSection {
         Self {
             url: String::new(),
             reader_url: String::new(),
+            sticky_reads: HumanDuration::from_secs(5),
             allow_insecure_tls: false,
             dump_schema: true,
             allow_drop: false,
@@ -1083,6 +1087,7 @@ impl fmt::Debug for DatabaseSection {
         f.debug_struct("DatabaseSection")
             .field("url", &self.masked_url())
             .field("reader_url", &mask_url(&self.reader_url))
+            .field("sticky_reads", &self.sticky_reads)
             .field("allow_insecure_tls", &self.allow_insecure_tls)
             .field("allow_drop", &self.allow_drop)
             .field("dump_schema", &self.dump_schema)
@@ -1776,6 +1781,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         kind: "string (URL)",
         reloadable: false,
         sensitive: true,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.sticky_reads",
+        description: "Leituras no primário depois de uma escrita (*sticky reads*, ADR 0207), só com `database.reader_url`: numa requisição que não é `GET`, `HEAD` ou `OPTIONS`, `db.reader()` usa o primário, e a resposta leva o cookie `__Host-rors_primary`, que mantém as leituras do mesmo cliente no primário por este prazo, enquanto a réplica alcança (padrão `5s`, até `5m`). `0s` desliga: `db.reader()` sempre usa a réplica.",
+        kind: "duração (`\"5s\"`)",
+        reloadable: false,
+        sensitive: false,
         since: "0.5",
     },
     KeyDoc {
@@ -2619,6 +2632,12 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
+    if framework.database.sticky_reads.as_duration() > std::time::Duration::from_secs(300) {
+        return Err(ConfigError::Invalid(format!(
+            "`database.sticky_reads = \"{}\"` passa de 5m; use um prazo próximo do atraso da réplica, ou `0s` para desligar",
+            framework.database.sticky_reads
+        )));
+    }
     validate_filter_fields(&framework.log.filter_fields)?;
     if !(1..=1_000_000).contains(&framework.log.debug_sample) {
         return Err(ConfigError::Invalid(format!(
@@ -3427,6 +3446,16 @@ mod tests {
         assert_eq!(db.reader_url, "postgres://app:s3nh4@replica/loja");
         assert!(!format!("{db:?}").contains("s3nh4"), "{db:?}");
         assert!(Config::is_sensitive("database.reader_url"));
+    }
+
+    #[test]
+    fn sticky_reads_default_to_five_seconds_and_are_bounded() {
+        assert_eq!(DatabaseSection::default().sticky_reads.as_duration(), std::time::Duration::from_secs(5));
+        let dir = project(&[("rors.toml", "")]);
+        let off = loader(&dir).set("database.sticky_reads", "0s").load().unwrap();
+        assert_eq!(off.framework().database.sticky_reads.as_duration(), std::time::Duration::ZERO);
+        let err = loader(&dir).set("database.sticky_reads", "6m").load().unwrap_err().to_string();
+        assert!(err.contains("database.sticky_reads"), "{err}");
     }
 
     #[test]

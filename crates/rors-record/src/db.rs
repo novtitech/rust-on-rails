@@ -165,10 +165,19 @@ impl Db {
     /// segundos de atraso (listas, relatórios), e do primário o que a mesma requisição acabou de
     /// gravar. Escrever nela falha no banco, não aqui.
     ///
+    /// Numa requisição de escrita (`POST`, `PUT`, `PATCH`, `DELETE`), e nas do mesmo cliente
+    /// por `database.sticky_reads` depois dela, devolve o primário: quem acabou de gravar lê o
+    /// que gravou (*sticky reads*, ADR 0207).
+    ///
     /// ```ignore
     /// let products = Product::query().order(products::name.asc()).all(ctx.db().reader()).await?;
     /// ```
     pub fn reader(&self) -> &Db {
+        // Numa escrita e logo depois dela, o primário: a réplica pode não ter o que foi escrito
+        // (ADR 0207).
+        if rors_core::read_routing::prefers_primary() {
+            return self;
+        }
         self.reader.as_deref().unwrap_or(self)
     }
 

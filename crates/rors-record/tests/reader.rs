@@ -74,3 +74,21 @@ async fn ping_fails_when_the_replica_cannot_be_opened() {
     let err = db.ping().await.unwrap_err().to_string();
     assert!(err.contains("not-a-file"), "{err}");
 }
+
+/// *Sticky reads* (ADR 0207): no escopo de uma escrita, o `reader()` é o primário.
+#[tokio::test]
+async fn inside_a_primary_scope_the_reader_is_the_primary() {
+    let dir = tempfile::tempdir().unwrap();
+    let section = DatabaseSection {
+        url: "sqlite://db/primary.sqlite3".into(),
+        reader_url: "sqlite://db/replica.sqlite3".into(),
+        ..Default::default()
+    };
+    let db = Db::connect_lazy(&section, dir.path()).unwrap();
+    mark(&db, "primário").await;
+    mark(db.reader(), "réplica").await;
+    let inside = rors_core::read_routing::on_primary(async { who(db.reader()).await }).await;
+    assert_eq!(inside, "primário");
+    assert_eq!(who(db.reader()).await, "réplica", "fora do escopo, a réplica de novo");
+    db.close().await;
+}

@@ -213,7 +213,8 @@ pub async fn list_children(
 
 #[action(GET "/categories/{id}", name = "categories.show")]
 pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<Json<Category>> {
-    Ok(Json(Category::find(id, &ctx.db()).await?))
+    // Da réplica, quando há uma: logo depois de criar, o mesmo cliente lê do primário (ADR 0207).
+    Ok(Json(Category::find(id, ctx.db().reader()).await?))
 }
 
 #[action(POST "/categories", name = "categories.create")]

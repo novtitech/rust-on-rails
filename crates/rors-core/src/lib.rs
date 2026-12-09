@@ -10,6 +10,7 @@ pub mod error_class;
 pub mod errors;
 pub mod job_metrics;
 pub mod query_log;
+pub mod read_routing;
 mod sort;
 
 pub use admin::{

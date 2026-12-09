@@ -57,6 +57,8 @@ pub(crate) struct DefaultStack {
     pub(crate) rate_limiter: Option<Arc<RateLimiter>>,
     pub(crate) bridge: Arc<Bridge>,
     pub(crate) sessions: Arc<Sessions>,
+    /// *Sticky reads* (ADR 0207); `None` sem réplica ou com `database.sticky_reads = "0s"`.
+    pub(crate) sticky_reads: Option<Arc<crate::sticky_reads::StickyReads>>,
     /// Por fora de toda a pilha: mede também as respostas da segurança e do limite (403, 429).
     pub(crate) metrics: Option<Arc<HttpMetrics>>,
     /// Consultas por requisição e detector de N+1.
@@ -71,7 +73,7 @@ pub(crate) struct DefaultStack {
 /// `Router::layer` encaixa as rotas numa nova caixa (`Route`), e uma chamada por camada custava
 /// cerca de 0,4 µs por camada em toda requisição (ADR 0056). A ordem é a mesma de antes, de fora
 /// para dentro: painel, consultas, métricas, request id, trace, segurança, limite, prazo, `ETag`,
-/// sessão, catch panic e Bridge.
+/// *sticky reads*, sessão, catch panic e Bridge.
 pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router {
     let DefaultStack {
         concurrency,
@@ -85,6 +87,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         rate_limiter,
         bridge,
         sessions,
+        sticky_reads,
         metrics,
         queries,
         panel,
@@ -119,6 +122,8 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         }))
         // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
         // por dentro do prazo (o armazenamento lento também é cortado).
+        // Por fora da sessão e da action: o escopo cobre todas as leituras das duas.
+        .option_layer(sticky_reads.map(MiddlewareLayer))
         .layer(MiddlewareLayer(sessions))
         .layer(CatchPanicLayer::custom(panic_response))
         // A camada do Bridge fica junto da action: lê a `Page` da resposta e o nonce da requisição.
@@ -207,6 +212,7 @@ macro_rules! arc_middleware {
 arc_middleware! {
     Recorder => track,
     QueryTracking => track,
+    crate::sticky_reads::StickyReads => handle,
     HttpMetrics => track,
     Security => handle,
     RateLimiter => handle,
