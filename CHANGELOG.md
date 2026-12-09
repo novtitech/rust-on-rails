@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O operador `in` no `Filter` e o tipo `FilterList<T>`: `filter[id][in]=1,2,3` vira o campo `id_in`, aplicado com `coluna.eq_any(lista)`, com até 100 valores ([ADR 0186](docs/decisoes/0186-listas-nos-filtros.md)).
 - `links.pages(page, total_pages)` no `PageLinks`: a paginação por número (`?page=`) ganha o `Link` com `rel="first"`, `"prev"`, `"next"` e `"last"`, cada um só quando existe ([ADR 0185](docs/decisoes/0185-link-da-paginacao-por-pagina.md)).
 - O extrator `Headers`: `get`, `get_all` e `contains` leem os cabeçalhos da requisição como texto, e o `Debug` esconde o valor de `Authorization`, `Proxy-Authorization`, `Cookie` e `X-Api-Key` ([ADR 0184](docs/decisoes/0184-extrator-headers.md)).
 - `web.traceparent` e o extrator `TraceContext`: um `traceparent` válido (W3C, versão `00`) põe o `trace_id` no span `request` dos logs, e a action continua o trace numa chamada de saída com `trace.traceparent()?`; sem ele, abre um trace novo ([ADR 0183](docs/decisoes/0183-traceparent.md)).

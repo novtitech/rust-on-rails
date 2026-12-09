@@ -229,6 +229,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0183-traceparent",
     "decisoes/0184-extrator-headers",
     "decisoes/0185-link-da-paginacao-por-pagina",
+    "decisoes/0186-listas-nos-filtros",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
