@@ -43,6 +43,11 @@ impl Deprecations {
         self.rules.is_empty()
     }
 
+    /// Se alguma regra cobre `path` (o modelo da rota, no OpenAPI).
+    pub(crate) fn covers(&self, path: &str) -> bool {
+        self.rules.iter().any(|r| covers(&r.prefix, path))
+    }
+
     /// Acrescenta os cabeçalhos da regra que cobre `path`, se houver.
     pub(crate) fn apply(&self, path: &str, headers: &mut HeaderMap) {
         let Some(rule) = self.rules.iter().find(|r| covers(&r.prefix, path)) else { return };

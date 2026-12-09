@@ -51,7 +51,12 @@ impl App {
     ///
     /// `RORS-CONTRACT-001` (nomes de contratos repetidos).
     pub fn openapi(&self) -> Result<Option<String>, ContractError> {
-        openapi_document(self.routes().actions(), &self.ctx().config().framework().app.name)
+        let web = &self.ctx().config().framework().web;
+        openapi_document(
+            self.routes().actions(),
+            &self.ctx().config().framework().app.name,
+            &crate::deprecation::Deprecations::from_config(&web.deprecations),
+        )
     }
 }
 
@@ -59,11 +64,18 @@ impl App {
 pub(crate) fn openapi_document(
     actions: &[&'static crate::action::ActionDef],
     title: &str,
+    deprecations: &crate::deprecation::Deprecations,
 ) -> Result<Option<String>, ContractError> {
     let ops: Vec<Operation<'_>> = actions
         .iter()
         .filter(|d| is_api_path(d.path))
-        .map(|d| Operation { name: d.name, method: d.method.as_str(), path: d.path, shape: &d.api })
+        .map(|d| Operation {
+            name: d.name,
+            method: d.method.as_str(),
+            path: d.path,
+            shape: &d.api,
+            deprecated: deprecations.covers(d.path),
+        })
         .collect();
     if ops.is_empty() {
         return Ok(None);

@@ -364,9 +364,10 @@ impl AppBuilder {
             return Err(BootError::Routes(exposed));
         }
         let openapi = if serve_openapi {
-            crate::contracts::openapi_document(table.actions(), &config.framework().app.name).map_err(|e| {
-                BootError::Routes(vec![RouteProblem { code: "RORS-CONTRACT-001", message: e.to_string() }])
-            })?
+            let deprecations = crate::deprecation::Deprecations::from_config(&config.framework().web.deprecations);
+            crate::contracts::openapi_document(table.actions(), &config.framework().app.name, &deprecations).map_err(
+                |e| BootError::Routes(vec![RouteProblem { code: "RORS-CONTRACT-001", message: e.to_string() }]),
+            )?
         } else {
             None
         };

@@ -203,3 +203,23 @@ async fn outside_local_environments_the_document_needs_openapi_public() {
     let public = TestApp::in_env(hello::app().env_vars(vars).set("web.openapi_public", true), "staging");
     assert_eq!(public.get("/api/openapi.json").await.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn operations_under_a_deprecated_prefix_are_marked_deprecated() {
+    let mut rule = toml::Table::new();
+    rule.insert("path".into(), "/api/v1".into());
+    rule.insert("since".into(), "2026-12-01".into());
+    let app = TestApp::new(hello::app().set("web.deprecations", vec![toml::Value::Table(rule)]));
+    let doc: Value = app.get("/api/openapi.json").await.json();
+    let paths = doc["paths"].as_object().expect("paths");
+    let ops: Vec<&Value> = paths.values().flat_map(|p| p.as_object().expect("métodos").values()).collect();
+    assert_eq!(ops.len(), 4);
+    assert!(ops.iter().all(|op| op["deprecated"] == true), "ADR 0164: {ops:?}");
+    // As rotas do prefixo também avisam nos cabeçalhos.
+    assert!(app.get("/api/v1/notes").await.header("deprecation").is_some());
+    // O `rors contracts` grava o mesmo documento.
+    let file = app.app().openapi().expect("documento").expect("há actions em /api");
+    assert!(file.contains("\"deprecated\": true"));
+    // Sem regras, nenhuma operação é marcada.
+    assert!(!document().to_string().contains("deprecated"));
+}

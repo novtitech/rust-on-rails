@@ -1216,7 +1216,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "web.deprecations",
-        description: "Prefixos depreciados `[[web.deprecations]]`, como uma versão antiga da API: `path` (prefixo, comparado por segmento: `/api/v1` cobre `/api/v1/products`, não `/api/v10`), `since` (`AAAA-MM-DD`, UTC; obrigatório), `sunset` (`AAAA-MM-DD`, a partir de `since`; opcional) e `link` (URL `https://` ou `http://` da página de migração; opcional). Toda resposta no prefixo, inclusive as de erro, leva `Deprecation: @<segundos>` (RFC 9745), `Sunset` com a data HTTP (RFC 8594) e `Link: <url>; rel=\"deprecation\"`. Com prefixos aninhados, vale o mais longo. A rota continua respondendo: desligá-la é tirar as actions. Lista vazia por padrão.",
+        description: "Prefixos depreciados `[[web.deprecations]]`, como uma versão antiga da API: `path` (prefixo literal, sem parâmetros `{id}`, comparado por segmento: `/api/v1` cobre `/api/v1/products`, não `/api/v10`), `since` (`AAAA-MM-DD`, UTC; obrigatório), `sunset` (`AAAA-MM-DD`, a partir de `since`; opcional) e `link` (URL `https://` ou `http://` da página de migração; opcional). Toda resposta no prefixo, inclusive as de erro, leva `Deprecation: @<segundos>` (RFC 9745), `Sunset` com a data HTTP (RFC 8594) e `Link: <url>; rel=\"deprecation\"`. Com prefixos aninhados, vale o mais longo. As operações do prefixo saem com `deprecated: true` no OpenAPI. A rota continua respondendo: desligá-la é tirar as actions. Lista vazia por padrão.",
         kind: "array de tabelas",
         reloadable: false,
         sensitive: false,
@@ -2318,12 +2318,12 @@ fn validate_deprecations(rules: &[Deprecation]) -> Result<(), ConfigError> {
     for (i, rule) in rules.iter().enumerate() {
         let path_ok = rule.path.starts_with('/')
             && rule.path.len() <= 256
-            && rule.path.bytes().all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#');
+            && rule.path.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'?' | b'#' | b'{' | b'}'));
         if !path_ok {
             return Err(invalid(
                 i,
                 format!(
-                    "`path = {:?}` precisa começar com `/`, sem espaços, `?` nem `#`, até 256 caracteres",
+                    "`path = {:?}` precisa ser um prefixo literal: começar com `/`, sem espaços, `?`, `#` nem parâmetros (`{{id}}`), até 256 caracteres",
                     rule.path
                 ),
             ));
@@ -3387,8 +3387,9 @@ mod tests {
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].sunset_days(), Some(20_999));
         for (rule, expected) in [
-            ("path = \"api/v1\"\nsince = \"2026-12-01\"", "precisa começar com `/`"),
-            ("path = \"/api?v=1\"\nsince = \"2026-12-01\"", "precisa começar com `/`"),
+            ("path = \"api/v1\"\nsince = \"2026-12-01\"", "prefixo literal"),
+            ("path = \"/api?v=1\"\nsince = \"2026-12-01\"", "prefixo literal"),
+            ("path = \"/api/{id}\"\nsince = \"2026-12-01\"", "prefixo literal"),
             ("path = \"/api/v1\"\nsince = \"2026-02-30\"", "`since = \"2026-02-30\"`"),
             ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nsunset = \"2026-11-30\"", "vem antes de `since`"),
             ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nlink = \"javascript:alert(1)\"", "`link = "),

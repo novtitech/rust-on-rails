@@ -97,6 +97,8 @@ pub struct Operation<'a> {
     /// Caminho no formato do Axum (`/api/v1/products/{id}`).
     pub path: &'a str,
     pub shape: &'a Shape,
+    /// Num prefixo de `[[web.deprecations]]` (ADR 0164): `deprecated: true` no documento.
+    pub deprecated: bool,
 }
 
 /// Nome do esquema do corpo de erro (`application/problem+json`) em `components.schemas`.
@@ -196,6 +198,9 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
     out.insert("operationId".to_owned(), op.name.into());
     if let Some(summary) = shape.summary {
         out.insert("summary".to_owned(), summary.into());
+    }
+    if op.deprecated {
+        out.insert("deprecated".to_owned(), true.into());
     }
     let mut params = Vec::new();
     let path_schema = shape.path.and_then(|f| f());
@@ -376,11 +381,13 @@ mod tests {
             method: "PATCH",
             path: "/api/v1/products/{id}",
             shape: &shape,
+            deprecated: true,
         }]);
         assert_eq!(doc["openapi"], "3.1.0");
         assert_eq!(doc["info"], json!({ "title": "loja", "version": "v1" }));
         let op = &doc["paths"]["/api/v1/products/{id}"]["patch"];
         assert_eq!(op["operationId"], "api.v1.products.update");
+        assert_eq!(op["deprecated"], true, "num prefixo de `[[web.deprecations]]`");
         assert_eq!(op["summary"], "Atualiza um produto.");
         assert_eq!(
             op["parameters"][0],
@@ -412,11 +419,18 @@ mod tests {
     #[test]
     fn an_action_that_picks_its_status_and_has_no_body_is_2xx_without_content() {
         let shape = Shape { status: "2XX", ..Shape::EMPTY };
-        let doc = doc(&[Operation { name: "x.delete", method: "DELETE", path: "/api/x/{*rest}", shape: &shape }]);
+        let doc = doc(&[Operation {
+            name: "x.delete",
+            method: "DELETE",
+            path: "/api/x/{*rest}",
+            shape: &shape,
+            deprecated: false,
+        }]);
         let op = &doc["paths"]["/api/x/{rest}"]["delete"];
         assert_eq!(op["responses"]["2XX"], json!({ "description": "Sucesso" }));
         assert_eq!(op["parameters"][0]["schema"], json!({ "type": "string" }), "sem `Path<T>`, texto");
         assert!(op.get("security").is_none());
+        assert!(op.get("deprecated").is_none(), "fora dos prefixos depreciados, o campo não aparece");
         assert!(doc["components"].get("securitySchemes").is_none());
         assert_eq!(doc["info"]["version"], "1");
     }
@@ -424,10 +438,12 @@ mod tests {
     #[test]
     fn path_parameters_come_from_tuples_and_structs() {
         let tuple = Shape { path: Some(|| Some(<(String, i64)>::json_schema())), ..Shape::EMPTY };
-        let doc_ = doc(&[Operation { name: "t", method: "GET", path: "/api/{a}/{b}", shape: &tuple }]);
+        let doc_ =
+            doc(&[Operation { name: "t", method: "GET", path: "/api/{a}/{b}", shape: &tuple, deprecated: false }]);
         assert_eq!(doc_["paths"]["/api/{a}/{b}"]["get"]["parameters"][1]["schema"]["format"], "int64");
         let by_name = Shape { path: Some(|| Some(schema::reference("Product"))), ..Shape::EMPTY };
-        let doc_ = doc(&[Operation { name: "s", method: "GET", path: "/api/{tag}/{id}", shape: &by_name }]);
+        let doc_ =
+            doc(&[Operation { name: "s", method: "GET", path: "/api/{tag}/{id}", shape: &by_name, deprecated: false }]);
         assert_eq!(
             doc_["paths"]["/api/{tag}/{id}"]["get"]["parameters"][0]["schema"]["$ref"],
             "#/components/schemas/Tag"
@@ -447,9 +463,9 @@ mod tests {
     fn versions_of_the_paths_become_the_document_version() {
         let s = Shape::EMPTY;
         let ops = [
-            Operation { name: "a", method: "GET", path: "/api/v2/a", shape: &s },
-            Operation { name: "b", method: "GET", path: "/api/v1/b", shape: &s },
-            Operation { name: "c", method: "GET", path: "/api/vx/c", shape: &s },
+            Operation { name: "a", method: "GET", path: "/api/v2/a", shape: &s, deprecated: false },
+            Operation { name: "b", method: "GET", path: "/api/v1/b", shape: &s, deprecated: false },
+            Operation { name: "c", method: "GET", path: "/api/vx/c", shape: &s, deprecated: false },
         ];
         assert_eq!(version(&ops), "v1, v2");
     }
