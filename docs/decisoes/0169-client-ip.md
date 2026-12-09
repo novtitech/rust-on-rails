@@ -21,7 +21,7 @@ A tabela de extratores da docs/08 prevê o `ClientIp`. Hoje, só o limite de req
 5. **A chave continua em `security.rate_limit.trusted_proxies`**, já validada no boot: um CIDR inválido é erro, e `/0` é recusado.
 6. **No exemplo:** `GET /meu-ip` (`home.client_ip`) no `hello`.
 7. **Fora deste incremento:**
-   - o cabeçalho `Forwarded` (RFC 7239);
+   - o cabeçalho `Forwarded` (RFC 7239), que chegou depois ([ADR 0176](0176-cabecalho-forwarded.md));
    - uma seção própria para os proxies confiáveis, fora do limite de requisições.
 
 ## Alternativas consideradas

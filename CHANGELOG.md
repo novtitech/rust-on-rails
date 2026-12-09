@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `security.rate_limit.forwarded_header = "forwarded"` ([ADR 0176](docs/decisoes/0176-cabecalho-forwarded.md)): atrás de proxies confiáveis, o limite de requisições e o `ClientIp` leem o `for=` do `Forwarded` (RFC 7239) no lugar do `X-Forwarded-For`.
 - O documento OpenAPI mostra o cabeçalho `Idempotency-Key` nas operações cuja action recebe `IdempotencyKey` ou `Option<IdempotencyKey>` ([ADR 0175](docs/decisoes/0175-idempotency-key-no-openapi.md)).
 - Extrator `rors::IdempotencyKey` ([ADR 0174](docs/decisoes/0174-extrator-idempotency-key.md)): a action que exige `Idempotency-Key` responde `428` (`RORS-WEB-008`) sem ela e recebe a chave para repassar adiante.
 - `rors::Cookies` e `rors::Cookie` ([ADR 0173](docs/decisoes/0173-cookies.md)): cookies da aplicação com `__Host-`, `Secure`, `HttpOnly` e `SameSite=Lax` por padrão, valor codificado e leitura só do cookie com o prefixo.
