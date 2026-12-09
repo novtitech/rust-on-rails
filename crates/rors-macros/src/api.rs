@@ -10,6 +10,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
     let mut body = None;
     let mut query = None;
     let mut path = None;
+    let mut filter = None;
     let mut bearer = false;
     let mut cookies = false;
     let mut fields = false;
@@ -22,6 +23,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             Some(("Json" | "Body", Some(inner))) => body = Some(inner),
             Some(("Query", Some(inner))) => query = Some(inner),
             Some(("Path", Some(inner))) => path = Some(inner),
+            Some(("Filter", Some(inner))) => filter = Some(inner),
             Some(("BearerToken", _)) => bearer = true,
             Some(("Option", Some(inner))) if matches!(last(inner), Some(("BearerToken", _))) => bearer = true,
             Some(("Session" | "CsrfField", _)) => cookies = true,
@@ -51,6 +53,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
     let body = schema_fn(body);
     let query = schema_fn(query);
     let path = schema_fn(path);
+    let filter = schema_fn(filter);
     let response = schema_fn(response);
     quote! {
         ::rors::__private::contract::openapi::Shape {
@@ -58,6 +61,7 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
             body: #body,
             query: #query,
             path: #path,
+            filter: #filter,
             status: #status,
             response: #response,
             bearer: #bearer,
@@ -114,6 +118,7 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         "Fields",
         "IdempotencyKey",
         "Sorting",
+        "Filter",
         "Created",
         "Accepted",
         "NoContent",
@@ -192,6 +197,12 @@ mod tests {
         assert!(out.contains("Probe :: < Paginated < Item > >"), "{out}");
         assert!(out.contains("fields : true"), "{out}");
         assert!(out.contains("sort : false"), "{out}");
+        let filtered = shape_of("async fn f(Filter(f): Filter<ItemFilter>) -> Json<Vec<Item>> {}");
+        assert!(
+            filtered.contains("filter : :: core :: option :: Option :: Some")
+                && filtered.contains("Probe :: < ItemFilter >"),
+            "{filtered}"
+        );
         let sorted = shape_of("async fn f(sorting: rors::Sorting) -> Json<Vec<Item>> {}");
         assert!(sorted.contains("sort : true"), "{sorted}");
         assert!(out.contains("status : \"200\""), "{out}");

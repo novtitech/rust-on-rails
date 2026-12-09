@@ -283,3 +283,34 @@ async fn sort_orders_by_the_allowed_fields_only() {
     assert!(detail.contains("`description`") && detail.contains("`created_at`"), "{detail}");
     app.get("/categories?sort=name,name").await.assert_status(StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn filters_are_typed_and_limited_to_the_declared_fields() {
+    let app = app().await;
+    for name in ["Bolsas de Couro", "Anéis", "Cintos de Couro"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+    let names = |page: &Value| -> Vec<String> {
+        page["items"].as_array().expect("items").iter().filter_map(|c| c["name"].as_str().map(str::to_owned)).collect()
+    };
+    let couro: Value = app.get("/categories?filter[name][contains]=couro").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&couro), ["Bolsas de Couro", "Cintos de Couro"]);
+    let one: Value = app.get("/categories?filter%5Bslug%5D=aneis").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&one), ["Anéis"], "colchetes codificados também valem");
+    let both: Value = app
+        .get("/categories?filter[name][contains]=couro&filter[slug]=cintos-de-couro&sort=-name")
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(names(&both), ["Cintos de Couro"]);
+
+    // Fora do tipo `CategoryFilter`, ou com operador desconhecido: 400.
+    let res = app.get("/categories?filter[description]=x").await.assert_status(StatusCode::BAD_REQUEST);
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("description") && detail.contains("name_contains"), "{detail}");
+    app.get("/categories?filter[name][like]=x").await.assert_status(StatusCode::BAD_REQUEST);
+    let long = "x".repeat(101);
+    app.get(&format!("/categories?filter[name][contains]={long}"))
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+}

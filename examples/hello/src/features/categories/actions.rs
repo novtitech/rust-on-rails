@@ -20,6 +20,15 @@ pub struct ListParams {
     pub parent: Option<String>,
 }
 
+/// Filtros aceitos em `GET /categories` (ADR 0180): `filter[slug]=..` e
+/// `filter[name][contains]=..`; qualquer outro é `400`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CategoryFilter {
+    pub slug: Option<String>,
+    pub name_contains: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct StatsParams {
     /// Só as categorias com pelo menos este número de filhas.
@@ -56,15 +65,30 @@ fn page_size(ctx: &Ctx) -> u32 {
 
 /// Categorias paginadas, cada uma com a mãe: duas consultas e a contagem, qualquer que seja
 /// o tamanho da página. `?fields=id,name` devolve só esses campos de cada categoria (ADR 0168),
-/// e `?sort=-created_at,name` ordena por esses campos (ADR 0179; padrão: `name`).
+/// `?sort=-created_at,name` ordena por esses campos (ADR 0179; padrão: `name`), e
+/// `?filter[name][contains]=..` filtra pelos campos de `CategoryFilter` (ADR 0180).
 #[action(GET "/categories", name = "categories.index")]
 pub async fn list_categories(
     ctx: Ctx,
     Query(params): Query<ListParams>,
     fields: Fields,
     sorting: Sorting,
+    Filter(filter): Filter<CategoryFilter>,
 ) -> Result<Sparse<Paginated<CategoryWithParent>>> {
     let mut query = Category::query();
+    if let Some(slug) = filter.slug {
+        query = query.filter(categories::slug.eq(slug));
+    }
+    if let Some(term) = filter.name_contains {
+        Validation::new()
+            .check(
+                "filter[name][contains]",
+                term.chars().count() <= MAX_SEARCH,
+                &format!("deve ter no máximo {MAX_SEARCH} caracteres"),
+            )
+            .finish()?;
+        query = query.filter(categories::name.icontains(term));
+    }
     for (field, sort) in sorting.check(&["name", "slug", "created_at"])? {
         query = query.order(match field {
             "name" => categories::name.by(sort),

@@ -45,13 +45,22 @@ pub struct NotesQuery {
     pub limit: Option<u32>,
 }
 
+/// Os filtros da lista (ADR 0180).
+#[derive(Debug, Default, Deserialize, Contract)]
+#[serde(deny_unknown_fields)]
+pub struct NoteFilter {
+    pub color: Option<Color>,
+    /// Só as notas com este texto.
+    pub text_contains: Option<String>,
+}
+
 fn note() -> Note {
     Note { id: Id::new(1), text: "comprar pão".into(), color: Color::Yellow }
 }
 
 /// Lista as notas.
 #[action(GET "/api/v1/notes", name = "api.v1.notes.index", skip_authz = "exemplo sem dados")]
-pub async fn list_notes(Query(_q): Query<NotesQuery>) -> Result<Json<Vec<Note>>> {
+pub async fn list_notes(Query(_q): Query<NotesQuery>, Filter(_f): Filter<NoteFilter>) -> Result<Json<Vec<Note>>> {
     Ok(Json(vec![note()]))
 }
 
@@ -100,13 +109,23 @@ async fn the_list_has_query_parameters_and_a_list_of_notes() {
     let op = &doc["paths"]["/api/v1/notes"]["get"];
     assert_eq!(op["operationId"], "api.v1.notes.index");
     assert_eq!(op["summary"], "Lista as notas.");
+    let names: Vec<&str> =
+        op["parameters"].as_array().expect("parâmetros").iter().filter_map(|p| p["name"].as_str()).collect();
     assert_eq!(
-        op["parameters"],
-        json!([
-            { "name": "cursor", "in": "query", "required": false, "schema": { "type": ["string", "null"], "description": "De onde a página continua." }, "description": "De onde a página continua." },
-            { "name": "limit", "in": "query", "required": false, "schema": { "type": ["integer", "null"], "format": "int64", "minimum": 0 } }
-        ])
+        names,
+        ["cursor", "limit", "filter[color]", "filter[text][contains]"],
+        "`Filter<NoteFilter>` vira `filter[..]` (ADR 0180)"
     );
+    assert_eq!(
+        op["parameters"][0],
+        json!({ "name": "cursor", "in": "query", "required": false, "schema": { "type": ["string", "null"], "description": "De onde a página continua." }, "description": "De onde a página continua." })
+    );
+    assert_eq!(
+        op["parameters"][1],
+        json!({ "name": "limit", "in": "query", "required": false, "schema": { "type": ["integer", "null"], "format": "int64", "minimum": 0 } })
+    );
+    assert_eq!(op["parameters"][3]["description"], "Só as notas com este texto.");
+    assert_eq!(op["parameters"][3]["required"], false);
     let page = &op["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(*page, json!({ "type": "array", "items": { "$ref": "#/components/schemas/Note" } }));
     assert_eq!(

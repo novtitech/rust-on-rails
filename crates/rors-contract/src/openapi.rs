@@ -24,6 +24,8 @@ pub struct Shape {
     pub query: Option<SchemaFn>,
     /// `Path<T>`.
     pub path: Option<SchemaFn>,
+    /// `Filter<T>` (ADR 0180): cada campo de `T` vira um parâmetro `filter[campo][op]`.
+    pub filter: Option<SchemaFn>,
     /// O status da resposta: `"200"` para `Json<T>`, `"2XX"` quando a action escolhe o status.
     pub status: &'static str,
     /// O corpo da resposta (`Json<T>`), se houver.
@@ -58,6 +60,7 @@ impl Shape {
         body: None,
         query: None,
         path: None,
+        filter: None,
         status: "200",
         response: None,
         bearer: false,
@@ -66,6 +69,17 @@ impl Shape {
         sort: false,
         idempotency_key: None,
     };
+}
+
+/// O parâmetro de um campo de `Filter<T>`: `price_gte` é `filter[price][gte]`, e `category`
+/// (igualdade) é `filter[category]`. Os sufixos são os operadores do `rors-web`.
+fn filter_param(field: &str) -> String {
+    const OPS: [&str; 6] = ["ne", "gt", "gte", "lt", "lte", "contains"];
+    OPS.iter()
+        .find_map(|op| {
+            field.strip_suffix(&format!("_{op}")).filter(|f| !f.is_empty()).map(|f| format!("filter[{f}][{op}]"))
+        })
+        .unwrap_or_else(|| format!("filter[{field}]"))
 }
 
 /// Sonda usada pelo `#[action]`: `(&&Probe::<T>::NEW).schema_or_none()` dá o esquema de `T`
@@ -240,6 +254,19 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
                 // que está em `required` e não aceita `null`.
                 let needed = required.contains(name.as_str()) && !schema::accepts_null(schema);
                 let mut param = json!({ "name": name, "in": "query", "required": needed, "schema": schema });
+                if let (Some(text), Some(object)) = (schema.get("description"), param.as_object_mut()) {
+                    object.insert("description".to_owned(), text.clone());
+                }
+                params.push(param);
+            }
+        }
+    }
+    if let Some(filter) = shape.filter.and_then(|f| f()) {
+        let filter = resolve(&filter, all);
+        if let Some(props) = filter.get("properties").and_then(Value::as_object) {
+            for (name, schema) in props {
+                let mut param =
+                    json!({ "name": filter_param(name), "in": "query", "required": false, "schema": schema });
                 if let (Some(text), Some(object)) = (schema.get("description"), param.as_object_mut()) {
                     object.insert("description".to_owned(), text.clone());
                 }
@@ -431,12 +458,36 @@ mod tests {
     }
 
     #[test]
+    fn filter_fields_become_bracketed_query_parameters() {
+        assert_eq!(super::filter_param("price_gte"), "filter[price][gte]");
+        assert_eq!(super::filter_param("price_gt"), "filter[price][gt]");
+        assert_eq!(super::filter_param("name_contains"), "filter[name][contains]");
+        assert_eq!(super::filter_param("category"), "filter[category]");
+        assert_eq!(super::filter_param("_lt"), "filter[_lt]", "sem campo antes do sufixo");
+        let shape = Shape {
+            filter: Some(|| {
+                Some(json!({ "type": "object", "properties": {
+                    "category": { "type": ["string", "null"] },
+                    "price_gte": { "type": ["integer", "null"], "description": "Preço mínimo" }
+                } }))
+            }),
+            ..Shape::EMPTY
+        };
+        let doc = doc(&[Operation { name: "p.index", method: "GET", path: "/p", shape: &shape, deprecated: false }]);
+        let params = &doc["paths"]["/p"]["get"]["parameters"];
+        assert_eq!(params[0]["name"], "filter[category]");
+        assert_eq!(params[1]["name"], "filter[price][gte]");
+        assert_eq!((&params[1]["required"], &params[1]["description"]), (&json!(false), &json!("Preço mínimo")));
+    }
+
+    #[test]
     fn an_operation_has_parameters_body_responses_and_only_the_schemas_it_uses() {
         let shape = Shape {
             summary: Some("Atualiza um produto."),
             body: Some(|| Some(schema::reference("Product"))),
             query: Some(|| Some(schema::reference("Params"))),
             path: Some(|| Some(json!({ "type": "integer", "format": "int64" }))),
+            filter: None,
             status: "200",
             response: Some(|| Some(schema::reference("Product"))),
             bearer: true,
