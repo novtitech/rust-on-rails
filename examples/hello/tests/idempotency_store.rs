@@ -91,7 +91,7 @@ async fn only_one_claim_wins_and_the_response_is_replayed() {
 
 #[tokio::test]
 async fn a_released_or_expired_claim_can_run_again() {
-    let (_app, store) = store().await;
+    let (app, store) = store().await;
     assert_eq!(store.claim("a", "corpo", Duration::from_secs(60)).await.expect("reserva"), Claim::Claimed);
     store.release("a").await.expect("libera");
     assert_eq!(store.claim("a", "corpo", Duration::from_secs(60)).await.expect("reserva"), Claim::Claimed);
@@ -100,10 +100,17 @@ async fn a_released_or_expired_claim_can_run_again() {
     assert_eq!(store.claim("b", "corpo", Duration::ZERO).await.expect("reserva"), Claim::Claimed);
     assert_eq!(store.claim("b", "corpo", Duration::from_secs(60)).await.expect("reserva"), Claim::Claimed);
 
-    // Uma resposta vencida também sai, e a vencida é apagada pela limpeza.
+    // Uma resposta vencida também sai, e a vencida é apagada pela limpeza. O primeiro `claim`
+    // também dispara uma limpeza em segundo plano, que pode chegar antes: o que se confere é que a
+    // linha some, não quem a apagou.
     assert_eq!(store.claim("c", "corpo", Duration::from_secs(60)).await.expect("reserva"), Claim::Claimed);
     store.complete("c", &response(), Duration::ZERO).await.expect("guarda");
-    assert_eq!(store.purge_expired().await.expect("apaga"), 1);
+    assert!(store.purge_expired().await.expect("apaga") <= 1);
+    let left = rors::sql!("SELECT COUNT(*) FROM rors_idempotency WHERE scope = 'c'")
+        .fetch_scalar::<i64>(&app.ctx().db())
+        .await
+        .expect("conta");
+    assert_eq!(left, 0, "a resposta vencida foi apagada");
     assert_eq!(store.claim("c", "corpo", Duration::from_secs(60)).await.expect("reserva"), Claim::Claimed);
 }
 
