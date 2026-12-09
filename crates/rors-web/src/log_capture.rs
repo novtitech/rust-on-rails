@@ -108,7 +108,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
         if !self.0.enabled.load(Ordering::Relaxed) || attrs.metadata().name() != "request" {
             return;
         }
-        let mut visitor = Fields::default();
+        let mut visitor = Fields::new(crate::log_redaction::Redaction::global());
         attrs.record(&mut visitor);
         if let (Some(request_id), Some(span)) = (visitor.fields.remove("request_id"), ctx.span(id))
             && request_id != "-"
@@ -124,7 +124,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
         let request_id = ctx.event_scope(event).and_then(|scope| {
             scope.from_root().find_map(|span| span.extensions().get::<SpanRequestId>().map(|r| r.0.clone()))
         });
-        let mut visitor = Fields::default();
+        let mut visitor = Fields::new(crate::log_redaction::Redaction::global());
         event.record(&mut visitor);
         let meta = event.metadata();
         let at_ms = std::time::SystemTime::now()
@@ -141,18 +141,28 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
     }
 }
 
-#[derive(Default)]
 struct Fields {
     message: String,
     fields: BTreeMap<String, String>,
+    /// Os campos de `log.filter_fields` guardam `[FILTERED]` (ADR 0197).
+    redaction: &'static crate::log_redaction::Redaction,
 }
 
 impl Fields {
+    fn new(redaction: &'static crate::log_redaction::Redaction) -> Self {
+        Self { message: String::new(), fields: BTreeMap::new(), redaction }
+    }
+
     fn put(&mut self, field: &Field, value: &str) {
         if field.name() == "message" {
             self.message = truncated(value);
         } else if self.fields.len() < MAX_FIELDS {
-            self.fields.insert(field.name().to_owned(), truncated(value));
+            let value = if self.redaction.hides(field.name()) {
+                crate::log_redaction::FILTERED.to_owned()
+            } else {
+                truncated(value)
+            };
+            self.fields.insert(field.name().to_owned(), value);
         }
     }
 }
@@ -184,13 +194,15 @@ mod tests {
 
             BUFFER.enabled.store(true, Ordering::Relaxed);
             let long = "x".repeat(MAX_TEXT + 10);
-            tracing::warn!(user_id = 7, path = "/a", "pedido {}", 1);
+            tracing::warn!(user_id = 7, path = "/a", password = "hunter2", "pedido {}", 1);
             tracing::info!(detail = %long, "{long}");
             let lines = snapshot();
             let (newest, warn) = (&lines[0], &lines[1]);
             assert_eq!((warn.level, warn.message.as_str()), ("WARN", "pedido 1"));
             assert_eq!(warn.fields.get("user_id").map(String::as_str), Some("7"));
             assert_eq!(warn.fields.get("path").map(String::as_str), Some("/a"));
+            // A lista padrão de `log.filter_fields` (ADR 0197): o painel não mostra o valor.
+            assert_eq!(warn.fields.get("password").map(String::as_str), Some("[FILTERED]"));
             assert_eq!(newest.message.chars().count(), MAX_TEXT + 1, "cortada com reticências");
             assert!(newest.message.ends_with('…'));
 

@@ -949,11 +949,25 @@ pub struct LogSection {
     /// Filtro no formato do `tracing` (`info`, `debug`, `rors_web=debug,info`…).
     pub level: String,
     pub format: LogFormat,
+    /// Campos dos logs com o valor trocado por `[FILTERED]`: os cujo nome contém um destes
+    /// textos, sem diferenciar maiúsculas (ADR 0197). Vazio desliga.
+    pub filter_fields: Vec<String>,
 }
+
+/// Os nomes filtrados por padrão nos logs, os mesmos do `#[derive(RedactedDebug)]` (ADR 0191).
+pub const DEFAULT_FILTER_FIELDS: [&str; 7] =
+    ["password", "token", "secret", "authorization", "api_key", "cpf", "card_number"];
+
+/// Mais nomes em `log.filter_fields`: cada campo de cada evento é comparado com todos.
+pub const MAX_FILTER_FIELDS: usize = 64;
 
 impl Default for LogSection {
     fn default() -> Self {
-        Self { level: "info".into(), format: LogFormat::Pretty }
+        Self {
+            level: "info".into(),
+            format: LogFormat::Pretty,
+            filter_fields: DEFAULT_FILTER_FIELDS.iter().map(|&name| name.to_owned()).collect(),
+        }
     }
 }
 
@@ -1700,6 +1714,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "log.filter_fields",
+        description: "Campos dos logs cujo valor sai como `[FILTERED]`: os que têm no nome um destes textos, sem diferenciar maiúsculas (padrão: `password`, `token`, `secret`, `authorization`, `api_key`, `cpf` e `card_number`). Vale para os eventos e spans no terminal, em `pretty` e `json`, e para as linhas do painel e do `logs_tail`. Cada item tem letras ASCII, dígitos ou `_`, até 64 itens; a lista substitui o padrão, e vazia desliga.",
+        kind: "string[]",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "database.url",
@@ -2473,6 +2495,24 @@ fn validate_idempotency(section: &IdempotencySection) -> Result<(), ConfigError>
     Ok(())
 }
 
+/// `log.filter_fields` (ADR 0197): nomes simples, para a comparação ser previsível.
+fn validate_filter_fields(names: &[String]) -> Result<(), ConfigError> {
+    if names.len() > MAX_FILTER_FIELDS {
+        return Err(ConfigError::Invalid(format!(
+            "`log.filter_fields` tem {} itens; o máximo é {MAX_FILTER_FIELDS}",
+            names.len()
+        )));
+    }
+    for name in names {
+        if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(ConfigError::Invalid(format!(
+                "`log.filter_fields` tem {name:?}: cada item precisa ter de 1 a 64 letras ASCII, dígitos ou `_` (ex.: \"password\")"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// `[[web.deprecations]]` (ADR 0164): prefixos, datas e links que viram cabeçalhos válidos.
 fn validate_deprecations(rules: &[Deprecation]) -> Result<(), ConfigError> {
     let invalid = |i: usize, msg: String| ConfigError::Invalid(format!("`web.deprecations[{i}]`: {msg}"));
@@ -2535,6 +2575,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
+    validate_filter_fields(&framework.log.filter_fields)?;
     // O semáforo do limite não aceita qualquer `usize`; um milhão já é mais que um processo atende.
     if framework.web.max_concurrent_requests > 1_000_000 {
         return Err(ConfigError::Invalid(format!(
@@ -3125,6 +3166,26 @@ mod tests {
             let dir = project(&[("rors.toml", toml)]);
             let err = loader(&dir).load().expect_err(toml).to_string();
             assert!(err.contains(needle), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn log_filter_fields_default_to_the_sensitive_names_and_can_be_replaced_or_emptied() {
+        assert_eq!(LogSection::default().filter_fields, DEFAULT_FILTER_FIELDS);
+        let dir = project(&[("rors.toml", "[log]\nfilter_fields = [\"senha\", \"rg\"]\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.filter_fields, ["senha", "rg"]);
+        let dir = project(&[("rors.toml", "[log]\nfilter_fields = []\n")]);
+        assert!(loader(&dir).load().unwrap().framework().log.filter_fields.is_empty(), "vazio desliga");
+        let many = (0..=MAX_FILTER_FIELDS).map(|i| format!("\"f{i}\"")).collect::<Vec<_>>().join(", ");
+        for toml in [
+            "[log]\nfilter_fields = [\"\"]\n".to_owned(),
+            "[log]\nfilter_fields = [\"user.password\"]\n".to_owned(),
+            "[log]\nfilter_fields = [\"pass word\"]\n".to_owned(),
+            format!("[log]\nfilter_fields = [{many}]\n"),
+        ] {
+            let dir = project(&[("rors.toml", &toml)]);
+            let err = loader(&dir).load().expect_err(&toml).to_string();
+            assert!(err.contains("log.filter_fields"), "{toml}: {err}");
         }
     }
 

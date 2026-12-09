@@ -592,7 +592,7 @@ impl App {
 
     async fn serve_with(self, jobs: Option<Arc<dyn rors_core::JobsAdmin>>) -> std::io::Result<()> {
         let fw = self.ctx.config().framework().clone();
-        init_tracing(&fw.log.level, fw.log.format);
+        init_tracing_filtered(&fw.log.level, fw.log.format, &fw.log.filter_fields);
         let listener = tokio::net::TcpListener::bind((fw.server.host.as_str(), fw.server.port)).await?;
         let addr = listener.local_addr()?;
         let scheme = if self.tls.is_some() { "https" } else { "http" };
@@ -654,18 +654,37 @@ impl App {
     }
 }
 
-/// Inicializa os logs (idempotente).
+/// Inicializa os logs (idempotente), com os campos sensíveis padrão de `log.filter_fields`
+/// trocados por `[FILTERED]` (ADR 0197).
 pub fn init_tracing(level: &str, format: LogFormat) {
+    init_tracing_filtered(level, format, &rors_core::config::DEFAULT_FILTER_FIELDS);
+}
+
+/// O [`init_tracing`] com a lista de `log.filter_fields` da configuração.
+pub(crate) fn init_tracing_filtered<S: AsRef<str>>(level: &str, format: LogFormat, filter_fields: &[S]) {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
+
+    use crate::log_redaction::{RedactingFields, RedactingJson, Redaction};
     let filter = EnvFilter::try_new(level).unwrap_or_else(|_| EnvFilter::new("info"));
+    // Já fixada (outro boot no mesmo processo): a primeira vale, como o subscriber.
+    let redaction = Redaction::new(filter_fields).install().clone();
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
     let capture = crate::log_capture::Capture::global();
     // Já inicializado (outro boot no mesmo processo): o primeiro vale.
-    let _ = match format {
-        LogFormat::Json => builder.json().finish().with(capture).try_init(),
-        LogFormat::Pretty => builder.compact().finish().with(capture).try_init(),
+    let _ = match (format, redaction.is_empty()) {
+        (LogFormat::Json, true) => builder.json().finish().with(capture).try_init(),
+        (LogFormat::Json, false) => builder
+            .json()
+            .event_format(RedactingJson { inner: tracing_subscriber::fmt::format().json(), redaction })
+            .finish()
+            .with(capture)
+            .try_init(),
+        (LogFormat::Pretty, true) => builder.compact().finish().with(capture).try_init(),
+        (LogFormat::Pretty, false) => {
+            builder.fmt_fields(RedactingFields(redaction)).compact().finish().with(capture).try_init()
+        }
     };
 }
 
