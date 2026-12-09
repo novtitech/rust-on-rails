@@ -308,6 +308,26 @@ fn jobs_schedules_lists_the_cron_jobs_and_the_scheduler_keeps_running() {
     assert!(report[0]["last_run_at_ms"].as_i64().is_some(), "{report}");
 }
 
+#[test]
+fn queues_overrides_jobs_queues_for_this_process_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = sqlite_url(dir.path());
+    let out = hello(&url, &["config", "show", "jobs.queues", "--queues", "audit, default"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("jobs.queues = [\"audit\", \"default\"]"), "{}", stdout(&out));
+    let plain = stdout(&hello(&url, &["config", "show", "jobs.queues"]));
+    assert!(plain.contains("[\"default\", \"mailers\", \"audit\"]"), "sem --queues, a do rors.toml: {plain}");
+
+    // Os nomes passam pela validação de `jobs.queues`: o worker nem sobe.
+    for bad in ["Audit", "audit,,default", ""] {
+        let out = hello(&url, &["worker", "--queues", bad]);
+        assert!(!out.status.success(), "{bad:?}");
+        assert!(stderr(&out).contains("jobs.queues"), "{bad:?}: {}", stderr(&out));
+    }
+    let out = hello(&url, &["worker", "--queues"]);
+    assert!(!out.status.success() && stderr(&out).contains("--queues exige"), "{}", stderr(&out));
+}
+
 /// Executa com variáveis extras (além das de [`hello`]).
 fn hello_with(url: &str, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));

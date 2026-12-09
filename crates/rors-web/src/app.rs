@@ -942,6 +942,7 @@ Opções globais:
   --env <nome>              ambiente (padrão: RORS_ENV ou development)
   --port <n>                sobrescreve server.port
   --host <endereço>         sobrescreve server.host
+  --queues <a,b>            sobrescreve jobs.queues (ex.: `worker --queues critical,default`)
 ";
 
 pub(crate) struct Cli {
@@ -993,6 +994,14 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
                 builder = builder.set("server.port", port);
             }
             "--host" => builder = builder.set("server.host", it.next().ok_or("--host exige um valor")?),
+            // Só neste processo, como `RORS__JOBS__QUEUES`: um worker por grupo de filas. Os nomes
+            // passam pela validação de `jobs.queues` no boot.
+            "--queues" => {
+                let list =
+                    it.next().ok_or("--queues exige as filas, separadas por vírgula (ex.: `default,mailers`)")?;
+                let queues: Vec<String> = list.split(',').map(|q| q.trim().to_owned()).collect();
+                builder = builder.set("jobs.queues", Value::from(queues));
+            }
             "-h" | "--help" => positional.push("help".into()),
             other if other.starts_with("--") => return Err(format!("opção desconhecida `{other}`")),
             other => positional.push(other.to_owned()),
