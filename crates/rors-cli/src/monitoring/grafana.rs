@@ -1,0 +1,494 @@
+//! `rors generate monitoring --grafana` (ADR 0218): dashboards do Grafana como código (JSON
+//! provisionável) sobre as métricas que o `/metrics` publica, e o arquivo de provisionamento.
+
+use serde_json::{Value, json};
+
+/// Pasta dos dashboards gerados.
+pub const DASHBOARDS: &str = "deploy/monitoring/grafana/dashboards";
+/// Provisionamento dos dashboards por arquivo.
+pub const PROVISIONING: &str = "deploy/monitoring/grafana/provisioning/dashboards.yaml";
+
+/// Limite do `uid` de um dashboard no Grafana.
+const MAX_UID: usize = 40;
+/// Prefixo do nome do app no `uid` (o sufixo mais longo, `-database`, tem 9 bytes).
+const UID_PREFIX: usize = MAX_UID - 9;
+
+/// Um painel: título, descrição, unidade do Grafana, tipo e consultas (`expr`, legenda).
+struct Panel {
+    title: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    kind: Kind,
+    targets: Vec<(String, &'static str)>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    TimeSeries,
+    Stat,
+}
+
+/// Seletor de uma métrica sempre com o `job` da aplicação (o mesmo das regras do Prometheus).
+struct Sel<'a>(&'a str);
+
+impl Sel<'_> {
+    fn of(&self, metric: &str) -> String {
+        format!("{metric}{{job=\"{}\"}}", self.0)
+    }
+
+    fn with(&self, metric: &str, extra: &str) -> String {
+        format!("{metric}{{job=\"{}\",{extra}}}", self.0)
+    }
+}
+
+/// Os dashboards: nome do arquivo (sem `.json`) e conteúdo.
+pub fn dashboards(app: &str) -> Vec<(String, String)> {
+    let sel = Sel(app);
+    [
+        ("overview", "Visão geral", overview(&sel)),
+        ("database", "Banco", database(&sel)),
+        ("jobs", "Jobs", jobs(&sel)),
+        ("runtime", "Runtime", runtime(&sel)),
+    ]
+    .into_iter()
+    .map(|(file, title, panels)| {
+        let dashboard = dashboard(app, file, title, &panels);
+        // `to_string_pretty` de um `Value` não falha: as chaves são sempre strings.
+        let text = serde_json::to_string_pretty(&dashboard).unwrap_or_default();
+        (format!("{DASHBOARDS}/{file}.json"), text + "\n")
+    })
+    .collect()
+}
+
+/// O `uid` estável do dashboard: o nome do app (até 31 bytes, ASCII) e o sufixo.
+fn uid(app: &str, suffix: &str) -> String {
+    let prefix = app.get(..UID_PREFIX).unwrap_or(app).trim_end_matches('-');
+    format!("{prefix}-{suffix}")
+}
+
+fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
+    let datasource = json!({ "type": "prometheus", "uid": "${datasource}" });
+    let panels: Vec<Value> = panels
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            // Dois painéis por linha, 12 colunas de 24 e 8 de altura.
+            let x = if i % 2 == 0 { 0 } else { 12 };
+            let y = (i / 2) * 8;
+            let targets: Vec<Value> = p
+                .targets
+                .iter()
+                .zip('A'..='Z')
+                .map(|((expr, legend), id)| {
+                    json!({ "datasource": datasource, "expr": expr, "legendFormat": legend, "refId": id.to_string() })
+                })
+                .collect();
+            let options = match p.kind {
+                Kind::TimeSeries => json!({
+                    "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+                    "tooltip": { "mode": "multi", "sort": "desc" }
+                }),
+                Kind::Stat => json!({ "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }),
+            };
+            json!({
+                "id": i + 1,
+                "type": match p.kind { Kind::TimeSeries => "timeseries", Kind::Stat => "stat" },
+                "title": p.title,
+                "description": p.description,
+                "datasource": datasource,
+                "gridPos": { "h": 8, "w": 12, "x": x, "y": y },
+                "fieldConfig": { "defaults": { "unit": p.unit }, "overrides": [] },
+                "options": options,
+                "targets": targets
+            })
+        })
+        .collect();
+    json!({
+        "uid": uid(app, file),
+        "title": format!("{app} · {title}"),
+        "description": format!("Gerado por `rors generate monitoring --grafana` (ADR 0218) sobre o /metrics de {app}."),
+        "tags": ["rors", app],
+        "editable": true,
+        "schemaVersion": 39,
+        "version": 1,
+        "timezone": "browser",
+        "refresh": "30s",
+        "time": { "from": "now-6h", "to": "now" },
+        "links": [{ "type": "dashboards", "tags": [app], "asDropdown": true, "title": app, "includeVars": true }],
+        "templating": { "list": [{
+            "name": "datasource",
+            "label": "Prometheus",
+            "type": "datasource",
+            "query": "prometheus",
+            "current": {},
+            "hide": 0
+        }] },
+        "annotations": { "list": [] },
+        "panels": panels
+    })
+}
+
+fn ts(
+    title: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    targets: Vec<(String, &'static str)>,
+) -> Panel {
+    Panel { title, description, unit, kind: Kind::TimeSeries, targets }
+}
+
+const RATE: &str = "[$__rate_interval]";
+
+fn overview(s: &Sel<'_>) -> Vec<Panel> {
+    let count = "http_server_request_duration_seconds_count";
+    let bucket = "http_server_request_duration_seconds_bucket";
+    let errors = s.with(count, "http_response_status_code=~\"5..\"");
+    let quantile =
+        |q: &str, by: &str| format!("histogram_quantile({q}, sum by ({by}le) (rate({}{RATE})))", s.of(bucket));
+    vec![
+        ts(
+            "Requisições por segundo, por rota",
+            "Taxa de requisições por rota modelo (sem a rota: 404 e afins).",
+            "reqps",
+            vec![(format!("sum by (http_route) (rate({}{RATE}))", s.of(count)), "{{http_route}}")],
+        ),
+        ts(
+            "Fração de 5xx, por rota",
+            "Respostas 5xx sobre o total, por rota modelo; o alerta RorsHighErrorRate dispara acima de 5% no app.",
+            "percentunit",
+            vec![(
+                format!(
+                    "sum by (http_route) (rate({errors}{RATE})) / sum by (http_route) (rate({}{RATE}))",
+                    s.of(count)
+                ),
+                "{{http_route}}",
+            )],
+        ),
+        ts(
+            "Latência p50, p95 e p99",
+            "Percentis da duração das requisições de todo o app.",
+            "s",
+            vec![(quantile("0.5", ""), "p50"), (quantile("0.95", ""), "p95"), (quantile("0.99", ""), "p99")],
+        ),
+        ts(
+            "Latência p99, por rota",
+            "As rotas mais lentas aparecem no topo da dica.",
+            "s",
+            vec![(quantile("0.99", "http_route, "), "{{http_route}}")],
+        ),
+        ts(
+            "Respostas por status",
+            "Taxa de respostas por código HTTP.",
+            "reqps",
+            vec![(
+                format!("sum by (http_response_status_code) (rate({}{RATE}))", s.of(count)),
+                "{{http_response_status_code}}",
+            )],
+        ),
+        ts(
+            "Requisições em andamento",
+            "Requisições abertas, por instância.",
+            "short",
+            vec![(format!("sum by (instance) ({})", s.of("http_server_active_requests")), "{{instance}}")],
+        ),
+    ]
+}
+
+fn database(s: &Sel<'_>) -> Vec<Panel> {
+    let bucket = "db_client_operation_duration_seconds_bucket";
+    vec![
+        ts(
+            "Conexões do pool",
+            "Conexões em uso e ociosas somadas nas instâncias, e o máximo somado.",
+            "short",
+            vec![
+                (
+                    format!("sum by (db_client_connection_state) ({})", s.of("db_client_connection_count")),
+                    "{{db_client_connection_state}}",
+                ),
+                (format!("sum({})", s.of("db_client_connection_max")), "máximo"),
+            ],
+        ),
+        ts(
+            "Uso do pool, por instância",
+            "Conexões em uso sobre o máximo; o alerta RorsDbPoolSaturated dispara acima de 90%.",
+            "percentunit",
+            vec![(
+                format!(
+                    "sum by (instance) ({}) / sum by (instance) ({})",
+                    s.with("db_client_connection_count", "db_client_connection_state=\"used\""),
+                    s.of("db_client_connection_max")
+                ),
+                "{{instance}}",
+            )],
+        ),
+        ts(
+            "Operações por segundo",
+            "Operações no banco por tipo.",
+            "ops",
+            vec![(
+                format!(
+                    "sum by (db_operation_name) (rate({}{RATE}))",
+                    s.of("db_client_operation_duration_seconds_count")
+                ),
+                "{{db_operation_name}}",
+            )],
+        ),
+        ts(
+            "Latência p95, por operação",
+            "Percentil 95 da duração das operações no banco.",
+            "s",
+            vec![(
+                format!("histogram_quantile(0.95, sum by (db_operation_name, le) (rate({}{RATE})))", s.of(bucket)),
+                "{{db_operation_name}}",
+            )],
+        ),
+        ts(
+            "Prováveis N+1, por rota",
+            "Requisições em que o detector viu a mesma consulta repetida (docs/10).",
+            "short",
+            vec![(
+                format!("sum by (http_route) (increase({}{RATE}))", s.of("rors_db_n_plus_one_total")),
+                "{{http_route}}",
+            )],
+        ),
+    ]
+}
+
+fn jobs(s: &Sel<'_>) -> Vec<Panel> {
+    // As filas vêm do banco, lidas por toda instância: `max`, não `sum`, para não contar em dobro.
+    // O nome do job chega em `exported_job`: o `job` é o do alvo do scrape.
+    vec![
+        ts(
+            "Jobs por fila e estado",
+            "Profundidade das filas (lida do banco a cada scrape).",
+            "short",
+            vec![(format!("max by (queue, state) ({})", s.of("rors_jobs_queue_depth")), "{{queue}} · {{state}}")],
+        ),
+        ts(
+            "Espera do job pronto mais antigo",
+            "O alerta RorsJobsQueueStuck dispara acima de 5 minutos.",
+            "s",
+            vec![(format!("max by (queue) ({})", s.of("rors_jobs_queue_latency_seconds")), "{{queue}}")],
+        ),
+        ts(
+            "Enfileirados por segundo",
+            "Jobs enfileirados por fila, somados nas instâncias.",
+            "ops",
+            vec![(format!("sum by (queue) (rate({}{RATE}))", s.of("rors_jobs_enqueued_total")), "{{queue}}")],
+        ),
+        ts(
+            "Falhas por segundo, por job",
+            "Tentativas que falharam; veja os detalhes com `<app> jobs failed`.",
+            "ops",
+            vec![(
+                format!("sum by (queue, exported_job) (rate({}{RATE}))", s.of("rors_jobs_failed_total")),
+                "{{queue}} · {{exported_job}}",
+            )],
+        ),
+        ts(
+            "Duração p95, por job",
+            "Percentil 95 da duração das tentativas.",
+            "s",
+            vec![(
+                format!(
+                    "histogram_quantile(0.95, sum by (exported_job, le) (rate({}{RATE})))",
+                    s.of("rors_jobs_duration_seconds_bucket")
+                ),
+                "{{exported_job}}",
+            )],
+        ),
+        Panel {
+            title: "Coleta do /metrics",
+            description: "1 quando o /metrics leu as filas no último scrape em todas as instâncias; 0 se alguma falhou.",
+            unit: "short",
+            kind: Kind::Stat,
+            targets: vec![(
+                format!("min by (collector) ({})", s.of("rors_metrics_collector_success")),
+                "{{collector}}",
+            )],
+        },
+    ]
+}
+
+fn runtime(s: &Sel<'_>) -> Vec<Panel> {
+    vec![
+        Panel {
+            title: "Instâncias no ar",
+            description: "Alvos que responderam ao último scrape do /metrics.",
+            unit: "short",
+            kind: Kind::Stat,
+            targets: vec![(format!("sum({})", s.of("up")), "instâncias")],
+        },
+        ts(
+            "Memória residente",
+            "Por instância (só Linux).",
+            "bytes",
+            vec![(s.of("process_resident_memory_bytes"), "{{instance}}")],
+        ),
+        ts(
+            "CPU",
+            "Núcleos usados por instância (só Linux).",
+            "short",
+            vec![(format!("rate({}{RATE})", s.of("process_cpu_seconds_total")), "{{instance}}")],
+        ),
+        ts(
+            "Tarefas vivas do Tokio",
+            "Tarefas assíncronas por instância.",
+            "short",
+            vec![(s.of("rors_runtime_alive_tasks"), "{{instance}}")],
+        ),
+        ts(
+            "Fila global do Tokio",
+            "Tarefas esperando um worker; crescer sem parar indica CPU saturada ou bloqueio no runtime.",
+            "short",
+            vec![(s.of("rors_runtime_global_queue_depth"), "{{instance}}")],
+        ),
+        ts(
+            "Workers do Tokio",
+            "Threads de trabalho do runtime, por instância.",
+            "short",
+            vec![(s.of("rors_runtime_workers"), "{{instance}}")],
+        ),
+    ]
+}
+
+/// O provisionamento por arquivo: o Grafana lê os JSON de `path`.
+pub fn provisioning(app: &str) -> String {
+    format!(
+        "# Provisionamento dos dashboards de `{app}` (gerado por `rors generate monitoring --grafana`, ADR 0218).\n\
+         # Copie para /etc/grafana/provisioning/dashboards/ e monte deploy/monitoring/grafana/dashboards/\n\
+         # em /var/lib/grafana/dashboards/{app}. Os dashboards pedem a fonte de dados Prometheus na\n\
+         # variável `datasource`. Edite os JSON aqui, não na interface: allowUiUpdates é false.\n\
+         apiVersion: 1\n\
+         providers:\n  \
+           - name: {app}\n    \
+             folder: {app}\n    \
+             type: file\n    \
+             disableDeletion: true\n    \
+             allowUiUpdates: false\n    \
+             options:\n      \
+               path: /var/lib/grafana/dashboards/{app}\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As séries que o `/metrics` publica (rors-web `metrics.rs` e `runtime_metrics.rs`) e o `up`
+    /// do Prometheus.
+    const PUBLISHED: &[&str] = &[
+        "up",
+        "http_server_request_duration_seconds_count",
+        "http_server_request_duration_seconds_bucket",
+        "http_server_active_requests",
+        "db_client_connection_count",
+        "db_client_connection_max",
+        "db_client_operation_duration_seconds_count",
+        "db_client_operation_duration_seconds_bucket",
+        "rors_db_n_plus_one_total",
+        "rors_jobs_queue_depth",
+        "rors_jobs_queue_latency_seconds",
+        "rors_jobs_enqueued_total",
+        "rors_jobs_failed_total",
+        "rors_jobs_duration_seconds_bucket",
+        "rors_metrics_collector_success",
+        "process_resident_memory_bytes",
+        "process_cpu_seconds_total",
+        "rors_runtime_alive_tasks",
+        "rors_runtime_global_queue_depth",
+        "rors_runtime_workers",
+    ];
+
+    /// Os nomes seguidos de `{` numa expressão: as métricas selecionadas.
+    fn selected(expr: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut rest = expr;
+        while let Some(open) = rest.find('{') {
+            let before = &rest[..open];
+            let name: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let close = rest[open..].find('}').unwrap() + open;
+            out.push((name, rest[open + 1..close].to_owned()));
+            rest = &rest[close + 1..];
+        }
+        out
+    }
+
+    fn parsed(app: &str) -> Vec<(String, Value)> {
+        dashboards(app).into_iter().map(|(path, text)| (path, serde_json::from_str(&text).unwrap())).collect()
+    }
+
+    #[test]
+    fn every_query_selects_a_published_metric_of_the_app() {
+        let mut metrics = 0;
+        for (path, dashboard) in parsed("minha-loja") {
+            for panel in dashboard["panels"].as_array().unwrap() {
+                assert_eq!(panel["datasource"]["uid"], "${datasource}", "{path}");
+                for target in panel["targets"].as_array().unwrap() {
+                    let expr = target["expr"].as_str().unwrap();
+                    assert_eq!(target["datasource"]["uid"], "${datasource}");
+                    let found = selected(expr);
+                    assert!(!found.is_empty(), "{expr}");
+                    for (name, labels) in found {
+                        assert!(PUBLISHED.contains(&name.as_str()), "{path}: `{name}` não é publicada");
+                        assert!(labels.starts_with("job=\"minha-loja\""), "{path}: {expr}");
+                        metrics += 1;
+                    }
+                }
+            }
+        }
+        assert!(metrics >= 25, "{metrics}");
+    }
+
+    #[test]
+    fn the_dashboards_are_valid_and_their_uids_are_stable_and_short() {
+        let app = "a".repeat(63);
+        let all = parsed(&app);
+        let files: Vec<&str> = all.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            files,
+            [
+                "deploy/monitoring/grafana/dashboards/overview.json",
+                "deploy/monitoring/grafana/dashboards/database.json",
+                "deploy/monitoring/grafana/dashboards/jobs.json",
+                "deploy/monitoring/grafana/dashboards/runtime.json",
+            ]
+        );
+        let mut uids = std::collections::BTreeSet::new();
+        for (path, d) in &all {
+            let uid = d["uid"].as_str().unwrap();
+            assert!(uid.len() <= MAX_UID, "{uid}");
+            assert!(uids.insert(uid.to_owned()), "uid repetido: {uid}");
+            assert_eq!(d["templating"]["list"][0]["type"], "datasource", "{path}");
+            let panels = d["panels"].as_array().unwrap();
+            let mut ids = std::collections::BTreeSet::new();
+            let mut cells = std::collections::BTreeSet::new();
+            for p in panels {
+                assert!(ids.insert(p["id"].as_u64().unwrap()), "{path}: id repetido");
+                let g = &p["gridPos"];
+                let (x, y, w) = (g["x"].as_u64().unwrap(), g["y"].as_u64().unwrap(), g["w"].as_u64().unwrap());
+                assert!(x + w <= 24, "{path}: painel fora da grade");
+                assert!(cells.insert((x, y)), "{path}: painéis sobrepostos");
+                assert!(!p["fieldConfig"]["defaults"]["unit"].as_str().unwrap().is_empty());
+            }
+        }
+        assert_eq!(uid("minha-loja", "jobs"), "minha-loja-jobs");
+        assert_eq!(uid(&format!("{}-b", "a".repeat(30)), "jobs"), format!("{}-jobs", "a".repeat(30)));
+    }
+
+    #[test]
+    fn the_provisioning_points_at_the_dashboards_and_refuses_ui_edits() {
+        let text = provisioning("loja");
+        assert!(text.contains("apiVersion: 1\nproviders:\n  - name: loja\n"), "{text}");
+        assert!(text.contains("      path: /var/lib/grafana/dashboards/loja\n"), "{text}");
+        assert!(text.contains("    allowUiUpdates: false\n"), "{text}");
+    }
+}

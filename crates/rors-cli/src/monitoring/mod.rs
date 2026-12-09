@@ -1,6 +1,9 @@
-//! `rors generate monitoring --prometheus` (ADR 0217): regras de gravação e de alerta do
-//! Prometheus sobre as métricas que o `/metrics` publica, e o `ServiceMonitor` e o
-//! `PrometheusRule` do Prometheus Operator. Nada é sobrescrito.
+//! `rors generate monitoring` (ADRs 0217 e 0218): com `--prometheus`, regras de gravação e de
+//! alerta do Prometheus sobre as métricas que o `/metrics` publica, e o `ServiceMonitor` e o
+//! `PrometheusRule` do Prometheus Operator; com `--grafana`, dashboards do Grafana como código e
+//! o provisionamento. Nada é sobrescrito.
+
+mod grafana;
 
 use std::path::Path;
 
@@ -12,22 +15,54 @@ const RULES: &str = "deploy/monitoring/prometheus/rules.yml";
 const SERVICE_MONITOR: &str = "deploy/monitoring/kubernetes/service-monitor.yaml";
 const PROMETHEUS_RULE: &str = "deploy/monitoring/kubernetes/prometheus-rule.yaml";
 
-/// `rors generate monitoring --prometheus`.
+/// O que gerar.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Targets {
+    pub prometheus: bool,
+    pub grafana: bool,
+}
+
+/// `rors generate monitoring [--prometheus] [--grafana]`.
 ///
 /// # Errors
 ///
-/// Fora de um projeto, nome de crate que não vira nome do Kubernetes ou arquivo que já existe.
-pub fn prometheus(root: &Path) -> Result<Plan> {
+/// Nada escolhido, fora de um projeto, nome de crate que não vira nome do Kubernetes ou arquivo
+/// que já existe.
+pub fn generate(root: &Path, targets: Targets) -> Result<Plan> {
+    if !targets.prometheus && !targets.grafana {
+        bail!(
+            "escolha o que gerar: `--prometheus` (regras e Prometheus Operator), `--grafana` (dashboards) ou os dois"
+        );
+    }
     if !root.join("rors.toml").is_file() {
         bail!("rors.toml não encontrado: execute dentro de um projeto RoRs");
     }
     let app = k8s_name(&crate::generate::crate_name(root)?)?;
-    let groups = groups(&app);
     let mut plan = Plan::default();
-    plan.create(root, RULES, format!("{}{groups}", rules_header(&app)))?;
-    plan.create(root, SERVICE_MONITOR, service_monitor(&app))?;
-    plan.create(root, PROMETHEUS_RULE, prometheus_rule(&app, &groups))?;
+    if targets.prometheus {
+        let groups = groups(&app);
+        plan.create(root, RULES, format!("{}{groups}", rules_header(&app)))?;
+        plan.create(root, SERVICE_MONITOR, service_monitor(&app))?;
+        plan.create(root, PROMETHEUS_RULE, prometheus_rule(&app, &groups))?;
+    }
+    if targets.grafana {
+        for (rel, content) in grafana::dashboards(&app) {
+            plan.create(root, &rel, content)?;
+        }
+        plan.create(root, grafana::PROVISIONING, grafana::provisioning(&app))?;
+    }
     Ok(plan)
+}
+
+/// O próximo passo mostrado depois de gerar.
+pub fn next_step(targets: Targets) -> &'static str {
+    match (targets.prometheus, targets.grafana) {
+        (true, true) => {
+            "promtool check rules deploy/monitoring/prometheus/rules.yml, ajuste os limites e provisione os dashboards"
+        }
+        (false, true) => "provisione deploy/monitoring/grafana/ no Grafana e escolha a fonte de dados Prometheus",
+        _ => "promtool check rules deploy/monitoring/prometheus/rules.yml e ajuste os limites dos alertas",
+    }
 }
 
 /// O nome da crate como nome do Kubernetes (RFC 1123: minúsculas, dígitos e `-`, até 63).
@@ -199,6 +234,9 @@ fn prometheus_rule(app: &str, groups: &str) -> String {
 mod tests {
     use super::*;
 
+    const PROMETHEUS: Targets = Targets { prometheus: true, grafana: false };
+    const GRAFANA: Targets = Targets { prometheus: false, grafana: true };
+
     fn project(name: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("rors.toml"), "[app]\n").unwrap();
@@ -209,7 +247,7 @@ mod tests {
     #[test]
     fn the_rules_the_service_monitor_and_the_prometheus_rule_are_planned() {
         let dir = project("minha_loja");
-        let plan = prometheus(dir.path()).unwrap();
+        let plan = generate(dir.path(), PROMETHEUS).unwrap();
         let files = plan.preview();
         let file = |rel: &str| files.iter().find(|(p, _)| p == rel).map(|(_, c)| c.clone()).expect(rel);
         let rules = file(RULES);
@@ -251,11 +289,35 @@ mod tests {
     #[test]
     fn nothing_is_overwritten_and_bad_names_are_refused() {
         let dir = project("loja");
-        prometheus(dir.path()).unwrap().apply(dir.path(), false).unwrap();
-        assert!(prometheus(dir.path()).unwrap_err().to_string().contains("já existe"));
+        generate(dir.path(), PROMETHEUS).unwrap().apply(dir.path(), false).unwrap();
+        assert!(generate(dir.path(), PROMETHEUS).unwrap_err().to_string().contains("já existe"));
         assert!(k8s_name("Loja").is_err() && k8s_name("-loja").is_err() && k8s_name(&"a".repeat(64)).is_err());
         assert_eq!(k8s_name("minha_loja").unwrap(), "minha-loja");
         let outside = tempfile::tempdir().unwrap();
-        assert!(prometheus(outside.path()).unwrap_err().to_string().contains("rors.toml"));
+        assert!(generate(outside.path(), PROMETHEUS).unwrap_err().to_string().contains("rors.toml"));
+    }
+
+    #[test]
+    fn grafana_plans_the_dashboards_and_the_provisioning_only() {
+        let dir = project("minha_loja");
+        let files: Vec<String> = generate(dir.path(), GRAFANA).unwrap().preview().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            files,
+            [
+                "deploy/monitoring/grafana/dashboards/overview.json",
+                "deploy/monitoring/grafana/dashboards/database.json",
+                "deploy/monitoring/grafana/dashboards/jobs.json",
+                "deploy/monitoring/grafana/dashboards/runtime.json",
+                "deploy/monitoring/grafana/provisioning/dashboards.yaml",
+            ]
+        );
+        let both = Targets { prometheus: true, grafana: true };
+        assert_eq!(generate(dir.path(), both).unwrap().preview().len(), 8);
+        let none = generate(dir.path(), Targets::default()).unwrap_err().to_string();
+        assert!(none.contains("--grafana") && none.contains("--prometheus"), "{none}");
+        // Prometheus já gerado não impede o Grafana, e vice-versa.
+        generate(dir.path(), PROMETHEUS).unwrap().apply(dir.path(), false).unwrap();
+        generate(dir.path(), GRAFANA).unwrap().apply(dir.path(), false).unwrap();
+        assert!(generate(dir.path(), GRAFANA).unwrap_err().to_string().contains("já existe"));
     }
 }

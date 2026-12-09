@@ -376,11 +376,14 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Monitoramento: regras de gravação e de alerta do Prometheus, ServiceMonitor e PrometheusRule
+    /// Monitoramento: regras e alertas do Prometheus, ServiceMonitor, PrometheusRule e dashboards do Grafana
     Monitoring {
-        /// Regras do Prometheus e objetos do Prometheus Operator (os dashboards do Grafana são planejados)
+        /// Regras do Prometheus e objetos do Prometheus Operator
         #[arg(long)]
         prometheus: bool,
+        /// Dashboards do Grafana (visão geral, banco, jobs e runtime) e o provisionamento
+        #[arg(long)]
+        grafana: bool,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1536,14 +1539,10 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }
-        GenerateCmd::Monitoring { prometheus, dry_run, json } => {
-            if !prometheus {
-                anyhow::bail!(
-                    "escolha o que gerar: `--prometheus` (regras e Prometheus Operator); o `--grafana` é planejado"
-                );
-            }
-            let plan = monitoring::prometheus(&root)?;
-            let next = "promtool check rules deploy/monitoring/prometheus/rules.yml e ajuste os limites dos alertas";
+        GenerateCmd::Monitoring { prometheus, grafana, dry_run, json } => {
+            let targets = monitoring::Targets { prometheus, grafana };
+            let plan = monitoring::generate(&root, targets)?;
+            let next = monitoring::next_step(targets);
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
         GenerateCmd::Page { page, path, dry_run, json } => {
