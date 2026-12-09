@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate port <fatia> <Nome>`: a porta em `ports.rs`, o adaptador e o falso em `src/infra/<nome>/`, o registro com `.provide` e `.require` no `App::builder()` e um teste que troca o adaptador pelo falso; a fatia sobe para o nível 3. Também pela ferramenta MCP `generate` (`kind: "port"`) (ADR 0215).
 - `rors generate decision "<título>"` cria o ADR seguinte em `docs/decisions/` com o modelo em pt-BR; também pela ferramenta MCP `generate` (`kind: "decision"`) (ADR 0214).
 - Gauges e histogramas da aplicação: `rors::metrics::Gauge<N>` e `rors::metrics::Histogram<N>` no `/metrics`, com as regras e os limites dos contadores, baldes conferidos na compilação e `DURATION_BUCKETS` (ADR 0213).
 - Métricas da aplicação: `rors::metrics::Counter<N>` publica contadores próprios no `/metrics`, com o nome conferido na compilação (`RORS-OBS-001`), até 1000 séries por contador e o excedente em `__other__` (ADR 0212).

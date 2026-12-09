@@ -91,7 +91,7 @@ A regra de ouro é **começar no nível 1 e subir só quando houver dor concreta
 |:-----:|------|--------------|----------------------|
 | **1** | **CRUD** | Ponto de partida | `Action → Record`. Sem abstrações. Equivalente ao Rails "clássico" |
 | **2** | **Domínio** | Regras de negócio com mais que validações | Extração para `domain.rs`: funções e structs **puras, sem I/O**, testáveis sem banco |
-| **3** | **Portas** | Integração externa (pagamento, ERP, storage) ou necessidade de fakes | `ports.rs` com `trait`, adaptador em `infra/`, fake gerado para testes |
+| **3** | **Portas** | Integração externa (pagamento, ERP, storage) ou necessidade de fakes | `ports.rs` com `trait`, adaptador em `infra/`, fake gerado para testes (`rors g port <fatia> <Nome>`, [ADR 0215](decisoes/0215-generate-port.md)) |
 | **4** | **Eventos** | Uma fatia precisa reagir a outra | Eventos de domínio publicados via outbox. As fatias deixam de se importar mutuamente |
 | **5** | **Distribuição** | Escala ou time independente | Outbox publicado em broker ([RabbitMQ, Kafka, NATS e outros](16-mensageria.md)), fatia extraída para serviço, read models dedicados (ClickHouse, Redis) e, quando o histórico é requisito, [event sourcing](15-nosql-e-event-store.md#157-event-store-e-event-sourcing-rors-es) |
 

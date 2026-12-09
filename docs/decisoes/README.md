@@ -217,4 +217,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0212](0212-metricas-da-aplicacao.md) | Métricas da aplicação com `rors::metrics::Counter` | Proposta |
 | [0213](0213-gauges-e-histogramas-da-aplicacao.md) | Gauges e histogramas da aplicação | Proposta |
 | [0214](0214-generate-decision.md) | `rors generate decision`: ADRs do projeto | Proposta |
+| [0215](0215-generate-port.md) | `rors generate port`: portas, adaptadores e falsos | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

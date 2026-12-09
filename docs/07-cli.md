@@ -32,7 +32,7 @@ rors
 │   ├── mailer     <fatia> <email>…    e-mails com templates de texto e HTML (M5.12)
 │   ├── channel    <Nome>
 │   ├── event      <fatia> <Nome>
-│   ├── port       <fatia> <Nome>      trait + adapter + fake (sobe a fatia para o nível 3)
+│   ├── port       <fatia> <Nome>      trait + adapter + fake (sobe a fatia para o nível 3; ADR 0215)
 │   ├── page       <fatia/Pagina>
 │   ├── slice      <nome>
 │   ├── graphql    <Record>            tipo, queries, mutations (rors-graphql)
@@ -191,6 +191,10 @@ O nome é interpretado por convenção, como no Rails. A tabela abaixo é o plan
 ### `rors generate data_migration BackfillProductSlugs`
 
 Disponível desde o [ADR 0104](decisoes/0104-generate-data-migration.md). Cria `db/data_migrations/d<carimbo>_backfill_product_slugs.rs` com a função `#[rors::data_migration]` e o exemplo de lote no comentário, registra o módulo em `db/data_migrations/mod.rs` (criado na primeira vez) e, na primeira vez, declara `mod data_migrations;` em `src/lib.rs`, logo depois de `mod migrations;`. Até ser escrita, a função gerada devolve `RORS-DB-035`: o `rors db data` para nela sem gravar nada, e ela nunca fica marcada como concluída vazia. Aceita `--dry-run` e `--json`, e também `rors g data-migration`; no MCP, `kind: "data_migration"`.
+
+### `rors generate port orders PaymentGateway`
+
+Disponível desde o [ADR 0215](decisoes/0215-generate-port.md), para uma fatia que já existe. Cria a `trait PaymentGateway: Send + Sync` em `src/features/orders/ports.rs`, reexportada no `mod.rs` da fatia, o `PaymentGatewayAdapter` em `src/infra/payment_gateway/mod.rs` e o `FakePaymentGateway` em `src/infra/payment_gateway/fake.rs`. No `src/lib.rs`, acrescenta `pub mod infra;` e, depois de `.root(..)` no `App::builder()`, o `.provide::<dyn features::orders::PaymentGateway>(..)` com o adaptador e o `.require::<dyn features::orders::PaymentGateway>()`, que impede o boot sem ele. O teste `tests/port_payment_gateway.rs` sobe o app com o adaptador e o troca pelo falso com um segundo `.provide`. A trait começa com `fn adapter(&self) -> &'static str`, e o comentário dela mostra como declarar uma operação assíncrona sem perder o `dyn`. A fatia sobe para o nível 3 no `slice.toml` e no `AGENTS.md` e nunca cita `crate::infra`: as actions pedem a porta com `ctx.get::<dyn PaymentGateway>()`. Uma porta repetida, uma fatia inexistente ou um nome fora de CamelCase são recusados sem gravar nada. Também pela ferramenta MCP `generate` (`kind: "port"`).
 
 ### `rors generate decision "Filas no PostgreSQL"`
 
