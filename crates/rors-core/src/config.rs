@@ -311,6 +311,58 @@ pub struct SecuritySection {
     pub allow_insecure: AllowInsecureSection,
 }
 
+/// Uma regra de `[security]` que o ambiente viola: o código estável e a mensagem de correção.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SecurityIssue {
+    /// `RORS-SEC-003` ou `RORS-SEC-006`.
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl SecuritySection {
+    /// A regra que vale só fora de `development` e `test` violada em `env`, se houver
+    /// (ADR 0188): uma proteção desligada sem motivo em `allow_insecure` (`RORS-SEC-003`) ou
+    /// senhas abaixo do mínimo da OWASP (`RORS-SEC-006`). O boot e o `rors check security`
+    /// conferem a mesma regra.
+    pub fn strict_issue(&self, env: &str) -> Option<SecurityIssue> {
+        if matches!(env, "development" | "test") {
+            return None;
+        }
+        let allow = &self.allow_insecure;
+        let refuse = |what: &str, key: &str| SecurityIssue {
+            code: "RORS-SEC-003",
+            message: format!(
+                "{what} está desligado no ambiente `{env}` sem motivo registrado; religue-o ou escreva o motivo em `security.allow_insecure.{key}` num arquivo de configuração versionado (decisão revisada). Só `development` e `test` dispensam o motivo"
+            ),
+        };
+        if !self.csrf.enabled && allow.csrf.trim().is_empty() {
+            return Some(refuse("`security.csrf`", "csrf"));
+        }
+        if !self.headers.enabled && allow.headers.trim().is_empty() {
+            return Some(refuse("`security.headers`", "headers"));
+        }
+        if self.headers.enabled && self.headers.csp.trim().is_empty() && allow.csp.trim().is_empty() {
+            return Some(refuse("a CSP (`security.headers.csp` vazio)", "csp"));
+        }
+        // Sem regras, o limite está ligado só no nome.
+        let rate_limit_off = !self.rate_limit.enabled || self.rate_limit.rules.is_empty();
+        if rate_limit_off && allow.rate_limit.trim().is_empty() {
+            return Some(refuse("`security.rate_limit`", "rate_limit"));
+        }
+        if self.password.check_range().is_ok() && !self.password.meets_owasp_minimum() {
+            return Some(SecurityIssue {
+                code: "RORS-SEC-006",
+                message: format!(
+                    "`[security.password]` (memory_kib = {}, iterations = {}) está abaixo do mínimo da OWASP no ambiente `{env}`; use o padrão (19456 KiB × 2) ou outra combinação recomendada. Parâmetros baixos só em `development` e `test`",
+                    self.password.memory_kib, self.password.iterations
+                ),
+            });
+        }
+        None
+    }
+}
+
 /// CORS por path (ADR 0143). Desligado enquanto `origins` estiver vazio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

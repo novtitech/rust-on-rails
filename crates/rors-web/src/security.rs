@@ -192,41 +192,12 @@ impl Security {
     /// Valida `[security]` para o ambiente `env`.
     pub(crate) fn from_config(cfg: &SecuritySection, env: &str) -> Result<Self, SecurityConfigError> {
         let strict = !is_local_env(env);
-        let allow = &cfg.allow_insecure;
-        let refuse = |what: &str, key: &str| SecurityConfigError {
-            code: "RORS-SEC-003",
-            message: format!(
-                "{what} está desligado no ambiente `{env}` sem motivo registrado; religue-o ou escreva o motivo em `security.allow_insecure.{key}` num arquivo de configuração versionado (decisão revisada). Só `development` e `test` dispensam o motivo"
-            ),
-        };
-        if strict {
-            if !cfg.csrf.enabled && allow.csrf.trim().is_empty() {
-                return Err(refuse("`security.csrf`", "csrf"));
-            }
-            if !cfg.headers.enabled && allow.headers.trim().is_empty() {
-                return Err(refuse("`security.headers`", "headers"));
-            }
-            if cfg.headers.enabled && cfg.headers.csp.trim().is_empty() && allow.csp.trim().is_empty() {
-                return Err(refuse("a CSP (`security.headers.csp` vazio)", "csp"));
-            }
-            // Sem regras, o limite está ligado só no nome.
-            let rate_limit_off = !cfg.rate_limit.enabled || cfg.rate_limit.rules.is_empty();
-            if rate_limit_off && allow.rate_limit.trim().is_empty() {
-                return Err(refuse("`security.rate_limit`", "rate_limit"));
-            }
+        // A mesma regra do `rors check security` (ADR 0188). O `RORS-SEC-006` só sai com a faixa
+        // das senhas válida; fora dela, o `RORS-SEC-004` abaixo vale em todo ambiente.
+        if let Some(issue) = cfg.strict_issue(env) {
+            return Err(SecurityConfigError { code: issue.code, message: issue.message });
         }
-
-        // Senhas: faixa válida em todo ambiente; mínimo da OWASP fora dos locais.
         cfg.password.check_range().map_err(invalid)?;
-        if strict && !cfg.password.meets_owasp_minimum() {
-            return Err(SecurityConfigError {
-                code: "RORS-SEC-006",
-                message: format!(
-                    "`[security.password]` (memory_kib = {}, iterations = {}) está abaixo do mínimo da OWASP no ambiente `{env}`; use o padrão (19456 KiB × 2) ou outra combinação recomendada. Parâmetros baixos só em `development` e `test`",
-                    cfg.password.memory_kib, cfg.password.iterations
-                ),
-            });
-        }
 
         let mut trusted = Vec::new();
         for origin in &cfg.csrf.trusted_origins {

@@ -8,6 +8,11 @@
 //!
 //! `[[security.csrf.skip]]` sem motivo é erro (`RORS-SEC-004`), como no boot. Um `skip_authz`
 //! sem motivo nem compila (o `#[action]` o recusa), e um `allow_insecure` vazio não desliga nada.
+//!
+//! O comando também confere, em cada ambiente fora de `development` e `test` (`production` e os
+//! de `config/<env>.toml`), as regras que o boot recusaria (ADR 0188): uma proteção desligada sem
+//! motivo (`RORS-SEC-003`) e senhas abaixo do mínimo da OWASP (`RORS-SEC-006`). Só os arquivos
+//! versionados contam; as variáveis de ambiente do deploy ficam para o boot.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -57,7 +62,9 @@ pub(crate) fn run(root: &Path, json: bool) -> Result<ExitCode> {
         println!("  ⚠ {} `{}` ({place}): {}", ex.kind, ex.subject, ex.reason);
     }
     match (report.status, report.exceptions.len()) {
-        ("error", _) => println!("✗ exceção de segurança sem motivo: escreva o motivo ou religue a proteção"),
+        ("error", _) => {
+            println!("✗ exceção de segurança sem motivo ou regra que o boot recusaria: corrija a configuração")
+        }
         (_, 0) => println!("✔ nenhuma exceção de segurança"),
         (_, n) => println!("✔ {n} exceção(ões) de segurança, todas com motivo; revise-as no PR"),
     }
@@ -75,6 +82,19 @@ pub(crate) fn check(root: &Path) -> Report {
         };
         config_exceptions(&rel, &table, &mut exceptions, &mut errors);
     }
+    for env in strict_envs(root) {
+        // Configuração inválida: a etapa `config` do `rors verify` aponta o erro.
+        let Ok(config) = rors_core::config::ConfigLoader::new(root)
+            .env(env.as_str())
+            .env_vars(std::iter::empty::<(String, String)>())
+            .load()
+        else {
+            continue;
+        };
+        if let Some(issue) = config.framework().security.strict_issue(&env) {
+            errors.push(format!("[{}] ambiente `{env}`: {}", issue.code, issue.message));
+        }
+    }
     let mut files = Vec::new();
     collect_rs(&root.join("src"), &mut files);
     files.sort();
@@ -89,6 +109,20 @@ pub(crate) fn check(root: &Path) -> Report {
     }
     let status = if errors.is_empty() { "ok" } else { "error" };
     Report { status, exceptions, errors }
+}
+
+/// `production` e os ambientes de `config/<env>.toml` fora de `development` e `test`.
+fn strict_envs(root: &Path) -> Vec<String> {
+    let mut envs: Vec<String> = config_files(root)
+        .iter()
+        .filter_map(|rel| rel.strip_prefix("config/")?.strip_suffix(".toml").map(str::to_owned))
+        .filter(|env| !matches!(env.as_str(), "default" | "development" | "test"))
+        .collect();
+    if !envs.iter().any(|e| e == "production") {
+        envs.push("production".to_owned());
+    }
+    envs.sort();
+    envs
 }
 
 /// `rors.toml` e `config/*.toml`, sem as credenciais.
@@ -282,6 +316,36 @@ mod tests {
             report.errors[0].starts_with("[RORS-SEC-004] config/production.toml") && report.errors[0].contains("/hook")
         );
         assert!(report.exceptions.is_empty());
+    }
+
+    #[test]
+    fn rules_the_boot_would_refuse_are_errors_per_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "config/staging.toml", "[security.csrf]\nenabled = false\n");
+        write(root, "config/production.toml", "[security.password]\nmemory_kib = 8192\niterations = 1\n");
+        write(root, "config/development.toml", "[security.headers]\nenabled = false\n");
+        let report = check(root);
+        assert_eq!(report.status, "error");
+        let codes: Vec<String> =
+            report.errors.iter().map(|e| e.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(
+            codes,
+            ["[RORS-SEC-006] ambiente `production`:", "[RORS-SEC-003] ambiente `staging`:"],
+            "development dispensa o motivo: {:?}",
+            report.errors
+        );
+        assert!(report.errors[1].contains("security.allow_insecure.csrf"), "{:?}", report.errors);
+
+        // Com o motivo num arquivo versionado, vira exceção listada, não erro.
+        write(
+            root,
+            "config/staging.toml",
+            "[security.csrf]\nenabled = false\n\n[security.allow_insecure]\ncsrf = \"só API com token\"\n",
+        );
+        write(root, "config/production.toml", "");
+        let report = check(root);
+        assert_eq!((report.status, report.errors.len()), ("ok", 0), "{:?}", report.errors);
     }
 
     #[test]
