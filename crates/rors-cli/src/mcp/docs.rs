@@ -242,6 +242,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0196-api-client-ts",
     "decisoes/0197-redacao-dos-campos-dos-logs",
     "decisoes/0198-limite-de-logs-por-callsite",
+    "decisoes/0199-campos-esparsos-aninhados",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
