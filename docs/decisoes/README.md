@@ -227,4 +227,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0222](0222-check-crypto.md) | `rors check crypto` e a etapa `crypto` do `rors verify` | Proposta |
 | [0223](0223-security-scan.md) | `rors security scan` | Proposta |
 | [0224](0224-deploy-k8s-kustomize.md) | `rors deploy k8s --eject kustomize` | Proposta |
+| [0225](0225-keda-no-worker.md) | Worker escalado pela fila com o KEDA | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
