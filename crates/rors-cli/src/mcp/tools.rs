@@ -244,14 +244,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth` e `api_tokens`, sem `name`; `api_tokens` exige `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "mailer", "job"] },
+                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -1061,6 +1061,14 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             warnings = tokens.warnings;
             tokens.plan
         }
+        "email_confirmation" => {
+            if args.optional_str("name")?.is_some() || !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`email_confirmation` não aceita `name`, `fields` nem `slice`"));
+            }
+            let confirmation = data::email_confirmation(root, &generate::crate_name(root)?, now)?;
+            warnings = confirmation.warnings;
+            confirmation.plan
+        }
         "migration" => {
             let migration = data::migration(root, args.required_str("name")?, &fields, now)?;
             warnings = migration.warnings;
@@ -1137,7 +1145,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, mailer ou job"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer ou job"
             )));
         }
     };

@@ -888,6 +888,7 @@ fn the_generated_auth_code_fits_the_default_budgets() {
     let root = tmp.path();
     auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
     api_tokens(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    email_confirmation(root, "loja", NOW + 2).unwrap().plan.apply(root, false).unwrap();
     // Como o `rors generate` faz depois de gravar: o `rustfmt` do projeto (largura 100) quebra
     // linhas que no template cabem numa só, e o orçamento conta as linhas formatadas.
     let accounts = root.join("src/features/accounts");
@@ -943,6 +944,90 @@ fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_t
     assert!(warnings.iter().any(|w| w.contains("Authorization: Bearer")), "{warnings:?}");
 
     assert!(err(api_tokens(root, "loja", NOW + 2)).contains("já tem `mod api_tokens;`"));
+}
+
+#[test]
+fn email_confirmation_needs_the_accounts_slice_and_adds_the_module_the_migration_the_limits_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(email_confirmation(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = email_confirmation(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(
+        module.contains("mod email_confirmation;")
+            && module.contains("pub use email_confirmation::{SendEmailConfirmation, confirmed_user};")
+            && !module.contains("mod email_confirmation_page;"),
+        "sem `web/`, sem página: {module}"
+    );
+    let code = read(root, "src/features/accounts/email_confirmation.rs");
+    assert!(code.contains("pub async fn confirmed_user(ctx: &Ctx, session: &Session) -> Result<User>"), "{code}");
+    assert!(code.contains("u.email == pending.email"), "o link de um endereço antigo não confirma o novo");
+    assert!(read(root, "src/features/accounts/templates/email_confirmation.html").contains("{{ link }}"));
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_email_confirmations.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_email_confirmations");
+    assert!(migration.contains("t.string(\"token_hash\").unique();"), "{migration}");
+    assert!(
+        migration.contains("t.references(\"user_id\", \"users\").on_delete(OnDelete::Cascade).unique();"),
+        "uma confirmação por conta: {migration}"
+    );
+    // As regras entram depois das do `auth`, sem repetir a `global`.
+    let config = read(root, "config/default.toml");
+    assert_eq!(config.matches("name = \"global\"").count(), 1, "{config}");
+    assert!(config.contains("name = \"request_email_confirmation\"\npath = \"/email/confirmation\"\nmethods = [\"POST\"]\nlimit = \"5/min\""), "{config}");
+    let test = read(root, "tests/email_confirmation.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("SendEmailConfirmation { user_id: user.id }")), "{warnings:?}");
+
+    assert!(err(email_confirmation(root, "loja", NOW + 2)).contains("já tem `mod email_confirmation;`"));
+}
+
+#[test]
+fn email_confirmation_adds_the_global_rule_only_when_there_are_no_rules() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    fs::write(root.join("config/default.toml"), "[app]\nname = \"loja\"\n").unwrap();
+    email_confirmation(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let config = read(root, "config/default.toml");
+    assert!(config.starts_with("[app]\nname = \"loja\"\n"), "{config}");
+    assert_eq!(config.matches("name = \"global\"").count(), 1, "definir regras substitui o padrão: {config}");
+    assert!(config.contains("name = \"confirm_email\""), "{config}");
+
+    // Declarado de outro jeito, o limite não é mexido: vira aviso.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let declared = "[security.rate_limit]\nenabled = false\n";
+    fs::write(root.join("config/default.toml"), declared).unwrap();
+    let AuthPlan { plan, warnings } = email_confirmation(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "config/default.toml"), declared);
+    assert!(warnings.iter().any(|w| w.contains("`POST /email/confirmation`")), "{warnings:?}");
+}
+
+#[test]
+fn in_a_fullstack_project_email_confirmation_also_adds_its_page() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let AuthPlan { plan, warnings } = email_confirmation(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert!(read(root, "src/features/accounts/mod.rs").contains("mod email_confirmation_page;"));
+    let page = read(root, "src/features/accounts/email_confirmation_page.rs");
+    assert!(
+        page.contains("#[action(GET \"/email/confirmation/edit\", name = \"accounts.confirm_email_page\")]"),
+        "{page}"
+    );
+    let tsx = read(root, "web/src/pages/accounts/ConfirmEmail.tsx");
+    assert!(tsx.contains("routes.accounts.confirm_email()"), "{tsx}");
+    assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
 }
 
 #[test]
