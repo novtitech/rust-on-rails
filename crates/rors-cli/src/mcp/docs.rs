@@ -235,6 +235,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0189-escopos-dos-tokens-de-api",
     "decisoes/0190-papel-all",
     "decisoes/0191-redacted-debug",
+    "decisoes/0192-etapa-security-no-verify",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

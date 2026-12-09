@@ -352,7 +352,7 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 >
 > Antes das etapas, o build avisa sobre cada proteção desligada em `[security.allow_insecure]` que vale fora de `development` e `test` (no `rors.toml` e nos `config/*.toml`, menos `development.toml` e `test.toml`), com o motivo escrito no arquivo; no `--json`, a lista vem em `insecure` (docs/17 §17.6). O aviso não impede o build: a aplicação já registra o mesmo aviso no boot.
 >
-> Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. O `db lint` entra pela etapa `migrations` do `verify` ([ADR 0043](decisoes/0043-lint-de-migrations.md)). `--target`, musl, `rors check` no pipeline e assets embutidos no binário são planejados.
+> Chaves (`config/credentials/`) e os locales, que vão embutidos no binário, ficam fora do pacote, e links simbólicos não são seguidos. O `db lint` entra pela etapa `migrations` do `verify` ([ADR 0043](decisoes/0043-lint-de-migrations.md)). Como o build começa pelo `verify`, o pipeline já roda o `rors check authz`, o `boundaries`, o `i18n` e o `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)) sem compilar. `--target`, musl, o `rors check sql` no pipeline (precisa de um banco) e assets embutidos no binário são planejados.
 >
 > ```text
 > $ rors build
@@ -796,7 +796,7 @@ O `--json` traz `{"tool": "check.boundaries", "status": "passed" | "failed", "sl
 
 ### `rors check security`
 
-Disponível desde o [ADR 0137](decisoes/0137-check-security.md). `rors check security [--json]` lê o projeto sem compilar e lista cada exceção de segurança com o motivo: `allow_insecure` (chaves de `[security.allow_insecure]` no `rors.toml` e em `config/*.toml`, menos os `credentials*`), `csrf_skip` (cada `[[security.csrf.skip]]`) e `skip_authz` (cada `#[action(.., skip_authz = "motivo")]` em `src/`, com a linha). Um `[[security.csrf.skip]]` sem `reason` é erro `RORS-SEC-004` e o comando sai com `1`; exceções com motivo saem com `0`, para revisão no PR. No `examples/hello`:
+Disponível desde o [ADR 0137](decisoes/0137-check-security.md). `rors check security [--json]` lê o projeto sem compilar e lista cada exceção de segurança com o motivo: `allow_insecure` (chaves de `[security.allow_insecure]` no `rors.toml` e em `config/*.toml`, menos os `credentials*`), `csrf_skip` (cada `[[security.csrf.skip]]`) e `skip_authz` (cada `#[action(.., skip_authz = "motivo")]` em `src/`, com a linha). Um `[[security.csrf.skip]]` sem `reason` é erro `RORS-SEC-004` e o comando sai com `1`; exceções com motivo saem com `0`, para revisão no PR. O `rors verify` roda o mesmo exame na etapa `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)): erro é falha, também fora do CI. No `examples/hello`:
 
 ```text
 $ rors check security
