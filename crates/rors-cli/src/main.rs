@@ -519,6 +519,9 @@ enum DeployCmd {
         /// Domínio do Ingress com TLS; sem ele, nada de Ingress
         #[arg(long)]
         host: Option<String>,
+        /// Escala o worker pela fila de jobs com o KEDA (PostgreSQL)
+        #[arg(long)]
+        keda: bool,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1025,14 +1028,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json, impact } => verify::run(&project_root()?, json, impact.as_deref()),
-        Cmd::Deploy(DeployCmd::K8s { eject, image, host, dry_run, json }) => {
+        Cmd::Deploy(DeployCmd::K8s { eject, image, host, keda, dry_run, json }) => {
             if eject.is_none() {
                 anyhow::bail!(
                     "aplicar no cluster direto é planejado: use `rors deploy k8s --eject kustomize` e o `kubectl apply -k`"
                 );
             }
             let root = project_root()?;
-            let opts = k8s::Options { image: image.as_deref(), host: host.as_deref() };
+            let opts = k8s::Options { image: image.as_deref(), host: host.as_deref(), keda };
             let plan = k8s::kustomize(&root, &opts)?;
             cmd_data(&root, plan, Output { dry_run, json, next: k8s::NEXT }, &[])
         }

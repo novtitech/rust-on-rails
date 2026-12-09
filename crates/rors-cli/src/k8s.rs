@@ -9,7 +9,8 @@
 //! - `HorizontalPodAutoscaler` (CPU), `PodDisruptionBudget` e `NetworkPolicy` (só o web
 //!   recebe tráfego, e só na porta `http`);
 //! - `Ingress` com TLS, só com `--host`;
-//! - a migração num `Job` à parte, em `deploy/k8s/migrate/`, aplicado e esperado antes do resto.
+//! - a migração num `Job` à parte, em `deploy/k8s/migrate/`, aplicado e esperado antes do resto;
+//! - com `--keda` (ADR 0225), o `ScaledObject` do KEDA que escala o worker pela fila `rors_jobs`.
 //!
 //! Os segredos nunca entram nos arquivos: o app lê `RORS__*` do Secret `<app>-env`, e o token
 //! do `/metrics` do Secret `<app>-metrics`, que a pessoa cria com o `kubectl`.
@@ -29,6 +30,8 @@ pub(crate) struct Options<'a> {
     pub(crate) image: Option<&'a str>,
     /// Domínio do `Ingress`; sem ele, nada de `Ingress`.
     pub(crate) host: Option<&'a str>,
+    /// Escalar o worker pela fila com o KEDA (ADR 0225).
+    pub(crate) keda: bool,
 }
 
 /// Os fatos do projeto que os manifestos usam.
@@ -43,6 +46,11 @@ struct Project {
     port: u16,
     health: String,
     jobs: bool,
+    /// O app usa o PostgreSQL (feature `postgres` da `rors`).
+    postgres: bool,
+    /// `jobs.concurrency`: os jobs ao mesmo tempo em cada worker.
+    concurrency: u32,
+    keda: bool,
 }
 
 /// `rors deploy k8s --eject kustomize`.
@@ -56,6 +64,19 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
     let mut plan = Plan::default();
     let mut resources = vec!["deployment-web.yaml", "service.yaml", "hpa.yaml", "pdb.yaml", "networkpolicy.yaml"];
     plan.create(root, &format!("{DIR}/deployment-web.yaml"), web(&p))?;
+    if p.keda {
+        if !p.jobs {
+            bail!("--keda escala o worker, e o app não chama `.jobs()`: sem fila, não há o que escalar");
+        }
+        if !p.postgres {
+            bail!(
+                "--keda lê a fila `rors_jobs` pelo scaler PostgreSQL do KEDA, e o app não usa a feature `postgres` \
+                 da `rors`: no SQLite, rode um worker só (sem --keda)"
+            );
+        }
+        resources.push("keda.yaml");
+        plan.create(root, &format!("{DIR}/keda.yaml"), keda(&p))?;
+    }
     if p.jobs {
         resources.insert(1, "deployment-worker.yaml");
         plan.create(root, &format!("{DIR}/deployment-worker.yaml"), worker(&p))?;
@@ -102,6 +123,9 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         port: crate::deploy::server_port(root),
         health: health_path(root),
         jobs: lib.contains(".jobs()"),
+        postgres: uses_postgres(&manifest),
+        concurrency: jobs_concurrency(root),
+        keda: opts.keda,
         app,
         bin,
         image_name,
@@ -163,6 +187,22 @@ fn health_path(root: &Path) -> String {
         fixed.then(|| path.to_owned())
     };
     from("config/production.toml").or_else(|| from("rors.toml")).unwrap_or_else(|| "/up".into())
+}
+
+/// A dependência `rors` tem a feature `postgres`.
+fn uses_postgres(manifest: &toml::Table) -> bool {
+    let features = manifest.get("dependencies").and_then(|d| d.get("rors")).and_then(|r| r.get("features"));
+    features.and_then(toml::Value::as_array).is_some_and(|list| list.iter().any(|f| f.as_str() == Some("postgres")))
+}
+
+/// `jobs.concurrency` de `config/production.toml`, senão do `rors.toml`, senão 5 (o padrão).
+fn jobs_concurrency(root: &Path) -> u32 {
+    let from = |rel: &str| -> Option<u32> {
+        let doc: toml::Table = std::fs::read_to_string(root.join(rel)).ok()?.parse().ok()?;
+        let value = doc.get("jobs")?.get("concurrency")?.as_integer()?;
+        u32::try_from(value).ok().filter(|n| (1..=1000).contains(n))
+    };
+    from("config/production.toml").or_else(|| from("rors.toml")).unwrap_or(5)
 }
 
 fn labels(p: &Project, component: &str, indent: usize) -> String {
@@ -269,9 +309,10 @@ fn worker(p: &Project) -> String {
                      limits:\n              memory: 512Mi\n";
     format!(
         "# O papel worker (`{bin} worker`), gerado por `rors deploy k8s --eject kustomize` (ADR 0224).\n\
-         # Com jobs.scheduler_in_worker (padrão), o agendador roda aqui também. Uma réplica: para mais,\n\
-         # desligue o agendador no worker e rode `{bin} scheduler` num Deployment de uma réplica.\n\
-         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-worker\n  labels:\n{labels4}spec:\n  replicas: 1\n  \
+         # Com jobs.scheduler_in_worker (padrão), o agendador dos jobs com cron roda em cada réplica, e\n\
+         # cada horário entra na fila uma vez só (ADR 0046).\n\
+         {replicas_note}\
+         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-worker\n  labels:\n{labels4}spec:\n{replicas}  \
          selector:\n    matchLabels:\n{labels6}  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
          terminationGracePeriodSeconds: 30\n{security}{container}",
         bin = p.bin,
@@ -281,6 +322,12 @@ fn worker(p: &Project) -> String {
         labels8 = labels(p, "worker", 8),
         security = pod_security(),
         container = container(p, "worker", resources),
+        replicas_note = if p.keda {
+            "# Sem `replicas`: quem decide é o KEDA (keda.yaml), pela fila.\n"
+        } else {
+            "# Uma réplica; `rors deploy k8s --keda` escala pela fila.\n"
+        },
+        replicas = if p.keda { "" } else { "  replicas: 1\n" },
     )
 }
 
@@ -313,6 +360,31 @@ fn service(p: &Project) -> String {
         labels4 = labels(p, "web", 4),
     )
 }
+
+/// O `ScaledObject` do worker e a autenticação do KEDA no banco (ADR 0225).
+fn keda(p: &Project) -> String {
+    format!(
+        "# Escala o worker pela fila de jobs (ADR 0225), com o KEDA (keda.sh) instalado no cluster.\n\
+         # Conta em rors_jobs os jobs prontos e os em execução, sem os falhos: uma réplica a cada {n} jobs\n\
+         # (jobs.concurrency), de 1 a 10. Nunca zero: o agendador dos jobs com cron roda no worker.\n\
+         # O KEDA lê o banco com a conexão do Secret {app}-keda, criado fora do repositório, de\n\
+         # preferência com um usuário que só lê essa tabela:\n\
+         #   CREATE ROLE keda_reader LOGIN PASSWORD '…'; GRANT SELECT ON rors_jobs TO keda_reader;\n\
+         #   kubectl create secret generic {app}-keda --from-literal=connection='postgres://keda_reader:…@…/…'\n\
+         apiVersion: keda.sh/v1alpha1\nkind: TriggerAuthentication\nmetadata:\n  name: {app}-keda\nspec:\n  \
+         secretTargetRef:\n    - parameter: connection\n      name: {app}-keda\n      key: connection\n---\n\
+         apiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-worker\nspec:\n  scaleTargetRef:\n    \
+         name: {app}-worker\n  minReplicaCount: 1\n  maxReplicaCount: 10\n  pollingInterval: 15\n  triggers:\n    \
+         - type: postgresql\n      metadata:\n        query: \"{QUEUE_DEPTH}\"\n        targetQueryValue: \"{n}\"\n      \
+         authenticationRef:\n        name: {app}-keda\n",
+        app = p.app,
+        n = p.concurrency,
+    )
+}
+
+/// Os jobs prontos ou em execução (`run_at` em milissegundos), com o mesmo critério do worker.
+const QUEUE_DEPTH: &str =
+    "SELECT COUNT(*) FROM rors_jobs WHERE failed_at IS NULL AND run_at <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint";
 
 fn hpa(p: &Project) -> String {
     format!(
@@ -402,7 +474,7 @@ mod tests {
         &files.iter().find(|(p, _)| p.ends_with(name)).unwrap_or_else(|| panic!("{name}")).1
     }
 
-    const NONE: Options<'static> = Options { image: None, host: None };
+    const NONE: Options<'static> = Options { image: None, host: None, keda: false };
 
     #[test]
     fn the_web_deployment_runs_restricted_with_probes_on_the_project_port() {
@@ -462,7 +534,7 @@ mod tests {
     #[test]
     fn host_adds_a_tls_ingress_and_image_pins_the_tag() {
         let dir = project_dir("rors::app()\n");
-        let opts = Options { image: Some("ghcr.io/minha-org/loja:1.4.2"), host: Some("loja.exemplo.com.br") };
+        let opts = Options { image: Some("ghcr.io/minha-org/loja:1.4.2"), host: Some("loja.exemplo.com.br"), ..NONE };
         let all = files(dir.path(), &opts);
         let ingress = file(&all, "ingress.yaml");
         assert!(
@@ -477,13 +549,13 @@ mod tests {
     fn bad_input_is_refused_and_nothing_is_overwritten() {
         let dir = project_dir("rors::app()\n");
         for image in ["loja", "loja:latest", "loja:1.0 ; rm", "ghcr.io/org/loja@sha256:abc", "loja:1\nx: y"] {
-            let opts = Options { image: Some(image), host: None };
+            let opts = Options { image: Some(image), ..NONE };
             assert!(kustomize(dir.path(), &opts).is_err(), "{image}");
         }
         assert_eq!(split_image("localhost:5000/loja:2").unwrap(), ("localhost:5000/loja".into(), "2".into()));
         assert!(split_image("localhost:5000/loja").is_err(), "a porta do registro não é tag");
         for host in ["Loja.com", "loja", "-a.com", "a..com", "a.com\nx"] {
-            let opts = Options { image: None, host: Some(host) };
+            let opts = Options { host: Some(host), ..NONE };
             assert!(kustomize(dir.path(), &opts).is_err(), "{host}");
         }
         assert!(k8s_name(&"a".repeat(51)).is_err());
@@ -499,5 +571,76 @@ mod tests {
         assert!(file(&all, "deployment-web.yaml").contains("path: /saude\n"));
         std::fs::write(dir.path().join("rors.toml"), "[web]\nhealth_path = \"/a b\"\n").unwrap();
         assert_eq!(health_path(dir.path()), "/up", "um valor estranho não entra no YAML");
+    }
+
+    fn postgres_project(lib: &str, rors_toml: &str) -> tempfile::TempDir {
+        let dir = project_dir(lib);
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"minha_loja\"\nversion = \"0.3.1\"\n\n[dependencies]\n\
+             rors = { version = \"0.1\", features = [\"postgres\"] }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("rors.toml"), rors_toml).unwrap();
+        dir
+    }
+
+    const KEDA: Options<'static> = Options { keda: true, ..NONE };
+
+    #[test]
+    fn keda_scales_the_worker_by_the_queue_and_leaves_its_replicas_alone() {
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "[jobs]\nconcurrency = 8\n");
+        let all = files(dir.path(), &KEDA);
+        let keda = file(&all, "keda.yaml");
+        assert!(
+            keda.contains("kind: ScaledObject\n") && keda.contains("scaleTargetRef:\n    name: minha-loja-worker\n")
+        );
+        assert!(keda.contains("minReplicaCount: 1\n"), "o agendador vive no worker: nunca zero");
+        assert!(keda.contains("- type: postgresql\n"), "{keda}");
+        assert!(keda.contains(&format!("query: \"{QUEUE_DEPTH}\"\n")), "{keda}");
+        assert!(keda.contains("targetQueryValue: \"8\"\n"), "uma réplica a cada jobs.concurrency jobs");
+        assert!(keda.contains("authenticationRef:\n        name: minha-loja-keda\n"));
+        assert!(
+            keda.contains(
+                "secretTargetRef:\n    - parameter: connection\n      name: minha-loja-keda\n      key: connection\n"
+            ),
+            "a conexão vem de um Secret, nunca do arquivo"
+        );
+        assert!(
+            keda.lines().filter(|l| !l.starts_with('#')).all(|l| !l.contains("postgres://")),
+            "a conexão só aparece como exemplo, em comentário"
+        );
+        let worker = file(&all, "deployment-worker.yaml");
+        assert!(!worker.contains("replicas:"), "o KEDA decide as réplicas; o apply não as desfaz");
+        assert!(file(&all, "kustomization.yaml").contains("  - keda.yaml\n"));
+
+        let plain = files(dir.path(), &NONE);
+        assert!(file(&plain, "deployment-worker.yaml").contains("spec:\n  replicas: 1\n"));
+        assert!(!plain.iter().any(|(p, _)| p.ends_with("keda.yaml")), "sem --keda, sem KEDA");
+    }
+
+    #[test]
+    fn the_queue_query_counts_ready_and_running_jobs_like_the_worker() {
+        // O worker pega `failed_at IS NULL AND run_at <= agora` (store.rs); o KEDA conta o mesmo,
+        // com os em execução, para não encolher no meio de um job.
+        assert!(QUEUE_DEPTH.contains("FROM rors_jobs WHERE failed_at IS NULL AND run_at <= "));
+        assert!(!QUEUE_DEPTH.contains("locked_at"), "os em execução também contam");
+        assert!(QUEUE_DEPTH.contains("EXTRACT(EPOCH FROM now()) * 1000"), "run_at está em milissegundos");
+        assert!(!QUEUE_DEPTH.contains('"'), "a consulta vai entre aspas duplas no YAML");
+    }
+
+    #[test]
+    fn keda_needs_jobs_and_postgres_and_a_sane_concurrency() {
+        let no_jobs = postgres_project("rors::app()\n", "[app]\n");
+        assert!(kustomize(no_jobs.path(), &KEDA).unwrap_err().to_string().contains(".jobs()"));
+        let sqlite = project_dir("rors::app()\n    .jobs()\n");
+        assert!(kustomize(sqlite.path(), &KEDA).unwrap_err().to_string().contains("postgres"));
+        for bad in ["[jobs]\nconcurrency = 0\n", "[jobs]\nconcurrency = -3\n", "[jobs]\nconcurrency = \"8\"\n"] {
+            let dir = postgres_project("rors::app()\n    .jobs()\n", bad);
+            assert_eq!(jobs_concurrency(dir.path()), 5, "{bad}");
+        }
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "[jobs]\nconcurrency = 3\n");
+        std::fs::write(dir.path().join("config/production.toml"), "[jobs]\nconcurrency = 12\n").unwrap();
+        assert_eq!(jobs_concurrency(dir.path()), 12, "production.toml vence o rors.toml");
     }
 }
