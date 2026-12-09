@@ -242,4 +242,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0237](0237-canary-com-argo-rollouts.md) | Canary do web com o Argo Rollouts e a análise pelos SLOs | Proposta |
 | [0238](0238-rors-build-target.md) | `rors build --target` | Proposta |
 | [0239](0239-plataforma-no-deploy-onprem.md) | Plataforma do binário no `rors deploy onprem` | Proposta |
+| [0240](0240-espera-por-conexao-do-pool.md) | Espera por conexão do pool no `/metrics` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

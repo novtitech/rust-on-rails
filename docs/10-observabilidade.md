@@ -110,6 +110,18 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > db_client_operation_duration_seconds_count{db_operation_name="INSERT"} 2
 > ```
 >
+> **Estado ([ADR 0240](decisoes/0240-espera-por-conexao-do-pool.md)):** com banco, o `/metrics` também publica `db_client_connection_wait_time_seconds`, o histograma da espera por uma conexão do pool, com os mesmos baldes (1 ms a 10 s) e sem rótulos.
+> - Conta as consultas fora de transação (`&db`), que pedem uma conexão ao pool cada uma. Um pedido que esgota o `database.pool.acquire_timeout` também conta.
+> - A espera ao abrir uma transação (`db.begin()`) ainda não entra, e a duração das operações continua incluindo a espera.
+> - Espera alta com duração baixa é pool pequeno, não banco lento.
+>
+> ```text
+> db_client_connection_wait_time_seconds_bucket{le="0.001"} 3
+> db_client_connection_wait_time_seconds_bucket{le="+Inf"} 3
+> db_client_connection_wait_time_seconds_sum 0.000213
+> db_client_connection_wait_time_seconds_count 3
+> ```
+>
 > **Estado ([ADR 0112](decisoes/0112-contadores-de-jobs.md)):** com `.jobs()`, o `/metrics` também publica os contadores de jobs deste processo, por `queue` e `job` (a fila e o nome do `#[derive(Job)]`; um nome desconhecido vira `__other__`):
 > - `rors_jobs_enqueued_total`, os enfileirados (uma cópia evitada por `unique_for` não conta, e um enfileiramento numa transação desfeita conta);
 > - `rors_jobs_failed_total`, as tentativas que falharam;
@@ -130,7 +142,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > - `rors_runtime_workers`, `rors_runtime_alive_tasks` e `rors_runtime_global_queue_depth` (gauges da API estável do Tokio; a fila global crescendo é o runtime saturado);
 > - no Linux, `process_resident_memory_bytes` (do `VmRSS`) e `process_cpu_seconds_total` (de `utime + stime`), com os nomes padrão dos clientes Prometheus. Nos demais sistemas, essas duas séries são omitidas.
 >
-> As demais métricas da tabela (espera por conexão, latência do scheduler, memória por alocador, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
+> As demais métricas da tabela (latência do scheduler, memória por alocador, cache), o OTLP e os exemplars são planejados. O painel `/_rors` já existe ([§10.10](#1010-painel-de-desenvolvimento-_rors)).
 >
 > **Estado ([ADR 0212](decisoes/0212-metricas-da-aplicacao.md)):** a aplicação publica os próprios contadores no mesmo `/metrics`, com o mesmo controle de acesso. Um `rors::metrics::Counter<N>` é declarado como `static` e entra no scrape no primeiro uso (de `examples/hello`):
 > ```rust
