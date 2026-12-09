@@ -220,6 +220,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0174-extrator-idempotency-key",
     "decisoes/0175-idempotency-key-no-openapi",
     "decisoes/0176-cabecalho-forwarded",
+    "decisoes/0177-resposta-download",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
