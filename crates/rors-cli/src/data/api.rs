@@ -134,16 +134,32 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
 }
 
 /// As actions com login aceitam também o token de API: `current_api_user` no lugar do
-/// `current_user`, com o `Option<BearerToken>` ao lado da sessão.
+/// `current_user`, com o `Option<BearerToken>` ao lado da sessão. As actions `GET` pedem o
+/// escopo `ApiScope::Read`; as demais, `ApiScope::Write` (ADR 0189).
 fn with_api_tokens(code: &str) -> String {
-    code.replace("use crate::features::accounts::current_user;", "use crate::features::accounts::current_api_user;")
-        .replace("current_user(&ctx, &session)", "current_api_user(&ctx, &session, token.as_ref())")
+    let code = code
+        .replace(
+            "use crate::features::accounts::current_user;",
+            "use crate::features::accounts::{ApiScope, current_api_user};",
+        )
         .replace("session: Session, ", "session: Session, token: Option<BearerToken>, ")
-        .replace("    session: Session,\n", "    session: Session,\n    token: Option<BearerToken>,\n")
+        .replace("    session: Session,\n", "    session: Session,\n    token: Option<BearerToken>,\n");
+    let mut out = String::with_capacity(code.len());
+    for (i, part) in code.split("#[action(").enumerate() {
+        if i > 0 {
+            out.push_str("#[action(");
+        }
+        let scope = if part.starts_with("GET ") { "ApiScope::Read" } else { "ApiScope::Write" };
+        out.push_str(&part.replace(
+            "current_user(&ctx, &session)",
+            &format!("current_api_user(&ctx, &session, token.as_ref(), {scope})"),
+        ));
+    }
+    out
 }
 
-/// O teste do token de API: sem login é `401`; com um token criado pela sessão, a action passa
-/// do login (e um id inexistente é `404`); um token inválido é `401`.
+/// O teste do token de API: sem login é `401`; com um token `write` criado pela sessão, a action
+/// passa do login (e um id inexistente é `404`); um token inválido é `401`, e um `read` é `403`.
 fn token_test(names: &Names, version: &str) -> String {
     let base = format!("/api/{version}/{}", names.path);
     format!(
@@ -165,11 +181,15 @@ async fn the_{version}_api_of_{table}_accepts_an_api_token() {{
     let client = app.client();
     let account = json!({{ "email": "token@example.com", "password": "cavalo correto bateria grampo" }});
     client.post_json("/registration", &account).await.assert_status(StatusCode::CREATED);
-    let created: Value = client.post_json("/api_tokens", &json!({{ "name": "teste" }})).await.json();
+    let created: Value = client.post_json("/api_tokens", &json!({{ "name": "teste", "scope": "write" }})).await.json();
     let token = created["token"].as_str().expect("token criado");
     app.delete("{base}/999").await.assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(delete_with_token(&app, "{base}/999", token).await, StatusCode::NOT_FOUND);
     assert_eq!(delete_with_token(&app, "{base}/999", "rors_invalido").await, StatusCode::UNAUTHORIZED);
+    // Um token só de leitura (o padrão) não altera dados (ADR 0189).
+    let read: Value = client.post_json("/api_tokens", &json!({{ "name": "leitura" }})).await.json();
+    let read = read["token"].as_str().expect("token criado");
+    assert_eq!(delete_with_token(&app, "{base}/999", read).await, StatusCode::FORBIDDEN);
 }}
 "#,
         table = names.table,

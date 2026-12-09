@@ -115,4 +115,23 @@ async fn token_requests_are_validated() {
     }
     let res = ana.post_json("/api_tokens", &json!({ "name": "CI", "user_id": 1 })).await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "campo desconhecido");
+    let res = ana.post_json("/api_tokens", &json!({ "name": "CI", "scope": "admin" })).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "escopo desconhecido");
+}
+
+#[tokio::test]
+async fn a_token_is_read_only_unless_created_with_the_write_scope() {
+    let app = app().await;
+    let ana = signed_in(&app, "ana@example.com").await;
+    assert_eq!(create_token(&ana, "leitura").await["scope"], "read", "o padrão é o menor privilégio");
+    let created: Value = ana
+        .post_json("/api_tokens", &json!({ "name": "deploy", "scope": "write" }))
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    assert_eq!(created["scope"], "write");
+    let token = created["token"].as_str().expect("token");
+    let current: Value =
+        with_token(&app, "GET", "/api_tokens/current", token).await.assert_status(StatusCode::OK).json();
+    assert_eq!(current["scope"], "write");
 }

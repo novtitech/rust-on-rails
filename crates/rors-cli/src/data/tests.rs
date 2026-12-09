@@ -890,9 +890,12 @@ fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_t
     let AuthPlan { plan, warnings } = api_tokens(root, "loja", NOW + 1).unwrap();
     plan.apply(root, false).unwrap();
     let module = read(root, "src/features/accounts/mod.rs");
-    assert!(module.contains("mod api_tokens;") && module.contains("pub use api_tokens::current_api_user;"), "{module}");
+    assert!(
+        module.contains("mod api_tokens;") && module.contains("pub use api_tokens::{ApiScope, current_api_user};"),
+        "{module}"
+    );
     let code = read(root, "src/features/accounts/api_tokens.rs");
-    assert!(code.contains("pub async fn current_api_user(ctx: &Ctx, session: &Session, token: Option<&BearerToken>)"));
+    assert!(code.contains("pub async fn current_api_user(\n    ctx: &Ctx,\n    session: &Session,\n    token: Option<&BearerToken>,\n    needs: ApiScope,\n) -> Result<User>"));
     assert!(code.contains("#[serde(skip)]\n    pub token_hash: String,"), "o hash nunca sai nas respostas");
     let migration = fs::read_dir(root.join("db/migrations"))
         .unwrap()
@@ -1570,8 +1573,12 @@ fn with_api_tokens_the_generated_api_also_accepts_a_bearer_token() {
     plan.apply(root, false).unwrap();
 
     let v1 = read(root, "src/features/products/api/v1/products.rs");
-    assert!(v1.contains("use crate::features::accounts::current_api_user;") && !v1.contains("current_user;"), "{v1}");
-    let guard = "let user = current_api_user(&ctx, &session, token.as_ref()).await?;";
+    assert!(
+        v1.contains("use crate::features::accounts::{ApiScope, current_api_user};") && !v1.contains("current_user;"),
+        "{v1}"
+    );
+    // As três actions de escrita pedem o escopo `write` (ADR 0189).
+    let guard = "let user = current_api_user(&ctx, &session, token.as_ref(), ApiScope::Write).await?;";
     assert_eq!(v1.matches(guard).count(), 3, "{v1}");
     assert_eq!(v1.matches("token: Option<BearerToken>").count(), 3, "{v1}");
     // As páginas continuam só com a sessão.

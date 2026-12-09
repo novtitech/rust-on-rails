@@ -19,6 +19,8 @@ const MIGRATION: &str = r#"    m.create_table("api_tokens", |t| {
         // Só o hash (SHA-256) do token: quem lê o banco não consegue usá-lo.
         t.string("token_hash").unique();
         t.big_integer("password_version");
+        // `read` ou `write` (ADR 0189).
+        t.string("scope");
         // Segundos desde 1970-01-01 (UTC).
         t.big_integer("expires_at");
         t.big_integer("last_used_at").nullable();
@@ -50,15 +52,16 @@ pub fn api_tokens(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     plan_migration(&mut plan, root, "create_api_tokens", MIGRATION, doc, now)?;
     plan.create(root, &format!("{SLICE}/api_tokens.rs"), MODULE_RS.to_owned())?;
     let module = append_line(&module, "mod api_tokens;", "mod ");
-    let module = append_line(&module, "pub use api_tokens::current_api_user;", "pub use ");
+    let module = append_line(&module, "pub use api_tokens::{ApiScope, current_api_user};", "pub use ");
     plan.put(root, &mod_rel, module);
     plan.create(root, TEST_PATH, TEST_RS.replace("__CRATE__", crate_name))?;
     let warnings = vec![
         "as APIs geradas daqui em diante (`rors generate api`) aceitam `Authorization: Bearer`; nas já geradas, \
-         troque `current_user(&ctx, &session)` por `current_api_user(&ctx, &session, token.as_ref())`, com \
-         `token: Option<BearerToken>` na action"
+         troque `current_user(&ctx, &session)` por `current_api_user(&ctx, &session, token.as_ref(), ApiScope::Read)` \
+         (`ApiScope::Write` nas que alteram dados), com `token: Option<BearerToken>` na action"
             .to_owned(),
         "o token aparece uma vez só, na resposta de `POST /api_tokens`: mostre-o ao usuário e não o guarde".to_owned(),
+        "um token é só de leitura por padrão; para alterar dados, crie-o com `\"scope\": \"write\"`".to_owned(),
     ];
     Ok(AuthPlan { plan, warnings })
 }
