@@ -144,3 +144,13 @@ pub async fn trace(trace: TraceContext) -> Result<Json<rors::serde_json::Value>>
         "traceparent": trace.traceparent()?,
     })))
 }
+
+/// Os cabeçalhos como texto (ADR 0184): o `User-Agent` e todos os `X-Tag`, na ordem.
+#[action(GET "/cabecalhos", name = "home.headers")]
+pub async fn headers(headers: Headers) -> Json<rors::serde_json::Value> {
+    Json(rors::serde_json::json!({
+        "user_agent": headers.get("user-agent"),
+        "tags": headers.get_all("x-tag").collect::<Vec<_>>(),
+        "authorization": headers.contains("authorization"),
+    }))
+}

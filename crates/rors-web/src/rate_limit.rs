@@ -213,12 +213,6 @@ fn query_values(query: Option<&str>, name: &str) -> Option<Vec<u8>> {
     out
 }
 
-/// Cabeçalhos que carregam credenciais: numa chave `header:`, entram só como hash (a tabela
-/// do limitador não guarda segredos).
-fn is_secret_header(name: &HeaderName) -> bool {
-    matches!(name.as_str(), "authorization" | "proxy-authorization" | "cookie" | "x-api-key")
-}
-
 /// O token de um valor de `Authorization` no esquema `Bearer` (sem conferir o formato: a
 /// action faz isso), ou `None`.
 fn bearer_token(headers: &HeaderMap) -> Option<&[u8]> {
@@ -734,7 +728,7 @@ impl Rule {
                     }
                     continue;
                 }
-                KeyPart::Header(name) if is_secret_header(name) => {
+                KeyPart::Header(name) if crate::headers::is_secret_header(name) => {
                     match headers.get(name) {
                         Some(value) => push_digest(&mut key, value.as_bytes()),
                         None => key.push_str(MISSING),
