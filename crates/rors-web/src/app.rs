@@ -351,6 +351,9 @@ impl AppBuilder {
             && crate::action::ACTIONS.iter().any(|d| crate::contracts::is_api_path(d.path));
         if serve_openapi {
             reserved.push(("GET", web.openapi_path.as_str()));
+            if !web.openapi_docs_path.is_empty() {
+                reserved.push(("GET", web.openapi_docs_path.as_str()));
+            }
         }
         if let Some(path) = &csp_report {
             reserved.push(("POST", path.as_str()));
@@ -382,9 +385,26 @@ impl AppBuilder {
             None
         };
 
+        let app_name = config.framework().app.name.clone();
         let ctx = Ctx::new(config, services);
         let mut router = table.router();
         if let Some(doc) = openapi {
+            // A página do documento (ADR 0195): o corpo é montado uma vez; o nonce, por requisição.
+            if !web.openapi_docs_path.is_empty() {
+                let body = crate::openapi_docs::render_body(&doc, &web.openapi_path)
+                    .map_err(|e| BootError::Routes(vec![RouteProblem { code: "RORS-CONTRACT-001", message: e }]))?;
+                let (body, title): (Arc<str>, Arc<str>) = (body.into(), app_name.into());
+                router = router.route(
+                    &web.openapi_docs_path,
+                    get(move |req: axum::extract::Request| {
+                        let (body, title) = (Arc::clone(&body), Arc::clone(&title));
+                        async move {
+                            let nonce = req.extensions().get::<crate::CspNonce>().map(|n| n.as_str().to_owned());
+                            axum::response::Html(crate::openapi_docs::page(&title, &body, nonce.as_deref()))
+                        }
+                    }),
+                );
+            }
             let doc = axum::body::Bytes::from(doc);
             router = router.route(
                 &web.openapi_path,

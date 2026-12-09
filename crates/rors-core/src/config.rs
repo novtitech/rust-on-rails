@@ -822,6 +822,8 @@ pub struct WebSection {
     /// Serve o OpenAPI também fora de `development` e `test`. Desligado por padrão: o `///` das
     /// actions e dos contratos vira texto público.
     pub openapi_public: bool,
+    /// Página HTML que mostra o documento OpenAPI (ADR 0195), servida quando ele é; vazio desliga.
+    pub openapi_docs_path: String,
     /// Requisições atendidas ao mesmo tempo (ADR 0142); acima disso, `503` na hora. `0` desliga.
     pub max_concurrent_requests: usize,
     /// `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (ADR 0163).
@@ -932,6 +934,7 @@ impl Default for WebSection {
             traceparent: true,
             openapi_path: "/api/openapi.json".into(),
             openapi_public: false,
+            openapi_docs_path: "/api/docs".into(),
             max_concurrent_requests: 1024,
             etag: true,
             deprecations: Vec::new(),
@@ -1645,6 +1648,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "web.openapi_path",
         description: "Caminho do documento OpenAPI 3.1 das actions em `/api` (padrão `/api/openapi.json`), servido só quando há alguma, em `development` e `test` (nos demais ambientes, com `web.openapi_public`); vazio desliga. O documento lista as rotas de `/api`, os parâmetros e os tipos, e publica a primeira linha do `///` de cada action e o `///` dos contratos e dos seus campos.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.openapi_docs_path",
+        description: "Caminho da página HTML que mostra o documento OpenAPI (padrão `/api/docs`): operações, parâmetros, respostas e esquemas, montada no servidor, sem JavaScript, com link para o `web.openapi_path`. É servida quando o documento é (em `development` e `test`, ou com `web.openapi_public`); vazio desliga.",
         kind: "string",
         reloadable: false,
         sensitive: false,
@@ -2575,6 +2586,20 @@ fn validate_ready(web: &WebSection, metrics: &MetricsSection) -> Result<(), Conf
             ));
         }
     }
+    let docs = web.openapi_docs_path.as_str();
+    if !docs.is_empty() {
+        if !docs.starts_with('/') || docs.len() < 2 || docs.contains(['{', '}', '*', '?', '#', ' ']) {
+            return Err(ConfigError::Invalid(format!(
+                "`web.openapi_docs_path` ({docs:?}) precisa ser um caminho fixo como \"/api/docs\" (ou vazio, para desligar)"
+            )));
+        }
+        if docs == web.health_path || docs == path || docs == openapi || (metrics.enabled && docs == metrics.path) {
+            return Err(ConfigError::Invalid(
+                "`web.openapi_docs_path` precisa ser diferente de `web.health_path`, `web.ready_path`, `web.openapi_path` e `metrics.path`"
+                    .into(),
+            ));
+        }
+    }
     let timeout = web.ready_timeout.as_duration();
     if timeout < std::time::Duration::from_millis(100) || timeout > std::time::Duration::from_secs(30) {
         return Err(ConfigError::Invalid("`web.ready_timeout` precisa ficar entre 100ms e 30s".into()));
@@ -2620,6 +2645,7 @@ fn validate_panel(panel: &PanelSection, web: &WebSection, metrics: &MetricsSecti
     let taken = [web.health_path.as_str(), web.ready_path.as_str()]
         .into_iter()
         .chain((!web.openapi_path.is_empty()).then_some(web.openapi_path.as_str()))
+        .chain((!web.openapi_docs_path.is_empty()).then_some(web.openapi_docs_path.as_str()))
         .chain(metrics.enabled.then_some(metrics.path.as_str()));
     for other in taken {
         if other == path || other.starts_with(&format!("{path}/")) {
@@ -3095,6 +3121,26 @@ mod tests {
             ("[web]\nopenapi_path = \"/ready\"\n", "diferente"),
             ("[web]\nopenapi_path = \"/up\"\n", "diferente"),
             ("[web]\nopenapi_path = \"/_rors/mail\"\n", "conflita"),
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn openapi_docs_path_defaults_to_api_docs_and_can_be_moved_or_turned_off() {
+        assert_eq!(WebSection::default().openapi_docs_path, "/api/docs");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_docs_path = \"/v1/docs\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_docs_path, "/v1/docs");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_docs_path = \"\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_docs_path, "", "vazio desliga");
+        for (toml, needle) in [
+            ("[web]\nopenapi_docs_path = \"api/docs\"\n", "web.openapi_docs_path"),
+            ("[web]\nopenapi_docs_path = \"/api/{x}\"\n", "web.openapi_docs_path"),
+            ("[web]\nopenapi_docs_path = \"/api/openapi.json\"\n", "diferente"),
+            ("[web]\nopenapi_docs_path = \"/up\"\n", "diferente"),
+            ("[web]\nopenapi_docs_path = \"/_rors/mail\"\n", "conflita"),
         ] {
             let dir = project(&[("rors.toml", toml)]);
             let err = loader(&dir).load().expect_err(toml).to_string();

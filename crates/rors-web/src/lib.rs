@@ -27,6 +27,7 @@ mod log_capture;
 mod metrics;
 mod middleware;
 mod negotiate;
+mod openapi_docs;
 mod page_links;
 mod panel;
 pub mod policy;

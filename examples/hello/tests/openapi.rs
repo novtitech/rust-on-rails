@@ -238,6 +238,34 @@ async fn the_document_is_served_at_web_openapi_path() {
 }
 
 #[tokio::test]
+async fn the_docs_page_shows_the_document_without_javascript() {
+    let app = TestApp::new(hello::app());
+    let res = app.get("/api/docs").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.header("content-type"), Some("text/html; charset=utf-8"));
+    let html = res.text();
+    assert!(html.contains("<a href=\"/api/openapi.json\">"), "liga o JSON: {html}");
+    assert!(html.contains("<code>/api/v1/notes</code>") && html.contains("Lista as notas."), "{html}");
+    assert!(html.contains("<code>filter[id][gte]</code>"), "os parâmetros da query: {html}");
+    assert!(html.contains("<h3 id=\"schema-Note\"><code>Note</code></h3>"), "os esquemas: {html}");
+    assert!(!html.contains("<script"), "sem JavaScript");
+    // o `<style>` leva o nonce da CSP da resposta, que continua sem `unsafe-inline`
+    let csp = res.header("content-security-policy").expect("CSP").to_owned();
+    let nonce = csp.split("'nonce-").nth(1).and_then(|r| r.split('\'').next()).expect("nonce na CSP");
+    assert!(html.contains(&format!("<style nonce=\"{nonce}\">")), "{csp}");
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+
+    let moved = TestApp::new(hello::app().set("web.openapi_docs_path", "/docs"));
+    assert_eq!(moved.get("/docs").await.status, StatusCode::OK);
+    assert_eq!(moved.get("/api/docs").await.status, StatusCode::NOT_FOUND);
+    let off = TestApp::new(hello::app().set("web.openapi_docs_path", ""));
+    assert_eq!(off.get("/api/docs").await.status, StatusCode::NOT_FOUND, "vazio desliga");
+    assert_eq!(off.get("/api/openapi.json").await.status, StatusCode::OK, "o JSON continua");
+    let no_json = TestApp::new(hello::app().set("web.openapi_path", ""));
+    assert_eq!(no_json.get("/api/docs").await.status, StatusCode::NOT_FOUND, "sem documento, sem página");
+}
+
+#[tokio::test]
 async fn an_action_on_the_openapi_path_is_a_boot_error() {
     let err = hello::app().env("test").set("web.openapi_path", "/api/v1/notes").build().expect_err("conflito");
     assert!(err.to_string().contains("/api/v1/notes"), "{err}");
@@ -254,8 +282,10 @@ async fn outside_local_environments_the_document_needs_openapi_public() {
     ];
     let staging = TestApp::in_env(hello::app().env_vars(vars), "staging");
     assert_eq!(staging.get("/api/openapi.json").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(staging.get("/api/docs").await.status, StatusCode::NOT_FOUND, "a página segue o documento");
     let public = TestApp::in_env(hello::app().env_vars(vars).set("web.openapi_public", true), "staging");
     assert_eq!(public.get("/api/openapi.json").await.status, StatusCode::OK);
+    assert_eq!(public.get("/api/docs").await.status, StatusCode::OK);
 }
 
 #[tokio::test]
