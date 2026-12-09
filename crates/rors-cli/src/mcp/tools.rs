@@ -932,13 +932,14 @@ fn docs_get(id: &str, section: Option<&str>) -> ToolResult {
 }
 
 /// As verificações estáticas de `check`.
-const CHECK_KINDS: [&str; 4] = ["boundaries", "i18n", "memory", "security"];
+const CHECK_KINDS: [&str; 5] = ["boundaries", "crypto", "i18n", "memory", "security"];
 
 fn check_tool(root: &Path, kind: &str) -> ToolResult {
     let value = match kind {
         "boundaries" => {
             serde_json::to_value(crate::boundaries::check(root).map_err(|e| ToolError::args(e.to_string()))?)
         }
+        "crypto" => serde_json::to_value(crate::crypto_check::check(root)),
         "i18n" => serde_json::to_value(crate::i18n_check::check(root)),
         "memory" => serde_json::to_value(crate::memory::check(root)),
         "security" => serde_json::to_value(crate::security_check::check(root)),

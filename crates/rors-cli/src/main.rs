@@ -6,6 +6,7 @@ mod bootstrap;
 mod boundaries;
 mod budgets;
 mod context;
+mod crypto_check;
 mod crypto_inventory;
 mod data;
 mod deploy;
@@ -546,6 +547,11 @@ enum CryptoCmd {
 
 #[derive(Debug, Subcommand)]
 enum CheckCmd {
+    /// Algoritmos depreciados, chaves RSA/ECDSA novas e chaves privadas no código de src/ (RORS-SEC-030 a 032)
+    Crypto {
+        #[arg(long)]
+        json: bool,
+    },
     /// Lista as actions de comando sem `authorize!(..)?;` nem `skip_authz` e falha se houver (RORS-SEC-020)
     Authz {
         #[arg(long)]
@@ -855,6 +861,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Check(CheckCmd::Boundaries { json }) => boundaries::run(&project_root()?, json),
         Cmd::Check(CheckCmd::I18n { json }) => i18n_check::run(&project_root()?, json),
         Cmd::Check(CheckCmd::Security { json }) => security_check::run(&project_root()?, json),
+        Cmd::Check(CheckCmd::Crypto { json }) => crypto_check::run(&project_root()?, json),
         Cmd::Check(CheckCmd::Authz { json }) => {
             let root = project_root()?;
             let mut args = vec!["check".to_owned(), "authz".to_owned()];

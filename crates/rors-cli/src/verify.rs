@@ -30,13 +30,14 @@ pub(crate) struct Report {
 
 /// Etapas que `[verify] skip` pode desligar. A `protected` fica de fora: é ela que exige a
 /// aprovação humana, e pulá-la tiraria a garantia das zonas protegidas.
-const SKIPPABLE: [&str; 15] = [
+const SKIPPABLE: [&str; 16] = [
     "fmt",
     "clippy",
     "test",
     "config",
     "authz",
     "security",
+    "crypto",
     "boundaries",
     "migrations",
     "i18n",
@@ -261,6 +262,15 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
         print_step(&security);
     }
     steps.push(security);
+
+    // Criptografia (ADR 0222): o `rors check crypto` sem compilar. Algoritmo depreciado, chave
+    // RSA/ECDSA nova ou chave privada em `src/` sem `// rors:allow-crypto: <motivo>` é falha.
+    let crypto = gate("crypto", &|| crypto_step(root));
+    failed |= crypto.status == "failed";
+    if !json {
+        print_step(&crypto);
+    }
+    steps.push(crypto);
 
     // Fronteiras entre fatias (ADR 0055): aviso aqui e falha no CI, como a autorização.
     if root.join("src/features").is_dir() {
@@ -533,6 +543,32 @@ fn security_step(root: &Path) -> Step {
         ),
     };
     Step { name: "security", status, seconds: rounded(start), reason, output: None }
+}
+
+/// `crypto`: o `rors check crypto` sem compilar (ADR 0222). Um uso recusado sem motivo é falha,
+/// também fora do CI; as exceções com motivo passam, contadas no motivo, para revisão no PR.
+fn crypto_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let report = crate::crypto_check::check(root);
+    let refused: Vec<&crate::crypto_check::Finding> = report.findings.iter().filter(|f| f.allowed.is_none()).collect();
+    let (status, reason) = match refused.first() {
+        Some(first) => (
+            "failed",
+            Some(format!(
+                "{} uso(s) recusado(s) (primeiro: {} em {}:{}): rode `rors check crypto`",
+                refused.len(),
+                first.code,
+                first.file,
+                first.line
+            )),
+        ),
+        None if report.findings.is_empty() => ("passed", None),
+        None => (
+            "passed",
+            Some(format!("{} exceção(ões) com motivo: revise com `rors check crypto`", report.findings.len())),
+        ),
+    };
+    Step { name: "crypto", status, seconds: rounded(start), reason, output: None }
 }
 
 /// `boundaries`: `rors check boundaries` sem compilar. Violação é aviso, com a dica de rodar o
@@ -999,6 +1035,7 @@ mod tests {
         }
         assert_ne!(by_name("memory").status, "skipped", "o que não está na lista roda");
         assert_eq!(by_name("security").status, "passed", "a etapa security roda no verify");
+        assert_eq!(by_name("crypto").status, "passed", "a etapa crypto roda no verify");
         assert_eq!(report.warnings.len(), 2);
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["warnings"].as_array().map(Vec::len), Some(2));
@@ -1374,5 +1411,33 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(typecheck(tmp.path(), false).0, "warning");
         assert_eq!(typecheck(tmp.path(), true).0, "failed");
+    }
+
+    #[test]
+    fn the_crypto_step_fails_on_a_refused_use_and_passes_a_reviewed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        assert_eq!(crypto_step(dir.path()).status, "passed");
+        std::fs::write(dir.path().join("src/a.rs"), "pub fn h(b: &[u8]) { let _ = md5::compute(b); }\n").unwrap();
+        let step = crypto_step(dir.path());
+        assert_eq!(step.status, "failed");
+        assert!(step.reason.as_deref().is_some_and(|r| r.contains("RORS-SEC-030 em src/a.rs:1")), "{step:?}");
+        std::fs::write(
+            dir.path().join("src/a.rs"),
+            "pub fn h(b: &[u8]) { let _ = md5::compute(b); } // rors:allow-crypto: ETag legado\n",
+        )
+        .unwrap();
+        let step = crypto_step(dir.path());
+        assert_eq!(step.status, "passed");
+        assert!(step.reason.as_deref().is_some_and(|r| r.contains("1 exceção(ões) com motivo")), "{step:?}");
+    }
+
+    #[test]
+    fn the_crypto_step_can_be_skipped_visibly() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("rors.toml"), "[verify]\nskip = [\"crypto\"]\n").unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(skipped_steps(dir.path(), &mut warnings), ["crypto"]);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

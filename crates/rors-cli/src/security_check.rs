@@ -181,7 +181,7 @@ fn config_exceptions(rel: &str, table: &toml::Table, out: &mut Vec<Exception>, e
     }
 }
 
-fn read_small(path: &Path) -> Option<String> {
+pub(crate) fn read_small(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > MAX_FILE_BYTES {
         return None;
@@ -190,7 +190,7 @@ fn read_small(path: &Path) -> Option<String> {
 }
 
 /// Os `.rs` sob `dir`, sem seguir links simbólicos e com no máximo `MAX_FILES`.
-fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         if out.len() >= MAX_FILES {

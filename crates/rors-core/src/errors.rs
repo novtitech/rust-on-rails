@@ -281,6 +281,12 @@ catalog! {
         "Aplique `authorize!(sua_policy(..))?;` no corpo da action; se ela não decide acesso a dados de terceiros (login, cadastro, contato), declare `#[action(POST \"/caminho\", skip_authz = \"motivo\")]`.";
     "RORS-SEC-021", "docs/09-seguranca.md", "Acesso negado por uma policy (`403`).",
         "A policy chamada por `authorize!` negou o acesso; o motivo está no log (alvo `rors.policy`). Confira quem está logado e a regra da policy.";
+    "RORS-SEC-030", "docs/09-seguranca.md", "Algoritmo depreciado no código do app (`check crypto`): SHA-1, MD5 ou AES-CBC sem MAC.",
+        "Use SHA-256 ou mais para hash, HMAC-SHA-256 para MAC e um AEAD (AES-GCM, ChaCha20-Poly1305) para cifrar; se um parceiro exige o legado, escreva `// rors:allow-crypto: <motivo>` na linha.";
+    "RORS-SEC-031", "docs/09-seguranca.md", "Geração de uma chave RSA ou ECDSA nova no código do app (`check crypto`): vulnerável a um computador quântico.",
+        "Prefira ML-DSA (assinatura) ou ML-KEM (troca de chaves); se a interoperabilidade exige RSA ou ECDSA, escreva `// rors:allow-crypto: <motivo>` na linha.";
+    "RORS-SEC-032", "docs/09-seguranca.md", "Chave privada no código do app (`check crypto`): PEM literal ou `include_str!`/`include_bytes!` de um `.key`.",
+        "Tire a chave do código: leia-a de uma variável `RORS__SECAO__CHAVE` ou de `config/credentials/`, e troque a chave, que já está no histórico do Git.";
     "RORS-SQL-001", "docs/04-camada-de-dados.md", "`db/schema.rs` ausente, ilegível ou inválido (compilação do `sql!`).",
         "Rode `rors db migrate` (ou `rors db schema`); não edite o arquivo à mão.";
     "RORS-SQL-002", "docs/04-camada-de-dados.md", "SQL que o parser do `sql!` não entende.",

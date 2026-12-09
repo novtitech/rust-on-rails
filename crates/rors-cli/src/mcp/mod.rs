@@ -957,12 +957,18 @@ mod tests {
                 json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }),
             )
         };
-        for kind in ["boundaries", "i18n", "memory", "security"] {
+        for kind in ["boundaries", "crypto", "i18n", "memory", "security"] {
             let r = call(&mut s, "check", json!({ "kind": kind }));
             assert_eq!(r["result"]["isError"], false, "{kind}: {r}");
         }
         let r = call(&mut s, "check", json!({ "kind": "security" }));
         assert_eq!(r["result"]["structuredContent"]["status"], "ok", "{r}");
+        std::fs::write(root.join("src/legado.rs"), "pub fn h(b: &[u8]) { let _ = md5::compute(b); }\n").unwrap();
+        let r = call(&mut s, "check", json!({ "kind": "crypto" }));
+        let got = &r["result"]["structuredContent"];
+        assert_eq!(got["status"], "error", "{r}");
+        assert_eq!(got["findings"][0]["code"], "RORS-SEC-030", "{r}");
+        std::fs::remove_file(root.join("src/legado.rs")).unwrap();
         let r = call(&mut s, "check", json!({ "kind": "authz" }));
         assert!(r.to_string().contains("`kind` desconhecido"), "{r}");
 
