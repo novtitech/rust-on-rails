@@ -41,7 +41,22 @@ pub(crate) struct Options<'a> {
     pub(crate) external_secrets: Option<&'a str>,
     /// Grupos de workers, `nome=fila1,fila2` (ADR 0232); vazio: um worker com `jobs.queues`.
     pub(crate) workers: &'a [String],
+    /// Escala do web por requisições por segundo, com o KEDA (ADR 0236): o alvo por réplica e o
+    /// endereço do Prometheus que tem as métricas do app.
+    pub(crate) rps: Option<Rps<'a>>,
 }
+
+/// A escala do web por requisições por segundo (ADR 0236).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Rps<'a> {
+    /// Requisições por segundo por réplica.
+    pub(crate) target: u32,
+    /// O endereço do Prometheus (`http://prometheus.monitoring:9090`).
+    pub(crate) prometheus: &'a str,
+}
+
+/// Limite do alvo de requisições por segundo por réplica.
+const MAX_RPS: u32 = 100_000;
 
 /// Os fatos do projeto que os manifestos usam.
 #[derive(Debug)]
@@ -66,6 +81,8 @@ struct Project {
     keda: bool,
     /// Os Secrets vêm de um `ExternalSecret` (ADR 0229).
     external_secrets: bool,
+    /// O alvo por réplica e o Prometheus da escala por RPS (ADR 0236).
+    rps: Option<(u32, String)>,
 }
 
 /// `rors deploy k8s --eject kustomize`.
@@ -77,8 +94,10 @@ struct Project {
 pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
     let p = project(root, opts)?;
     let mut plan = Plan::default();
+    // Com --rps, o KEDA cria o HPA do web a partir do ScaledObject: os dois juntos brigariam.
+    let web_scaler = if p.rps.is_some() { "keda-web.yaml" } else { "hpa.yaml" };
     let mut resources: Vec<String> =
-        ["deployment-web.yaml", "service.yaml", "hpa.yaml", "pdb.yaml", "networkpolicy.yaml"].map(String::from).into();
+        ["deployment-web.yaml", "service.yaml", web_scaler, "pdb.yaml", "networkpolicy.yaml"].map(String::from).into();
     plan.create(root, &format!("{DIR}/deployment-web.yaml"), web(&p))?;
     if p.keda {
         if !p.jobs {
@@ -105,7 +124,12 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
         }
     }
     plan.create(root, &format!("{DIR}/service.yaml"), service(&p))?;
-    plan.create(root, &format!("{DIR}/hpa.yaml"), hpa(&p))?;
+    match &p.rps {
+        Some((target, prometheus)) => {
+            plan.create(root, &format!("{DIR}/keda-web.yaml"), keda_web(&p, *target, prometheus))?;
+        }
+        None => plan.create(root, &format!("{DIR}/hpa.yaml"), hpa(&p))?,
+    }
     plan.create(root, &format!("{DIR}/pdb.yaml"), pdb(&p))?;
     plan.create(root, &format!("{DIR}/networkpolicy.yaml"), network_policy(&p))?;
     match (opts.host, opts.gateway) {
@@ -170,6 +194,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
     if let Some(gateway) = opts.gateway {
         gateway_ref(gateway)?;
     }
+    let rps = opts.rps.map(check_rps).transpose()?;
     let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default();
     Ok(Project {
         port: crate::deploy::server_port(root),
@@ -181,6 +206,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         workers: workers(opts.workers)?,
         keda: opts.keda,
         external_secrets: opts.external_secrets.is_some(),
+        rps,
         app,
         bin,
         image_name,
@@ -528,9 +554,58 @@ fn queue_depth(queues: &[String]) -> String {
     format!("{QUEUE_DEPTH} AND queue IN ({})", list.join(", "))
 }
 
+/// O alvo entre 1 e [`MAX_RPS`] e o endereço do Prometheus: `http(s)://host[:porta][/caminho]`,
+/// sem usuário nem senha (o endereço fica no repositório) e só com caracteres que dispensam
+/// escape no YAML.
+fn check_rps(rps: Rps<'_>) -> Result<(u32, String)> {
+    if !(1..=MAX_RPS).contains(&rps.target) {
+        bail!("--rps {} fora do intervalo: use de 1 a {MAX_RPS} requisições por segundo por réplica", rps.target);
+    }
+    let url = rps.prometheus.trim_end_matches('/');
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
+    let ok = url.len() <= 200
+        && rest.is_some_and(|rest| {
+            let host = rest.split(['/', ':']).next().unwrap_or_default();
+            !host.is_empty()
+                && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                && rest.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'/'))
+        });
+    if !ok {
+        bail!(
+            "--prometheus `{}` inválido: use o endereço do Prometheus no cluster, como \
+             http://prometheus.monitoring:9090, sem usuário nem senha",
+            rps.prometheus
+        );
+    }
+    Ok((rps.target, url.to_owned()))
+}
+
+/// As requisições por segundo do app, somadas entre as réplicas, pela métrica do `/metrics` e o
+/// `job` que o `ServiceMonitor` gerado põe (o nome do app).
+fn rps_query(app: &str) -> String {
+    format!("sum(rate(http_server_request_duration_seconds_count{{job=\\\"{app}\\\"}}[2m]))")
+}
+
+/// O `ScaledObject` do web (ADR 0236): CPU, como o HPA, e requisições por segundo pelo Prometheus.
+fn keda_web(p: &Project, target: u32, prometheus: &str) -> String {
+    format!(
+        "# Escala o web pela CPU e pelas requisições por segundo (ADR 0236), com o KEDA (keda.sh)\n\
+         # instalado no cluster: uma réplica a cada {target} req/s, de 2 a 10. O KEDA cria o HPA\n\
+         # do web a partir deste ScaledObject. As requisições vêm do Prometheus que raspa o /metrics\n\
+         # pelo ServiceMonitor do `rors g monitoring --prometheus` (job = {app}).\n\
+         apiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-web\nspec:\n  \
+         scaleTargetRef:\n    name: {app}-web\n  minReplicaCount: 2\n  maxReplicaCount: 10\n  pollingInterval: 15\n  \
+         triggers:\n    - type: cpu\n      metricType: Utilization\n      metadata:\n        value: \"70\"\n    \
+         - type: prometheus\n      metadata:\n        serverAddress: {prometheus}\n        \
+         query: \"{query}\"\n        threshold: \"{target}\"\n",
+        app = p.app,
+        query = rps_query(&p.app),
+    )
+}
+
 fn hpa(p: &Project) -> String {
     format!(
-        "# Escala o web pela CPU (a escala por requisições por segundo é planejada).\n\
+        "# Escala o web pela CPU; com --rps, o ScaledObject do KEDA em keda-web.yaml no lugar (ADR 0236).\n\
          apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: {app}-web\nspec:\n  scaleTargetRef:\n    \
          apiVersion: apps/v1\n    kind: Deployment\n    name: {app}-web\n  minReplicas: 2\n  maxReplicas: 10\n  metrics:\n    \
          - type: Resource\n      resource:\n        name: cpu\n        target:\n          type: Utilization\n          \
@@ -727,8 +802,15 @@ mod tests {
         &files.iter().find(|(p, _)| p.ends_with(name)).unwrap_or_else(|| panic!("{name}")).1
     }
 
-    const NONE: Options<'static> =
-        Options { image: None, host: None, keda: false, gateway: None, external_secrets: None, workers: &[] };
+    const NONE: Options<'static> = Options {
+        image: None,
+        host: None,
+        keda: false,
+        gateway: None,
+        external_secrets: None,
+        workers: &[],
+        rps: None,
+    };
 
     #[test]
     fn the_web_deployment_runs_restricted_with_probes_on_the_project_port() {
@@ -1118,6 +1200,57 @@ mod tests {
         let specs = groups();
         let err = kustomize(no_jobs.path(), &Options { workers: &specs, ..NONE }).unwrap_err().to_string();
         assert!(err.contains(".jobs()"), "{err}");
+    }
+
+    const RPS: Options<'static> =
+        Options { rps: Some(Rps { target: 50, prometheus: "http://prometheus.monitoring:9090/" }), ..NONE };
+
+    #[test]
+    fn rps_scales_the_web_with_keda_instead_of_the_hpa() {
+        let dir = project_dir("rors::app()\n");
+        let all = files(dir.path(), &RPS);
+        assert!(all.iter().all(|(name, _)| !name.ends_with("/hpa.yaml")), "o KEDA cria o HPA: dois brigariam");
+        let keda = file(&all, "keda-web.yaml");
+        assert!(keda.contains("kind: ScaledObject\n") && keda.contains("scaleTargetRef:\n    name: minha-loja-web\n"));
+        assert!(keda.contains("minReplicaCount: 2\n  maxReplicaCount: 10\n"), "{keda}");
+        assert!(keda.contains("- type: cpu\n      metricType: Utilization\n      metadata:\n        value: \"70\"\n"));
+        assert!(keda.contains("serverAddress: http://prometheus.monitoring:9090\n"), "sem a barra final: {keda}");
+        assert!(
+            keda.contains(
+                "query: \"sum(rate(http_server_request_duration_seconds_count{job=\\\"minha-loja\\\"}[2m]))\"\n"
+            ),
+            "{keda}"
+        );
+        assert!(keda.contains("threshold: \"50\"\n"), "{keda}");
+        let kustomization = file(&all, "kustomization.yaml");
+        assert!(kustomization.contains("- keda-web.yaml\n") && !kustomization.contains("hpa.yaml"), "{kustomization}");
+        let web = file(&all, "deployment-web.yaml");
+        assert!(!web.contains("replicas:"), "quem decide as réplicas é o KEDA");
+
+        let plain = project_dir("rors::app()\n");
+        let all = files(plain.path(), &NONE);
+        assert!(file(&all, "hpa.yaml").contains("kind: HorizontalPodAutoscaler\n"));
+        assert!(all.iter().all(|(name, _)| !name.ends_with("keda-web.yaml")));
+    }
+
+    #[test]
+    fn bad_rps_input_is_refused_before_any_file() {
+        let dir = project_dir("rors::app()\n");
+        for (target, prometheus, expected) in [
+            (0, "http://prometheus:9090", "fora do intervalo"),
+            (100_001, "http://prometheus:9090", "fora do intervalo"),
+            (10, "prometheus:9090", "inválido"),
+            (10, "ftp://prometheus", "inválido"),
+            (10, "http://user:senha@prometheus:9090", "inválido"),
+            (10, "http://prometheus:9090\"\n  x: y", "inválido"),
+            (10, "http://", "inválido"),
+            (10, "http://:9090", "inválido"),
+        ] {
+            let opts = Options { rps: Some(Rps { target, prometheus }), ..NONE };
+            let err = kustomize(dir.path(), &opts).unwrap_err().to_string();
+            assert!(err.contains(expected), "{prometheus}: {err}");
+        }
+        assert!(!dir.path().join("deploy").exists(), "nada é gravado");
     }
 
     #[test]

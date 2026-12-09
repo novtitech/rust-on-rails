@@ -540,6 +540,12 @@ enum DeployCmd {
         /// Um Deployment de worker por grupo de filas, como `critico=critical` (repita para mais grupos)
         #[arg(long = "worker", value_name = "NOME=FILAS")]
         workers: Vec<String>,
+        /// Escala o web também por requisições por segundo, com o KEDA: o alvo por réplica
+        #[arg(long, value_name = "REQ_POR_S", requires = "prometheus")]
+        rps: Option<u32>,
+        /// Endereço do Prometheus que raspa o /metrics do app, para o --rps (ex.: http://prometheus.monitoring:9090)
+        #[arg(long, value_name = "URL", requires = "rps")]
+        prometheus: Option<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1046,7 +1052,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json, impact } => verify::run(&project_root()?, json, impact.as_deref()),
-        Cmd::Deploy(DeployCmd::K8s { eject, image, host, keda, gateway, external_secrets, workers, dry_run, json }) => {
+        Cmd::Deploy(DeployCmd::K8s {
+            eject,
+            image,
+            host,
+            keda,
+            gateway,
+            external_secrets,
+            workers,
+            rps,
+            prometheus,
+            dry_run,
+            json,
+        }) => {
             if eject.is_none() {
                 anyhow::bail!(
                     "aplicar no cluster direto é planejado: use `rors deploy k8s --eject kustomize` e o `kubectl apply -k`"
@@ -1060,6 +1078,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 gateway: gateway.as_deref(),
                 external_secrets: external_secrets.as_deref(),
                 workers: &workers,
+                rps: rps.zip(prometheus.as_deref()).map(|(target, prometheus)| k8s::Rps { target, prometheus }),
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
