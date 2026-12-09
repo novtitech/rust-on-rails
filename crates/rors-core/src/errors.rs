@@ -323,12 +323,16 @@ catalog! {
         "Confira o path com `rors routes`.";
     "RORS-WEB-409", "docs/08-sistema-web.md", "Conflito com o estado atual (`409`).",
         "Recarregue o recurso e tente de novo.";
+    "RORS-WEB-412", "docs/08-sistema-web.md", "O `If-Match` não traz o `ETag` da versão atual do recurso (`412`).",
+        "Alguém alterou o recurso depois da sua leitura: faça o `GET` de novo, use o `ETag` novo no `If-Match` e refaça a alteração sobre a versão atual.";
     "RORS-WEB-413", "docs/08-sistema-web.md", "Corpo da requisição maior que o limite da action (`413`).",
         "Envie um corpo menor. O limite padrão dos extratores é 2 MiB; a action pode declarar outro com `#[action(.., body_limit = \"10MB\")]` (até 1 GiB).";
     "RORS-WEB-415", "docs/08-sistema-web.md", "Tipo de conteúdo não suportado (`415`).",
         "Envie `Content-Type: application/json` para corpos JSON.";
     "RORS-WEB-422", "docs/08-sistema-web.md", "Corpo bem formado, mas com campos inválidos ou desconhecidos (`422`).",
         "Envie só os campos aceitos, com os tipos esperados.";
+    "RORS-WEB-428", "docs/08-sistema-web.md", "A action exige `If-Match` e a requisição não o trouxe (`428`).",
+        "Faça o `GET` do recurso, copie o cabeçalho `ETag` da resposta e envie-o em `If-Match` na alteração.";
     "RORS-WEB-500", "docs/08-sistema-web.md", "Erro interno (`500`); o detalhe só aparece no log em produção.",
         "Procure o `request_id` da resposta no log do servidor.";
     "RORS-WEB-503", "docs/08-sistema-web.md", "Serviço indisponível ou tempo esgotado (`503`).",

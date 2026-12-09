@@ -1,16 +1,145 @@
-//! `ETag` automático e `304 Not Modified` com `If-None-Match` (ADR 0163).
+//! `ETag` automático e `304 Not Modified` com `If-None-Match` (ADR 0163); `If-Match` com `412`
+//! e `428` para a concorrência otimista (ADR 0166).
 //!
 //! Só em `GET` com resposta `200` e corpo de tamanho conhecido até [`MAX_BODY`]: o corpo já está
 //! em memória, e o hash não lê nada além dele. Respostas com `ETag` próprio ou
 //! `Cache-Control: no-store` passam intactas.
 
 use axum::body::{Body, HttpBody as _};
-use axum::extract::Request;
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
+
+/// Etiqueta forte de uma representação: a mesma que o `ETag` automático põe na resposta `200`
+/// de `GET` com o mesmo corpo (ADR 0163, ADR 0166).
+///
+/// ```ignore
+/// let current = ETag::of_json(&category)?;
+/// if_match.check(&current)?;                 // 412 se o cliente editou outra versão
+/// category.update(form, &db).await?;
+/// Ok((ETag::of_json(&category)?, Json(category)))
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ETag(HeaderValue);
+
+impl ETag {
+    /// A etiqueta de um corpo: o SHA-256 truncado em 16 bytes, em hexadecimal e entre aspas.
+    pub fn of_bytes(body: &[u8]) -> Self {
+        Self(etag_of(body))
+    }
+
+    /// A etiqueta do JSON de `value`, como o `Json(value)` da action o serializa.
+    ///
+    /// # Errors
+    ///
+    /// `500` se `value` não virar JSON (um mapa com chaves que não são texto, por exemplo).
+    pub fn of_json<T: Serialize + ?Sized>(value: &T) -> Result<Self, AppError> {
+        serde_json::to_vec(value)
+            .map(|body| Self::of_bytes(&body))
+            .map_err(|e| AppError::internal(format!("representação sem JSON para o ETag: {e}")))
+    }
+
+    /// O valor do cabeçalho, com as aspas (`"9f86d081884c7d65…"`).
+    pub fn as_str(&self) -> &str {
+        self.0.to_str().unwrap_or_default()
+    }
+}
+
+impl std::fmt::Display for ETag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// `(ETag::of_json(&x)?, Json(x))`: a resposta leva o `ETag` da nova versão.
+impl IntoResponseParts for ETag {
+    type Error = std::convert::Infallible;
+
+    fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
+        res.headers_mut().insert(header::ETAG, self.0);
+        Ok(res)
+    }
+}
+
+/// O `If-Match` da requisição, para a concorrência otimista (RFC 9110 §13.1.1, ADR 0166).
+///
+/// O cliente manda o `ETag` da versão que leu; a action confere contra a versão atual antes
+/// de alterar. Nenhuma alteração de outra pessoa é sobrescrita sem aviso.
+#[derive(Debug, Clone, Default)]
+pub struct IfMatch(Option<String>);
+
+/// Maior `If-Match` aceito; uma lista maior é `400`.
+const MAX_IF_MATCH: usize = 4096;
+
+impl IfMatch {
+    /// Se a requisição trouxe `If-Match`.
+    pub fn is_present(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Sem `If-Match`, passa; com ele, `current` precisa estar na lista (ou a lista ser `*`).
+    ///
+    /// # Errors
+    ///
+    /// `412` com `RORS-WEB-412` se a versão do cliente não é a atual.
+    pub fn check(&self, current: &ETag) -> Result<(), AppError> {
+        match &self.0 {
+            None => Ok(()),
+            Some(list) if strong_match(list, current.as_str()) => Ok(()),
+            Some(_) => Err(stale()),
+        }
+    }
+
+    /// Como [`IfMatch::check`], mas exige o cabeçalho: sem ele, a alteração é recusada.
+    ///
+    /// # Errors
+    ///
+    /// `428` com `RORS-WEB-428` sem `If-Match`; `412` com `RORS-WEB-412` se a versão não é a atual.
+    pub fn require(&self, current: &ETag) -> Result<(), AppError> {
+        if self.0.is_none() {
+            return Err(AppError::new(
+                StatusCode::PRECONDITION_REQUIRED,
+                "RORS-WEB-428",
+                "Envie em `If-Match` o `ETag` da versão que você leu (o `GET` do recurso devolve o `ETag`).",
+            ));
+        }
+        self.check(current)
+    }
+}
+
+fn stale() -> AppError {
+    AppError::new(
+        StatusCode::PRECONDITION_FAILED,
+        "RORS-WEB-412",
+        "O recurso mudou desde que você o leu: busque a versão atual (o `ETag` novo) e refaça a alteração sobre ela.",
+    )
+}
+
+/// Comparação forte (RFC 9110 §8.8.3.2): `*`, ou uma etiqueta forte igual; `W/…` nunca casa.
+fn strong_match(list: &str, current: &str) -> bool {
+    list.split(',')
+        .map(str::trim)
+        .any(|candidate| candidate == "*" || (!candidate.starts_with("W/") && candidate == current))
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for IfMatch {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let Some(value) = parts.headers.get(header::IF_MATCH) else { return Ok(Self(None)) };
+        match value.to_str() {
+            Ok(text) if text.len() <= MAX_IF_MATCH && !text.trim().is_empty() => Ok(Self(Some(text.to_owned()))),
+            _ => Err(AppError::bad_request(format!(
+                "`If-Match` precisa ser `*` ou uma lista de `ETag`s em texto, até {MAX_IF_MATCH} bytes."
+            ))),
+        }
+    }
+}
 
 /// Maior corpo que recebe `ETag`; acima disso, a resposta passa sem ele.
 pub(crate) const MAX_BODY: u64 = 1024 * 1024;
@@ -115,6 +244,33 @@ mod tests {
 
     fn value(s: &str) -> HeaderValue {
         HeaderValue::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn if_match_uses_the_strong_comparison_and_require_demands_the_header() {
+        let current = ETag::of_bytes(b"v2");
+        let header = |s: &str| IfMatch(Some(s.to_owned()));
+        assert!(IfMatch(None).check(&current).is_ok(), "sem If-Match, passa");
+        assert!(header(current.as_str()).check(&current).is_ok());
+        assert!(header(&format!("\"x\", {current}")).check(&current).is_ok(), "lista");
+        assert!(header("*").check(&current).is_ok());
+        let weak = header(&format!("W/{current}")).check(&current).unwrap_err();
+        assert_eq!((weak.status(), weak.code()), (StatusCode::PRECONDITION_FAILED, "RORS-WEB-412"), "W/ nunca casa");
+        let stale = header(ETag::of_bytes(b"v1").as_str()).check(&current).unwrap_err();
+        assert_eq!(stale.code(), "RORS-WEB-412");
+        let missing = IfMatch(None).require(&current).unwrap_err();
+        assert_eq!((missing.status(), missing.code()), (StatusCode::PRECONDITION_REQUIRED, "RORS-WEB-428"));
+        assert!(header(current.as_str()).require(&current).is_ok());
+    }
+
+    #[test]
+    fn of_json_matches_the_etag_of_the_serialized_body() {
+        let value = serde_json::json!({ "id": 1, "name": "Calçados" });
+        let body = serde_json::to_vec(&value).unwrap();
+        assert_eq!(ETag::of_json(&value).unwrap(), ETag::of_bytes(&body));
+        assert_eq!(ETag::of_bytes(&body).0, etag_of(&body), "a mesma do ETag automático");
+        let bad: std::collections::HashMap<(u8, u8), u8> = [((1, 2), 3)].into();
+        assert_eq!(ETag::of_json(&bad).unwrap_err().status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[test]

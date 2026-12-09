@@ -198,3 +198,42 @@ async fn subcategories_navigate_load_and_filter_by_the_parent() {
     let shown: Value = app.get(&format!("/categories/{camisetas}")).await.json();
     assert_eq!(shown["parent_id"], Value::Null);
 }
+
+/// Concorrência otimista (ADR 0166): o `ETag` do `GET` vai no `If-Match` do `PUT`; uma versão
+/// velha recebe `412` e nada muda.
+#[tokio::test]
+async fn if_match_with_a_stale_etag_is_refused_with_412() {
+    use rors::axum::body::Body;
+    use rors::axum::http::Request;
+
+    let app = app().await;
+    let created: Value = app.post_json("/categories", &json!({ "name": "Meias" })).await.json();
+    let id = created["id"].as_i64().expect("id");
+    let read = app.get(&format!("/categories/{id}")).await.assert_status(StatusCode::OK);
+    let etag = read.header("etag").expect("ETag automático no GET").to_owned();
+
+    let put = |if_match: &str, name: &str| {
+        Request::put(format!("/categories/{id}"))
+            .header("content-type", "application/json")
+            .header("if-match", if_match)
+            .body(Body::from(json!({ "name": name }).to_string()))
+            .expect("requisição")
+    };
+    // A versão que o cliente leu: altera, e a resposta traz o `ETag` novo.
+    let updated = app.request(put(&etag, "Meias Finas")).await.assert_status(StatusCode::OK);
+    let new_etag = updated.header("etag").expect("ETag da nova versão").to_owned();
+    assert_ne!(new_etag, etag);
+    assert_eq!(app.get(&format!("/categories/{id}")).await.header("etag"), Some(new_etag.as_str()));
+
+    // Outro cliente, ainda com a versão velha: 412, e o nome não muda.
+    let stale = app.request(put(&etag, "Meias Grossas")).await.assert_status(StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.problem_code().as_deref(), Some("RORS-WEB-412"));
+    let now: Value = app.get(&format!("/categories/{id}")).await.json();
+    assert_eq!(now["name"], "Meias Finas");
+
+    // Comparação forte: `W/` não casa; `*` casa com qualquer versão existente.
+    app.request(put(&format!("W/{new_etag}"), "X")).await.assert_status(StatusCode::PRECONDITION_FAILED);
+    app.request(put("*", "Meias Coloridas")).await.assert_status(StatusCode::OK);
+    // Sem `If-Match`, a action continua aceitando (o `check` só confere o que vier).
+    app.put_json(&format!("/categories/{id}"), &json!({ "name": "Meias" })).await.assert_status(StatusCode::OK);
+}

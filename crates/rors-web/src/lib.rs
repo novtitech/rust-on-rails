@@ -37,6 +37,7 @@ pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
 pub use bridge::Page;
 pub use contracts::TypeScriptFile;
 pub use error::{AppError, FieldErrors, Problem, Result, Validation};
+pub use etag::{ETag, IfMatch};
 pub use extract::{BearerToken, Body, Json, MAX_BEARER_TOKEN_BYTES, Path, Query, RequestId};
 pub use security::CspNonce;
 pub use seeds::SeedError;

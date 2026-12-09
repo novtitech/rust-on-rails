@@ -131,16 +131,20 @@ pub async fn create_category(ctx: Ctx, Json(form): Json<CategoryForm>) -> Result
     Ok((StatusCode::CREATED, Json(category)))
 }
 
+/// Concorrência otimista (ADR 0166): com `If-Match`, só altera a versão que o cliente leu, e a
+/// resposta leva o `ETag` da nova versão.
 #[action(PUT "/categories/{id}", name = "categories.update")]
 pub async fn update_category(
     ctx: Ctx,
     Path(id): Path<CategoryId>,
+    if_match: IfMatch,
     Json(form): Json<CategoryForm>,
-) -> Result<Json<Category>> {
+) -> Result<(ETag, Json<Category>)> {
     let db = ctx.db();
     let mut category = Category::find(id, &db).await?;
+    if_match.check(&ETag::of_json(&category)?)?;
     category.update(form, &db).await?;
-    Ok(Json(category))
+    Ok((ETag::of_json(&category)?, Json(category)))
 }
 
 #[action(DELETE "/categories/{id}", name = "categories.delete")]
