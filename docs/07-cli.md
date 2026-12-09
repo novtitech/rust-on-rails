@@ -45,7 +45,7 @@ rors
 │   ├── rbac                           papéis, permissões e enum Permission
 │   ├── data_migration <Nome>          backfill em lotes, retomável
 │   ├── decision   "<título>"          ADR em docs/decisions/ com o número seguinte (ADR 0214)
-│   ├── monitoring [--grafana --prometheus]  dashboards, alertas, ServiceMonitor
+│   ├── monitoring [--grafana --prometheus]  dashboards, alertas, ServiceMonitor (hoje: --prometheus, ADR 0217)
 │   ├── otel-collector                 configuração do Collector
 │   ├── ci         github|gitlab|azure-devops
 │   └── sdk        --lang <linguagem>  cliente a partir do OpenAPI
@@ -991,6 +991,24 @@ $ rors generate compose
   ✔ Próximo passo: docker compose -f deploy/docker-compose.yml up -d (veja o topo do arquivo)
 $ docker compose -f deploy/docker-compose.yml config
 error while interpolating services.postgres.environment.POSTGRES_USER: required variable PGUSER is missing a value: defina PGUSER no shell
+```
+
+### `rors generate monitoring --prometheus`
+
+Cria as regras do Prometheus e os objetos do Prometheus Operator sobre as métricas do `/metrics` ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)). Um arquivo que já existe impede a gravação de todos. `--dry-run` e `--json` funcionam como nos demais geradores.
+- **`deploy/monitoring/prometheus/rules.yml`:** regras de gravação (taxa, fração de `5xx` e p50, p95 e p99 por rota modelo) e os alertas `RorsTargetDown`, `RorsHighErrorRate`, `RorsHighLatency`, `RorsJobsFailing`, `RorsJobsQueueStuck`, `RorsDbPoolSaturated` e `RorsMetricsCollectorFailing`, com limites de partida.
+- **`deploy/monitoring/kubernetes/service-monitor.yaml`:** coleta o `/metrics` da porta `http` do Service `app.kubernetes.io/name: <app>`, com o token lido do Secret `<app>-metrics`, nunca escrito no arquivo.
+- **`deploy/monitoring/kubernetes/prometheus-rule.yaml`:** as mesmas regras, para o Prometheus Operator.
+
+Sem `--prometheus`, o comando pede a escolha; os dashboards do Grafana (`--grafana`) são planejados.
+
+```text
+$ rors generate monitoring --prometheus
+  create  deploy/monitoring/prometheus/rules.yml
+  create  deploy/monitoring/kubernetes/service-monitor.yaml
+  create  deploy/monitoring/kubernetes/prometheus-rule.yaml
+
+  ✔ Próximo passo: promtool check rules deploy/monitoring/prometheus/rules.yml e ajuste os limites dos alertas
 ```
 
 ### `rors generate systemd`

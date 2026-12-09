@@ -210,6 +210,8 @@ prometheus = { enabled = true, path = "/metrics" }
   - **regras de gravação** (taxas e percentis pré-calculados);
   - **regras de alerta** derivadas dos SLOs (§10.8).
 
+> **Estado ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)):** `rors g monitoring --prometheus` cria `deploy/monitoring/prometheus/rules.yml` e, para o Prometheus Operator, `deploy/monitoring/kubernetes/service-monitor.yaml` (o token do `/metrics` vem do Secret `<app>-metrics`) e `prometheus-rule.yaml`, com as mesmas regras. As regras de gravação calculam a taxa, a fração de `5xx` e a latência p50, p95 e p99 por rota modelo. Os alertas cobrem o alvo fora do ar, mais de 5% de `5xx`, p99 acima de 1 s, falhas de jobs, fila parada, pool do banco acima de 90% e o `/metrics` sem conseguir ler as filas. Todos usam só métricas que o `/metrics` publica, e os limites são um ponto de partida. Os alertas dos SLOs (§10.8) e os dashboards do Grafana (§10.7) são planejados.
+
 ## 10.7 Grafana
 
 `rors g monitoring --grafana` gera dashboards **como código** (JSON provisionável) específicos da aplicação, porque conhecem as fatias, as actions e as filas:
