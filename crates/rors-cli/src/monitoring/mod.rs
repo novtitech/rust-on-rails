@@ -124,6 +124,13 @@ fn rules_header(app: &str) -> String {
     )
 }
 
+/// Os SLOs de `config/slo.toml` para a análise do canary (ADR 0237): o nome e o limite da fração
+/// de erros em 5 minutos, o mesmo do alerta de burn rate rápido (ou 1, se o SLO não tem esse
+/// alerta). Sem o arquivo, ou com um SLO inválido, o erro do `rors g monitoring --slo`.
+pub(crate) fn canary_limits(root: &Path) -> Result<Vec<(String, String)>> {
+    Ok(slo::load(root)?.iter().map(|s| (s.name().to_owned(), s.canary_limit())).collect())
+}
+
 /// Os grupos de regras, com o `job` da aplicação no alvo (o `ServiceMonitor` gerado usa o nome
 /// do serviço, `{app}`).
 fn groups(app: &str) -> String {

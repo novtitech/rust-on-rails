@@ -44,6 +44,9 @@ pub(crate) struct Options<'a> {
     /// Escala do web por requisições por segundo, com o KEDA (ADR 0236): o alvo por réplica e o
     /// endereço do Prometheus que tem as métricas do app.
     pub(crate) rps: Option<Rps<'a>>,
+    /// Canary do web com o Argo Rollouts e a análise pelos SLOs (ADR 0237): o endereço do
+    /// Prometheus que tem as regras do `rors g monitoring --slo`.
+    pub(crate) rollouts: Option<&'a str>,
 }
 
 /// A escala do web por requisições por segundo (ADR 0236).
@@ -83,6 +86,15 @@ struct Project {
     external_secrets: bool,
     /// O alvo por réplica e o Prometheus da escala por RPS (ADR 0236).
     rps: Option<(u32, String)>,
+    /// O Prometheus e os SLOs (nome e limite) da análise do canary (ADR 0237).
+    rollouts: Option<(String, Vec<(String, String)>)>,
+}
+
+impl Project {
+    /// O `apiVersion` e o `kind` do web: `Rollout` com o Argo Rollouts, senão `Deployment`.
+    fn web_kind(&self) -> (&'static str, &'static str) {
+        if self.rollouts.is_some() { ("argoproj.io/v1alpha1", "Rollout") } else { ("apps/v1", "Deployment") }
+    }
 }
 
 /// `rors deploy k8s --eject kustomize`.
@@ -150,10 +162,15 @@ pub(crate) fn kustomize(root: &Path, opts: &Options<'_>) -> Result<Plan> {
         plan.create(root, &format!("{DIR}/secrets/externalsecret.yaml"), external_secrets(&p, store))?;
         plan.create(root, &format!("{DIR}/secrets/kustomization.yaml"), SECRETS_KUSTOMIZATION.to_owned())?;
     }
+    if let Some((prometheus, limits)) = &p.rollouts {
+        resources.push("analysis.yaml".into());
+        plan.create(root, &format!("{DIR}/analysis.yaml"), analysis(&p, prometheus, limits))?;
+        plan.create(root, &format!("{DIR}/rollout-transform.yaml"), ROLLOUT_TRANSFORM.to_owned())?;
+    }
     let resources: Vec<&str> = resources.iter().map(String::as_str).collect();
-    plan.create(root, &format!("{DIR}/kustomization.yaml"), kustomization(&p, &resources))?;
+    plan.create(root, &format!("{DIR}/kustomization.yaml"), kustomization(&p, &resources, p.rollouts.is_some()))?;
     plan.create(root, &format!("{DIR}/migrate/job.yaml"), migrate_job(&p))?;
-    plan.create(root, &format!("{DIR}/migrate/kustomization.yaml"), kustomization(&p, &["job.yaml"]))?;
+    plan.create(root, &format!("{DIR}/migrate/kustomization.yaml"), kustomization(&p, &["job.yaml"], false))?;
     Ok(plan)
 }
 
@@ -195,6 +212,18 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         gateway_ref(gateway)?;
     }
     let rps = opts.rps.map(check_rps).transpose()?;
+    let rollouts = match opts.rollouts {
+        Some(prometheus) => {
+            let limits = crate::monitoring::canary_limits(root).context(
+                "--rollouts analisa o canary pelos SLOs de config/slo.toml, com as regras do `rors g monitoring --slo`",
+            )?;
+            if limits.is_empty() {
+                bail!("--rollouts analisa o canary pelos SLOs, e config/slo.toml não declara nenhum");
+            }
+            Some((check_prometheus(prometheus)?, limits))
+        }
+        None => None,
+    };
     let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default();
     Ok(Project {
         port: crate::deploy::server_port(root),
@@ -207,6 +236,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         keda: opts.keda,
         external_secrets: opts.external_secrets.is_some(),
         rps,
+        rollouts,
         app,
         bin,
         image_name,
@@ -428,13 +458,23 @@ fn web(p: &Project) -> String {
          # Atrás do Ingress, o IP do cliente vem no X-Forwarded-For: liste a rede do controlador em\n\
          # security.rate_limit.trusted_proxies para o limite de requisições usá-lo.\n\
          # Sem `replicas`: quem decide é o HPA (hpa.yaml), e o `kubectl apply` não desfaz a escala.\n\
-         apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {app}-web\n  labels:\n{labels4}spec:\n  \
+         {rollout_note}apiVersion: {api}\nkind: {kind}\nmetadata:\n  name: {app}-web\n  labels:\n{labels4}spec:\n  \
          selector:\n    matchLabels:\n{labels6}  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
          terminationGracePeriodSeconds: 30\n{security}      topologySpreadConstraints:\n        - maxSkew: 1\n          \
          topologyKey: kubernetes.io/hostname\n          whenUnsatisfiable: ScheduleAnyway\n          labelSelector:\n            \
-         matchLabels:\n{labels14}{container}",
+         matchLabels:\n{labels14}{container}{strategy}",
         bin = p.bin,
         app = p.app,
+        api = p.web_kind().0,
+        kind = p.web_kind().1,
+        rollout_note = if p.rollouts.is_some() {
+            "# Com --rollouts (ADR 0237), um Rollout do Argo Rollouts: a versão nova recebe 20% e depois\n\
+             # 50% das réplicas, com a análise dos SLOs (analysis.yaml) rodando ao fundo; um SLO estourado\n\
+             # aborta e volta tudo para a versão estável.\n"
+        } else {
+            ""
+        },
+        strategy = if p.rollouts.is_some() { canary(p) } else { String::new() },
         labels4 = labels(p, "web", 4),
         labels6 = labels(p, "web", 6),
         labels8 = labels(p, "web", 8),
@@ -561,7 +601,13 @@ fn check_rps(rps: Rps<'_>) -> Result<(u32, String)> {
     if !(1..=MAX_RPS).contains(&rps.target) {
         bail!("--rps {} fora do intervalo: use de 1 a {MAX_RPS} requisições por segundo por réplica", rps.target);
     }
-    let url = rps.prometheus.trim_end_matches('/');
+    Ok((rps.target, check_prometheus(rps.prometheus)?))
+}
+
+/// O endereço do Prometheus: `http(s)://host[:porta][/caminho]`, sem usuário nem senha e só com
+/// caracteres que dispensam escape no YAML; a barra final sai.
+fn check_prometheus(prometheus: &str) -> Result<String> {
+    let url = prometheus.trim_end_matches('/');
     let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
     let ok = url.len() <= 200
         && rest.is_some_and(|rest| {
@@ -574,10 +620,10 @@ fn check_rps(rps: Rps<'_>) -> Result<(u32, String)> {
         bail!(
             "--prometheus `{}` inválido: use o endereço do Prometheus no cluster, como \
              http://prometheus.monitoring:9090, sem usuário nem senha",
-            rps.prometheus
+            prometheus
         );
     }
-    Ok((rps.target, url.to_owned()))
+    Ok(url.to_owned())
 }
 
 /// As requisições por segundo do app, somadas entre as réplicas, pela métrica do `/metrics` e o
@@ -594,23 +640,72 @@ fn keda_web(p: &Project, target: u32, prometheus: &str) -> String {
          # do web a partir deste ScaledObject. As requisições vêm do Prometheus que raspa o /metrics\n\
          # pelo ServiceMonitor do `rors g monitoring --prometheus` (job = {app}).\n\
          apiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-web\nspec:\n  \
-         scaleTargetRef:\n    name: {app}-web\n  minReplicaCount: 2\n  maxReplicaCount: 10\n  pollingInterval: 15\n  \
-         triggers:\n    - type: cpu\n      metricType: Utilization\n      metadata:\n        value: \"70\"\n    \
+         scaleTargetRef:\n    apiVersion: {api}\n    kind: {kind}\n    name: {app}-web\n  minReplicaCount: 2\n  \
+         maxReplicaCount: 10\n  pollingInterval: 15\n  triggers:\n    - type: cpu\n      metricType: Utilization\n      metadata:\n        value: \"70\"\n    \
          - type: prometheus\n      metadata:\n        serverAddress: {prometheus}\n        \
          query: \"{query}\"\n        threshold: \"{target}\"\n",
         app = p.app,
         query = rps_query(&p.app),
+        api = p.web_kind().0,
+        kind = p.web_kind().1,
     )
 }
+
+/// A estratégia do `Rollout` (ADR 0237): 20%, pausa, 50%, pausa e 100%, com a análise dos SLOs
+/// ao fundo desde o primeiro passo.
+fn canary(p: &Project) -> String {
+    format!(
+        "  strategy:\n    canary:\n      analysis:\n        templates:\n          - templateName: {app}-slo\n        \
+         startingStep: 1\n      steps:\n        - setWeight: 20\n        - pause: {{duration: 5m}}\n        \
+         - setWeight: 50\n        - pause: {{duration: 5m}}\n",
+        app = p.app,
+    )
+}
+
+/// O `AnalysisTemplate` do canary (ADR 0237): uma métrica por SLO de `config/slo.toml`, pela
+/// regra `slo:sli_error:ratio_rate5m` do `rors g monitoring --slo`, com o limite do alerta de
+/// burn rate rápido. Sem tráfego (`NaN`), passa; sem a série (as regras não estão no
+/// Prometheus), a medição dá erro e, depois de 4 seguidas, o canary é abortado.
+fn analysis(p: &Project, prometheus: &str, limits: &[(String, String)]) -> String {
+    let metrics: String = limits
+        .iter()
+        .map(|(name, limit)| {
+            format!(
+                "    - name: slo-{name}\n      interval: 1m\n      failureLimit: 1\n      \
+                 successCondition: \"isNaN(result[0]) || result[0] <= {limit}\"\n      provider:\n        \
+                 prometheus:\n          address: {prometheus}\n          \
+                 query: \"slo:sli_error:ratio_rate5m{{job=\\\"{app}\\\",slo=\\\"{name}\\\"}}\"\n",
+                app = p.app,
+            )
+        })
+        .collect();
+    format!(
+        "# A análise do canary do web (ADR 0237), com o Argo Rollouts (argoproj.github.io/rollouts)\n\
+         # instalado no cluster. Uma métrica por SLO de config/slo.toml: a fração de erros em 5 minutos\n\
+         # (slo:sli_error:ratio_rate5m, das regras do `rors g monitoring --slo`, que precisam estar no\n\
+         # Prometheus) acima do limite do alerta de burn rate rápido aborta o Rollout. A fração soma a\n\
+         # versão estável e a nova: a análise vê o efeito do canary no app inteiro.\n\
+         apiVersion: argoproj.io/v1alpha1\nkind: AnalysisTemplate\nmetadata:\n  name: {app}-slo\nspec:\n  \
+         metrics:\n{metrics}",
+        app = p.app,
+    )
+}
+
+/// O kustomize só troca a imagem nos tipos que conhece: esta configuração ensina o `Rollout`.
+const ROLLOUT_TRANSFORM: &str = "# O kustomize só troca a imagem (images:) nos tipos que conhece; o Rollout entra aqui (ADR 0237).\n\
+                                 images:\n  - path: spec/template/spec/containers[]/image\n    kind: Rollout\n  \
+                                 - path: spec/template/spec/initContainers[]/image\n    kind: Rollout\n";
 
 fn hpa(p: &Project) -> String {
     format!(
         "# Escala o web pela CPU; com --rps, o ScaledObject do KEDA em keda-web.yaml no lugar (ADR 0236).\n\
          apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: {app}-web\nspec:\n  scaleTargetRef:\n    \
-         apiVersion: apps/v1\n    kind: Deployment\n    name: {app}-web\n  minReplicas: 2\n  maxReplicas: 10\n  metrics:\n    \
+         apiVersion: {api}\n    kind: {kind}\n    name: {app}-web\n  minReplicas: 2\n  maxReplicas: 10\n  metrics:\n    \
          - type: Resource\n      resource:\n        name: cpu\n        target:\n          type: Utilization\n          \
          averageUtilization: 70\n",
         app = p.app,
+        api = p.web_kind().0,
+        kind = p.web_kind().1,
     )
 }
 
@@ -747,7 +842,8 @@ fn http_route(p: &Project, host: &str, gateway: &GatewayRef) -> String {
     )
 }
 
-fn kustomization(p: &Project, resources: &[&str]) -> String {
+/// `rollout` liga a configuração que ensina o `Rollout` ao kustomize (só onde ele está).
+fn kustomization(p: &Project, resources: &[&str], rollout: bool) -> String {
     let list: String = resources.iter().map(|r| format!("  - {r}\n")).collect();
     let (hint, pin) = match &p.image_pin {
         Pin::Tag(tag) => (":<tag>", format!("newTag: \"{tag}\"")),
@@ -770,8 +866,9 @@ fn kustomization(p: &Project, resources: &[&str]) -> String {
     format!(
         "# Gerado por `rors deploy k8s --eject kustomize` (ADR 0224). Troque a imagem com\n\
          #   kustomize edit set image {app}={name}{hint}\n\
-         {secrets}apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n{list}images:\n  - name: {app}\n    \
-         newName: {name}\n    {pin}\n",
+         {secrets}apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n{list}{configurations}images:\n  \
+         - name: {app}\n    newName: {name}\n    {pin}\n",
+        configurations = if rollout { "configurations:\n  - rollout-transform.yaml\n" } else { "" },
         app = p.app,
         name = p.image_name,
     )
@@ -810,6 +907,7 @@ mod tests {
         external_secrets: None,
         workers: &[],
         rps: None,
+        rollouts: None,
     };
 
     #[test]
@@ -1211,7 +1309,12 @@ mod tests {
         let all = files(dir.path(), &RPS);
         assert!(all.iter().all(|(name, _)| !name.ends_with("/hpa.yaml")), "o KEDA cria o HPA: dois brigariam");
         let keda = file(&all, "keda-web.yaml");
-        assert!(keda.contains("kind: ScaledObject\n") && keda.contains("scaleTargetRef:\n    name: minha-loja-web\n"));
+        assert!(
+            keda.contains("kind: ScaledObject\n")
+                && keda.contains(
+                    "scaleTargetRef:\n    apiVersion: apps/v1\n    kind: Deployment\n    name: minha-loja-web\n"
+                )
+        );
         assert!(keda.contains("minReplicaCount: 2\n  maxReplicaCount: 10\n"), "{keda}");
         assert!(keda.contains("- type: cpu\n      metricType: Utilization\n      metadata:\n        value: \"70\"\n"));
         assert!(keda.contains("serverAddress: http://prometheus.monitoring:9090\n"), "sem a barra final: {keda}");
@@ -1251,6 +1354,81 @@ mod tests {
             assert!(err.contains(expected), "{prometheus}: {err}");
         }
         assert!(!dir.path().join("deploy").exists(), "nada é gravado");
+    }
+
+    const ROLLOUTS: Options<'static> = Options { rollouts: Some("http://prometheus.monitoring:9090"), ..NONE };
+
+    fn slo_project() -> tempfile::TempDir {
+        let dir = project_dir("rors::app()\n");
+        std::fs::write(
+            dir.path().join("config/slo.toml"),
+            "[[slo]]\nname = \"api-disponibilidade\"\nobjective = 99.9\nwindow = \"30d\"\n\n\
+             [[slo]]\nname = \"catalogo-latencia\"\nmatch = { routes = [\"/products\"] }\nlatency = { threshold = \"250ms\", objective = 99.0 }\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn rollouts_run_the_web_as_a_canary_analysed_by_the_slos() {
+        let dir = slo_project();
+        let all = files(dir.path(), &ROLLOUTS);
+        let web = file(&all, "deployment-web.yaml");
+        assert!(web.contains("apiVersion: argoproj.io/v1alpha1\nkind: Rollout\n"), "{web}");
+        assert!(web.ends_with(
+            "  strategy:\n    canary:\n      analysis:\n        templates:\n          - templateName: minha-loja-slo\n        \
+             startingStep: 1\n      steps:\n        - setWeight: 20\n        - pause: {duration: 5m}\n        \
+             - setWeight: 50\n        - pause: {duration: 5m}\n"
+        ), "{web}");
+        let hpa = file(&all, "hpa.yaml");
+        assert!(
+            hpa.contains("apiVersion: argoproj.io/v1alpha1\n    kind: Rollout\n    name: minha-loja-web\n"),
+            "{hpa}"
+        );
+
+        let analysis = file(&all, "analysis.yaml");
+        assert!(analysis.contains("kind: AnalysisTemplate\nmetadata:\n  name: minha-loja-slo\n"), "{analysis}");
+        assert!(analysis.contains("- name: slo-api-disponibilidade\n"), "{analysis}");
+        assert!(analysis.contains("successCondition: \"isNaN(result[0]) || result[0] <= 0.0144\"\n"), "{analysis}");
+        assert!(analysis.contains("successCondition: \"isNaN(result[0]) || result[0] <= 0.144\"\n"), "{analysis}");
+        assert!(analysis.contains("address: http://prometheus.monitoring:9090\n"), "{analysis}");
+        assert!(
+            analysis.contains(
+                "query: \"slo:sli_error:ratio_rate5m{job=\\\"minha-loja\\\",slo=\\\"catalogo-latencia\\\"}\"\n"
+            ),
+            "{analysis}"
+        );
+        assert_eq!(analysis.matches("failureLimit: 1\n").count(), 2);
+
+        let kustomization = file(&all, "kustomization.yaml");
+        assert!(kustomization.contains("- analysis.yaml\n"), "{kustomization}");
+        assert!(kustomization.contains("configurations:\n  - rollout-transform.yaml\n"), "{kustomization}");
+        assert!(file(&all, "rollout-transform.yaml").contains("kind: Rollout\n"));
+        assert!(!file(&all, "migrate/kustomization.yaml").contains("configurations:"), "o Job não é um Rollout");
+
+        let with_rps = Options { rps: Some(Rps { target: 50, prometheus: "http://prometheus:9090" }), ..ROLLOUTS };
+        let all = files(slo_project().path(), &with_rps);
+        let keda = file(&all, "keda-web.yaml");
+        assert!(keda.contains("scaleTargetRef:\n    apiVersion: argoproj.io/v1alpha1\n    kind: Rollout\n"), "{keda}");
+
+        let plain = files(slo_project().path(), &NONE);
+        assert!(file(&plain, "deployment-web.yaml").contains("apiVersion: apps/v1\nkind: Deployment\n"));
+        assert!(!file(&plain, "deployment-web.yaml").contains("strategy:"));
+        assert!(
+            plain.iter().all(|(name, _)| !name.ends_with("analysis.yaml") && !name.ends_with("rollout-transform.yaml"))
+        );
+        assert!(file(&plain, "hpa.yaml").contains("apiVersion: apps/v1\n    kind: Deployment\n"));
+    }
+
+    #[test]
+    fn rollouts_need_the_slos_and_a_valid_prometheus() {
+        let dir = project_dir("rors::app()\n");
+        let err = format!("{:#}", kustomize(dir.path(), &ROLLOUTS).unwrap_err());
+        assert!(err.contains("config/slo.toml"), "{err}");
+        let dir = slo_project();
+        let bad = Options { rollouts: Some("http://admin:senha@prometheus:9090"), ..NONE };
+        let err = kustomize(dir.path(), &bad).unwrap_err().to_string();
+        assert!(err.contains("inválido"), "{err}");
     }
 
     #[test]

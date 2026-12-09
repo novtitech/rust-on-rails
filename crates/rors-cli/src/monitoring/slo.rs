@@ -261,6 +261,15 @@ impl Slo {
         1.0 - self.objective
     }
 
+    /// O limite da fração de erros em 5 minutos na análise do canary (ADR 0237): o do alerta de
+    /// burn rate rápido (janelas de 1 h e 5 min), ou `1` quando o SLO não tem esse alerta.
+    pub(super) fn canary_limit(&self) -> String {
+        self.tiers()
+            .iter()
+            .find(|(long, short, ..)| (*long, *short) == ("1h", "5m"))
+            .map_or_else(|| "1".to_owned(), |(_, _, factor, _)| num(factor * self.budget()))
+    }
+
     /// O budget como aparece nas regras (`0.001`).
     pub(super) fn budget_text(&self) -> String {
         num(self.budget())

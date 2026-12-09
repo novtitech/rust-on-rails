@@ -543,8 +543,11 @@ enum DeployCmd {
         /// Escala o web também por requisições por segundo, com o KEDA: o alvo por réplica
         #[arg(long, value_name = "REQ_POR_S", requires = "prometheus")]
         rps: Option<u32>,
-        /// Endereço do Prometheus que raspa o /metrics do app, para o --rps (ex.: http://prometheus.monitoring:9090)
-        #[arg(long, value_name = "URL", requires = "rps")]
+        /// Canary do web com o Argo Rollouts, abortado se um SLO de config/slo.toml estourar
+        #[arg(long, requires = "prometheus")]
+        rollouts: bool,
+        /// Endereço do Prometheus que raspa o /metrics do app, para o --rps e o --rollouts (ex.: http://prometheus.monitoring:9090)
+        #[arg(long, value_name = "URL")]
         prometheus: Option<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
@@ -1061,6 +1064,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             external_secrets,
             workers,
             rps,
+            rollouts,
             prometheus,
             dry_run,
             json,
@@ -1069,6 +1073,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 anyhow::bail!(
                     "aplicar no cluster direto é planejado: use `rors deploy k8s --eject kustomize` e o `kubectl apply -k`"
                 );
+            }
+            if prometheus.is_some() && rps.is_none() && !rollouts {
+                anyhow::bail!("--prometheus serve ao --rps e ao --rollouts: informe um deles");
             }
             let root = project_root()?;
             let opts = k8s::Options {
@@ -1079,6 +1086,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 external_secrets: external_secrets.as_deref(),
                 workers: &workers,
                 rps: rps.zip(prometheus.as_deref()).map(|(target, prometheus)| k8s::Rps { target, prometheus }),
+                rollouts: prometheus.as_deref().filter(|_| rollouts),
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
