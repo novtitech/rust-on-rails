@@ -1,8 +1,11 @@
-//! Páginas de login, cadastro e redefinição de senha pelo Bridge (geradas por `rors generate auth`). Os formulários
-//! chamam as actions JSON de `actions.rs` com o `useForm` do `@rors/react`.
+//! Páginas de login, cadastro, troca e redefinição de senha pelo Bridge (geradas por `rors generate auth`). Os
+//! formulários chamam as actions JSON de `actions.rs` com o `useForm` do `@rors/react`.
 
+use rors::axum::response::Response;
 use rors::prelude::*;
 use serde::Serialize;
+
+use super::current_user;
 
 /// Props das páginas de `accounts/`.
 #[derive(Debug, Serialize, Contract)]
@@ -41,4 +44,15 @@ pub async fn forgot_password_page() -> Page {
 #[action(GET "/password/reset/edit", name = "accounts.reset_password_page")]
 pub async fn reset_password_page() -> Page {
     Page::new("accounts/ResetPassword", props())
+}
+
+/// Troca da senha da conta logada (`web/src/pages/accounts/ChangePassword.tsx`). Sem login,
+/// leva à página de login.
+#[action(GET "/password/edit", name = "accounts.change_password_page")]
+pub async fn change_password_page(ctx: Ctx, session: Session) -> Result<Response> {
+    match current_user(&ctx, &session).await {
+        Ok(_) => Ok(Page::new("accounts/ChangePassword", props()).into_response()),
+        Err(e) if e.status() == StatusCode::UNAUTHORIZED => Ok(Redirect::to("/session/new").into_response()),
+        Err(e) => Err(e),
+    }
 }

@@ -26,6 +26,7 @@ const SIGN_IN_TSX: &str = include_str!("../templates/auth/SignIn.tsx");
 const SIGN_UP_TSX: &str = include_str!("../templates/auth/SignUp.tsx");
 const FORGOT_PASSWORD_TSX: &str = include_str!("../templates/auth/ForgotPassword.tsx");
 const RESET_PASSWORD_TSX: &str = include_str!("../templates/auth/ResetPassword.tsx");
+const CHANGE_PASSWORD_TSX: &str = include_str!("../templates/auth/ChangePassword.tsx");
 
 /// O `@rors/react` do projeto (ADR 0021): sem ele, as páginas não compilam.
 const RORS_REACT: &str = "web/src/rors/index.ts";
@@ -50,6 +51,23 @@ async fn the_account_pages_render_through_the_bridge() {
         assert_eq!(page["component"], component);
         assert_eq!(page["props"]["redirect_to"], "/");
     }
+}
+
+#[tokio::test]
+async fn the_change_password_page_needs_a_login() {
+    let app = app().await;
+    let browser = app.client();
+    let res = browser.get("/password/edit").await.assert_status(StatusCode::SEE_OTHER);
+    assert_eq!(res.header("location"), Some("/session/new"), "sem login, vai ao login");
+
+    sign_up(&browser, "ana@example.com").await.assert_status(StatusCode::CREATED);
+    let req = rors::axum::http::Request::builder()
+        .uri("/password/edit")
+        .header("X-Inertia", "true")
+        .body(rors::axum::body::Body::empty())
+        .expect("requisição");
+    let page: Value = browser.request(req).await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["component"], "accounts/ChangePassword");
 }
 "#;
 
@@ -304,7 +322,7 @@ pub(super) fn with_builder_calls(lib: &str, calls: &[(&str, Option<&str>)], who:
     Ok(Some(updated))
 }
 
-/// Páginas de login, cadastro e redefinição de senha e as actions que as servem.
+/// Páginas de login, cadastro, troca e redefinição de senha e as actions que as servem.
 fn plan_pages(plan: &mut Plan, root: &Path) -> Result<()> {
     plan.create(root, &format!("{SLICE}/pages.rs"), PAGES_RS.to_owned())?;
     let module = plan.current(root, &format!("{SLICE}/mod.rs"))?.unwrap_or_default();
@@ -312,7 +330,8 @@ fn plan_pages(plan: &mut Plan, root: &Path) -> Result<()> {
     plan.create(root, "web/src/pages/accounts/SignIn.tsx", SIGN_IN_TSX.to_owned())?;
     plan.create(root, "web/src/pages/accounts/SignUp.tsx", SIGN_UP_TSX.to_owned())?;
     plan.create(root, "web/src/pages/accounts/ForgotPassword.tsx", FORGOT_PASSWORD_TSX.to_owned())?;
-    plan.create(root, "web/src/pages/accounts/ResetPassword.tsx", RESET_PASSWORD_TSX.to_owned())
+    plan.create(root, "web/src/pages/accounts/ResetPassword.tsx", RESET_PASSWORD_TSX.to_owned())?;
+    plan.create(root, "web/src/pages/accounts/ChangePassword.tsx", CHANGE_PASSWORD_TSX.to_owned())
 }
 
 /// Acrescenta a configuração que falta; o que já está declarado vira aviso, nunca é trocado.

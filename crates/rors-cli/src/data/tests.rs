@@ -1014,8 +1014,12 @@ fn auth_adds_pages_only_to_projects_with_rors_react() {
     assert!(reset.contains("window.location.hash") && reset.contains("routes.accounts.reset_password()"), "{reset}");
     assert!(plan.content("web/src/pages/accounts/ForgotPassword.tsx").unwrap().contains("request_password_reset()"));
     assert!(plan.content("web/src/pages/accounts/SignIn.tsx").unwrap().contains("forgot_password_page()"));
+    let change = plan.content("web/src/pages/accounts/ChangePassword.tsx").unwrap();
+    assert!(change.contains("routes.accounts.change_password()") && change.contains("current_password"), "{change}");
+    assert!(plan.content("src/features/accounts/pages.rs").unwrap().contains("\"accounts/ChangePassword\""));
     let accounts_test = plan.content("tests/accounts.rs").unwrap();
     assert!(accounts_test.contains("the_account_pages_render_through_the_bridge"));
+    assert!(accounts_test.contains("the_change_password_page_needs_a_login"));
     // O teste acrescentado não pode depender dos `use` do template base, que mudam com ele.
     assert!(accounts_test.contains("rors::axum::http::Request::builder()"), "{accounts_test}");
     assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
