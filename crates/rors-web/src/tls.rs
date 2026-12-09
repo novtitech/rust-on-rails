@@ -403,12 +403,19 @@ mod imp {
         async fn a_silent_client_does_not_block_the_others() {
             let fx = fixture();
             let mut tls = load(&section("hybrid", "1.2"), &fx.root).unwrap();
-            tls.handshake_timeout = Duration::from_millis(200);
+            // Prazo de handshake longo e uma folga curta para o cliente bom: se o `accept` esperasse
+            // o handshake do silencioso, o bom só passaria depois dos 10 s, e a folga estouraria.
+            // Um prazo curto no servidor tornaria o teste dependente da carga da máquina (o
+            // handshake híbrido em debug pode passar de 200 ms).
+            tls.handshake_timeout = Duration::from_secs(10);
             let addr = serve(tls).await;
             // Abre a conexão e não manda nada.
             let _silent = TcpStream::connect(addr).await.unwrap();
             let all = aws_lc_rs::default_provider().kx_groups;
-            let (_, response) = get_with(addr, &fx.ca, all).await.unwrap();
+            let (_, response) = tokio::time::timeout(Duration::from_secs(3), get_with(addr, &fx.ca, all))
+                .await
+                .expect("o cliente silencioso travou os outros")
+                .unwrap();
             assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         }
 
