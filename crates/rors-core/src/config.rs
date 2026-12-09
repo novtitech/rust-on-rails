@@ -763,6 +763,8 @@ pub struct WebSection {
     /// Prazo de cada verificação do readiness.
     pub ready_timeout: HumanDuration,
     pub request_id_header: String,
+    /// Lê o `traceparent` (W3C Trace Context) da requisição (ADR 0183).
+    pub traceparent: bool,
     /// Onde o documento OpenAPI 3.1 das actions em `/api` é servido (ADR 0075); vazio desliga.
     pub openapi_path: String,
     /// Serve o OpenAPI também fora de `development` e `test`. Desligado por padrão: o `///` das
@@ -875,6 +877,7 @@ impl Default for WebSection {
             ready_path: "/ready".into(),
             ready_timeout: HumanDuration::from_secs(3),
             request_id_header: "x-request-id".into(),
+            traceparent: true,
             openapi_path: "/api/openapi.json".into(),
             openapi_public: false,
             max_concurrent_requests: 1024,
@@ -1610,6 +1613,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "web.traceparent",
+        description: "Lê o `traceparent` (W3C Trace Context) da requisição (padrão `true`): um cabeçalho válido da versão `00` põe o `trace_id` no span `request` dos logs, e o extrator `TraceContext` continua aquele trace nas chamadas de saída. Um cabeçalho inválido é ignorado. `false` ignora todos, e cada `TraceContext` abre um trace novo.",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "log.level",
@@ -3520,6 +3531,14 @@ mod tests {
             let err = loader(&dir).set(key, value).load().unwrap_err().to_string();
             assert!(err.contains(key), "{err}");
         }
+    }
+
+    #[test]
+    fn traceparent_is_read_by_default_and_can_be_turned_off() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().web.traceparent);
+        let off = loader(&dir).set("web.traceparent", false).load().unwrap();
+        assert!(!off.framework().web.traceparent);
     }
 
     #[test]

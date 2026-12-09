@@ -40,6 +40,7 @@ mod session;
 mod sorting;
 pub mod testing;
 mod tls;
+mod trace_context;
 mod vary;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
@@ -62,3 +63,4 @@ pub use security::CspNonce;
 pub use seeds::SeedError;
 pub use session::{CsrfField, MemoryStore, Session, SessionData, SessionStore, SessionStoreError, StoreFuture};
 pub use sorting::Sorting;
+pub use trace_context::TraceContext;

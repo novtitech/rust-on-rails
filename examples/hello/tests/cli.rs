@@ -504,6 +504,8 @@ fn explain_action_shows_route_access_and_the_effective_stack() {
     assert!(security.contains("CSRF conferido"), "{security}");
     let etag = report["stack"][9]["detail"].as_str().unwrap();
     assert!(etag.contains("não se aplica a POST"), "{etag}");
+    let trace = report["stack"][4]["detail"].as_str().unwrap();
+    assert!(trace.contains("`trace_id` do `traceparent`"), "{trace}");
     let idempotency = report["stack"][10]["detail"].as_str().unwrap();
     assert!(idempotency.contains("`Idempotency-Key`") && idempotency.contains("1d"), "{idempotency}");
 

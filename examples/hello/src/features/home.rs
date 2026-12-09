@@ -133,3 +133,14 @@ pub async fn about(ctx: Ctx, accept: Accept) -> Negotiate<Html<String>, Json<ror
         || Json(rors::serde_json::json!({ "loja": name })),
     )
 }
+
+/// O trace da requisição (ADR 0183): o `trace_id` e o `traceparent` que uma
+/// chamada de saída levaria, filho do que chegou ou de um trace novo.
+#[action(GET "/trace", name = "home.trace")]
+pub async fn trace(trace: TraceContext) -> Result<Json<rors::serde_json::Value>> {
+    Ok(Json(rors::serde_json::json!({
+        "trace_id": trace.trace_id(),
+        "parent_id": trace.parent_id(),
+        "traceparent": trace.traceparent()?,
+    })))
+}

@@ -118,7 +118,11 @@ impl Stack {
                     Layer::RequestId => {
                         format!("lê `{}` (ou gera um UUIDv7) e devolve na resposta", self.request_id_header)
                     }
-                    Layer::Trace => "span `request` com método, path e request id".to_owned(),
+                    Layer::Trace if fw.web.traceparent => {
+                        "span `request` com método, path, request id e o `trace_id` do `traceparent` (`web.traceparent`)"
+                            .to_owned()
+                    }
+                    Layer::Trace => "span `request` com método, path e request id; `traceparent` ignorado".to_owned(),
                     Layer::ETag if method == Method::GET => {
                         "`ETag` na resposta `200` (até 1 MiB) e `304` com `If-None-Match` (`web.etag`)".to_owned()
                     }

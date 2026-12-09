@@ -51,6 +51,8 @@ pub(crate) struct DefaultStack {
     /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
     pub(crate) route_timeouts: RouteTimeouts,
     pub(crate) request_id_header: HeaderName,
+    /// `web.traceparent` (ADR 0183): o `trace_id` da requisição no span.
+    pub(crate) traceparent: bool,
     pub(crate) security: Arc<Security>,
     pub(crate) rate_limiter: Option<Arc<RateLimiter>>,
     pub(crate) bridge: Arc<Bridge>,
@@ -78,6 +80,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         idempotency,
         route_timeouts,
         request_id_header,
+        traceparent,
         security,
         rate_limiter,
         bridge,
@@ -91,13 +94,16 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         .option_layer(queries.map(MiddlewareLayer))
         .option_layer(metrics.map(MiddlewareLayer))
         .layer(MiddlewareLayer(RequestIdLayer { header: request_id_header }))
-        .layer(TraceLayer::new_for_http().make_span_with(|req: &Request| {
+        .layer(TraceLayer::new_for_http().make_span_with(move |req: &Request| {
             let request_id = req.extensions().get::<RequestId>().map(|r| r.0.as_str()).unwrap_or("-");
+            // Só o `trace-id` de um `traceparent` válido, emprestado do cabeçalho: sem alocar.
+            let trace_id = if traceparent { crate::trace_context::trace_id(req.headers()) } else { None };
             tracing::info_span!(
                 "request",
                 method = %req.method(),
                 path = %req.uri().path(),
                 request_id = %request_id,
+                trace_id = %trace_id.unwrap_or("-"),
             )
         }))
         .layer(MiddlewareLayer(security))

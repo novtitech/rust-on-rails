@@ -489,6 +489,7 @@ impl AppBuilder {
                 ),
                 route_timeouts: table.timeouts(),
                 request_id_header: header,
+                traceparent: web.traceparent,
                 security,
                 rate_limiter,
                 bridge: Arc::new(bridge),
