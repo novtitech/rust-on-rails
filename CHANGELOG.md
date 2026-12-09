@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- A página de troca de senha no `rors generate auth` em projetos com o `@rors/react`: `accounts/ChangePassword` em `GET /password/edit`, só com login (sem ele, `303` para o login), com a senha atual e a nova pelo `PUT /password`, e o teste que a confere.
 - A amostragem dos eventos `debug` e `trace` em `log.debug_sample` (padrão `1`, que grava todos): só 1 de cada N eventos de cada callsite é gravado, antes do limite por callsite; `info` e acima e o alvo `rors.audit` passam todos. O `config/production.toml` gerado pelo `rors new` usa `10` ([ADR 0200](docs/decisoes/0200-amostragem-do-debug.md)).
 - Os campos esparsos aninhados: `?fields=id,author.name,tags.slug` escolhe os campos de um objeto aninhado e de cada objeto de uma lista aninhada, até 4 níveis; `author` sozinho mantém o objeto inteiro, e um nome que o aninhado não tem é `400` com o caminho e os nomes daquele nível ([ADR 0199](docs/decisoes/0199-campos-esparsos-aninhados.md)).
 - O limite de eventos de log por callsite em `log.callsite_limit` (padrão `200` por segundo; `0` desliga): o excedente de cada `info!(..)` do código é descartado antes de ser formatado, cada callsite com o próprio contador, e um aviso no alvo `rors.log` resume a cada segundo o que foi descartado e de onde; o alvo `rors.audit` nunca é descartado ([ADR 0198](docs/decisoes/0198-limite-de-logs-por-callsite.md)).

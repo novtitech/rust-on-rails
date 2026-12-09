@@ -215,9 +215,9 @@ rors g api Product --version v1 --auth token
 > - `security.session.store = "database"` e limites por IP em `config/default.toml`: `10/min` no login, no cadastro, na troca de senha e na redefinição, e `5/min` no pedido de redefinição;
 > - Argon2id rápido em `config/test.toml`; `app.url` e `mailer.from` em `config/development.toml` e `config/test.toml`; o worker no `serve` em development (`jobs.worker_in_server`);
 > - `tests/accounts.rs`, que confere também que o `Debug` do `User` (`#[derive(RedactedDebug)]`, [ADR 0191](decisoes/0191-redacted-debug.md)) não mostra o hash;
-> - em projetos com o `@rors/react` (M4.11), as páginas `accounts/SignIn` (`GET /session/new`), `accounts/SignUp` (`GET /registration/new`), `accounts/ForgotPassword` (`GET /password/reset/new`) e `accounts/ResetPassword` (`GET /password/reset/edit`), com formulários pelo `useForm`. Depois, rode `rors contracts`.
+> - em projetos com o `@rors/react` (M4.11), as páginas `accounts/SignIn` (`GET /session/new`), `accounts/SignUp` (`GET /registration/new`), `accounts/ForgotPassword` (`GET /password/reset/new`), `accounts/ResetPassword` (`GET /password/reset/edit`) e `accounts/ChangePassword` (`GET /password/edit`, só com login; sem ele, `303` para `/session/new`), com formulários pelo `useForm`. Depois, rode `rors contracts`.
 >
-> Configuração já declarada nunca é trocada: vira aviso. Em produção, defina `RORS__APP__URL` (https), `RORS__MAILER__FROM` e o SMTP, e rode o worker (`<app> worker`). Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. Confirmação de e-mail, passkeys, MFA, OAuth, `Current<User>`, `require_login()` e a página de troca de senha são planejados.
+> Configuração já declarada nunca é trocada: vira aviso. Em produção, defina `RORS__APP__URL` (https), `RORS__MAILER__FROM` e o SMTP, e rode o worker (`<app> worker`). Também pela ferramenta MCP `generate` (`kind: "auth"`), cuja simulação não devolve o conteúdo da configuração. Confirmação de e-mail, passkeys, MFA, OAuth, `Current<User>` e `require_login()` são planejados.
 
 ```bash
 rors g auth                                   # e-mail + senha + confirmação + reset + sessões
