@@ -21,9 +21,10 @@ pub use rors_macros::{Contract, action, locales, t};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
-    ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, ClientIp, CspNonce, CsrfField,
-    ETag, FieldErrors, Fields, HttpMethod, IfMatch, Json, MAX_BEARER_TOKEN_BYTES, Page, Path, Query, RequestId, Result,
-    RouteInfo, RouteTable, SeedError, Session, Sparse, TypeScriptFile, Validation, run, testing,
+    Accepted, ActionKind, App, AppBuilder, AppError, BearerToken, Body, BootError, BootHookError, ClientIp, Created,
+    CspNonce, CsrfField, ETag, FieldErrors, Fields, HttpMethod, IfMatch, Json, MAX_BEARER_TOKEN_BYTES, NoContent, Page,
+    Path, Query, RequestId, Result, RouteInfo, RouteTable, SeedError, Session, Sparse, TypeScriptFile, Validation, run,
+    testing,
 };
 
 /// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];
@@ -380,8 +381,8 @@ pub mod prelude {
     pub use crate::policy::Decision;
     pub use crate::t;
     pub use crate::{
-        App, AppError, BearerToken, Body, ClientIp, Contract, Ctx, ETag, Fields, IfMatch, Json, Page, Path, Query,
-        RequestId, Result, Session, Sparse, Validation, action, authorize,
+        Accepted, App, AppError, BearerToken, Body, ClientIp, Contract, Created, Ctx, ETag, Fields, IfMatch, Json,
+        NoContent, Page, Path, Query, RequestId, Result, Session, Sparse, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{

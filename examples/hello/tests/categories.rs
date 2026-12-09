@@ -30,6 +30,7 @@ async fn creates_and_shows_a_category() {
     assert!(created["created_at"].is_string(), "{created}");
 
     let id = created["id"].as_i64().unwrap_or_default();
+    assert_eq!(res.header("location"), Some(format!("/categories/{id}").as_str()), "`Created::at` (ADR 0170)");
     let shown: Value = app.get(&format!("/categories/{id}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
 }

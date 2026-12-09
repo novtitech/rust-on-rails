@@ -127,9 +127,10 @@ pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<Json<
 }
 
 #[action(POST "/categories", name = "categories.create")]
-pub async fn create_category(ctx: Ctx, Json(form): Json<CategoryForm>) -> Result<(StatusCode, Json<Category>)> {
+pub async fn create_category(ctx: Ctx, Json(form): Json<CategoryForm>) -> Result<Created<Category>> {
     let category = Category::create(form, &ctx.db()).await?;
-    Ok((StatusCode::CREATED, Json(category)))
+    let location = format!("/categories/{}", category.id);
+    Ok(Created::new(category).at(location))
 }
 
 /// Concorrência otimista (ADR 0166): com `If-Match`, só altera a versão que o cliente leu, e a
@@ -149,8 +150,8 @@ pub async fn update_category(
 }
 
 #[action(DELETE "/categories/{id}", name = "categories.delete")]
-pub async fn delete_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<StatusCode> {
+pub async fn delete_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<NoContent> {
     let db = ctx.db();
     Category::find(id, &db).await?.delete(&db).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(NoContent)
 }

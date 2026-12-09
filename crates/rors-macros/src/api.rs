@@ -73,6 +73,9 @@ fn response(output: &ReturnType) -> (&'static str, Option<&Type>) {
         _ => match last(ty) {
             Some(("Json" | "Sparse", inner)) => ("200", inner),
             Some(("StatusCode", _)) => ("2XX", None),
+            Some(("Created", inner)) => ("201", inner),
+            Some(("Accepted", inner)) => ("202", inner),
+            Some(("NoContent", _)) => ("204", None),
             _ => ("200", None),
         },
     }
@@ -94,6 +97,9 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         "Json",
         "Sparse",
         "Fields",
+        "Created",
+        "Accepted",
+        "NoContent",
         "Body",
         "Query",
         "Path",
@@ -148,6 +154,19 @@ mod tests {
         assert!(out.contains("Probe :: < ProductResource >"), "{out}");
         assert!(out.contains("status : \"200\""), "{out}");
         assert!(out.contains("bearer : true"), "{out}");
+    }
+
+    #[test]
+    fn rest_responses_give_their_own_status() {
+        let created = shape_of("async fn f() -> Result<rors::Created<Item>> {}");
+        assert!(created.contains("status : \"201\"") && created.contains("Probe :: < Item >"), "{created}");
+        let accepted = shape_of("async fn f() -> Accepted<Job> {}");
+        assert!(accepted.contains("status : \"202\"") && accepted.contains("Probe :: < Job >"), "{accepted}");
+        let deleted = shape_of("async fn f() -> Result<NoContent> {}");
+        assert!(
+            deleted.contains("status : \"204\"") && deleted.contains("response : :: core :: option :: Option :: None"),
+            "{deleted}"
+        );
     }
 
     #[test]

@@ -68,8 +68,8 @@ pub async fn show_note(Path(_id): Path<Id<Note>>, Query(_u): Query<Untyped>, fie
 }
 
 #[action(DELETE "/api/v1/notes/{id}", name = "api.v1.notes.delete", skip_authz = "exemplo sem dados")]
-pub async fn delete_note(Path(_id): Path<Id<Note>>) -> Result<StatusCode> {
-    Ok(StatusCode::NO_CONTENT)
+pub async fn delete_note(Path(_id): Path<Id<Note>>) -> Result<NoContent> {
+    Ok(NoContent)
 }
 
 fn document() -> Value {
@@ -148,7 +148,7 @@ async fn path_ids_are_integers_and_untyped_queries_are_left_out() {
     );
     assert!(show.get("summary").is_none(), "sem `///`, sem resumo");
     let delete = &doc["paths"]["/api/v1/notes/{id}"]["delete"];
-    assert_eq!(delete["responses"]["2XX"], json!({ "description": "Sucesso" }));
+    assert_eq!(delete["responses"]["204"], json!({ "description": "Sucesso" }), "`NoContent` é `204` (ADR 0170)");
 }
 
 #[tokio::test]
