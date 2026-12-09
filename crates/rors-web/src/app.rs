@@ -671,7 +671,7 @@ pub(crate) fn init_tracing_with(log: &LogSection) {
     let filter = EnvFilter::try_new(&log.level).unwrap_or_else(|_| EnvFilter::new("info"));
     // Já fixada (outro boot no mesmo processo): a primeira vale, como o subscriber.
     let redaction = Redaction::new(&log.filter_fields).install().clone();
-    let limit = Arc::new(CallsiteLimit::new(log.callsite_limit));
+    let limit = Arc::new(CallsiteLimit::new(log.callsite_limit).with_debug_sample(log.debug_sample));
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
     let capture = crate::log_capture::Capture::global();
     // A camada do limite fica por fora: o evento recusado não chega ao terminal nem ao painel.

@@ -70,6 +70,8 @@ host = "0.0.0.0"
 [log]
 level = "info"
 format = "json"
+# Ao ligar o `debug` em produção, grava 1 de cada 10 eventos de cada linha (ADR 0200).
+debug_sample = 10
 "#;
 
 pub const MAIN_RS: &str = r#"#[tokio::main]

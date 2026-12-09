@@ -955,6 +955,9 @@ pub struct LogSection {
     /// Mais eventos por segundo de cada callsite (cada `info!(..)` do código); o excedente é
     /// descartado e resumido (ADR 0198). `0` desliga.
     pub callsite_limit: u32,
+    /// Só 1 de cada N eventos `debug` e `trace` de cada callsite é gravado (ADR 0200); `1`
+    /// grava todos.
+    pub debug_sample: u32,
 }
 
 /// Os nomes filtrados por padrão nos logs, os mesmos do `#[derive(RedactedDebug)]` (ADR 0191).
@@ -974,6 +977,7 @@ impl Default for LogSection {
             format: LogFormat::Pretty,
             filter_fields: DEFAULT_FILTER_FIELDS.iter().map(|&name| name.to_owned()).collect(),
             callsite_limit: DEFAULT_CALLSITE_LIMIT,
+            debug_sample: 1,
         }
     }
 }
@@ -1733,6 +1737,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "log.callsite_limit",
         description: "Mais eventos de log por segundo de cada callsite (cada `tracing::info!(..)` do código, padrão 200). O excedente é descartado antes de ser formatado, no terminal e no painel, e um aviso no alvo `rors.log` resume a cada segundo quantos foram descartados e de onde. Cada callsite tem o próprio contador, e o alvo `rors.audit` nunca é descartado. `0` desliga; no máximo 1000000.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "log.debug_sample",
+        description: "Amostra dos eventos `debug` e `trace`: só 1 de cada N de cada callsite é gravado (o 1º, o N+1º…), antes do `log.callsite_limit`; `info` e acima e o alvo `rors.audit` passam todos. Padrão `1` (grava todos); o `config/production.toml` gerado usa `10`. De 1 a 1000000.",
         kind: "integer",
         reloadable: false,
         sensitive: false,
@@ -2591,6 +2603,12 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
     validate_filter_fields(&framework.log.filter_fields)?;
+    if !(1..=1_000_000).contains(&framework.log.debug_sample) {
+        return Err(ConfigError::Invalid(format!(
+            "`log.debug_sample = {}` precisa ficar entre 1 (grava todos) e 1000000",
+            framework.log.debug_sample
+        )));
+    }
     if framework.log.callsite_limit > 1_000_000 {
         return Err(ConfigError::Invalid(format!(
             "`log.callsite_limit = {}` precisa ficar entre 0 (desligado) e 1000000",
@@ -3187,6 +3205,18 @@ mod tests {
             let dir = project(&[("rors.toml", toml)]);
             let err = loader(&dir).load().expect_err(toml).to_string();
             assert!(err.contains(needle), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn log_debug_sample_defaults_to_keeping_everything_and_refuses_zero() {
+        assert_eq!(LogSection::default().debug_sample, 1);
+        let dir = project(&[("rors.toml", "[log]\ndebug_sample = 10\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.debug_sample, 10);
+        for toml in ["[log]\ndebug_sample = 0\n", "[log]\ndebug_sample = 1000001\n"] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains("log.debug_sample"), "{toml}: {err}");
         }
     }
 

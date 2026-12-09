@@ -408,6 +408,21 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn the_production_config_samples_debug_and_is_a_valid_log_section() {
+        #[derive(serde::Deserialize)]
+        struct Production {
+            log: rors_core::config::LogSection,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        new_in(dir.path());
+        let raw = std::fs::read_to_string(dir.path().join("config/production.toml")).unwrap();
+        // As outras seções ficam de fora; a `[log]` passa pelo `deny_unknown_fields` da seção.
+        let log: Production = toml::from_str(&raw).unwrap();
+        assert_eq!(log.log.debug_sample, 10, "{raw}");
+        assert_eq!(log.log.format, rors_core::config::LogFormat::Json);
+    }
+
     /// A declaração pré-calculada de `HomeProps` é a que o derive gera para a struct do template.
     #[test]
     fn home_props_declaration_matches_the_derive() {

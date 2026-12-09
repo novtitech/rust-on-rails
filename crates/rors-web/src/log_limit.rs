@@ -2,6 +2,9 @@
 //! no máximo `log.callsite_limit` eventos por segundo; o excedente é descartado antes de ser
 //! formatado, e um resumo do que foi descartado sai uma vez por segundo.
 //!
+//! Com `log.debug_sample = N` (ADR 0200), só 1 de cada N eventos `debug` e `trace` de cada
+//! callsite passa, antes do limite; a amostra é esperada e não entra no resumo.
+//!
 //! Cada callsite tem o próprio contador: uma fonte que entra em laço não cala as outras. O alvo
 //! `rors.audit` (ADR 0136) nunca é descartado. O resumo sai de uma thread, porque um evento
 //! emitido durante o despacho de outro é ignorado pelo `tracing`.
@@ -12,7 +15,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use tracing::callsite::Identifier;
-use tracing::{Event, Metadata, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 /// Alvo que nunca é limitado: o log de auditoria.
@@ -30,27 +33,44 @@ struct Slot {
     window: AtomicU64,
     /// Descartados desde o último resumo.
     suppressed: AtomicU64,
+    /// Eventos `debug` e `trace` vistos, para a amostra.
+    verbose_seen: AtomicU64,
 }
 
 /// Os contadores por callsite e o limite.
 #[derive(Debug)]
 pub(crate) struct CallsiteLimit {
     per_second: u32,
+    /// 1 de cada N eventos `debug` e `trace` passa; `1` guarda todos.
+    debug_sample: u32,
     start: Instant,
     slots: RwLock<HashMap<Identifier, Arc<Slot>>>,
 }
 
 impl CallsiteLimit {
     pub(crate) fn new(per_second: u32) -> Self {
-        Self { per_second, start: Instant::now(), slots: RwLock::new(HashMap::new()) }
+        Self { per_second, debug_sample: 1, start: Instant::now(), slots: RwLock::new(HashMap::new()) }
+    }
+
+    /// Guarda só 1 de cada `n` eventos `debug` e `trace` de cada callsite (`0` e `1` guardam todos).
+    pub(crate) fn with_debug_sample(mut self, n: u32) -> Self {
+        self.debug_sample = n.max(1);
+        self
     }
 
     /// Se o evento passa, no segundo `now` contado do início.
     fn allow_at(&self, metadata: &'static Metadata<'static>, now: u32) -> bool {
-        if self.per_second == 0 || metadata.target() == AUDIT_TARGET {
+        let sampled = self.debug_sample > 1 && matches!(*metadata.level(), Level::DEBUG | Level::TRACE);
+        if metadata.target() == AUDIT_TARGET || (self.per_second == 0 && !sampled) {
             return true;
         }
         let slot = self.slot(metadata);
+        if sampled && !slot.verbose_seen.fetch_add(1, Ordering::Relaxed).is_multiple_of(u64::from(self.debug_sample)) {
+            return false;
+        }
+        if self.per_second == 0 {
+            return true;
+        }
         let now = u64::from(now);
         let mut current = slot.window.load(Ordering::Relaxed);
         loop {
@@ -77,11 +97,14 @@ impl CallsiteLimit {
             return Arc::clone(slot);
         }
         let mut slots = self.slots.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(
-            slots.entry(id).or_insert_with(|| {
-                Arc::new(Slot { metadata, window: AtomicU64::new(0), suppressed: AtomicU64::new(0) })
-            }),
-        )
+        Arc::clone(slots.entry(id).or_insert_with(|| {
+            Arc::new(Slot {
+                metadata,
+                window: AtomicU64::new(0),
+                suppressed: AtomicU64::new(0),
+                verbose_seen: AtomicU64::new(0),
+            })
+        }))
     }
 
     fn now(&self) -> u32 {
@@ -226,6 +249,41 @@ mod tests {
 
         let off = CallsiteLimit::new(0);
         assert_eq!((0..1000).filter(|_| off.allow_at(metadata, 1)).count(), 1000, "0 desliga");
+    }
+
+    #[test]
+    fn debug_and_trace_keep_one_in_n_per_callsite_without_reporting() {
+        let limit = Arc::new(CallsiteLimit::new(0).with_debug_sample(4));
+        let seen = run(&limit, || {
+            for _ in 0..10 {
+                tracing::debug!(target: "app.verbose", "detalhe");
+            }
+            for _ in 0..8 {
+                tracing::trace!(target: "app.trace", "mais detalhe");
+            }
+            // `info` e acima não são amostrados, nem a auditoria.
+            for _ in 0..3 {
+                tracing::info!(target: "app.info", "normal");
+                tracing::debug!(target: "rors.audit", event = "x", "auditoria");
+            }
+        });
+        let count = |target: &str| seen.iter().filter(|t| *t == target).count();
+        assert_eq!(count("app.verbose"), 3, "o 1º, o 5º e o 9º: {seen:?}");
+        assert_eq!(count("app.trace"), 2, "cada callsite com a própria contagem");
+        assert_eq!((count("app.info"), count("rors.audit")), (3, 3));
+        assert_eq!(limit.take_report(), None, "a amostra não é descarte");
+
+        let all = Arc::new(CallsiteLimit::new(0).with_debug_sample(1));
+        let seen = run(&all, || (0..5).for_each(|_| tracing::debug!(target: "app.verbose", "x")));
+        assert_eq!(seen.len(), 5, "1 guarda todos");
+    }
+
+    #[test]
+    fn the_sample_comes_before_the_limit() {
+        let limit = Arc::new(CallsiteLimit::new(2).with_debug_sample(2));
+        let seen = run(&limit, || (0..10).for_each(|_| tracing::debug!(target: "app.verbose", "x")));
+        assert_eq!(seen.len(), 2, "5 na amostra, 2 dentro do limite");
+        assert_eq!(limit.take_report().map(|r| r.total), Some(3), "só o limite conta como descarte");
     }
 
     #[test]
