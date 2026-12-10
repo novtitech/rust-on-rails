@@ -612,6 +612,9 @@ FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
+# Commit do build, publicado no rors_build_info do /metrics: `rors build --docker` passa
+# --build-arg RORS_BUILD_COMMIT=<sha>; sem ele, o binário sai sem o rótulo commit.
+ARG RORS_BUILD_COMMIT
 RUN cargo build --release --bin __BIN__ \
     && mkdir -p /out/data \
     && cp target/release/__BIN__ /out/__BIN__

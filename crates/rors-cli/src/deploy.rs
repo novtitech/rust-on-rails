@@ -520,6 +520,11 @@ mod tests {
             assert!(!docker.contains(marker), "{marker} sem substituir:\n{docker}");
         }
         assert!(docker.contains("cargo build --release --bin loja-online"));
+        // O commit entra só no estágio de build, depois do `cargo chef cook`: mudar de commit não
+        // invalida o cache das dependências (ADR 0248).
+        let builder = docker.split("FROM chef AS builder").nth(1).unwrap();
+        let arg = builder.find("\nARG RORS_BUILD_COMMIT\n").expect("ARG do commit no estágio de build");
+        assert!(builder.find("cargo chef cook").unwrap() < arg && arg < builder.find("cargo build --release").unwrap());
         assert!(docker.contains("ENTRYPOINT [\"/app/loja-online\"]"));
         assert!(docker.contains("FROM gcr.io/distroless/cc-debian12:nonroot"));
         assert!(docker.contains("USER 65532:65532"));

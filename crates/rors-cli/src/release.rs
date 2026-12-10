@@ -312,8 +312,7 @@ fn pipeline(root: &Path, opts: &BuildOpts, report: &mut Report) -> Result<()> {
 
     if opts.docker {
         let image = format!("{}:{}", pkg.name.to_ascii_lowercase(), pkg.version);
-        let mut cmd = Command::new("docker");
-        cmd.current_dir(root).args(["build", "-t", &image, "."]);
+        let cmd = docker_build(root, &image, meta.commit.as_deref());
         step(report, progress, "docker", cmd, "o `docker build` falhou")?;
         report.image = Some(image);
     }
@@ -436,6 +435,19 @@ fn cargo_build(root: &Path, bin: &str, target: Option<&str>, commit: Option<&str
         Some(commit) => cmd.env(COMMIT_ENV, commit),
         None => cmd.env_remove(COMMIT_ENV),
     };
+    cmd
+}
+
+/// O `docker build` da imagem, com o commit no `--build-arg` [`COMMIT_ENV`] que o `Dockerfile`
+/// gerado declara como `ARG` do estágio de build (ADR 0248). Fora de um repositório git, o
+/// argumento não é passado e o binário da imagem sai sem o rótulo `commit`.
+fn docker_build(root: &Path, image: &str, commit: Option<&str>) -> Command {
+    let mut cmd = Command::new("docker");
+    cmd.current_dir(root).args(["build", "-t", image]);
+    if let Some(commit) = commit {
+        cmd.arg("--build-arg").arg(format!("{COMMIT_ENV}={commit}"));
+    }
+    cmd.arg(".");
     cmd
 }
 
@@ -612,6 +624,18 @@ mod tests {
         let without = super::cargo_build(dir.path(), "loja", Some("aarch64-unknown-linux-gnu"), None);
         assert_eq!(env(&without), Some(None), "fora do git, a variável herdada é removida");
         assert!(without.get_args().any(|a| a == "aarch64-unknown-linux-gnu"));
+    }
+
+    #[test]
+    fn the_docker_build_passes_the_commit_as_a_build_arg_only_inside_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = |cmd: &std::process::Command| -> Vec<String> {
+            cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        let with = super::docker_build(dir.path(), "loja:0.1.0", Some("0123abcd"));
+        assert_eq!(args(&with), ["build", "-t", "loja:0.1.0", "--build-arg", "RORS_BUILD_COMMIT=0123abcd", "."]);
+        let without = super::docker_build(dir.path(), "loja:0.1.0", None);
+        assert_eq!(args(&without), ["build", "-t", "loja:0.1.0", "."]);
     }
 
     use super::*;
