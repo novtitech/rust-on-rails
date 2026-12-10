@@ -328,6 +328,7 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0323](0323-listener-do-gateway.md) | Listener do Gateway no `HTTPRoute` | Proposta |
 | [0324](0324-glibc-no-preflight.md) | A glibc do servidor no `preflight` do deploy | Proposta |
 | [0325](0325-websocket-no-rors-proxy.md) | WebSocket no `rors-proxy` | Proposta |
+| [0326](0326-regras-impostas-e-evidencia-executavel.md) | Regras impostas por checagem antes de texto, achados de revisão com nível de evidência e avaliação de impacto fora do diff | Proposta |
 | [0327](0327-tuneis-no-status-do-proxy.md) | Túneis WebSocket no `status` do `rors-proxy` | Proposta |
 | [0328](0328-depreciacao-no-rors-routes.md) | Depreciação no `rors routes` | Proposta |
 | [0329](0329-depreciacao-no-painel.md) | Depreciação no painel `/_rors` | Proposta |

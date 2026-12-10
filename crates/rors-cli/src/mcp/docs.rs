@@ -369,6 +369,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0323-listener-do-gateway",
     "decisoes/0324-glibc-no-preflight",
     "decisoes/0325-websocket-no-rors-proxy",
+    "decisoes/0326-regras-impostas-e-evidencia-executavel",
     "decisoes/0327-tuneis-no-status-do-proxy",
     "decisoes/0328-depreciacao-no-rors-routes",
     "decisoes/0329-depreciacao-no-painel",

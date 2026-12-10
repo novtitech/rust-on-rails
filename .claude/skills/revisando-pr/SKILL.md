@@ -29,13 +29,15 @@ Classifique cada arquivo alterado e escolha os revisores:
 | `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.github/` | + `auditor-dependencias` (e `auditor-seguranca` para workflows) |
 | `.md`, doc comments públicos, ou comportamento mudou | + `revisor-documentacao` |
 
+Se o diff toca um contrato consumido fora dele (saída `--json`, problem+json, migrations, templates do `rors new`, chaves de configuração, macros e slices do `linkme`, fachada `rors`), rode também a skill `avaliando-impacto` enquanto os revisores trabalham: ela cobre o que está fora do diff, e eles, o que está dentro.
+
 ## 3. Revisão paralela
 
-Dispare os revisores escolhidos **em paralelo**, passando a cada um: o escopo (número do PR ou intervalo de commits), a descrição do PR e o lembrete de seguir `.claude/referencias/formato-de-achados.md`.
+Dispare os revisores escolhidos **em paralelo**, passando a cada um: o escopo (número do PR ou intervalo de commits), a descrição do PR e o lembrete de seguir `.claude/referencias/formato-de-achados.md`, inclusive o nível de evidência de cada achado.
 
 ## 4. Validação
 
-Junte os achados, remova duplicatas e envie os de severidade Crítica, Alta ou Média ao `validador-achados`. Descarte os com confiança final < 80. Achados Baixa só entram se o usuário pedir.
+Junte os achados que têm a mesma causa e envie os de severidade Crítica, Alta ou Média ao `validador-achados`, com os testes de reprodução que os revisores propuseram. Encaminhe cada achado validado conforme a tabela "Destino de cada achado" de `.claude/referencias/formato-de-achados.md`. Achados Baixa só entram se o usuário pedir.
 
 ## 5. Verificação executável
 
@@ -50,8 +52,12 @@ Rode a skill `verificando-pronto` (ou confira `gh pr checks`). Falha de CI é ac
 **Resumo:** <2–3 frases>
 **Processo:** base ✔/✗ · título ✔/✗ · template ✔/✗ · CI ✔/✗
 
-| # | Severidade | Confiança | Local | Achado | Sugestão | Revisor |
-|---|------------|-----------|-------|--------|----------|---------|
+| # | Severidade | Confiança | Evidência | Local | Achado | Sugestão | Revisor |
+|---|------------|-----------|-----------|-------|--------|----------|---------|
+
+**Provas:** para cada achado de nível 4 ou 5, o comando e as linhas da saída que mostram a falha.
+**Não provado:** <Crítica/Alta sem a evidência exigida, com o que faltou; o autor responde a cada uma antes do merge>
+**Descartados:** <quantidade por revisor e o motivo principal>
 
 **Pontos positivos:** <o que está bem feito, em 1–3 itens>
 **Não verificado:** <limitações>
