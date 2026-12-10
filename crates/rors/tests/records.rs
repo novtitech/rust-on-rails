@@ -916,6 +916,47 @@ async fn many_to_many_links_navigates_filters_and_loads_by_a_join_table() {
 }
 
 #[tokio::test]
+async fn join_by_has_many_through_pairs_each_record_with_each_target_once() {
+    both("join_through", |db| async move {
+        let shelf = Shelf::create(NewShelf { name: "Geral".into() }, &db).await.unwrap();
+        let book = |title: &str| NewBook { shelf_id: shelf.id, title: title.into() };
+        let (a, b, c) = (
+            Book::create(book("A"), &db).await.unwrap(),
+            Book::create(book("B"), &db).await.unwrap(),
+            Book::create(book("C"), &db).await.unwrap(),
+        );
+        let rui = Reader::create(NewReader { name: "Rui".into() }, &db).await.unwrap();
+        let eva = Reader::create(NewReader { name: "Eva".into() }, &db).await.unwrap();
+        let mut loans = Vec::new();
+        // O Rui pegou o A duas vezes: o par sai uma vez só.
+        for (reader, book) in [(&rui, &c), (&rui, &a), (&rui, &a), (&eva, &b)] {
+            loans.push(Loan::create(NewLoan { reader_id: reader.id, book_id: book.id }, &db).await.unwrap());
+        }
+        let pairs = |rows: Vec<(Reader, Book)>| {
+            rows.into_iter().map(|(r, b)| format!("{}/{}", r.name, b.title)).collect::<Vec<_>>()
+        };
+        let all = Reader::query().join(readers::books).all(&db).await.unwrap();
+        assert_eq!(pairs(all), ["Rui/A", "Rui/C", "Eva/B"]);
+        let titles = Reader::query()
+            .join(readers::books)
+            .filter(readers::name.eq("Rui"))
+            .order(books::title.desc())
+            .select(books::title)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(titles, ["C", "A"]);
+
+        // Empréstimo devolvido (junção apagada) não liga mais; o alvo apagado sai.
+        loans[3].clone().delete(&db).await.unwrap();
+        c.delete(&db).await.unwrap();
+        let all = Reader::query().join(readers::books).all(&db).await.unwrap();
+        assert_eq!(pairs(all), ["Rui/A"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_by_many_to_many_pairs_each_record_with_each_linked_target() {
     use rors::record::count_star;
     both("join_many_to_many", |db| async move {

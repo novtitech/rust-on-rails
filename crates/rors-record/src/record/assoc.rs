@@ -349,6 +349,14 @@ impl<R, T, J> HasManyThrough<R, T, J> {
     }
 }
 
+impl<R, T, J: Record> HasManyThrough<R, T, J> {
+    /// As linhas de `J` que ligam o Record aos alvos, sem as apagadas (soft delete), para o
+    /// join (ADR 0289).
+    pub(crate) fn links(self) -> crate::record::query::Links {
+        QueryOf::<J>::new().links(self.fk, self.target_fk)
+    }
+}
+
 impl<R: Record, T: Record, J: Record> HasManyThrough<R, T, J> {
     /// Records ligados a ao menos um alvo que passa na condição:
     /// `products::tags.has(tags::name.eq("promo"))` gera

@@ -332,6 +332,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0286-trace-e-request-id-na-raiz-do-log",
     "decisoes/0287-join-por-has-one",
     "decisoes/0288-join-por-many-to-many",
+    "decisoes/0289-join-por-has-many-through",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

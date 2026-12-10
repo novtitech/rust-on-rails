@@ -1054,6 +1054,12 @@ impl<R: Record> QueryOf<R> {
         }
     }
 
+    /// As linhas de junção desta tabela que ligam o Record `"p"` a um alvo, para o join por
+    /// `has_many(.., through = ..)` (ADR 0289): com o soft delete da junção, como na navegação.
+    pub(crate) fn links(&self, fk: &'static str, target_fk: &'static str) -> Links {
+        Links { table: R::TABLE, fk, target_fk, filter: self.scoped().map(|e| e.node.clone()) }
+    }
+
     /// A primeira linha associada de um `has_one`, na ordem da associação e entre as do escopo
     /// (o mesmo do `with`, ADR 0100), numa subconsulta correlacionada com o apelido `"p"`:
     /// `(SELECT "id" FROM <tabela> WHERE <fk> = "p"."id" AND (<escopo>) ORDER BY .., "id" LIMIT 1)`.
@@ -1927,6 +1933,43 @@ fn order_sql_in(table: Option<&str>, order: &[(&str, Direction)]) -> String {
         out.push_str(&order_term(table, column, *direction));
     }
     out
+}
+
+/// As linhas de uma tabela de junção que ligam o Record `"p"` aos alvos, para o join por
+/// `many_to_many` (ADR 0288) e por `has_many(.., through = ..)` (ADR 0289).
+#[derive(Clone)]
+pub(crate) struct Links {
+    table: &'static str,
+    /// Coluna que aponta para o Record da consulta.
+    fk: &'static str,
+    /// Coluna que aponta para o alvo.
+    target_fk: &'static str,
+    /// A condição da junção (o soft delete do Record de junção); nenhuma na tabela sem Record.
+    filter: Option<Node>,
+}
+
+impl Links {
+    /// Uma tabela de junção sem Record, só com as duas chaves (`many_to_many`).
+    pub(crate) fn table(table: &'static str, fk: &'static str, target_fk: &'static str) -> Self {
+        Self { table, fk, target_fk, filter: None }
+    }
+
+    /// `"<alias>"."id" IN (SELECT <alvo> FROM <junção> WHERE <fk> = "p"."id" AND (<condição>))`.
+    pub(crate) fn write(&self, out: &mut SqlBuf, alias: &str) {
+        // Nomes de colunas e tabelas dos Records e das associações (do derive), não texto externo.
+        out.push(&format!(
+            "\"{alias}\".\"id\" IN (SELECT {} FROM {} WHERE {} = \"p\".\"id\"",
+            sql::quote(self.target_fk),
+            sql::quote(self.table),
+            sql::quote(self.fk),
+        ));
+        if let Some(filter) = &self.filter {
+            out.push(" AND (");
+            out.node(filter);
+            out.push(")");
+        }
+        out.push(")");
+    }
 }
 
 /// O agrupamento, o `HAVING` e a ordem pedida de uma projeção (ADRs 0091, 0092 e 0278).
