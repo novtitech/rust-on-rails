@@ -596,7 +596,7 @@ impl SqlBuf {
         self.push(&quoted);
     }
 
-    fn param(&mut self, value: Param) {
+    pub(crate) fn param(&mut self, value: Param) {
         self.params.push(value);
         match self.dialect {
             Dialect::Postgres => {

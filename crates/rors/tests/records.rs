@@ -1150,6 +1150,60 @@ async fn join_groups_by_columns_of_either_table_with_aggregates_in_the_projectio
 }
 
 #[tokio::test]
+async fn join_having_keeps_the_groups_whose_aggregate_of_either_table_passes() {
+    use rors::record::{count, count_star, sum};
+    both("join_having", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia, caio) = (&people[0], &people[1], &people[2]);
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL"), (caio, "Zig")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let by_author = || Post::query().join(posts::author).select((authors::name, count_star::<Post>()));
+        let names = |rows: Vec<(String, i64)>| rows.into_iter().map(|(n, c)| format!("{n}:{c}")).collect::<Vec<_>>();
+
+        // Sobre a tabela da consulta: só quem tem mais de um post.
+        let rows = by_author().group_by(authors::name).having(count_star::<Post>().gt(1)).all(&db).await.unwrap();
+        assert_eq!(names(rows), ["Ana Souza:2"]);
+
+        // Sobre a tabela ligada, com o valor como parâmetro depois dos filtros; a idade nula
+        // da Bia não passa.
+        let rows = Post::query()
+            .join(posts::author)
+            .filter(posts::title.ne("Zig"))
+            .select((authors::name, count_star::<Post>()))
+            .group_by(authors::name)
+            .having(sum(authors::age).ge(30))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(names(rows), ["Ana Souza:2"]);
+
+        // Várias condições somam com `AND`; a coluna da agregação leva o lado, e `id` não fica
+        // ambíguo.
+        let rows = by_author()
+            .group_by(authors::name)
+            .having(count(authors::id).ge(1))
+            .having(sum(authors::age).lt(50))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(names(rows), ["Caio Souza:1"]);
+
+        // O `paginate` conta só os grupos que passam.
+        let page = by_author().group_by(authors::name).having(count_star::<Post>().eq(1)).paginate(1, 1, &db);
+        let page = page.await.unwrap();
+        assert_eq!((names(page.items), page.total), (vec!["Bia Lima:1".to_owned()], 2));
+
+        // Sem `group_by` nem agregação, o `having` não tem grupo: RORS-DB-031.
+        let loose =
+            Post::query().join(posts::author).select(authors::name).having(count_star::<Post>().gt(1)).all(&db).await;
+        let message = loose.unwrap_err().to_string();
+        assert!(message.contains("RORS-DB-031") && message.contains("`having` sem `group_by`"), "{message}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
     use rors::record::{OnBase, OnJoined};
     both("join_self", |db| async move {

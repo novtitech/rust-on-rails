@@ -53,7 +53,7 @@ pub use migration::{
 pub use record::{
     Aggregate, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Columns, CursorKey, CursorPage, Date, DbEnum,
     Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item, JoinColumn,
-    JoinFilter, JoinGroup, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinWithQuery, Joined,
+    JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinWithQuery, Joined,
     JoinedSelect, LimitPer, Load, MAX_PAGE_SIZE, ManyToMany, Nest, Numeric, OnBase, OnJoined, Operand, Order, Ordered,
     Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, Ranking, Record, References, Selected, Sort, Sql,
     Then, Timestamp, ToParam, TypedColumn, Upsert, Window, With, WithQuery, WritesNested, avg, count, count_distinct,

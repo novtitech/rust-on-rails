@@ -14,9 +14,9 @@ use crate::error::DbError;
 use crate::record::assoc::{BelongsTo, References};
 use crate::record::exec::{Conn, Executor};
 use crate::record::query::{
-    Direction, Expr, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, limit_sql, order_term,
+    Direction, Expr, HavingCond, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, limit_sql, order_term,
 };
-use crate::record::select::Aggregate;
+use crate::record::select::{Aggregate, Having};
 use crate::record::value::{FieldType, Row};
 use crate::record::{MAX_PAGE_SIZE, Paginated, Record, sql};
 
@@ -33,6 +33,7 @@ impl<R> sealed::Sealed for Expr<R> {}
 impl<R> sealed::Sealed for Order<R> {}
 impl<R, X> sealed::Sealed for TypedColumn<R, X> {}
 impl<R, O> sealed::Sealed for Aggregate<R, O> {}
+impl<R> sealed::Sealed for Having<R> {}
 
 /// Uma coluna no join: o apelido do lado ([`BASE`] ou [`JOINED`]) e o nome.
 type Key = (&'static str, &'static str);
@@ -302,6 +303,25 @@ pub trait JoinProjection<R, T, M>: Send {
     fn __decode(row: &Row, tables: &[&'static str]) -> Result<Self::Output, DbError>;
 }
 
+/// Condição aceita pelo [`JoinedSelect::having`]: uma comparação sobre uma agregação de qualquer
+/// das duas tabelas (`count_star::<Post>().gt(1)`, `sum(authors::age).ge(30)`; ADR 0277).
+pub trait JoinHaving<R, T, M>: sealed::Sealed + Send {
+    #[doc(hidden)]
+    fn __apply<P, N>(self, select: &mut JoinedSelect<R, T, P, N>);
+}
+
+impl<R, T> JoinHaving<R, T, OnBase> for Having<R> {
+    fn __apply<P, N>(self, select: &mut JoinedSelect<R, T, P, N>) {
+        select.having.push(self.cond_on(BASE));
+    }
+}
+
+impl<R, T> JoinHaving<R, T, OnJoined> for Having<T> {
+    fn __apply<P, N>(self, select: &mut JoinedSelect<R, T, P, N>) {
+        select.having.push(self.cond_on(JOINED));
+    }
+}
+
 /// O que [`JoinedSelect::group_by`] aceita: uma coluna de qualquer das duas tabelas ou uma tupla
 /// de até 4 (ADR 0276).
 pub trait JoinGroup<R, T, M>: Send {
@@ -387,9 +407,9 @@ enum Shape<'a> {
     Unordered,
     /// A ordem pedida, o `id` da tabela da consulta desempatando, e os limites.
     Rows(Option<u32>, Option<u64>),
-    /// `GROUP BY` nas colunas; com `Some`, a ordem pedida, as colunas do grupo desempatando, e
-    /// os limites (ADR 0276).
-    Groups(&'a [Key], Option<(Option<u32>, Option<u64>)>),
+    /// `GROUP BY` nas colunas e o `HAVING` (ADR 0277); com `Some`, a ordem pedida, as colunas
+    /// do grupo desempatando, e os limites (ADR 0276).
+    Groups(&'a [Key], &'a [HavingCond], Option<(Option<u32>, Option<u64>)>),
 }
 
 /// As colunas dos dois Records: as de `R` com o próprio nome e as de `T` apelidadas `"j.<coluna>"`,
@@ -435,7 +455,13 @@ impl<R: Record, T: Record> Joined<R, T> {
     /// devolve `(String, String)` por linha. Aceita também agregações, com
     /// [`JoinedSelect::group_by`] (ADR 0276).
     pub fn select<M, P: JoinProjection<R, T, M>>(self, projection: P) -> JoinedSelect<R, T, P, M> {
-        JoinedSelect { query: self, projection, group: Vec::new(), _marker: std::marker::PhantomData }
+        JoinedSelect {
+            query: self,
+            projection,
+            group: Vec::new(),
+            having: Vec::new(),
+            _marker: std::marker::PhantomData,
+        }
     }
 
     /// Os pares `(Record, alvo)`, na ordem pedida.
@@ -506,10 +532,16 @@ impl<R: Record, T: Record> Joined<R, T> {
     }
 
     /// Quantos grupos a projeção agrupada `list` tem (ADR 0276).
-    async fn count_groups(&self, conn: Conn<'_>, list: &str, group: &[Key]) -> Result<i64, DbError> {
+    async fn count_groups(
+        &self,
+        conn: Conn<'_>,
+        list: &str,
+        group: &[Key],
+        having: &[HavingCond],
+    ) -> Result<i64, DbError> {
         let mut out = SqlBuf::new(conn.dialect());
         out.push("SELECT COUNT(*) AS \"count\" FROM (");
-        self.write(&mut out, list, Shape::Groups(group, None));
+        self.write(&mut out, list, Shape::Groups(group, having, None));
         out.push(") AS \"g\"");
         self.count_of(conn, out).await
     }
@@ -663,10 +695,17 @@ impl<R: Record, T: Record> Joined<R, T> {
                 order.push(((BASE, "id"), Direction::Asc));
                 (limit, offset)
             }
-            Shape::Groups(group, limits) => {
+            Shape::Groups(group, having, limits) => {
                 if !group.is_empty() {
                     let columns: Vec<String> = group.iter().map(|(side, name)| qualified(side, name)).collect();
                     out.push(&format!(" GROUP BY {}", columns.join(", ")));
+                }
+                for (i, cond) in having.iter().enumerate() {
+                    out.push(if i == 0 { " HAVING " } else { " AND " });
+                    // Expressão gerada pelo framework (`COUNT(*)`, `SUM("p"."coluna")`), não texto
+                    // externo; o valor vai como parâmetro.
+                    out.push(&format!("{} {} ", cond.expression, cond.op));
+                    out.param(cond.value.clone());
                 }
                 let Some(limits) = limits else { return };
                 for key in group {
@@ -707,12 +746,14 @@ pub struct JoinedSelect<R, T, P, M> {
     projection: P,
     /// As colunas do `group_by` (ADR 0276).
     group: Vec<Key>,
+    /// As condições do `having` (ADR 0277).
+    having: Vec<HavingCond>,
     _marker: std::marker::PhantomData<fn() -> M>,
 }
 
 impl<R: Record, T: Record, P, M> fmt::Debug for JoinedSelect<R, T, P, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "JoinedSelect({:?}, group: {:?})", self.query, self.group)
+        write!(f, "JoinedSelect({:?}, group: {:?}, having: {})", self.query, self.group, self.having.len())
     }
 }
 
@@ -738,6 +779,24 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
     #[must_use]
     pub fn group_by<G>(mut self, columns: impl JoinGroup<R, T, G>) -> Self {
         self.group = columns.__keys();
+        self
+    }
+
+    /// Só os grupos que passam na condição, sobre uma agregação de qualquer das duas tabelas,
+    /// somada com `AND` às anteriores (ADR 0277). A agregação não precisa estar na projeção.
+    ///
+    /// ```ignore
+    /// let prolific = Post::query()
+    ///     .join(posts::author)
+    ///     .select((authors::name, count_star::<Post>()))
+    ///     .group_by(authors::name)
+    ///     .having(count_star::<Post>().gt(1))
+    ///     .all(&db)
+    ///     .await?;
+    /// ```
+    #[must_use]
+    pub fn having<H>(mut self, condition: impl JoinHaving<R, T, H>) -> Self {
+        condition.__apply(&mut self);
         self
     }
 
@@ -777,7 +836,7 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
         let (page, per_page, offset) = page_window(page, per_page);
         let mut conn = exec.conn();
         let total = match self.grouping()? {
-            Some(group) => self.query.count_groups(conn.reborrow(), &self.list(), group).await?,
+            Some(group) => self.query.count_groups(conn.reborrow(), &self.list(), group, &self.having).await?,
             None => self.query.count_pairs(conn.reborrow()).await?,
         };
         let total = u64::try_from(total).unwrap_or(0);
@@ -790,10 +849,13 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
     fn grouping(&self) -> Result<Option<&[Key]>, DbError> {
         let items = self.projection.__items();
         let aggregated = items.iter().any(|(_, plain, _)| plain.is_none());
+        let invalid = |problem: String| DbError::InvalidGrouping { table: R::TABLE, problem };
         if self.group.is_empty() && !aggregated {
+            if !self.having.is_empty() {
+                return Err(invalid("`having` sem `group_by` nem agregação na projeção".to_owned()));
+            }
             return Ok(None);
         }
-        let invalid = |problem: String| DbError::InvalidGrouping { table: R::TABLE, problem };
         for key in items.iter().filter_map(|(_, plain, _)| *plain) {
             if !self.group.contains(&key) {
                 return Err(invalid(format!(
@@ -820,7 +882,7 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
 
     async fn run(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<P::Output>, DbError> {
         let shape = match self.grouping()? {
-            Some(group) => Shape::Groups(group, Some((limit, offset))),
+            Some(group) => Shape::Groups(group, &self.having, Some((limit, offset))),
             None => Shape::Rows(limit, offset),
         };
         let tables: Vec<&'static str> = self.projection.__items().iter().map(|(_, _, table)| *table).collect();

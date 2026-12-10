@@ -54,13 +54,43 @@ impl<R: Record, T: FieldType> Item<R> for TypedColumn<R, T> {
 /// Uma agregação na projeção, criada por [`count_star`], [`count`], [`count_distinct`], [`sum`], [`avg`], [`min`] ou
 /// [`max`] (ADR 0091).
 pub struct Aggregate<R, O> {
+    function: AggregateSql,
+    _types: PhantomData<fn() -> (R, O)>,
+}
+
+/// As partes de uma agregação, guardadas separadas para a coluna ganhar o apelido do lado no
+/// join (ADRs 0276 e 0277).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AggregateSql {
     /// O começo da função, até o parêntese (`SUM(`, `COUNT(DISTINCT `).
     head: &'static str,
     /// A coluna; `None` no `COUNT(*)`.
     column: Option<&'static str>,
     /// O tipo do `CAST` que fixa o resultado nos dois bancos (`sum`, `avg`).
     cast: Option<&'static str>,
-    _types: PhantomData<fn() -> (R, O)>,
+}
+
+impl AggregateSql {
+    /// A função sem o `CAST`, com a coluna qualificada pelo apelido `side` quando houver.
+    fn function(&self, side: Option<&str>) -> String {
+        match (self.column, side) {
+            (None, _) => format!("{}*)", self.head),
+            (Some(column), None) => format!("{}{})", self.head, sql::quote(column)),
+            (Some(column), Some(side)) => format!("{}{}.{})", self.head, sql::quote(side), sql::quote(column)),
+        }
+    }
+
+    /// A expressão completa, com o `CAST`.
+    pub(crate) fn sql_on(&self, side: Option<&str>) -> String {
+        self.wrapped(&self.function(side))
+    }
+
+    fn wrapped(&self, inner: &str) -> String {
+        match self.cast {
+            Some(cast) => format!("CAST({inner} AS {cast})"),
+            None => inner.to_owned(),
+        }
+    }
 }
 
 impl<R, O> fmt::Debug for Aggregate<R, O> {
@@ -88,34 +118,18 @@ impl<R: Record, O: FieldType> Item<R> for Aggregate<R, O> {
 }
 
 impl<R, O> Aggregate<R, O> {
-    /// A função sem o `CAST`, com a coluna qualificada pelo apelido `side` quando houver
-    /// (no join, ADR 0276).
-    fn function(&self, side: Option<&str>) -> String {
-        match (self.column, side) {
-            (None, _) => format!("{}*)", self.head),
-            (Some(column), None) => format!("{}{})", self.head, sql::quote(column)),
-            (Some(column), Some(side)) => format!("{}{}.{})", self.head, sql::quote(side), sql::quote(column)),
-        }
-    }
-
-    /// A expressão completa, com o `CAST`.
+    /// A expressão completa, com o `CAST`; a coluna leva o apelido `side` quando houver (no
+    /// join, ADR 0276).
     pub(crate) fn sql_on(&self, side: Option<&str>) -> String {
-        self.wrapped(&self.function(side))
-    }
-
-    fn wrapped(&self, inner: &str) -> String {
-        match self.cast {
-            Some(cast) => format!("CAST({inner} AS {cast})"),
-            None => inner.to_owned(),
-        }
+        self.function.sql_on(side)
     }
 
     /// A agregação como função de janela: calculada sobre a partição de cada linha, sem
     /// agrupar (ADR 0108). `count_star().over(partition_by(posts::author_id))` dá, em cada
     /// post, quantos posts o autor tem.
     pub fn over(self, over: Over<R>) -> Window<R, O> {
-        let windowed = format!("{} OVER ({})", self.function(None), over.sql(false));
-        Window { expression: self.wrapped(&windowed), _types: PhantomData }
+        let windowed = format!("{} OVER ({})", self.function.function(None), over.sql(false));
+        Window { expression: self.function.wrapped(&windowed), _types: PhantomData }
     }
 }
 
@@ -239,7 +253,16 @@ pub fn dense_rank<R>() -> Ranking<R> {
 /// Condição de `HAVING` sobre uma agregação, criada por `count_star().gt(10)` (ADR 0092).
 pub struct Having<R> {
     cond: HavingCond,
+    /// A agregação, para refazer a expressão com o apelido do lado no join (ADR 0277).
+    function: AggregateSql,
     _record: PhantomData<fn() -> R>,
+}
+
+impl<R> Having<R> {
+    /// A condição com a coluna da agregação qualificada pelo apelido `side` (ADR 0277).
+    pub(crate) fn cond_on(self, side: &str) -> HavingCond {
+        HavingCond { expression: self.function.sql_on(Some(side)), ..self.cond }
+    }
 }
 
 impl<R> fmt::Debug for Having<R> {
@@ -253,11 +276,12 @@ impl<R, O: FieldType> Aggregate<R, O> {
     fn compare(&self, op: &'static str, value: impl Operand<O::Base>) -> Having<R> {
         Having {
             cond: HavingCond { expression: self.sql_on(None), op, value: value.into_param() },
+            function: self.function,
             _record: PhantomData,
         }
     }
 
-    /// `agregação = valor`, para [`Selected::having`].
+    /// `agregação = valor`, para [`Selected::having`] e [`JoinedSelect::having`](crate::record::JoinedSelect::having).
     pub fn eq(&self, value: impl Operand<O::Base>) -> Having<R> {
         self.compare("=", value)
     }
@@ -289,11 +313,11 @@ impl<R, O: FieldType> Aggregate<R, O> {
 }
 
 fn aggregate<R, O>(head: &'static str, column: Option<&'static str>) -> Aggregate<R, O> {
-    Aggregate { head, column, cast: None, _types: PhantomData }
+    Aggregate { function: AggregateSql { head, column, cast: None }, _types: PhantomData }
 }
 
 fn cast_aggregate<R, O>(head: &'static str, column: &'static str, cast: &'static str) -> Aggregate<R, O> {
-    Aggregate { head, column: Some(column), cast: Some(cast), _types: PhantomData }
+    Aggregate { function: AggregateSql { head, column: Some(column), cast: Some(cast) }, _types: PhantomData }
 }
 
 /// `COUNT(*)`: as linhas de cada grupo, como `i64`.
