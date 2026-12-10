@@ -32,5 +32,5 @@ A API do RoRs é usada principalmente por agentes de IA: precisa ser **óbvia, d
 
 ## Configuração
 
-- Chave nova: entrada em `KEY_DOCS` (descrição, tipo, padrão, recarregável, versão), `deny_unknown_fields` na seção, teste de valor padrão e de sobrescrita.
+- Chave nova: entrada em `KEY_DOCS` (campos em [`contratos.md`](../referencias/contratos.md)), `deny_unknown_fields` na seção, teste de valor padrão e de sobrescrita.
 - Nomes de chave em `snake_case`, agrupados por seção; durações como `HumanDuration` (`"30s"`).

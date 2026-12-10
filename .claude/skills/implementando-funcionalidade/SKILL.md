@@ -16,15 +16,7 @@ Siga as fases em ordem. Não pule para o código antes da fase 3.
 
 ## Fase 2: Planejar
 
-Escreva um plano curto com: arquivos a mudar, contratos afetados (tabela abaixo), testes a escrever e o que **não** será feito. Peça confirmação ao usuário quando houver mais de uma abordagem razoável.
-
-| Contrato | Onde | Regra |
-|----------|------|-------|
-| Código de erro | `crates/*/src/**` | `RORS-<ÁREA>-<NNN>` novo e único; mensagem diz como corrigir |
-| Chave de configuração | `KEY_DOCS` em `crates/rors-core/src/config.rs` | Descrição, tipo, padrão, recarregável, versão; padrão seguro; pode ser desligada |
-| API pública | `crates/rors/src/lib.rs`, `prelude` | Doc comment com exemplo; sem expor tipos de dependências sem necessidade |
-| Saída `--json` / problem+json | CLI, `rors-web` | Mudança de formato é incompatível |
-| Template de projeto | `crates/rors-cli/src/templates.rs` | Projeto gerado passa em `rors verify` |
+Escreva um plano curto com: arquivos a mudar, contratos afetados e como vai conferir cada um (tabela em [`.claude/referencias/contratos.md`](../../referencias/contratos.md)), testes a escrever e o que **não** será feito. Peça confirmação ao usuário quando houver mais de uma abordagem razoável.
 
 ## Fase 3: Teste primeiro
 
@@ -40,8 +32,9 @@ Escreva um plano curto com: arquivos a mudar, contratos afetados (tabela abaixo)
 ## Fase 5: Revisar e verificar
 
 1. Rode a skill `verificando-pronto`.
-2. Peça revisão independente aos agentes pertinentes, em paralelo: `revisor-rust` sempre; `auditor-seguranca` se tocar entrada externa, autenticação, criptografia, config ou dependências; `guardiao-arquitetura` se tocar API pública ou estrutura; `engenheiro-testes` para lacunas de teste.
-3. Corrija os achados com confiança alta; registre no PR os que decidiu não corrigir e por quê.
+2. Se a mudança toca um contrato consumido fora do diff (formato JSON, migrations, templates, chaves de configuração, macros e slices do `linkme`, fachada `rors`), rode a skill `avaliando-impacto` e prove o fato do qual a segurança da mudança depende.
+3. Peça revisão independente aos agentes pertinentes, em paralelo: `revisor-rust` sempre; `auditor-seguranca` se tocar entrada externa, autenticação, criptografia, config ou dependências; `guardiao-arquitetura` se tocar API pública ou estrutura; `engenheiro-testes` para lacunas de teste.
+4. Corrija os achados com confiança alta; registre no PR os que decidiu não corrigir e por quê.
 
 ## Fase 6: Documentar e entregar
 
