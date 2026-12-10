@@ -621,6 +621,8 @@ pub const AGENTS_FRONTEND: &str = r#"
   de `src/shared/layouts.rs`, em `props.shared`; o `web/src/layouts/AppLayout.tsx` lê com
   `useShared<SharedProps>()`. Depois de um comando, `flash.notice(t!(..))?` (extrator `Flash`)
   mostra a mensagem uma vez, na página seguinte. Não ponha ali o que o usuário não pode ver.
+- Consulta cara só quando a prop vai na resposta: `PartialReload::wants`; dado lento fora do
+  primeiro paint: `Page::new(..).defer("prop")` com `PartialReload::requested` e `<Deferred>`.
 - Siga a skill `rors-page` para criar uma página.
 "#;
 

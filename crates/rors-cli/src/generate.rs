@@ -514,6 +514,17 @@ mod tests {
         assert!(read("web/src/main.tsx").contains("layout: (page) => <AppLayout>{page}</AppLayout>,"));
         assert!(read("web/src/layouts/AppLayout.tsx").contains("useShared<Partial<SharedProps>>()"));
         assert!(read("AGENTS.md").contains("`SharedProps`\n  de `src/shared/layouts.rs`"));
+        assert!(
+            read("AGENTS.md").contains("`Page::new(..).defer(\"prop\")` com `PartialReload::requested` e `<Deferred>`")
+        );
+        let skill = read(".claude/skills/rors-page/SKILL.md");
+        for api in
+            ["useShared<SharedProps>()", "flash.notice(", "reload.wants(", ".defer(\"relatorio\")", "<Deferred data="]
+        {
+            assert!(skill.contains(api), "a skill rors-page cita {api}");
+        }
+        // O `serde_json` do projeto gerado é só dependência de desenvolvimento: a action usa o da fachada.
+        assert!(skill.contains("rors::serde_json::Map::new()") && !skill.contains(" serde_json::Map"), "{skill}");
         assert!(read("web/src/generated/contracts.ts").contains(t::SHARED_PROPS_TS));
         let tsconfig: serde_json::Value = serde_json::from_str(&read("web/tsconfig.json")).unwrap();
         assert_eq!(tsconfig["compilerOptions"]["paths"]["@rors/react"][0], "./src/rors/index.ts");

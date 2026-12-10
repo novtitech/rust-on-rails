@@ -90,7 +90,31 @@ export default function ProductsIndex({ products }: ProductsIndexProps) {
 - Estilos com classes do Tailwind.
 - Texto das props é escapado pelo React; não use `dangerouslySetInnerHTML`.
 
-## 4. Teste e verificação
+## 4. Dados de toda página, flash e dados lentos
+
+- **O que toda página recebe** (flash e usuário logado) não entra nas props de cada action: fica no
+  `SharedProps` de `src/shared/layouts.rs`, que chega em `props.shared`. O `AppLayout` o lê com
+  `useShared<SharedProps>()`. Nada ali que o usuário não possa ver.
+- **Confirmação depois de um comando:** a action de escrita recebe `flash: Flash` e chama
+  `flash.notice("Registro criado.")?` (ou `flash.alert(..)?`) antes de responder; a mensagem
+  aparece uma vez, na página seguinte.
+- **Consulta cara numa página com recarga parcial** (`router.reload({ only: ["products"] })`):
+  receba `reload: PartialReload` e calcule a prop só se `reload.wants("Pagina", "prop")`.
+- **Dado lento fora do primeiro paint:** anuncie com `.defer("prop")` e calcule só quando o
+  cliente pedir:
+
+  ```rust
+  let mut props = rors::serde_json::Map::new();
+  if reload.requested("Painel", "relatorio") {
+      props.insert("relatorio".into(), rors::serde_json::json!([]));
+  }
+  Ok(Page::new("Painel", props).defer("relatorio"))
+  ```
+
+  No componente, `<Deferred data="relatorio" fallback={<p>Carregando…</p>}>` (de `@rors/react`)
+  mostra o `fallback` até a prop chegar.
+
+## 5. Teste e verificação
 
 Em `tests/`, confira o componente e as props pelo HTML da primeira visita ou pelo JSON da navegação:
 
