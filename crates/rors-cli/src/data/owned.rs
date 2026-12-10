@@ -586,22 +586,26 @@ pub async fn create_{var}_{version}(
     Ok(Created::new({resource}::from({var})).at(location))
 }}
 
-/// Altera um `{record}`.
+/// Altera um `{record}`. Com `If-Match` (o `ETag` do `show` sem `?fields=`), só altera a
+/// versão que o cliente leu; a resposta leva o `ETag` da nova versão (ADR 0332).
 #[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
 pub async fn update_{var}_{version}(
     ctx: Ctx,
     session: Session,
     Path(id): Path<{record}Id>,
+    if_match: IfMatch,
     body: Body<{record}Input>,
-) -> Result<Json<{resource}>> {{
+) -> Result<(ETag, Json<{resource}>)> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
+    if_match.check(&ETag::of_json(&{resource}::from({var}.clone()))?)?;
     let input = body.parse()?;
 {checks}    let owner = {var}.user_id;
     {var}.update(input.into_form(owner), &db).await?;
-    Ok(Json({var}.into()))
+    let updated = {resource}::from({var});
+    Ok((ETag::of_json(&updated)?, Json(updated)))
 }}
 
 /// Apaga um `{record}`.
