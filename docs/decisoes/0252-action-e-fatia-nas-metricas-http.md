@@ -23,7 +23,7 @@ O `/metrics` mede as requisições por método, rota modelo e status. O RoRs org
 6. **Regras e dashboards gerados não mudam:** eles agregam com `sum by (…)` e ignoram os rótulos novos.
 7. **Fora deste incremento:**
    - casar um SLO por action ou fatia em `config/slo.toml` (chegou no ADR 0253);
-   - os painéis por fatia nos dashboards.
+   - os painéis por fatia nos dashboards (chegou no ADR 0254).
 
 ## Alternativas consideradas
 
