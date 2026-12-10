@@ -362,6 +362,7 @@ let rows = Post::query()
 - O lado de cada item sai do tipo do Record dele. Num join da tabela com ela mesma (`nodes::parent`), o compilador não tem como saber, e o lado vem explícito: `.filter::<OnJoined>(..)`, `.order::<OnBase>(..)` e `.select::<(OnBase, OnJoined), _>(..)`.
 - A projeção aceita colunas, em tuplas de até 4.
 - `sum`, `avg`, `min`, `max` e `count_distinct` aceitam uma coluna de qualquer das duas tabelas, uma linha por par: `joined.sum(authors::age, &db)` soma a idade de um autor uma vez por post dele. Ordem, limite e deslocamento não contam, como no `count` ([ADR 0274](decisoes/0274-agregacoes-no-join.md)).
+- `paginate(page, per_page, &db)` no join e na projeção devolve o `Paginated` de sempre, com o total dos pares filtrados e o tamanho entre 1 e `MAX_PAGE_SIZE` ([ADR 0275](decisoes/0275-paginate-no-join.md)).
 - `group_by` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
 
 Ainda não disponível: `stream`. O plano de cada consulta de uma requisição está no painel `/_rors` ([ADR 0171](decisoes/0171-plano-no-painel.md)).

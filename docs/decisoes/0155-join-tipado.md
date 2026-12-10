@@ -43,4 +43,4 @@ Faltava ordenar pela tabela ligada (posts pelo nome do autor) e ler colunas das 
   - agregações e `group_by` sobre o join (as agregações chegaram no ADR 0274);
   - join por `has_many`;
   - mais de um join por consulta;
-  - `paginate` no join.
+  - `paginate` no join (chegou no ADR 0275).
