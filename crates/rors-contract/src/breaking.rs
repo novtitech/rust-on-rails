@@ -16,7 +16,10 @@ const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
 /// - um corpo de requisição que passou a ser exigido;
 /// - um status de sucesso que mudou;
 /// - num esquema de `components`, uma propriedade que sumiu ou mudou de tipo e, nos esquemas
-///   que chegam no corpo de uma requisição, uma propriedade que passou a ser obrigatória.
+///   que chegam no corpo de uma requisição, uma propriedade que passou a ser obrigatória;
+/// - num enum com dados (`oneOf` ou `anyOf`, ADR 0270), uma variante que sumiu, uma variante
+///   nova num esquema que não chega no corpo de uma requisição e, dentro de cada variante que
+///   continua, as mesmas quebras dos campos (ADR 0295).
 pub fn breaking_changes(old: &Value, new: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let empty = Map::new();
@@ -114,6 +117,54 @@ fn schema(name: &str, old: &Value, new: &Value, input: bool, out: &mut Vec<Strin
         for prop in required(new).difference(&required(old)) {
             out.push(format!("`{name}`: o campo `{prop}` passou a ser obrigatório na requisição"));
         }
+    }
+    let (old_variants, new_variants) = (variants(old), variants(new));
+    for (key, old_variant) in &old_variants {
+        match new_variants.iter().find(|(k, _)| k == key) {
+            None => out.push(format!("`{name}`: a variante `{key}` foi removida")),
+            Some((_, new_variant)) => schema(&format!("{name}::{key}"), old_variant, new_variant, input, out),
+        }
+    }
+    // Numa resposta, um cliente que trata cada variante não conhece a nova; na requisição, o
+    // servidor só passa a aceitar mais.
+    if !input && !old_variants.is_empty() {
+        for (key, _) in &new_variants {
+            if !old_variants.iter().any(|(k, _)| k == key) {
+                out.push(format!("`{name}`: a variante `{key}` foi adicionada"));
+            }
+        }
+    }
+}
+
+/// As variantes de um enum com dados: a identidade de cada ramo do `oneOf` (ou do `anyOf`) e o
+/// esquema dos dados dela. Um ramo sem identidade (um `untagged` sem etiqueta) fica de fora.
+fn variants(schema: &Value) -> Vec<(String, &Value)> {
+    let branches = schema.get("oneOf").or_else(|| schema.get("anyOf")).and_then(Value::as_array);
+    branches.into_iter().flatten().filter_map(variant).collect()
+}
+
+/// A identidade de um ramo, na ordem em que o `#[derive(Contract)]` os escreve:
+/// - um texto (`"pix"`): o próprio `const`;
+/// - com `tag` (dentro do objeto ou ao lado de `content`): o `const` da etiqueta, também no
+///   primeiro objeto de um `allOf`;
+/// - na forma padrão do serde (`{ "card": {..} }`): a única chave, com os dados dentro dela.
+fn variant(branch: &Value) -> Option<(String, &Value)> {
+    if let Some(value) = branch.get("const").and_then(Value::as_str) {
+        return Some((value.to_owned(), branch));
+    }
+    let tag = |object: &Value| -> Option<String> {
+        object.get("properties")?.as_object()?.values().find_map(|p| p.get("const")?.as_str().map(str::to_owned))
+    };
+    if let Some(value) = tag(branch) {
+        return Some((value, branch));
+    }
+    if let Some(first) = branch.get("allOf").and_then(Value::as_array).and_then(|all| all.first()) {
+        return tag(first).map(|value| (value, branch));
+    }
+    let props = branch.get("properties")?.as_object()?;
+    match props.iter().next() {
+        Some((key, data)) if props.len() == 1 => Some((key.clone(), data)),
+        _ => None,
     }
 }
 
@@ -235,6 +286,57 @@ mod tests {
                 "`Note`: o campo `text` foi removido",
             ]
         );
+    }
+
+    /// Um enum com dados de resposta (`Payment`) e um de requisição (`Shipping`), nas formas que o
+    /// `#[derive(Contract)]` gera (ADR 0270).
+    fn enum_doc() -> Value {
+        let mut doc = doc();
+        doc["components"]["schemas"]["Payment"] = json!({ "oneOf": [
+            { "type": "string", "const": "pix" },
+            { "type": "object", "properties": { "card": { "type": "object",
+                "properties": { "last4": { "type": "string" } }, "required": ["last4"] } }, "required": ["card"] },
+            { "type": "object", "properties": { "voucher": { "type": "string" } }, "required": ["voucher"] },
+        ] });
+        doc["components"]["schemas"]["Shipping"] = json!({ "oneOf": [
+            { "type": "object", "properties": { "via": { "type": "string", "const": "pickup" } }, "required": ["via"] },
+            { "type": "object", "properties": { "via": { "type": "string", "const": "mail" }, "zip": { "type": "string" } },
+              "required": ["via", "zip"] },
+            { "allOf": [
+                { "type": "object", "properties": { "via": { "type": "string", "const": "courier" } }, "required": ["via"] },
+                { "$ref": "#/components/schemas/Color" },
+            ] },
+        ] });
+        doc["components"]["schemas"]["NoteInput"]["properties"]["shipping"] =
+            json!({ "$ref": "#/components/schemas/Shipping" });
+        doc
+    }
+
+    #[test]
+    fn enum_variants_are_compared_by_their_identity() {
+        let mut new = enum_doc();
+        let payment = &mut new["components"]["schemas"]["Payment"]["oneOf"];
+        // A ordem dos ramos não importa; a variante `voucher` some, a `card` muda um campo e a
+        // `boleto` aparece numa resposta.
+        payment[2] = json!({ "type": "string", "const": "boleto" });
+        payment[1]["properties"]["card"]["properties"]["last4"] = json!({ "type": "integer" });
+        payment.as_array_mut().unwrap().reverse();
+        let shipping = &mut new["components"]["schemas"]["Shipping"]["oneOf"];
+        // Na requisição: `courier` some, `mail` passa a exigir `number`, e `drone` aparece sem quebra.
+        shipping[1]["properties"]["number"] = json!({ "type": "string" });
+        shipping[1]["required"] = json!(["via", "zip", "number"]);
+        shipping[2] = json!({ "type": "object", "properties": { "via": { "type": "string", "const": "drone" } } });
+        assert_eq!(
+            breaking_changes(&enum_doc(), &new),
+            [
+                "`Payment::card`: o campo `last4` mudou de tipo",
+                "`Payment`: a variante `voucher` foi removida",
+                "`Payment`: a variante `boleto` foi adicionada",
+                "`Shipping::mail`: o campo `number` passou a ser obrigatório na requisição",
+                "`Shipping`: a variante `courier` foi removida",
+            ]
+        );
+        assert_eq!(breaking_changes(&enum_doc(), &enum_doc()), Vec::<String>::new(), "sem mudança, sem quebra");
     }
 
     #[test]

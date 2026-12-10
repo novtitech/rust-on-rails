@@ -338,6 +338,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0292-tupla-na-ordem-da-janela",
     "decisoes/0293-last-event-id-e-sse-sem-buffer",
     "decisoes/0294-jsdoc-das-variantes-nos-contratos",
+    "decisoes/0295-quebras-nas-variantes-dos-enums",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
