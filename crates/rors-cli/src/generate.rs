@@ -152,6 +152,8 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
             .replace("__TITLE__", &title)
             .replace("__PRESET__", opts.preset)
             .replace("__VERSION__", &version)
+            .replace("__SHARED_MOD__", if web { t::LIB_SHARED_MOD } else { "" })
+            .replace("__SHARED_PROPS__", if web { t::LIB_SHARED_PROPS } else { "" })
     };
 
     let (mut development, mut test, lib, mut gitignore) = match opts.database {
@@ -220,6 +222,8 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     let (contracts_ts, routes_ts, i18n_ts) = initial_typescript()?;
     if web {
         files.extend_from_slice(t::WEB_FILES);
+        files.push(("src/shared/mod.rs", t::SHARED_MOD_RS));
+        files.push(("src/shared/layouts.rs", t::SHARED_LAYOUTS_RS));
         files.push((".gitattributes", t::GITATTRIBUTES_WEB));
         files.push(("web/src/generated/contracts.ts", &contracts_ts));
         files.push(("web/src/generated/routes.ts", &routes_ts));
@@ -245,13 +249,21 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
 /// grava a partir do binário: assim o projeto passa em `rors contracts --check` sem compilar
 /// antes.
 fn initial_typescript() -> Result<(String, String, String)> {
-    let contracts = rors_contract::contracts_ts(&[rors_contract::ContractDef {
-        name: t::HOME_PROPS,
-        rust_path: "features::home::actions::HomeProps",
-        declaration: || t::HOME_PROPS_TS.to_owned(),
-        // Só o `contracts.ts` sai daqui; o esquema não é usado.
-        schema: || rors_contract::serde_json::json!({}),
-    }])?;
+    // Só o `contracts.ts` sai daqui; o esquema não é usado.
+    let contracts = rors_contract::contracts_ts(&[
+        rors_contract::ContractDef {
+            name: t::HOME_PROPS,
+            rust_path: "features::home::actions::HomeProps",
+            declaration: || t::HOME_PROPS_TS.to_owned(),
+            schema: || rors_contract::serde_json::json!({}),
+        },
+        rors_contract::ContractDef {
+            name: t::SHARED_PROPS,
+            rust_path: "shared::layouts::SharedProps",
+            declaration: || t::SHARED_PROPS_TS.to_owned(),
+            schema: || rors_contract::serde_json::json!({}),
+        },
+    ])?;
     let routes =
         rors_contract::routes_ts(&[rors_contract::RouteSpec { name: "home.index", method: "GET", path: "/" }])?;
     // Os mesmos `.ftl` que o `rors new` grava, com o `i18n.default_locale` padrão.
@@ -437,6 +449,19 @@ mod tests {
         assert!(t::HOME_ACTIONS_RS_PAGE.contains("/// Props da página `Home` (`web/src/pages/Home.tsx`).\n#[derive(Debug, Serialize, Contract)]\npub struct HomeProps {\n    pub title: String,\n    pub env: String,\n}"));
     }
 
+    /// A declaração pré-calculada de `SharedProps` é a que o derive gera para a struct do template.
+    #[test]
+    fn shared_props_declaration_matches_the_derive() {
+        /// Props compartilhadas de toda página (`web/src/layouts/AppLayout.tsx`).
+        #[derive(rors::Contract)]
+        #[expect(dead_code, reason = "só o tipo importa")]
+        struct SharedProps {
+            flash: rors::FlashMessages,
+        }
+        assert_eq!(<SharedProps as rors::contract::Contract>::declaration(), t::SHARED_PROPS_TS);
+        assert!(t::SHARED_LAYOUTS_RS.contains("/// Props compartilhadas de toda página (`web/src/layouts/AppLayout.tsx`).\n#[derive(Debug, Serialize, Contract)]\npub struct SharedProps {\n    pub flash: FlashMessages,\n}"));
+    }
+
     #[test]
     fn fullstack_project_has_the_web_frontend() {
         let tmp = tempfile::tempdir().unwrap();
@@ -474,6 +499,21 @@ mod tests {
         assert!(read("web/src/rors/index.ts").contains("export { useForm"));
         assert!(read("web/src/rors/index.ts").contains("export { useShared } from \"./shared\";"));
         assert!(read("web/src/rors/shared.ts").contains("export function useShared<"));
+        // As props compartilhadas com o flash, registradas no `lib.rs` e lidas pelo layout (ADR 0262).
+        let lib = read("src/lib.rs");
+        assert!(lib.contains("pub mod features;\n\n/// Código transversal, sem regra de negócio (layouts, middleware).\npub mod shared;\n\nuse "), "{lib}");
+        assert!(
+            lib.contains("        .i18n(rors::locales!())\n        .shared_props::<shared::layouts::SharedProps>()\n}"),
+            "{lib}"
+        );
+        assert!(read("src/shared/mod.rs").contains("pub mod layouts;"));
+        assert!(
+            read("src/shared/layouts.rs").contains("let flash = FlashMessages::from_request_parts(parts, ctx).await?;")
+        );
+        assert!(read("web/src/main.tsx").contains("layout: (page) => <AppLayout>{page}</AppLayout>,"));
+        assert!(read("web/src/layouts/AppLayout.tsx").contains("useShared<Partial<SharedProps>>()"));
+        assert!(read("AGENTS.md").contains("`SharedProps`\n  de `src/shared/layouts.rs`"));
+        assert!(read("web/src/generated/contracts.ts").contains(t::SHARED_PROPS_TS));
         let tsconfig: serde_json::Value = serde_json::from_str(&read("web/tsconfig.json")).unwrap();
         assert_eq!(tsconfig["compilerOptions"]["paths"]["@rors/react"][0], "./src/rors/index.ts");
         assert!(read("web/vite.config.ts").contains("{ find: \"@rors/react\", replacement: \"/src/rors/index.ts\" }"));
@@ -495,6 +535,11 @@ mod tests {
         assert!(!fs::read_to_string(dir.join("rors.toml")).unwrap().contains("[frontend]"));
         assert!(!fs::read_to_string(dir.join("AGENTS.md")).unwrap().contains("## Frontend"));
         assert!(fs::read_to_string(dir.join("src/features/home/actions.rs")).unwrap().contains("Html<String>"));
+        // Sem frontend, sem props compartilhadas, e os marcadores somem.
+        let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        assert!(!lib.contains("shared") && !lib.contains("__"), "{lib}");
+        assert!(lib.contains("pub mod features;\n\nuse ") && lib.contains(".i18n(rors::locales!())\n}"), "{lib}");
+        assert!(!dir.join("src/shared").exists());
     }
 
     #[test]
@@ -502,7 +547,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 42 + crate::skills::official().len());
+        assert_eq!(changes.len(), 45 + crate::skills::official().len());
         assert!(crate::slice_agents::drift(&dir).0.is_empty(), "os AGENTS.md da fatia home e de web/ estão em dia");
         assert!(fs::read_to_string(dir.join("web/AGENTS.md")).unwrap().contains("**Páginas**"));
         assert!(

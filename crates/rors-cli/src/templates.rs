@@ -83,7 +83,7 @@ async fn main() -> std::process::ExitCode {
 pub const LIB_RS: &str = r#"//! Composição da aplicação __TITLE__.
 
 pub mod features;
-
+__SHARED_MOD__
 use rors::i18n::I18nExt as _;
 use serde::Deserialize;
 
@@ -102,7 +102,7 @@ pub fn app() -> rors::AppBuilder {
         .version(env!("CARGO_PKG_VERSION"))
         .settings::<Settings>()
         .i18n(rors::locales!())
-}
+__SHARED_PROPS__}
 "#;
 
 /// `lib.rs` de um projeto com banco: as migrations de `db/migrations/` entram no binário.
@@ -120,7 +120,7 @@ pub mod schema;
 pub mod seeds;
 
 pub mod features;
-
+__SHARED_MOD__
 use rors::i18n::I18nExt as _;
 use rors::record::DatabaseExt as _;
 use serde::Deserialize;
@@ -144,7 +144,7 @@ pub fn app() -> rors::AppBuilder {
         .database()
         .seeds(seeds::run)
         .i18n(rors::locales!())
-}
+__SHARED_PROPS__}
 "#;
 
 pub const MIGRATIONS_MOD_RS: &str = r#"//! Migrations de schema, embutidas no binário (`rors db migrate`).
@@ -472,6 +472,7 @@ pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/tsconfig.json", include_str!("templates/web/tsconfig.json")),
     ("web/vite.config.ts", include_str!("templates/web/vite.config.ts")),
     ("web/src/main.tsx", include_str!("templates/web/src/main.tsx")),
+    ("web/src/layouts/AppLayout.tsx", include_str!("templates/web/src/layouts/AppLayout.tsx")),
     ("web/src/rors/index.ts", include_str!("templates/web/src/rors/index.ts")),
     ("web/src/rors/app.tsx", include_str!("templates/web/src/rors/app.tsx")),
     ("web/src/rors/form.ts", include_str!("templates/web/src/rors/form.ts")),
@@ -502,6 +503,48 @@ pub const GITATTRIBUTES_WEB: &str = "web/src/generated/*.ts text eol=lf\n";
 
 /// Nome do componente e do tipo das props da página inicial.
 pub const HOME_PROPS: &str = "HomeProps";
+
+/// `lib.rs` do preset `fullstack`: o módulo `shared` e as props compartilhadas (ADR 0262).
+pub const LIB_SHARED_MOD: &str =
+    "\n/// Código transversal, sem regra de negócio (layouts, middleware).\npub mod shared;\n";
+pub const LIB_SHARED_PROPS: &str = "        .shared_props::<shared::layouts::SharedProps>()\n";
+
+pub const SHARED_MOD_RS: &str = r#"//! Código transversal, sem regra de negócio.
+
+pub mod layouts;
+"#;
+
+pub const SHARED_LAYOUTS_RS: &str = r#"//! Dados comuns de layout: as props compartilhadas de toda página (ADR 0260).
+
+use rors::axum::extract::FromRequestParts;
+use rors::axum::http::request::Parts;
+use rors::{AppError, Contract, Ctx, FlashMessages};
+use serde::Serialize;
+
+/// Props compartilhadas de toda página (`web/src/layouts/AppLayout.tsx`).
+#[derive(Debug, Serialize, Contract)]
+pub struct SharedProps {
+    pub flash: FlashMessages,
+}
+
+/// Rodam depois da action, só quando ela devolve uma página, e chegam em `props.shared`
+/// (`useShared<SharedProps>()` no React). Vão para o navegador: nunca ponha aqui o que o
+/// usuário não pode ver. Para o usuário atual, acrescente um campo com `MaybeCurrent<User>`.
+impl FromRequestParts<Ctx> for SharedProps {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, ctx: &Ctx) -> Result<Self, Self::Rejection> {
+        // O flash some da sessão ao ser lido: aparece uma vez só.
+        let flash = FlashMessages::from_request_parts(parts, ctx).await?;
+        Ok(Self { flash })
+    }
+}
+"#;
+
+pub const SHARED_PROPS: &str = "SharedProps";
+
+/// Declaração TypeScript que o `#[derive(Contract)]` gera para `SharedProps` (conferida por teste).
+pub const SHARED_PROPS_TS: &str = "/**\n * Props compartilhadas de toda página (`web/src/layouts/AppLayout.tsx`).\n */\nexport interface SharedProps {\n  flash: { notice?: string; alert?: string };\n}";
 
 /// Declaração TypeScript que o `#[derive(Contract)]` gera para `HomeProps` (conferida por teste).
 pub const HOME_PROPS_TS: &str = "/**\n * Props da página `Home` (`web/src/pages/Home.tsx`).\n */\nexport interface HomeProps {\n  title: string;\n  env: string;\n}";
@@ -574,6 +617,10 @@ pub const AGENTS_FRONTEND: &str = r#"
   `useForm(routes.x.create(), inicial)`, que envia JSON com o token contra CSRF e põe os erros do
   `422` em `form.errors.campo` (`form.errors._form` para os gerais);
   `form.submit({ visit: routes.home.index() })` navega depois do sucesso.
+- O que toda página recebe (o flash; o usuário atual, se você acrescentar) fica no `SharedProps`
+  de `src/shared/layouts.rs`, em `props.shared`; o `web/src/layouts/AppLayout.tsx` lê com
+  `useShared<SharedProps>()`. Depois de um comando, `flash.notice(t!(..))?` (extrator `Flash`)
+  mostra a mensagem uma vez, na página seguinte. Não ponha ali o que o usuário não pode ver.
 - Siga a skill `rors-page` para criar uma página.
 "#;
 
