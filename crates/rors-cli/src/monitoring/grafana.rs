@@ -257,6 +257,8 @@ fn overview(s: &Sel<'_>) -> Vec<Panel> {
     let count = "http_server_request_duration_seconds_count";
     let bucket = "http_server_request_duration_seconds_bucket";
     let errors = s.with(count, "http_response_status_code=~\"5..\"");
+    let sliced = s.with(count, "rors_slice!=\"\"");
+    let sliced_errors = s.with(count, "rors_slice!=\"\",http_response_status_code=~\"5..\"");
     let quantile =
         |q: &str, by: &str| format!("histogram_quantile({q}, sum by ({by}le) (rate({}{RATE})))", s.of(bucket));
     vec![
@@ -289,6 +291,37 @@ fn overview(s: &Sel<'_>) -> Vec<Panel> {
             "As rotas mais lentas aparecem no topo da dica.",
             "s",
             vec![(quantile("0.99", "http_route, "), "{{http_route}}")],
+        ),
+        // Por fatia (ADR 0254): só as séries com `rors_slice` (ADR 0252); sem rota ou fora de
+        // `features::<fatia>::`, a série fica de fora.
+        ts(
+            "Requisições por segundo, por fatia",
+            "Taxa de requisições das actions de cada fatia (src/features/<fatia>).",
+            "reqps",
+            vec![(format!("sum by (rors_slice) (rate({sliced}{RATE}))"), "{{rors_slice}}")],
+        ),
+        ts(
+            "Fração de 5xx, por fatia",
+            "Respostas 5xx sobre o total das actions de cada fatia.",
+            "percentunit",
+            vec![(
+                format!(
+                    "sum by (rors_slice) (rate({sliced_errors}{RATE})) / sum by (rors_slice) (rate({sliced}{RATE}))"
+                ),
+                "{{rors_slice}}",
+            )],
+        ),
+        ts(
+            "Latência p95, por fatia",
+            "Percentil 95 da duração das actions de cada fatia.",
+            "s",
+            vec![(
+                format!(
+                    "histogram_quantile(0.95, sum by (rors_slice, le) (rate({}{RATE})))",
+                    s.with(bucket, "rors_slice!=\"\"")
+                ),
+                "{{rors_slice}}",
+            )],
         ),
         ts(
             "Respostas por status",
@@ -594,6 +627,32 @@ mod tests {
             }
         }
         assert!(metrics >= 25, "{metrics}");
+    }
+
+    #[test]
+    fn the_overview_groups_the_actions_by_slice() {
+        let dashboards = parsed("loja");
+        let overview = &dashboards.iter().find(|(path, _)| path.ends_with("/overview.json")).unwrap().1;
+        let expr = |title: &str| {
+            let panel = overview["panels"].as_array().unwrap().iter().find(|p| p["title"] == title).unwrap();
+            assert_eq!(panel["targets"][0]["legendFormat"], "{{rors_slice}}", "{title}");
+            panel["targets"][0]["expr"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            expr("Requisições por segundo, por fatia"),
+            "sum by (rors_slice) (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice!=\"\"}[$__rate_interval]))"
+        );
+        assert_eq!(
+            expr("Fração de 5xx, por fatia"),
+            "sum by (rors_slice) (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice!=\"\",\
+             http_response_status_code=~\"5..\"}[$__rate_interval])) / sum by (rors_slice) \
+             (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice!=\"\"}[$__rate_interval]))"
+        );
+        assert_eq!(
+            expr("Latência p95, por fatia"),
+            "histogram_quantile(0.95, sum by (rors_slice, le) \
+             (rate(http_server_request_duration_seconds_bucket{job=\"loja\",rors_slice!=\"\"}[$__rate_interval])))"
+        );
     }
 
     #[test]
