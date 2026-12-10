@@ -100,6 +100,10 @@ mod imp {
 
     /// Relê o certificado e a chave dos mesmos arquivos do boot.
     #[derive(Clone)]
+    #[cfg_attr(
+        not(any(unix, test)),
+        expect(dead_code, reason = "só o `SIGHUP` do Unix e os testes recarregam o certificado")
+    )]
     struct CertReloader {
         resolver: Arc<Reloadable>,
         provider: Arc<CryptoProvider>,
@@ -113,6 +117,10 @@ mod imp {
     impl CertReloader {
         /// Relê `server.tls.cert` e `server.tls.key` e troca o certificado das conexões novas.
         /// Com erro (`RORS-TLS-004`), nada muda: o certificado em uso continua.
+        #[cfg_attr(
+            not(any(unix, test)),
+            expect(dead_code, reason = "só o `SIGHUP` do Unix e os testes recarregam o certificado")
+        )]
         fn reload(&self) -> Result<(), String> {
             let fresh = certified_key(&self.cert_path, &self.key_path, &self.cert, &self.key, &self.provider)
                 .map_err(|e| format!("[RORS-TLS-004] recarga recusada, o certificado em uso continua: {e}"))?;
