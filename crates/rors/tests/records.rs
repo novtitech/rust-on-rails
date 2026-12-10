@@ -1189,6 +1189,16 @@ async fn join_having_keeps_the_groups_whose_aggregate_of_either_table_passes() {
             .unwrap();
         assert_eq!(names(rows), ["Caio Souza:1"]);
 
+        // Combinada com `or` (agregações da mesma tabela), cada uma leva o lado: `id` não fica
+        // ambíguo.
+        let rows = by_author()
+            .group_by(authors::name)
+            .having(rors::record::max(authors::id).eq(bia.id).or(count(authors::id).ge(2)))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(names(rows), ["Ana Souza:2", "Bia Lima:1"]);
+
         // O `paginate` conta só os grupos que passam.
         let page = by_author().group_by(authors::name).having(count_star::<Post>().eq(1)).paginate(1, 1, &db);
         let page = page.await.unwrap();
@@ -2860,6 +2870,58 @@ async fn selected_orders_by_aggregates_and_columns_in_the_requested_sequence() {
             .await;
         let err = windowed.unwrap_err();
         assert!(err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("janela"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn having_combines_conditions_with_or_and_not_in_parentheses() {
+    use rors::record::{count_star, max};
+    both("having_or", |db| async move {
+        let all = people(&db).await;
+        for (author, n) in [(&all[0], 3), (&all[1], 2), (&all[2], 1)] {
+            for i in 0..n {
+                Post::create(NewPost { author_id: author.id, title: format!("{} {i}", author.name) }, &db)
+                    .await
+                    .unwrap();
+            }
+        }
+        let per_author = || Post::query().select(posts::author_id).group_by(posts::author_id);
+        let either = per_author().having(count_star().eq(1).or(count_star().ge(3))).all(&db).await.unwrap();
+        assert_eq!(either, [all[0].id, all[2].id]);
+        let not_two = per_author().having(count_star().eq(2).not()).all(&db).await.unwrap();
+        assert_eq!(not_two, [all[0].id, all[2].id]);
+
+        // Cada combinação vai entre parênteses: `(idade >= 30 OR nota >= 9) AND nota < 5` só
+        // deixa o "100%_real"; sem eles, o `AND` ligaria antes e a Ana passaria.
+        let by_name = || Author::query().select(authors::name).group_by(authors::name);
+        let rows = by_name()
+            .having(max(authors::age).ge(30).or(max(authors::score).ge(9.0)).and(max(authors::score).lt(5.0)))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, ["100%_real"]);
+
+        // Negada, a comparação com `NULL` continua falsa: a Bia (sem idade) não entra.
+        let young = by_name().having(max(authors::age).ge(30).not()).all(&db).await.unwrap();
+        assert_eq!(young, ["Caio Souza"]);
+
+        // `or` em laço não aprofunda a árvore; `not` em laço além do limite falha ao executar.
+        let mut any = count_star().eq(-1);
+        for n in 0..50 {
+            any = any.or(count_star().eq(n));
+        }
+        assert_eq!(per_author().having(any).all(&db).await.unwrap().len(), 3);
+        let mut deep = count_star().gt(0);
+        for _ in 0..40 {
+            deep = deep.not();
+        }
+        let err = per_author().having(deep).all(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-017]"), "{err}");
+
+        // O `Debug` mostra a condição sem os valores.
+        let shown = format!("{:?}", count_star::<Post>().gt(1).or(count_star().lt(5).not()));
+        assert_eq!(shown, "Having((COUNT(*) > ? OR (NOT COUNT(*) < ?)))");
     })
     .await;
 }

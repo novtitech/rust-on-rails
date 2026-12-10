@@ -405,7 +405,7 @@ enum Node {
 /// Maior profundidade de uma condição. A árvore é percorrida (montagem do SQL, `Debug`,
 /// `Drop`) por recursão: sem limite, uma condição montada em laço a partir da entrada estoura
 /// a pilha e derruba o processo.
-const MAX_DEPTH: u16 = 32;
+pub(crate) const MAX_DEPTH: u16 = 32;
 
 /// Condição booleana sobre as colunas do Record `R`, usada em [`QueryOf::filter`].
 pub struct Expr<R> {
@@ -517,12 +517,21 @@ impl<R> Expr<R> {
     }
 }
 
-/// Uma condição de `HAVING` sobre uma agregação (ADR 0092).
+/// Uma condição de `HAVING` sobre agregações (ADR 0092), combinada com `and`, `or` e `not`
+/// (ADR 0279).
 #[derive(Clone, Debug)]
-pub(crate) struct HavingCond {
-    pub(crate) expression: String,
-    pub(crate) op: &'static str,
-    pub(crate) value: Param,
+pub(crate) enum HavingCond {
+    /// `<agregação> <op> <valor>`, com a expressão gerada pelo framework.
+    Compare {
+        expression: String,
+        op: &'static str,
+        value: Param,
+    },
+    And(Vec<HavingCond>),
+    Or(Vec<HavingCond>),
+    Not(Box<HavingCond>),
+    /// Aninhamento acima de [`MAX_DEPTH`]: a consulta falha com `RORS-DB-017` ao executar.
+    TooDeep,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -699,6 +708,47 @@ impl SqlBuf {
                     self.node(inner);
                 }
                 self.push(if *nullable_column { "))" } else { ")" });
+            }
+        }
+    }
+
+    /// O `HAVING` com as condições somadas com `AND` (ADRs 0092 e 0279).
+    pub(crate) fn having(&mut self, conditions: &[HavingCond]) {
+        for (i, cond) in conditions.iter().enumerate() {
+            self.push(if i == 0 { " HAVING " } else { " AND " });
+            self.having_cond(cond);
+        }
+    }
+
+    /// Uma condição de `HAVING`. A profundidade é limitada na montagem (ADR 0279), como a do
+    /// `Expr`, então a recursão é rasa.
+    pub(crate) fn having_cond(&mut self, cond: &HavingCond) {
+        match cond {
+            HavingCond::Compare { expression, op, value } => {
+                // Expressão gerada pelo framework (`COUNT(*)`, `SUM("coluna")`), não texto
+                // externo; o valor vai como parâmetro.
+                self.push(&format!("{expression} {op} "));
+                self.param(value.clone());
+            }
+            HavingCond::And(items) | HavingCond::Or(items) => {
+                let op = if matches!(cond, HavingCond::And(_)) { " AND " } else { " OR " };
+                self.push("(");
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.push(op);
+                    }
+                    self.having_cond(item);
+                }
+                self.push(")");
+            }
+            HavingCond::Not(inner) => {
+                self.push("(NOT ");
+                self.having_cond(inner);
+                self.push(")");
+            }
+            HavingCond::TooDeep => {
+                self.too_deep = true;
+                self.push("(1 = 0)");
             }
         }
     }
@@ -974,12 +1024,7 @@ impl<R: Record> QueryOf<R> {
                     let columns: Vec<String> = group.iter().map(|c| sql::quote(c)).collect();
                     out.push(&format!(" GROUP BY {}", columns.join(", ")));
                 }
-                for (i, cond) in having.iter().enumerate() {
-                    out.push(if i == 0 { " HAVING " } else { " AND " });
-                    // Expressão gerada pelo framework (`COUNT(*)`, `SUM("coluna")`), não texto externo.
-                    out.push(&format!("{} {} ", cond.expression, cond.op));
-                    out.param(cond.value.clone());
-                }
+                out.having(having);
                 for column in group {
                     if !seen.contains(column) {
                         order.push((column, Direction::Asc));

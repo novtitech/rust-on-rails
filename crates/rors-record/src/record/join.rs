@@ -367,13 +367,13 @@ pub trait JoinHaving<R, T, M>: sealed::Sealed + Send {
 
 impl<R, T> JoinHaving<R, T, OnBase> for Having<R> {
     fn __apply<P, N>(self, select: &mut JoinedSelect<R, T, P, N>) {
-        select.having.push(self.cond_on(BASE));
+        select.having.push(self.cond_on(Some(BASE)));
     }
 }
 
 impl<R, T> JoinHaving<R, T, OnJoined> for Having<T> {
     fn __apply<P, N>(self, select: &mut JoinedSelect<R, T, P, N>) {
-        select.having.push(self.cond_on(JOINED));
+        select.having.push(self.cond_on(Some(JOINED)));
     }
 }
 
@@ -758,13 +758,8 @@ impl<R: Record, T: Record> Joined<R, T> {
                     let columns: Vec<String> = group.iter().map(|(side, name)| qualified(side, name)).collect();
                     out.push(&format!(" GROUP BY {}", columns.join(", ")));
                 }
-                for (i, cond) in having.iter().enumerate() {
-                    out.push(if i == 0 { " HAVING " } else { " AND " });
-                    // Expressão gerada pelo framework (`COUNT(*)`, `SUM("p"."coluna")`), não texto
-                    // externo; o valor vai como parâmetro.
-                    out.push(&format!("{} {} ", cond.expression, cond.op));
-                    out.param(cond.value.clone());
-                }
+                // A coluna de cada agregação já vem qualificada pelo lado (ADR 0277).
+                out.having(having);
                 let Some((extra, limit, offset)) = limits else { return };
                 order.extend_from_slice(extra);
                 for key in group {

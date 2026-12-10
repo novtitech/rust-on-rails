@@ -4,14 +4,15 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::db::Dialect;
 use crate::error::DbError;
 use crate::record::exec::Executor;
 use crate::record::query::{
-    Direction, HavingCond, Numeric, Operand, Order, OrderTerm, Ordered, ProjectionShape, QueryOf, TypedColumn,
-    window_order_sql,
+    Direction, HavingCond, MAX_DEPTH, Numeric, Operand, Order, OrderTerm, Ordered, ProjectionShape, QueryOf, SqlBuf,
+    TypedColumn, window_order_sql,
 };
 use crate::record::upsert::Columns;
-use crate::record::value::{FieldType, Row};
+use crate::record::value::{FieldType, Param, Row};
 use crate::record::{Record, sql};
 
 mod sealed {
@@ -308,35 +309,113 @@ impl<R> SelectOrder<R> for AggregateOrder<R> {
     }
 }
 
-/// Condição de `HAVING` sobre uma agregação, criada por `count_star().gt(10)` (ADR 0092).
+/// Condição de `HAVING` sobre uma agregação, criada por `count_star().gt(10)` (ADR 0092) e
+/// combinada com [`Having::and`], [`Having::or`] e [`Having::not`] (ADR 0279).
 pub struct Having<R> {
-    cond: HavingCond,
-    /// A agregação, para refazer a expressão com o apelido do lado no join (ADR 0277).
-    function: AggregateSql,
+    node: HavingNode,
+    /// A profundidade da árvore, limitada como a do `Expr`.
+    depth: u16,
     _record: PhantomData<fn() -> R>,
 }
 
+/// A árvore da condição, com as agregações em partes, para a coluna ganhar o apelido do lado
+/// no join (ADR 0277).
+#[derive(Clone, Debug)]
+enum HavingNode {
+    Compare { function: AggregateSql, op: &'static str, value: Param },
+    And(Vec<HavingNode>),
+    Or(Vec<HavingNode>),
+    Not(Box<HavingNode>),
+    TooDeep,
+}
+
+impl HavingNode {
+    /// A condição pronta, com a coluna de cada agregação qualificada por `side` quando houver.
+    fn cond(&self, side: Option<&str>) -> HavingCond {
+        match self {
+            Self::Compare { function, op, value } => {
+                HavingCond::Compare { expression: function.sql_on(side), op, value: value.clone() }
+            }
+            Self::And(items) => HavingCond::And(items.iter().map(|i| i.cond(side)).collect()),
+            Self::Or(items) => HavingCond::Or(items.iter().map(|i| i.cond(side)).collect()),
+            Self::Not(inner) => HavingCond::Not(Box::new(inner.cond(side))),
+            Self::TooDeep => HavingCond::TooDeep,
+        }
+    }
+}
+
 impl<R> Having<R> {
-    /// A condição com a coluna da agregação qualificada pelo apelido `side` (ADR 0277).
-    pub(crate) fn cond_on(self, side: &str) -> HavingCond {
-        HavingCond { expression: self.function.sql_on(Some(side)), ..self.cond }
+    fn nested(node: HavingNode, depth: u16) -> Self {
+        let (node, depth) = if depth > MAX_DEPTH { (HavingNode::TooDeep, 1) } else { (node, depth) };
+        Self { node, depth, _record: PhantomData }
+    }
+
+    /// A condição com a coluna de cada agregação qualificada pelo apelido `side` (no join, ADR
+    /// 0277) ou sem apelido.
+    pub(crate) fn cond_on(&self, side: Option<&str>) -> HavingCond {
+        self.node.cond(side)
+    }
+
+    /// `AND`/`OR` n-ários: `a.or(b).or(c)` não aumenta a profundidade.
+    fn join(self, other: Having<R>, or: bool) -> Having<R> {
+        let (mut items, mut deepest) = match self.node {
+            HavingNode::And(children) if !or => (children, self.depth - 1),
+            HavingNode::Or(children) if or => (children, self.depth - 1),
+            node => (vec![node], self.depth),
+        };
+        match other.node {
+            HavingNode::And(children) if !or => {
+                deepest = deepest.max(other.depth - 1);
+                items.extend(children);
+            }
+            HavingNode::Or(children) if or => {
+                deepest = deepest.max(other.depth - 1);
+                items.extend(children);
+            }
+            node => {
+                deepest = deepest.max(other.depth);
+                items.push(node);
+            }
+        }
+        Self::nested(if or { HavingNode::Or(items) } else { HavingNode::And(items) }, deepest + 1)
+    }
+
+    /// As duas condições (ADR 0279).
+    #[must_use]
+    pub fn and(self, other: Having<R>) -> Having<R> {
+        self.join(other, false)
+    }
+
+    /// Uma das duas condições (ADR 0279): `count_star().gt(10).or(sum(posts::views).ge(1000))`.
+    #[must_use]
+    pub fn or(self, other: Having<R>) -> Having<R> {
+        self.join(other, true)
+    }
+
+    /// A negação (`NOT`, ADR 0279). Como no SQL, uma comparação com `NULL` continua falsa
+    /// negada.
+    #[must_use]
+    #[expect(clippy::should_implement_trait, reason = "lê como SQL: `count_star().gt(1).not()`")]
+    pub fn not(self) -> Having<R> {
+        if matches!(self.node, HavingNode::TooDeep) {
+            return self;
+        }
+        Self::nested(HavingNode::Not(Box::new(self.node)), self.depth + 1)
     }
 }
 
 impl<R> fmt::Debug for Having<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // O valor fica de fora: pode vir de quem chamou.
-        write!(f, "Having({} {} ?)", self.cond.expression, self.cond.op)
+        // Os valores ficam de fora (`?`): podem vir de quem chamou.
+        let mut out = SqlBuf::new(Dialect::Sqlite);
+        out.having_cond(&self.cond_on(None));
+        write!(f, "Having({})", out.text.trim())
     }
 }
 
 impl<R, O: FieldType> Aggregate<R, O> {
     fn compare(&self, op: &'static str, value: impl Operand<O::Base>) -> Having<R> {
-        Having {
-            cond: HavingCond { expression: self.sql_on(None), op, value: value.into_param() },
-            function: self.function,
-            _record: PhantomData,
-        }
+        Having::nested(HavingNode::Compare { function: self.function, op, value: value.into_param() }, 1)
     }
 
     /// `agregação = valor`, para [`Selected::having`] e [`JoinedSelect::having`](crate::record::JoinedSelect::having).
@@ -543,7 +622,7 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
     /// anteriores (ADR 0092). A agregação não precisa estar na projeção.
     #[must_use]
     pub fn having(mut self, condition: Having<R>) -> Self {
-        self.having.push(condition.cond);
+        self.having.push(condition.cond_on(None));
         self
     }
 
