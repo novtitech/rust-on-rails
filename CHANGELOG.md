@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Flash: o extrator `Flash` grava `notice` e `alert` na sessão, e o extrator `FlashMessages` os tira dela, uma vez só, para as props compartilhadas da página seguinte (ADR 0261).
 - Props compartilhadas do Bridge: `App::builder().shared_props::<T>()` roda um extrator do Axum nas respostas que são `Page` e põe o resultado em `props.shared`, lido no cliente por `useShared<T>()` do `@rors/react` (novo `web/src/rors/shared.ts`); uma página com a prop `shared` dá `RORS-VIEW-005` (ADR 0260).
 - `rors g monitoring --grafana`: a Visão geral ganha a variável `slice`, que filtra os painéis HTTP por fatia ([ADR 0256](docs/decisoes/0256-variavel-de-fatia-no-dashboard.md)).
 - `rors g monitoring --grafana`: o dashboard Banco ganha os prováveis N+1 por fatia ([ADR 0255](docs/decisoes/0255-n-mais-1-por-fatia.md)).

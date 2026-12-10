@@ -59,7 +59,7 @@ impl rors::axum::extract::FromRequestParts<rors::Ctx> for Compartilhadas {
 
 - **Positivas:** o layout lê usuário e locale de um lugar só, tipado pelos dois lados. As respostas que não são página não mudam, e quem não usa `shared_props` não paga nada.
 - **Negativas:** com `shared_props` ligado, toda requisição copia os cabeçalhos e as extensões, mesmo quando a resposta não é página. O extrator roda de novo em toda navegação, inclusive nas recargas parciais.
-- **Fora deste incremento:** o flash e as permissões no cliente (`can(...)`); o `rors g auth` registrar o usuário atual nas compartilhadas; props compartilhadas preguiçosas.
+- **Fora deste incremento:** o flash (chegou no ADR 0261) e as permissões no cliente (`can(...)`); o `rors g auth` registrar o usuário atual nas compartilhadas; props compartilhadas preguiçosas.
 
 ## Verificação
 

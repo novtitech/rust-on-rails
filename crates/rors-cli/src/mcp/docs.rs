@@ -304,6 +304,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0258-check-security-no-workspace",
     "decisoes/0259-orcamentos-no-workspace",
     "decisoes/0260-props-compartilhadas",
+    "decisoes/0261-flash",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

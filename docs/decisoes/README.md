@@ -263,4 +263,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0258](0258-check-security-no-workspace.md) | `rors check security` nas crates do workspace | Proposta |
 | [0259](0259-orcamentos-no-workspace.md) | Orçamentos de tamanho nas crates do workspace | Proposta |
 | [0260](0260-props-compartilhadas.md) | Props compartilhadas do Bridge | Proposta |
+| [0261](0261-flash.md) | Flash na sessão | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
