@@ -585,8 +585,14 @@ fn worker(p: &Project, w: &Worker) -> String {
     )
 }
 
+/// O `Job` da migração, com os recursos do web (ADR 0304): é o mesmo binário, com a mesma
+/// configuração, e um namespace com `ResourceQuota` de CPU ou memória recusa o pod sem pedidos.
 fn migrate_job(p: &Project) -> String {
-    let container = container(p, "migrate", "").replacen("args: [\"migrate\"]", "args: [\"db\", \"migrate\"]", 1);
+    let container = container(p, "migrate", &p.web_resources.yaml()).replacen(
+        "args: [\"migrate\"]",
+        "args: [\"db\", \"migrate\"]",
+        1,
+    );
     format!(
         "# A migração do banco (`{bin} db migrate`), antes de cada versão nova (ADR 0224). Um Job não muda\n\
          # depois de criado: apague o anterior, aplique e espere antes do `kubectl apply -k deploy/k8s`:\n\
@@ -1138,6 +1144,23 @@ mod tests {
         let job = file(&all, "migrate/job.yaml");
         assert!(job.contains("args: [\"db\", \"migrate\"]\n") && job.contains("restartPolicy: Never\n"), "{job}");
         assert!(file(&all, "migrate/kustomization.yaml").contains("resources:\n  - job.yaml\n"));
+    }
+
+    #[test]
+    fn the_migration_job_requests_the_resources_of_the_web() {
+        let dir = project_dir("rors::app()\n");
+        let block = |cpu: &str, memory: &str, limit: &str| {
+            format!(
+                "          resources:\n            requests:\n              cpu: {cpu}\n              memory: {memory}\n            \
+                 limits:\n              memory: {limit}\n          securityContext:\n"
+            )
+        };
+        let job = file(&files(dir.path(), &NONE), "migrate/job.yaml").to_owned();
+        assert!(job.contains(&block("100m", "128Mi", "512Mi")), "o padrão do web: {job}");
+        let opts = Options { web_resources: Some("cpu=500m,memory=1Gi,memory-limit=2Gi"), ..NONE };
+        let job = file(&files(dir.path(), &opts), "migrate/job.yaml").to_owned();
+        assert!(job.contains(&block("500m", "1Gi", "2Gi")), "o --web-resources: {job}");
+        assert_eq!(job.matches("resources:").count(), 1, "{job}");
     }
 
     #[test]
