@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy k8s --eject kustomize --web-replicas 3-20` troca os limites de réplicas do web no HPA ou no `ScaledObject` do `--rps` (padrão 2-10; mínimo 2, por causa do `PodDisruptionBudget`) ([ADR 0300](docs/decisoes/0300-limites-de-replicas-do-web-no-k8s.md)).
 - Um binário do `rors build` feito com mudanças não commitadas publica `dirty="true"` no `rors_build_info`, ao lado do `commit` ([ADR 0299](docs/decisoes/0299-build-com-mudancas-nas-metricas.md)).
 - Os testes de fumaça do `rors deploy onprem` aceitam o status exato e um texto esperado no corpo: `smoke = ["GET /products 200 Lista de produtos", "GET /login 302"]`; um `302` não passa por um `200` ([ADR 0298](docs/decisoes/0298-status-e-texto-nos-testes-de-fumaca.md)).
 - `#[derive(Contract)]` aceita lifetimes (`ProductCardRef<'a>` com `&'a str`), que somem no TypeScript e no JSON Schema, e `Cow<'_, T>` tem o tipo de `T` ([ADR 0297](docs/decisoes/0297-lifetimes-nos-contratos.md)).

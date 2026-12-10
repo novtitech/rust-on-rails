@@ -27,7 +27,7 @@ O HPA só lê uma métrica de requisições por meio de um adaptador de métrica
    - o endereço só pode ter caracteres que dispensam escape no YAML; a barra final sai.
 4. **Fora deste incremento:**
    - autenticação no Prometheus (`TriggerAuthentication` com token ou TLS do cliente);
-   - os limites de réplicas configuráveis;
+   - os limites de réplicas configuráveis (os do web chegaram no ADR 0300);
    - o HPA por métricas customizadas sem o KEDA.
 
 ## Alternativas consideradas
