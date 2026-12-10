@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Extrator `rors::IfUnmodifiedSince`: `if_unmodified_since.check(&last_modified)?` dá `412` com `RORS-WEB-412` se o recurso mudou depois da data do cliente; com `If-Match` ou data inválida, o cabeçalho é ignorado (RFC 9110 §13.1.4). O `categories.update` do `hello` confere os dois ([ADR 0330](docs/decisoes/0330-if-unmodified-since.md)).
 - `rors::LastModified` põe o `Last-Modified` na resposta (`from_unix_secs`, `from_unix_micros`, `from_system_time`), e o `GET` com `If-Modified-Since` igual ou mais novo recebe `304` sem corpo, mesmo com `web.etag = false`; com `If-None-Match`, vale só a etiqueta. As três formas de data HTTP da RFC 9110 são aceitas ([ADR 0329](docs/decisoes/0329-last-modified.md)).
 - O painel `/_rors` marca as rotas de um prefixo de `[[web.deprecations]]` com as datas da regra, no HTML e no campo `deprecated` do `/_rors/api/routes` ([ADR 0328](docs/decisoes/0328-depreciacao-no-painel.md)).
 - O `rors routes` avisa as rotas de um prefixo de `[[web.deprecations]]` com as datas da regra (`⚠ depreciada desde …, sai em …`), e o `--json` (e o `routes_list` do MCP) traz o campo `deprecated`; `App::route_infos()` devolve as rotas já marcadas ([ADR 0327](docs/decisoes/0327-depreciacao-no-rors-routes.md)).

@@ -24,7 +24,7 @@ A docs/08 §8.4 prevê a concorrência otimista com `ETag` e `If-Match` (`412` e
 5. **No exemplo:** o `categories.update` do `hello` usa o `check` e devolve o `ETag` novo.
 6. **A conferência e a gravação não são atômicas:** entre o `find` e o `update`, outra requisição pode gravar. Para fechar essa janela, a action lê com `for_update()` numa transação ([ADR 0097](0097-for-update.md)).
 7. **Fora deste incremento:**
-   - `If-Unmodified-Since`;
+   - `If-Unmodified-Since` (chegou no [ADR 0330](0330-if-unmodified-since.md));
    - `If-Match` gerado pelo `rors g api`;
    - o `428` como padrão de uma action declarada no `#[action]`.
 
