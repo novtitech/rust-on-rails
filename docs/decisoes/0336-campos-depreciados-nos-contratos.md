@@ -47,4 +47,4 @@ Muitas vezes, porém, sai da API só um campo, como um `price` em texto trocado 
   - o `rors contracts --check` acusa o arquivo desatualizado até ser regravado.
 - **Fora deste incremento:**
   - variantes depreciadas;
-  - o `deprecated` nos parâmetros de query e nos filtros do OpenAPI.
+  - o `deprecated` nos parâmetros de query e nos filtros do OpenAPI (chegou no [ADR 0337](0337-parametros-depreciados-no-openapi.md)).

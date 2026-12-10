@@ -10,6 +10,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- OpenAPI: um campo da query ou do filtro com `#[contract(deprecated)]` vira um parâmetro com `deprecated: true`, e a página `/api/docs` marca "depreciado" ao lado dos parâmetros e dos campos de esquema depreciados ([ADR 0337](docs/decisoes/0337-parametros-depreciados-no-openapi.md)).
 - `#[contract(deprecated)]` e `#[contract(deprecated = "Use `price_cents`.")]` num campo de `#[derive(Contract)]`: `@deprecated` no JSDoc do `contracts.ts` e `deprecated: true` no JSON Schema e no OpenAPI, sem contar como quebra no `rors contracts` ([ADR 0336](docs/decisoes/0336-campos-depreciados-nos-contratos.md)).
 - `api-client.ts`: a função de uma rota depreciada (no `#[action]` ou por `[[web.deprecations]]`) leva `/** @deprecated Depreciada desde …; sai em …. Veja … */`, e o editor risca a chamada ([ADR 0335](docs/decisoes/0335-deprecated-no-api-client.md)).
 - `#[action(.., deprecated = "AAAA-MM-DD", sunset = "AAAA-MM-DD", deprecation_link = "https://…")]`: a rota da action responde com `Deprecation`, `Sunset` e `Link: rel="deprecation"`, inclusive nos erros, e sai depreciada no OpenAPI, no `rors routes` e no painel; as datas e o link são conferidos na compilação, e a action vence a regra de prefixo de `[[web.deprecations]]` ([ADR 0334](docs/decisoes/0334-depreciacao-por-action.md)).

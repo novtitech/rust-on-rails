@@ -339,4 +339,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0334](0334-depreciacao-por-action.md) | Depreciação por action no `#[action]` | Proposta |
 | [0335](0335-deprecated-no-api-client.md) | `@deprecated` no `api-client.ts` | Proposta |
 | [0336](0336-campos-depreciados-nos-contratos.md) | Campos depreciados nos contratos | Proposta |
+| [0337](0337-parametros-depreciados-no-openapi.md) | Parâmetros depreciados no OpenAPI | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
