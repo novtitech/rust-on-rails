@@ -1,6 +1,6 @@
 //! `ETag` automático e `304 Not Modified` com `If-None-Match` (ADR 0163); `If-Match` com `412`
 //! e `428` para a concorrência otimista (ADR 0166); `Last-Modified` com `If-Modified-Since`
-//! (ADR 0329).
+//! (ADR 0329); `If-Unmodified-Since` com `412` (ADR 0330).
 //!
 //! Só em `GET` com resposta `200` e corpo de tamanho conhecido até [`MAX_BODY`]: o corpo já está
 //! em memória, e o hash não lê nada além dele. Respostas com `ETag` próprio ou
@@ -199,6 +199,62 @@ impl<S: Send + Sync> FromRequestParts<S> for IfMatch {
                 "`If-Match` precisa ser `*` ou uma lista de `ETag`s em texto, até {MAX_IF_MATCH} bytes."
             ))),
         }
+    }
+}
+
+/// O `If-Unmodified-Since` da requisição: a concorrência otimista pela data, para clientes que
+/// guardam o `Last-Modified` em vez do `ETag` (RFC 9110 §13.1.4, ADR 0330).
+///
+/// Como o [`IfMatch`], nunca recusa sozinho: a action confere depois de carregar o recurso. É
+/// ignorado quando a requisição também traz `If-Match` (a etiqueta é mais precisa que a data)
+/// ou quando o valor não é uma data HTTP, como manda a RFC.
+///
+/// ```ignore
+/// let mut category = Category::find(id, &db).await?;
+/// if_match.check(&ETag::of_json(&category)?)?;
+/// if_unmodified_since.check(&LastModified::from_unix_micros(category.updated_at.unix_micros()).ok_or_else(..)?)?;
+/// category.update(form, &db).await?;
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IfUnmodifiedSince(Option<i64>);
+
+impl IfUnmodifiedSince {
+    /// Se a requisição trouxe uma data que vale (sem `If-Match`).
+    pub fn is_present(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Sem data, passa; com ela, o recurso não pode ter mudado depois dela.
+    ///
+    /// # Errors
+    ///
+    /// `412` com `RORS-WEB-412` se `current` é mais novo que a data do cliente.
+    pub fn check(&self, current: &LastModified) -> Result<(), AppError> {
+        match self.0 {
+            Some(since) if current.unix_secs() > since => Err(AppError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "RORS-WEB-412",
+                "O recurso mudou depois da data em `If-Unmodified-Since`: busque a versão atual (o `Last-Modified` novo) e refaça a alteração sobre ela.",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for IfUnmodifiedSince {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if parts.headers.contains_key(header::IF_MATCH) {
+            return Ok(Self(None));
+        }
+        Ok(Self(
+            parts
+                .headers
+                .get(header::IF_UNMODIFIED_SINCE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::http_date::parse),
+        ))
     }
 }
 
@@ -485,6 +541,37 @@ mod tests {
             let res = Conditional::of(&req, etag).apply(copy).await;
             assert_eq!(res.status(), StatusCode::OK, "etag = {etag}");
             assert_eq!(body_of(res).await, b"corpo");
+        }
+    }
+
+    #[tokio::test]
+    async fn if_unmodified_since_refuses_a_resource_changed_after_the_client_date() {
+        async fn read(headers: &[(header::HeaderName, &str)]) -> IfUnmodifiedSince {
+            let mut req = Request::put("/x");
+            for (name, value) in headers {
+                req = req.header(name, *value);
+            }
+            let (mut parts, ()) = req.body(()).unwrap().into_parts();
+            let Ok(read) = IfUnmodifiedSince::from_request_parts(&mut parts, &()).await;
+            read
+        }
+        let at = LastModified::from_unix_secs(784_111_777).unwrap();
+        let later = LastModified::from_unix_secs(784_111_778).unwrap();
+        let since = read(&[(header::IF_UNMODIFIED_SINCE, MODIFIED)]).await;
+        assert!(since.is_present());
+        assert!(since.check(&at).is_ok(), "não mudou depois da data");
+        let changed = since.check(&later).unwrap_err();
+        assert_eq!((changed.status(), changed.code()), (StatusCode::PRECONDITION_FAILED, "RORS-WEB-412"));
+        assert!(changed.to_string().contains("`Last-Modified` novo"), "a mensagem fala da data: {changed}");
+
+        // Ignorado: sem o cabeçalho, com uma data inválida e com `If-Match` (RFC 9110 §13.1.4).
+        for headers in [
+            &[][..],
+            &[(header::IF_UNMODIFIED_SINCE, "ontem")][..],
+            &[(header::IF_UNMODIFIED_SINCE, MODIFIED), (header::IF_MATCH, "*")][..],
+        ] {
+            let ignored = read(headers).await;
+            assert!(!ignored.is_present() && ignored.check(&later).is_ok(), "{headers:?}");
         }
     }
 

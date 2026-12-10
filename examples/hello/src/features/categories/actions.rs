@@ -217,9 +217,13 @@ pub async fn list_children(
 pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<(LastModified, Json<Category>)> {
     // Da réplica, quando há uma: logo depois de criar, o mesmo cliente lê do primário (ADR 0207).
     let category = Category::find(id, ctx.db().reader()).await?;
-    let modified = LastModified::from_unix_micros(category.updated_at.unix_micros())
-        .ok_or_else(|| AppError::internal("`updated_at` fora das datas HTTP"))?;
-    Ok((modified, Json(category)))
+    Ok((last_modified(&category)?, Json(category)))
+}
+
+/// A data HTTP do `updated_at`.
+fn last_modified(category: &Category) -> Result<LastModified> {
+    LastModified::from_unix_micros(category.updated_at.unix_micros())
+        .ok_or_else(|| AppError::internal("`updated_at` fora das datas HTTP"))
 }
 
 /// Categorias criadas, no `/metrics` (métrica da aplicação, ADR 0212).
@@ -245,17 +249,20 @@ pub async fn create_category(ctx: Ctx, Json(form): Json<CategoryForm>) -> Result
 }
 
 /// Concorrência otimista (ADR 0166): com `If-Match`, só altera a versão que o cliente leu, e a
-/// resposta leva o `ETag` da nova versão.
+/// resposta leva o `ETag` da nova versão. Quem guarda a data manda `If-Unmodified-Since`
+/// (ADR 0330).
 #[action(PUT "/categories/{id}", name = "categories.update")]
 pub async fn update_category(
     ctx: Ctx,
     Path(id): Path<CategoryId>,
     if_match: IfMatch,
+    if_unmodified_since: IfUnmodifiedSince,
     Json(form): Json<CategoryForm>,
 ) -> Result<(ETag, Json<Category>)> {
     let db = ctx.db();
     let mut category = Category::find(id, &db).await?;
     if_match.check(&ETag::of_json(&category)?)?;
+    if_unmodified_since.check(&last_modified(&category)?)?;
     category.update(form, &db).await?;
     Ok((ETag::of_json(&category)?, Json(category)))
 }

@@ -23,10 +23,10 @@ pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
     Accept, Accepted, ActionKind, App, AppBuilder, AppError, Authenticated, BearerToken, Body, BootError,
     BootHookError, ClientIp, Cookie, Cookies, Created, CspNonce, CsrfField, Current, Download, ETag, FieldErrors,
-    Fields, Filter, FilterList, Flash, FlashMessages, Headers, HttpMethod, IdempotencyKey, IfMatch, Json, LastEventId,
-    LastModified, MAX_BEARER_TOKEN_BYTES, MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks,
-    PartialReload, Path, Query, RequestId, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session,
-    Sorting, Sparse, TraceContext, TypeScriptFile, Validation, run, testing,
+    Fields, Filter, FilterList, Flash, FlashMessages, Headers, HttpMethod, IdempotencyKey, IfMatch, IfUnmodifiedSince,
+    Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES, MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate,
+    NoContent, Page, PageLinks, PartialReload, Path, Query, RequestId, Result, RouteDeprecation, RouteInfo, RouteTable,
+    SeedError, Session, Sorting, Sparse, TraceContext, TypeScriptFile, Validation, run, testing,
 };
 
 /// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];
@@ -438,9 +438,9 @@ pub mod prelude {
     pub use crate::{
         Accept, Accepted, App, AppError, Authenticated, BearerToken, Body, ClientIp, Contract, Cookie, Cookies,
         Created, Ctx, Current, Download, ETag, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
-        IdempotencyKey, IfMatch, Json, LastEventId, LastModified, MaybeCurrent, Negotiate, NoContent, Page, PageLinks,
-        PartialReload, Path, Query, RedactedDebug, RequestId, Result, Session, Sorting, Sparse, TraceContext,
-        Validation, action, authorize,
+        IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Negotiate,
+        NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, Result, Session, Sorting,
+        Sparse, TraceContext, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{

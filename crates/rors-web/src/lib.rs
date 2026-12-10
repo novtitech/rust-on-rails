@@ -62,7 +62,7 @@ pub use cookies::{Cookie, Cookies};
 pub use current::{Authenticated, Current, MaybeCurrent};
 pub use download::Download;
 pub use error::{AppError, FieldErrors, Problem, Result, Validation};
-pub use etag::{ETag, IfMatch, LastModified};
+pub use etag::{ETag, IfMatch, IfUnmodifiedSince, LastModified};
 pub use extract::{BearerToken, Body, Json, MAX_BEARER_TOKEN_BYTES, Path, Query, RequestId};
 pub use fields::{Fields, Sparse};
 pub use filter::{Filter, FilterList, MAX_FILTER_LIST};

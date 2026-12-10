@@ -448,3 +448,36 @@ async fn a_category_not_modified_since_the_client_copy_answers_304() {
         app.request(since("ontem")).await.assert_status(StatusCode::OK);
     }
 }
+
+/// ADR 0330: o `If-Unmodified-Since` do `PUT` recusa com `412` um recurso alterado depois da
+/// data do cliente; com `If-Match`, vale só a etiqueta.
+#[tokio::test]
+async fn an_update_with_an_older_if_unmodified_since_is_refused_with_412() {
+    use rors::axum::body::Body;
+    use rors::axum::http::Request;
+
+    let app = app().await;
+    let created: Value =
+        app.post_json("/categories", &json!({ "name": "Luvas" })).await.assert_status(StatusCode::CREATED).json();
+    let uri = format!("/categories/{}", created["id"]);
+    let put = |name: &str, headers: &[(&str, &str)]| {
+        let mut req = Request::put(&uri).header("content-type", "application/json");
+        for (header, value) in headers {
+            req = req.header(*header, *value);
+        }
+        req.body(Body::from(json!({ "name": name }).to_string())).expect("requisição")
+    };
+
+    let refused = app.request(put("Luvas de lã", &[("if-unmodified-since", "Thu, 01 Jan 1970 00:00:00 GMT")])).await;
+    let problem: Value = refused.assert_status(StatusCode::PRECONDITION_FAILED).json();
+    assert_eq!(problem["code"], "RORS-WEB-412");
+    let shown: Value = app.get(&uri).await.json();
+    assert_eq!(shown["name"], "Luvas", "nada foi gravado");
+
+    app.request(put("Luvas de lã", &[("if-unmodified-since", "Fri, 31 Dec 9999 23:59:59 GMT")]))
+        .await
+        .assert_status(StatusCode::OK);
+    app.request(put("Luvas finas", &[("if-unmodified-since", "ontem")])).await.assert_status(StatusCode::OK);
+    let both = [("if-match", "*"), ("if-unmodified-since", "Thu, 01 Jan 1970 00:00:00 GMT")];
+    app.request(put("Luvas grossas", &both)).await.assert_status(StatusCode::OK);
+}
