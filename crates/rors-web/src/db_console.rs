@@ -282,6 +282,9 @@ mod tests {
     #[test]
     fn a_sqlite_path_never_starts_with_a_dash() {
         let s = program("sqlite:-cmd", Path::new(""), Access::ReadWrite).unwrap();
-        assert_eq!(s.args, ["./-cmd"]);
+        // Como `Path`: no Windows o `join` dá `.\-cmd`.
+        assert_eq!(s.args.len(), 1);
+        assert_eq!(s.args.first().map(Path::new), Some(Path::new("./-cmd")));
+        assert!(s.args.iter().all(|a| !a.starts_with('-')));
     }
 }
