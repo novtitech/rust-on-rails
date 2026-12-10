@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate page <fatia>/<Pagina> --defer <prop>` (e `defer` no MCP) gera a página com uma prop adiada de exemplo: a action a calcula só na recarga parcial, o componente a mostra num `<Deferred>` e o teste confere as duas visitas ([ADR 0284](docs/decisoes/0284-prop-adiada-no-generate-page.md)).
 - No formato `json` dos logs, toda linha leva `service_version` e `commit` na raiz, com os nomes e valores do `rors_build_info`; um valor ausente fica de fora ([ADR 0283](docs/decisoes/0283-versao-e-commit-em-todo-evento.md)).
 - Join por `has_many` no join tipado: `Author::query().join(authors::posts)` dá um par por post, com o `scope` da associação e o `id` da ligada desempatando ([ADR 0282](docs/decisoes/0282-join-por-has-many.md)).
 - `Record::exists(id, &db)`, sem ler as colunas e com o soft delete, e `record.preload(associações, &db)` e `rors::record::preload(records, ..)`, que carregam as associações de Records já lidos com o mesmo `With` do `with` ([ADR 0281](docs/decisoes/0281-exists-e-preload.md)).

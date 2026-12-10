@@ -36,7 +36,7 @@ O ADR 0265 já deu à action o `PartialReload::requested`, que atende essa recar
 - **Negativas:**
   - Cada grupo é uma requisição a mais, e a action roda de novo (com `wants`/`requested` ela calcula só o pedido).
   - Um `defer` sem o `requested` correspondente faz o cliente pedir e receber nada; o `<Deferred>` fica no `fallback`.
-- **Fora deste incremento:** os atributos `#[bridge(defer)]` e `#[bridge(lazy)]`; o `rors g page` gerar um exemplo de prop adiada.
+- **Fora deste incremento:** os atributos `#[bridge(defer)]` e `#[bridge(lazy)]`; o `rors g page` gerar um exemplo de prop adiada (chegou no ADR 0284, com `--defer`).
 
 ## Verificação
 
