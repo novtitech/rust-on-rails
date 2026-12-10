@@ -2047,3 +2047,40 @@ fn data_migration_needs_a_database() {
     let tmp = project(Database::None);
     assert!(err(data_migration(tmp.path(), "BackfillProductSlugs", NOW)).contains("não tem banco"));
 }
+
+/// O `rors g auth` põe o usuário logado nas props compartilhadas do `fullstack` (ADR 0264), só com
+/// o `id` e o `email`, e não mexe num `layouts.rs` editado.
+#[test]
+fn auth_adds_the_signed_in_user_to_the_shared_props_of_an_untouched_layout() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    let layouts = read(root, "src/shared/layouts.rs");
+    assert!(
+        layouts.contains(
+            "pub struct SharedProps {\n    pub flash: FlashMessages,\n    pub user: Option<SignedInUser>,\n}"
+        ),
+        "{layouts}"
+    );
+    assert!(layouts.contains("pub struct SignedInUser {\n    pub id: UserId,\n    pub email: String,\n}"), "{layouts}");
+    assert!(layouts.contains("MaybeCurrent::<User>::from_request_parts(parts, ctx).await?"), "{layouts}");
+    assert!(!generated.warnings.iter().any(|w| w.contains("layouts.rs")), "{:?}", generated.warnings);
+
+    // Editado pelo projeto: fica como está, com um aviso que diz o que acrescentar.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let edited = format!("{}\n// regra do projeto\n", read(root, "src/shared/layouts.rs"));
+    std::fs::write(root.join("src/shared/layouts.rs"), &edited).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "src/shared/layouts.rs"), edited);
+    let warning = generated.warnings.iter().find(|w| w.contains("src/shared/layouts.rs foi alterado"));
+    assert!(warning.is_some_and(|w| w.contains("MaybeCurrent<User>")), "{:?}", generated.warnings);
+
+    // Sem `src/shared/` (preset `api`), nada é criado.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    assert!(!root.join("src/shared").exists());
+}

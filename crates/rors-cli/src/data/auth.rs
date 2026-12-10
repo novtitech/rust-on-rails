@@ -22,6 +22,9 @@ const PASSWORD_RESET_TXT: &str = include_str!("../templates/auth/templates/passw
 const PASSWORD_RESET_HTML: &str = include_str!("../templates/auth/templates/password_reset.html");
 const ACCOUNTS_TEST_RS: &str = include_str!("../templates/auth/accounts_test.rs");
 const PAGES_RS: &str = include_str!("../templates/auth/pages.rs");
+/// O `src/shared/layouts.rs` do preset `fullstack` com o usuário logado (ADR 0264).
+const SHARED_LAYOUTS_RS: &str = include_str!("../templates/auth/shared_layouts.rs");
+const SHARED_LAYOUTS: &str = "src/shared/layouts.rs";
 const SIGN_IN_TSX: &str = include_str!("../templates/auth/SignIn.tsx");
 const SIGN_UP_TSX: &str = include_str!("../templates/auth/SignUp.tsx");
 const FORGOT_PASSWORD_TSX: &str = include_str!("../templates/auth/ForgotPassword.tsx");
@@ -193,6 +196,23 @@ pub struct AuthPlan {
     pub warnings: Vec<String>,
 }
 
+/// Põe o usuário logado nas props compartilhadas (ADR 0264), só se `src/shared/layouts.rs` ainda é
+/// o que o `rors new` gerou: um arquivo editado fica como está, com um aviso.
+fn plan_shared_user(plan: &mut Plan, root: &Path, warnings: &mut Vec<String>) -> Result<()> {
+    match plan.current(root, SHARED_LAYOUTS)? {
+        Some(text) if text == crate::templates::SHARED_LAYOUTS_RS => {
+            plan.put(root, SHARED_LAYOUTS, SHARED_LAYOUTS_RS.to_owned());
+        }
+        Some(_) => warnings.push(format!(
+            "{SHARED_LAYOUTS} foi alterado e ficou como está: para o layout ver o usuário logado, acrescente ao \
+             `SharedProps` um campo lido com `MaybeCurrent<User>`, só com o que o usuário pode ver (o `id` e o \
+             `email`, nunca o `User` inteiro)"
+        )),
+        None => {}
+    }
+    Ok(())
+}
+
 /// `rors generate auth`: Record `User`, migrations, actions, configuração e testes.
 pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     super::require_database(root)?;
@@ -264,6 +284,7 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
         ));
     }
     plan.create(root, TEST_RS, test)?;
+    plan_shared_user(&mut plan, root, &mut warnings)?;
 
     plan_config(&mut plan, root, &mut warnings)?;
     let gitignore = plan.current(root, GITIGNORE)?.unwrap_or_default();
