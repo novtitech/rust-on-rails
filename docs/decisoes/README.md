@@ -295,4 +295,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0290](0290-ordem-por-tupla.md) | Ordem por tupla de critérios | Proposta |
 | [0291](0291-tupla-na-ordem-depois-do-select.md) | Tupla na ordem depois do `select` | Proposta |
 | [0292](0292-tupla-na-ordem-da-janela.md) | Tupla na ordem da janela | Proposta |
+| [0293](0293-last-event-id-e-sse-sem-buffer.md) | `LastEventId` e SSE sem buffer no proxy | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

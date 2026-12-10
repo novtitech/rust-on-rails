@@ -378,6 +378,8 @@ impl Security {
         if let Some(path) = deprecated_path {
             self.deprecations.apply(&path, response.headers_mut());
         }
+        // O SSE (ADR 0293): um proxy não segura os eventos.
+        crate::sse::mark_unbuffered(response.headers_mut());
         response
     }
 }
