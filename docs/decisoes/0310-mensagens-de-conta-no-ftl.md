@@ -29,7 +29,7 @@ No preset `fullstack`, o `rors g auth` grava o flash depois do login, do logout 
 5. **O teste gerado** faz o logout com `Accept-Language: en` e com `pt-BR` e confere o `flash.notice` da página seguinte em cada idioma.
 6. **No preset `api`, nada muda:** as actions continuam sem flash.
 7. **Fora deste incremento:**
-   - as mensagens de erro das actions de conta (`401`, `422`), que continuam no código;
+   - as mensagens de erro das actions de conta (`401`, `422`), que continuam no código (chegaram no [ADR 0318](0318-erros-de-conta-no-ftl.md), também no preset `api`);
    - um projeto que já rodou o `rors g auth` ganhar as mensagens no `.ftl` (o gerador não reescreve a fatia).
 
 ## Alternativas consideradas
