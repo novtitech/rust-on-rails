@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy k8s --eject kustomize --keda --worker-replicas 2-30` troca os limites de réplicas de todos os `ScaledObject` do worker (padrão 1-10; mínimo 1, porque o agendador do cron roda no worker) ([ADR 0301](docs/decisoes/0301-limites-de-replicas-do-worker-no-keda.md)).
 - `rors deploy k8s --eject kustomize --web-replicas 3-20` troca os limites de réplicas do web no HPA ou no `ScaledObject` do `--rps` (padrão 2-10; mínimo 2, por causa do `PodDisruptionBudget`) ([ADR 0300](docs/decisoes/0300-limites-de-replicas-do-web-no-k8s.md)).
 - Um binário do `rors build` feito com mudanças não commitadas publica `dirty="true"` no `rors_build_info`, ao lado do `commit` ([ADR 0299](docs/decisoes/0299-build-com-mudancas-nas-metricas.md)).
 - Os testes de fumaça do `rors deploy onprem` aceitam o status exato e um texto esperado no corpo: `smoke = ["GET /products 200 Lista de produtos", "GET /login 302"]`; um `302` não passa por um `200` ([ADR 0298](docs/decisoes/0298-status-e-texto-nos-testes-de-fumaca.md)).
