@@ -265,4 +265,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0260](0260-props-compartilhadas.md) | Props compartilhadas do Bridge | Proposta |
 | [0261](0261-flash.md) | Flash na sessão | Proposta |
 | [0262](0262-layout-com-flash-no-projeto.md) | Props compartilhadas e layout com flash no projeto gerado | Proposta |
+| [0263](0263-flash-no-scaffold.md) | Flash nas escritas do scaffold | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

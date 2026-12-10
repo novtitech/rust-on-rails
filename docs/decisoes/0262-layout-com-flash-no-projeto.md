@@ -38,7 +38,7 @@ Os ADRs 0260 e 0261 trouxeram as props compartilhadas e o flash, mas o projeto g
 - **Negativas:** três arquivos a mais no projeto novo. Toda página roda o extrator do flash, uma leitura da sessão já carregada.
 - **Fora deste incremento:**
   - o `rors g auth` acrescentar o usuário atual ao `SharedProps`;
-  - o `rors g scaffold` gravar flash depois de criar, editar e apagar;
+  - o `rors g scaffold` gravar flash depois de criar, editar e apagar (chegou no ADR 0263);
   - um projeto já existente ganhar os arquivos (o `rors new` não reescreve nada).
 
 ## Verificação
