@@ -1421,7 +1421,7 @@ async fn join_by_has_many_pairs_each_record_with_each_associated_row() {
 
 #[tokio::test]
 async fn order_takes_a_tuple_of_criteria_in_its_order() {
-    use rors::record::count_star;
+    use rors::record::{count_star, order_by, partition_by, row_number};
     both("order_tuple", |db| async move {
         let people = people(&db).await;
         // `active` decrescente, depois `score` crescente: (Caio 5.0, Ana 7.5) e (100% 1.0, Bia 9.0).
@@ -1468,6 +1468,21 @@ async fn order_takes_a_tuple_of_criteria_in_its_order() {
             .unwrap();
         let per_author: Vec<(&str, i64)> = per_author.iter().map(|(n, c)| (n.as_str(), *c)).collect();
         assert_eq!(per_author, [("Caio Souza", 1), ("Ana Souza", 2)], "não é a ordem do grupo");
+
+        // Na janela (ADR 0292): `order_by(..)` e `partition_by(..).order(..)` com tupla.
+        let numbered = Author::query()
+            .select((
+                authors::name,
+                row_number().over(order_by((authors::active.desc(), authors::score.asc()))),
+                // Na partição, `active` empata sempre: quem decide é o segundo critério.
+                row_number().over(partition_by(authors::active).order((authors::active.asc(), authors::name.desc()))),
+            ))
+            .order(authors::name.asc())
+            .all(&db)
+            .await
+            .unwrap();
+        let numbered: Vec<(&str, i64, i64)> = numbered.iter().map(|(n, a, b)| (n.as_str(), *a, *b)).collect();
+        assert_eq!(numbered, [("100%_real", 3, 2), ("Ana Souza", 2, 2), ("Bia Lima", 4, 1), ("Caio Souza", 1, 1)]);
     })
     .await;
 }

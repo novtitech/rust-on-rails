@@ -8,8 +8,8 @@ use crate::db::Dialect;
 use crate::error::DbError;
 use crate::record::exec::Executor;
 use crate::record::query::{
-    Direction, HavingCond, MAX_DEPTH, Numeric, Operand, Order, OrderTerm, Ordered, ProjectionShape, QueryOf, SqlBuf,
-    TypedColumn, window_order_sql,
+    Direction, HavingCond, MAX_DEPTH, Numeric, Operand, Order, OrderTerm, Ordered, ProjectionShape, QueryOf,
+    QueryOrder, SqlBuf, TypedColumn, window_order_sql,
 };
 use crate::record::upsert::Columns;
 use crate::record::value::{FieldType, Param, Row};
@@ -167,16 +167,18 @@ pub fn partition_by<R>(columns: impl Columns<R>) -> Over<R> {
     Over { partition: columns.names(), order: Vec::new() }
 }
 
-/// Janela sobre todas as linhas, na ordem pedida.
-pub fn order_by<R>(order: Order<R>) -> Over<R> {
-    Over { partition: Vec::new(), order: vec![order] }
+/// Janela sobre todas as linhas, na ordem pedida: um critério ou uma tupla deles (ADR 0292).
+pub fn order_by<R>(order: impl QueryOrder<R>) -> Over<R> {
+    let mut orders = Vec::new();
+    order.__push(&mut orders);
+    Over { partition: Vec::new(), order: orders }
 }
 
 impl<R> Over<R> {
-    /// Mais um critério de ordem dentro da janela.
+    /// Mais um critério de ordem dentro da janela, ou uma tupla deles (ADR 0292).
     #[must_use]
-    pub fn order(mut self, order: Order<R>) -> Self {
-        self.order.push(order);
+    pub fn order(mut self, order: impl QueryOrder<R>) -> Self {
+        order.__push(&mut self.order);
         self
     }
 

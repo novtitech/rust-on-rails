@@ -578,16 +578,17 @@ mod order_sealed {
 
 impl<R> order_sealed::Sealed for Order<R> {}
 
-/// Critério aceito pelo [`QueryOf::order`]: um `Order` ou uma tupla de até quatro, na ordem
-/// da tupla (ADR 0290): `.order((products::price.desc(), products::name.asc()))`.
+/// Critério aceito pelo [`QueryOf::order`] e pela ordem de uma janela: um `Order` ou uma
+/// tupla de até quatro, na ordem da tupla (ADRs 0290 e 0292):
+/// `.order((products::price.desc(), products::name.asc()))`.
 pub trait QueryOrder<R>: order_sealed::Sealed {
     #[doc(hidden)]
-    fn __push(self, query: &mut QueryOf<R>);
+    fn __push(self, into: &mut Vec<Order<R>>);
 }
 
 impl<R> QueryOrder<R> for Order<R> {
-    fn __push(self, query: &mut QueryOf<R>) {
-        query.order.push((self.column, self.direction));
+    fn __push(self, into: &mut Vec<Order<R>>) {
+        into.push(self);
     }
 }
 
@@ -597,9 +598,9 @@ macro_rules! query_order_tuple {
 
         impl<R, $($name: QueryOrder<R>),+> QueryOrder<R> for ($($name,)+) {
             #[expect(non_snake_case, reason = "os nomes dos tipos da tupla servem de variáveis na macro")]
-            fn __push(self, query: &mut QueryOf<R>) {
+            fn __push(self, into: &mut Vec<Order<R>>) {
                 let ($($name,)+) = self;
-                $($name.__push(query);)+
+                $($name.__push(into);)+
             }
         }
     };
@@ -944,7 +945,9 @@ impl<R: Record> QueryOf<R> {
     /// `.order((products::price.desc(), products::name.asc()))`. O `id` desempata no fim.
     #[must_use]
     pub fn order(mut self, order: impl QueryOrder<R>) -> Self {
-        order.__push(&mut self);
+        let mut orders = Vec::new();
+        order.__push(&mut orders);
+        self.order.extend(orders.into_iter().map(|o| (o.column, o.direction)));
         self
     }
 
