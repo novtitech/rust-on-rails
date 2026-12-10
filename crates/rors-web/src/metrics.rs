@@ -192,9 +192,10 @@ impl HttpMetrics {
         let service_version =
             info.version.as_deref().map(|v| format!(",service_version=\"{}\"", escape(v))).unwrap_or_default();
         let commit = commit_label(BUILD_COMMIT);
+        let dirty = dirty_label(BUILD_COMMIT, BUILD_DIRTY);
         let _ = writeln!(
             out,
-            "rors_build_info{{version=\"{}\",app=\"{}\",env=\"{}\"{service_version}{commit}}} 1",
+            "rors_build_info{{version=\"{}\",app=\"{}\",env=\"{}\"{service_version}{commit}{dirty}}} 1",
             escape(env!("CARGO_PKG_VERSION")),
             escape(&info.app),
             escape(&info.env)
@@ -236,6 +237,15 @@ pub(crate) fn build_commit() -> Option<&'static str> {
 fn valid_commit(commit: Option<&str>) -> Option<&str> {
     commit
         .filter(|c| (7..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// A marca de mudanças não commitadas no build, posta pelo `rors build` (ADR 0299).
+const BUILD_DIRTY: Option<&str> = option_env!("RORS_BUILD_DIRTY");
+
+/// O rótulo `dirty="true"` de `rors_build_info`: só com um commit válido e a marca `1`. O
+/// binário não veio exatamente daquele commit, e o rótulo avisa quem olha o `/metrics`.
+fn dirty_label(commit: Option<&str>, dirty: Option<&str>) -> &'static str {
+    if valid_commit(commit).is_some() && dirty == Some("1") { ",dirty=\"true\"" } else { "" }
 }
 
 /// O rótulo `commit` de `rors_build_info`, vazio sem um commit válido.
@@ -653,6 +663,22 @@ mod tests {
         assert!(!with.allows(&auth, Some(remote)));
         auth.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
         assert!(!with.allows(&auth, Some(remote)));
+    }
+
+    #[test]
+    fn the_dirty_label_needs_a_valid_commit_and_the_mark() {
+        let sha = "0123abcd";
+        assert_eq!(dirty_label(Some(sha), Some("1")), ",dirty=\"true\"");
+        for (commit, dirty) in [
+            (Some(sha), None),
+            (Some(sha), Some("0")),
+            (Some(sha), Some("true")),
+            (Some(sha), Some("")),
+            (None, Some("1")),
+            (Some("main"), Some("1")),
+        ] {
+            assert_eq!(dirty_label(commit, dirty), "", "{commit:?} {dirty:?}");
+        }
     }
 
     #[test]

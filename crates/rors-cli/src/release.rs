@@ -274,7 +274,7 @@ fn pipeline(root: &Path, opts: &BuildOpts, report: &mut Report) -> Result<()> {
     }
 
     let (commit, dirty) = git_state(root);
-    let cmd = cargo_build(root, &pkg.name, opts.target.as_deref(), commit.as_deref());
+    let cmd = cargo_build(root, &pkg.name, opts.target.as_deref(), commit.as_deref(), dirty);
     let failure = match &opts.target {
         Some(target) => format!(
             "o `cargo build --release --target {target}` falhou (a plataforma está instalada? `rustup target add {target}`; \
@@ -420,9 +420,14 @@ fn parse_metadata(root: &Path, json: &[u8]) -> Result<Package> {
 /// publicada no `rors_build_info` do `/metrics` (ADR 0247).
 const COMMIT_ENV: &str = "RORS_BUILD_COMMIT";
 
-/// O `cargo build --release` do pacote, com o commit em [`COMMIT_ENV`]. Fora de um repositório
-/// git, a variável é removida: um valor herdado do shell não vira o commit do binário.
-fn cargo_build(root: &Path, bin: &str, target: Option<&str>, commit: Option<&str>) -> Command {
+/// Variável que marca um build com mudanças não commitadas (`1`), publicada como `dirty` no
+/// `rors_build_info` (ADR 0299).
+const DIRTY_ENV: &str = "RORS_BUILD_DIRTY";
+
+/// O `cargo build --release` do pacote, com o commit em [`COMMIT_ENV`] e, com mudanças não
+/// commitadas, a marca em [`DIRTY_ENV`]. Fora de um repositório git, as duas são removidas: um
+/// valor herdado do shell não vira o commit do binário nem a marca.
+fn cargo_build(root: &Path, bin: &str, target: Option<&str>, commit: Option<&str>, dirty: bool) -> Command {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).args(["build", "--release", "--bin", bin]);
     if let Some(target) = target {
@@ -435,6 +440,11 @@ fn cargo_build(root: &Path, bin: &str, target: Option<&str>, commit: Option<&str
         Some(commit) => cmd.env(COMMIT_ENV, commit),
         None => cmd.env_remove(COMMIT_ENV),
     };
+    if commit.is_some() && dirty {
+        cmd.env(DIRTY_ENV, "1");
+    } else {
+        cmd.env_remove(DIRTY_ENV);
+    }
     cmd
 }
 
@@ -621,18 +631,25 @@ mod tests {
     #[test]
     fn the_release_build_carries_the_commit_or_drops_an_inherited_one() {
         let dir = tempfile::tempdir().unwrap();
-        let env = |cmd: &std::process::Command| {
+        let var = |cmd: &std::process::Command, name: &str| {
             cmd.get_envs()
-                .find(|(k, _)| *k == std::ffi::OsStr::new(super::COMMIT_ENV))
+                .find(|(k, _)| *k == std::ffi::OsStr::new(name))
                 .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
-        let with = super::cargo_build(dir.path(), "loja", None, Some("0123abcd"));
+        let env = |cmd: &std::process::Command| var(cmd, super::COMMIT_ENV);
+        let dirty = |cmd: &std::process::Command| var(cmd, super::DIRTY_ENV);
+        let with = super::cargo_build(dir.path(), "loja", None, Some("0123abcd"), false);
         assert_eq!(env(&with), Some(Some("0123abcd".to_owned())));
+        assert_eq!(dirty(&with), Some(None), "sem mudanças, a marca herdada é removida");
         let args: Vec<_> = with.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["build", "--release", "--bin", "loja"]);
-        let without = super::cargo_build(dir.path(), "loja", Some("aarch64-unknown-linux-gnu"), None);
+        let without = super::cargo_build(dir.path(), "loja", Some("aarch64-unknown-linux-gnu"), None, true);
         assert_eq!(env(&without), Some(None), "fora do git, a variável herdada é removida");
+        assert_eq!(dirty(&without), Some(None), "fora do git, sem marca");
         assert!(without.get_args().any(|a| a == "aarch64-unknown-linux-gnu"));
+        // Com mudanças não commitadas (ADR 0299).
+        let changed = super::cargo_build(dir.path(), "loja", None, Some("0123abcd"), true);
+        assert_eq!(dirty(&changed), Some(Some("1".to_owned())));
     }
 
     #[test]
