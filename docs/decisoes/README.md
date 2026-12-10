@@ -267,4 +267,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0262](0262-layout-com-flash-no-projeto.md) | Props compartilhadas e layout com flash no projeto gerado | Proposta |
 | [0263](0263-flash-no-scaffold.md) | Flash nas escritas do scaffold | Proposta |
 | [0264](0264-usuario-nas-props-compartilhadas.md) | Usuário logado nas props compartilhadas pelo `rors g auth` | Proposta |
+| [0265](0265-partial-reload.md) | Recarga parcial calculada pela action (`PartialReload`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

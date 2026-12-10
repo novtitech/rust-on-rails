@@ -308,6 +308,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0262-layout-com-flash-no-projeto",
     "decisoes/0263-flash-no-scaffold",
     "decisoes/0264-usuario-nas-props-compartilhadas",
+    "decisoes/0265-partial-reload",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
