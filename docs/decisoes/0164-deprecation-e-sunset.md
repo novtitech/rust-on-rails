@@ -28,7 +28,7 @@ A docs/08 §8.4 prevê que versões depreciadas da API emitam os cabeçalhos `De
 6. **A rota continua respondendo** depois do `sunset`. O cabeçalho avisa, e tirar a versão do ar é remover as actions. Recusar sozinho (`410 Gone`) numa data seria uma indisponibilidade agendada sem deploy.
 7. **Fora deste incremento:**
    - `deprecated` por action no `#[action]`;
-   - o aviso no `rors routes`.
+   - o aviso no `rors routes` (chegou no [ADR 0327](0327-depreciacao-no-rors-routes.md)).
 
 ## Alternativas consideradas
 

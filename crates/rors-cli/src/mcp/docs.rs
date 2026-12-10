@@ -370,6 +370,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0324-glibc-no-preflight",
     "decisoes/0325-websocket-no-rors-proxy",
     "decisoes/0326-tuneis-no-status-do-proxy",
+    "decisoes/0327-depreciacao-no-rors-routes",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

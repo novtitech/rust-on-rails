@@ -922,6 +922,15 @@ O `--json` traz:
 
 No `routes --json`, cada rota ganha `authz` (`"authorized"`, `"skipped"` ou `"unchecked"`) e, com `skip_authz`, o motivo. O conjunto de valores de `authz` pode crescer: trate um valor desconhecido como `"unchecked"`.
 
+Uma rota num prefixo de `[[web.deprecations]]` ganha `deprecated` com as datas da regra que vale, a de prefixo mais longo, a mesma dos cabeçalhos ([ADR 0327](decisoes/0327-depreciacao-no-rors-routes.md)). Na tabela, a linha termina com o aviso. Saída real de um projeto do `rors new` com a regra `path = "/"`, `since = "2026-12-01"` e `sunset = "2027-06-30"`:
+
+```text
+NOME        MÉTODO   PATH  TIPO     ACTION
+home.index  GET      /     query    gen327::features::home::actions::index  ⚠ depreciada desde 2026-12-01, sai em 2027-06-30
+```
+
+No `--json`, a mesma rota leva `"deprecated": {"since": "2026-12-01", "sunset": "2027-06-30"}`; sem `sunset` na regra, só `since`. O comando sai com `0`.
+
 ### `rors check sql`
 
 Disponível desde o [ADR 0068](decisoes/0068-check-sql.md). `rors check sql [--json] [--env <ambiente>]` (ou `<app> check sql`) pede ao banco da configuração que prepare, sem executar, cada consulta `sql!` do app, também as `unchecked`. Sai com `1` e `RORS-SQL-008` se o banco recusar alguma: o `sql!` confere o SQL contra o `db/schema.rs` na compilação, e o `check sql` pega o que só o banco sabe (funções do dialeto, um schema atrás do banco). Se o banco não responde, a saída é `RORS-DB-003`, sem acusar as consultas. Rode no CI depois do `db migrate`, contra o banco de teste.

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `rors routes` avisa as rotas de um prefixo de `[[web.deprecations]]` com as datas da regra (`⚠ depreciada desde …, sai em …`), e o `--json` (e o `routes_list` do MCP) traz o campo `deprecated`; `App::route_infos()` devolve as rotas já marcadas ([ADR 0327](docs/decisoes/0327-depreciacao-no-rors-routes.md)).
 - O `rors-proxy status` mostra os túneis WebSocket abertos de cada app, na coluna `TÚNEIS` e no campo `tunnels` do `--json`; um proxy anterior, sem o campo, aparece com `0` ([ADR 0326](docs/decisoes/0326-tuneis-no-status-do-proxy.md)).
 - O `rors-proxy` repassa WebSocket: um `GET` com `Upgrade: websocket` vira um túnel com o upstream depois do `101`, contando nos limites de conexões e fechado pelo `server.idle_timeout`, no desligamento ou quando uma ponta fecha. Antes, o `Upgrade` era removido. Outros `Upgrade` continuam removidos, e um `101` para outro protocolo vira `502` ([ADR 0325](docs/decisoes/0325-websocket-no-rors-proxy.md)).
 - O `preflight` do `rors deploy onprem` confere, com um pacote ligado à glibc, se o servidor a tem (`getconf GNU_LIBC_VERSION`), e para antes do envio num servidor musl (Alpine), sugerindo a plataforma `*-linux-musl` ([ADR 0324](docs/decisoes/0324-glibc-no-preflight.md)).
