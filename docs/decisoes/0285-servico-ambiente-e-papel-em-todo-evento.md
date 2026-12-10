@@ -20,7 +20,7 @@ O exemplo de linha de log do docs/10 traz em todo evento o serviço, o ambiente 
 4. **Os campos do evento seguem em `fields`.** Os eventos de início continuam com o `env` e o `role` deles, e uma chave da raiz que o formatador já escreveu não é trocada.
 5. **O formato `pretty` não muda,** como no ADR 0283.
 6. **Fora deste incremento:**
-   - o `trace_id` e o `span_id` na raiz, que hoje vão no span `request`;
+   - o `trace_id` e o `span_id` na raiz, que hoje vão no span `request` (o `trace_id` chegou no ADR 0286, com o `request_id`);
    - os campos de recurso nos traces, que dependem do OpenTelemetry.
 
 ## Alternativas consideradas
