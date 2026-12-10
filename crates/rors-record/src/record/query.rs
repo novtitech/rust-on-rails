@@ -576,7 +576,7 @@ pub(crate) fn max_params(dialect: Dialect) -> usize {
 }
 
 pub(crate) struct SqlBuf {
-    dialect: Dialect,
+    pub(crate) dialect: Dialect,
     pub(crate) text: String,
     pub(crate) params: Vec<Param>,
     too_deep: bool,

@@ -1078,6 +1078,78 @@ async fn join_paginates_pairs_and_projections_with_the_total() {
 }
 
 #[tokio::test]
+async fn join_groups_by_columns_of_either_table_with_aggregates_in_the_projection() {
+    use rors::record::{count, count_star, max, sum};
+    both("join_group", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia, caio) = (&people[0], &people[1], &people[2]);
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL"), (caio, "Zig")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let joined = || Post::query().join(posts::author);
+
+        // Um grupo por autor, em ordem do grupo; as agregações valem sobre os pares de cada um.
+        let rows = joined()
+            .select((authors::name, count_star::<Post>(), max(posts::title)))
+            .group_by(authors::name)
+            .all(&db)
+            .await
+            .unwrap();
+        let rows: Vec<(&str, i64, Option<&str>)> =
+            rows.iter().map(|(n, c, t)| (n.as_str(), *c, t.as_deref())).collect();
+        assert_eq!(
+            rows,
+            [("Ana Souza", 2, Some("SQL")), ("Bia Lima", 1, Some("Axum")), ("Caio Souza", 1, Some("Zig"))]
+        );
+
+        // A coluna da agregação leva o lado: `id` existe nas duas tabelas e não fica ambígua.
+        let counts = joined()
+            .order(authors::id.desc())
+            .select((authors::id, count(posts::id)))
+            .group_by(authors::id)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(counts, [(caio.id, 1), (bia.id, 1), (ana.id, 2)]);
+
+        // Agregação sobre a tabela ligada, agrupando pela da consulta, com filtro e limite.
+        let ages = joined()
+            .filter(authors::name.contains("Souza"))
+            .limit(2)
+            .select((posts::title, sum(authors::age)))
+            .group_by(posts::title)
+            .all(&db)
+            .await
+            .unwrap();
+        let ages: Vec<(&str, Option<i64>)> = ages.iter().map(|(t, a)| (t.as_str(), *a)).collect();
+        assert_eq!(ages, [("Rust", Some(34)), ("SQL", Some(34))]);
+
+        // Sem `group_by`, só agregações: uma linha sobre todos os pares.
+        let total = joined().select((count_star::<Post>(), sum(authors::age), count(authors::id))).first(&db).await;
+        assert_eq!(total.unwrap(), Some((4, Some(88), 4)));
+
+        // O `paginate` conta os grupos, não os pares.
+        let page = joined().select((authors::name, count_star::<Post>())).group_by(authors::name).paginate(1, 2, &db);
+        let page = page.await.unwrap();
+        assert_eq!((page.items.len(), page.total, page.total_pages), (2, 3, 2));
+
+        // Coluna solta fora do grupo, na projeção ou na ordem: RORS-DB-031.
+        let loose = joined().select((posts::title, count_star::<Post>())).group_by(authors::name).all(&db).await;
+        let message = loose.unwrap_err().to_string();
+        assert!(message.contains("RORS-DB-031") && message.contains("`posts.title`"), "{message}");
+        let ordered = joined()
+            .order(posts::title.asc())
+            .select((authors::name, count_star::<Post>()))
+            .group_by(authors::name)
+            .all(&db)
+            .await;
+        let message = ordered.unwrap_err().to_string();
+        assert!(message.contains("RORS-DB-031") && message.contains("a ordem usa `posts.title`"), "{message}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
     use rors::record::{OnBase, OnJoined};
     both("join_self", |db| async move {

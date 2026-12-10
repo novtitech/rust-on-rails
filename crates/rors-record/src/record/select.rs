@@ -54,8 +54,10 @@ impl<R: Record, T: FieldType> Item<R> for TypedColumn<R, T> {
 /// Uma agregação na projeção, criada por [`count_star`], [`count`], [`count_distinct`], [`sum`], [`avg`], [`min`] ou
 /// [`max`] (ADR 0091).
 pub struct Aggregate<R, O> {
-    /// A função (`SUM("coluna")`), sem o `CAST`.
-    expression: String,
+    /// O começo da função, até o parêntese (`SUM(`, `COUNT(DISTINCT `).
+    head: &'static str,
+    /// A coluna; `None` no `COUNT(*)`.
+    column: Option<&'static str>,
     /// O tipo do `CAST` que fixa o resultado nos dois bancos (`sum`, `avg`).
     cast: Option<&'static str>,
     _types: PhantomData<fn() -> (R, O)>,
@@ -63,7 +65,7 @@ pub struct Aggregate<R, O> {
 
 impl<R, O> fmt::Debug for Aggregate<R, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Aggregate({})", self.wrapped(&self.expression))
+        write!(f, "Aggregate({})", self.sql_on(None))
     }
 }
 
@@ -73,7 +75,7 @@ impl<R: Record, O: FieldType> Item<R> for Aggregate<R, O> {
     type Output = O;
 
     fn expression(&self) -> String {
-        self.wrapped(&self.expression)
+        self.sql_on(None)
     }
 
     fn plain(&self) -> Option<&'static str> {
@@ -86,6 +88,21 @@ impl<R: Record, O: FieldType> Item<R> for Aggregate<R, O> {
 }
 
 impl<R, O> Aggregate<R, O> {
+    /// A função sem o `CAST`, com a coluna qualificada pelo apelido `side` quando houver
+    /// (no join, ADR 0276).
+    fn function(&self, side: Option<&str>) -> String {
+        match (self.column, side) {
+            (None, _) => format!("{}*)", self.head),
+            (Some(column), None) => format!("{}{})", self.head, sql::quote(column)),
+            (Some(column), Some(side)) => format!("{}{}.{})", self.head, sql::quote(side), sql::quote(column)),
+        }
+    }
+
+    /// A expressão completa, com o `CAST`.
+    pub(crate) fn sql_on(&self, side: Option<&str>) -> String {
+        self.wrapped(&self.function(side))
+    }
+
     fn wrapped(&self, inner: &str) -> String {
         match self.cast {
             Some(cast) => format!("CAST({inner} AS {cast})"),
@@ -97,7 +114,7 @@ impl<R, O> Aggregate<R, O> {
     /// agrupar (ADR 0108). `count_star().over(partition_by(posts::author_id))` dá, em cada
     /// post, quantos posts o autor tem.
     pub fn over(self, over: Over<R>) -> Window<R, O> {
-        let windowed = format!("{} OVER ({})", self.expression, over.sql(false));
+        let windowed = format!("{} OVER ({})", self.function(None), over.sql(false));
         Window { expression: self.wrapped(&windowed), _types: PhantomData }
     }
 }
@@ -235,7 +252,7 @@ impl<R> fmt::Debug for Having<R> {
 impl<R, O: FieldType> Aggregate<R, O> {
     fn compare(&self, op: &'static str, value: impl Operand<O::Base>) -> Having<R> {
         Having {
-            cond: HavingCond { expression: self.wrapped(&self.expression), op, value: value.into_param() },
+            cond: HavingCond { expression: self.sql_on(None), op, value: value.into_param() },
             _record: PhantomData,
         }
     }
@@ -271,29 +288,29 @@ impl<R, O: FieldType> Aggregate<R, O> {
     }
 }
 
-fn aggregate<R, O>(expression: String) -> Aggregate<R, O> {
-    Aggregate { expression, cast: None, _types: PhantomData }
+fn aggregate<R, O>(head: &'static str, column: Option<&'static str>) -> Aggregate<R, O> {
+    Aggregate { head, column, cast: None, _types: PhantomData }
 }
 
-fn cast_aggregate<R, O>(expression: String, cast: &'static str) -> Aggregate<R, O> {
-    Aggregate { expression, cast: Some(cast), _types: PhantomData }
+fn cast_aggregate<R, O>(head: &'static str, column: &'static str, cast: &'static str) -> Aggregate<R, O> {
+    Aggregate { head, column: Some(column), cast: Some(cast), _types: PhantomData }
 }
 
 /// `COUNT(*)`: as linhas de cada grupo, como `i64`.
 pub fn count_star<R>() -> Aggregate<R, i64> {
-    aggregate("COUNT(*)".to_owned())
+    aggregate("COUNT(", None)
 }
 
 /// `COUNT(coluna)`: as linhas do grupo com a coluna preenchida (sem `NULL`), como `i64`
 /// (ADR 0093).
 pub fn count<R, T: FieldType>(column: TypedColumn<R, T>) -> Aggregate<R, i64> {
-    aggregate(format!("COUNT({})", sql::quote(column.name())))
+    aggregate("COUNT(", Some(column.name()))
 }
 
 /// `COUNT(DISTINCT coluna)`: os valores diferentes do grupo, sem `NULL`, como `i64`
 /// (ADR 0093).
 pub fn count_distinct<R, T: FieldType>(column: TypedColumn<R, T>) -> Aggregate<R, i64> {
-    aggregate(format!("COUNT(DISTINCT {})", sql::quote(column.name())))
+    aggregate("COUNT(DISTINCT ", Some(column.name()))
 }
 
 /// `SUM(coluna)`: `Option<i64>` em colunas inteiras, `Option<f64>` nas fracionárias; `None`
@@ -304,7 +321,7 @@ where
     T::Base: Numeric,
 {
     let cast = <T::Base as Numeric>::SUM_CAST;
-    cast_aggregate(format!("SUM({})", sql::quote(column.name())), cast)
+    cast_aggregate("SUM(", column.name(), cast)
 }
 
 /// `AVG(coluna)` como `Option<f64>`.
@@ -313,7 +330,7 @@ where
     T: FieldType,
     T::Base: Numeric,
 {
-    cast_aggregate(format!("AVG({})", sql::quote(column.name())), "DOUBLE PRECISION")
+    cast_aggregate("AVG(", column.name(), "DOUBLE PRECISION")
 }
 
 /// `MIN(coluna)`, no tipo dela.
@@ -322,7 +339,7 @@ where
     T: FieldType,
     T::Base: Ordered,
 {
-    aggregate(format!("MIN({})", sql::quote(column.name())))
+    aggregate("MIN(", Some(column.name()))
 }
 
 /// `MAX(coluna)`, no tipo dela.
@@ -331,7 +348,7 @@ where
     T: FieldType,
     T::Base: Ordered,
 {
-    aggregate(format!("MAX({})", sql::quote(column.name())))
+    aggregate("MAX(", Some(column.name()))
 }
 
 /// O que `select` aceita: um item (coluna ou agregação) ou uma tupla de até 4, e o tipo que
