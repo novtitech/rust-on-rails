@@ -294,6 +294,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0248-commit-na-imagem-docker",
     "decisoes/0249-rotulos-oci-na-imagem",
     "decisoes/0250-versao-e-commit-no-log-de-inicio",
+    "decisoes/0251-versao-e-commit-no-inicio-do-worker",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

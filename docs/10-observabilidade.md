@@ -36,7 +36,7 @@ flowchart LR
  "db.queries":3,"db.duration_ms":4.2}
 ```
 
-> **Estado ([ADR 0250](decisoes/0250-versao-e-commit-no-log-de-inicio.md)):** a versão e o commit ainda não vão em todo evento. O evento `servidor iniciado` traz `service_version` (de `App::builder().version(..)`) e `commit` (do binário do `rors build`), com os mesmos nomes e valores do `rors_build_info`; um campo sem valor fica de fora:
+> **Estado ([ADR 0250](decisoes/0250-versao-e-commit-no-log-de-inicio.md)):** a versão e o commit ainda não vão em todo evento. O evento `servidor iniciado` traz `service_version` (de `App::builder().version(..)`) e `commit` (do binário do `rors build`), com os mesmos nomes e valores do `rors_build_info`; um campo sem valor fica de fora. Os papéis `worker` e `scheduler` registram `processo iniciado`, com `role` e os mesmos campos ([ADR 0251](decisoes/0251-versao-e-commit-no-inicio-do-worker.md)):
 > ```json
 > {"fields":{"addr":"127.0.0.1:38611","commit":"81bcb940f4ea48881bffc1d63822656d68a710db","env":"development","message":"servidor iniciado","scheme":"http","service_version":"0.1.0"},"level":"INFO","target":"rors_web::app","timestamp":"2026-12-10T01:07:59.726532Z"}
 > ```

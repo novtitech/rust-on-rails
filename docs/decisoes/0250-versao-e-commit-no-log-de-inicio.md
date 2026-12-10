@@ -18,7 +18,7 @@ Os ADRs 0246 a 0248 levaram a versão do app e o commit do build ao `rors_build_
 3. **Só o evento de início:** um campo em cada evento exigiria um span raiz ou uma camada de formatação própria, e repetiria o mesmo valor em toda linha. Um coletor de logs junta a versão às demais linhas pelo processo.
 4. **Fora deste incremento:**
    - a versão e o commit em todo evento, como o exemplo JSON do docs/10;
-   - o mesmo no início do `worker`;
+   - o mesmo no início do `worker` (chegou no ADR 0251, com o `scheduler`);
    - o commit nos atributos de recurso dos traces, que dependem do OpenTelemetry.
 
 ## Alternativas consideradas
