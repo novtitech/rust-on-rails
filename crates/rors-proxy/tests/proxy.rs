@@ -19,7 +19,9 @@ use rors_proxy::{Proxy, ProxyConfig};
 use tokio::net::TcpListener;
 
 /// Um app de mentira: `/ready` com o status de `ready`, `/who` com o nome, `/headers` com os
-/// cabeçalhos de encaminhamento, `/slow` depois de 300 ms e `/big` com 32 MiB.
+/// cabeçalhos de encaminhamento, `/slow` depois de 300 ms, `/big` com 32 MiB, `/ws` um WebSocket
+/// que devolve cada mensagem com o nome na frente (`/ws-lento`, o mesmo 300 ms depois) e
+/// `/ws-errado` um `101` para outro protocolo.
 async fn upstream(name: &'static str, ready: Arc<AtomicU16>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -28,9 +30,15 @@ async fn upstream(name: &'static str, ready: Arc<AtomicU16>) -> SocketAddr {
             let (stream, _) = listener.accept().await.unwrap();
             let ready = Arc::clone(&ready);
             tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                let service = hyper::service::service_fn(move |mut req: Request<hyper::body::Incoming>| {
                     let ready = Arc::clone(&ready);
                     async move {
+                        if req.uri().path() == "/ws-lento" {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                        }
+                        if let Some(res) = websocket(name, &mut req) {
+                            return Ok::<_, Infallible>(res);
+                        }
                         let h = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("-").to_owned();
                         let (status, body) = match req.uri().path() {
                             "/ready" => (StatusCode::from_u16(ready.load(Ordering::SeqCst)).unwrap(), String::new()),
@@ -58,12 +66,43 @@ async fn upstream(name: &'static str, ready: Arc<AtomicU16>) -> SocketAddr {
                         Ok::<_, Infallible>(res)
                     }
                 });
-                let _ =
-                    hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .with_upgrades()
+                    .await;
             });
         }
     });
     addr
+}
+
+/// O `/ws` e o `/ws-errado` do app de mentira: o `101` e, no `/ws`, o eco `<nome>:<mensagem>`.
+fn websocket(name: &'static str, req: &mut Request<hyper::body::Incoming>) -> Option<Response<Full<Bytes>>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let protocol = match req.uri().path() {
+        "/ws" | "/ws-lento" => "websocket",
+        "/ws-errado" => "h2c",
+        _ => return None,
+    };
+    let key = req.headers().get("sec-websocket-key").and_then(|v| v.to_str().ok()).unwrap_or("-").to_owned();
+    let upgrade = hyper::upgrade::on(req);
+    tokio::spawn(async move {
+        let Ok(io) = upgrade.await else { return };
+        let mut io = TokioIo::new(io);
+        let mut buf = [0u8; 1024];
+        while let Ok(n @ 1..) = io.read(&mut buf).await {
+            let message = format!("{name}:{}", String::from_utf8_lossy(buf.get(..n).unwrap_or_default()));
+            if io.write_all(message.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut res = Response::new(Full::new(Bytes::new()));
+    *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    res.headers_mut().insert("connection", "upgrade".parse().unwrap());
+    res.headers_mut().insert("upgrade", protocol.parse().unwrap());
+    res.headers_mut().insert("sec-websocket-accept", format!("aceito-{key}").parse().unwrap());
+    Some(res)
 }
 
 /// Pasta temporária sem acesso para outros usuários, como o socket de controle exige.
@@ -217,7 +256,8 @@ async fn forwarding_headers_come_from_the_proxy_not_the_client() {
         proxy.http,
         "loja.test",
         "/headers",
-        &[("x-forwarded-for", "6.6.6.6"), ("connection", "upgrade"), ("upgrade", "websocket")],
+        // Um `Upgrade` que não é WebSocket (ADR 0325) continua não chegando ao app.
+        &[("x-forwarded-for", "6.6.6.6"), ("connection", "upgrade"), ("upgrade", "h2c")],
     )
     .await;
     assert_eq!(body, "host=loja.test xff=127.0.0.1 proto=http xhost=loja.test upgrade=-");
@@ -769,4 +809,114 @@ mod https_hardening {
         let _ = tx.send(());
         task.await.unwrap();
     }
+}
+
+/// Abre um WebSocket pelo proxy e devolve a conexão e o cabeçalho da resposta (até a linha vazia).
+async fn ws_open(proxy: SocketAddr, path: &str) -> (tokio::net::TcpStream, String) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut stream = tokio::net::TcpStream::connect(proxy).await.unwrap();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: loja.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.unwrap().unwrap();
+        if n == 0 {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    (stream, String::from_utf8_lossy(&head).to_lowercase())
+}
+
+/// Manda uma mensagem pelo túnel e lê a resposta; vazio se a conexão fechou.
+async fn ws_say(stream: &mut tokio::net::TcpStream, message: &str) -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    if stream.write_all(message.as_bytes()).await.is_err() {
+        return String::new();
+    }
+    let mut buf = [0u8; 1024];
+    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await.unwrap().unwrap_or(0);
+    String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned()
+}
+
+#[tokio::test]
+async fn a_websocket_is_tunneled_and_stays_on_its_upstream_after_the_switch() {
+    let dir = private_dir();
+    let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+    let green = upstream("green", Arc::new(AtomicU16::new(200))).await;
+    let proxy = start(&config(dir.path(), blue)).await;
+
+    let (mut old, head) = ws_open(proxy.http, "/ws").await;
+    assert!(head.starts_with("http/1.1 101"), "{head}");
+    assert!(head.contains("upgrade: websocket\r\n") && head.contains("connection: upgrade\r\n"), "{head}");
+    assert!(head.contains("sec-websocket-accept: aceito-dghlihnhbxbszsbub25jzq==\r\n"), "a chave chega ao app: {head}");
+    assert_eq!(ws_say(&mut old, "ola").await, "blue:ola");
+
+    assert!(switch(&proxy.socket, green, 2_000).await.ok);
+    assert_eq!(ws_say(&mut old, "de novo").await, "blue:de novo", "o túnel aberto fica no upstream antigo");
+    let (mut new, _) = ws_open(proxy.http, "/ws").await;
+    assert_eq!(ws_say(&mut new, "oi").await, "green:oi");
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_websocket_counts_in_the_limits_and_closes_when_idle() {
+    let dir = private_dir();
+    let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+    let proxy = start(&config_with(dir.path(), blue, "max_connections_per_ip = 1\nidle_timeout = \"1s\"")).await;
+
+    let (mut tunnel, head) = ws_open(proxy.http, "/ws").await;
+    assert!(head.starts_with("http/1.1 101"), "{head}");
+    let refused = raw(proxy.http, "GET /who HTTP/1.1\r\nHost: loja.test\r\nConnection: close\r\n\r\n").await;
+    assert_eq!(refused, "", "o túnel ocupa a conexão do IP");
+    assert_eq!(ws_say(&mut tunnel, "ola").await, "blue:ola");
+
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(ws_say(&mut tunnel, "ainda?").await, "", "parado além do idle_timeout, o túnel fecha");
+    let after = raw(proxy.http, "GET /who HTTP/1.1\r\nHost: loja.test\r\nConnection: close\r\n\r\n").await;
+    assert!(after.starts_with("HTTP/1.1 200") && after.ends_with("blue"), "a vaga voltou: {after}");
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_switch_to_another_protocol_is_a_502() {
+    let dir = private_dir();
+    let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+    let proxy = start(&config(dir.path(), blue)).await;
+    let (_, head) = ws_open(proxy.http, "/ws-errado").await;
+    assert!(head.starts_with("http/1.1 502"), "{head}");
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn shutdown_closes_an_open_websocket_without_waiting_for_the_drain() {
+    let dir = private_dir();
+    let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+    let proxy = start(&config(dir.path(), blue)).await;
+    let (mut tunnel, _) = ws_open(proxy.http, "/ws").await;
+    assert_eq!(ws_say(&mut tunnel, "ola").await, "blue:ola");
+    let started = std::time::Instant::now();
+    proxy.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(3), "o drain_timeout é 5 s: {:?}", started.elapsed());
+    assert_eq!(ws_say(&mut tunnel, "ainda?").await, "", "o túnel fechou");
+}
+
+#[tokio::test]
+async fn a_websocket_accepted_during_the_shutdown_does_not_hold_the_drain() {
+    let dir = private_dir();
+    let blue = upstream("blue", Arc::new(AtomicU16::new(200))).await;
+    let proxy = start(&config(dir.path(), blue)).await;
+    let http = proxy.http;
+    // O `101` do `/ws-lento` chega 300 ms depois: o desligamento começa no meio do handshake.
+    let opening = tokio::spawn(async move { ws_open(http, "/ws-lento").await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = std::time::Instant::now();
+    proxy.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(3), "o drain_timeout é 5 s: {:?}", started.elapsed());
+    let (mut tunnel, _) = opening.await.unwrap();
+    assert_eq!(ws_say(&mut tunnel, "ainda?").await, "", "o túnel não ficou aberto");
 }
