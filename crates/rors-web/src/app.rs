@@ -604,6 +604,11 @@ impl App {
         &self.ctx
     }
 
+    /// A versão de [`AppBuilder::version`], se o app a informou.
+    pub(crate) fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
     /// Pilha de middleware montada no boot (`explain action`).
     pub(crate) fn stack(&self) -> &crate::explain::Stack {
         &self.stack
@@ -737,6 +742,12 @@ pub fn init_tracing(level: &str, format: LogFormat) {
 /// mesmos `service_version` e `commit` do `rors_build_info` (ADR 0250).
 fn log_started(addr: std::net::SocketAddr, scheme: &str, env: &str, version: Option<&str>, commit: Option<&str>) {
     tracing::info!(%addr, scheme, env, service_version = version, commit, "servidor iniciado");
+}
+
+/// O log de início do `worker` e do `scheduler`, com o papel, a versão do app e o commit do
+/// build quando existem, como o `servidor iniciado` (ADR 0251).
+pub(crate) fn log_process_started(role: &str, env: &str, version: Option<&str>, commit: Option<&str>) {
+    tracing::info!(role, env, service_version = version, commit, "processo iniciado");
 }
 
 pub(crate) fn init_tracing_with(log: &LogSection) {
@@ -1625,6 +1636,12 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 mod tests {
     /// Os campos do evento `servidor iniciado`, como `nome=valor`.
     fn started_fields(version: Option<&str>, commit: Option<&str>) -> Vec<String> {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));
+        event_fields(|| super::log_started(addr, "http", "production", version, commit))
+    }
+
+    /// Os campos dos eventos que `emit` registra, como `nome=valor`.
+    fn event_fields(emit: impl FnOnce()) -> Vec<String> {
         use std::sync::{Arc, Mutex};
 
         use tracing_subscriber::layer::SubscriberExt as _;
@@ -1646,10 +1663,7 @@ mod tests {
         }
         let fields = Fields::default();
         let subscriber = tracing_subscriber::registry().with(fields.clone());
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));
-        tracing::subscriber::with_default(subscriber, || {
-            super::log_started(addr, "http", "production", version, commit)
-        });
+        tracing::subscriber::with_default(subscriber, emit);
         fields.0.lock().unwrap().clone()
     }
 
@@ -1671,6 +1685,25 @@ mod tests {
             started_fields(None, None),
             ["message=servidor iniciado", "addr=127.0.0.1:3000", "scheme=http", "env=production"],
             "sem versão nem commit, os campos ficam de fora"
+        );
+    }
+
+    #[test]
+    fn the_worker_and_scheduler_start_log_carries_the_role_version_and_commit_only_when_present() {
+        let sha = "81bcb940f4ea48881bffc1d63822656d68a710db";
+        assert_eq!(
+            event_fields(|| super::log_process_started("worker", "production", Some("0.1.0"), Some(sha))),
+            [
+                "message=processo iniciado",
+                "role=worker",
+                "env=production",
+                "service_version=0.1.0",
+                &format!("commit={sha}")
+            ]
+        );
+        assert_eq!(
+            event_fields(|| super::log_process_started("scheduler", "production", None, None)),
+            ["message=processo iniciado", "role=scheduler", "env=production"]
         );
     }
 
