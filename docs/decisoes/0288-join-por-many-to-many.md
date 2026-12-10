@@ -18,7 +18,7 @@ O join tipado aceita `belongs_to`, `has_many` (ADR 0282) e `has_one` (ADR 0287).
 5. **Tudo o que vale no join continua valendo:** `filter`, `order`, `select`, agregações, `group_by`, `having` e `paginate`.
 6. **A API não muda:** o `ManyToMany` passa a implementar o `JoinVia`, que é selado.
 7. **Fora deste incremento:**
-   - join por `has_many(.., through = ..)`;
+   - join por `has_many(.., through = ..)` (chegou no ADR 0289);
    - colunas da tabela de junção no `select` ou no `filter`;
    - mais de um join por consulta.
 
