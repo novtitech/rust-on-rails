@@ -302,6 +302,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0256-variavel-de-fatia-no-dashboard",
     "decisoes/0257-check-crypto-no-workspace",
     "decisoes/0258-check-security-no-workspace",
+    "decisoes/0259-orcamentos-no-workspace",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -605,6 +605,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- A etapa `budgets` do `rors verify` mede também o `src/` das crates de `[workspace] members` ([ADR 0259](docs/decisoes/0259-orcamentos-no-workspace.md)).
 - `rors check security` (e a etapa `security` do `rors verify`) lista também os `skip_authz` das crates de `[workspace] members` ([ADR 0258](docs/decisoes/0258-check-security-no-workspace.md)).
 - `rors check crypto` (e a etapa `crypto` do `rors verify`) lê também as crates de `[workspace] members`, sem sair da raiz do projeto, e não segue uma pasta de código que é link simbólico ([ADR 0257](docs/decisoes/0257-check-crypto-no-workspace.md)).
 - `rors check crypto` (e as etapas `crypto` do `rors verify` e do `rors security scan`): lê também o `build.rs`, `tests/`, `benches/` e `examples/`, com as mesmas regras e exceções; um uso recusado nesses arquivos passa a falhar ([ADR 0243](docs/decisoes/0243-check-crypto-fora-de-src.md)).
