@@ -44,7 +44,7 @@ O join tipado (ADR 0155) devolve os pares `(Record, alvo)` ou uma projeção com
 - **Negativas:** o custo do `OFFSET` cresce com a página, como no `paginate` sem join.
 - **Fora deste incremento:**
   - paginação por cursor no join;
-  - `group_by` sobre o join;
+  - `group_by` sobre o join (chegou no ADR 0276);
   - join por `has_many`;
   - mais de um join por consulta.
 

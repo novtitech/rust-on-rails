@@ -360,10 +360,22 @@ let rows = Post::query()
 - Cada lado vira uma subconsulta com os próprios filtros e o soft delete, então os nomes das colunas nunca ficam ambíguos. A ordem, o `limit` e o `offset` pedidos antes do `join` passam para ele.
 - Records sem alvo ficam de fora: chave nula, ou alvo apagado por soft delete. Para mantê-los, com o alvo opcional, use o `join_load` (§4.9).
 - O lado de cada item sai do tipo do Record dele. Num join da tabela com ela mesma (`nodes::parent`), o compilador não tem como saber, e o lado vem explícito: `.filter::<OnJoined>(..)`, `.order::<OnBase>(..)` e `.select::<(OnBase, OnJoined), _>(..)`.
-- A projeção aceita colunas, em tuplas de até 4.
+- A projeção aceita colunas e agregações, em tuplas de até 4.
 - `sum`, `avg`, `min`, `max` e `count_distinct` aceitam uma coluna de qualquer das duas tabelas, uma linha por par: `joined.sum(authors::age, &db)` soma a idade de um autor uma vez por post dele. Ordem, limite e deslocamento não contam, como no `count` ([ADR 0274](decisoes/0274-agregacoes-no-join.md)).
 - `paginate(page, per_page, &db)` no join e na projeção devolve o `Paginated` de sempre, com o total dos pares filtrados e o tamanho entre 1 e `MAX_PAGE_SIZE` ([ADR 0275](decisoes/0275-paginate-no-join.md)).
-- `group_by` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
+- A projeção aceita agregações (`count_star`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`) sobre colunas de qualquer das duas tabelas, e `group_by` agrupa por uma coluna ou tupla delas, com as regras do `group_by` sem join (`RORS-DB-031`; [ADR 0276](decisoes/0276-group-by-no-join.md)). O `count_star` recebe o lado no tipo, `count_star::<Post>()`. O `paginate` agrupado conta os grupos:
+
+  ```rust
+  // crates/rors/tests/records.rs
+  let rows = Post::query()
+      .join(posts::author)
+      .select((authors::name, count_star::<Post>(), max(posts::title)))
+      .group_by(authors::name)                     // Vec<(String, i64, Option<String>)>
+      .all(&db)
+      .await
+      .unwrap();
+  ```
+- `having` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
 
 Ainda não disponível: `stream`. O plano de cada consulta de uma requisição está no painel `/_rors` ([ADR 0171](decisoes/0171-plano-no-painel.md)).
 

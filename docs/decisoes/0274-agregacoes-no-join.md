@@ -43,7 +43,7 @@ O join tipado (ADR 0155) junta cada Record ao alvo do `belongs_to` e aceita filt
 - **Positivas:** relatórios simples sobre duas tabelas sem `rors::sql!`, com os tipos conferidos na compilação.
 - **Negativas:** a contagem por par pode surpreender ao somar uma coluna do lado "um" (o autor). A documentação e o exemplo mostram o `count_distinct` para esse caso.
 - **Fora deste incremento:**
-  - `group_by` e `having` sobre o join;
+  - `group_by` e `having` sobre o join (o `group_by`, com a agregação na projeção, chegou no ADR 0276);
   - join por `has_many`;
   - mais de um join por consulta.
 
