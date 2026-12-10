@@ -368,7 +368,7 @@ Projeto **Rust on Rails (RoRs) __VERSION__**, preset `__PRESET__`.
 | Nova action | `rors generate action <fatia> <nome_fn> --method GET --path /caminho` |
 | Build de release | `rors build`: `verify`, `npm run build` (com `web/`), `cargo build --release` e o pacote em `target/rors/<app>/` com `build-manifest.json` (SHA-256 de cada arquivo); `--docker` também gera a imagem |
 | Servidor Linux (systemd) | `rors generate systemd [--path /srv/<app>] [--proxy-ports 3001,3002]`: unidades de `serve`, `worker` e `db migrate` com hardening em `deploy/systemd/`; segredos em `/etc/<app>/env` (`0600`), nunca na unidade. Com `--proxy-ports`, `serve` vira `<app>@.service`, uma instância por porta, para o deploy sem janela pelo `rors-proxy` |
-| Deploy por SSH | `rors deploy onprem` (`config/deploy.toml`, seção `[onprem]`): build, envio conferido por SHA-256, migrations, troca atômica e `/ready`, com volta automática; `--rollback` desfaz. Com `[onprem.proxy]`, a release nova sobe na porta livre e o `rors-proxy` só troca depois do `/ready`, sem janela de indisponibilidade |
+| Deploy por SSH | `rors deploy onprem` (`config/deploy.toml`, seção `[onprem]`): build, envio conferido por SHA-256, migrations, troca atômica e `/ready`, com volta automática; `--rollback` desfaz. Um build com mudanças não commitadas é recusado (`--allow-dirty` aceita). Com `[onprem.proxy]`, a release nova sobe na porta livre e o `rors-proxy` só troca depois do `/ready`, sem janela de indisponibilidade |
 | Imagem Docker | `rors generate dockerfile`: `Dockerfile` (distroless, sem root, `serve` por padrão; `db migrate` uma vez por release) e `.dockerignore`, sem sobrescrever |
 __DB_ROWS__
 | Explicar um erro `RORS-…` | `rors explain <código>` |

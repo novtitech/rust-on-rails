@@ -1085,7 +1085,21 @@ pub struct DeployOpts {
     pub rollback: bool,
     pub skip_build: bool,
     pub skip_verify: bool,
+    /// Aceita um build com mudanças não commitadas (ADR 0313).
+    pub allow_dirty: bool,
     pub json: bool,
+}
+
+/// Recusa o deploy de um build com mudanças não commitadas (ADR 0313): o `commit` que o
+/// `/metrics` e os logs mostram não descreveria o código que roda. `--allow-dirty` aceita.
+fn check_clean(dirty: bool, allow_dirty: bool, what: &str) -> Result<()> {
+    if dirty && !allow_dirty {
+        bail!(
+            "{what} tem mudanças não commitadas, e o commit no /metrics e nos logs não descreveria o código \
+             publicado: faça o commit (ou o `git stash`) e rode de novo, ou aceite com --allow-dirty"
+        );
+    }
+    Ok(())
 }
 
 /// O pacote do `--skip-build` precisa ser da plataforma de `[onprem] target` (ADR 0239).
@@ -1113,8 +1127,11 @@ pub fn run(root: &Path, opts: DeployOpts) -> Result<ExitCode> {
         let (dir, manifest) = if opts.skip_build {
             crate::release::existing_bundle(root)?
         } else {
+            // Antes de compilar: um build marcado seria recusado no fim, depois de minutos.
+            check_clean(crate::release::git_state(root).1, opts.allow_dirty, "o projeto")?;
             crate::release::build_for_deploy(root, opts.skip_verify, target.build_target.as_deref())?
         };
+        check_clean(manifest.dirty, opts.allow_dirty, "o pacote do `rors build`")?;
         check_bundle_target(&manifest, target.build_target.as_deref())?;
         target.machines = machines_for(manifest.target.as_deref());
         let id = release_id(time::OffsetDateTime::now_utc(), &manifest.version)?;
@@ -1893,6 +1910,16 @@ mod tests {
         // Cada falha apaga o corpo; cada teste com corpo também, no fim.
         assert_eq!(script.matches(r#"rm -f "$f"; echo"#).count(), 6, "{script}");
         assert_eq!(script.matches(r#"rm -f "$f"; "#).count() + usize::from(script.ends_with(r#"rm -f "$f""#)), 8);
+    }
+
+    #[test]
+    fn a_dirty_build_is_refused_unless_allowed() {
+        assert!(check_clean(false, false, "o projeto").is_ok(), "limpo, segue");
+        assert!(check_clean(true, true, "o projeto").is_ok(), "com --allow-dirty, segue");
+        assert!(check_clean(false, true, "o projeto").is_ok());
+        let err = check_clean(true, false, "o pacote do `rors build`").unwrap_err().to_string();
+        assert!(err.starts_with("o pacote do `rors build` tem mudanças não commitadas"), "{err}");
+        assert!(err.contains("--allow-dirty") && err.contains("faça o commit"), "diz como seguir: {err}");
     }
 
     #[test]

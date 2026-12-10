@@ -552,6 +552,9 @@ enum DeployCmd {
         /// Não roda o `rors verify` no build (por sua conta)
         #[arg(long, conflicts_with = "rollback")]
         skip_verify: bool,
+        /// Aceita um build com mudanças não commitadas (marcado com dirty no /metrics e nos logs)
+        #[arg(long, conflicts_with = "rollback")]
+        allow_dirty: bool,
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
@@ -1146,8 +1149,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 json,
             },
         ),
-        Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, json, .. }) => {
-            onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, json })
+        Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, allow_dirty, json, .. }) => {
+            onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, allow_dirty, json })
         }
         Cmd::Build { skip_verify, docker, no_sbom, target, json } => {
             release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json, sbom: !no_sbom, target })

@@ -356,6 +356,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0310-mensagens-de-conta-no-ftl",
     "decisoes/0311-recursos-proprios-da-migracao",
     "decisoes/0312-pausa-manual-no-canary",
+    "decisoes/0313-deploy-recusa-build-com-mudancas",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -477,7 +477,7 @@ fn docker_build(root: &Path, image: &str, meta: &BundleMeta<'_>) -> Command {
 }
 
 /// Commit atual e se há mudanças não commitadas; `(None, false)` fora de um repositório git.
-fn git_state(root: &Path) -> (Option<String>, bool) {
+pub(crate) fn git_state(root: &Path) -> (Option<String>, bool) {
     let git = |args: &[&str]| -> Option<String> {
         let out = Command::new("git").current_dir(root).args(args).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
