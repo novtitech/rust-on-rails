@@ -290,6 +290,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0244-recarga-do-certificado-no-https-embutido",
     "decisoes/0245-reinicios-anotados-nos-dashboards",
     "decisoes/0246-versao-do-app-nas-metricas",
+    "decisoes/0247-commit-no-binario",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

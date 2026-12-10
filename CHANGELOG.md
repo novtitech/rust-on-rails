@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors build`: o commit do git vai para o binário (`RORS_BUILD_COMMIT` na compilação) e para o rótulo `commit` do `rors_build_info`; a anotação "Deploys" dos dashboards passa a marcar também um commit novo ([ADR 0247](docs/decisoes/0247-commit-no-binario.md)).
 - `App::builder().version(..)`: a versão do app vai para `rors_build_info` como `service_version` (conferida no boot, `RORS-CORE-003`); o `rors new` gera `.version(env!("CARGO_PKG_VERSION"))`, e os dashboards do `rors g monitoring --grafana` anotam os deploys quando ela muda. Em projetos existentes, acrescente a linha depois do `.root(..)` ([ADR 0246](docs/decisoes/0246-versao-do-app-nas-metricas.md)).
 - `/metrics`: `process_start_time_seconds`, o início do processo, marcado no boot; `rors g monitoring --grafana` anota os reinícios do app em todos os dashboards e mostra a espera por conexão (p95 e p99) no dashboard Banco ([ADR 0245](docs/decisoes/0245-reinicios-anotados-nos-dashboards.md)).
 - HTTPS embutido: em Unix, o `SIGHUP` relê o certificado e a chave de `[server.tls]` sem reiniciar; as conexões novas recebem o par novo, e uma recarga recusada (`RORS-TLS-004` no log) mantém o certificado em uso ([ADR 0244](docs/decisoes/0244-recarga-do-certificado-no-https-embutido.md)).
