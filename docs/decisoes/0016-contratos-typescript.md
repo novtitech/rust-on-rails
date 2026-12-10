@@ -61,7 +61,7 @@ O docs/05 promete que `web/src/generated/` contenha `contracts.ts`, com os tipos
    - os comentários `///`, que viram JSDoc. Agentes e editores mostram a documentação do campo.
 
    Ainda não aceita, e falha na compilação com `RORS-CONTRACT-005`:
-   - tipos genéricos;
+   - tipos genéricos (chegaram no ADR 0272);
    - `#[serde(flatten)]` (chegou no ADR 0271);
    - enums com dados (chegaram no ADR 0270);
    - enums com `tag`, `untagged` ou `content` (chegaram no ADR 0270).
@@ -83,7 +83,7 @@ O docs/05 promete que `web/src/generated/` contenha `contracts.ts`, com os tipos
    - etapa no `rors verify`, que entra com o `web/` (M4.6);
    - `channels.ts`, `i18n.ts`, `api-client.ts` e o OpenAPI;
    - a ferramenta MCP `contracts.get`;
-   - genéricos, `flatten` e enums com dados (os enums chegaram no ADR 0270, e o `flatten` no ADR 0271).
+   - genéricos, `flatten` e enums com dados (os enums chegaram no ADR 0270, o `flatten` no ADR 0271 e os genéricos no ADR 0272).
 
 ## Alternativas consideradas
 
@@ -102,7 +102,7 @@ O docs/05 promete que `web/src/generated/` contenha `contracts.ts`, com os tipos
   - agentes leem os contratos e as rotas num só arquivo, com a documentação dos campos.
 - **Negativas e riscos:**
   - os arquivos gerados precisam ser regenerados e versionados. O `--check` existe para o CI, mas a etapa automática no `verify` só chega com o `web/`;
-  - os casos não suportados (genéricos, `flatten`, enums com dados) obrigam, por enquanto, a declarar tipos concretos de props.
+  - os casos não suportados (genéricos, `flatten`, enums com dados) obrigam, por enquanto, a declarar tipos concretos de props (os três foram aceitos depois, nos ADRs 0270, 0271 e 0272).
 - **Migração e compatibilidade:**
   - nada muda para quem não usa `#[derive(Contract)]`;
   - a chave nova `frontend.generated_dir` tem padrão;

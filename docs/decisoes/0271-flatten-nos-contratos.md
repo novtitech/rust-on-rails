@@ -47,7 +47,7 @@ O `#[serde(flatten)]` junta os campos de um tipo aos do objeto de fora. É o jei
   - A declaração com `flatten` é um `type` em vez de `interface`. Um `interface X extends AuditedProduct` no frontend continua válido, porque a interseção é um objeto.
   - O detector de quebras do `openapi.json` (ADR 0181) não olha dentro de `allOf`.
 - **Fora deste incremento:**
-  - genéricos;
+  - genéricos (chegaram no ADR 0272);
   - `flatten` num `Option` ou num mapa.
 
 ## Verificação
