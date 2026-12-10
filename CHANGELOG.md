@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O preset `fullstack` ganha o menu `web/src/layouts/nav.ts`, que os dois `AppLayout` mostram, e o `rors g scaffold` acrescenta nele o link da lista do recurso, acima da marca `// rors:nav`; sem a marca, o scaffold não mexe no menu ([ADR 0316](docs/decisoes/0316-menu-de-navegacao-do-scaffold.md)).
 - O `--worker-replicas` do `rors deploy k8s --keda` é repetível: `--worker-replicas lote:1-100` troca os limites só do `ScaledObject` do grupo `lote`, e o valor sem prefixo continua valendo para os outros ([ADR 0315](docs/decisoes/0315-replicas-por-grupo-de-worker.md)).
 - O `--worker-resources` do `rors deploy k8s` é repetível: `--worker-resources lote:cpu=2,memory=2Gi,memory-limit=4Gi` troca os recursos só do grupo `lote` do `--worker`, e o valor sem prefixo continua valendo para os outros ([ADR 0314](docs/decisoes/0314-recursos-por-grupo-de-worker.md)).
 - A pausa `manual` no `--canary-steps` (`10:5m,50:manual`) gera `pause: {}`: o canary espera, sem prazo, o `kubectl argo rollouts promote`, com a análise dos SLOs rodando ao fundo ([ADR 0312](docs/decisoes/0312-pausa-manual-no-canary.md)).

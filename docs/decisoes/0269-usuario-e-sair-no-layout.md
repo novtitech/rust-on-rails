@@ -43,7 +43,7 @@ O `rors g auth` põe o usuário logado nas props compartilhadas (ADR 0264) e gra
   - Até rodar `rors contracts`, o `routes.accounts` do layout não existe e o `npm run typecheck` falha. O `rors g auth` já avisa para rodar o comando, por causa das páginas de conta.
 - **Fora deste incremento:**
   - as permissões no cliente (`can(...)`);
-  - um menu de navegação gerado com as páginas do scaffold.
+  - um menu de navegação gerado com as páginas do scaffold (chegou no [ADR 0316](0316-menu-de-navegacao-do-scaffold.md)).
 
 ## Verificação
 
