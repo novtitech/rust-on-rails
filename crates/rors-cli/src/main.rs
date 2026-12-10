@@ -597,9 +597,9 @@ struct K8sArgs {
     /// Mínimo e máximo de réplicas do web no HPA (ou no ScaledObject do --rps); padrão 2-10
     #[arg(long, value_name = "MIN-MAX")]
     web_replicas: Option<String>,
-    /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10
+    /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10; repetível, com <grupo>:… para um grupo do --worker
     #[arg(long, value_name = "MIN-MAX", requires = "keda")]
-    worker_replicas: Option<String>,
+    worker_replicas: Vec<String>,
     /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi; padrão 100m, 128Mi e 512Mi
     #[arg(long, value_name = "RECURSOS")]
     web_resources: Option<String>,
@@ -1127,7 +1127,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 rps: rps.zip(prometheus.as_deref()).map(|(target, prometheus)| k8s::Rps { target, prometheus }),
                 rollouts: prometheus.as_deref().filter(|_| rollouts),
                 web_replicas: web_replicas.as_deref(),
-                worker_replicas: worker_replicas.as_deref(),
+                worker_replicas: &worker_replicas,
                 web_resources: web_resources.as_deref(),
                 worker_resources: &worker_resources,
                 migrate_resources: migrate_resources.as_deref(),
