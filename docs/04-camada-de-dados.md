@@ -600,7 +600,7 @@ let bia = Author::create_nested(form("bia@exemplo.com", vec![draft("  Go "), dra
 - Devolve o autor; os posts são lidos por `bia.posts()`.
 - A chave é um campo `Id` do Record de fora no changeset de dentro: o valor com que ele chega (`AuthorId::new(0)` no teste) é sobrescrito.
 - Só compila quando todo campo `nested` declara a `foreign_key`: um campo de dentro nunca fica para trás em silêncio.
-- Gravar mais de um nível ainda não existe.
+- Um changeset de dentro com os próprios campos `nested` (com `foreign_key`) também é gravado, um a um, com os de dentro dele, em quantos níveis houver, na mesma transação ([ADR 0273](decisoes/0273-gravacao-aninhada-em-niveis.md)). O exemplo é o teste `create_nested_writes_every_level_with_the_key_of_the_level_above`: autor, posts e as etiquetas de cada post.
 
 Para editar, `record.update_nested(changeset, &db)` altera o de fora e **troca** os de dentro dele pelos do changeset, na mesma transação ([ADR 0210](decisoes/0210-update-nested.md)). O exemplo é o teste `update_nested_replaces_only_the_inner_rows_of_the_record`:
 

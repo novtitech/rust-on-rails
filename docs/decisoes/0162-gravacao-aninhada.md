@@ -25,7 +25,7 @@ O [ADR 0158](0158-changeset-aninhado.md) trouxe o changeset composto: o `#[chang
 6. **Na compilação:** o `#[derive(Changeset)]` só implementa o trait `WritesNested` quando todo campo `nested` declara a `foreign_key`. Sem ele, o `create_nested` não compila, e a mensagem diz o que declarar. Um campo de dentro nunca fica para trás sem aviso.
 7. **Fora deste incremento:**
    - atualizar e apagar os de dentro (o `_destroy` do Rails);
-   - changesets aninhados em mais de um nível gravados pelo `create_nested`;
+   - changesets aninhados em mais de um nível gravados pelo `create_nested` (chegou no ADR 0273);
    - devolver os Records de dentro.
 
 ## Alternativas consideradas

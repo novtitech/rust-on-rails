@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `create_nested` e `update_nested` gravam os changesets aninhados em mais de um nível (autor, posts e as etiquetas de cada post), cada nível com a chave do de cima, na mesma transação; antes, os campos `nested` de um changeset de dentro eram validados, mas não gravados ([ADR 0273](docs/decisoes/0273-gravacao-aninhada-em-niveis.md)).
 - `#[derive(Contract)]` aceita tipos genéricos sem limites na definição: `export interface Listing<T>` no `contracts.ts`, `Listing<Stock>` em cada uso e o JSON Schema inline com o esquema dos argumentos ([ADR 0272](docs/decisoes/0272-genericos-nos-contratos.md)).
 - `#[derive(Contract)]` aceita `#[serde(flatten)]` numa struct com campos nomeados: a declaração é a interseção dos próprios campos com cada tipo achatado (`{ .. } & Audit`), e o JSON Schema, um `allOf`; num `Option` ou num mapa continua `RORS-CONTRACT-005` ([ADR 0271](docs/decisoes/0271-flatten-nos-contratos.md)).
 - `#[derive(Contract)]` aceita enums com dados, na forma padrão do serde e com `tag`, `tag` e `content` ou `untagged`: cada variante vira uma linha de uma união TypeScript, e o JSON Schema é um `oneOf` (`anyOf` no `untagged`) ([ADR 0270](docs/decisoes/0270-enums-com-dados-nos-contratos.md)).
