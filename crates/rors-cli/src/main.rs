@@ -559,6 +559,9 @@ enum DeployCmd {
         /// Mínimo e máximo de réplicas do web no HPA (ou no ScaledObject do --rps); padrão 2-10
         #[arg(long, value_name = "MIN-MAX")]
         web_replicas: Option<String>,
+        /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10
+        #[arg(long, value_name = "MIN-MAX", requires = "keda")]
+        worker_replicas: Option<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1077,6 +1080,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             rollouts,
             prometheus,
             web_replicas,
+            worker_replicas,
             dry_run,
             json,
         }) => {
@@ -1099,6 +1103,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 rps: rps.zip(prometheus.as_deref()).map(|(target, prometheus)| k8s::Rps { target, prometheus }),
                 rollouts: prometheus.as_deref().filter(|_| rollouts),
                 web_replicas: web_replicas.as_deref(),
+                worker_replicas: worker_replicas.as_deref(),
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };

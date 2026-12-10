@@ -49,6 +49,9 @@ pub(crate) struct Options<'a> {
     pub(crate) rollouts: Option<&'a str>,
     /// Os limites de réplicas do web, `<min>-<max>` (ADR 0300); sem eles, de 2 a 10.
     pub(crate) web_replicas: Option<&'a str>,
+    /// Os limites de réplicas de cada worker no `--keda`, `<min>-<max>` (ADR 0301); sem eles,
+    /// de 1 a 10.
+    pub(crate) worker_replicas: Option<&'a str>,
 }
 
 /// A escala do web por requisições por segundo (ADR 0236).
@@ -66,8 +69,11 @@ const MAX_RPS: u32 = 100_000;
 /// As réplicas do web sem `--web-replicas`.
 const WEB_REPLICAS: (u32, u32) = (2, 10);
 
-/// Mais réplicas do web aceitas em `--web-replicas`.
-const MAX_WEB_REPLICAS: u32 = 1000;
+/// As réplicas de cada worker no `--keda` sem `--worker-replicas`.
+const WORKER_REPLICAS: (u32, u32) = (1, 10);
+
+/// Mais réplicas aceitas em `--web-replicas` e `--worker-replicas`.
+const MAX_REPLICAS: u32 = 1000;
 
 /// Os fatos do projeto que os manifestos usam.
 #[derive(Debug)]
@@ -98,6 +104,8 @@ struct Project {
     rollouts: Option<(String, Vec<(String, String)>)>,
     /// O mínimo e o máximo de réplicas do web (ADR 0300).
     web_replicas: (u32, u32),
+    /// O mínimo e o máximo de réplicas de cada worker no `--keda` (ADR 0301).
+    worker_replicas: (u32, u32),
 }
 
 impl Project {
@@ -223,6 +231,10 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
     }
     let rps = opts.rps.map(check_rps).transpose()?;
     let web_replicas = opts.web_replicas.map(check_web_replicas).transpose()?.unwrap_or(WEB_REPLICAS);
+    if opts.worker_replicas.is_some() && !opts.keda {
+        bail!("--worker-replicas são os limites do KEDA no worker: use junto do --keda");
+    }
+    let worker_replicas = opts.worker_replicas.map(check_worker_replicas).transpose()?.unwrap_or(WORKER_REPLICAS);
     let rollouts = match opts.rollouts {
         Some(prometheus) => {
             let limits = crate::monitoring::canary_limits(root).context(
@@ -249,6 +261,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         rps,
         rollouts,
         web_replicas,
+        worker_replicas,
         app,
         bin,
         image_name,
@@ -568,7 +581,7 @@ fn keda(p: &Project) -> String {
         "# Escala o worker pela fila de jobs (ADR 0225), com o KEDA (keda.sh) instalado no cluster.\n\
          # Conta em rors_jobs os jobs prontos e os em execução, sem os falhos, das filas que o worker\n\
          # atende (jobs.queues): uma réplica a cada {n} jobs\n\
-         # (jobs.concurrency), de 1 a 10. Nunca zero: o agendador dos jobs com cron roda no worker.\n\
+         # (jobs.concurrency), de {min} a {max}. Nunca zero: o agendador dos jobs com cron roda no worker.\n\
          # O KEDA lê o banco com a conexão do Secret {app}-keda, criado fora do repositório, de\n\
          # preferência com um usuário que só lê essa tabela:\n\
          #   CREATE ROLE keda_reader LOGIN PASSWORD '…'; GRANT SELECT ON rors_jobs TO keda_reader;\n\
@@ -577,6 +590,8 @@ fn keda(p: &Project) -> String {
          secretTargetRef:\n    - parameter: connection\n      name: {app}-keda\n      key: connection\n{scaled}",
         app = p.app,
         n = p.concurrency,
+        min = p.worker_replicas.0,
+        max = p.worker_replicas.1,
         scaled = p.workers.iter().map(|w| scaled_object(p, w)).collect::<String>(),
     )
 }
@@ -585,12 +600,14 @@ fn keda(p: &Project) -> String {
 fn scaled_object(p: &Project, w: &Worker) -> String {
     format!(
         "---\napiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-{component}\nspec:\n  \
-         scaleTargetRef:\n    name: {app}-{component}\n  minReplicaCount: 1\n  maxReplicaCount: 10\n  pollingInterval: 15\n  \
+         scaleTargetRef:\n    name: {app}-{component}\n  minReplicaCount: {min}\n  maxReplicaCount: {max}\n  pollingInterval: 15\n  \
          triggers:\n    - type: postgresql\n      metadata:\n        query: \"{query}\"\n        \
          targetQueryValue: \"{n}\"\n      authenticationRef:\n        name: {app}-keda\n",
         app = p.app,
         component = w.component(),
         n = p.concurrency,
+        min = p.worker_replicas.0,
+        max = p.worker_replicas.1,
         query = queue_depth(w.queues.as_deref().unwrap_or(&p.queues)),
     )
 }
@@ -606,21 +623,38 @@ fn queue_depth(queues: &[String]) -> String {
     format!("{QUEUE_DEPTH} AND queue IN ({})", list.join(", "))
 }
 
-/// `<min>-<max>` das réplicas do web: o mínimo a partir de 2, porque o `PodDisruptionBudget`
-/// gerado mantém uma réplica no ar (`minAvailable: 1`) e, com uma só, travaria a drenagem do nó;
-/// o máximo até [`MAX_WEB_REPLICAS`] e nunca menor que o mínimo.
-fn check_web_replicas(value: &str) -> Result<(u32, u32)> {
-    let parsed = value.split_once('-').and_then(|(min, max)| {
-        let digits = |s: &str| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit());
-        (digits(min) && digits(max)).then(|| Some((min.parse::<u32>().ok()?, max.parse::<u32>().ok()?))).flatten()
-    });
-    match parsed {
-        Some((min, max)) if min >= 2 && min <= max && max <= MAX_WEB_REPLICAS => Ok((min, max)),
-        _ => bail!(
-            "--web-replicas `{value}` inválido: use <min>-<max>, como 3-20, com o mínimo a partir de 2 (o \
-             PodDisruptionBudget mantém uma réplica no ar durante a drenagem de um nó) e o máximo até {MAX_WEB_REPLICAS}"
-        ),
+/// `<min>-<max>` com o mínimo a partir de `floor`, o máximo até [`MAX_REPLICAS`] e nunca menor
+/// que o mínimo; `None` fora disso.
+fn replicas_range(value: &str, floor: u32) -> Option<(u32, u32)> {
+    let (min, max) = value.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit());
+    if !(digits(min) && digits(max)) {
+        return None;
     }
+    let (min, max) = (min.parse::<u32>().ok()?, max.parse::<u32>().ok()?);
+    (min >= floor && min <= max && max <= MAX_REPLICAS).then_some((min, max))
+}
+
+/// `<min>-<max>` das réplicas do web: o mínimo a partir de 2, porque o `PodDisruptionBudget`
+/// gerado mantém uma réplica no ar (`minAvailable: 1`) e, com uma só, travaria a drenagem do nó.
+fn check_web_replicas(value: &str) -> Result<(u32, u32)> {
+    replicas_range(value, 2).with_context(|| {
+        format!(
+            "--web-replicas `{value}` inválido: use <min>-<max>, como 3-20, com o mínimo a partir de 2 (o \
+             PodDisruptionBudget mantém uma réplica no ar durante a drenagem de um nó) e o máximo até {MAX_REPLICAS}"
+        )
+    })
+}
+
+/// `<min>-<max>` das réplicas de cada worker no `--keda` (ADR 0301): o mínimo a partir de 1, porque
+/// o agendador dos jobs com cron roda no worker e nunca pode parar.
+fn check_worker_replicas(value: &str) -> Result<(u32, u32)> {
+    replicas_range(value, 1).with_context(|| {
+        format!(
+            "--worker-replicas `{value}` inválido: use <min>-<max>, como 2-30, com o mínimo a partir de 1 (o \
+             agendador dos jobs com cron roda no worker: nunca zero) e o máximo até {MAX_REPLICAS}"
+        )
+    })
 }
 
 /// O alvo entre 1 e [`MAX_RPS`] e o endereço do Prometheus: `http(s)://host[:porta][/caminho]`,
@@ -942,6 +976,7 @@ mod tests {
         rps: None,
         rollouts: None,
         web_replicas: None,
+        worker_replicas: None,
     };
 
     #[test]
@@ -1263,6 +1298,27 @@ mod tests {
 
     fn groups() -> Vec<String> {
         vec!["critico=critical".into(), "geral=default,mailers".into()]
+    }
+
+    #[test]
+    fn worker_replicas_set_the_limits_of_every_keda_worker() {
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "");
+        let groups = ["critico=critical".to_owned(), "geral=default".to_owned()];
+        let opts = Options { worker_replicas: Some("2-30"), workers: &groups, ..KEDA };
+        let keda = file(&files(dir.path(), &opts), "keda.yaml").to_owned();
+        assert_eq!(keda.matches("  minReplicaCount: 2\n  maxReplicaCount: 30\n").count(), 2, "cada grupo: {keda}");
+        assert!(keda.contains("(jobs.concurrency), de 2 a 30."), "{keda}");
+        // Sem a opção, o de antes; o mínimo 1 é aceito.
+        let plain = file(&files(dir.path(), &KEDA), "keda.yaml").to_owned();
+        assert!(plain.contains("  minReplicaCount: 1\n  maxReplicaCount: 10\n"), "{plain}");
+        let one = file(&files(dir.path(), &Options { worker_replicas: Some("1-1"), ..KEDA }), "keda.yaml").to_owned();
+        assert!(one.contains("  minReplicaCount: 1\n  maxReplicaCount: 1\n"), "{one}");
+        for bad in ["0-10", "5-2", "1-1001", "a-3", "3"] {
+            let err = kustomize(dir.path(), &Options { worker_replicas: Some(bad), ..KEDA }).unwrap_err().to_string();
+            assert!(err.contains("--worker-replicas") && err.contains("nunca zero"), "{bad}: {err}");
+        }
+        let err = kustomize(dir.path(), &Options { worker_replicas: Some("2-30"), ..NONE }).unwrap_err().to_string();
+        assert!(err.contains("junto do --keda"), "{err}");
     }
 
     #[test]
