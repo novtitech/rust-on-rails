@@ -63,8 +63,8 @@ O docs/05 promete que `web/src/generated/` contenha `contracts.ts`, com os tipos
    Ainda não aceita, e falha na compilação com `RORS-CONTRACT-005`:
    - tipos genéricos;
    - `#[serde(flatten)]`;
-   - enums com dados;
-   - enums com `tag`, `untagged` ou `content`.
+   - enums com dados (chegaram no ADR 0270);
+   - enums com `tag`, `untagged` ou `content` (chegaram no ADR 0270).
 4. **`contracts.ts`:** todos os contratos do binário, em ordem alfabética, para que o arquivo não mude entre compilações. Dois tipos com o mesmo nome TypeScript são erro (`RORS-CONTRACT-001`), com o caminho Rust dos dois.
 5. **`routes.ts`:** uma função por action, agrupada pelos pontos do nome (`products.show` vira `routes.products.show`).
    - A função recebe os parâmetros do path, com tipo, e uma query opcional. Devolve `{ url, method }`, o par URL e método do Inertia 2.1+ (`UrlMethodPair`). A URL sozinha está em `.url`.
@@ -83,7 +83,7 @@ O docs/05 promete que `web/src/generated/` contenha `contracts.ts`, com os tipos
    - etapa no `rors verify`, que entra com o `web/` (M4.6);
    - `channels.ts`, `i18n.ts`, `api-client.ts` e o OpenAPI;
    - a ferramenta MCP `contracts.get`;
-   - genéricos, `flatten` e enums com dados.
+   - genéricos, `flatten` e enums com dados (os enums chegaram no ADR 0270).
 
 ## Alternativas consideradas
 

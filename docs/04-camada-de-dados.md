@@ -362,7 +362,7 @@ let rows = Post::query()
 - O lado de cada item sai do tipo do Record dele. Num join da tabela com ela mesma (`nodes::parent`), o compilador não tem como saber, e o lado vem explícito: `.filter::<OnJoined>(..)`, `.order::<OnBase>(..)` e `.select::<(OnBase, OnJoined), _>(..)`.
 - A projeção aceita colunas, em tuplas de até 4. Agregações e `group_by` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
 
-Ainda não disponível: `stream` e o plano no painel `/_rors`.
+Ainda não disponível: `stream`. O plano de cada consulta de uma requisição está no painel `/_rors` ([ADR 0171](decisoes/0171-plano-no-painel.md)).
 
 ### Design completo (planejado)
 
