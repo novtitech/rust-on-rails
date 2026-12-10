@@ -20,7 +20,7 @@ Um `has_one` não é um `has_many` com uma linha. A associação escolhe uma lin
 5. **Tudo o que vale no join continua valendo:** `filter`, `order`, `select`, agregações, `group_by`, `having` e `paginate`. Como há um par por Record, o `id` da consulta basta para desempatar.
 6. **A API não muda:** o `HasOne` passa a implementar o `JoinVia`, que é selado.
 7. **Fora deste incremento:**
-   - join por `through` e `many_to_many`;
+   - join por `through` e `many_to_many` (chegou no ADR 0288);
    - mais de um join por consulta.
 
 ## Alternativas consideradas

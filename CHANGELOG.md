@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Join por `many_to_many` no join tipado: `Reader::query().join(readers::wishlist)` dá um par por alvo ligado na tabela de junção, cada alvo uma vez, com o `id` do alvo desempatando ([ADR 0288](docs/decisoes/0288-join-por-many-to-many.md)).
 - Join por `has_one` no join tipado: `Author::query().join(authors::latest_post)` dá um par por Record, com a linha que a associação escolhe pelo `order` e pelo `scope`, a mesma do `with` e do `join_load` ([ADR 0287](docs/decisoes/0287-join-por-has-one.md)).
 - No formato `json` dos logs, o `trace_id` e o `request_id` do span mais interno sobem para a raiz da linha, sem o `-` de quando faltam; os spans continuam com eles ([ADR 0286](docs/decisoes/0286-trace-e-request-id-na-raiz-do-log.md)).
 - No formato `json` dos logs, toda linha leva também `service` (`app.name`), `env` e `role` (`serve`, `all`, `worker` ou `scheduler`) na raiz ([ADR 0285](docs/decisoes/0285-servico-ambiente-e-papel-em-todo-evento.md)).
