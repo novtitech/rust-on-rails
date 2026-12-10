@@ -260,6 +260,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                     "cron": { "type": "string", "description": "Só em `job`: expressão cron em UTC, como `30 3 * * *`; o job vira agendado" },
                     "path": { "type": "string", "maxLength": 200, "description": "Só em `page`: caminho da rota, como `/carrinho` (padrão `/<fatia>/<pagina-em-kebab>`)" },
                     "defer": { "type": "string", "maxLength": 64, "description": "Só em `page`: prop adiada de exemplo, em snake_case, calculada só na recarga parcial do `<Deferred>`" },
+                    "nav": { "type": "boolean", "default": false, "description": "Só em `page`: põe a página no menu do `AppLayout` (`web/src/layouts/nav.ts`, acima da marca `rors:nav`)" },
                     "owner": { "type": "boolean", "default": false, "description": "Só em `scaffold`: cada registro é do usuário logado (`user:references`, dono vindo da sessão, policy pelo dono; exige `auth`)" },
                     "apply": { "type": "boolean", "default": false }
                 },
@@ -1142,6 +1143,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
                 page: args.required_str("name")?,
                 path: args.optional_str("path")?,
                 defer: args.optional_str("defer")?,
+                nav: args.bool("nav")?,
                 crate_name: &krate,
             };
             warnings.push(data::PAGE_WARNING.to_owned());
@@ -1808,6 +1810,16 @@ mod tests {
         let deferred = json!({ "kind": "page", "name": "orders/Report", "defer": "resumo" });
         let sim = call(&read, "generate", &deferred).unwrap();
         assert!(sim.to_string().contains(".defer(\\\"resumo\\\")"), "a prop adiada chega ao gerador: {sim}");
+        let nav = json!({ "kind": "page", "name": "orders/Report", "nav": true });
+        let sim = call(&read, "generate", &nav).unwrap();
+        let menu = sim["changes"].as_array().unwrap().iter().find(|c| c["path"] == "web/src/layouts/nav.ts");
+        assert!(
+            menu.and_then(|c| c["content"].as_str())
+                .is_some_and(|t| t.contains("  { label: \"Report\", href: routes.orders.report() },\n  // rors:nav\n")),
+            "o `nav` chega ao gerador: {sim}"
+        );
+        let sim = call(&read, "generate", &json!({ "kind": "page", "name": "orders/Report" })).unwrap();
+        assert!(!sim.to_string().contains("nav.ts"), "sem `nav`, o menu fica como está: {sim}");
         let bad = json!({ "kind": "page", "name": "orders/Report", "defer": "Resumo" });
         assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008", "prop inválida é erro de argumento");
         let bad = json!({ "kind": "page", "name": "Checkout", "slice": "orders" });

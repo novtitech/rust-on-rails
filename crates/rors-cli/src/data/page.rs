@@ -37,6 +37,8 @@ pub struct PageOpts<'a> {
     pub path: Option<&'a str>,
     /// Prop adiada de exemplo (ADR 0284), em snake_case.
     pub defer: Option<&'a str>,
+    /// Põe a página no menu do `AppLayout` (`web/src/layouts/nav.ts`, ADR 0317).
+    pub nav: bool,
     pub crate_name: &'a str,
 }
 
@@ -97,6 +99,19 @@ pub fn page(root: &Path, opts: &PageOpts<'_>) -> Result<Plan> {
         &format!("tests/page_{slice}_{snake}.rs"),
         test_code(opts.crate_name, slice, name, &path, opts.defer),
     )?;
+    if opts.nav {
+        let (nav_ts, mark) = (super::scaffold::NAV_TS, super::scaffold::NAV_MARK.trim());
+        let text = plan.current(root, nav_ts)?.unwrap_or_default();
+        let Some(nav) = super::scaffold::with_nav_link(&text, &name.to_title_case(), &format!("routes.{route}()"))
+        else {
+            bail!(
+                "--nav põe a página no menu de {nav_ts}, acima da marca `{mark}`, e o arquivo não existe ou não tem \
+                 a marca (uma vez só): crie o menu como o `rors new --preset fullstack` ou acrescente o link à mão. \
+                 Nada foi alterado"
+            );
+        };
+        plan.put(root, nav_ts, nav);
+    }
     Ok(plan)
 }
 
@@ -264,7 +279,39 @@ mod tests {
     }
 
     fn opts(page: &str) -> PageOpts<'_> {
-        PageOpts { page, path: None, defer: None, crate_name: "loja" }
+        PageOpts { page, path: None, defer: None, nav: false, crate_name: "loja" }
+    }
+
+    #[test]
+    fn nav_puts_the_page_in_the_menu_and_needs_the_mark() {
+        let dir = project();
+        let nav_ts = "web/src/layouts/nav.ts";
+        let menu =
+            "import type { Route } from \"@rors/react\";\n\nexport const nav: NavLink[] = [\n  // rors:nav\n];\n";
+        // Sem o nav.ts, o --nav é recusado; sem o --nav, a página sai sem menu.
+        let err = page(dir.path(), &PageOpts { nav: true, ..opts("orders/OrderHistory") }).unwrap_err().to_string();
+        assert!(
+            err.contains("--nav") && err.contains("web/src/layouts/nav.ts") && err.contains("Nada foi alterado"),
+            "{err}"
+        );
+        let plan = page(dir.path(), &opts("orders/OrderHistory")).unwrap();
+        assert!(plan.content(nav_ts).is_none());
+        std::fs::create_dir_all(dir.path().join("web/src/layouts")).unwrap();
+        std::fs::write(dir.path().join(nav_ts), menu).unwrap();
+        let plan = page(dir.path(), &opts("orders/OrderHistory")).unwrap();
+        assert!(plan.content(nav_ts).is_none(), "sem o --nav, o menu fica como está");
+        let plan = page(dir.path(), &PageOpts { nav: true, ..opts("orders/OrderHistory") }).unwrap();
+        let nav = plan.content(nav_ts).unwrap();
+        assert_eq!(
+            nav,
+            "import type { Route } from \"@rors/react\";\nimport { routes } from \"@/generated/routes\";\n\n\
+             export const nav: NavLink[] = [\n  { label: \"Order History\", href: routes.orders.order_history() },\n  \
+             // rors:nav\n];\n"
+        );
+        // Sem a marca, recusado: o menu é do projeto.
+        std::fs::write(dir.path().join(nav_ts), menu.replace("  // rors:nav\n", "")).unwrap();
+        let err = page(dir.path(), &PageOpts { nav: true, ..opts("orders/OrderHistory") }).unwrap_err().to_string();
+        assert!(err.contains("não tem a marca"), "{err}");
     }
 
     #[test]
@@ -301,7 +348,7 @@ mod tests {
     fn invalid_input_is_refused() {
         let dir = project();
         let refused = |page_arg: &str, path: Option<&str>| {
-            page(dir.path(), &PageOpts { page: page_arg, path, defer: None, crate_name: "loja" })
+            page(dir.path(), &PageOpts { page: page_arg, path, defer: None, nav: false, crate_name: "loja" })
                 .unwrap_err()
                 .to_string()
         };

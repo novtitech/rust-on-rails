@@ -1333,7 +1333,12 @@ fn scaffold_adds_the_list_to_the_menu_once_and_only_with_the_mark() {
 
 /// O `with_nav_link` de um Record, pelo nome.
 fn with_nav(text: &str, record: &str) -> Option<String> {
-    super::scaffold::with_nav_link(text, &super::Names::new(record, None).unwrap())
+    let table = super::Names::new(record, None).unwrap().table;
+    super::scaffold::with_nav_link(
+        text,
+        &heck::ToTitleCase::to_title_case(table.as_str()),
+        &format!("routes.{table}.index()"),
+    )
 }
 
 #[test]

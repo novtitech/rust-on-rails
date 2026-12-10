@@ -27,8 +27,8 @@ pub const OWNER_WARNING: &str = "cada registro é do usuário logado: a lista mo
      apagar o registro apontado (`RESTRICT`): decida o que fazer com ele antes de oferecer a remoção";
 
 /// O menu do `AppLayout` (ADR 0316) e a marca acima da qual o scaffold acrescenta os links.
-const NAV_TS: &str = "web/src/layouts/nav.ts";
-const NAV_MARK: &str = "  // rors:nav\n";
+pub(super) const NAV_TS: &str = "web/src/layouts/nav.ts";
+pub(super) const NAV_MARK: &str = "  // rors:nav\n";
 const NAV_ROUTES_IMPORT: &str = "import { routes } from \"@/generated/routes\";\n";
 
 /// Quantas colunas a tabela da lista mostra, além do id.
@@ -121,7 +121,8 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     plan.create(root, &format!("{dir}/New.tsx"), new_page(&names))?;
     plan.create(root, &format!("{dir}/Edit.tsx"), edit_page(&names))?;
     plan.create(root, &form_rel(&names), form_component(&names, &form_fields, access))?;
-    if let Some(nav) = plan.current(root, NAV_TS)?.and_then(|text| with_nav_link(&text, &names)) {
+    let (label, route) = (names.table.to_title_case(), format!("routes.{}.index()", names.table));
+    if let Some(nav) = plan.current(root, NAV_TS)?.and_then(|text| with_nav_link(&text, &label, &route)) {
         plan.put(root, NAV_TS, nav);
     }
 
@@ -133,15 +134,14 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     Ok(plan)
 }
 
-/// O `nav.ts` com o link da lista do recurso acima da marca `rors:nav` (ADR 0316), e o import
-/// das rotas se ainda não existe. `None` sem a marca (o projeto tirou o menu do gerador) ou com
-/// o link já lá.
-pub(super) fn with_nav_link(text: &str, names: &Names) -> Option<String> {
-    let route = format!("routes.{}.index()", names.table);
-    if text.matches(NAV_MARK).count() != 1 || text.contains(&route) {
+/// O `nav.ts` com o link `route` (`routes.products.index()`) acima da marca `rors:nav` (ADRs
+/// 0316 e 0317), e o import das rotas se ainda não existe. `None` sem a marca (o projeto tirou o
+/// menu do gerador) ou com o link já lá.
+pub(super) fn with_nav_link(text: &str, label: &str, route: &str) -> Option<String> {
+    if text.matches(NAV_MARK).count() != 1 || text.contains(route) {
         return None;
     }
-    let link = format!("  {{ label: \"{}\", href: {route} }},\n", names.table.to_title_case());
+    let link = format!("  {{ label: \"{label}\", href: {route} }},\n");
     let mut out = text.replacen(NAV_MARK, &format!("{link}{NAV_MARK}"), 1);
     if !out.contains(NAV_ROUTES_IMPORT) {
         // Logo depois do primeiro bloco de imports.
