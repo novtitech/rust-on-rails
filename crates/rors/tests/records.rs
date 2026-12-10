@@ -998,6 +998,43 @@ async fn join_filters_orders_and_projects_columns_of_both_tables() {
 }
 
 #[tokio::test]
+async fn join_aggregates_columns_of_either_table_over_the_matching_pairs() {
+    both("join_aggregates", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia, caio) = (&people[0], &people[1], &people[2]);
+        // Ana (34 anos, 7,5 pontos) tem dois posts; Bia (sem idade, 9) e Caio (20, 5), um cada.
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL"), (caio, "Zig")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let joined = Post::query().join(posts::author);
+
+        // Uma linha por par: a Ana conta duas vezes; a idade nula da Bia fica de fora.
+        assert_eq!(joined.sum(authors::age, &db).await.unwrap(), Some(88));
+        assert_eq!(joined.avg(authors::score, &db).await.unwrap(), Some(7.25));
+        assert_eq!(joined.count_distinct(authors::id, &db).await.unwrap(), 3);
+        assert_eq!(joined.count_distinct(authors::age, &db).await.unwrap(), 2, "`NULL` não conta");
+        assert_eq!(joined.min(posts::title, &db).await.unwrap(), Some("Axum".to_owned()));
+        assert_eq!(joined.max(authors::age, &db).await.unwrap(), Some(34), "a coluna anulável vira o tipo de base");
+
+        // Os filtros das duas tabelas valem; sem pares, `None` (e `0` no `count_distinct`).
+        let souza = joined.clone().filter(authors::name.contains("Souza")).filter(posts::title.ne("Zig"));
+        assert_eq!(souza.sum(authors::score, &db).await.unwrap(), Some(15.0));
+        assert_eq!(souza.max(posts::title, &db).await.unwrap(), Some("SQL".to_owned()));
+        let none = joined.clone().filter(posts::title.eq("nenhum"));
+        assert_eq!(none.sum(authors::age, &db).await.unwrap(), None);
+        assert_eq!(none.min(authors::name, &db).await.unwrap(), None);
+        assert_eq!(none.count_distinct(authors::id, &db).await.unwrap(), 0);
+
+        // Como no `count` e nas agregações sem join, ordem, limite e deslocamento não contam,
+        // nem os pedidos antes do `join` (que passam para ele).
+        let limited = Post::query().order(posts::title.asc()).limit(2).join(posts::author).offset(1);
+        assert_eq!(limited.sum(authors::score, &db).await.unwrap(), Some(29.0));
+        assert_eq!(limited.clone().count(&db).await.unwrap(), 4);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
     use rors::record::{OnBase, OnJoined};
     both("join_self", |db| async move {

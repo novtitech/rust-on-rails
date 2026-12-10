@@ -13,7 +13,7 @@ use crate::db::Dialect;
 use crate::error::DbError;
 use crate::record::assoc::{BelongsTo, References};
 use crate::record::exec::{Conn, Executor};
-use crate::record::query::{Expr, Order, QueryOf, SqlBuf, TypedColumn, limit_sql, order_term};
+use crate::record::query::{Expr, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, limit_sql, order_term};
 use crate::record::value::{FieldType, Row};
 use crate::record::{Record, sql};
 
@@ -319,6 +319,121 @@ impl<R: Record, T: Record> Joined<R, T> {
             .next()
             .ok_or_else(|| DbError::driver(context(), "o banco não devolveu linhas"))?;
         row.get(R::TABLE, "count")
+    }
+
+    /// Quantos valores diferentes a coluna (de qualquer das duas tabelas) tem nos pares que
+    /// passam nos filtros; `NULL` não conta (ADR 0274). O `limit` e o `offset` do join não contam.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined::all`].
+    pub async fn count_distinct<'e, M, C>(&self, column: C, exec: impl Executor<'e>) -> Result<i64, DbError>
+    where
+        C: JoinColumn<R, T, M>,
+    {
+        let value: Option<i64> = self.aggregate(|c| format!("COUNT(DISTINCT {c})"), &column, exec).await?;
+        Ok(value.unwrap_or(0))
+    }
+
+    /// A soma da coluna nos pares que passam nos filtros, como `i64` em colunas inteiras e `f64`
+    /// nas fracionárias; `None` sem pares. `NULL` é ignorado (ADR 0274).
+    ///
+    /// ```ignore
+    /// // A soma das idades dos autores, uma vez por post de cada um (`authors.age` é `Option<i32>`).
+    /// let total: Option<i64> = Post::query().join(posts::author).filter(posts::title.ne("SQL")).sum(authors::age, &db).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn sum<'e, M, C>(
+        &self,
+        column: C,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<<<C::Output as FieldType>::Base as Numeric>::Sum>, DbError>
+    where
+        C: JoinColumn<R, T, M>,
+        C::Output: FieldType,
+        <C::Output as FieldType>::Base: Numeric,
+    {
+        let cast = <<C::Output as FieldType>::Base as Numeric>::SUM_CAST;
+        self.aggregate(|c| format!("CAST(SUM({c}) AS {cast})"), &column, exec).await
+    }
+
+    /// A média da coluna nos pares que passam nos filtros, como `f64`; `None` sem pares.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn avg<'e, M, C>(&self, column: C, exec: impl Executor<'e>) -> Result<Option<f64>, DbError>
+    where
+        C: JoinColumn<R, T, M>,
+        C::Output: FieldType,
+        <C::Output as FieldType>::Base: Numeric,
+    {
+        self.aggregate(|c| format!("CAST(AVG({c}) AS DOUBLE PRECISION)"), &column, exec).await
+    }
+
+    /// O menor valor da coluna nos pares que passam nos filtros; `None` sem pares.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn min<'e, M, C>(
+        &self,
+        column: C,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<<C::Output as FieldType>::Base>, DbError>
+    where
+        C: JoinColumn<R, T, M>,
+        C::Output: FieldType,
+        <C::Output as FieldType>::Base: Ordered,
+    {
+        self.aggregate(|c| format!("MIN({c})"), &column, exec).await
+    }
+
+    /// O maior valor da coluna nos pares que passam nos filtros; `None` sem pares.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn max<'e, M, C>(
+        &self,
+        column: C,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<<C::Output as FieldType>::Base>, DbError>
+    where
+        C: JoinColumn<R, T, M>,
+        C::Output: FieldType,
+        <C::Output as FieldType>::Base: Ordered,
+    {
+        self.aggregate(|c| format!("MAX({c})"), &column, exec).await
+    }
+
+    /// `SELECT <função>("<lado>"."<coluna>") AS "value"` sobre o join, sem ordem nem limites.
+    async fn aggregate<'e, M, C, V>(
+        &self,
+        function: impl FnOnce(&str) -> String,
+        column: &C,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<V>, DbError>
+    where
+        C: JoinColumn<R, T, M>,
+        V: FieldType,
+    {
+        let conn = exec.conn();
+        // O apelido e a coluna vêm do Record (do derive), nunca de texto externo.
+        let (side, name, _) = column.__source();
+        let expression = function(&format!("\"{side}\".{}", sql::quote(name)));
+        let out = self.sql(conn.dialect(), &format!("{expression} AS \"value\""), false, None, None);
+        let context = || format!("agregação em `{}` com `{}`", R::TABLE, T::TABLE);
+        let row = self
+            .run(conn, out)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| DbError::driver(context(), "o banco não devolveu linhas"))?;
+        row.get::<Option<V>>(R::TABLE, "value")
     }
 
     /// `SELECT <list> FROM (<R>) AS "p" INNER JOIN (<T>) AS "j" ON "j"."id" = "p"."<fk>"`,
