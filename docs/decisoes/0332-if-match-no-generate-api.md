@@ -36,4 +36,4 @@ O [ADR 0166](0166-if-match.md) trouxe a concorrência otimista pela etiqueta: o 
   - só o código gerado daqui para frente; o que já foi gerado não muda. A resposta do `update` gerado ganha o cabeçalho `ETag`.
 - **Fora deste incremento:**
   - o `If-Unmodified-Since` gerado, para Records com `updated_at`;
-  - o `If-Match` no `destroy` gerado.
+  - o `If-Match` no `delete` gerado (chegou no [ADR 0333](0333-if-match-no-delete-do-generate-api.md)).

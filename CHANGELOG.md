@@ -10,6 +10,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors g api`: o `delete` gerado também confere o `If-Match`: com a etiqueta de outra versão é `412` (`RORS-WEB-412`) e o registro fica; sem o cabeçalho, apaga como antes ([ADR 0333](docs/decisoes/0333-if-match-no-delete-do-generate-api.md)).
 - `rors g api`: o `update` gerado aceita `If-Match` com o `ETag` do `show` e responde `412` (`RORS-WEB-412`) a uma etiqueta de outra versão; a resposta leva o `ETag` novo. Sem o cabeçalho, grava como antes; com dono, a policy vem antes da conferência. O teste gerado cobre o `412` e o sucesso ([ADR 0332](docs/decisoes/0332-if-match-no-generate-api.md)).
 - Extrator `rors::IfUnmodifiedSince`: `if_unmodified_since.check(&last_modified)?` dá `412` com `RORS-WEB-412` se o recurso mudou depois da data do cliente; com `If-Match` ou data inválida, o cabeçalho é ignorado (RFC 9110 §13.1.4). O `categories.update` do `hello` confere os dois ([ADR 0331](docs/decisoes/0331-if-unmodified-since.md)).
 - `rors::LastModified` põe o `Last-Modified` na resposta (`from_unix_secs`, `from_unix_micros`, `from_system_time`), e o `GET` com `If-Modified-Since` igual ou mais novo recebe `304` sem corpo, mesmo com `web.etag = false`; com `If-None-Match`, vale só a etiqueta. As três formas de data HTTP da RFC 9110 são aceitas ([ADR 0330](docs/decisoes/0330-last-modified.md)).
