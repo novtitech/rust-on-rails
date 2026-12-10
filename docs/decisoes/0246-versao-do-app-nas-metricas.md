@@ -25,7 +25,7 @@ Os dashboards gerados anotam os reinícios do app (ADR 0245), mas não separam u
 5. **Fora deste incremento:**
    - o commit no `rors_build_info` (o `rors build` conhece o commit, mas o binário não o recebe; chegou no [ADR 0247](0247-commit-no-binario.md));
    - a versão no `traceparent` ou nos logs;
-   - a linha `.version(..)` nos `examples/ecommerce` e em projetos já gerados.
+   - a linha `.version(..)` nos `examples/ecommerce` (chegou no [ADR 0307](0307-versao-no-exemplo-ecommerce.md)) e em projetos já gerados.
 
 ## Alternativas consideradas
 
