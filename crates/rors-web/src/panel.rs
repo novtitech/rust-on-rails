@@ -799,9 +799,20 @@ impl Panel {
                 "<table><thead><tr><th>Nome</th><th>Método</th><th>Caminho</th><th>Handler</th><th>Arquivo</th></tr></thead><tbody>",
             );
             for r in &self.routes {
+                let deprecated = match &r.deprecated {
+                    Some(d) => match &d.sunset {
+                        Some(sunset) => format!(
+                            " <span class=\"warn\">depreciada desde {}, sai em {}</span>",
+                            escape(&d.since),
+                            escape(sunset)
+                        ),
+                        None => format!(" <span class=\"warn\">depreciada desde {}</span>", escape(&d.since)),
+                    },
+                    None => String::new(),
+                };
                 let _ = write!(
                     out,
-                    "<tr><td><code>{name}</code></td><td>{method:?}</td><td><code>{path}</code></td>\
+                    "<tr><td><code>{name}</code></td><td>{method:?}</td><td><code>{path}</code>{deprecated}</td>\
                      <td><code>{handler}</code></td><td><code>{file}:{line}</code></td></tr>",
                     name = escape(r.name),
                     method = r.method,
@@ -1033,7 +1044,7 @@ header small{color:#aaa;font-weight:normal}nav a{color:#9cf;margin-right:12px}\
 main{padding:8px 24px}h2{font-size:16px;margin:24px 0 4px}h3{font-size:14px}\
 table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:4px 8px;border-bottom:1px solid #e5e5e5}\
 th{background:#f0f0f0;font-weight:600}code{font:12px ui-monospace,monospace}\
-.hint{color:#666;margin:0 0 8px}.empty{color:#666;font-style:italic}.error{color:#b00020}\
+.hint{color:#666;margin:0 0 8px}.empty{color:#666;font-style:italic}.error{color:#b00020}.warn{color:#8a5a00}\
 details ul{margin:4px 0;padding-left:16px}.n1{color:#b00020}iframe.mail{width:100%;height:480px;border:1px solid #ddd;background:#fff}\
 pre.mail{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px}.s2{color:#137333}.s3{color:#1a73e8}.s4{color:#b06000}.s5{color:#b00020;font-weight:600}.lERROR{color:#b00020;font-weight:600}.lWARN{color:#b06000}";
 

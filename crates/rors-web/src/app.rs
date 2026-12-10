@@ -520,9 +520,12 @@ impl AppBuilder {
             crate::log_capture::enable();
             let recorder =
                 Arc::new(crate::panel::Recorder::new(panel_cfg.max_requests, &panel_cfg.path, header.clone()));
+            // As rotas como o `rors routes` as mostra, com a depreciação (ADR 0328).
+            let mut routes = table.infos();
+            crate::deprecation::Deprecations::from_config(&web.deprecations).mark(&mut routes);
             let panel = Arc::new(crate::panel::Panel::new(
                 Arc::clone(&recorder),
-                table.infos(),
+                routes,
                 ctx.clone(),
                 web.ready_timeout.as_duration(),
                 &panel_cfg.path,

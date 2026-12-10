@@ -381,3 +381,29 @@ async fn each_request_links_to_its_trace_by_request_id() {
     let remote = panel(&app, &format!("/_rors/trace?request_id={id}"), Some("10.0.0.7:50000"), None).await;
     remote.assert_status(StatusCode::NOT_FOUND);
 }
+
+/// ADR 0328: as rotas de um prefixo de `[[web.deprecations]]` aparecem com as datas da regra,
+/// no HTML e no JSON do painel.
+#[tokio::test]
+async fn the_panel_marks_the_deprecated_routes() {
+    let mut rule = toml::Table::new();
+    rule.insert("path".into(), "/ola".into());
+    rule.insert("since".into(), "2026-12-01".into());
+    rule.insert("sunset".into(), "2027-06-30".into());
+    let app = TestApp::new(hello::app().set("web.deprecations", vec![toml::Value::Table(rule)]));
+
+    let routes: Value = panel(&app, "/_rors/api/routes", Some(LOOPBACK), None).await.json();
+    let routes = routes["routes"].as_array().expect("lista");
+    let ola = routes.iter().find(|r| r["path"] == "/ola/{name}").expect("a rota de saudação");
+    assert_eq!(ola["deprecated"], serde_json::json!({"since": "2026-12-01", "sunset": "2027-06-30"}));
+    assert!(routes.iter().filter(|r| r["path"] != "/ola/{name}").all(|r| r.get("deprecated").is_none()));
+
+    let html = panel(&app, "/_rors", Some(LOOPBACK), None).await.text();
+    assert!(
+        html.contains(
+            "<code>/ola/{name}</code> <span class=\"warn\">depreciada desde 2026-12-01, sai em 2027-06-30</span>"
+        ),
+        "{html}"
+    );
+    assert_eq!(html.matches("class=\"warn\"").count(), 1, "só a rota coberta");
+}
