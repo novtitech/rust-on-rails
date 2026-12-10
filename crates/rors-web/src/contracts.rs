@@ -42,7 +42,12 @@ impl App {
         }
         if let Some(openapi) = self.openapi()? {
             files.push(TypeScriptFile { name: "openapi.json", content: openapi });
-            files.push(TypeScriptFile { name: "api-client.ts", content: api_client(self.routes().actions()) });
+            let web = &self.ctx().config().framework().web;
+            let deprecations = crate::deprecation::Deprecations::from_config(&web.deprecations);
+            files.push(TypeScriptFile {
+                name: "api-client.ts",
+                content: api_client(self.routes().actions(), &deprecations),
+            });
         }
         Ok(files)
     }
@@ -86,8 +91,12 @@ pub(crate) fn openapi_document(
     openapi_json(title, &ops, &CONTRACTS).map(Some)
 }
 
-/// O `api-client.ts` (ADR 0196): uma função tipada por action em `/api`.
-fn api_client(actions: &[&'static crate::action::ActionDef]) -> String {
+/// O `api-client.ts` (ADR 0196): uma função tipada por action em `/api`. A de uma rota
+/// depreciada leva `@deprecated`, com as datas da action ou da regra de prefixo (ADR 0335).
+fn api_client(
+    actions: &[&'static crate::action::ActionDef],
+    deprecations: &crate::deprecation::Deprecations,
+) -> String {
     let ops: Vec<ClientOp<'_>> = actions
         .iter()
         .filter(|d| is_api_path(d.path))
@@ -103,6 +112,11 @@ fn api_client(actions: &[&'static crate::action::ActionDef]) -> String {
             }),
             // Uma resposta descrita mas sem tipo TypeScript é `unknown`; sem corpo, `void`.
             response: d.api.response_ts.and_then(|f| f()).or_else(|| d.api.response.map(|_| "unknown".to_owned())),
+            // A action vence a regra de prefixo, como nos cabeçalhos (ADR 0334).
+            deprecated: match d.deprecated.and_then(|dep| dep.notice()) {
+                Some(own) => Some(own.jsdoc()),
+                None => deprecations.notice(d.path).map(crate::deprecation::Notice::jsdoc),
+            },
         })
         .collect();
     let names: Vec<&str> = CONTRACTS.iter().map(|c| c.name).collect();
@@ -301,6 +315,38 @@ mod tests {
         let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
         assert_eq!(doc["paths"]["/api/velha"]["get"]["deprecated"], true, "{doc}");
         assert_eq!(doc["paths"]["/api/nova"]["get"].get("deprecated"), None, "{doc}");
+    }
+
+    /// ADR 0335: no `api-client.ts`, a função de uma action depreciada leva `@deprecated` com as
+    /// datas e o link dela; a de uma rota do prefixo, os da regra; a action vence o prefixo.
+    #[test]
+    fn the_api_client_marks_deprecated_actions_and_prefixes_with_jsdoc() {
+        use crate::action::{ActionDeprecation, HttpMethod, tests::def_with};
+        let own = Some(ActionDeprecation {
+            since: "2026-11-01",
+            sunset: Some("2027-03-31"),
+            link: Some("https://exemplo.com/migracao"),
+        });
+        let actions = [
+            def_with("api.v1.velha", HttpMethod::Get, "/api/v1/velha", own),
+            def_with("api.v1.lista", HttpMethod::Get, "/api/v1/lista", None),
+            def_with("api.v2.nova", HttpMethod::Get, "/api/v2/nova", None),
+        ];
+        let rule = rors_core::config::Deprecation {
+            path: "/api/v1".into(),
+            since: "2026-12-15".into(),
+            sunset: String::new(),
+            link: String::new(),
+        };
+        let ts = api_client(&actions, &crate::deprecation::Deprecations::from_config(&[rule]));
+        assert!(
+            ts.contains(
+                "/** @deprecated Depreciada desde 2026-11-01; sai em 2027-03-31. Veja https://exemplo.com/migracao */\n      velha:"
+            ),
+            "{ts}"
+        );
+        assert!(ts.contains("/** @deprecated Depreciada desde 2026-12-15. */\n      lista:"), "{ts}");
+        assert_eq!(ts.matches("@deprecated").count(), 2, "a v2 não é depreciada: {ts}");
     }
 
     #[test]

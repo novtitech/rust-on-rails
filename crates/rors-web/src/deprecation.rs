@@ -28,20 +28,37 @@ pub(crate) struct Notice {
     link: Option<HeaderValue>,
     /// As datas como na configuração ou no `#[action]`, para o `rors routes` (ADR 0328).
     pub(crate) dates: RouteDeprecation,
+    /// O link como foi escrito, para o JSDoc do `api-client.ts` (ADR 0335).
+    href: Option<String>,
 }
 
 impl Notice {
     /// Os cabeçalhos de `since` (obrigatória), `sunset` e `link` (vazios omitem). `None` se
     /// `since` não for uma data `AAAA-MM-DD`; um `sunset` ou `link` inválido fica de fora.
-    pub(crate) fn new(since: &str, sunset: &str, link: &str) -> Option<Self> {
+    pub(crate) fn new(since: &str, sunset: &str, link_text: &str) -> Option<Self> {
         let since_days = rors_core::config::civil_days(since)?;
         let deprecation = HeaderValue::from_str(&format!("@{}", since_days.checked_mul(86_400)?)).ok()?;
         let sunset_days = rors_core::config::civil_days(sunset);
         let sunset_header = sunset_days.and_then(|days| HeaderValue::from_str(&http_date(days)).ok());
-        let link =
-            (!link.is_empty()).then(|| HeaderValue::from_str(&format!("<{link}>; rel=\"deprecation\"")).ok()).flatten();
+        let link = (!link_text.is_empty())
+            .then(|| HeaderValue::from_str(&format!("<{link_text}>; rel=\"deprecation\"")).ok())
+            .flatten();
         let dates = RouteDeprecation { since: since.to_owned(), sunset: sunset_days.map(|_| sunset.to_owned()) };
-        Some(Self { deprecation, sunset: sunset_header, link, dates })
+        let href = link.as_ref().map(|_| link_text.to_owned());
+        Some(Self { deprecation, sunset: sunset_header, link, dates, href })
+    }
+
+    /// O texto do `@deprecated` no `api-client.ts` (ADR 0335): as datas e o link.
+    pub(crate) fn jsdoc(&self) -> String {
+        let mut text = format!("Depreciada desde {}", self.dates.since);
+        if let Some(sunset) = &self.dates.sunset {
+            text.push_str(&format!("; sai em {sunset}"));
+        }
+        text.push('.');
+        if let Some(href) = &self.href {
+            text.push_str(&format!(" Veja {href}"));
+        }
+        text
     }
 
     /// Acrescenta os cabeçalhos a `headers`.
@@ -79,6 +96,11 @@ impl Deprecations {
     /// Se alguma regra cobre `path` (o modelo da rota, no OpenAPI).
     pub(crate) fn covers(&self, path: &str) -> bool {
         self.rules.iter().any(|r| covers(&r.prefix, path))
+    }
+
+    /// A depreciação da regra que vale para `path`: a de prefixo mais longo.
+    pub(crate) fn notice(&self, path: &str) -> Option<&Notice> {
+        self.rules.iter().find(|r| covers(&r.prefix, path)).map(|r| &r.notice)
     }
 
     /// Marca as rotas que alguma regra cobre, com as datas da regra que vale (a de prefixo
