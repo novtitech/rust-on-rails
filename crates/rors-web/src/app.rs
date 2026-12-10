@@ -575,7 +575,7 @@ impl AppBuilder {
             },
         );
 
-        Ok(App { ctx, router, table, tls, readiness, stack: Arc::new(stack) })
+        Ok(App { ctx, router, table, tls, readiness, stack: Arc::new(stack), version: self.version })
     }
 }
 
@@ -591,6 +591,8 @@ pub struct App {
     readiness: Arc<crate::ready::Readiness>,
     /// Pilha de middleware montada, para `explain action`.
     stack: Arc<crate::explain::Stack>,
+    /// A versão de [`AppBuilder::version`], para o log de início.
+    version: Option<String>,
 }
 
 impl App {
@@ -659,7 +661,7 @@ impl App {
             self.table.actions().len(),
             fw.web.health_path,
         );
-        tracing::info!(%addr, scheme, env = self.ctx.env(), "servidor iniciado");
+        log_started(addr, scheme, self.ctx.env(), self.version.as_deref(), crate::metrics::build_commit());
         // Um sinal só para o servidor e o worker: os dois param juntos.
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let worker = jobs.map(|admin| {
@@ -731,6 +733,12 @@ pub fn init_tracing(level: &str, format: LogFormat) {
 }
 
 /// O [`init_tracing`] com a seção `[log]` da configuração.
+/// O log de início do servidor, com a versão do app e o commit do build quando existem: os
+/// mesmos `service_version` e `commit` do `rors_build_info` (ADR 0250).
+fn log_started(addr: std::net::SocketAddr, scheme: &str, env: &str, version: Option<&str>, commit: Option<&str>) {
+    tracing::info!(%addr, scheme, env, service_version = version, commit, "servidor iniciado");
+}
+
 pub(crate) fn init_tracing_with(log: &LogSection) {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -1615,6 +1623,57 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    /// Os campos do evento `servidor iniciado`, como `nome=valor`.
+    fn started_fields(version: Option<&str>, commit: Option<&str>) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        #[derive(Clone, Default)]
+        struct Fields(Arc<Mutex<Vec<String>>>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.lock().unwrap().push(format!("{}={value:?}", field.name()));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.lock().unwrap().push(format!("{}={value}", field.name()));
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Fields {
+            fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+                event.record(&mut self.clone());
+            }
+        }
+        let fields = Fields::default();
+        let subscriber = tracing_subscriber::registry().with(fields.clone());
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));
+        tracing::subscriber::with_default(subscriber, || {
+            super::log_started(addr, "http", "production", version, commit)
+        });
+        fields.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn the_start_log_carries_the_app_version_and_the_build_commit_only_when_present() {
+        let sha = "81bcb940f4ea48881bffc1d63822656d68a710db";
+        assert_eq!(
+            started_fields(Some("0.1.0"), Some(sha)),
+            [
+                "message=servidor iniciado",
+                "addr=127.0.0.1:3000",
+                "scheme=http",
+                "env=production",
+                "service_version=0.1.0",
+                &format!("commit={sha}")
+            ]
+        );
+        assert_eq!(
+            started_fields(None, None),
+            ["message=servidor iniciado", "addr=127.0.0.1:3000", "scheme=http", "env=production"],
+            "sem versão nem commit, os campos ficam de fora"
+        );
+    }
+
     #[test]
     fn data_report_says_what_ran_and_where_each_migration_stopped() {
         use rors_core::admin::DataMigrationInfo;

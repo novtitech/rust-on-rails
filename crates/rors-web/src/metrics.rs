@@ -223,13 +223,22 @@ impl Drop for ActiveGuard<'_> {
 /// O commit do build, posto pelo `rors build` na compilação (ADR 0247).
 const BUILD_COMMIT: Option<&str> = option_env!("RORS_BUILD_COMMIT");
 
-/// O rótulo `commit`: só um SHA do git (7 a 64 dígitos hexadecimais minúsculos). Um valor
-/// posto à mão que não seja um commit fica de fora, em vez de entrar como rótulo.
-fn commit_label(commit: Option<&str>) -> String {
+/// O commit do build, se for um SHA do git: o mesmo do rótulo `commit` e do log de início do
+/// servidor (ADR 0250).
+pub(crate) fn build_commit() -> Option<&'static str> {
+    valid_commit(BUILD_COMMIT)
+}
+
+/// Só um SHA do git (7 a 64 dígitos hexadecimais minúsculos). Um valor posto à mão que não
+/// seja um commit fica de fora, em vez de entrar como rótulo ou campo de log.
+fn valid_commit(commit: Option<&str>) -> Option<&str> {
     commit
         .filter(|c| (7..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        .map(|c| format!(",commit=\"{c}\""))
-        .unwrap_or_default()
+}
+
+/// O rótulo `commit` de `rors_build_info`, vazio sem um commit válido.
+fn commit_label(commit: Option<&str>) -> String {
+    valid_commit(commit).map(|c| format!(",commit=\"{c}\"")).unwrap_or_default()
 }
 
 /// Valor de rótulo escapado (`\`, `"` e quebra de linha).
