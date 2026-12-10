@@ -1130,7 +1130,7 @@ hosts = ["deploy@app1.exemplo.com", "deploy@app2.exemplo.com"]
 # worker = false              # reinicia também loja-worker.service (ou cada loja-worker-<nome>.service)
 # ready_timeout = "60s"
 # ssh_config = "deploy/ssh_config"   # ssh -F, útil no CI
-# smoke = ["GET /up", "GET /products"]   # testes de fumaça depois do /ready (ADR 0230)
+# smoke = ["GET /up", "GET /products 200 Lista de produtos"]   # testes de fumaça depois do /ready: [status] [texto no corpo] (ADRs 0230 e 0298)
 # target = "aarch64-unknown-linux-gnu"   # plataforma do binário: rors build --target (ADR 0239)
 ```
 

@@ -30,7 +30,7 @@ O `rors deploy onprem` (ADR 0033) só troca para a release nova depois do `/read
    No script, a URL ainda vai entre aspas simples.
 6. **Fora deste incremento:**
    - outros métodos e corpo;
-   - o conteúdo esperado da resposta;
+   - o conteúdo esperado da resposta (o status exato e um texto no corpo chegaram no ADR 0298);
    - a observação do SLO por N minutos;
    - os testes de fumaça nos alvos `k8s` e de nuvem.
 

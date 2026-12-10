@@ -34,7 +34,7 @@ flowchart LR
 - **Migrations compatíveis com a versão anterior** são exigidas pelo lint (expand/contract, ver [Camada de dados](04-camada-de-dados.md)). Assim, o rollback de código nunca precisa reverter o schema.
 - **Verificação pós-deploy:** health, smoke tests declarados (`config/deploy.toml → smoke = ["GET /up", "GET /products"]`) e observação do SLO por N minutos. Uma degradação dispara rollback automático.
 
-  > **Estado ([ADR 0230](decisoes/0230-testes-de-fumaca-no-deploy.md)):** no `rors deploy onprem`, `[onprem] smoke` roda os testes de fumaça (`GET`) na porta da release nova, depois do `/ready`, e uma falha volta o host ou impede a troca no `rors-proxy`. A observação do SLO e os testes nos demais alvos são planejados.
+  > **Estado ([ADR 0230](decisoes/0230-testes-de-fumaca-no-deploy.md)):** no `rors deploy onprem`, `[onprem] smoke` roda os testes de fumaça (`GET`) na porta da release nova, depois do `/ready`, e uma falha volta o host ou impede a troca no `rors-proxy`. Cada teste pode exigir o status exato e um texto no corpo (`"GET /products 200 Lista de produtos"`, [ADR 0298](decisoes/0298-status-e-texto-nos-testes-de-fumaca.md)). A observação do SLO e os testes nos demais alvos são planejados.
 - **Ambientes de preview por PR:** `rors deploy preview --pr 123` cria um ambiente efêmero (Fly, Railway, namespace k8s ou Cloud Run com tag de revisão) com banco semeado, que é destruído quando o PR é fechado.
 - **CI gerado:** `rors g ci github|gitlab|azure-devops` cria o workflow com cache de compilação (`sccache`), testes, `rors check`, build multi-arch e deploy.
 
