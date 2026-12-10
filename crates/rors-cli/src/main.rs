@@ -37,6 +37,7 @@ mod templates;
 mod testcmd;
 mod verify;
 mod workers;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};

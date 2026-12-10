@@ -4,7 +4,8 @@
 //! - `allow_insecure`: cada chave de `[security.allow_insecure]` no `rors.toml` e em
 //!   `config/*.toml` (proteção desligada fora de `development` e `test`);
 //! - `csrf_skip`: cada `[[security.csrf.skip]]` (path isento de CSRF);
-//! - `skip_authz`: cada `#[action(.., skip_authz = "motivo")]` em `src/`.
+//! - `skip_authz`: cada `#[action(.., skip_authz = "motivo")]` em `src/` e no `src/` das crates
+//!   de `[workspace] members` (ADR 0258).
 //!
 //! `[[security.csrf.skip]]` sem motivo é erro (`RORS-SEC-004`), como no boot. Um `skip_authz`
 //! sem motivo nem compila (o `#[action]` o recusa), e um `allow_insecure` vazio não desliga nada.
@@ -96,7 +97,13 @@ pub(crate) fn check(root: &Path) -> Report {
         }
     }
     let mut files = Vec::new();
-    collect_rs(&root.join("src"), &mut files);
+    // O `src/` da raiz e o de cada crate do workspace (ADR 0258), sem seguir links simbólicos.
+    for package in std::iter::once(root.to_path_buf()).chain(crate::workspace::members(root)) {
+        let src = package.join("src");
+        if std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_dir()) {
+            collect_rs(&src, &mut files);
+        }
+    }
     files.sort();
     for path in files {
         let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
@@ -302,6 +309,23 @@ mod tests {
                 "skip_authz src/features/accounts/actions.rs:4 POST /conta/login (login)",
             ]
         );
+    }
+
+    #[test]
+    fn skip_authz_in_a_workspace_crate_is_listed_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "Cargo.toml", "[package]\nname = \"loja\"\n\n[workspace]\nmembers = [\".\", \"crates/*\"]\n");
+        write(root, "crates/pagamentos/Cargo.toml", "[package]\nname = \"pagamentos\"\n");
+        write(
+            root,
+            "crates/pagamentos/src/actions.rs",
+            "#[action(POST \"/webhooks/pix\", skip_authz = \"assinado pelo PSP\")]\nasync fn pix() {}\n",
+        );
+        let report = check(root);
+        let found: Vec<(&str, &str)> =
+            report.exceptions.iter().map(|e| (e.file.as_str(), e.subject.as_str())).collect();
+        assert_eq!(found, [("crates/pagamentos/src/actions.rs", "POST /webhooks/pix")]);
     }
 
     #[test]
