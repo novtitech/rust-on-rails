@@ -626,9 +626,10 @@ pub fn derive_db_enum(input: TokenStream) -> TokenStream {
 /// Tipo com declaração TypeScript em `contracts.ts` (ADR 0016), como o serde o escreve em JSON.
 ///
 /// Respeita `#[serde(rename, rename_all, skip, skip_serializing, skip_serializing_if)]`;
-/// `#[contract(rename = "Nome")]` muda o nome em TypeScript. Structs, newtypes, tuplas e enums
-/// sem dados (união de textos) são aceitos; genéricos, `flatten` e enums com dados ainda não
-/// (`RORS-CONTRACT-005`). Os `///` viram JSDoc.
+/// `#[contract(rename = "Nome")]` muda o nome em TypeScript. Structs, newtypes, tuplas, enums
+/// sem dados (união de textos) e enums com dados, também com `tag`, `content` ou `untagged`
+/// (uma união com uma variante por linha, ADR 0270), são aceitos; genéricos e `flatten` ainda
+/// não (`RORS-CONTRACT-005`). Os `///` viram JSDoc.
 ///
 /// ```ignore
 /// #[derive(Serialize, Contract)]

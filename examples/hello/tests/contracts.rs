@@ -45,6 +45,50 @@ pub struct OrdersIndex {
 #[derive(Debug, Serialize, Contract)]
 pub struct Cents(pub i64);
 
+/// Forma de pagamento: enum com dados na forma padrão do serde (ADR 0270).
+#[derive(Debug, Serialize, Contract)]
+#[serde(rename_all = "snake_case")]
+pub enum Payment {
+    Pix,
+    Card {
+        last4: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installments: Option<u8>,
+    },
+    Voucher(String),
+    Split(i64, i64),
+}
+
+#[derive(Debug, Serialize, Contract)]
+pub struct PaidInfo {
+    pub amount: i64,
+}
+
+/// Evento de um pedido, com a etiqueta dentro do objeto.
+#[derive(Debug, Serialize, Contract)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OrderEvent {
+    Opened,
+    Shipped { tracking: String },
+    Paid(PaidInfo),
+}
+
+#[derive(Debug, Serialize, Contract)]
+#[serde(tag = "t", content = "c")]
+pub enum Message {
+    Ping,
+    Text(String),
+    Move(i32, i32),
+}
+
+#[derive(Debug, Serialize, Contract)]
+#[serde(untagged)]
+pub enum Loose {
+    Number(i64),
+    Text(String),
+    Nothing,
+}
+
 fn files() -> (String, String) {
     let app = TestApp::new(hello::app());
     let files = app.app().typescript().expect("tipos gerados");
@@ -89,6 +133,58 @@ fn the_typescript_keys_are_the_json_keys() {
     keys.sort();
     assert_eq!(keys, ["id", "placedAt", "status", "tags", "tem-brinde", "totalCents"]);
     assert_eq!(json["status"], "awaiting_payment");
+}
+
+#[tokio::test]
+async fn enums_with_data_follow_each_serde_representation() {
+    let (contracts, _) = files();
+    for expected in [
+        "/**\n * Forma de pagamento: enum com dados na forma padrão do serde (ADR 0270).\n */\nexport type Payment =\n  | \"pix\"\n  | { card: { last4: string; installments?: number | null } }\n  | { voucher: string }\n  | { split: [number, number] };",
+        "export type OrderEvent =\n  | { kind: \"opened\" }\n  | { kind: \"shipped\"; tracking: string }\n  | ({ kind: \"paid\" } & PaidInfo);",
+        "export type Message =\n  | { t: \"Ping\" }\n  | { t: \"Text\"; c: string }\n  | { t: \"Move\"; c: [number, number] };",
+        "export type Loose =\n  | number\n  | string\n  | null;",
+    ] {
+        assert!(contracts.contains(expected), "falta {expected}\nem\n{contracts}");
+    }
+
+    // O JSON do serde tem exatamente as formas declaradas acima.
+    use serde_json::{json, to_value};
+    let card = Payment::Card { last4: "4242".into(), installments: None };
+    assert_eq!(to_value(&card).expect("serializa"), json!({ "card": { "last4": "4242" } }));
+    assert_eq!(to_value(Payment::Pix).expect("serializa"), json!("pix"));
+    assert_eq!(to_value(Payment::Voucher("V1".into())).expect("serializa"), json!({ "voucher": "V1" }));
+    assert_eq!(to_value(Payment::Split(1, 2)).expect("serializa"), json!({ "split": [1, 2] }));
+    assert_eq!(to_value(OrderEvent::Opened).expect("serializa"), json!({ "kind": "opened" }));
+    let shipped = OrderEvent::Shipped { tracking: "BR1".into() };
+    assert_eq!(to_value(shipped).expect("serializa"), json!({ "kind": "shipped", "tracking": "BR1" }));
+    let paid = OrderEvent::Paid(PaidInfo { amount: 10 });
+    assert_eq!(to_value(paid).expect("serializa"), json!({ "kind": "paid", "amount": 10 }));
+    assert_eq!(to_value(Message::Ping).expect("serializa"), json!({ "t": "Ping" }));
+    assert_eq!(to_value(Message::Move(1, -1)).expect("serializa"), json!({ "t": "Move", "c": [1, -1] }));
+    assert_eq!(to_value(Loose::Nothing).expect("serializa"), json!(null));
+    assert_eq!(to_value(Loose::Text("x".into())).expect("serializa"), json!("x"));
+}
+
+#[test]
+fn enums_with_data_have_a_one_of_json_schema() {
+    use rors::contract::Contract as _;
+    use serde_json::json;
+
+    let payment = Payment::schema();
+    assert_eq!(payment["description"], "Forma de pagamento: enum com dados na forma padrão do serde (ADR 0270).");
+    assert_eq!(payment["oneOf"][0], json!({ "type": "string", "const": "pix" }));
+    assert_eq!(payment["oneOf"][1]["required"], json!(["card"]));
+    assert_eq!(payment["oneOf"][1]["properties"]["card"]["required"], json!(["last4"]), "parcelas podem faltar");
+    assert_eq!(payment["oneOf"][3]["properties"]["split"]["prefixItems"].as_array().map(Vec::len), Some(2));
+
+    let event = OrderEvent::schema();
+    assert_eq!(event["oneOf"][1]["properties"]["kind"], json!({ "type": "string", "const": "shipped" }));
+    assert_eq!(event["oneOf"][1]["required"], json!(["kind", "tracking"]));
+    assert_eq!(event["oneOf"][2]["allOf"][1], json!({ "$ref": "#/components/schemas/PaidInfo" }));
+
+    let message = Message::schema();
+    assert_eq!(message["oneOf"][2]["required"], json!(["t", "c"]));
+    assert_eq!(Loose::schema()["anyOf"][2], json!({ "type": "null" }), "untagged: as formas podem coincidir");
 }
 
 #[tokio::test]

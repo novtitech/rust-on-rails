@@ -115,7 +115,7 @@ catalog! {
         "Rode `rors contracts` (ou `cargo run -- contracts`) e versione os arquivos de `frontend.generated_dir`.";
     "RORS-CONTRACT-004", "docs/05-frontend.md", "Não foi possível gravar os tipos TypeScript gerados.",
         "Confira `frontend.generated_dir` (relativo à raiz, sem `.` nem `..`) e a permissão de escrita na pasta.";
-    "RORS-CONTRACT-005", "docs/05-frontend.md", "Tipo não suportado por `#[derive(Contract)]` (genéricos, `flatten`, enums com dados ou `tag`).",
+    "RORS-CONTRACT-005", "docs/05-frontend.md", "Tipo não suportado por `#[derive(Contract)]` (genéricos, `flatten` ou um atributo do serde ainda não traduzido).",
         "Use uma struct concreta, um newtype ou um enum sem dados; o suporte aos demais casos é planejado.";
     "RORS-CONTRACT-006", "docs/08-sistema-web.md", "O `openapi.json` novo quebra a compatibilidade com o versionado (operação, parâmetro ou campo removido, ou exigência nova).",
         "Publique a mudança numa versão nova da API (`rors g api <Record> --version v2`) ou, se a quebra for intencional, rode `rors contracts --allow-breaking`.";

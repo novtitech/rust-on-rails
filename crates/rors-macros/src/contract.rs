@@ -13,6 +13,24 @@ struct Container {
     rename_all: Option<String>,
     ts_name: Option<String>,
     transparent: bool,
+    /// `#[serde(tag = "..")]`: o nome do campo com a variante (enum com etiqueta interna).
+    tag: Option<String>,
+    /// `#[serde(content = "..")]`: o nome do campo com os dados (etiqueta adjacente).
+    content: Option<String>,
+    /// `#[serde(untagged)]`: só os dados da variante, sem o nome dela.
+    untagged: bool,
+}
+
+/// Como o serde escreve uma variante de enum no JSON.
+enum Tagging<'a> {
+    /// O padrão: `"A"` sem dados, `{ "A": dados }` com dados.
+    External,
+    /// `tag = "t"`: `{ "t": "A", ..campos }`.
+    Internal(&'a str),
+    /// `tag = "t", content = "c"`: `{ "t": "A", "c": dados }`.
+    Adjacent(&'a str, &'a str),
+    /// `untagged`: só os dados.
+    Untagged,
 }
 
 /// Onde o atributo do serde está: cada lugar tem a própria lista de opções aceitas.
@@ -52,20 +70,36 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let description = opt_str(doc_text(&input.attrs));
     let (body, schema) = match &input.data {
         Data::Struct(data) => {
+            if container.tag.is_some() || container.content.is_some() || container.untagged {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    format!(
+                        "{UNSUPPORTED} `#[serde(tag)]`, `content` e `untagged` numa struct ainda não são traduzidos para TypeScript; use-os num enum"
+                    ),
+                ));
+            }
             (struct_body(&name, &data.fields, &container, &docs)?, struct_schema(&data.fields, &container)?)
         }
         Data::Enum(data) => {
+            let tagging = match (&container.tag, &container.content, container.untagged) {
+                (None, None, false) => Tagging::External,
+                (Some(tag), None, false) => Tagging::Internal(tag),
+                (Some(tag), Some(content), false) => Tagging::Adjacent(tag, content),
+                (None, None, true) => Tagging::Untagged,
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        "`content` exige `tag`, e `untagged` não se combina com `tag` nem com `content` (como no serde)",
+                    ));
+                }
+            };
+            let all_unit = data.variants.iter().all(|v| matches!(v.fields, Fields::Unit));
+            if !(all_unit && matches!(tagging, Tagging::External)) {
+                return enum_with_data(ident, &name, data, &container, &tagging, &docs, &description, &plain);
+            }
             let mut variants = Vec::new();
             let mut values = Vec::new();
             for v in &data.variants {
-                if !matches!(v.fields, Fields::Unit) {
-                    return Err(syn::Error::new_spanned(
-                        v,
-                        format!(
-                            "{UNSUPPORTED} `#[derive(Contract)]` só aceita enums sem dados (viram uma união de textos); variantes com campos são planejadas"
-                        ),
-                    ));
-                }
                 let opts = field_opts(&v.attrs, Place::Variant)?;
                 if opts.skip {
                     continue;
@@ -91,10 +125,22 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
     };
+    Ok(finish(ident, &name, &plain, &body, &schema, &description))
+}
+
+/// Os `impl` de `TsType` e `Contract` e o registro no slice `CONTRACTS`.
+fn finish(
+    ident: &syn::Ident,
+    name: &str,
+    plain: &str,
+    body: &TokenStream,
+    schema: &TokenStream,
+    description: &TokenStream,
+) -> TokenStream {
     // Sem trocar a caixa: `Foo` e `FOO` no mesmo módulo geram statics diferentes.
     let static_name = format_ident!("__RORS_CONTRACT_{}", plain);
     let ident_str = plain;
-    Ok(quote! {
+    quote! {
         impl ::rors::__private::contract::TsType for #ident {
             fn ts_type() -> ::std::string::String {
                 ::std::borrow::ToOwned::to_owned(#name)
@@ -131,7 +177,231 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             declaration: <#ident as ::rors::__private::contract::Contract>::declaration,
             schema: <#ident as ::rors::__private::contract::Contract>::schema,
         };
-    })
+    }
+}
+
+/// Um enum com dados (ou com etiqueta): uma união TypeScript com uma linha por variante e o
+/// `oneOf` (`anyOf` no `untagged`) do JSON Schema, como o serde escreve cada variante.
+#[expect(clippy::too_many_arguments, reason = "as partes já calculadas do contrato")]
+fn enum_with_data(
+    ident: &syn::Ident,
+    name: &str,
+    data: &syn::DataEnum,
+    container: &Container,
+    tagging: &Tagging<'_>,
+    docs: &str,
+    description: &TokenStream,
+    plain: &str,
+) -> syn::Result<TokenStream> {
+    let ts_of = |ty: &syn::Type| quote! { <#ty as ::rors::__private::contract::TsType>::ts_type() };
+    let schema_of = |ty: &syn::Type| quote! { <#ty as ::rors::__private::contract::TsType>::json_schema() };
+    let mut ts = Vec::new();
+    let mut schemas = Vec::new();
+    for v in &data.variants {
+        let opts = field_opts(&v.attrs, Place::Variant)?;
+        if opts.skip {
+            continue;
+        }
+        let raw = syn::ext::IdentExt::unraw(&v.ident).to_string();
+        let variant = opts.rename.unwrap_or_else(|| rename_variant(&raw, container.rename_all.as_deref()));
+        let variant_ts = ts_string(&variant);
+        // Os dados da variante: o TypeScript (expressão `String`) e o esquema.
+        let mut members: Vec<(String, TokenStream, TokenStream)> = Vec::new();
+        let payload = match &v.fields {
+            Fields::Unit => None,
+            Fields::Unnamed(f) if f.unnamed.len() == 1 => {
+                let ty = f.unnamed.first().map(|f| &f.ty);
+                ty.map(|ty| (ts_of(ty), schema_of(ty), true))
+            }
+            Fields::Unnamed(f) => {
+                if matches!(tagging, Tagging::Internal(_)) {
+                    return Err(syn::Error::new_spanned(
+                        v,
+                        "o serde não aceita variante de tupla num enum com `tag` sem `content`",
+                    ));
+                }
+                let types: Vec<&syn::Type> = f.unnamed.iter().map(|f| &f.ty).collect();
+                let parts = types.iter().map(|t| ts_of(t));
+                let items = types.iter().map(|t| schema_of(t));
+                Some((
+                    quote! { ::std::format!("[{}]", [#(#parts),*].join(", ")) },
+                    quote! { ::rors::__private::contract::schema::tuple(::std::vec![#(#items),*]) },
+                    false,
+                ))
+            }
+            Fields::Named(f) => {
+                for field in &f.named {
+                    let fopts = field_opts(&field.attrs, Place::Field)?;
+                    if fopts.skip {
+                        continue;
+                    }
+                    let Some(fident) = &field.ident else { continue };
+                    let key = fopts.rename.unwrap_or_else(|| syn::ext::IdentExt::unraw(fident).to_string());
+                    let head = format!("{}{}: ", ts_key(&key), if fopts.optional { "?" } else { "" });
+                    let ty_ts = ts_of(&field.ty);
+                    let ty_schema = schema_of(&field.ty);
+                    let required = !fopts.optional;
+                    members.push((
+                        key.clone(),
+                        quote! { ::std::format!("{}{}", #head, #ty_ts) },
+                        quote! {
+                            ::rors::__private::contract::schema::Property {
+                                name: #key,
+                                schema: #ty_schema,
+                                required: #required,
+                                description: ::core::option::Option::None,
+                            }
+                        },
+                    ));
+                }
+                None
+            }
+        };
+        let named = matches!(v.fields, Fields::Named(_));
+        let member_ts: Vec<&TokenStream> = members.iter().map(|(_, t, _)| t).collect();
+        let member_props: Vec<&TokenStream> = members.iter().map(|(_, _, p)| p).collect();
+        // Objeto inline com os campos, depois de `lead` (a etiqueta, se houver).
+        let object_ts = |lead: Option<String>| {
+            let lead = lead.into_iter();
+            quote! {{
+                let parts: ::std::vec::Vec<::std::string::String> =
+                    ::std::vec![#(::std::borrow::ToOwned::to_owned(#lead),)* #(#member_ts),*];
+                if parts.is_empty() { ::std::string::String::from("{}") } else { ::std::format!("{{ {} }}", parts.join("; ")) }
+            }}
+        };
+        let object_schema = |lead: Option<TokenStream>| {
+            let lead = lead.into_iter();
+            quote! {
+                ::rors::__private::contract::schema::object(
+                    ::std::vec![#(#lead,)* #(#member_props),*],
+                    ::core::option::Option::None,
+                )
+            }
+        };
+        let tag_prop = |tag: &str| {
+            let schema = quote! { ::rors::__private::contract::schema::const_string(#variant) };
+            quote! {
+                ::rors::__private::contract::schema::Property {
+                    name: #tag,
+                    schema: #schema,
+                    required: true,
+                    description: ::core::option::Option::None,
+                }
+            }
+        };
+        // Os dados como valor (sem etiqueta): objeto, newtype, tupla ou nada.
+        let data_value = |payload: &Option<(TokenStream, TokenStream, bool)>| match payload {
+            Some((t, sc, _)) => Some((t.clone(), sc.clone())),
+            None if named => Some((object_ts(None), object_schema(None))),
+            None => None,
+        };
+        let (variant_ts_expr, variant_schema) = match tagging {
+            Tagging::External => match data_value(&payload) {
+                None => (
+                    quote! { ::std::borrow::ToOwned::to_owned(#variant_ts) },
+                    quote! { ::rors::__private::contract::schema::const_string(#variant) },
+                ),
+                Some((t, sc)) => {
+                    let head = format!("{{ {}: ", ts_key(&variant));
+                    (
+                        quote! { ::std::format!("{}{} }}", #head, #t) },
+                        quote! {
+                            ::rors::__private::contract::schema::object(
+                                ::std::vec![::rors::__private::contract::schema::Property {
+                                    name: #variant,
+                                    schema: #sc,
+                                    required: true,
+                                    description: ::core::option::Option::None,
+                                }],
+                                ::core::option::Option::None,
+                            )
+                        },
+                    )
+                }
+            },
+            Tagging::Internal(tag) => {
+                let lead = format!("{}: {variant_ts}", ts_key(tag));
+                match &payload {
+                    // Newtype: os campos do tipo de dentro ao lado da etiqueta.
+                    Some((t, sc, true)) => {
+                        let head = format!("{{ {lead} }} & ");
+                        let tag_only = object_schema_tag_only(tag_prop(tag));
+                        (
+                            quote! { ::std::format!("({}{})", #head, #t) },
+                            quote! { ::rors::__private::contract::schema::all_of(::std::vec![#tag_only, #sc]) },
+                        )
+                    }
+                    _ => (object_ts(Some(lead)), object_schema(Some(tag_prop(tag)))),
+                }
+            }
+            Tagging::Adjacent(tag, content) => {
+                let lead = format!("{}: {variant_ts}", ts_key(tag));
+                match data_value(&payload) {
+                    None => {
+                        let text = format!("{{ {lead} }}");
+                        (quote! { ::std::borrow::ToOwned::to_owned(#text) }, object_schema_tag_only(tag_prop(tag)))
+                    }
+                    Some((t, sc)) => {
+                        let head = format!("{{ {lead}; {}: ", ts_key(content));
+                        let content_prop = quote! {
+                            ::rors::__private::contract::schema::Property {
+                                name: #content,
+                                schema: #sc,
+                                required: true,
+                                description: ::core::option::Option::None,
+                            }
+                        };
+                        let tp = tag_prop(tag);
+                        (
+                            quote! { ::std::format!("{}{} }}", #head, #t) },
+                            quote! {
+                                ::rors::__private::contract::schema::object(
+                                    ::std::vec![#tp, #content_prop],
+                                    ::core::option::Option::None,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            Tagging::Untagged => match data_value(&payload) {
+                None => (
+                    quote! { ::std::borrow::ToOwned::to_owned("null") },
+                    quote! { ::rors::__private::contract::serde_json::json!({ "type": "null" }) },
+                ),
+                Some((t, sc)) => (t, sc),
+            },
+        };
+        ts.push(variant_ts_expr);
+        schemas.push(variant_schema);
+    }
+    let prefix = format!("{docs}export type {name} =");
+    let body = quote! {{
+        let variants: ::std::vec::Vec<::std::string::String> = ::std::vec![#(#ts),*];
+        if variants.is_empty() {
+            ::std::format!("{} never;", #prefix)
+        } else {
+            let lines: ::std::vec::Vec<::std::string::String> =
+                variants.iter().map(|v| ::std::format!("\n  | {v}")).collect();
+            ::std::format!("{}{};", #prefix, lines.concat())
+        }
+    }};
+    let combine = if matches!(tagging, Tagging::Untagged) {
+        quote! { any_of }
+    } else {
+        quote! { one_of }
+    };
+    let schema = if schemas.is_empty() {
+        quote! { ::rors::__private::contract::serde_json::json!({ "not": {} }) }
+    } else {
+        quote! { ::rors::__private::contract::schema::#combine(::std::vec![#(#schemas),*]) }
+    };
+    Ok(finish(ident, name, plain, &body, &schema, description))
+}
+
+/// Objeto só com a etiqueta.
+fn object_schema_tag_only(tag_prop: TokenStream) -> TokenStream {
+    quote! { ::rors::__private::contract::schema::object(::std::vec![#tag_prop], ::core::option::Option::None) }
 }
 
 /// A expressão (`serde_json::Value`) que monta o JSON Schema de uma struct, como o serde a escreve.
@@ -279,6 +549,12 @@ fn container_opts(attrs: &[Attribute]) -> syn::Result<Container> {
                     c.rename_all = serialize_value(&meta)?;
                 } else if meta.path.is_ident("transparent") {
                     c.transparent = true;
+                } else if meta.path.is_ident("tag") {
+                    c.tag = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("content") {
+                    c.content = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("untagged") {
+                    c.untagged = true;
                 } else if is_any(&meta, CONTAINER_IGNORED) {
                     skip_value(&meta)?;
                 } else {
@@ -507,11 +783,28 @@ mod tests {
         for src in [
             "struct Page<T> { items: Vec<T> }",
             "struct A { #[serde(flatten)] b: B }",
-            "enum E { A(u32) }",
-            "#[serde(tag = \"type\")] enum E { A }",
             "union U { a: u32 }",
+            "#[serde(tag = \"type\")] struct A { a: u32 }",
+            "#[serde(untagged)] struct A { a: u32 }",
         ] {
             assert!(error_of(src).contains("RORS-CONTRACT-005"), "{src}: {}", error_of(src));
+        }
+        // Enums com dados, nas quatro formas do serde (ADR 0270).
+        for src in [
+            "enum E { A(u32), B { x: u32 }, C(u32, String), D }",
+            "#[serde(tag = \"type\")] enum E { A, B { x: u32 }, C(Inner) }",
+            "#[serde(tag = \"t\", content = \"c\")] enum E { A, B(u32, u32), C { x: u32 } }",
+            "#[serde(untagged)] enum E { A(u32), B { x: u32 }, C }",
+        ] {
+            assert!(error_of(src).is_empty(), "{src}: {}", error_of(src));
+        }
+        // Combinações que o serde também recusa.
+        for (src, expected) in [
+            ("#[serde(content = \"c\")] enum E { A(u32) }", "`content` exige `tag`"),
+            ("#[serde(tag = \"t\", untagged)] enum E { A(u32) }", "`untagged` não se combina"),
+            ("#[serde(tag = \"t\")] enum E { A(u32, u32) }", "variante de tupla"),
+        ] {
+            assert!(error_of(src).contains(expected), "{src}: {}", error_of(src));
         }
         assert!(error_of("#[contract(rename = \"não-é-ident\")] struct A;").contains("identificador"));
         assert!(error_of("#[contract(outro)] struct A;").contains("opção desconhecida"));

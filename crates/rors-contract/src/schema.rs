@@ -63,6 +63,26 @@ pub fn string_enum(values: &[&str]) -> Value {
     json!({ "type": "string", "enum": values })
 }
 
+/// Texto com exatamente o valor `value` (o nome de uma variante de enum).
+pub fn const_string(value: &str) -> Value {
+    json!({ "type": "string", "const": value })
+}
+
+/// Exatamente um dos esquemas: as variantes de um enum com etiqueta, que nunca se confundem.
+pub fn one_of(schemas: Vec<Value>) -> Value {
+    json!({ "oneOf": schemas })
+}
+
+/// Ao menos um dos esquemas: as variantes de um enum `untagged`, que podem coincidir.
+pub fn any_of(schemas: Vec<Value>) -> Value {
+    json!({ "anyOf": schemas })
+}
+
+/// Todos os esquemas ao mesmo tempo: a etiqueta junto dos campos de uma variante newtype.
+pub fn all_of(schemas: Vec<Value>) -> Value {
+    json!({ "allOf": schemas })
+}
+
 /// Um campo de objeto: nome no JSON, esquema, se sempre aparece e a documentação.
 #[derive(Debug, Clone)]
 pub struct Property {
