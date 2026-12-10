@@ -58,13 +58,27 @@ where
 }
 
 impl<C: Changeset + 'static> Rows<C> {
-    async fn insert(self, parent: i64, conn: Conn<'_>) -> Result<(), DbError> {
-        let Rows { field, mut items, set_parent, .. } = self;
-        for item in &mut items {
-            set_parent(item, parent);
+    async fn insert(self, parent: i64, mut conn: Conn<'_>) -> Result<(), DbError> {
+        let Rows { field, items, set_parent, .. } = self;
+        // Um changeset de dentro com os próprios campos `nested` (ADR 0273) é gravado um a um,
+        // para que os dele recebam a chave dele; os demais vão juntos, num `INSERT` só.
+        let mut leaves = Vec::new();
+        let mut trees = Vec::new();
+        for mut item in items {
+            set_parent(&mut item, parent);
+            match item.__into_nested_parts() {
+                Ok(parts) => trees.push(parts),
+                Err(item) => leaves.push(item),
+            }
         }
-        // Já preparados com o de fora: o `prepare` não roda de novo.
-        ops::insert_prepared(items, conn).await.map(drop).map_err(|e| prefixed(e, field))
+        if !leaves.is_empty() {
+            // Já preparados com o de fora: o `prepare` não roda de novo.
+            ops::insert_prepared(leaves, conn.reborrow()).await.map_err(|e| prefixed(e, field))?;
+        }
+        for (params, nested) in trees {
+            write_all::<C>(params, nested, conn.reborrow()).await.map_err(|e| prefixed(e, field))?;
+        }
+        Ok(())
     }
 }
 

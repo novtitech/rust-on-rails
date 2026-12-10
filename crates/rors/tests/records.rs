@@ -121,6 +121,34 @@ impl PostDraft {
     }
 }
 
+/// Escrita aninhada em dois níveis (ADR 0273): o autor, os posts e as etiquetas de cada post.
+#[derive(Changeset, Debug)]
+#[changeset(for = Author)]
+pub struct AuthorWithTaggedPosts {
+    pub name: String,
+    pub email: String,
+    pub score: f64,
+    pub active: bool,
+    #[changeset(nested(foreign_key = author_id))]
+    pub posts: Vec<PostWithTags>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Post, prepare)]
+pub struct PostWithTags {
+    pub author_id: AuthorId,
+    #[validate(not_blank)]
+    pub title: String,
+    #[changeset(nested(foreign_key = post_id))]
+    pub taggings: Vec<NewTagging>,
+}
+
+impl PostWithTags {
+    fn prepare(&mut self) {
+        self.title = self.title.trim().to_owned();
+    }
+}
+
 /// Atualização parcial: outro changeset, com menos campos.
 #[derive(Changeset, Debug)]
 #[changeset(for = Author)]
@@ -1106,6 +1134,79 @@ async fn create_nested_writes_the_outer_and_inner_changesets_in_one_transaction(
         tx.rollback().await.unwrap();
         assert_eq!(Author::count(&db).await.unwrap(), 1);
         assert_eq!(Post::count(&db).await.unwrap(), 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn create_nested_writes_every_level_with_the_key_of_the_level_above() {
+    both("create_nested_levels", |db| async move {
+        let rust = Tag::create(NewTag { name: "rust".into() }, &db).await.unwrap();
+        let go = Tag::create(NewTag { name: "go".into() }, &db).await.unwrap();
+        let tagging = |tag: &Tag| NewTagging { post_id: PostId::new(0), tag_id: tag.id };
+        let post = |title: &str, taggings: Vec<NewTagging>| PostWithTags {
+            author_id: AuthorId::new(0),
+            title: title.into(),
+            taggings,
+        };
+        let form = |email: &str, posts: Vec<PostWithTags>| AuthorWithTaggedPosts {
+            name: "Bia".into(),
+            email: email.into(),
+            score: 1.0,
+            active: true,
+            posts,
+        };
+
+        let bia = Author::create_nested(
+            form(
+                "bia@exemplo.com",
+                vec![post(" Rust e Go ", vec![tagging(&rust), tagging(&go)]), post("Só Go", vec![tagging(&go)])],
+            ),
+            &db,
+        )
+        .await
+        .unwrap();
+        let posts = bia.posts().order(posts::id.asc()).all(&db).await.unwrap();
+        let titles: Vec<&str> = posts.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["Rust e Go", "Só Go"], "o `prepare` do nível do meio rodou");
+        let tags_of = |post: &Post| {
+            let id = post.id;
+            let db = db.clone();
+            async move {
+                let rows =
+                    Tagging::query().filter(taggings::post_id.eq(id)).order(taggings::id.asc()).all(&db).await.unwrap();
+                rows.into_iter().map(|t| t.tag_id).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(tags_of(&posts[0]).await, [rust.id, go.id], "as etiquetas com a chave do próprio post");
+        assert_eq!(tags_of(&posts[1]).await, [go.id]);
+
+        // Inválido no nível do meio: 422 com o caminho inteiro, e nada gravado.
+        let Err(DbError::Validation(class)) = Author::create_nested(
+            form("caio@exemplo.com", vec![post("ok", Vec::new()), post(" ", vec![tagging(&go)])]),
+            &db,
+        )
+        .await
+        else {
+            panic!("esperava 422")
+        };
+        assert_eq!(class.fields.keys().map(String::as_str).collect::<Vec<_>>(), ["posts.1.title"]);
+
+        // Uma etiqueta recusada pelo banco (tag inexistente) desfaz o autor e os posts também.
+        let ghost = NewTagging { post_id: PostId::new(0), tag_id: TagId::new(9_999) };
+        let result = Author::create_nested(form("caio@exemplo.com", vec![post("Zig", vec![ghost])]), &db).await;
+        assert!(result.is_err(), "a chave estrangeira recusa a tag: {result:?}");
+        assert_eq!(Author::count(&db).await.unwrap(), 1);
+        assert_eq!(Post::count(&db).await.unwrap(), 2);
+        assert_eq!(Tagging::count(&db).await.unwrap(), 3);
+
+        // `update_nested` troca os posts; com `Restrict` (o padrão), as etiquetas dos posts
+        // antigos impedem apagá-los, e nada muda.
+        let mut copy = bia.clone();
+        let err = copy.update_nested(form("bia@exemplo.com", vec![post("Novo", Vec::new())]), &db).await.unwrap_err();
+        assert!(err.to_string().contains("RORS-DB-014"), "o banco recusa apagar posts com etiquetas: {err}");
+        assert_eq!(Post::count(&db).await.unwrap(), 2);
+        assert_eq!(Tagging::count(&db).await.unwrap(), 3);
     })
     .await;
 }

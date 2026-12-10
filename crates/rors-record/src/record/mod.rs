@@ -135,6 +135,13 @@ pub trait Changeset: Sized + Send {
 
     #[doc(hidden)]
     fn __into_params(self) -> Vec<(&'static str, Param)>;
+
+    /// As colunas e os campos de dentro de um changeset que os grava (`WritesNested`), para
+    /// que um changeset de dentro grave também os dele (ADR 0273); `Err(self)` nos demais.
+    #[doc(hidden)]
+    fn __into_nested_parts(self) -> Result<nested::NestedParts, Self> {
+        Err(self)
+    }
 }
 
 /// Operações chamadas pelos métodos que o `#[derive(Record)]` gera.

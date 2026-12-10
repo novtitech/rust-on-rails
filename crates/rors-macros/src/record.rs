@@ -1547,6 +1547,19 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
     // `create_nested` só quando todo campo `nested` diz a chave (ADR 0162); senão, o
     // `on_unimplemented` de `WritesNested` explica o que falta.
     let writes: Option<Vec<_>> = nested_writes.into_iter().collect();
+    let writes_any = matches!(&writes, Some(w) if !w.is_empty());
+    // Um changeset de dentro que também grava os dele: o de fora desce por ele (ADR 0273).
+    let nested_parts_fn = if writes_any {
+        quote! {
+            fn __into_nested_parts(
+                self,
+            ) -> ::core::result::Result<::rors::__private::record::NestedParts, Self> {
+                ::core::result::Result::Ok(<Self as ::rors::record::WritesNested>::__into_nested(self))
+            }
+        }
+    } else {
+        quote! {}
+    };
     let writes_nested = match writes {
         Some(writes) if !writes.is_empty() => quote! {
             impl ::rors::record::WritesNested for #name {
@@ -1597,6 +1610,8 @@ pub(crate) fn expand_changeset(input: &DeriveInput) -> syn::Result<TokenStream> 
                 #(#checks)*
                 ::std::vec![#(#params),*]
             }
+
+            #nested_parts_fn
         }
 
         #writes_nested

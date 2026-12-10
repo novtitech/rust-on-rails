@@ -316,6 +316,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0270-enums-com-dados-nos-contratos",
     "decisoes/0271-flatten-nos-contratos",
     "decisoes/0272-genericos-nos-contratos",
+    "decisoes/0273-gravacao-aninhada-em-niveis",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
