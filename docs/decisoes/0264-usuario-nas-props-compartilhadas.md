@@ -30,7 +30,7 @@ O preset `fullstack` gera `src/shared/layouts.rs` com o `SharedProps` só com o 
 
 - **Positivas:** depois do `rors g auth`, toda página sabe quem está logado, tipado nos dois lados, com o mínimo de dados.
 - **Negativas:** toda página faz a consulta do usuário (a mesma do `current_user`) quando há sessão com login.
-- **Fora deste incremento:** o `AppLayout` gerado mostrar o usuário e o botão de sair; as permissões no cliente (`can(...)`).
+- **Fora deste incremento:** o `AppLayout` gerado mostrar o usuário e o botão de sair (chegou no ADR 0269); as permissões no cliente (`can(...)`).
 
 ## Verificação
 

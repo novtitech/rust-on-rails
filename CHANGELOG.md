@@ -610,6 +610,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O `rors generate auth`, num projeto `fullstack` com o `src/shared/layouts.rs` e o `web/src/layouts/AppLayout.tsx` do `rors new` intactos, troca o layout por um com cabeçalho: o e-mail de quem está logado, "Trocar a senha" e "Sair", ou "Entrar" e "Cadastre-se"; um layout editado fica como está, com um aviso ([ADR 0269](docs/decisoes/0269-usuario-e-sair-no-layout.md)).
 - O `rors generate auth`, num projeto com páginas (preset `fullstack`), grava o flash no login ("Você entrou."), no logout ("Você saiu."), na troca e na redefinição de senha, que o `AppLayout` mostra na página seguinte; no preset `api`, as actions não mudam ([ADR 0268](docs/decisoes/0268-flash-nas-actions-de-conta.md)).
 - A skill `rors-page` e o `AGENTS.md` do preset `fullstack` ensinam as props compartilhadas, o flash, o `PartialReload` e as props adiadas; o exemplo usa `rors::serde_json`, porque o `serde_json` do projeto gerado é só dependência de desenvolvimento ([ADR 0267](docs/decisoes/0267-contexto-de-agentes-do-bridge.md)).
 - O `rors generate auth`, num projeto `fullstack` com o `src/shared/layouts.rs` do `rors new` intacto, acrescenta ao `SharedProps` o usuário logado (`user: Option<SignedInUser>`, só `id` e `email`, por `MaybeCurrent<User>`); um arquivo editado fica como está, com um aviso ([ADR 0264](docs/decisoes/0264-usuario-nas-props-compartilhadas.md)).

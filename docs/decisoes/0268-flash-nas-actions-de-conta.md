@@ -43,7 +43,7 @@ O `rors g auth` gera o login, o logout, a troca e a redefinição de senha. As a
   - Os trechos do gerador dependem do texto exato dos templates. Uma edição no template que os quebre faz o teste do gerador falhar, não o projeto gerado.
   - Depois do logout, o navegador recebe um cookie de sessão novo, sem login, com a mensagem. Ela some na página seguinte, mas a sessão anônima vive até expirar.
 - **Fora deste incremento:**
-  - o `AppLayout` gerado mostrar o usuário e o botão de sair;
+  - o `AppLayout` gerado mostrar o usuário e o botão de sair (chegou no ADR 0269);
   - as mensagens no `.ftl` com `t!(..)`;
   - um projeto que já rodou o `rors g auth` ganhar o flash (o gerador não reescreve a fatia).
 
