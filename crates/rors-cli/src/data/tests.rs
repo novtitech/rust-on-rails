@@ -1393,7 +1393,7 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "use crate::features::products::records::{Product, ProductForm, ProductId, products};",
         "#[derive(Debug, Serialize, Contract)]\npub struct ProductResource {\n    pub id: ProductId,\n    pub name: String,\n    pub price: i32,\n    pub born_on: Option<Date>,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}",
         "            born_on: product.born_on,\n",
-        "Ok((links.next(page.next_cursor.as_deref()), Json(page.map(ProductResource::from))))",
+        "Ok((links.next(page.next_cursor.as_deref()), fields.select_items(page.map(ProductResource::from))))",
         // paginação por cursor (ADR 0072): sem total nem deslocamento
         "#[derive(Debug, Deserialize, Contract)]\n#[serde(deny_unknown_fields)]\n#[contract(rename = \"ProductResourceListParams\")]\npub struct ListParams {",
         "    pub cursor: Option<String>,\n",
@@ -1412,8 +1412,14 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         "fn filtered(mut query: QueryOf<Product>, params: &mut ListParams) -> QueryOf<Product> {",
         // o `///` de cada action vira o `summary` no OpenAPI (ADR 0075)
         "/// Lista os `Product` em páginas por cursor.\n#[action(GET",
-        "-> Result<(PageLinks, Json<CursorPage<ProductResource>>)>",
+        "-> Result<(PageLinks, Sparse<CursorPage<ProductResource>>)>",
         "let page = page_of(Product::query(), params, &ctx.db()).await?;",
+        // `?fields=` na lista, pelo `ListParams`, e no `show`, pelo extrator (ADR 0309)
+        "    pub fields: Option<Fields>,\n",
+        "    let fields = params.fields.take().unwrap_or_default();\n",
+        "fields.select_items(page.map(ProductResource::from))",
+        "Path(id): Path<ProductId>, fields: Fields) -> Result<Sparse<ProductResource>> {",
+        "Ok(fields.select(ProductResource::from(Product::find(id, &ctx.db()).await?)))",
         ") -> Result<Created<ProductResource>> {",
         "    let location = format!(\"/api/v1/products/{}\", product.id);\n    Ok(Created::new(ProductResource::from(product)).at(location))",
         "-> Result<NoContent> {",

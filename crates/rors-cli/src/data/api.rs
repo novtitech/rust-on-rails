@@ -572,7 +572,7 @@ impl From<{record}> for {resource} {{
     }}
 }}
 
-/// A query da lista (`?cursor=…&limit=…&sort=…&filter[…]=…`). Um parâmetro fora daqui é `400`.
+/// A query da lista (`?cursor=…&limit=…&sort=…&fields=…&filter[…]=…`). Um parâmetro fora daqui é `400`.
 #[derive(Debug, Deserialize, Contract)]
 #[serde(deny_unknown_fields)]
 #[contract(rename = "{resource}ListParams")]
@@ -583,6 +583,8 @@ pub struct ListParams {{
     pub limit: Option<u32>,
     /// Um campo de `SORTABLE`, com `-` na frente para decrescente (`-created_at`); sem ele, o `id`.
     pub sort: Option<Sorting>,
+    /// Só estes campos de cada item, separados por vírgula (`id,name`); sem ele, todos.
+    pub fields: Option<Fields>,
 {filter_fields}}}
 
 /// Campos aceitos em `?sort=`. Só os que saem no `{resource}`: ordenar por um campo revela a
@@ -622,17 +624,19 @@ fn policy_actions(names: &Names, version: &str, resource: &str, access: Access) 
 pub async fn list_{table}_{version}(
     ctx: Ctx,
     links: PageLinks,
-    Query(params): Query<ListParams>,
-) -> Result<(PageLinks, Json<CursorPage<{resource}>>)> {{
+    Query(mut params): Query<ListParams>,
+) -> Result<(PageLinks, Sparse<CursorPage<{resource}>>)> {{
+    let fields = params.fields.take().unwrap_or_default();
     let page = page_of({record}::query(), params, &ctx.db()).await?;
-    // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178).
-    Ok((links.next(page.next_cursor.as_deref()), Json(page.map({resource}::from))))
+    // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178), e só os
+    // campos de `?fields=` em cada item (ADR 0309).
+    Ok((links.next(page.next_cursor.as_deref()), fields.select_items(page.map({resource}::from))))
 }}
 
-/// Um `{record}` pelo id.
+/// Um `{record}` pelo id; `?fields=id,name` devolve só esses campos (ADR 0309).
 #[action(GET "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.show")]
-pub async fn show_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{resource}>> {{
-    Ok(Json({record}::find(id, &ctx.db()).await?.into()))
+pub async fn show_{var}_{version}(ctx: Ctx, Path(id): Path<{record}Id>, fields: Fields) -> Result<Sparse<{resource}>> {{
+    Ok(fields.select({resource}::from({record}::find(id, &ctx.db()).await?)))
 }}
 
 /// Cria um `{record}`.
@@ -759,6 +763,12 @@ async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api(
 
     let shown: Value = app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
+    // `?fields=` escolhe os campos do item e de cada item da lista (ADR 0309)
+    let sparse: Value = app.get(&format!("{base}/{{id}}?fields=id")).await.assert_status(StatusCode::OK).json();
+    assert_eq!(sparse, json!({{ "id": id }}));
+    let sparse: Value = app.get("{base}?fields=id").await.assert_status(StatusCode::OK).json();
+    assert_eq!(sparse["items"], json!([{{ "id": id }}]));
+    app.get("{base}?fields=nope").await.assert_status(StatusCode::BAD_REQUEST);
     let res = app.get("{base}?limit=1").await.assert_status(StatusCode::OK);
     assert_eq!(res.header("link"), None, "a última página não aponta para outra");
     let page: Value = res.json();

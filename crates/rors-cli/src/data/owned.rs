@@ -547,21 +547,28 @@ pub async fn list_{table}_{version}(
     ctx: Ctx,
     session: Session,
     links: PageLinks,
-    Query(params): Query<ListParams>,
-) -> Result<(PageLinks, Json<CursorPage<{resource}>>)> {{
+    Query(mut params): Query<ListParams>,
+) -> Result<(PageLinks, Sparse<CursorPage<{resource}>>)> {{
     let user = current_user(&ctx, &session).await?;
+    let fields = params.fields.take().unwrap_or_default();
     let page = page_of({record}::query().filter({table}::user_id.eq(user.id)), params, &ctx.db()).await?;
-    // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178).
-    Ok((links.next(page.next_cursor.as_deref()), Json(page.map({resource}::from))))
+    // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178), e só os
+    // campos de `?fields=` em cada item (ADR 0309).
+    Ok((links.next(page.next_cursor.as_deref()), fields.select_items(page.map({resource}::from))))
 }}
 
-/// Um `{record}` pelo id.
+/// Um `{record}` pelo id; `?fields=id,name` devolve só esses campos (ADR 0309).
 #[action(GET "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.show")]
-pub async fn show_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<Json<{resource}>> {{
+pub async fn show_{var}_{version}(
+    ctx: Ctx,
+    session: Session,
+    Path(id): Path<{record}Id>,
+    fields: Fields,
+) -> Result<Sparse<{resource}>> {{
     let user = current_user(&ctx, &session).await?;
     let {var} = {record}::find(id, &ctx.db()).await?;
     authorize!({policy}(&user, &{var}))?;
-    Ok(Json({var}.into()))
+    Ok(fields.select({resource}::from({var})))
 }}
 
 /// Cria um `{record}` do usuário logado: o dono vem da sessão.
@@ -700,6 +707,11 @@ async fn only_the_owner_reads_updates_and_deletes_a_{var}_through_the_{version}_
     let id = created["id"].as_i64().expect("id numérico");
     let shown: Value = ana.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
+    // `?fields=` escolhe os campos do item e de cada item da lista (ADR 0309)
+    let sparse: Value = ana.get(&format!("{base}/{{id}}?fields=id")).await.assert_status(StatusCode::OK).json();
+    assert_eq!(sparse, json!({{ "id": id }}));
+    let sparse: Value = ana.get("{base}?fields=id").await.assert_status(StatusCode::OK).json();
+    assert_eq!(sparse["items"], json!([{{ "id": id }}]));
 
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let page: Value = bia.get("{base}").await.assert_status(StatusCode::OK).json();

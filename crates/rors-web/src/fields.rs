@@ -2,11 +2,13 @@
 //! `?fields=id,author.name` os de um objeto aninhado (ADR 0199).
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use serde::de::{self, Deserializer, Visitor};
 use serde_json::{Map, Value};
 
 use crate::error::AppError;
@@ -40,6 +42,10 @@ const MAX_DEPTH: usize = 4;
 ///
 /// Um `?fields=` vazio, repetido, com mais de 64 nomes, acima de 1 KiB, com mais de 4 níveis
 /// num caminho ou com um nome fora de letras ASCII, dígitos e `_` é `400` (`RORS-WEB-400`).
+///
+/// Também é campo de uma struct de query com `deny_unknown_fields` (ADR 0309), como o
+/// [`crate::Sorting`]: `pub fields: Option<Fields>` aceita `?fields=` com as mesmas regras e
+/// continua recusando o resto; sem o parâmetro, `unwrap_or_default()` devolve todos os campos.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fields(Option<Vec<String>>);
 
@@ -79,31 +85,72 @@ impl Fields {
             found = Some(value);
         }
         let Some(raw) = found else { return Ok(Self(None)) };
+        Self::from_value(&raw).map_err(AppError::bad_request)
+    }
+
+    /// Lê o valor de um `fields` (`id,author.name`); o erro é a mensagem para o cliente.
+    fn from_value(raw: &str) -> Result<Self, String> {
         if raw.len() > MAX_LEN {
-            return Err(AppError::bad_request(format!("`fields` passa de {MAX_LEN} bytes.")));
+            return Err(format!("`fields` passa de {MAX_LEN} bytes."));
         }
         let mut names: Vec<String> = Vec::new();
         for name in raw.split(',').map(str::trim) {
             let valid =
                 |segment: &str| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
             if !name.split('.').all(valid) {
-                return Err(AppError::bad_request(
-                    "`fields` é uma lista de nomes separados por vírgula, com letras ASCII, dígitos e `_`, e `.` para um campo aninhado: `?fields=id,author.name`.",
-                ));
+                return Err(
+                    "`fields` é uma lista de nomes separados por vírgula, com letras ASCII, dígitos e `_`, e `.` para um campo aninhado: `?fields=id,author.name`."
+                        .to_owned(),
+                );
             }
             if name.split('.').count() > MAX_DEPTH {
-                return Err(AppError::bad_request(format!(
+                return Err(format!(
                     "`{name}` passa de {MAX_DEPTH} níveis; `fields` aceita caminhos como `author.name`."
-                )));
+                ));
             }
             if !names.iter().any(|n| n == name) {
                 names.push(name.to_owned());
             }
         }
         if names.len() > MAX_NAMES {
-            return Err(AppError::bad_request(format!("`fields` aceita até {MAX_NAMES} nomes.")));
+            return Err(format!("`fields` aceita até {MAX_NAMES} nomes."));
         }
         Ok(Self(Some(names)))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Fields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FieldsVisitor;
+
+        impl Visitor<'_> for FieldsVisitor {
+            type Value = Fields;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("nomes separados por vírgula, como `id,author.name`")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Fields, E> {
+                Fields::from_value(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(FieldsVisitor)
+    }
+}
+
+impl rors_contract::TsType for Fields {
+    fn ts_type() -> String {
+        "string".to_owned()
+    }
+
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "string",
+            "description": format!(
+                "Só estes campos na resposta, separados por vírgula, e `.` para um campo aninhado (`id,author.name`; até {MAX_NAMES} nomes, {MAX_DEPTH} níveis e {MAX_LEN} bytes)."
+            ),
+        })
     }
 }
 
@@ -221,6 +268,42 @@ mod tests {
 
     fn fields(query: &str) -> Fields {
         Fields::parse(Some(query)).unwrap()
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ListParams {
+        cursor: Option<String>,
+        fields: Option<Fields>,
+    }
+
+    fn params(query: &str) -> Result<ListParams, String> {
+        let uri: axum::http::Uri = format!("/?{query}").parse().unwrap();
+        axum::extract::Query::<ListParams>::try_from_uri(&uri).map(|q| q.0).map_err(|e| e.body_text())
+    }
+
+    #[test]
+    fn the_fields_are_a_field_of_a_query_struct_with_the_same_rules() {
+        let p = params("cursor=x&fields=id,%20author.name,id").unwrap();
+        assert_eq!(p.cursor.as_deref(), Some("x"));
+        let names = p.fields.unwrap();
+        assert_eq!(names.names(), Some(&["id".to_owned(), "author.name".to_owned()][..]), "sem repetir");
+        assert_eq!(params("").unwrap().fields.unwrap_or_default().names(), None, "sem o parâmetro, todos");
+        let long = format!("fields={}", "a,".repeat(600));
+        let deep = "fields=a.b.c.d.e".to_owned();
+        let many = format!("fields={}", (0..65).map(|i| format!("c{i}")).collect::<Vec<_>>().join(","));
+        for (bad, why) in [
+            ("fields=a;b", "letras ASCII"),
+            ("fields=", "letras ASCII"),
+            (deep.as_str(), "níveis"),
+            (many.as_str(), "até 64 nomes"),
+            (long.as_str(), "bytes"),
+            ("fields=a&fields=b", "duplicate field"),
+            ("campos=1", "unknown field"),
+        ] {
+            let err = params(bad).unwrap_err();
+            assert!(err.contains(why), "{bad}: {err}");
+        }
     }
 
     async fn body(response: Response) -> (StatusCode, Value) {

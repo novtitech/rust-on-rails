@@ -311,4 +311,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0306](0306-passos-do-canary.md) | Passos do canary configuráveis | Proposta |
 | [0307](0307-versao-no-exemplo-ecommerce.md) | Versão do app no exemplo `ecommerce` | Proposta |
 | [0308](0308-build-com-mudancas-na-imagem.md) | Build com mudanças na imagem do `rors build --docker` | Proposta |
+| [0309](0309-campos-esparsos-no-generate-api.md) | Campos esparsos no `rors g api` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
