@@ -21,7 +21,7 @@ A docs/08 promete a paginação por cursor "com `Link` header". O `CursorPage` j
 5. **O `rors g api` gera a lista com `PageLinks`**, também na versão com dono, e o teste gerado confere que a última página não tem `Link`.
 6. **No exemplo:** `GET /numeros` (`home.numbers`) no `hello` pagina uma lista fixa.
 7. **Fora deste incremento:**
-   - `rel="prev"` e `rel="first"`;
+   - `rel="prev"` e `rel="first"` (o `first` chegou no [ADR 0305](0305-link-first-na-paginacao-por-cursor.md));
    - o `Link` na paginação por offset (`Paginated`);
    - o cabeçalho no documento OpenAPI.
 
