@@ -18,8 +18,8 @@ O ADR 0254 pôs na Visão geral painéis que comparam as fatias. Os painéis por
 2. **Toda consulta do histograma HTTP da Visão geral filtra por `rors_slice=~"$slice"`.** Isso vale para os painéis por rota, por status, por fatia e de latência do app.
 3. **"All" vale `.*`,** que casa também as séries sem `rors_slice`: as requisições sem rota (`404`) e as actions fora de `features::<fatia>::`. Assim o dashboard aberto sem escolher fatia mostra o mesmo que antes.
 4. **O painel de requisições em andamento não filtra:** `http_server_active_requests` não tem o rótulo, e uma fatia escolhida o deixaria vazio.
-5. **Os demais dashboards não ganham a variável:** o Banco, os Jobs e o Runtime não têm o rótulo, fora o N+1 por fatia, que já agrupa por ele.
-6. **Fora deste incremento:** a variável no dashboard Banco, para o painel de N+1 por rota.
+5. **Os demais dashboards não ganham a variável:** o Banco, os Jobs e o Runtime não têm o rótulo, fora o N+1 por fatia, que já agrupa por ele (o Banco a ganhou no [ADR 0322](0322-variavel-de-fatia-no-banco.md), para os painéis de N+1).
+6. **Fora deste incremento:** a variável no dashboard Banco, para o painel de N+1 por rota (chegou no [ADR 0322](0322-variavel-de-fatia-no-banco.md), com os valores do histograma HTTP).
 
 ## Alternativas consideradas
 
