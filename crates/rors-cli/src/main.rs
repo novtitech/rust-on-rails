@@ -579,7 +579,7 @@ struct K8sArgs {
     /// Escala o worker pela fila de jobs com o KEDA (PostgreSQL)
     #[arg(long)]
     keda: bool,
-    /// Gateway (`[namespace/]nome`) do Gateway API: um HTTPRoute para o --host no lugar do Ingress
+    /// Gateway (`[namespace/]nome[:listener]`) do Gateway API: um HTTPRoute para o --host no lugar do Ingress
     #[arg(long, requires = "host")]
     gateway: Option<String>,
     /// ClusterSecretStore do External Secrets Operator que cria os Secrets do app

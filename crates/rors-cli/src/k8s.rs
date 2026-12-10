@@ -1155,14 +1155,20 @@ fn external_secrets(p: &Project, store: &str) -> String {
     out
 }
 
-/// O Gateway de um `HTTPRoute`: o namespace (se outro) e o nome.
+/// O Gateway de um `HTTPRoute`: o namespace (se outro), o nome e o listener (se um só).
 #[derive(Debug, PartialEq, Eq)]
 struct GatewayRef {
     namespace: Option<String>,
     name: String,
+    /// O `sectionName` do `parentRef` (ADR 0323): só o listener com esse nome recebe a rota.
+    section: Option<String>,
 }
 
-/// `[namespace/]nome`, cada parte um rótulo DNS (RFC 1123, até 63).
+/// Mais longo nome de listener (`sectionName`) aceito, o de um subdomínio DNS.
+const MAX_SECTION_LEN: usize = 253;
+
+/// `[namespace/]nome[:listener]`, o namespace e o nome rótulos DNS (RFC 1123, até 63) e o listener
+/// rótulos separados por `.`, até [`MAX_SECTION_LEN`], como o `SectionName` do Gateway API.
 fn gateway_ref(text: &str) -> Result<GatewayRef> {
     let label = |part: &str| {
         !part.is_empty()
@@ -1171,24 +1177,39 @@ fn gateway_ref(text: &str) -> Result<GatewayRef> {
             && !part.starts_with('-')
             && !part.ends_with('-')
     };
-    let (namespace, name) = match text.split_once('/') {
-        Some((namespace, name)) => (Some(namespace), name),
-        None => (None, text),
+    let (gateway, section) = match text.split_once(':') {
+        Some((gateway, section)) => (gateway, Some(section)),
+        None => (text, None),
     };
-    if !label(name) || !namespace.is_none_or(label) {
-        bail!("Gateway inválido `{text}`: use `nome` ou `namespace/nome`, em minúsculas, como `infra/publico`");
+    let (namespace, name) = match gateway.split_once('/') {
+        Some((namespace, name)) => (Some(namespace), name),
+        None => (None, gateway),
+    };
+    let section_ok = |section: &str| section.len() <= MAX_SECTION_LEN && section.split('.').all(label);
+    if !label(name) || !namespace.is_none_or(label) || !section.is_none_or(section_ok) {
+        bail!(
+            "Gateway inválido `{text}`: use `nome`, `namespace/nome` ou `namespace/nome:listener`, em minúsculas, \
+             como `infra/publico` ou `infra/publico:https`"
+        );
     }
-    Ok(GatewayRef { namespace: namespace.map(str::to_owned), name: name.to_owned() })
+    Ok(GatewayRef {
+        namespace: namespace.map(str::to_owned),
+        name: name.to_owned(),
+        section: section.map(str::to_owned),
+    })
 }
 
 /// O `HTTPRoute` do Gateway API: o domínio no Gateway da plataforma, que cuida do TLS.
 fn http_route(p: &Project, host: &str, gateway: &GatewayRef) -> String {
     let namespace = gateway.namespace.as_deref().map(|ns| format!("      namespace: {ns}\n")).unwrap_or_default();
+    // Com `:listener` (ADR 0323), só esse listener do Gateway recebe a rota.
+    let section = gateway.section.as_deref().map(|s| format!("      sectionName: {s}\n")).unwrap_or_default();
+    let listener = gateway.section.as_deref().map(|s| format!("listener {s} do ")).unwrap_or_default();
     format!(
-        "# Liga {host} ao Gateway {gateway} (Gateway API, ADR 0228). O TLS e o redirecionamento do HTTP\n\
-         # ficam no listener do Gateway, que precisa aceitar rotas deste namespace (allowedRoutes).\n\
+        "# Liga {host} ao {listener}Gateway {gateway} (Gateway API, ADR 0228). O TLS e o redirecionamento do\n\
+         # HTTP ficam no listener do Gateway, que precisa aceitar rotas deste namespace (allowedRoutes).\n\
          apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: {app}\nspec:\n  parentRefs:\n    \
-         - name: {name}\n{namespace}  hostnames: [\"{host}\"]\n  rules:\n    - matches:\n        - path:\n            \
+         - name: {name}\n{namespace}{section}  hostnames: [\"{host}\"]\n  rules:\n    - matches:\n        - path:\n            \
          type: PathPrefix\n            value: /\n      backendRefs:\n        - name: {app}\n          port: 80\n",
         gateway =
             gateway.namespace.as_deref().map_or_else(|| gateway.name.clone(), |ns| format!("{ns}/{}", gateway.name)),
@@ -1547,11 +1568,54 @@ mod tests {
     }
 
     #[test]
+    fn a_gateway_listener_becomes_the_section_name_of_the_route() {
+        let dir = project_dir("rors::app()\n");
+        let opts = Options { host: Some("loja.exemplo.com.br"), gateway: Some("infra/publico:https"), ..NONE };
+        let all = files(dir.path(), &opts);
+        let route = file(&all, "httproute.yaml");
+        assert!(
+            route.contains("    - name: publico\n      namespace: infra\n      sectionName: https\n  hostnames:"),
+            "{route}"
+        );
+        assert!(
+            route.contains("# Liga loja.exemplo.com.br ao listener https do Gateway infra/publico (Gateway API"),
+            "{route}"
+        );
+        let opts = Options { gateway: Some("publico:web.https-2"), ..opts };
+        let all = files(dir.path(), &opts);
+        let route = file(&all, "httproute.yaml");
+        assert!(route.contains("    - name: publico\n      sectionName: web.https-2\n  hostnames:"), "{route}");
+        let longest = ["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61)].join(".");
+        assert_eq!(longest.len(), MAX_SECTION_LEN);
+        assert_eq!(gateway_ref(&format!("publico:{longest}")).unwrap().section, Some(longest));
+        let all = files(dir.path(), &Options { gateway: Some("infra/publico"), ..opts });
+        let route = file(&all, "httproute.yaml");
+        assert!(!route.contains("sectionName") && !route.contains("ao listener"), "sem listener: {route}");
+    }
+
+    #[test]
     fn a_gateway_needs_a_host_and_a_valid_reference() {
         let dir = project_dir("rors::app()\n");
         let alone = kustomize(dir.path(), &Options { gateway: Some("publico"), ..NONE }).unwrap_err().to_string();
         assert!(alone.contains("--host"), "{alone}");
-        for bad in ["", "/", "infra/", "/publico", "a/b/c", "Infra/publico", "infra/publico\nx: y", "-a/b"] {
+        let too_long = format!("infra/publico:{}", vec!["a".repeat(63); 4].join("."));
+        for bad in [
+            "",
+            "/",
+            "infra/",
+            "/publico",
+            "a/b/c",
+            "Infra/publico",
+            "infra/publico\nx: y",
+            "-a/b",
+            "infra/publico:",
+            "infra/publico:HTTPS",
+            "infra/publico:a:b",
+            "infra/publico:a..b",
+            "infra/publico:.a",
+            "infra/publico:a b",
+            &too_long,
+        ] {
             let opts = Options { host: Some("loja.exemplo.com.br"), gateway: Some(bad), ..NONE };
             assert!(kustomize(dir.path(), &opts).is_err(), "{bad:?}");
         }
@@ -1562,7 +1626,7 @@ mod tests {
         assert!(err.contains("Gateway inválido"), "{err}");
         assert_eq!(
             gateway_ref("infra/publico").unwrap(),
-            GatewayRef { namespace: Some("infra".into()), name: "publico".into() }
+            GatewayRef { namespace: Some("infra".into()), name: "publico".into(), section: None }
         );
     }
 
