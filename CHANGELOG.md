@@ -689,6 +689,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- `rors` no Windows: a thread principal de lá tem 1 MiB de pilha, e um `rors` compilado em modo de depuração estourava a pilha no `Cli::parse`, antes de qualquer saída (até o `rors --version`). A CLI agora roda numa thread com 8 MiB, a pilha da thread principal do Linux. Um teste reproduz o limite com `ulimit -s 1024`.
+- Os templates e skills que o `rors` embute com `include_str!` ficam em LF no checkout (`.gitattributes`): no Windows eles vinham em CRLF e os geradores, que procuram trechos com `\n`, falhavam num `rors` compilado ali.
 - E-mails de templates salvos com CRLF (o checkout do Git no Windows com `text=auto`): o corpo saía com `\r\n` entre as linhas e um `\r` sobrando no fim, porque o Askama tira só o `\n` final do arquivo. `Mail::with_template` agora entrega os corpos em LF; o transporte põe o CRLF do protocolo.
 - Alertas do CodeQL: o hash de referência de `Passwords::verify_unknown_user` vinha de uma senha fixa no código; agora vem de 32 bytes do CSPRNG, descartados depois do cálculo (`RORS-AUTH-008` se o gerador falhar na construção). Os testes deixam de usar senhas e nonces literais (são gerados na execução) e as mensagens de `assert` deixam de repetir valores sensíveis e dados lidos da rede.
 - Os geradores que criam páginas ou componentes (`rors generate auth`, `scaffold`…) atualizam o bloco gerado do `web/AGENTS.md`; antes, o `rors verify` de um projeto `fullstack` terminava com o aviso `RORS-AI-010` até um `rors ai sync` manual.

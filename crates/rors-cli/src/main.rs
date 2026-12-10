@@ -906,7 +906,26 @@ enum DbCmd {
     },
 }
 
+/// Pilha da thread que roda a CLI: a da thread principal do Linux.
+const STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    // A thread principal do Windows tem 1 MiB de pilha, e o `Cli::parse` de um build de
+    // depuração (dezenas de subcomandos) passa disso: o `rors` abortava antes de qualquer saída.
+    // A CLI roda numa thread com a pilha do Linux em todas as plataformas.
+    let cli = std::thread::Builder::new().name("rors".to_owned()).stack_size(STACK_BYTES).spawn(cli_main);
+    match cli.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        // O pânico já saiu no stderr pelo hook padrão.
+        Ok(Err(_)) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("✗ não foi possível criar a thread da CLI: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cli_main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
