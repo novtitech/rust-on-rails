@@ -73,7 +73,7 @@ gantt
 |------|--------|
 | Estabilidade | API pública congelada (SemVer), política de depreciação, **LTS de 24 meses**, `rors upgrade` com codemods |
 | Dados | MySQL, MariaDB e **SQL Server**, réplicas de leitura, multi-tenant (linha e schema), expand/contract assistido, `.with()` tipado, `lazy_batch` |
-| Web | Cable (WebSocket com presença e retomada), SSE tipado, REST completo (OpenAPI 3.1, idempotência, ETag), webhooks |
+| Web | Cable (WebSocket com presença e retomada), SSE tipado (o `LastEventId` e o `X-Accel-Buffering: no` existem: [ADR 0293](decisoes/0293-last-event-id-e-sse-sem-buffer.md)), REST completo (OpenAPI 3.1, idempotência, ETag), webhooks |
 | Frontend | SSR com streaming (V8 embutido ou sidecar), islands, orçamento de bundle, 103 Early Hints |
 | Mensageria e NoSQL | `rors-messaging` com **RabbitMQ, Kafka, NATS JetStream, Redis Streams e SQS/SNS**, inbox idempotente, DLQ, AsyncAPI. **`rors-kv` (Redis/Valkey)**. **`rors-es` com PostgreSQL** como event store |
 | Produto | Mailer, storage, cache, eventos de domínio + **outbox**, RBAC + ABAC em Rust, passkeys, MFA, OAuth2/OIDC cliente, auditoria |

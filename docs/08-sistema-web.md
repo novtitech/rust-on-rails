@@ -247,6 +247,12 @@ flowchart LR
 
 O SSE é preferível a WebSocket quando o fluxo é **só do servidor para o cliente**: notificações, progresso de jobs e **streaming de respostas de LLM**. Ele atravessa proxies HTTP sem configuração especial.
 
+> **Estado ([ADR 0293](decisoes/0293-last-event-id-e-sse-sem-buffer.md)):** o fluxo é o `Sse` do axum, em `rors::axum::response::sse`, que pede uma crate de `Stream` no app. O framework traz:
+> - o extrator `rors::LastEventId`, com o `Last-Event-ID` da reconexão em `as_str()` (`None` sem ele ou vazio); um valor com mais de 256 bytes ou fora do ASCII visível é `400` (`RORS-WEB-400`);
+> - o `X-Accel-Buffering: no` em toda resposta `text/event-stream`, sem trocar o valor que a action puser.
+>
+> O `SseEvent<T>` tipado, o `useEventSource`, o `ctx.events()` com retomada durável e o `#[bridge(live)]` do exemplo abaixo são planejados.
+
 ```rust
 #[action(GET "/imports/{id}/progress")]
 pub async fn import_progress(ctx: Ctx, Path(id): Path<ImportId>, last: LastEventId) -> Result<Sse<impl Stream<Item = SseEvent<ImportProgress>>>> {

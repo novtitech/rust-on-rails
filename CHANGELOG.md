@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O extrator `rors::LastEventId` lê o `Last-Event-ID` com que o navegador retoma um SSE (até 256 bytes ASCII visíveis; fora disso, `400`), e toda resposta `text/event-stream` sai com `X-Accel-Buffering: no` ([ADR 0293](docs/decisoes/0293-last-event-id-e-sse-sem-buffer.md)).
 - A ordem da janela aceita uma tupla de critérios: `order_by((a.desc(), b.asc()))` e `partition_by(..).order((..))` ([ADR 0292](docs/decisoes/0292-tupla-na-ordem-da-janela.md)).
 - O `order` depois do `select` também aceita uma tupla de colunas e agregações: `.order((count_star::<Post>().asc(), authors::name.asc()))`, com e sem join ([ADR 0291](docs/decisoes/0291-tupla-na-ordem-depois-do-select.md)).
 - `order` aceita uma tupla de dois a quatro critérios, na ordem dela: `.order((products::price.desc(), products::name.asc()))`, também no join com as duas tabelas misturadas ([ADR 0290](docs/decisoes/0290-ordem-por-tupla.md)).
