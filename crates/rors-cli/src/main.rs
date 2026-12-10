@@ -420,6 +420,9 @@ enum GenerateCmd {
         /// Caminho da rota (padrão: `/<fatia>/<pagina-em-kebab>`)
         #[arg(long)]
         path: Option<String>,
+        /// Prop adiada de exemplo, em snake_case: calculada só na recarga parcial do `<Deferred>`
+        #[arg(long, value_name = "PROP")]
+        defer: Option<String>,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1685,9 +1688,10 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
-        GenerateCmd::Page { page, path, dry_run, json } => {
+        GenerateCmd::Page { page, path, defer, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::PageOpts { page: &page, path: path.as_deref(), crate_name: &krate };
+            let opts =
+                data::PageOpts { page: &page, path: path.as_deref(), defer: defer.as_deref(), crate_name: &krate };
             let plan = data::page(&root, &opts)?;
             let next = "rors contracts (os tipos das props) e escreva a página";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::PAGE_WARNING]);

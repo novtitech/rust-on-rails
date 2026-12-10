@@ -286,4 +286,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0281](0281-exists-e-preload.md) | `exists` e `preload` nos Records | Proposta |
 | [0282](0282-join-por-has-many.md) | Join por `has_many` | Proposta |
 | [0283](0283-versao-e-commit-em-todo-evento.md) | Versão e commit em todo evento do formato `json` | Proposta |
+| [0284](0284-prop-adiada-no-generate-page.md) | Prop adiada no `rors generate page` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

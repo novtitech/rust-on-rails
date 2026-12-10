@@ -1,6 +1,8 @@
 //! `rors generate page <fatia>/<Pagina>` (ADR 0216): uma página React pelo Bridge, com a action
 //! `GET` e as props em `<fatia>/pages.rs`, o componente em `web/src/pages/<fatia>/<Pagina>.tsx`
-//! e um teste que visita a página como o Inertia.
+//! e um teste que visita a página como o Inertia. Com `--defer <prop>` (ADR 0284), a página
+//! traz uma prop adiada de exemplo: a action a calcula só na recarga parcial, o componente a
+//! mostra num `<Deferred>` e o teste confere as duas visitas.
 
 use std::path::Path;
 
@@ -33,6 +35,8 @@ pub struct PageOpts<'a> {
     pub page: &'a str,
     /// Caminho da rota; sem ele, `/<fatia>/<pagina-em-kebab>`.
     pub path: Option<&'a str>,
+    /// Prop adiada de exemplo (ADR 0284), em snake_case.
+    pub defer: Option<&'a str>,
     pub crate_name: &'a str,
 }
 
@@ -40,8 +44,8 @@ pub struct PageOpts<'a> {
 ///
 /// # Errors
 ///
-/// Projeto sem `web/`, fatia inexistente, nome ou caminho inválidos, rota, função, props,
-/// componente ou teste que já existem.
+/// Projeto sem `web/`, fatia inexistente, nome, caminho ou prop adiada inválidos, rota, função,
+/// props, componente ou teste que já existem.
 pub fn page(root: &Path, opts: &PageOpts<'_>) -> Result<Plan> {
     if !root.join(RORS_REACT).is_file() {
         bail!(
@@ -54,6 +58,9 @@ pub fn page(root: &Path, opts: &PageOpts<'_>) -> Result<Plan> {
     };
     validate_ident("nome de fatia", slice)?;
     check_camel("nome de página", name)?;
+    if let Some(prop) = opts.defer {
+        validate_ident("nome de prop adiada", prop)?;
+    }
     let dir = format!("src/features/{slice}");
     if !root.join(&dir).join("mod.rs").is_file() {
         bail!("a fatia `{slice}` não existe ({dir}/mod.rs); crie com `rors generate slice {slice}`");
@@ -82,10 +89,14 @@ pub fn page(root: &Path, opts: &PageOpts<'_>) -> Result<Plan> {
         Some(existing) => add_imports(&existing, &IMPORTS.map(str::to_owned)),
         None => HEADER.to_owned(),
     };
-    plan.put(root, &pages, format!("{}\n{}", code.trim_end(), action_code(slice, name, &path, &route)));
+    plan.put(root, &pages, format!("{}\n{}", code.trim_end(), action_code(slice, name, &path, &route, opts.defer)));
     declare_modules(&mut plan, root, slice, &["mod pages;"])?;
-    plan.create(root, &format!("web/src/pages/{slice}/{name}.tsx"), component(slice, name))?;
-    plan.create(root, &format!("tests/page_{slice}_{snake}.rs"), test_code(opts.crate_name, slice, name, &path))?;
+    plan.create(root, &format!("web/src/pages/{slice}/{name}.tsx"), component(slice, name, opts.defer))?;
+    plan.create(
+        root,
+        &format!("tests/page_{slice}_{snake}.rs"),
+        test_code(opts.crate_name, slice, name, &path, opts.defer),
+    )?;
     Ok(plan)
 }
 
@@ -102,8 +113,31 @@ fn check_path(path: &str) -> Result<&str> {
     Ok(path)
 }
 
-fn action_code(slice: &str, name: &str, path: &str, route: &str) -> String {
+fn action_code(slice: &str, name: &str, path: &str, route: &str, defer: Option<&str>) -> String {
     let snake = name.to_snake_case();
+    if let Some(prop) = defer {
+        return format!(
+            r#"
+/// Props da página `{slice}/{name}` (`web/src/pages/{slice}/{name}.tsx`).
+/// Envie só o que a página mostra: as props vão no HTML.
+#[derive(Debug, Serialize, Contract)]
+pub struct {name}Props {{
+    /// Prop adiada (ADR 0266): fica de fora da primeira visita, e o `<Deferred>` da página a
+    /// busca numa recarga parcial logo depois. Troque o tipo e o cálculo pelo dado lento.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub {prop}: Option<String>,
+}}
+
+/// Página `{slice}/{name}` pelo Bridge, com a prop adiada `{prop}`.
+#[action(GET "{path}", name = "{route}")]
+pub async fn {snake}_page(reload: PartialReload) -> Page {{
+    // Só a recarga parcial que pede a prop a calcula: a primeira visita não espera por ela.
+    let {prop} = reload.requested("{slice}/{name}", "{prop}").then(|| "pronto".to_owned());
+    Page::new("{slice}/{name}", {name}Props {{ {prop} }}).defer("{prop}")
+}}
+"#
+        );
+    }
     format!(
         r#"
 /// Props da página `{slice}/{name}` (`web/src/pages/{slice}/{name}.tsx`).
@@ -120,8 +154,27 @@ pub async fn {snake}_page() -> Page {{
     )
 }
 
-fn component(slice: &str, name: &str) -> String {
+fn component(slice: &str, name: &str, defer: Option<&str>) -> String {
     let title = name.to_title_case();
+    if let Some(prop) = defer {
+        return format!(
+            r#"import {{ Deferred }} from "@rors/react";
+import type {{ {name}Props }} from "@/generated/contracts";
+
+/** Página `{slice}/{name}` (gerada por `rors generate page`), com a prop adiada `{prop}`. */
+export default function {name}({{ {prop} }}: {name}Props) {{
+  return (
+    <main className="mx-auto max-w-4xl p-8">
+      <h1 className="text-2xl font-bold">{title}</h1>
+      <Deferred data="{prop}" fallback={{<p>Carregando…</p>}}>
+        <p>{{{prop}}}</p>
+      </Deferred>
+    </main>
+  );
+}}
+"#
+        );
+    }
     format!(
         r#"import type {{ {name}Props }} from "@/generated/contracts";
 
@@ -137,8 +190,43 @@ export default function {name}(_props: {name}Props) {{
     )
 }
 
-fn test_code(krate: &str, slice: &str, name: &str, path: &str) -> String {
+fn test_code(krate: &str, slice: &str, name: &str, path: &str, defer: Option<&str>) -> String {
     let snake = name.to_snake_case();
+    if let Some(prop) = defer {
+        return format!(
+            r#"//! Página `{slice}/{name}` (gerado por `rors generate page`).
+
+use rors::axum::body::Body;
+use rors::axum::http::{{Request, StatusCode}};
+use rors::testing::TestApp;
+
+#[tokio::test]
+async fn the_{snake}_page_defers_{prop}_to_a_partial_reload() {{
+    let app = TestApp::new({krate}::app());
+    // Primeira visita: a prop fica de fora e é anunciada em `deferredProps`.
+    let req = Request::builder().uri("{path}").header("X-Inertia", "true").body(Body::empty()).expect("requisição");
+    let res = app.request(req).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let page: serde_json::Value = res.json();
+    assert_eq!(page["component"], "{slice}/{name}");
+    assert!(page["props"].get("{prop}").is_none(), "{{page}}");
+    assert_eq!(page["deferredProps"]["default"], serde_json::json!(["{prop}"]));
+
+    // A recarga parcial do `<Deferred>` traz a prop.
+    let req = Request::builder()
+        .uri("{path}")
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Partial-Component", "{slice}/{name}")
+        .header("X-Inertia-Partial-Data", "{prop}")
+        .body(Body::empty())
+        .expect("requisição");
+    let page: serde_json::Value = app.request(req).await.json();
+    assert_eq!(page["props"]["{prop}"], "pronto");
+    assert!(page.get("deferredProps").is_none(), "{{page}}");
+}}
+"#
+        );
+    }
     format!(
         r#"//! Página `{slice}/{name}` (gerado por `rors generate page`).
 
@@ -176,7 +264,7 @@ mod tests {
     }
 
     fn opts(page: &str) -> PageOpts<'_> {
-        PageOpts { page, path: None, crate_name: "loja" }
+        PageOpts { page, path: None, defer: None, crate_name: "loja" }
     }
 
     #[test]
@@ -213,7 +301,9 @@ mod tests {
     fn invalid_input_is_refused() {
         let dir = project();
         let refused = |page_arg: &str, path: Option<&str>| {
-            page(dir.path(), &PageOpts { page: page_arg, path, crate_name: "loja" }).unwrap_err().to_string()
+            page(dir.path(), &PageOpts { page: page_arg, path, defer: None, crate_name: "loja" })
+                .unwrap_err()
+                .to_string()
         };
         assert!(refused("Checkout", None).contains("<fatia>/<Pagina>"));
         assert!(refused("billing/Checkout", None).contains("rors generate slice billing"));
@@ -223,7 +313,34 @@ mod tests {
         }
         assert!(refused("orders/Cart", Some(&format!("/{}", "a".repeat(MAX_PATH)))).contains("caminho inválido"));
 
+        for prop in ["Resumo", "1resumo", "type"] {
+            let with = PageOpts { defer: Some(prop), ..opts("orders/Cart") };
+            let err = page(dir.path(), &with).unwrap_err().to_string();
+            assert!(err.contains("nome de prop adiada"), "{prop}: {err}");
+        }
+
         std::fs::remove_file(dir.path().join(RORS_REACT)).unwrap();
         assert!(refused("orders/Cart", None).contains("fullstack"));
+    }
+
+    #[test]
+    fn a_deferred_prop_is_left_for_the_partial_reload_and_shown_in_deferred() {
+        let dir = project();
+        let plan = page(dir.path(), &PageOpts { defer: Some("resumo"), ..opts("orders/Report") }).unwrap();
+        let pages = plan.content("src/features/orders/pages.rs").unwrap();
+        assert!(
+            pages.contains("#[serde(skip_serializing_if = \"Option::is_none\")]\n    pub resumo: Option<String>,"),
+            "{pages}"
+        );
+        assert!(pages.contains("pub async fn report_page(reload: PartialReload) -> Page {"), "{pages}");
+        assert!(pages.contains("reload.requested(\"orders/Report\", \"resumo\")"), "{pages}");
+        assert!(pages.contains(".defer(\"resumo\")"), "{pages}");
+        let tsx = plan.content("web/src/pages/orders/Report.tsx").unwrap();
+        assert!(tsx.contains("import { Deferred } from \"@rors/react\";"), "{tsx}");
+        assert!(tsx.contains("<Deferred data=\"resumo\" fallback={<p>Carregando…</p>}>"), "{tsx}");
+        assert!(tsx.contains("export default function Report({ resumo }: ReportProps)"), "{tsx}");
+        let test = plan.content("tests/page_orders_report.rs").unwrap();
+        assert!(test.contains(".header(\"X-Inertia-Partial-Data\", \"resumo\")"), "{test}");
+        assert!(test.contains("page[\"deferredProps\"][\"default\"]"), "{test}");
     }
 }

@@ -259,6 +259,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                     "queue": { "type": "string", "description": "Só em `job`: a fila (padrão `default`)" },
                     "cron": { "type": "string", "description": "Só em `job`: expressão cron em UTC, como `30 3 * * *`; o job vira agendado" },
                     "path": { "type": "string", "maxLength": 200, "description": "Só em `page`: caminho da rota, como `/carrinho` (padrão `/<fatia>/<pagina-em-kebab>`)" },
+                    "defer": { "type": "string", "maxLength": 64, "description": "Só em `page`: prop adiada de exemplo, em snake_case, calculada só na recarga parcial do `<Deferred>`" },
                     "owner": { "type": "boolean", "default": false, "description": "Só em `scaffold`: cada registro é do usuário logado (`user:references`, dono vindo da sessão, policy pelo dono; exige `auth`)" },
                     "apply": { "type": "boolean", "default": false }
                 },
@@ -1140,6 +1141,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             let opts = data::PageOpts {
                 page: args.required_str("name")?,
                 path: args.optional_str("path")?,
+                defer: args.optional_str("defer")?,
                 crate_name: &krate,
             };
             warnings.push(data::PAGE_WARNING.to_owned());
@@ -1803,6 +1805,11 @@ mod tests {
         assert!(changes.iter().any(|c| c["path"] == "web/src/pages/orders/Checkout.tsx"), "{sim}");
         assert!(sim["warnings"].to_string().contains("pública"), "{sim}");
         assert!(!dir.path().join("src/features/orders/pages.rs").exists(), "nada gravado");
+        let deferred = json!({ "kind": "page", "name": "orders/Report", "defer": "resumo" });
+        let sim = call(&read, "generate", &deferred).unwrap();
+        assert!(sim.to_string().contains(".defer(\\\"resumo\\\")"), "a prop adiada chega ao gerador: {sim}");
+        let bad = json!({ "kind": "page", "name": "orders/Report", "defer": "Resumo" });
+        assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008", "prop inválida é erro de argumento");
         let bad = json!({ "kind": "page", "name": "Checkout", "slice": "orders" });
         assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008");
     }
