@@ -96,7 +96,8 @@ fn relative(root: &Path, path: &Path) -> String {
     rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
-/// Confere os `.rs` de `src/` contra o orçamento de linhas.
+/// Confere os `.rs` de `src/`, o da raiz e o de cada crate do workspace (ADR 0259), contra o
+/// orçamento de linhas.
 pub(crate) fn check(root: &Path) -> Report {
     let mut report = Report::default();
     // `rors.toml` inválido ou ausente: valem os padrões (a etapa `config` aponta o erro).
@@ -108,8 +109,16 @@ pub(crate) fn check(root: &Path) -> Report {
         return report;
     }
     let mut files = Vec::new();
-    if let Err(why) = collect_rs(&root.join("src"), 0, &mut files) {
-        report.warnings.push(why);
+    for package in std::iter::once(root.to_path_buf()).chain(crate::workspace::members(root)) {
+        let src = package.join("src");
+        // Um `src/` que é link simbólico não é seguido, como as pastas de dentro.
+        if !std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        if let Err(why) = collect_rs(&src, 0, &mut files) {
+            report.warnings.push(why);
+            break;
+        }
     }
     for path in files {
         if let Some(limit) = report.limit {
@@ -341,6 +350,19 @@ mod tests {
         std::fs::write(root.join("src/lib.rs"), "fn quebrado( {\n").unwrap();
         std::fs::write(root.join("rors.toml"), "").unwrap();
         assert!(check(root).long_fns.is_empty(), "arquivo que não compila é pulado");
+    }
+
+    #[test]
+    fn the_crates_of_a_workspace_are_measured_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\".\", \"crates/*\"]\n").unwrap();
+        std::fs::create_dir_all(root.join("crates/core/src")).unwrap();
+        std::fs::write(root.join("crates/core/Cargo.toml"), "[package]\nname = \"core\"\n").unwrap();
+        write(&root.join("crates/core/src"), "grande.rs", 500);
+        let report = check(root);
+        let paths: Vec<&str> = report.oversized.iter().map(|o| o.path.as_str()).collect();
+        assert_eq!(paths, ["crates/core/src/grande.rs"]);
     }
 
     #[cfg(unix)]
