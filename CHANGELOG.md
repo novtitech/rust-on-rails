@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Nos contratos, o `///` de uma variante de enum vira JSDoc acima da linha dela na união e `description` no ramo do `oneOf`; o de um campo de variante, JSDoc inline e `description` da propriedade ([ADR 0294](docs/decisoes/0294-jsdoc-das-variantes-nos-contratos.md)).
 - O extrator `rors::LastEventId` lê o `Last-Event-ID` com que o navegador retoma um SSE (até 256 bytes ASCII visíveis; fora disso, `400`), e toda resposta `text/event-stream` sai com `X-Accel-Buffering: no` ([ADR 0293](docs/decisoes/0293-last-event-id-e-sse-sem-buffer.md)).
 - A ordem da janela aceita uma tupla de critérios: `order_by((a.desc(), b.asc()))` e `partition_by(..).order((..))` ([ADR 0292](docs/decisoes/0292-tupla-na-ordem-da-janela.md)).
 - O `order` depois do `select` também aceita uma tupla de colunas e agregações: `.order((count_star::<Post>().asc(), authors::name.asc()))`, com e sem join ([ADR 0291](docs/decisoes/0291-tupla-na-ordem-depois-do-select.md)).
