@@ -277,4 +277,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0272](0272-genericos-nos-contratos.md) | Tipos genéricos nos contratos TypeScript | Proposta |
 | [0273](0273-gravacao-aninhada-em-niveis.md) | Gravação aninhada em mais de um nível | Proposta |
 | [0274](0274-agregacoes-no-join.md) | Agregações sobre o join tipado | Proposta |
+| [0275](0275-paginate-no-join.md) | `paginate` no join tipado | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

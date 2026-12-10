@@ -318,6 +318,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0272-genericos-nos-contratos",
     "decisoes/0273-gravacao-aninhada-em-niveis",
     "decisoes/0274-agregacoes-no-join",
+    "decisoes/0275-paginate-no-join",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

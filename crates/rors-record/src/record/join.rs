@@ -15,7 +15,7 @@ use crate::record::assoc::{BelongsTo, References};
 use crate::record::exec::{Conn, Executor};
 use crate::record::query::{Expr, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, limit_sql, order_term};
 use crate::record::value::{FieldType, Row};
-use crate::record::{Record, sql};
+use crate::record::{MAX_PAGE_SIZE, Paginated, Record, sql};
 
 /// Apelido da subconsulta da tabela da consulta.
 const BASE: &str = "p";
@@ -283,7 +283,34 @@ impl<R: Record, T: Record> Joined<R, T> {
     ///
     /// `RORS-DB-015` se houver parâmetros demais; `RORS-DB-003` em falha do banco.
     pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<(R, T)>, DbError> {
-        let rows = self.fetch(exec.conn(), &pair_list::<R, T>(), self.limit, self.offset).await?;
+        self.pairs(exec.conn(), self.limit, self.offset).await
+    }
+
+    /// Uma página (a partir de 1) dos pares e o total de pares que passam nos filtros (ADR 0275),
+    /// no mesmo formato do [`QueryOf::paginate`]. O tamanho fica entre 1 e [`MAX_PAGE_SIZE`]; o
+    /// `limit` e o `offset` do join (também os pedidos antes dele) são ignorados, e a ordem
+    /// termina no `id` da tabela da consulta, então as páginas não se sobrepõem.
+    ///
+    /// São duas consultas no mesmo executor: numa transação, total e página são consistentes.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<(R, T)>, DbError> {
+        let (page, per_page, offset) = page_window(page, per_page);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.count_pairs(conn.reborrow()).await?).unwrap_or(0);
+        let items = self.pairs(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+
+    async fn pairs(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<(R, T)>, DbError> {
+        let rows = self.fetch(conn, &pair_list::<R, T>(), limit, offset).await?;
         rows.into_iter()
             .map(|mut row| {
                 let record = R::__decode(&row)?;
@@ -309,7 +336,10 @@ impl<R: Record, T: Record> Joined<R, T> {
     ///
     /// Os mesmos de [`Joined::all`].
     pub async fn count<'e>(self, exec: impl Executor<'e>) -> Result<i64, DbError> {
-        let conn = exec.conn();
+        self.count_pairs(exec.conn()).await
+    }
+
+    async fn count_pairs(&self, conn: Conn<'_>) -> Result<i64, DbError> {
         let out = self.sql(conn.dialect(), "COUNT(*) AS \"count\"", false, None, None);
         let context = || format!("contagem em `{}` com `{}`", R::TABLE, T::TABLE);
         let row = self
@@ -499,7 +529,7 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
     /// Os mesmos de [`Joined::all`].
     pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<P::Output>, DbError> {
         let (limit, offset) = (self.query.limit, self.query.offset);
-        self.run(exec, limit, offset).await
+        self.run(exec.conn(), limit, offset).await
     }
 
     /// A primeira linha, ou `None`. Respeita o `offset`; o `limit` é sempre 1.
@@ -509,15 +539,29 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
     /// Os mesmos de [`Joined::all`].
     pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<P::Output>, DbError> {
         let offset = self.query.offset;
-        Ok(self.run(exec, Some(1), offset).await?.into_iter().next())
+        Ok(self.run(exec.conn(), Some(1), offset).await?.into_iter().next())
     }
 
-    async fn run<'e>(
-        &self,
+    /// Uma página (a partir de 1) da projeção e o total de pares que passam nos filtros, como
+    /// [`Joined::paginate`] (ADR 0275).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
         exec: impl Executor<'e>,
-        limit: Option<u32>,
-        offset: Option<u64>,
-    ) -> Result<Vec<P::Output>, DbError> {
+    ) -> Result<Paginated<P::Output>, DbError> {
+        let (page, per_page, offset) = page_window(page, per_page);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.query.count_pairs(conn.reborrow()).await?).unwrap_or(0);
+        let items = self.run(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+
+    async fn run(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<P::Output>, DbError> {
         let sources = self.projection.__sources();
         let list: Vec<String> = sources
             .iter()
@@ -525,7 +569,15 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
             .map(|(i, (table, column, _))| format!("\"{table}\".{} AS \"p{i}\"", sql::quote(column)))
             .collect();
         let tables: Vec<&'static str> = sources.iter().map(|(_, _, table)| *table).collect();
-        let rows = self.query.fetch(exec.conn(), &list.join(", "), limit, offset).await?;
+        let rows = self.query.fetch(conn, &list.join(", "), limit, offset).await?;
         rows.iter().map(|row| P::__decode(row, &tables)).collect()
     }
+}
+
+/// A página (a partir de 1), o tamanho (entre 1 e [`MAX_PAGE_SIZE`]) e o deslocamento dela, como
+/// no [`QueryOf::paginate`].
+fn page_window(page: u32, per_page: u32) -> (u32, u32, u64) {
+    let page = page.max(1);
+    let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
+    (page, per_page, u64::from(page - 1) * u64::from(per_page))
 }

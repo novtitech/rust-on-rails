@@ -1035,6 +1035,49 @@ async fn join_aggregates_columns_of_either_table_over_the_matching_pairs() {
 }
 
 #[tokio::test]
+async fn join_paginates_pairs_and_projections_with_the_total() {
+    both("join_paginate", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia, caio) = (&people[0], &people[1], &people[2]);
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL"), (caio, "Zig")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let by_title = || Post::query().join(posts::author).order(posts::title.asc());
+        let titles = |page: &rors::record::Paginated<(Post, Author)>| {
+            page.items.iter().map(|(p, _)| p.title.clone()).collect::<Vec<_>>()
+        };
+
+        let first = by_title().paginate(1, 3, &db).await.unwrap();
+        assert_eq!(titles(&first), ["Axum", "Rust", "SQL"]);
+        assert_eq!((first.page, first.per_page, first.total, first.total_pages), (1, 3, 4, 2));
+        assert_eq!(first.items[0].1, *bia, "cada post com o próprio autor");
+        let second = by_title().paginate(2, 3, &db).await.unwrap();
+        assert_eq!(titles(&second), ["Zig"]);
+        assert!(by_title().paginate(3, 3, &db).await.unwrap().items.is_empty());
+
+        // Página 0 vira 1, tamanho 0 vira 1; o limite e o deslocamento pedidos antes não contam.
+        let clamped =
+            Post::query().order(posts::title.asc()).limit(1).offset(2).join(posts::author).paginate(0, 0, &db);
+        let clamped = clamped.await.unwrap();
+        assert_eq!(
+            (titles(&clamped), clamped.page, clamped.per_page, clamped.total),
+            (vec!["Axum".to_owned()], 1, 1, 4)
+        );
+
+        // Projeção com filtro na tabela ligada: o total conta só os pares filtrados.
+        let names = by_title()
+            .filter(authors::name.contains("Souza"))
+            .select((posts::title, authors::name))
+            .paginate(2, 2, &db)
+            .await
+            .unwrap();
+        assert_eq!(names.items, [("Zig".to_owned(), "Caio Souza".to_owned())]);
+        assert_eq!((names.total, names.total_pages), (3, 2));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
     use rors::record::{OnBase, OnJoined};
     both("join_self", |db| async move {
