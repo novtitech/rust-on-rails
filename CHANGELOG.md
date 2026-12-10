@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `/metrics`: `process_start_time_seconds`, o início do processo, marcado no boot; `rors g monitoring --grafana` anota os reinícios do app em todos os dashboards e mostra a espera por conexão (p95 e p99) no dashboard Banco ([ADR 0245](docs/decisoes/0245-reinicios-anotados-nos-dashboards.md)).
 - HTTPS embutido: em Unix, o `SIGHUP` relê o certificado e a chave de `[server.tls]` sem reiniciar; as conexões novas recebem o par novo, e uma recarga recusada (`RORS-TLS-004` no log) mantém o certificado em uso ([ADR 0244](docs/decisoes/0244-recarga-do-certificado-no-https-embutido.md)).
 - MCP: ferramenta `security_scan` (perfil `read`), o `rors security scan` com `offline` e `no_authz`, com o relatório por etapa do `--json` e registro na auditoria antes de rodar ([ADR 0242](docs/decisoes/0242-security-scan-no-mcp.md)).
 - `rors security scan`: com `web/` gerenciado pelo pnpm (só o `pnpm-lock.yaml`), a etapa `pnpm-audit` roda `pnpm audit --audit-level high` no lugar do `npm audit`, com as mesmas regras de ausência, achados e `--offline` ([ADR 0241](docs/decisoes/0241-pnpm-audit-no-security-scan.md)).

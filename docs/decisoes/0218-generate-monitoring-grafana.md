@@ -30,7 +30,7 @@ O `rors g monitoring --prometheus` (ADR 0217) gera as regras e os alertas, mas c
 6. **Fora deste incremento:**
    - os dashboards de SLOs e error budget (dependem de `config/slo.toml`, §10.8);
    - os de tempo real, segurança e IA (dependem de métricas que o `/metrics` ainda não publica);
-   - deploys anotados, o `ConfigMap` para o sidecar do Grafana no Kubernetes e o `rors observability up`.
+   - deploys anotados (os reinícios chegaram no [ADR 0245](0245-reinicios-anotados-nos-dashboards.md)), o `ConfigMap` para o sidecar do Grafana no Kubernetes e o `rors observability up`.
 
 ## Alternativas consideradas
 
