@@ -63,8 +63,8 @@ pub use nested::WritesNested;
 #[doc(hidden)]
 pub use nested::{NestedParts, WriteNested, nested_rows};
 pub use query::{
-    Assign, Batches, CursorKey, CursorPage, Expr, Numeric, Operand, Order, Ordered, Paginated, QueryOf, Sort,
-    TypedColumn,
+    Assign, Batches, CursorKey, CursorPage, Expr, Numeric, Operand, Order, Ordered, Paginated, QueryOf, QueryOrder,
+    Sort, TypedColumn,
 };
 #[doc(hidden)]
 pub use raw::{BindTo, bind, param, types};

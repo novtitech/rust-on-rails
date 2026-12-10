@@ -290,7 +290,8 @@ impl<R: Record, T: Record> JoinFilter<R, T, OnJoined> for Expr<T> {
     }
 }
 
-/// Critério aceito pelo [`Joined::order`]: um `Order` sobre qualquer uma das duas tabelas.
+/// Critério aceito pelo [`Joined::order`]: um `Order` sobre qualquer uma das duas tabelas, ou
+/// uma tupla de até quatro, com as tabelas misturadas, na ordem da tupla (ADR 0290).
 pub trait JoinOrder<R, T, M>: sealed::Sealed {
     #[doc(hidden)]
     fn __apply(&self, query: &mut Joined<R, T>);
@@ -309,6 +310,22 @@ impl<R, T> JoinOrder<R, T, OnJoined> for Order<T> {
         query.order.push(((JOINED, column), direction));
     }
 }
+
+macro_rules! join_order_tuple {
+    ($(($name:ident, $marker:ident, $index:tt)),+) => {
+        impl<$($name),+> sealed::Sealed for ($($name,)+) {}
+
+        impl<R, T, $($marker,)+ $($name: JoinOrder<R, T, $marker>),+> JoinOrder<R, T, ($($marker,)+)> for ($($name,)+) {
+            fn __apply(&self, query: &mut Joined<R, T>) {
+                $(self.$index.__apply(query);)+
+            }
+        }
+    };
+}
+
+join_order_tuple!((A, MA, 0), (B, MB, 1));
+join_order_tuple!((A, MA, 0), (B, MB, 1), (C, MC, 2));
+join_order_tuple!((A, MA, 0), (B, MB, 1), (C, MC, 2), (D, MD, 3));
 
 /// Coluna aceita na projeção do [`Joined::select`]: uma coluna tipada de qualquer uma das duas
 /// tabelas.

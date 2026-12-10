@@ -1420,6 +1420,39 @@ async fn join_by_has_many_pairs_each_record_with_each_associated_row() {
 }
 
 #[tokio::test]
+async fn order_takes_a_tuple_of_criteria_in_its_order() {
+    both("order_tuple", |db| async move {
+        let people = people(&db).await;
+        // `active` decrescente, depois `score` crescente: (Caio 5.0, Ana 7.5) e (100% 1.0, Bia 9.0).
+        let ordered = Author::query().order((authors::active.desc(), authors::score.asc())).all(&db).await.unwrap();
+        assert_eq!(names(&ordered), ["Caio Souza", "Ana Souza", "100%_real", "Bia Lima"]);
+        // Um critério solto antes da tupla vem primeiro, como numa chamada a mais.
+        let more = Author::query()
+            .order(authors::active.asc())
+            .order((authors::name.desc(), authors::score.asc()))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(names(&more), ["Bia Lima", "100%_real", "Caio Souza", "Ana Souza"]);
+
+        // No join, a tupla mistura as tabelas, na ordem dela.
+        for (author, title) in [(&people[0], "B"), (&people[2], "A"), (&people[0], "A")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let rows = Post::query()
+            .join(posts::author)
+            .order((posts::title.asc(), authors::name.desc()))
+            .select((posts::title, authors::name))
+            .all(&db)
+            .await
+            .unwrap();
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(t, n)| (t.as_str(), n.as_str())).collect();
+        assert_eq!(rows, [("A", "Caio Souza"), ("A", "Ana Souza"), ("B", "Ana Souza")]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_by_has_one_pairs_each_record_with_its_chosen_row() {
     both("join_has_one", |db| async move {
         let people = people(&db).await;

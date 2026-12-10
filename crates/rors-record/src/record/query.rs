@@ -572,6 +572,43 @@ impl<R> Order<R> {
     }
 }
 
+mod order_sealed {
+    pub trait Sealed {}
+}
+
+impl<R> order_sealed::Sealed for Order<R> {}
+
+/// Critério aceito pelo [`QueryOf::order`]: um `Order` ou uma tupla de até quatro, na ordem
+/// da tupla (ADR 0290): `.order((products::price.desc(), products::name.asc()))`.
+pub trait QueryOrder<R>: order_sealed::Sealed {
+    #[doc(hidden)]
+    fn __push(self, query: &mut QueryOf<R>);
+}
+
+impl<R> QueryOrder<R> for Order<R> {
+    fn __push(self, query: &mut QueryOf<R>) {
+        query.order.push((self.column, self.direction));
+    }
+}
+
+macro_rules! query_order_tuple {
+    ($($name:ident),+) => {
+        impl<$($name),+> order_sealed::Sealed for ($($name,)+) {}
+
+        impl<R, $($name: QueryOrder<R>),+> QueryOrder<R> for ($($name,)+) {
+            #[expect(non_snake_case, reason = "os nomes dos tipos da tupla servem de variáveis na macro")]
+            fn __push(self, query: &mut QueryOf<R>) {
+                let ($($name,)+) = self;
+                $($name.__push(query);)+
+            }
+        }
+    };
+}
+
+query_order_tuple!(A, B);
+query_order_tuple!(A, B, C);
+query_order_tuple!(A, B, C, D);
+
 // -------------------------------------------------------------------------------------------
 // SQL
 // -------------------------------------------------------------------------------------------
@@ -903,10 +940,11 @@ impl<R: Record> QueryOf<R> {
         self
     }
 
-    /// Acrescenta um critério de ordenação; o `id` desempata no fim.
+    /// Acrescenta um critério de ordenação, ou vários numa tupla, na ordem dela (ADR 0290):
+    /// `.order((products::price.desc(), products::name.asc()))`. O `id` desempata no fim.
     #[must_use]
-    pub fn order(mut self, order: Order<R>) -> Self {
-        self.order.push((order.column, order.direction));
+    pub fn order(mut self, order: impl QueryOrder<R>) -> Self {
+        order.__push(&mut self);
         self
     }
 
