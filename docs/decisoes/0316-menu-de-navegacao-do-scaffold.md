@@ -30,7 +30,7 @@ O `rors g scaffold` gera as quatro páginas de um recurso, mas nada levava até 
 4. **Os dois `AppLayout`, o do `rors new` e o do `rors g auth`, mostram o menu** num `<nav>`, só com algum link. A lista vazia começa sem o import das rotas, por causa do `noUnusedLocals` do `tsconfig.json`.
 5. **Fora deste incremento:**
    - as permissões no cliente (`can(...)`), para esconder um link que a policy recusaria;
-   - o link no menu pelo `rors g page` e pelo `rors g resource`, que não geram uma lista navegável.
+   - o link no menu pelo `rors g page` (chegou no [ADR 0317](0317-pagina-no-menu.md), com `--nav`) e pelo `rors g resource`, que não gera página.
 
 ## Alternativas consideradas
 
