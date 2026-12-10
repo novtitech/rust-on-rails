@@ -472,7 +472,7 @@ pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/tsconfig.json", include_str!("templates/web/tsconfig.json")),
     ("web/vite.config.ts", include_str!("templates/web/vite.config.ts")),
     ("web/src/main.tsx", include_str!("templates/web/src/main.tsx")),
-    ("web/src/layouts/AppLayout.tsx", include_str!("templates/web/src/layouts/AppLayout.tsx")),
+    ("web/src/layouts/AppLayout.tsx", APP_LAYOUT_TSX),
     ("web/src/rors/index.ts", include_str!("templates/web/src/rors/index.ts")),
     ("web/src/rors/app.tsx", include_str!("templates/web/src/rors/app.tsx")),
     ("web/src/rors/form.ts", include_str!("templates/web/src/rors/form.ts")),
@@ -513,6 +513,10 @@ pub const SHARED_MOD_RS: &str = r#"//! Código transversal, sem regra de negóci
 
 pub mod layouts;
 "#;
+
+/// O `web/src/layouts/AppLayout.tsx` do `rors new`, que o `rors g auth` troca enquanto intacto
+/// (ADR 0269).
+pub const APP_LAYOUT_TSX: &str = include_str!("templates/web/src/layouts/AppLayout.tsx");
 
 pub const SHARED_LAYOUTS_RS: &str = r#"//! Dados comuns de layout: as props compartilhadas de toda página (ADR 0260).
 

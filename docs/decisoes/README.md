@@ -271,4 +271,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0266](0266-props-adiadas.md) | Props adiadas (`Page::defer` e `<Deferred>`) | Proposta |
 | [0267](0267-contexto-de-agentes-do-bridge.md) | Contexto dos agentes para props compartilhadas, flash e props adiadas | Proposta |
 | [0268](0268-flash-nas-actions-de-conta.md) | Flash nas actions de conta do `rors g auth` | Proposta |
+| [0269](0269-usuario-e-sair-no-layout.md) | Usuário logado e "Sair" no layout do `rors g auth` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

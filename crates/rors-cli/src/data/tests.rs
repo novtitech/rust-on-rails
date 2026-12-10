@@ -2086,6 +2086,48 @@ fn auth_adds_the_signed_in_user_to_the_shared_props_of_an_untouched_layout() {
 }
 
 #[test]
+fn auth_shows_the_signed_in_user_and_sign_out_in_an_untouched_app_layout() {
+    const LAYOUT: &str = "web/src/layouts/AppLayout.tsx";
+    let tmp = fullstack();
+    let root = tmp.path();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    let layout = read(root, LAYOUT);
+    for expected in [
+        "const { flash, user } = useShared<Partial<SharedProps>>();",
+        "<span>{user.email}</span>",
+        "<Link href={routes.accounts.change_password_page()}>Trocar a senha</Link>",
+        "<Link href={routes.accounts.sign_in_page()}>Entrar</Link>",
+        "const form = useForm(routes.accounts.sign_out(), {});",
+        "onClick={() => void form.submit({ visit: routes.accounts.sign_in_page() })}",
+        "{flash.notice}",
+    ] {
+        assert!(layout.contains(expected), "falta {expected:?} em\n{layout}");
+    }
+    assert!(!generated.warnings.iter().any(|w| w.contains("AppLayout")), "{:?}", generated.warnings);
+
+    // Editado pelo projeto: fica como está, com um aviso que diz o que ler.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let edited = format!("{}\n// regra do projeto\n", read(root, LAYOUT));
+    std::fs::write(root.join(LAYOUT), &edited).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    assert_eq!(read(root, LAYOUT), edited);
+    let warning = generated.warnings.iter().find(|w| w.contains("AppLayout.tsx foi alterado"));
+    assert!(warning.is_some_and(|w| w.contains("routes.accounts.sign_out()")), "{:?}", generated.warnings);
+
+    // Com o `layouts.rs` editado, o `SharedProps` não ganha `user`, e o layout intacto não muda.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let original = read(root, LAYOUT);
+    let shared = format!("{}\n// regra do projeto\n", read(root, "src/shared/layouts.rs"));
+    std::fs::write(root.join("src/shared/layouts.rs"), shared).unwrap();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    assert_eq!(read(root, LAYOUT), original);
+}
+
+#[test]
 fn auth_flashes_after_sign_in_sign_out_and_password_changes_only_with_pages() {
     let tmp = fullstack();
     let root = tmp.path();

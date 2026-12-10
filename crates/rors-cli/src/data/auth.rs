@@ -66,6 +66,9 @@ const PASSWORD_RESET_FLASH: &[(&str, &str)] = &[
 /// O `src/shared/layouts.rs` do preset `fullstack` com o usuário logado (ADR 0264).
 const SHARED_LAYOUTS_RS: &str = include_str!("../templates/auth/shared_layouts.rs");
 const SHARED_LAYOUTS: &str = "src/shared/layouts.rs";
+/// O `AppLayout.tsx` com quem está logado e o "Sair" (ADR 0269).
+const APP_LAYOUT_TSX: &str = include_str!("../templates/auth/AppLayout.tsx");
+const APP_LAYOUT: &str = "web/src/layouts/AppLayout.tsx";
 const SIGN_IN_TSX: &str = include_str!("../templates/auth/SignIn.tsx");
 const SIGN_UP_TSX: &str = include_str!("../templates/auth/SignUp.tsx");
 const FORGOT_PASSWORD_TSX: &str = include_str!("../templates/auth/ForgotPassword.tsx");
@@ -256,11 +259,28 @@ fn plan_shared_user(plan: &mut Plan, root: &Path, warnings: &mut Vec<String>) ->
     match plan.current(root, SHARED_LAYOUTS)? {
         Some(text) if text == crate::templates::SHARED_LAYOUTS_RS => {
             plan.put(root, SHARED_LAYOUTS, SHARED_LAYOUTS_RS.to_owned());
+            plan_app_layout(plan, root, warnings)?;
         }
         Some(_) => warnings.push(format!(
             "{SHARED_LAYOUTS} foi alterado e ficou como está: para o layout ver o usuário logado, acrescente ao \
              `SharedProps` um campo lido com `MaybeCurrent<User>`, só com o que o usuário pode ver (o `id` e o \
              `email`, nunca o `User` inteiro)"
+        )),
+        None => {}
+    }
+    Ok(())
+}
+
+/// Troca o `AppLayout.tsx` pelo que mostra quem está logado e o "Sair" (ADR 0269), só se ainda é
+/// o do `rors new`; só é chamada quando o `SharedProps` ganhou o `user`, que o layout novo lê.
+fn plan_app_layout(plan: &mut Plan, root: &Path, warnings: &mut Vec<String>) -> Result<()> {
+    match plan.current(root, APP_LAYOUT)? {
+        Some(text) if text == crate::templates::APP_LAYOUT_TSX => {
+            plan.put(root, APP_LAYOUT, APP_LAYOUT_TSX.to_owned());
+        }
+        Some(_) => warnings.push(format!(
+            "{APP_LAYOUT} foi alterado e ficou como está: para mostrar quem está logado, leia `user` de \
+             `useShared<Partial<SharedProps>>()` e saia com `useForm(routes.accounts.sign_out(), {{}})`"
         )),
         None => {}
     }
