@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Um binário do `rors build` feito com mudanças não commitadas publica `dirty="true"` no `rors_build_info`, ao lado do `commit` ([ADR 0299](docs/decisoes/0299-build-com-mudancas-nas-metricas.md)).
 - Os testes de fumaça do `rors deploy onprem` aceitam o status exato e um texto esperado no corpo: `smoke = ["GET /products 200 Lista de produtos", "GET /login 302"]`; um `302` não passa por um `200` ([ADR 0298](docs/decisoes/0298-status-e-texto-nos-testes-de-fumaca.md)).
 - `#[derive(Contract)]` aceita lifetimes (`ProductCardRef<'a>` com `&'a str`), que somem no TypeScript e no JSON Schema, e `Cow<'_, T>` tem o tipo de `T` ([ADR 0297](docs/decisoes/0297-lifetimes-nos-contratos.md)).
 - `#[serde(flatten)]` num `Option<T>` nos contratos: no TypeScript, todos os campos de `T` ou nenhum (`Draft = { title: string } & (Audit | { [K in keyof Audit]?: never })`); no JSON Schema, um `anyOf` com o esquema de `T` ([ADR 0296](docs/decisoes/0296-flatten-num-option-nos-contratos.md)).

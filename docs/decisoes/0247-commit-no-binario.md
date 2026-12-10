@@ -24,7 +24,7 @@ O `rors build` já lê o commit do git e o grava no `build-manifest.json`. O bin
 3. **A anotação "Deploys" agrupa por `service_version` e `commit`.** Um commit novo marca um deploy mesmo sem mudar a versão. O texto da anotação traz os dois.
 4. **Fora deste incremento:**
    - o commit na imagem do `rors build --docker`: o `Dockerfile` gerado compila dentro do contêiner, sem a variável, e precisaria de um `ARG` (chegou no ADR 0248);
-   - a marca de mudanças não commitadas (`dirty`), que fica só no `build-manifest.json`;
+   - a marca de mudanças não commitadas (`dirty`), que fica só no `build-manifest.json` (chegou no ADR 0299);
    - o commit nos logs e nos traces (nos logs, no evento de início do servidor, chegou no ADR 0250).
 
 ## Alternativas consideradas
