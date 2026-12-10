@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- No formato `json` dos logs, toda linha leva `service_version` e `commit` na raiz, com os nomes e valores do `rors_build_info`; um valor ausente fica de fora ([ADR 0283](docs/decisoes/0283-versao-e-commit-em-todo-evento.md)).
 - Join por `has_many` no join tipado: `Author::query().join(authors::posts)` dá um par por post, com o `scope` da associação e o `id` da ligada desempatando ([ADR 0282](docs/decisoes/0282-join-por-has-many.md)).
 - `Record::exists(id, &db)`, sem ler as colunas e com o soft delete, e `record.preload(associações, &db)` e `rors::record::preload(records, ..)`, que carregam as associações de Records já lidos com o mesmo `With` do `with` ([ADR 0281](docs/decisoes/0281-exists-e-preload.md)).
 - `record.reload(&db)` nos Records, que relê a linha pela chave e troca o valor em memória; com soft delete, e com `RORS-DB-012` sem mudar o Record se a linha não existir mais ([ADR 0280](docs/decisoes/0280-reload.md)).

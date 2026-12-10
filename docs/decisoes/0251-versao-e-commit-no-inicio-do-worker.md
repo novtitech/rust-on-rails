@@ -19,7 +19,7 @@ O ADR 0250 pôs a versão do app e o commit do build no evento `servidor iniciad
 3. **O `rors-jobs` não muda:** a versão é do app, e o evento sai de quem a conhece. Os eventos `worker de jobs iniciado` e `agendador de jobs iniciado` seguem como estão, logo depois.
 4. **O papel `serve` e o papel `all`** já registram `servidor iniciado` e não ganham o evento novo.
 5. **Fora deste incremento:**
-   - a versão e o commit em todo evento;
+   - a versão e o commit em todo evento (chegou no ADR 0283, no formato `json`);
    - o commit nos atributos de recurso dos traces, que dependem do OpenTelemetry.
 
 ## Alternativas consideradas
