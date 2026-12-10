@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Record::exists(id, &db)`, sem ler as colunas e com o soft delete, e `record.preload(associações, &db)` e `rors::record::preload(records, ..)`, que carregam as associações de Records já lidos com o mesmo `With` do `with` ([ADR 0281](docs/decisoes/0281-exists-e-preload.md)).
 - `record.reload(&db)` nos Records, que relê a linha pela chave e troca o valor em memória; com soft delete, e com `RORS-DB-012` sem mudar o Record se a linha não existir mais ([ADR 0280](docs/decisoes/0280-reload.md)).
 - `and`, `or` e `not` entre condições de `having`, cada combinação entre parênteses, com o limite de profundidade dos filtros (`RORS-DB-017`), também no join ([ADR 0279](docs/decisoes/0279-or-e-not-no-having.md)).
 - Ordem por agregação nas projeções, com `agregação.asc()`/`.desc()` no `order` depois do `select`, no join e fora dele; o `order` ali também aceita colunas, na sequência das chamadas ([ADR 0278](docs/decisoes/0278-ordem-por-agregacao.md)).

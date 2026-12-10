@@ -40,7 +40,7 @@ Para ver o valor gravado, a action escrevia `let post = Post::find(post.id, &db)
 
 - **Positivas:** depois de um `update_all`, de um job ou de um `sql!`, a action relê o Record numa linha, sem repetir o tipo e o id.
 - **Negativas:** um Record de usuário com um método próprio chamado `reload` deixa de compilar (método duplicado). O nome estava reservado desde o ADR 0004, então a documentação já pedia para não usá-lo.
-- **Fora deste incremento:** `exists` e `preload` como métodos do Record.
+- **Fora deste incremento:** `exists` e `preload` como métodos do Record (chegaram no ADR 0281).
 
 ## Verificação
 

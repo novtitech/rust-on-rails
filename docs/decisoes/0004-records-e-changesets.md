@@ -55,7 +55,7 @@ O M2.1 entregou conexão, transações e migrations, mas uma action ainda precis
 
 10. **Evolução prevista** (para o M2.3 e o M2.4 chegarem sem mudanças incompatíveis):
     - **Paginação:** `Record::page` continua como atalho sem total, devolvendo `Vec<T>`. O `.paginate(página, tamanho)` do query builder (M2.3) devolve `Paginated<T>`, com total e próxima página. São dois níveis do documento 04 (nível 1 e nível 2), não duas formas do mesmo nível;
-    - **Nomes reservados:** além dos métodos gerados hoje, `query`, `find_by`, `reload` (gerado desde o ADR 0280), `exists` e `preload` ficam reservados no struct do Record. O doc do derive avisa; definir um deles numa aplicação pode deixar de compilar quando o marco chegar;
+    - **Nomes reservados:** além dos métodos gerados hoje, `query`, `find_by`, `reload` (gerado desde o ADR 0280), `exists` e `preload` (gerados desde o ADR 0281) ficam reservados no struct do Record. O doc do derive avisa; definir um deles numa aplicação pode deixar de compilar quando o marco chegar;
     - **Traits:** `Record` e `Changeset` são implementadas só pelo derive. Itens novos (colunas tipadas, tipo da chave) podem entrar em versões menores; `COLUMNS` e `TIMESTAMPS` ficam ocultos na documentação;
     - **Chave UUID:** entra como parâmetro com padrão, `Id<T, K = i64>`, sem mudar o código que usa `Id<T>`;
     - **Validação entre campos:** um gancho `#[changeset(validate = função)]` no struct pode vir como adição.
