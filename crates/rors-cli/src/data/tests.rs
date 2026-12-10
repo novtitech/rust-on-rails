@@ -2139,26 +2139,81 @@ fn auth_flashes_after_sign_in_sign_out_and_password_changes_only_with_pages() {
     let root = tmp.path();
     auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
     let actions = read(root, "src/features/accounts/actions.rs");
+    // As mensagens vêm do `.ftl` de cada idioma, pelo `t!` com o `Locale` da requisição (ADR 0310).
     for expected in [
-        "    session: Session,\n    flash: Flash,\n    Json(form): Json<Credentials>,\n) -> Result<StatusCode> {",
-        "    sign_in_as(&session, &user)?;\n    flash.notice(\"Você entrou.\")?;\n    Ok(StatusCode::NO_CONTENT)",
-        "pub async fn sign_out(session: Session, flash: Flash) -> Result<StatusCode> {\n    session.logout();",
-        "    flash.notice(\"Você saiu.\")?;\n    Ok(StatusCode::NO_CONTENT)\n}",
-        "    session: Session,\n    flash: Flash,\n    Json(form): Json<PasswordChange>,",
-        "    sign_in_as(&session, &user)?;\n    flash.notice(\"Senha trocada. As outras sessões foram encerradas.\")?;",
+        "    session: Session,\n    flash: Flash,\n    locale: Locale,\n    Json(form): Json<Credentials>,\n) -> Result<StatusCode> {",
+        "    sign_in_as(&session, &user)?;\n    flash.notice(t!(locale, \"accounts-signed-in\"))?;\n    Ok(StatusCode::NO_CONTENT)",
+        "pub async fn sign_out(session: Session, flash: Flash, locale: Locale) -> Result<StatusCode> {\n    session.logout();",
+        "    flash.notice(t!(locale, \"accounts-signed-out\"))?;\n    Ok(StatusCode::NO_CONTENT)\n}",
+        "    session: Session,\n    flash: Flash,\n    locale: Locale,\n    Json(form): Json<PasswordChange>,",
+        "    sign_in_as(&session, &user)?;\n    flash.notice(t!(locale, \"accounts-password-changed\"))?;",
     ] {
         assert!(actions.contains(expected), "falta {expected:?} em\n{actions}");
     }
     // O cadastro responde com o usuário em JSON e não grava flash.
     assert_eq!(actions.matches("flash.notice(").count(), 3, "{actions}");
+    assert!(!actions.contains("__"), "marcador sem troca:\n{actions}");
     let reset = read(root, "src/features/accounts/password_reset.rs");
-    assert!(reset.contains("    session: Session,\n    flash: Flash,\n    Json(form): Json<ResetForm>,"), "{reset}");
     assert!(
         reset.contains(
-            "    flash.notice(\"Senha redefinida. Entre com a senha nova.\")?;\n    Ok(StatusCode::NO_CONTENT)"
+            "    session: Session,\n    flash: Flash,\n    locale: Locale,\n    Json(form): Json<ResetForm>,"
         ),
         "{reset}"
     );
+    assert!(
+        reset.contains("    flash.notice(t!(locale, \"accounts-password-reset\"))?;\n    Ok(StatusCode::NO_CONTENT)"),
+        "{reset}"
+    );
+    let pt = read(root, "config/locales/pt-BR/accounts.ftl");
+    let en = read(root, "config/locales/en/accounts.ftl");
+    assert!(pt.contains("accounts-signed-in = Você entrou.\n"), "{pt}");
+    assert!(pt.contains("accounts-password-reset = Senha redefinida. Entre com a senha nova.\n"), "{pt}");
+    assert!(en.contains("accounts-signed-out = You are signed out.\n"), "{en}");
+    for key in ["accounts-signed-in", "accounts-signed-out", "accounts-password-changed", "accounts-password-reset"] {
+        assert!(pt.contains(&format!("{key} = ")) && en.contains(&format!("{key} = ")), "{key}");
+    }
+    // O teste gerado confere o flash no idioma da requisição.
+    let test = read(root, "tests/accounts.rs");
+    assert!(test.contains("async fn the_flash_follows_the_language_of_the_request()"), "{test}");
+    assert!(test.contains(r#"[("en", "You are signed out."), ("pt-BR", "Você saiu.")]"#), "{test}");
+
+    // Um idioma sem tradução recebe o inglês, com o aviso para traduzir: o `t!` exige a chave.
+    let tmp = fullstack();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("config/locales/es")).unwrap();
+    std::fs::write(root.join("config/locales/es/app.ftl"), "home-running = ok\n").unwrap();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let es = read(root, "config/locales/es/accounts.ftl");
+    assert!(
+        es.starts_with("# TODO: traduza para `es`") && es.contains("accounts-signed-in = You are signed in.\n"),
+        "{es}"
+    );
+
+    // Um `accounts.ftl` que já existe não é sobrescrito: nada é gerado.
+    let tmp = fullstack();
+    let root = tmp.path();
+    std::fs::write(root.join("config/locales/en/accounts.ftl"), "minha = mensagem\n").unwrap();
+    let err = auth(root, "loja", NOW).unwrap_err().to_string();
+    assert!(err.contains("config/locales/en/accounts.ftl já existe"), "{err}");
+    assert_eq!(read(root, "config/locales/en/accounts.ftl"), "minha = mensagem\n");
+
+    // Sem idiomas registrados no app, as mensagens ficam em português no código, com um aviso.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let lib = read(root, "src/lib.rs").replace("        .i18n(rors::locales!())\n", "");
+    std::fs::write(root.join("src/lib.rs"), lib).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    assert!(generated.warnings.iter().any(|w| w.contains("não registra idiomas")), "{:?}", generated.warnings);
+    generated.plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    assert!(actions.contains("    flash.notice(\"Você entrou.\")?;\n"), "{actions}");
+    assert!(
+        actions.contains("pub async fn sign_out(session: Session, flash: Flash) -> Result<StatusCode> {"),
+        "{actions}"
+    );
+    assert!(!actions.contains("Locale") && !actions.contains("t!("), "{actions}");
+    assert!(!root.join("config/locales/pt-BR/accounts.ftl").exists());
+    assert!(!read(root, "tests/accounts.rs").contains("the_flash_follows_the_language"), "sem idiomas, sem o teste");
 
     // Sem páginas (preset `api`): as actions ficam como no template, sem flash.
     let tmp = project(Database::Sqlite);
