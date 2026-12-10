@@ -290,4 +290,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0285](0285-servico-ambiente-e-papel-em-todo-evento.md) | Serviço, ambiente e papel em todo evento do formato `json` | Proposta |
 | [0286](0286-trace-e-request-id-na-raiz-do-log.md) | `trace_id` e `request_id` na raiz da linha `json` | Proposta |
 | [0287](0287-join-por-has-one.md) | Join por `has_one` | Proposta |
+| [0288](0288-join-por-many-to-many.md) | Join por `many_to_many` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

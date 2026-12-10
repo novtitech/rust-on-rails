@@ -916,6 +916,54 @@ async fn many_to_many_links_navigates_filters_and_loads_by_a_join_table() {
 }
 
 #[tokio::test]
+async fn join_by_many_to_many_pairs_each_record_with_each_linked_target() {
+    use rors::record::count_star;
+    both("join_many_to_many", |db| async move {
+        let shelf = Shelf::create(NewShelf { name: "Geral".into() }, &db).await.unwrap();
+        let book = |title: &str| NewBook { shelf_id: shelf.id, title: title.into() };
+        let (a, b, c) = (
+            Book::create(book("A"), &db).await.unwrap(),
+            Book::create(book("B"), &db).await.unwrap(),
+            Book::create(book("C"), &db).await.unwrap(),
+        );
+        let rui = Reader::create(NewReader { name: "Rui".into() }, &db).await.unwrap();
+        let eva = Reader::create(NewReader { name: "Eva".into() }, &db).await.unwrap();
+        Reader::create(NewReader { name: "Ivo".into() }, &db).await.unwrap();
+        for (reader, book) in [(&rui, &c), (&rui, &a), (&eva, &b)] {
+            readers::wishlist.link(reader.id, book.id, &db).await.unwrap();
+        }
+        let pairs = |rows: Vec<(Reader, Book)>| {
+            rows.into_iter().map(|(r, b)| format!("{}/{}", r.name, b.title)).collect::<Vec<_>>()
+        };
+
+        // Um par por alvo ligado, na ordem do Record e, no empate, do alvo; quem não tem fica de fora.
+        let all = Reader::query().join(readers::wishlist).all(&db).await.unwrap();
+        assert_eq!(pairs(all), ["Rui/A", "Rui/C", "Eva/B"]);
+
+        // Filtros nas duas tabelas, contagem, páginas e agrupamento.
+        let filtered = Reader::query().join(readers::wishlist).filter(books::title.ne("A")).all(&db).await.unwrap();
+        assert_eq!(pairs(filtered), ["Rui/C", "Eva/B"]);
+        let page = Reader::query().join(readers::wishlist).paginate(2, 2, &db).await.unwrap();
+        assert_eq!((pairs(page.items), page.total), (vec!["Eva/B".to_owned()], 3));
+        let per_reader = Reader::query()
+            .join(readers::wishlist)
+            .select((readers::name, count_star::<Book>()))
+            .group_by(readers::name)
+            .order(readers::name.asc())
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(per_reader, [("Eva".to_owned(), 1), ("Rui".to_owned(), 2)]);
+
+        // O alvo apagado (soft delete) sai do join.
+        c.delete(&db).await.unwrap();
+        let all = Reader::query().join(readers::wishlist).all(&db).await.unwrap();
+        assert_eq!(pairs(all), ["Rui/A", "Eva/B"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn belongs_to_poly_navigates_filters_and_keys_by_the_type_and_id_pair() {
     both("poly", |db| async move {
         let ana = Author::create(ana(), &db).await.unwrap();

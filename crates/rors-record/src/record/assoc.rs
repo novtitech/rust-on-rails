@@ -392,7 +392,9 @@ impl<R, T> ManyToMany<R, T> {
         self.target_fk
     }
 
-    fn columns(self) -> (&'static str, &'static str, &'static str) {
+    /// A tabela de junção, a chave que aponta para `R` e a que aponta para `T` (também para o
+    /// join, ADR 0288).
+    pub(crate) fn columns(self) -> (&'static str, &'static str, &'static str) {
         (self.join_table, self.fk, self.target_fk)
     }
 }

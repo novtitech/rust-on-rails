@@ -12,7 +12,7 @@ use std::fmt;
 
 use crate::db::Dialect;
 use crate::error::DbError;
-use crate::record::assoc::{BelongsTo, HasMany, HasOne, References};
+use crate::record::assoc::{BelongsTo, HasMany, HasOne, ManyToMany, References};
 use crate::record::exec::{Conn, Executor};
 use crate::record::query::{
     Direction, Expr, HavingCond, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, aggregate_order_term,
@@ -146,6 +146,9 @@ enum On<T> {
     /// `has_one`: a linha ligada é a primeira do Record, na ordem e no escopo da associação
     /// (`"j"."id" = (SELECT "id" .. LIMIT 1)`, ADR 0287).
     FirstChild(&'static str, QueryOf<T>),
+    /// `many_to_many`: a ligada está na tabela de junção com o Record
+    /// (`"j"."id" IN (SELECT <alvo> FROM <junção> WHERE <fk> = "p"."id")`, ADR 0288).
+    Linked { join_table: &'static str, fk: &'static str, target_fk: &'static str },
 }
 
 impl<T> Clone for On<T> {
@@ -154,12 +157,14 @@ impl<T> Clone for On<T> {
             Self::Parent(fk) => Self::Parent(fk),
             Self::Children(fk) => Self::Children(fk),
             Self::FirstChild(fk, first) => Self::FirstChild(fk, first.clone()),
+            Self::Linked { join_table, fk, target_fk } => Self::Linked { join_table, fk, target_fk },
         }
     }
 }
 
 /// Associação aceita pelo [`QueryOf::join`]: um `belongs_to` (`posts::author`, ADR 0155), um
-/// `has_many` (`authors::posts`, ADR 0282) ou um `has_one` (`authors::profile`, ADR 0287).
+/// `has_many` (`authors::posts`, ADR 0282), um `has_one` (`authors::profile`, ADR 0287) ou um
+/// `many_to_many` (`posts::tags`, ADR 0288).
 pub trait JoinVia<R>: sealed::Sealed {
     /// O Record da tabela ligada.
     type Target: Record;
@@ -170,6 +175,7 @@ pub trait JoinVia<R>: sealed::Sealed {
 impl<R, T, F> sealed::Sealed for BelongsTo<R, T, F> {}
 impl<R, T> sealed::Sealed for HasMany<R, T> {}
 impl<R, T> sealed::Sealed for HasOne<R, T> {}
+impl<R, T> sealed::Sealed for ManyToMany<R, T> {}
 
 impl<R: Record, T: Record, F: References<T>> JoinVia<R> for BelongsTo<R, T, F> {
     type Target = T;
@@ -197,6 +203,15 @@ impl<R: Record, T: Record> JoinVia<R> for HasOne<R, T> {
     }
 }
 
+impl<R: Record, T: Record> JoinVia<R> for ManyToMany<R, T> {
+    type Target = T;
+
+    fn __join(self, base: QueryOf<R>) -> Joined<R, T> {
+        let (join_table, fk, target_fk) = self.columns();
+        Joined::new(base, QueryOf::new(), On::Linked { join_table, fk, target_fk })
+    }
+}
+
 impl<R: Record, T> Joined<R, T> {
     fn new(mut base: QueryOf<R>, joined: QueryOf<T>, on: On<T>) -> Self {
         let (order, limit, offset) = base.take_order_and_limits();
@@ -215,7 +230,9 @@ impl<R: Record> QueryOf<R> {
     /// Junta cada Record ao alvo do `belongs_to` (`INNER JOIN`, ADR 0155):
     /// `Post::query().join(posts::author)`, ou às linhas do `has_many` (ADR 0282):
     /// `Author::query().join(authors::posts)`, um par por post, ou à linha do `has_one` (ADR
-    /// 0287): `Author::query().join(authors::profile)`, um par por autor. Depois dele, `filter`,
+    /// 0287): `Author::query().join(authors::profile)`, um par por autor, ou aos alvos do
+    /// `many_to_many` (ADR 0288): `Post::query().join(posts::tags)`, um par por alvo ligado,
+    /// cada alvo uma vez mesmo com a ligação repetida na junção. Depois dele, `filter`,
     /// `order` e `select` aceitam colunas das duas tabelas. Records sem alvo (chave nula, alvo
     /// apagado por soft delete ou, no `has_many` e no `has_one`, sem linhas associadas) ficam de
     /// fora.
@@ -829,6 +846,14 @@ impl<R: Record, T: Record> Joined<R, T> {
                 out.push(&format!("{} = ", qualified(JOINED, "id")));
                 first.write_first_child(out, fk);
             }
+            On::Linked { join_table, fk, target_fk } => out.push(&format!(
+                "{} IN (SELECT {} FROM {} WHERE {} = {})",
+                qualified(JOINED, "id"),
+                sql::quote(target_fk),
+                sql::quote(join_table),
+                sql::quote(fk),
+                qualified(BASE, "id"),
+            )),
         }
         let mut order: Vec<JoinTerm> = self.order.iter().map(|(key, d)| JoinTerm::Column(*key, *d)).collect();
         let limits = match shape {
@@ -836,8 +861,9 @@ impl<R: Record, T: Record> Joined<R, T> {
             Shape::Rows(extra, limit, offset) => {
                 order.extend_from_slice(extra);
                 order.push(JoinTerm::Column((BASE, "id"), Direction::Asc));
-                // No `has_many`, um Record tem vários pares: o `id` da ligada desempata (ADR 0282).
-                if matches!(self.on, On::Children(_)) {
+                // No `has_many` e no `many_to_many`, um Record tem vários pares: o `id` da ligada
+                // desempata (ADRs 0282 e 0288).
+                if matches!(self.on, On::Children(_) | On::Linked { .. }) {
                     order.push(JoinTerm::Column((JOINED, "id"), Direction::Asc));
                 }
                 (limit, offset)
