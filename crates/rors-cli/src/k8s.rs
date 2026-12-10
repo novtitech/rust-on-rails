@@ -55,7 +55,9 @@ pub(crate) struct Options<'a> {
     /// Os recursos do contêiner do web, `cpu=…,memory=…,memory-limit=…` (ADR 0302).
     pub(crate) web_resources: Option<&'a str>,
     /// Os recursos do contêiner de cada worker, no mesmo formato (ADR 0302).
-    pub(crate) worker_resources: Option<&'a str>,
+    /// Repetível: sem prefixo vale para todo worker; `<grupo>:…` só para um grupo do `--worker`
+    /// (ADR 0314).
+    pub(crate) worker_resources: &'a [String],
     /// Os recursos do contêiner do `Job` da migração, no mesmo formato (ADR 0311); sem eles, os do
     /// web (ADR 0304).
     pub(crate) migrate_resources: Option<&'a str>,
@@ -157,6 +159,8 @@ struct Project {
     web_resources: Resources,
     /// Os recursos do contêiner de cada worker (ADR 0302).
     worker_resources: Resources,
+    /// Os recursos de um grupo de worker (ADR 0314), no lugar dos de todo worker.
+    group_resources: std::collections::BTreeMap<String, Resources>,
     /// Os recursos do contêiner do `Job` da migração (ADR 0311).
     migrate_resources: Resources,
     /// Os passos do canary (ADR 0306): o peso da versão nova e a pausa depois dele.
@@ -293,8 +297,8 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
     let worker_replicas = opts.worker_replicas.map(check_worker_replicas).transpose()?.unwrap_or(WORKER_REPLICAS);
     let web_resources =
         opts.web_resources.map(|v| check_resources("--web-resources", v)).transpose()?.unwrap_or_default();
-    let worker_resources =
-        opts.worker_resources.map(|v| check_resources("--worker-resources", v)).transpose()?.unwrap_or_default();
+    let workers = workers(opts.workers)?;
+    let (worker_resources, group_resources) = check_worker_resources(opts.worker_resources, &workers)?;
     let migrate_resources = match opts.migrate_resources {
         Some(value) => check_resources("--migrate-resources", value)?,
         None => web_resources.clone(),
@@ -323,7 +327,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         postgres: uses_postgres(&manifest),
         concurrency: jobs_concurrency(root),
         queues: if opts.keda && opts.workers.is_empty() { jobs_queues(root)? } else { Vec::new() },
-        workers: workers(opts.workers)?,
+        workers,
         keda: opts.keda,
         external_secrets: opts.external_secrets.is_some(),
         rps,
@@ -332,6 +336,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         worker_replicas,
         web_resources,
         worker_resources,
+        group_resources,
         migrate_resources,
         canary_steps,
         app,
@@ -585,7 +590,7 @@ fn web(p: &Project) -> String {
 }
 
 fn worker(p: &Project, w: &Worker) -> String {
-    let resources = &p.worker_resources.yaml();
+    let resources = &w.group.as_ref().and_then(|g| p.group_resources.get(g)).unwrap_or(&p.worker_resources).yaml();
     let component = w.component();
     let (command, container) = match &w.queues {
         None => (format!("`{} worker`", p.bin), container(p, "worker", resources)),
@@ -741,6 +746,42 @@ fn check_worker_replicas(value: &str) -> Result<(u32, u32)> {
 /// `cpu=…,memory=…,memory-limit=…` (ADR 0302), cada chave uma vez e opcional (a ausente fica com o
 /// padrão). A CPU em milicores (`250m`) ou núcleos inteiros (`2`); a memória em `Mi` ou `Gi`. O
 /// limite de memória nunca fica abaixo do pedido, que o Kubernetes recusaria no `apply`.
+/// Os `--worker-resources` (ADR 0314): no máximo um sem prefixo, para todo worker, e um por
+/// grupo, `<grupo>:…`, de um grupo que o `--worker` declara. O do grupo substitui o de todo
+/// worker por inteiro: a chave ausente fica com o padrão.
+fn check_worker_resources(
+    values: &[String],
+    workers: &[Worker],
+) -> Result<(Resources, std::collections::BTreeMap<String, Resources>)> {
+    let mut all: Option<Resources> = None;
+    let mut groups = std::collections::BTreeMap::new();
+    for value in values {
+        match value.split_once(':') {
+            None => {
+                if all.replace(check_resources("--worker-resources", value)?).is_some() {
+                    bail!(
+                        "--worker-resources sem grupo apareceu duas vezes: use um para todo worker e \
+                         <grupo>:cpu=…,memory=… para cada grupo do --worker"
+                    );
+                }
+            }
+            Some((group, rest)) => {
+                if !workers.iter().any(|w| w.group.as_deref() == Some(group)) {
+                    bail!(
+                        "--worker-resources `{value}`: o grupo `{group}` não está no --worker; declare-o com \
+                         --worker {group}=<filas> ou tire o prefixo para valer para todo worker"
+                    );
+                }
+                let flag = format!("--worker-resources {group}:");
+                if groups.insert(group.to_owned(), check_resources(&flag, rest)?).is_some() {
+                    bail!("--worker-resources do grupo `{group}` apareceu duas vezes: informe um só");
+                }
+            }
+        }
+    }
+    Ok((all.unwrap_or_default(), groups))
+}
+
 fn check_resources(flag: &str, value: &str) -> Result<Resources> {
     let usage = || {
         format!(
@@ -1192,7 +1233,7 @@ mod tests {
         web_replicas: None,
         worker_replicas: None,
         web_resources: None,
-        worker_resources: None,
+        worker_resources: &[],
         migrate_resources: None,
         canary_steps: None,
     };
@@ -1572,7 +1613,7 @@ mod tests {
         let groups = ["critico=critical".to_owned(), "geral=default".to_owned()];
         let opts = Options {
             web_resources: Some("cpu=2,memory=1Gi,memory-limit=2Gi"),
-            worker_resources: Some("memory-limit=768Mi,cpu=250m"),
+            worker_resources: &["memory-limit=768Mi,cpu=250m".to_owned()],
             workers: &groups,
             ..NONE
         };
@@ -1627,13 +1668,58 @@ mod tests {
             let err = kustomize(dir.path(), &Options { web_resources: Some(bad), ..NONE }).unwrap_err().to_string();
             assert!(err.contains("--web-resources") && err.contains("cada chave uma vez"), "{bad:?}: {err}");
         }
-        let err =
-            kustomize(dir.path(), &Options { worker_resources: Some("memory=1Gi"), ..NONE }).unwrap_err().to_string();
+        let err = kustomize(dir.path(), &Options { worker_resources: &["memory=1Gi".to_owned()], ..NONE })
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("--worker-resources") && err.contains("passa do limite (512Mi)"), "{err}");
         assert!(
             kustomize(dir.path(), &Options { web_resources: Some("memory=512Mi"), ..NONE }).is_ok(),
             "pedido igual ao limite"
         );
+    }
+
+    #[test]
+    fn worker_resources_can_be_set_for_one_group() {
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "");
+        let groups = ["critico=critical".to_owned(), "geral=default".to_owned(), "lote=batch".to_owned()];
+        let block = |cpu: &str, memory: &str, limit: &str| {
+            format!(
+                "requests:\n              cpu: {cpu}\n              memory: {memory}\n            limits:\n              memory: {limit}\n"
+            )
+        };
+        let resources = ["cpu=250m".to_owned(), "lote:cpu=2,memory=2Gi,memory-limit=4Gi".to_owned()];
+        let all = files(dir.path(), &Options { workers: &groups, worker_resources: &resources, ..NONE });
+        let worker = |name: &str| file(&all, &format!("deployment-worker-{name}.yaml")).to_owned();
+        assert!(worker("lote").contains(&block("2", "2Gi", "4Gi")), "o grupo com os seus: {}", worker("lote"));
+        for name in ["critico", "geral"] {
+            assert!(worker(name).contains(&block("250m", "128Mi", "512Mi")), "os de todo worker: {}", worker(name));
+        }
+        // Só o do grupo: a chave ausente fica com o padrão, não com a de todo worker; os outros, o padrão.
+        let only = ["lote:memory-limit=1Gi".to_owned()];
+        let all = files(dir.path(), &Options { workers: &groups, worker_resources: &only, ..NONE });
+        assert!(file(&all, "deployment-worker-lote.yaml").contains(&block("100m", "128Mi", "1Gi")));
+        assert!(file(&all, "deployment-worker-geral.yaml").contains(&block("100m", "128Mi", "512Mi")));
+        let fail = |values: &[&str]| {
+            let values: Vec<String> = values.iter().map(|v| (*v).to_owned()).collect();
+            kustomize(dir.path(), &Options { workers: &groups, worker_resources: &values, ..NONE })
+                .unwrap_err()
+                .to_string()
+        };
+        let err = fail(&["outro:cpu=1"]);
+        assert!(err.contains("o grupo `outro` não está no --worker"), "{err}");
+        let err = fail(&["cpu=1", "memory-limit=1Gi"]);
+        assert!(err.contains("sem grupo apareceu duas vezes"), "{err}");
+        let err = fail(&["lote:cpu=1", "lote:cpu=2"]);
+        assert!(err.contains("do grupo `lote` apareceu duas vezes"), "{err}");
+        let err = fail(&["lote:memory=1Gi"]);
+        assert!(err.contains("--worker-resources lote:") && err.contains("passa do limite (512Mi)"), "{err}");
+        let err = fail(&["lote:"]);
+        assert!(err.contains("--worker-resources lote:") && err.contains("cada chave uma vez"), "{err}");
+        // Sem grupos, o prefixo não tem a quem se referir.
+        let err = kustomize(dir.path(), &Options { worker_resources: &["lote:cpu=1".to_owned()], ..NONE })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("não está no --worker"), "{err}");
     }
 
     #[test]

@@ -603,9 +603,9 @@ struct K8sArgs {
     /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi; padrão 100m, 128Mi e 512Mi
     #[arg(long, value_name = "RECURSOS")]
     web_resources: Option<String>,
-    /// Recursos do contêiner de cada worker, no mesmo formato do --web-resources
+    /// Recursos do contêiner de cada worker, no mesmo formato do --web-resources; repetível, com <grupo>:… para um grupo do --worker
     #[arg(long, value_name = "RECURSOS")]
-    worker_resources: Option<String>,
+    worker_resources: Vec<String>,
     /// Recursos do contêiner do Job da migração, no mesmo formato do --web-resources; padrão, os do web
     #[arg(long, value_name = "RECURSOS")]
     migrate_resources: Option<String>,
@@ -1129,7 +1129,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 web_replicas: web_replicas.as_deref(),
                 worker_replicas: worker_replicas.as_deref(),
                 web_resources: web_resources.as_deref(),
-                worker_resources: worker_resources.as_deref(),
+                worker_resources: &worker_resources,
                 migrate_resources: migrate_resources.as_deref(),
                 canary_steps: canary_steps.as_deref(),
             };

@@ -316,4 +316,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0311](0311-recursos-proprios-da-migracao.md) | Recursos próprios do Job da migração | Proposta |
 | [0312](0312-pausa-manual-no-canary.md) | Pausa manual no canary | Proposta |
 | [0313](0313-deploy-recusa-build-com-mudancas.md) | O deploy recusa um build com mudanças não commitadas | Proposta |
+| [0314](0314-recursos-por-grupo-de-worker.md) | Recursos por grupo de worker no Kubernetes | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
