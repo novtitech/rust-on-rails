@@ -19,7 +19,7 @@ O ADR 0257 levou o `rors check crypto` às crates de `[workspace] members` e dei
 4. **O `allow_insecure` e o `csrf_skip` não mudam:** eles vêm do `rors.toml` e de `config/`, que são do app, não das crates.
 5. **Fora deste incremento:**
    - o `rors check boundaries`: as regras dele são sobre as fatias de `src/features/`, e uma crate do workspace não é uma fatia. Ele pede um desenho próprio, como a dependência entre crates no `Cargo.toml`;
-   - os globs com mais de um nível.
+   - os globs com mais de um nível (chegaram no [ADR 0319](0319-globs-de-varios-niveis-no-workspace.md), com `*` em qualquer parte; o `**` continua de fora).
 
 ## Alternativas consideradas
 

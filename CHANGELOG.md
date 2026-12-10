@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `rors check crypto` e o `rors check security` leem as crates de padrões de `members` com `*` em qualquer nível (`crates/*/*`, `plugins/*/impl/*`), até 4 `*`, sem `**` nem glob parcial e sem seguir links simbólicos ([ADR 0319](docs/decisoes/0319-globs-de-varios-niveis-no-workspace.md)).
 - `rors g page <fatia>/<Pagina> --nav` (e `nav: true` no MCP) põe a página no menu do `AppLayout`, acima da marca `// rors:nav` de `web/src/layouts/nav.ts`; sem o arquivo ou sem a marca, recusa sem gravar nada ([ADR 0317](docs/decisoes/0317-pagina-no-menu.md)).
 - O preset `fullstack` ganha o menu `web/src/layouts/nav.ts`, que os dois `AppLayout` mostram, e o `rors g scaffold` acrescenta nele o link da lista do recurso, acima da marca `// rors:nav`; sem a marca, o scaffold não mexe no menu ([ADR 0316](docs/decisoes/0316-menu-de-navegacao-do-scaffold.md)).
 - O `--worker-replicas` do `rors deploy k8s --keda` é repetível: `--worker-replicas lote:1-100` troca os limites só do `ScaledObject` do grupo `lote`, e o valor sem prefixo continua valendo para os outros ([ADR 0315](docs/decisoes/0315-replicas-por-grupo-de-worker.md)).

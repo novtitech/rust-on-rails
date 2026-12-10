@@ -26,7 +26,7 @@ O `rors check crypto` lia o `build.rs` e as pastas `src/`, `tests/`, `benches/` 
 6. **Fora deste incremento:**
    - os perfis de `rors-crypto` (o `classical`);
    - os demais checks estáticos (`rors check authz`, `rors check boundaries`) nas crates do workspace (o `rors check security` chegou no ADR 0258; o `rors check authz` roda o app e já vê todas as crates);
-   - os globs com mais de um nível.
+   - os globs com mais de um nível (chegaram no [ADR 0319](0319-globs-de-varios-niveis-no-workspace.md), com `*` em qualquer parte; o `**` continua de fora).
 
 ## Alternativas consideradas
 
