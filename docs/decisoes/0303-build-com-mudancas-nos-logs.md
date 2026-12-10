@@ -18,7 +18,7 @@ O `rors build` marca o binário compilado de uma árvore com mudanças não comm
 5. **Os campos do evento seguem em `fields`,** como no ADR 0283: um campo do evento chamado `dirty` não é trocado.
 6. **Não há chave nova.** A marca só existe num binário do `rors build` compilado com mudanças; para tirá-la, basta commitar antes do build.
 7. **Fora deste incremento:**
-   - a marca nos eventos de início (`servidor iniciado`, `processo iniciado`) do formato `pretty`;
+   - a marca nos eventos de início (`servidor iniciado`, `processo iniciado`) do formato `pretty` (chegou no [ADR 0320](0320-build-com-mudancas-no-inicio.md), como o campo `dirty=true`);
    - a marca na imagem do `rors build --docker`;
    - recusar o deploy de um build marcado.
 
