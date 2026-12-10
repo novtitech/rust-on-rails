@@ -9,7 +9,8 @@
 //!
 //! No `json`, a mesma passada põe na raiz de cada linha os campos do processo ([`Stamp`]): a
 //! versão do app e o commit do build (ADR 0283), com os nomes do `rors_build_info`, e o nome
-//! do app, o ambiente e o papel (ADR 0285).
+//! do app, o ambiente e o papel (ADR 0285). O `trace_id` e o `request_id` do span mais interno
+//! também sobem para a raiz (ADR 0286).
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -230,9 +231,32 @@ fn redact_json_line(line: &str, redaction: &Redaction, stamp: &Stamp) -> String 
         }
     }
     stamp.apply(&mut object);
+    lift_correlation(&mut object);
     let mut out = serde_json::Value::Object(object).to_string();
     out.push('\n');
     out
+}
+
+/// Os campos de correlação que sobem do span para a raiz da linha.
+const CORRELATION: [&str; 2] = ["trace_id", "request_id"];
+
+/// Põe na raiz o `trace_id` e o `request_id` do span mais interno que os tem (ADR 0286), já
+/// depois da redação. O `-` do span `request` (sem `traceparent` ou sem id) não sobe, e uma
+/// chave que a raiz já tem não é trocada. Os spans continuam com os campos.
+fn lift_correlation(object: &mut serde_json::Map<String, serde_json::Value>) {
+    for key in CORRELATION {
+        if object.contains_key(key) {
+            continue;
+        }
+        let from_spans = object.get("spans").and_then(serde_json::Value::as_array).and_then(|spans| {
+            spans.iter().rev().find_map(|span| span.get(key).filter(|value| value.as_str() != Some("-")))
+        });
+        let from_span =
+            || object.get("span").and_then(|span| span.get(key)).filter(|value| value.as_str() != Some("-"));
+        if let Some(value) = from_spans.or_else(from_span).cloned() {
+            object.insert(key.to_owned(), value);
+        }
+    }
 }
 
 fn redact_object(object: &mut serde_json::Map<String, serde_json::Value>, redaction: &Redaction) {
@@ -407,6 +431,30 @@ mod tests {
         assert_eq!(line["span"]["name"], "request");
         assert_eq!(line["spans"][0]["authorization"], FILTERED);
         assert_eq!(line["spans"][0]["request_id"], "req-1");
+    }
+
+    #[test]
+    fn the_trace_and_request_ids_of_the_innermost_span_go_to_the_root() {
+        let out = json_with(Redaction::new(&DEFAULT_FILTER_FIELDS), Stamp::default(), || {
+            let request =
+                tracing::info_span!("request", request_id = "req-1", trace_id = "4bf92f3577b34da6a3ce929d0e0e4736");
+            request.in_scope(|| {
+                tracing::info!("na requisição");
+                tracing::info_span!("job", request_id = "req-2").in_scope(|| tracing::info!("no span de dentro"));
+            });
+            tracing::info_span!("request", request_id = "req-3", trace_id = "-")
+                .in_scope(|| tracing::info!("sem trace"));
+            tracing::info!("fora de span");
+        });
+        let lines = lines(&out);
+        assert_eq!(lines[0]["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736", "{out}");
+        assert_eq!(lines[0]["request_id"], "req-1", "{out}");
+        assert_eq!(lines[0]["span"]["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736", "o span continua com o campo");
+        assert_eq!(lines[1]["request_id"], "req-2", "o span mais interno vence: {out}");
+        assert_eq!(lines[1]["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736", "o de fora completa: {out}");
+        assert!(lines[2].get("trace_id").is_none(), "o `-` não sobe: {out}");
+        assert_eq!(lines[2]["request_id"], "req-3");
+        assert!(lines[3].get("trace_id").is_none() && lines[3].get("request_id").is_none(), "{out}");
     }
 
     #[test]
