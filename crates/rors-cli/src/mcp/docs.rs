@@ -314,6 +314,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0268-flash-nas-actions-de-conta",
     "decisoes/0269-usuario-e-sair-no-layout",
     "decisoes/0270-enums-com-dados-nos-contratos",
+    "decisoes/0271-flatten-nos-contratos",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

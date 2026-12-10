@@ -51,6 +51,8 @@ struct FieldOpts {
     rename: Option<String>,
     skip: bool,
     optional: bool,
+    /// `#[serde(flatten)]`: os campos do tipo entram no objeto de fora (ADR 0271).
+    flatten: bool,
 }
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -232,6 +234,7 @@ fn enum_with_data(
             Fields::Named(f) => {
                 for field in &f.named {
                     let fopts = field_opts(&field.attrs, Place::Field)?;
+                    check_flatten(field, &fopts, false)?;
                     if fopts.skip {
                         continue;
                     }
@@ -408,9 +411,15 @@ fn object_schema_tag_only(tag_prop: TokenStream) -> TokenStream {
 fn struct_schema(fields: &Fields, container: &Container) -> syn::Result<TokenStream> {
     let schema_of = |ty: &syn::Type| quote! { <#ty as ::rors::__private::contract::TsType>::json_schema() };
     let mut kept = Vec::new();
+    let mut flat = Vec::new();
     for field in fields {
         let opts = field_opts(&field.attrs, Place::Field)?;
-        if !opts.skip {
+        if opts.skip {
+            continue;
+        }
+        if opts.flatten {
+            flat.push(schema_of(&field.ty));
+        } else {
             kept.push((field, opts));
         }
     }
@@ -447,7 +456,15 @@ fn struct_schema(fields: &Fields, container: &Container) -> syn::Result<TokenStr
                     }
                 });
             }
-            quote! { ::rors::__private::contract::schema::object(::std::vec![#(#props),*], ::core::option::Option::None) }
+            let own = quote! {
+                ::rors::__private::contract::schema::object(::std::vec![#(#props),*], ::core::option::Option::None)
+            };
+            if flat.is_empty() {
+                own
+            } else {
+                // `flatten`: os próprios campos e os de cada tipo achatado, ao mesmo tempo.
+                quote! { ::rors::__private::contract::schema::all_of(::std::vec![#own, #(#flat),*]) }
+            }
         }
     })
 }
@@ -458,7 +475,9 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
         // `#[serde(transparent)]`: o JSON é o do único campo não pulado.
         let mut kept = Vec::new();
         for field in fields {
-            if !field_opts(&field.attrs, Place::Field)?.skip {
+            let opts = field_opts(&field.attrs, Place::Field)?;
+            check_flatten(field, &opts, false)?;
+            if !opts.skip {
                 kept.push(&field.ty);
             }
         }
@@ -481,7 +500,9 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
         Fields::Unnamed(unnamed) => {
             let mut types = Vec::new();
             for f in &unnamed.unnamed {
-                if !field_opts(&f.attrs, Place::Field)?.skip {
+                let opts = field_opts(&f.attrs, Place::Field)?;
+                check_flatten(f, &opts, false)?;
+                if !opts.skip {
                     types.push(&f.ty);
                 }
             }
@@ -501,9 +522,16 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
         }
         Fields::Named(named) => {
             let mut lines = Vec::new();
+            let mut flat = Vec::new();
             for field in &named.named {
                 let opts = field_opts(&field.attrs, Place::Field)?;
+                check_flatten(field, &opts, true)?;
                 if opts.skip {
+                    continue;
+                }
+                if opts.flatten {
+                    let ty = &field.ty;
+                    flat.push(quote! { <#ty as ::rors::__private::contract::TsType>::ts_type() });
                     continue;
                 }
                 let Some(ident) = &field.ident else { continue };
@@ -518,12 +546,31 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
                     out.push_str(";\n");
                 });
             }
-            let open = format!("{docs}export interface {name} {{\n");
+            if flat.is_empty() {
+                let open = format!("{docs}export interface {name} {{\n");
+                return Ok(quote! {{
+                    let mut out = ::std::string::String::from(#open);
+                    #(#lines)*
+                    out.push('}');
+                    out
+                }});
+            }
+            // `flatten` (ADR 0271): uma interseção dos próprios campos com cada tipo achatado.
+            let head = format!("{docs}export type {name} = ");
+            let own = if lines.is_empty() {
+                quote! { ::std::vec::Vec::<::std::string::String>::new() }
+            } else {
+                quote! {{
+                    let mut out = ::std::string::String::from("{\n");
+                    #(#lines)*
+                    out.push('}');
+                    ::std::vec![out]
+                }}
+            };
             Ok(quote! {{
-                let mut out = ::std::string::String::from(#open);
-                #(#lines)*
-                out.push('}');
-                out
+                let mut parts: ::std::vec::Vec<::std::string::String> = #own;
+                #(parts.push(#flat);)*
+                ::std::format!("{}{};", #head, parts.join(" & "))
             }})
         }
     }
@@ -598,6 +645,8 @@ fn field_opts(attrs: &[Attribute], place: Place) -> syn::Result<FieldOpts> {
             } else if place == Place::Field && meta.path.is_ident("skip_serializing_if") {
                 f.optional = true;
                 skip_value(&meta)?;
+            } else if place == Place::Field && meta.path.is_ident("flatten") {
+                f.flatten = true;
             } else if is_any(&meta, ignored) {
                 skip_value(&meta)?;
             } else {
@@ -607,6 +656,41 @@ fn field_opts(attrs: &[Attribute], place: Place) -> syn::Result<FieldOpts> {
         })?;
     }
     Ok(f)
+}
+
+/// Confere um campo com `#[serde(flatten)]` (ADR 0271). Só numa struct com campos nomeados, e
+/// só com um tipo que sempre escreve os próprios campos: um `Option` escreve nada quando é
+/// `None`, e `skip_serializing_if` some com todos eles; o TypeScript não teria como dizer isso.
+fn check_flatten(field: &syn::Field, opts: &FieldOpts, named_struct: bool) -> syn::Result<()> {
+    if !opts.flatten || opts.skip {
+        return Ok(());
+    }
+    let message = if !named_struct {
+        Some("só numa struct com campos nomeados (não numa tupla, num newtype ou numa variante de enum)")
+    } else if opts.optional {
+        Some("junto de `skip_serializing_if`")
+    } else if last_segment_is(&field.ty, "Option") {
+        Some("num `Option` (os campos somem quando é `None`); achate um tipo que sempre tem os campos")
+    } else if ["HashMap", "BTreeMap", "IndexMap"].iter().any(|m| last_segment_is(&field.ty, m)) {
+        Some("num mapa: as chaves livres conflitariam, no TypeScript, com o tipo dos outros campos")
+    } else {
+        None
+    };
+    match message {
+        Some(text) => Err(syn::Error::new_spanned(
+            field,
+            format!("{UNSUPPORTED} `#[serde(flatten)]` é traduzido para TypeScript {text}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Se o último segmento do caminho do tipo é `name` (`Option`, `std::option::Option`).
+fn last_segment_is(ty: &syn::Type, name: &str) -> bool {
+    match ty {
+        syn::Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == name),
+        _ => false,
+    }
 }
 
 /// `rename = "x"` ou `rename(serialize = "x", deserialize = "y")`: o nome usado ao
@@ -782,7 +866,6 @@ mod tests {
     fn unsupported_shapes_are_compile_errors_with_a_code() {
         for src in [
             "struct Page<T> { items: Vec<T> }",
-            "struct A { #[serde(flatten)] b: B }",
             "union U { a: u32 }",
             "#[serde(tag = \"type\")] struct A { a: u32 }",
             "#[serde(untagged)] struct A { a: u32 }",
@@ -797,6 +880,21 @@ mod tests {
             "#[serde(untagged)] enum E { A(u32), B { x: u32 }, C }",
         ] {
             assert!(error_of(src).is_empty(), "{src}: {}", error_of(src));
+        }
+        // `flatten` (ADR 0271): aceito numa struct com campos nomeados, com um tipo que sempre
+        // escreve os próprios campos.
+        assert!(error_of("struct A { a: u32, #[serde(flatten)] b: B, #[serde(flatten)] c: C }").is_empty());
+        assert!(error_of("struct A { #[serde(flatten, skip)] b: Option<B> }").is_empty(), "pulado");
+        for (src, expected) in [
+            ("struct A { #[serde(flatten)] b: Option<B> }", "num `Option`"),
+            ("struct A { #[serde(flatten)] b: std::collections::BTreeMap<String, u32> }", "num mapa"),
+            ("struct A { #[serde(flatten)] b: HashMap<String, u32> }", "num mapa"),
+            ("struct A { #[serde(flatten, skip_serializing_if = \"x\")] b: B }", "skip_serializing_if"),
+            ("struct A(#[serde(flatten)] B);", "campos nomeados"),
+            ("enum E { A { #[serde(flatten)] b: B } }", "campos nomeados"),
+        ] {
+            let error = error_of(src);
+            assert!(error.contains("RORS-CONTRACT-005") && error.contains(expected), "{src}: {error}");
         }
         // Combinações que o serde também recusa.
         for (src, expected) in [

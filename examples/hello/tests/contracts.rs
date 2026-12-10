@@ -81,6 +81,36 @@ pub enum Message {
     Move(i32, i32),
 }
 
+/// Quem criou e quem alterou por último.
+#[derive(Debug, Serialize, Contract)]
+pub struct Audit {
+    pub created_by: String,
+    pub updated_by: Option<String>,
+}
+
+#[derive(Debug, Serialize, Contract)]
+pub struct Stock {
+    pub quantity: u32,
+}
+
+/// Produto com os campos da auditoria e do estoque no mesmo objeto (ADR 0271).
+#[derive(Debug, Serialize, Contract)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditedProduct {
+    pub product_name: String,
+    #[serde(flatten)]
+    pub audit: Audit,
+    #[serde(flatten)]
+    pub stock: Stock,
+}
+
+/// Só os campos achatados, sem campos próprios.
+#[derive(Debug, Serialize, Contract)]
+pub struct AuditOnly {
+    #[serde(flatten)]
+    pub audit: Audit,
+}
+
 #[derive(Debug, Serialize, Contract)]
 #[serde(untagged)]
 pub enum Loose {
@@ -185,6 +215,37 @@ fn enums_with_data_have_a_one_of_json_schema() {
     let message = Message::schema();
     assert_eq!(message["oneOf"][2]["required"], json!(["t", "c"]));
     assert_eq!(Loose::schema()["anyOf"][2], json!({ "type": "null" }), "untagged: as formas podem coincidir");
+}
+
+#[tokio::test]
+async fn flattened_fields_join_the_outer_object() {
+    use rors::contract::Contract as _;
+    use serde_json::{json, to_value};
+
+    let (contracts, _) = files();
+    for expected in [
+        "/**\n * Produto com os campos da auditoria e do estoque no mesmo objeto (ADR 0271).\n */\nexport type AuditedProduct = {\n  productName: string;\n} & Audit & Stock;",
+        "/**\n * Só os campos achatados, sem campos próprios.\n */\nexport type AuditOnly = Audit;",
+    ] {
+        assert!(contracts.contains(expected), "falta {expected}\nem\n{contracts}");
+    }
+
+    // O JSON do serde: os campos de `Audit` e de `Stock` ao lado de `productName`, sem aninhar.
+    let product = AuditedProduct {
+        product_name: "Café".into(),
+        audit: Audit { created_by: "ana".into(), updated_by: None },
+        stock: Stock { quantity: 3 },
+    };
+    assert_eq!(
+        to_value(&product).expect("serializa"),
+        json!({ "productName": "Café", "created_by": "ana", "updated_by": null, "quantity": 3 })
+    );
+
+    let schema = AuditedProduct::schema();
+    assert_eq!(schema["description"], "Produto com os campos da auditoria e do estoque no mesmo objeto (ADR 0271).");
+    assert_eq!(schema["allOf"][0]["required"], json!(["productName"]));
+    assert_eq!(schema["allOf"][1], json!({ "$ref": "#/components/schemas/Audit" }));
+    assert_eq!(schema["allOf"][2], json!({ "$ref": "#/components/schemas/Stock" }));
 }
 
 #[tokio::test]
