@@ -1,2 +1,5 @@
 # Bancos SQLite locais
 /db/*.sqlite3*
+
+# Auditoria do rors mcp
+/.rors/ai/audit.jsonl

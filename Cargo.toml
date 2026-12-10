@@ -3,11 +3,20 @@ resolver = "3"
 members = [
     "crates/rors",
     "crates/rors-core",
+    "crates/rors-cron",
     "crates/rors-web",
+    "crates/rors-auth",
+    "crates/rors-jobs",
+    "crates/rors-mailer",
+    "crates/rors-i18n",
+    "crates/rors-contract",
     "crates/rors-macros",
     "crates/rors-record",
     "crates/rors-cli",
+    "crates/rors-proxy",
+    "crates/rors-bench",
     "examples/hello",
+    "examples/ecommerce",
 ]
 
 [workspace.package]
@@ -22,36 +31,88 @@ rust-version = "1.94"
 # internos
 rors = { path = "crates/rors", version = "0.4.0" }
 rors-core = { path = "crates/rors-core", version = "0.4.0" }
+rors-cron = { path = "crates/rors-cron", version = "0.4.0" }
 rors-web = { path = "crates/rors-web", version = "0.4.0" }
+rors-auth = { path = "crates/rors-auth", version = "0.4.0" }
+rors-contract = { path = "crates/rors-contract", version = "0.4.0" }
+rors-jobs = { path = "crates/rors-jobs", version = "0.4.0" }
+rors-mailer = { path = "crates/rors-mailer", version = "0.4.0" }
+rors-i18n = { path = "crates/rors-i18n", version = "0.4.0" }
 rors-macros = { path = "crates/rors-macros", version = "0.4.0" }
 rors-record = { path = "crates/rors-record", version = "0.4.0", default-features = false }
 
 # externos
 anyhow = "1"
+# Templates de e-mail (`#[derive(MailTemplate)]`, ADR 0048): o runtime do Askama, sem o derive
+# dele (o `rors-macros` gera o código pelo `askama_derive`, com o caminho `::rors::__private`).
+# Versões travadas juntas: o código gerado pelo derive depende do runtime da mesma versão.
+askama = { version = "=0.16.1", default-features = false, features = ["std", "urlencode"] }
+askama_derive = { version = "=0.16.1", default-features = false, features = ["std", "urlencode", "external-sources", "proc-macro"] }
+# Senhas (rors-auth, ADR 0014): Argon2id da RustCrypto, com sal do CSPRNG do sistema.
+argon2 = { version = "0.6", features = ["zeroize"] }
 axum = "0.8"
+# Corpos do `rors-proxy` (ADR 0038); já vinha pelo `hyper`.
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
+# I18n (rors-i18n, ADR 0026): o runtime do Project Fluent (Mozilla) e o parser do `.ftl`, que o
+# `t!` usa na compilação para conferir chaves e argumentos.
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+# CSPRNG do sistema operacional (nonce da CSP); já vinha pelo `uuid`.
+getrandom = "0.4"
 heck = "0.5"
 http-body-util = "0.1"
+# Proxy reverso `rors-proxy` (ADR 0038): servidor e cliente HTTP/1.1 do `hyper`, que o `axum` já
+# usa por baixo; o cliente com pool de conexões vem do `hyper-util`.
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1", "server", "server-graceful", "service"] }
 linkme = "0.3"
+# SMTP e montagem de mensagens; TLS com o rustls + ring já usados pelo sqlx (sem native-tls).
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 proc-macro2 = "1"
+# Certificados efêmeros nos testes do HTTPS embutido (ADR 0027); só em dev-dependencies.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# HTTPS embutido (ADR 0027), atrás da feature `tls`: aws-lc-rs tem o X25519MLKEM768 (o ring, usado
+# pelo sqlx e pelo lettre, não tem). Cada uso passa o provider explicitamente.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+# Parser de SQL do `sql!` (ADR 0008): só na compilação (rors-macros), não entra no binário.
+# Sem `recursive-protection` (traz `stacker`, com código C e `unsafe`): o parser já limita a recursão.
+sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
 # Sem features padrão (macros, migrate, any, json): o RoRs tem as próprias. Sem `sqlite-load-extension`.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring"] }
 strsim = "0.11"
+subtle = "2.6"
 syn = { version = "2", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 tempfile = "3"
 thiserror = "2"
 # Data e hora dos Records, por trás de `Timestamp`/`Date` (ADR 0004; `chrono` está sem manutenção).
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 toml = "0.9"
+# Contagem de alocações do `rors-bench-allocs` (ADR 0062); só no crate sem publicação.
+dhat = "0.3"
+# ACME no rors-proxy (ADR 0064): cliente do autor do rustls, com aws-lc-rs e CSR pelo rcgen; o HTTP é o do proxy.
+instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-rs", "rcgen"] }
+# Vencimento e nomes do certificado emitido por ACME (ADR 0064).
+x509-parser = { version = "0.18", default-features = false }
+# Raízes públicas para falar com a autoridade ACME (já no grafo pelo lettre).
+webpki-roots = "1"
+# Testes do ACME do rors-proxy: lê o payload JWS na autoridade falsa (já no grafo pelo instant-acme).
+base64 = "0.22"
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["trace", "catch-panic"] }
+tower-http = { version = "0.6", features = ["trace", "catch-panic", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+# Identificadores de idioma (`pt-BR`) exigidos pelo `fluent-bundle`.
+unic-langid = "0.9"
+url = { version = "2.5", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v7"] }
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

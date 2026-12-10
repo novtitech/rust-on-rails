@@ -7,13 +7,17 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rors = { workspace = true, features = ["sqlite", "postgres"] }
+rors = { workspace = true, features = ["sqlite", "postgres", "tls"] }
 serde.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# Corpo de requisição que nunca chega, para o teste do prazo de leitura do formulário.
+http-body-util = { workspace = true, features = ["channel"] }
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

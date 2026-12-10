@@ -2,6 +2,7 @@
 
 mod actions;
 pub mod domain;
+pub mod policy;
 mod ports;
 mod records;
 

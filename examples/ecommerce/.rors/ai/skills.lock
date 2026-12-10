@@ -1,0 +1,10 @@
+{
+  "installed": {
+    ".claude/skills/rors-crud/SKILL.md": "f324135e36f68202",
+    ".claude/skills/rors-debug/SKILL.md": "8df193a3a901e03f",
+    ".claude/skills/rors-feature/SKILL.md": "5601c487d2dfa188",
+    ".claude/skills/rors-migration/SKILL.md": "9e6d48f0956418a7",
+    ".claude/skills/rors-page/SKILL.md": "b2c7acdf2df18c97",
+    ".claude/skills/rors-security-review/SKILL.md": "31bf5e87c9b55020"
+  }
+}

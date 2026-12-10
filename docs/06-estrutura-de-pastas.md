@@ -20,7 +20,7 @@ ecommerce/
 │
 ├── app/                            # crate principal da aplicação
 │   ├── Cargo.toml
-│   ├── build.rs                    # verifica chaves I18n e gera contratos TS
+│   ├── build.rs                    # recompila quando config/locales muda; gera contratos TS
 │   └── src/
 │       ├── main.rs                 # CLI do binário: serve | worker | scheduler | migrate | all
 │       ├── lib.rs
@@ -31,7 +31,7 @@ ecommerce/
 │       ├── features/               # ← VERTICAL SLICES: o coração da aplicação
 │       │   ├── accounts/           # gerada por `rors generate auth` (zona protegida)
 │       │   │   ├── mod.rs          # API pública da fatia
-│       │   │   ├── slice.toml      # nível, dependências, exports (regras de fronteira)
+│       │   │   ├── slice.toml      # opcional (criado pelos geradores de fatia): nível, depends_on e public (`rors check boundaries`)
 │       │   │   ├── AGENTS.md       # propósito, invariantes, glossário (gerado + humano)
 │       │   │   ├── records.rs      # User, Session, Passkey, Identity
 │       │   │   ├── actions/
@@ -110,9 +110,9 @@ ecommerce/
 │   │   └── m20261205120100_create_products.rs
 │   ├── schema.rs                   # GERADO: fonte de verdade dos tipos de coluna
 │   └── seeds/
-│       ├── mod.rs
-│       ├── development.rs
-│       └── factories.rs            # factories compartilhadas por seeds e testes
+│       ├── mod.rs                  # `run(ctx)`, registrada com `.seeds(seeds::run)` (db seed/setup/reset)
+│       ├── development.rs          # planejado
+│       └── factories.rs            # factories geradas, compartilhadas por seeds e testes (ADR 0067)
 │
 ├── config/
 │   ├── default.toml                # valores base
@@ -122,7 +122,6 @@ ecommerce/
 │   ├── development.toml
 │   ├── test.toml
 │   ├── production.toml
-│   ├── jobs.toml                   # filas, concorrência, cron
 │   ├── deploy.toml                 # alvos de `rors deploy`
 │   ├── credentials/
 │   │   ├── production.age          # segredos criptografados (versionado)
@@ -224,10 +223,10 @@ time_zone = "America/Sao_Paulo"
 [database]                     # ADR 0003; em produção a URL vem de RORS__DATABASE__URL
 url = "postgres://localhost/minha_loja_development"
 
-[frontend]
-kind = "react"                 # react | leptos | htmx | none
-ssr = false
-islands = true
+[frontend]                     # ADR 0015: kind, entry, build_dir, dev_server, root_id, lang
+kind = "react"                 # react | none (leptos e htmx planejados)
+ssr = false                    # planejado (ainda não aceito)
+islands = true                 # planejado (ainda não aceito)
 
 [features]                     # módulos ativáveis (Cargo features): `rors feature enable|disable <nome>`
 cable = true
@@ -238,8 +237,8 @@ ssr = false
 ai_runtime = false
 
 [architecture]
-enforce_boundaries = true      # rors check boundaries no build
-default_slice_level = 1
+enforce_boundaries = true      # violação falha o `rors verify` (false: só aviso; sem a chave: falha no CI). Só do rors.toml (ADR 0057)
+default_slice_level = 1        # `level` do slice.toml criado por `rors generate slice`
 
 [security]
 crypto_profile = "hybrid"      # X25519MLKEM768 / ML-DSA híbrido por padrão

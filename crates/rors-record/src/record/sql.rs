@@ -42,8 +42,31 @@ pub(crate) fn insert(dialect: Dialect, table: &str, set: &[&str], returning: &[&
     if set.is_empty() {
         return format!("INSERT INTO {} DEFAULT VALUES RETURNING {}", quote(table), list(returning));
     }
+    format!("{} RETURNING {}", insert_values(dialect, table, set), list(returning))
+}
+
+/// `INSERT INTO t (a, b) VALUES (?, ?), (?, ?) RETURNING …`, com `rows` linhas.
+pub(crate) fn insert_rows(dialect: Dialect, table: &str, set: &[&str], rows: usize, returning: &[&str]) -> String {
+    let mut n = 0;
+    let tuples: Vec<String> = (0..rows)
+        .map(|_| {
+            let values: Vec<String> = set
+                .iter()
+                .map(|_| {
+                    n += 1;
+                    placeholder(dialect, n)
+                })
+                .collect();
+            format!("({})", values.join(", "))
+        })
+        .collect();
+    format!("INSERT INTO {} ({}) VALUES {} RETURNING {}", quote(table), list(set), tuples.join(", "), list(returning))
+}
+
+/// `INSERT INTO t (a, b) VALUES (?, ?)`, sem `RETURNING` (o upsert acrescenta o `ON CONFLICT`).
+pub(crate) fn insert_values(dialect: Dialect, table: &str, set: &[&str]) -> String {
     let values: Vec<String> = (1..=set.len()).map(|n| placeholder(dialect, n)).collect();
-    format!("INSERT INTO {} ({}) VALUES ({}) RETURNING {}", quote(table), list(set), values.join(", "), list(returning))
+    format!("INSERT INTO {} ({}) VALUES ({})", quote(table), list(set), values.join(", "))
 }
 
 /// `UPDATE` com os parâmetros na ordem de `set` e o `id` por último.
@@ -55,6 +78,16 @@ pub(crate) fn update(dialect: Dialect, table: &str, set: &[&str], returning: &[&
         quote(table),
         assignments.join(", "),
         placeholder(dialect, set.len() + 1),
+        list(returning)
+    )
+}
+
+/// `UPDATE … SET deleted_at = NULL` da linha apagada por soft delete, devolvendo-a (ADR 0148).
+pub(crate) fn restore(dialect: Dialect, table: &str, returning: &[&str]) -> String {
+    format!(
+        "UPDATE {} SET \"deleted_at\" = NULL WHERE \"id\" = {} AND \"deleted_at\" IS NOT NULL RETURNING {}",
+        quote(table),
+        placeholder(dialect, 1),
         list(returning)
     )
 }

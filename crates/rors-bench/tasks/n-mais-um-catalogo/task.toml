@@ -1,0 +1,13 @@
+title = "Catálogo com N+1"
+kind = "n+1"
+prompt = """
+Neste projeto Rust on Rails, `GET /catalog` (em `src/features/products/catalog.rs`) responde `500`
+com `RORS-DB-020` nos testes quando há vários produtos: o detector de N+1 do framework acusa uma
+consulta por produto para buscar a categoria. Elimine o N+1 mantendo a resposta igual: uma lista,
+na ordem dos ids, de `{ "name": <nome do produto>, "category": <nome da categoria> }`. Mantenha o
+`rors verify` verde.
+"""
+setup = [
+    ["generate", "resource", "Category", "name:string"],
+    ["generate", "resource", "Product", "name:string", "category:references"],
+]

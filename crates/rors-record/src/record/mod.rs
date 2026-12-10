@@ -36,19 +36,45 @@ mod assoc;
 mod datetime;
 mod exec;
 mod id;
+mod join;
+pub(crate) mod nested;
 mod query;
+mod raw;
+pub(crate) mod select;
 pub(crate) mod sql;
+mod upsert;
 pub mod validate;
 mod value;
 
 use rors_core::{ErrorClass, FieldErrors};
 
-pub use assoc::{BelongsTo, HasMany, HasOne, Load, References, With, WithQuery};
+pub use assoc::{
+    BelongsTo, BelongsToPoly, Filtered, HasMany, HasManyThrough, HasOne, JoinLoad, JoinQuery, JoinWithQuery, LimitPer,
+    Load, ManyToMany, Nest, PolyTarget, References, Then, With, WithQuery, preload,
+};
 pub use datetime::{Date, ParseError, Timestamp};
-pub use exec::Executor;
+pub use exec::{Conn, Executor};
 pub use id::Id;
-pub use query::{Expr, Operand, Order, Paginated, QueryOf, TypedColumn};
-pub use value::{FieldType, Param, Row};
+pub use join::{
+    JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinOrder, JoinProjection, JoinSelectOrder, JoinVia,
+    Joined, JoinedSelect, OnBase, OnJoined,
+};
+pub use nested::WritesNested;
+#[doc(hidden)]
+pub use nested::{NestedParts, WriteNested, nested_rows};
+pub use query::{
+    Assign, Batches, CursorKey, CursorPage, Expr, Numeric, Operand, Order, Ordered, Paginated, QueryOf, QueryOrder,
+    Sort, TypedColumn,
+};
+#[doc(hidden)]
+pub use raw::{BindTo, bind, param, types};
+pub use raw::{FromRow, Sql, ToParam};
+pub use select::{
+    Aggregate, AggregateOrder, Having, Item, Over, Projection, Ranking, SelectOrder, Selected, Window, avg, count,
+    count_distinct, count_star, dense_rank, max, min, order_by, partition_by, rank, row_number, sum,
+};
+pub use upsert::{Columns, Upsert};
+pub use value::{DbEnum, FieldType, Param, Row, enum_field};
 
 use crate::error::DbError;
 
@@ -66,6 +92,10 @@ pub trait Record: Sized + Send + Sync + 'static {
     const COLUMNS: &'static [&'static str];
     #[doc(hidden)]
     const TIMESTAMPS: bool;
+    /// `#[record(soft_delete)]`: a coluna `deleted_at` marca as linhas apagadas, e as consultas
+    /// as escondem (ADR 0148).
+    #[doc(hidden)]
+    const SOFT_DELETE: bool = false;
 
     /// A chave primária.
     fn id(&self) -> Id<Self>;
@@ -108,6 +138,13 @@ pub trait Changeset: Sized + Send {
 
     #[doc(hidden)]
     fn __into_params(self) -> Vec<(&'static str, Param)>;
+
+    /// As colunas e os campos de dentro de um changeset que os grava (`WritesNested`), para
+    /// que um changeset de dentro grave também os dele (ADR 0273); `Err(self)` nos demais.
+    #[doc(hidden)]
+    fn __into_nested_parts(self) -> Result<nested::NestedParts, Self> {
+        Err(self)
+    }
 }
 
 /// Operações chamadas pelos métodos que o `#[derive(Record)]` gera.
@@ -122,8 +159,12 @@ pub mod ops {
         }
     }
 
-    pub use super::assoc::{belongs_to, child, children, has_many, has_one, parent};
+    pub use super::assoc::{
+        Refine, belongs_to, belongs_to_poly, child, children, has_many, has_many_through, has_one, linked,
+        many_to_many, parent, poly_unknown, through,
+    };
     pub use super::query::{column, find_by, query};
+    pub use super::upsert::upsert;
 
     pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {
         DbError::NotFound {
@@ -133,7 +174,26 @@ pub mod ops {
         }
     }
 
+    /// Se a linha `id` existe, com o soft delete (ADR 0281).
+    pub async fn exists<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<bool, DbError> {
+        query::<R>().filter(by_id(id)).exists(exec).await
+    }
+
+    /// As associações de um Record já lido (ADR 0281).
+    pub async fn preload_one<'e, R: Record, L: Load<R>>(
+        record: R,
+        associations: L,
+        exec: impl Executor<'e>,
+    ) -> Result<With<R, L::Output>, DbError> {
+        let loaded = super::assoc::preload(vec![record], associations, exec).await?;
+        // `preload` devolve um item por Record recebido; com um Record, há exatamente um.
+        loaded.into_iter().next().ok_or_else(|| DbError::driver(format!("carga em `{}`", R::TABLE), "sem o Record"))
+    }
+
     pub async fn find<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
+        if R::SOFT_DELETE {
+            return query::<R>().filter(by_id(id)).first(exec).await?.ok_or_else(|| not_found::<R>(Some(id.get())));
+        }
         let conn = exec.conn();
         let sql = sql::select_by_id(conn.dialect(), R::TABLE, R::COLUMNS);
         let row = conn
@@ -144,12 +204,18 @@ pub mod ops {
     }
 
     pub async fn all<'e, R: Record>(exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
+        if R::SOFT_DELETE {
+            return query::<R>().all(exec).await;
+        }
         fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, None)).await
     }
 
     pub async fn page<'e, R: Record>(number: u32, size: u32, exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
         let size = size.clamp(1, MAX_PAGE_SIZE);
         let offset = u64::from(number.max(1) - 1) * u64::from(size);
+        if R::SOFT_DELETE {
+            return query::<R>().limit(size).offset(offset).all(exec).await;
+        }
         fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, Some((size, offset)))).await
     }
 
@@ -163,6 +229,9 @@ pub mod ops {
     }
 
     pub async fn count<'e, R: Record>(exec: impl Executor<'e>) -> Result<i64, DbError> {
+        if R::SOFT_DELETE {
+            return query::<R>().count(exec).await;
+        }
         let row = exec
             .conn()
             .fetch_optional(sql::count(R::TABLE), Vec::new())
@@ -175,7 +244,22 @@ pub mod ops {
     pub async fn create<'e, C: Changeset>(mut changeset: C, exec: impl Executor<'e>) -> Result<C::Record, DbError> {
         changeset.__prepare();
         changeset.validate()?;
-        let mut params = changeset.__into_params();
+        insert_params::<C>(changeset.__into_params(), exec.conn()).await
+    }
+
+    /// O de fora e os changesets de dentro num passo só (ADR 0162).
+    pub async fn create_nested<'e, C: super::nested::WritesNested>(
+        changeset: C,
+        exec: impl Executor<'e>,
+    ) -> Result<C::Record, DbError> {
+        super::nested::create_nested(changeset, exec).await
+    }
+
+    /// Inclui uma linha com as colunas de um changeset já preparado e validado.
+    pub(crate) async fn insert_params<C: Changeset>(
+        mut params: Vec<(&'static str, Param)>,
+        conn: Conn<'_>,
+    ) -> Result<C::Record, DbError> {
         if C::Record::TIMESTAMPS {
             let now = now();
             for column in ["created_at", "updated_at"] {
@@ -185,7 +269,6 @@ pub mod ops {
             }
         }
         let (columns, values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
-        let conn = exec.conn();
         let table = C::Record::TABLE;
         let sql = sql::insert(conn.dialect(), table, &columns, C::Record::COLUMNS);
         let row = conn
@@ -197,6 +280,117 @@ pub mod ops {
         C::Record::__decode(&row)
     }
 
+    /// Inclui todos os changesets num só comando por lote (ADR 0089): valida todos antes, e
+    /// nada é gravado se algum for inválido. Com o pool, abre uma transação: tudo ou nada.
+    pub async fn insert_all<'e, C: Changeset>(
+        changesets: impl IntoIterator<Item = C>,
+        exec: impl Executor<'e>,
+    ) -> Result<Vec<C::Record>, DbError> {
+        insert_many(changesets, exec, Prepare::Run).await
+    }
+
+    /// O `insert_all` de changesets que o `prepare` já normalizou (os de dentro, ADR 0162).
+    pub(crate) async fn insert_prepared<'e, C: Changeset>(
+        changesets: impl IntoIterator<Item = C>,
+        exec: impl Executor<'e>,
+    ) -> Result<Vec<C::Record>, DbError> {
+        insert_many(changesets, exec, Prepare::Done).await
+    }
+
+    /// Se o `insert_many` chama o `prepare` de cada changeset.
+    enum Prepare {
+        Run,
+        Done,
+    }
+
+    async fn insert_many<'e, C: Changeset>(
+        changesets: impl IntoIterator<Item = C>,
+        exec: impl Executor<'e>,
+        prepare: Prepare,
+    ) -> Result<Vec<C::Record>, DbError> {
+        let now = now();
+        let mut errors = FieldErrors::new();
+        let mut rows: Vec<Vec<(&'static str, Param)>> = Vec::new();
+        for (index, mut changeset) in changesets.into_iter().enumerate() {
+            if matches!(prepare, Prepare::Run) {
+                changeset.__prepare();
+            }
+            match changeset.validate() {
+                Ok(()) => {}
+                Err(DbError::Validation(class)) => {
+                    for (field, messages) in class.fields {
+                        errors.insert(format!("{index}.{field}"), messages);
+                    }
+                    continue;
+                }
+                Err(other) => return Err(other),
+            }
+            let mut params = changeset.__into_params();
+            if C::Record::TIMESTAMPS {
+                for column in ["created_at", "updated_at"] {
+                    if !params.iter().any(|(c, _)| *c == column) {
+                        params.push((column, Param::Timestamp(now)));
+                    }
+                }
+            }
+            rows.push(params);
+        }
+        if !errors.is_empty() {
+            return Err(validate::validation_error(errors));
+        }
+        let Some(first) = rows.first() else { return Ok(Vec::new()) };
+        let columns: Vec<&'static str> = first.iter().map(|(c, _)| *c).collect();
+        if columns.is_empty() {
+            return Err(DbError::driver(
+                format!("inclusão em massa em `{}`", C::Record::TABLE),
+                "o changeset não grava nenhuma coluna",
+            ));
+        }
+        match exec.conn() {
+            #[cfg(feature = "sqlite")]
+            Conn::SqlitePool(pool) => {
+                let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
+                let out = insert_chunks::<C>(Conn::Sqlite(&mut tx), &columns, rows).await?;
+                tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
+                Ok(out)
+            }
+            #[cfg(feature = "postgres")]
+            Conn::PgPool(pool) => {
+                let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
+                let out = insert_chunks::<C>(Conn::Postgres(&mut tx), &columns, rows).await?;
+                tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
+                Ok(out)
+            }
+            conn => insert_chunks::<C>(conn, &columns, rows).await,
+        }
+    }
+
+    async fn insert_chunks<C: Changeset>(
+        mut conn: Conn<'_>,
+        columns: &[&'static str],
+        rows: Vec<Vec<(&'static str, Param)>>,
+    ) -> Result<Vec<C::Record>, DbError> {
+        let table = C::Record::TABLE;
+        let per_chunk = (query::max_params(conn.dialect()) / columns.len()).clamp(1, 1000);
+        let mut out = Vec::with_capacity(rows.len());
+        let mut rows = rows.into_iter().peekable();
+        while rows.peek().is_some() {
+            let chunk: Vec<Vec<(&'static str, Param)>> = rows.by_ref().take(per_chunk).collect();
+            let sql = sql::insert_rows(conn.dialect(), table, columns, chunk.len(), C::Record::COLUMNS);
+            let values: Vec<Param> = chunk.into_iter().flatten().map(|(_, value)| value).collect();
+            let fetched = conn
+                .reborrow()
+                .fetch_all(sql, values)
+                .await
+                .map_err(|e| write_error(Write::Insert, table, C::__FIELDS, C::__ERRORS_ON, e))?;
+            let mut records = fetched.iter().map(C::Record::__decode).collect::<Result<Vec<_>, _>>()?;
+            // O `RETURNING` não garante a ordem: os `id` crescem na ordem da inclusão.
+            records.sort_by_key(|r| r.id().get());
+            out.extend(records);
+        }
+        Ok(out)
+    }
+
     pub async fn update<'e, C: Changeset>(
         id: Id<C::Record>,
         mut changeset: C,
@@ -204,16 +398,32 @@ pub mod ops {
     ) -> Result<C::Record, DbError> {
         changeset.__prepare();
         changeset.validate()?;
-        let mut params = changeset.__into_params();
+        update_params::<C>(id, changeset.__into_params(), exec.conn()).await
+    }
+
+    /// O de fora e os changesets de dentro, que trocam os que a linha tinha (ADR 0210).
+    pub async fn update_nested<'e, C: super::nested::WritesNested>(
+        id: Id<C::Record>,
+        changeset: C,
+        exec: impl Executor<'e>,
+    ) -> Result<C::Record, DbError> {
+        super::nested::update_nested(id, changeset, exec).await
+    }
+
+    /// Altera a linha `id` com as colunas de um changeset já preparado e validado.
+    pub(crate) async fn update_params<C: Changeset>(
+        id: Id<C::Record>,
+        mut params: Vec<(&'static str, Param)>,
+        conn: Conn<'_>,
+    ) -> Result<C::Record, DbError> {
         if C::Record::TIMESTAMPS && !params.iter().any(|(c, _)| *c == "updated_at") {
             params.push(("updated_at", Param::Timestamp(now())));
         }
         if params.is_empty() {
-            return find(id, exec).await;
+            return find(id, conn).await;
         }
         let (columns, mut values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
         values.push(Param::I64(id.get()));
-        let conn = exec.conn();
         let table = C::Record::TABLE;
         let sql = sql::update(conn.dialect(), table, &columns, C::Record::COLUMNS);
         let row = conn
@@ -223,7 +433,21 @@ pub mod ops {
         decode_one(row, id.get())
     }
 
+    /// `id = <id>`, para as operações por chave de um Record com soft delete.
+    fn by_id<R: Record>(id: Id<R>) -> Expr<R> {
+        super::query::column::<R, i64>("id").eq(id.get())
+    }
+
     pub async fn delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
+        if R::SOFT_DELETE {
+            let affected = query::<R>().filter(by_id(id)).delete_all(exec).await?;
+            return if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) };
+        }
+        hard_delete(id, exec).await
+    }
+
+    /// Apaga a linha de vez, mesmo com soft delete (ADR 0148).
+    pub async fn hard_delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
         let conn = exec.conn();
         let sql = sql::delete(conn.dialect(), R::TABLE);
         let affected = conn
@@ -231,6 +455,17 @@ pub mod ops {
             .await
             .map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))?;
         if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) }
+    }
+
+    /// Desfaz o soft delete da linha e a devolve (ADR 0148).
+    pub async fn restore<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
+        let conn = exec.conn();
+        let sql = sql::restore(conn.dialect(), R::TABLE, R::COLUMNS);
+        let row = conn
+            .fetch_optional(sql, vec![Param::I64(id.get())])
+            .await
+            .map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))?;
+        decode_one(row, id.get())
     }
 
     fn now() -> Timestamp {

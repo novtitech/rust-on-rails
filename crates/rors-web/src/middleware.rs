@@ -1,65 +1,371 @@
 //! Pilha de middleware padrão (ordem de fora para dentro):
 //!
-//! 1. `request_id`: propaga ou gera o identificador da requisição
-//! 2. `trace`: span por requisição com método, path e request id
-//! 3. `timeout`: responde 503 em problem+json quando `web.timeout` estoura
-//! 4. `catch_panic`: converte panic em 500 sem derrubar o processo
+//! 1. camadas opcionais: painel, consultas por requisição e métricas
+//! 2. `request_id`: propaga ou gera o identificador da requisição
+//! 3. `trace`: span por requisição com método, path e request id
+//! 4. `security`: recusa CSRF (`RORS-SEC-002`), gera o nonce da CSP e aplica os cabeçalhos de
+//!    segurança a toda resposta, inclusive às de erro
+//! 5. `rate_limit`: `429 RORS-SEC-005` acima do limite (GCRA), antes de qualquer trabalho
+//! 6. `timeout`: recusa com 503 acima de `web.max_concurrent_requests` simultâneas e responde
+//!    503 em problem+json quando o prazo (da action ou `web.timeout`) estoura
+//! 7. `etag`: `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (`web.etag`)
+//! 8. sessão: carrega antes e grava depois, inclusive depois de um pânico
+//! 9. `catch_panic`: converte panic em 500 sem derrubar o processo
+//! 10. Bridge: transforma a `Page` da action em HTML ou JSON
 
 use std::any::Any;
+use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue};
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use tower::{Layer, Service, ServiceBuilder, ServiceExt as _};
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::bridge::Bridge;
 use crate::error::AppError;
 use crate::extract::RequestId;
+use crate::metrics::HttpMetrics;
+use crate::panel::Recorder;
+use crate::queries::QueryTracking;
+use crate::rate_limit::RateLimiter;
+use crate::security::Security;
+use crate::session::Sessions;
+
+/// Camadas da pilha padrão, montadas pelo boot.
+pub(crate) struct DefaultStack {
+    /// `web.max_concurrent_requests` (ADR 0142) e o path que não conta (health check).
+    pub(crate) concurrency: Option<(usize, String)>,
+    pub(crate) timeout: Duration,
+    /// `web.etag` (ADR 0163).
+    pub(crate) etag: bool,
+    /// `web.idempotency` (ADR 0167); `None` quando desligado.
+    pub(crate) idempotency: Option<Arc<crate::idempotency::Idempotency>>,
+    /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
+    pub(crate) route_timeouts: RouteTimeouts,
+    pub(crate) request_id_header: HeaderName,
+    /// `web.traceparent` (ADR 0183): o `trace_id` da requisição no span.
+    pub(crate) traceparent: bool,
+    pub(crate) security: Arc<Security>,
+    pub(crate) rate_limiter: Option<Arc<RateLimiter>>,
+    pub(crate) bridge: Arc<Bridge>,
+    pub(crate) sessions: Arc<Sessions>,
+    /// *Sticky reads* (ADR 0207); `None` sem réplica ou com `database.sticky_reads = "0s"`.
+    pub(crate) sticky_reads: Option<Arc<crate::sticky_reads::StickyReads>>,
+    /// Por fora de toda a pilha: mede também as respostas da segurança e do limite (403, 429).
+    pub(crate) metrics: Option<Arc<HttpMetrics>>,
+    /// Consultas por requisição e detector de N+1.
+    pub(crate) queries: Option<Arc<QueryTracking>>,
+    /// Painel de desenvolvimento: a camada mais externa.
+    pub(crate) panel: Option<Arc<Recorder>>,
+}
 
 /// Aplica a pilha padrão a um roteador já com estado.
-pub fn apply_default_stack(router: Router, timeout: Duration, request_id_header: HeaderName) -> Router {
-    router
+///
+/// Todas as camadas entram num único `ServiceBuilder` e num único `Router::layer`: cada
+/// `Router::layer` encaixa as rotas numa nova caixa (`Route`), e uma chamada por camada custava
+/// cerca de 0,4 µs por camada em toda requisição (ADR 0056). A ordem é a mesma de antes, de fora
+/// para dentro: painel, consultas, métricas, request id, trace, segurança, limite, prazo, `ETag`,
+/// *sticky reads*, sessão, catch panic e Bridge.
+pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router {
+    let DefaultStack {
+        concurrency,
+        timeout,
+        etag,
+        idempotency,
+        route_timeouts,
+        request_id_header,
+        traceparent,
+        security,
+        rate_limiter,
+        bridge,
+        sessions,
+        sticky_reads,
+        metrics,
+        queries,
+        panel,
+    } = stack;
+    let layers = ServiceBuilder::new()
+        .option_layer(panel.map(MiddlewareLayer))
+        .option_layer(queries.map(MiddlewareLayer))
+        .option_layer(metrics.map(MiddlewareLayer))
+        .layer(MiddlewareLayer(RequestIdLayer { header: request_id_header }))
+        .layer(TraceLayer::new_for_http().make_span_with(move |req: &Request| {
+            let request_id = req.extensions().get::<RequestId>().map(|r| r.0.as_str()).unwrap_or("-");
+            // Só o `trace-id` de um `traceparent` válido, emprestado do cabeçalho: sem alocar.
+            let trace_id = if traceparent { crate::trace_context::trace_id(req.headers()) } else { None };
+            tracing::info_span!(
+                "request",
+                method = %req.method(),
+                path = %req.uri().path(),
+                request_id = %request_id,
+                trace_id = %trace_id.unwrap_or("-"),
+            )
+        }))
+        .layer(MiddlewareLayer(security))
+        .option_layer(rate_limiter.map(MiddlewareLayer))
+        // O limite de simultâneas vive na camada do prazo: uma camada a mais custaria alocações em
+        // toda requisição (ADR 0062).
+        .layer(MiddlewareLayer(TimeoutLayer {
+            timeout,
+            routes: Arc::new(route_timeouts),
+            concurrency: concurrency.map(|(max, exempt)| Concurrency::new(max, exempt)),
+            etag,
+            idempotency,
+        }))
+        // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
+        // por dentro do prazo (o armazenamento lento também é cortado).
+        // Por fora da sessão e da action: o escopo cobre todas as leituras das duas.
+        .option_layer(sticky_reads.map(MiddlewareLayer))
+        .layer(MiddlewareLayer(sessions))
         .layer(CatchPanicLayer::custom(panic_response))
-        .layer(middleware::from_fn(move |req: Request, next: Next| async move {
-            match tokio::time::timeout(timeout, next.run(req)).await {
-                Ok(response) => response,
+        // A camada do Bridge fica junto da action: lê a `Page` da resposta e o nonce da requisição.
+        .layer(MiddlewareLayer(bridge));
+    router.layer(layers)
+}
+
+/// O serviço por dentro de uma camada: o restante da pilha até a action.
+pub(crate) trait Inner:
+    Service<Request, Response: IntoResponse, Error = Infallible, Future: Send> + Clone + Send + Sync + 'static
+{
+}
+
+impl<S> Inner for S where
+    S: Service<Request, Response: IntoResponse, Error = Infallible, Future: Send> + Clone + Send + Sync + 'static
+{
+}
+
+/// O restante da pilha, entregue a uma camada (o papel do `Next` do Axum).
+///
+/// Guarda o serviço interno com o tipo concreto. O `axum::middleware::from_fn` o põe numa caixa a
+/// cada requisição, e o futuro dele noutra (ADR 0062).
+pub(crate) struct Next<S> {
+    inner: S,
+}
+
+impl<S: Inner> Next<S> {
+    /// Passa a requisição adiante e devolve a resposta.
+    pub(crate) async fn run(mut self, req: Request) -> Response {
+        let Ok(inner) = self.inner.ready().await;
+        let Ok(response) = inner.call(req).await;
+        response.into_response()
+    }
+}
+
+/// Uma camada da pilha padrão: recebe a requisição e o [`Next`].
+pub(crate) trait Middleware: Clone + Send + Sync + 'static {
+    fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static;
+}
+
+/// Põe um [`Middleware`] na pilha, com uma alocação por requisição: a do futuro da camada.
+#[derive(Clone)]
+pub(crate) struct MiddlewareLayer<M>(pub(crate) M);
+
+impl<M: Clone, S> Layer<S> for MiddlewareLayer<M> {
+    type Service = MiddlewareService<M, S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        MiddlewareService { middleware: self.0.clone(), inner }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MiddlewareService<M, S> {
+    middleware: M,
+    inner: S,
+}
+
+impl<M: Middleware, S: Inner> Service<Request> for MiddlewareService<M, S> {
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        // A prontidão do serviço interno é conferida no `Next::run`, no clone que vai adiante.
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        let next = Next { inner: self.inner.clone() };
+        let future = self.middleware.call(req, next);
+        Box::pin(async move { Ok(future.await) })
+    }
+}
+
+macro_rules! arc_middleware {
+    ($($ty:ty => $method:ident),* $(,)?) => {$(
+        impl Middleware for Arc<$ty> {
+            fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
+                Arc::clone(self).$method(req, next)
+            }
+        }
+    )*};
+}
+
+arc_middleware! {
+    Recorder => track,
+    QueryTracking => track,
+    crate::sticky_reads::StickyReads => handle,
+    HttpMetrics => track,
+    Security => handle,
+    RateLimiter => handle,
+    Sessions => handle,
+    Bridge => handle,
+}
+
+/// Limite de requisições simultâneas (ADR 0142): acima de `web.max_concurrent_requests` em
+/// atendimento, `503` com `Retry-After: 1` na hora, sem esperar vaga. O health check não conta:
+/// sob sobrecarga, o processo continua vivo para o orquestrador.
+#[derive(Clone)]
+struct Concurrency {
+    permits: Arc<tokio::sync::Semaphore>,
+    max: usize,
+    exempt: Arc<str>,
+}
+
+impl Concurrency {
+    fn new(max: usize, exempt: String) -> Self {
+        Self { permits: Arc::new(tokio::sync::Semaphore::new(max)), max, exempt: exempt.into() }
+    }
+
+    /// Uma vaga (`Ok(None)` para o caminho isento) ou a resposta de sobrecarga.
+    fn acquire(&self, path: &str) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, Response> {
+        if path == &*self.exempt {
+            return Ok(None);
+        }
+        Arc::clone(&self.permits).try_acquire_owned().map(Some).map_err(|_| {
+            let max = self.max;
+            tracing::warn!(target: "rors.overload", max, "requisição recusada: limite de requisições simultâneas");
+            let mut response = AppError::service_unavailable(format!(
+                "O servidor está atendendo o máximo de {max} requisições ao mesmo tempo; tente de novo em instantes"
+            ))
+            .into_response();
+            response.headers_mut().insert(axum::http::header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+        })
+    }
+}
+
+/// Propaga ou gera o identificador da requisição e o devolve no cabeçalho da resposta.
+#[derive(Clone)]
+struct RequestIdLayer {
+    header: HeaderName,
+}
+
+impl Middleware for RequestIdLayer {
+    fn call<S: Inner>(&self, mut req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
+        let header = self.header.clone();
+        async move {
+            let incoming = req.headers().get(&header).and_then(|value| {
+                let id = value.to_str().ok().filter(|v| !v.is_empty() && v.len() <= 128)?;
+                Some((id.to_owned(), value.clone()))
+            });
+            // O UUID é escrito num buffer na pilha: uma alocação para o texto e outra para o
+            // cabeçalho, sem a cópia intermediária (ADR 0062).
+            let (id, value) = incoming.unwrap_or_else(|| {
+                let mut buf = uuid::Uuid::encode_buffer();
+                let id = uuid::Uuid::now_v7().hyphenated().encode_lower(&mut buf);
+                let value = HeaderValue::from_str(id).unwrap_or_else(|_| HeaderValue::from_static("-"));
+                (id.to_owned(), value)
+            });
+            req.extensions_mut().insert(RequestId(id));
+            let mut response = next.run(req).await;
+            response.headers_mut().insert(header, value);
+            response
+        }
+    }
+}
+
+/// Prazos de `#[action(.., timeout = "…")]` por path modelo (o `MatchedPath`) e método.
+#[derive(Debug, Default)]
+pub(crate) struct RouteTimeouts(std::collections::HashMap<&'static str, Vec<(&'static str, Duration)>>);
+
+impl RouteTimeouts {
+    pub(crate) fn insert(&mut self, path: &'static str, method: &'static str, timeout: Duration) {
+        self.0.entry(path).or_default().push((method, timeout));
+    }
+
+    /// O prazo da action de `method` em `path`, se ela declarou um.
+    /// `HEAD` sem action própria usa o prazo do `GET`, como o roteador.
+    pub(crate) fn get(&self, path: &str, method: &str) -> Option<Duration> {
+        let routes = self.0.get(path)?;
+        let find = |wanted: &str| routes.iter().find(|(m, _)| *m == wanted).map(|(_, t)| *t);
+        find(method).or_else(|| if method == "HEAD" { find("GET") } else { None })
+    }
+
+    /// O maior prazo declarado por uma action, se algum foi.
+    pub(crate) fn max(&self) -> Option<Duration> {
+        self.0.values().flatten().map(|(_, t)| *t).max()
+    }
+}
+
+/// Responde `503` em problem+json quando o prazo estoura: o da action, se ela declarou
+/// `timeout`, ou `web.timeout`. Antes, aplica o limite de requisições simultâneas.
+#[derive(Clone)]
+struct TimeoutLayer {
+    timeout: Duration,
+    routes: Arc<RouteTimeouts>,
+    concurrency: Option<Concurrency>,
+    /// `web.etag` (ADR 0163). Fica nesta camada, por fora da sessão: o `304` leva o `Set-Cookie`
+    /// que ela grava, e o hash vê o corpo final, já convertido pelo Bridge.
+    etag: bool,
+    /// `Idempotency-Key` (ADR 0167). Por dentro do prazo: a leitura do corpo tem o mesmo prazo, e
+    /// a requisição cortada libera a chave.
+    idempotency: Option<Arc<crate::idempotency::Idempotency>>,
+}
+
+impl Middleware for TimeoutLayer {
+    fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
+        // O `Router::layer` envolve cada rota já casada: o path modelo está nas extensões.
+        let timeout = req
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .and_then(|matched| self.routes.get(matched.as_str(), req.method().as_str()))
+            .unwrap_or(self.timeout);
+        let permit = match &self.concurrency {
+            Some(limit) => limit.acquire(req.uri().path()),
+            None => Ok(None),
+        };
+        let conditional = crate::etag::Conditional::of(&req, self.etag);
+        // Só `POST` e `PATCH` com o cabeçalho pagam a idempotência: o resto não clona nada.
+        let idempotency =
+            self.idempotency.as_ref().filter(|_| crate::idempotency::Idempotency::applies(&req)).map(Arc::clone);
+        async move {
+            // A vaga é devolvida quando a resposta termina (o `_permit` sai de escopo).
+            let _permit = match permit {
+                Ok(permit) => permit,
+                Err(overloaded) => return overloaded,
+            };
+            let work = async move {
+                let Some(store) = idempotency else { return next.run(req).await };
+                match store.begin(req).await {
+                    crate::idempotency::Begin::Respond(response) => response,
+                    crate::idempotency::Begin::Run(req, ticket) => {
+                        let response = next.run(req).await;
+                        match ticket {
+                            Some(ticket) => ticket.finish(response).await,
+                            None => response,
+                        }
+                    }
+                }
+            };
+            match tokio::time::timeout(timeout, work).await {
+                Ok(response) => conditional.apply(response).await,
                 Err(_) => AppError::service_unavailable(format!(
                     "A requisição excedeu o tempo limite de {}",
                     rors_core::HumanDuration(timeout)
                 ))
                 .into_response(),
             }
-        }))
-        .layer(TraceLayer::new_for_http().make_span_with(|req: &Request| {
-            let request_id = req.extensions().get::<RequestId>().map(|r| r.0.as_str()).unwrap_or("-");
-            tracing::info_span!(
-                "request",
-                method = %req.method(),
-                path = %req.uri().path(),
-                request_id = %request_id,
-            )
-        }))
-        .layer(middleware::from_fn(move |mut req: Request, next: Next| {
-            let header = request_id_header.clone();
-            async move {
-                let id = req
-                    .headers()
-                    .get(&header)
-                    .and_then(|v| v.to_str().ok())
-                    .filter(|v| !v.is_empty() && v.len() <= 128)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-                req.extensions_mut().insert(RequestId(id.clone()));
-                let mut response = next.run(req).await;
-                if let Ok(value) = HeaderValue::from_str(&id) {
-                    response.headers_mut().insert(header, value);
-                }
-                response
-            }
-        }))
+        }
+    }
 }
 
 fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
@@ -69,4 +375,31 @@ fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or("panic sem mensagem");
     AppError::internal(format!("panic: {message}")).with_code("RORS-WEB-PANIC").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_timeouts_match_path_and_method_and_head_follows_get() {
+        let mut t = RouteTimeouts::default();
+        t.insert("/reports/{id}", "GET", Duration::from_secs(60));
+        t.insert("/reports/{id}", "DELETE", Duration::from_secs(2));
+        assert_eq!(t.get("/reports/{id}", "GET"), Some(Duration::from_secs(60)));
+        assert_eq!(t.get("/reports/{id}", "DELETE"), Some(Duration::from_secs(2)));
+        assert_eq!(t.get("/reports/{id}", "HEAD"), Some(Duration::from_secs(60)), "HEAD usa o GET");
+        assert_eq!(t.get("/reports/{id}", "POST"), None);
+        assert_eq!(t.get("/reports/42", "GET"), None, "só o path modelo casa");
+    }
+
+    #[test]
+    fn the_longest_route_timeout_bounds_the_idempotency_lease() {
+        let mut t = RouteTimeouts::default();
+        assert_eq!(t.max(), None);
+        t.insert("/a", "GET", Duration::from_secs(2));
+        t.insert("/b", "POST", Duration::from_secs(90));
+        t.insert("/b", "GET", Duration::from_secs(5));
+        assert_eq!(t.max(), Some(Duration::from_secs(90)));
+    }
 }

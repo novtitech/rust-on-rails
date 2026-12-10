@@ -69,6 +69,8 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
             attr.push_str(&format!(", belongs_to({target})"));
         }
     }
+    // O scaffold usa o Record e o changeset nas props das páginas e no formulário (ADR 0042).
+    let contract = if command == "scaffold" { ", Contract" } else { "" };
     let attr_line = format!("#[record({attr})]");
     let attr_block = if attr_line.len() <= 100 {
         attr_line
@@ -77,24 +79,30 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
         format!("#[record(\n{})]", parts.concat())
     };
 
-    let mut out = format!(
+    let mut out = String::new();
+    for field in fields {
+        if let Kind::Enum { type_name, values } = &field.kind {
+            out.push_str(&db_enum(type_name, values, &field.name, record, contract));
+        }
+    }
+    out.push_str(&format!(
         "/// `{record}` gravado na tabela `{table}` (gerado por `rors generate {command}`).\n\
-         #[derive(Record, Debug, Clone, PartialEq, Serialize)]\n{attr_block}\npub struct {record} {{\n    pub id: {record}Id,\n"
-    );
+         #[derive(Record, Debug, Clone, PartialEq, Serialize{contract})]\n{attr_block}\npub struct {record} {{\n    pub id: {record}Id,\n"
+    ));
     for field in fields {
         out.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
     }
     out.push_str("    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}\n\n");
     out.push_str(&format!(
         "/// Dados aceitos para criar ou alterar um `{record}`: só estes campos são gravados.\n\
-         #[derive(Changeset, Debug, Deserialize)]\n#[changeset(for = {record})]\n#[serde(deny_unknown_fields)]\n\
+         #[derive(Changeset, Debug, Deserialize{contract})]\n#[changeset(for = {record})]\n#[serde(deny_unknown_fields)]\n\
          pub struct {record}Form {{\n"
     ));
     for field in fields {
         if field.is_required_string() {
-            out.push_str("    #[validate(not_blank, length(max = 255))]\n");
+            out.push_str(&format!("    #[validate(not_blank, length(max = {}))]\n", field.max_len()));
         } else if field.kind == Kind::String {
-            out.push_str("    #[validate(length(max = 255))]\n");
+            out.push_str(&format!("    #[validate(length(max = {}))]\n", field.max_len()));
         }
         if field.nullable {
             out.push_str("    #[serde(default)]\n");
@@ -103,6 +111,17 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
     }
     out.push_str("}\n");
     out
+}
+
+/// Enum de um campo `enum{…}`, gravado como texto (ADR 0076).
+fn db_enum(type_name: &str, values: &[String], field: &str, record: &str, contract: &str) -> String {
+    use heck::ToUpperCamelCase as _;
+    let variants: String = values.iter().map(|v| format!("    {},\n", v.to_upper_camel_case())).collect();
+    format!(
+        "/// Valores de `{record}.{field}`, gravados como texto em snake_case.\n\
+         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DbEnum{contract})]\n\
+         #[serde(rename_all = \"snake_case\")]\npub enum {type_name} {{\n{variants}}}\n\n"
+    )
 }
 
 /// Divide `table = "x", timestamps, belongs_to(A)` nas vírgulas de nível zero.
@@ -146,12 +165,12 @@ pub fn action_functions(names: &Names) -> [String; 5] {
     ]
 }
 
-/// Aviso no topo de um `actions.rs` novo: ainda não há autorização (ADR 0007).
+/// Aviso no topo de um `actions.rs` novo: as rotas nascem sem autorização (ADR 0007, ADR 0025).
 pub const PUBLIC_ROUTES_NOTE: &str = "//! Actions JSON geradas por `rors generate resource`.
 //!
-//! Atenção: estas rotas são públicas, inclusive as que alteram dados. O RoRs ainda não tem
-//! autorização (planejada no módulo de autenticação): não as exponha em produção sem proteção
-//! na frente (rede privada ou proxy autenticado).
+//! Atenção: estas rotas são públicas, inclusive as que alteram dados. Antes de expô-las, exija
+//! login (`rors generate auth`) e chame `authorize!(sua_policy(..))?` nas que alteram dados;
+//! `rors check authz` lista as que faltam.
 ";
 
 /// `use` de `actions.rs`.
@@ -175,12 +194,10 @@ pub fn actions(names: &Names) -> String {
         &format!(") -> Result<Json<Paginated<{record}>>> {{"),
     );
     let create_sig = one_line_or_split(
-        &format!(
-            "pub async fn {create}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<(StatusCode, Json<{record}>)> {{"
-        ),
+        &format!("pub async fn {create}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<Created<{record}>> {{"),
         &["ctx: Ctx", &format!("Json(form): Json<{record}Form>")],
         &format!("pub async fn {create}("),
-        &format!(") -> Result<(StatusCode, Json<{record}>)> {{"),
+        &format!(") -> Result<Created<{record}>> {{"),
     );
     let update_sig = one_line_or_split(
         &format!(
@@ -216,7 +233,8 @@ pub async fn {show}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{record
 #[action(POST "/{path}", name = "{table}.create")]
 {create_sig}
     let {var} = {record}::create(form, &ctx.db()).await?;
-    Ok((StatusCode::CREATED, Json({var})))
+    let location = format!("/{path}/{{}}", {var}.id);
+    Ok(Created::new({var}).at(location))
 }}
 
 #[action(PUT "/{path}/{{id}}", name = "{table}.update")]
@@ -228,10 +246,10 @@ pub async fn {show}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{record
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<StatusCode> {{
+pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(NoContent)
 }}
 "#
     )
@@ -247,7 +265,7 @@ fn one_line_or_split(line: &str, params: &[&str], open: &str, close: &str) -> St
 }
 
 /// Corpo JSON de exemplo com todos os campos.
-fn sample_body(fields: &[Field]) -> String {
+pub(super) fn sample_body(fields: &[Field]) -> String {
     let pairs: Vec<String> = fields.iter().map(|f| format!("\"{}\": {}", f.column(), f.sample_json())).collect();
     format!("json!({{ {} }})", pairs.join(", "))
 }
@@ -361,8 +379,10 @@ async fn {table}_need_an_existing_{name}() {{
 #[tokio::test]
 async fn {table}_are_created_listed_updated_and_deleted() {{
     let app = app().await;
-    let created: Value = app.post_json("/{path}", &valid()).await.assert_status(StatusCode::CREATED).json();
+    let res = app.post_json("/{path}", &valid()).await.assert_status(StatusCode::CREATED);
+    let created: Value = res.json();
     let id = created["id"].as_i64().expect("id numérico");
+    assert_eq!(res.header("location"), Some(format!("/{path}/{{id}}").as_str()));
     let shown: Value = app.get(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
     let page: Value = app.get("/{path}").await.assert_status(StatusCode::OK).json();

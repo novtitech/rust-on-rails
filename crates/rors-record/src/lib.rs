@@ -28,10 +28,16 @@
 #[cfg(not(any(feature = "sqlite", feature = "postgres")))]
 compile_error!("rors-record precisa de ao menos um dialeto: ative a feature `sqlite` ou `postgres`");
 
+mod contract;
 mod db;
 mod error;
+mod lifecycle;
 pub mod migration;
+mod plan;
+mod read_query;
 mod record;
+mod registry;
+pub mod schema;
 
 use std::sync::Arc;
 
@@ -41,12 +47,22 @@ use rors_core::{Config, Ctx, Services};
 pub use db::{Db, Dialect, Tx};
 pub use error::DbError;
 pub use migration::{
-    Column, ColumnType, DefaultValue, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, TableBuilder,
+    Column, ColumnType, DATA_MIGRATIONS, DataMigrationDef, DataMigrationInfo, DataMigrator, DataStep, DefaultValue,
+    Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, StepFuture, TableBuilder,
 };
 pub use record::{
-    BelongsTo, Changeset, Date, Executor, Expr, FieldType, HasMany, HasOne, Id, Load, MAX_PAGE_SIZE, Operand, Order,
-    Paginated, ParseError, QueryOf, Record, References, Timestamp, TypedColumn, With, WithQuery,
+    Aggregate, AggregateOrder, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Columns, CursorKey, CursorPage,
+    Date, DbEnum, Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item,
+    JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery,
+    JoinSelectOrder, JoinVia, JoinWithQuery, Joined, JoinedSelect, LimitPer, Load, MAX_PAGE_SIZE, ManyToMany, Nest,
+    Numeric, OnBase, OnJoined, Operand, Order, Ordered, Over, Paginated, ParseError, PolyTarget, Projection, QueryOf,
+    QueryOrder, Ranking, Record, References, SelectOrder, Selected, Sort, Sql, Then, Timestamp, ToParam, TypedColumn,
+    Upsert, Window, With, WithQuery, WritesNested, avg, count, count_distinct, count_star, dense_rank, max, min,
+    order_by, partition_by, preload, rank, row_number, sum,
 };
+#[doc(hidden)]
+pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};
+pub use schema::{ColumnDef, Schema, SqlType, TableDef};
 /// Reexportação deliberada do `sqlx`, para SQL escrito à mão com [`Db::as_sqlite`] e
 /// [`Db::as_postgres`]: escape hatch (docs/17) sem verificação de schema. A versão do `sqlx` faz parte do contrato.
 pub use sqlx;
@@ -64,7 +80,8 @@ pub fn install(config: &Config, services: &mut Services) -> Result<(), DbError> 
     let migrator = Migrator::new(db.clone())?;
     tracing::debug!(dialect = %db.dialect(), url = db.masked_url(), "banco configurado");
     services.insert(Arc::new(db));
-    services.insert::<dyn DatabaseAdmin>(Arc::new(Admin { migrator }));
+    let admin = Admin { migrator, section: config.framework().database.clone(), root: config.root().to_path_buf() };
+    services.insert::<dyn DatabaseAdmin>(Arc::new(admin));
     Ok(())
 }
 
@@ -96,12 +113,21 @@ impl CtxDbExt for Ctx {
 pub mod __private {
     pub use crate::record::ops::*;
     pub use crate::record::validate::{self, Length};
-    pub use crate::record::{Param, Row};
+    pub use crate::record::{Conn, DbEnum, FieldType, Param, Row, ToParam, enum_field};
+    pub use crate::record::{NestedParts, WriteNested, nested_rows};
+    /// Itens usados pelo código gerado por `sql!`.
+    pub mod sql {
+        pub use crate::record::Sql;
+        pub use crate::record::{BindTo, bind, param, types};
+    }
     pub use rors_core::FieldErrors;
 }
 
 struct Admin {
     migrator: Migrator,
+    /// `[database]`, para `db create` e `db drop` (ADR 0053).
+    section: rors_core::config::DatabaseSection,
+    root: std::path::PathBuf,
 }
 
 fn boxed(e: DbError) -> rors_core::admin::AdminError {
@@ -128,5 +154,73 @@ impl DatabaseAdmin for Admin {
 
     fn status(&self) -> AdminFuture<'_, Vec<MigrationInfo>> {
         Box::pin(async move { self.migrator.status().await.map_err(boxed) })
+    }
+
+    fn create(&self) -> AdminFuture<'_, bool> {
+        Box::pin(async move { lifecycle::create(&self.section, &self.root).await.map_err(boxed) })
+    }
+
+    fn is_local(&self) -> bool {
+        db::is_local(&self.section.url)
+    }
+
+    fn drop_database(&self) -> AdminFuture<'_, bool> {
+        Box::pin(async move { lifecycle::drop(&self.section, &self.root).await.map_err(boxed) })
+    }
+
+    fn lint(&self) -> Option<Vec<rors_core::admin::MigrationLint>> {
+        Some(self.migrator.lint())
+    }
+
+    fn schema(&self) -> AdminFuture<'_, String> {
+        Box::pin(async move {
+            let db = self.migrator.db();
+            let schema = db.introspect().await.map_err(boxed)?;
+            Ok(schema.to_rust(db.dialect()))
+        })
+    }
+
+    fn records(&self) -> Vec<rors_core::admin::RecordInfo> {
+        registry::records(self.migrator.db().dialect())
+    }
+
+    fn check_sql(&self) -> AdminFuture<'_, Vec<rors_core::admin::SqlCheck>> {
+        Box::pin(async move {
+            let db = self.migrator.db();
+            let mut out = Vec::new();
+            for def in registry::sql_queries() {
+                let sql = match db.dialect() {
+                    Dialect::Postgres => def.postgres,
+                    _ => def.sqlite,
+                };
+                let error = db.prepare(sql).await?;
+                out.push(rors_core::admin::SqlCheck::new(def.file.replace('\\', "/"), def.line, sql, error));
+            }
+            Ok(out)
+        })
+    }
+
+    fn data_migrate(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
+        Box::pin(
+            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.run().await.map_err(boxed) },
+        )
+    }
+
+    fn data_status(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
+        Box::pin(
+            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.status().await.map_err(boxed) },
+        )
+    }
+
+    fn pool_stats(&self) -> Option<rors_core::PoolStats> {
+        Some(self.migrator.db().pool_stats())
+    }
+
+    fn query(&self, sql: String, limit: usize) -> AdminFuture<'_, rors_core::admin::QueryResult> {
+        Box::pin(async move { read_query::run(self.migrator.db(), &sql, limit).await.map_err(boxed) })
+    }
+
+    fn plan(&self, sql: String) -> AdminFuture<'_, String> {
+        Box::pin(async move { plan::plan(self.migrator.db(), &sql).await.map_err(boxed) })
     }
 }

@@ -30,6 +30,7 @@ async fn creates_and_shows_a_category() {
     assert!(created["created_at"].is_string(), "{created}");
 
     let id = created["id"].as_i64().unwrap_or_default();
+    assert_eq!(res.header("location"), Some(format!("/categories/{id}").as_str()), "`Created::at` (ADR 0170)");
     let shown: Value = app.get(&format!("/categories/{id}")).await.assert_status(StatusCode::OK).json();
     assert_eq!(shown, created);
 }
@@ -83,7 +84,16 @@ async fn lists_updates_and_deletes() {
         app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
     }
     // ordem alfabética: Bonés, Camisetas, Meias
-    let page: Value = app.get("/categories?page=2&per_page=2").await.assert_status(StatusCode::OK).json();
+    let res = app.get("/categories?page=2&per_page=2").await.assert_status(StatusCode::OK);
+    assert_eq!(
+        res.header("link"),
+        Some(
+            "</categories?per_page=2&page=1>; rel=\"first\", </categories?per_page=2&page=1>; rel=\"prev\", \
+             </categories?per_page=2&page=2>; rel=\"last\""
+        ),
+        "a última página não tem `next` (ADR 0185)"
+    );
+    let page: Value = res.json();
     assert_eq!(
         (page["total"].as_u64(), page["total_pages"].as_u64(), page["page"].as_u64()),
         (Some(3), Some(2), Some(2))
@@ -197,4 +207,277 @@ async fn subcategories_navigate_load_and_filter_by_the_parent() {
     app.delete(&format!("/categories/{roupas}")).await.assert_status(StatusCode::NO_CONTENT);
     let shown: Value = app.get(&format!("/categories/{camisetas}")).await.json();
     assert_eq!(shown["parent_id"], Value::Null);
+}
+
+/// Concorrência otimista (ADR 0166): o `ETag` do `GET` vai no `If-Match` do `PUT`; uma versão
+/// velha recebe `412` e nada muda.
+#[tokio::test]
+async fn if_match_with_a_stale_etag_is_refused_with_412() {
+    use rors::axum::body::Body;
+    use rors::axum::http::Request;
+
+    let app = app().await;
+    let created: Value = app.post_json("/categories", &json!({ "name": "Meias" })).await.json();
+    let id = created["id"].as_i64().expect("id");
+    let read = app.get(&format!("/categories/{id}")).await.assert_status(StatusCode::OK);
+    let etag = read.header("etag").expect("ETag automático no GET").to_owned();
+
+    let put = |if_match: &str, name: &str| {
+        Request::put(format!("/categories/{id}"))
+            .header("content-type", "application/json")
+            .header("if-match", if_match)
+            .body(Body::from(json!({ "name": name }).to_string()))
+            .expect("requisição")
+    };
+    // A versão que o cliente leu: altera, e a resposta traz o `ETag` novo.
+    let updated = app.request(put(&etag, "Meias Finas")).await.assert_status(StatusCode::OK);
+    let new_etag = updated.header("etag").expect("ETag da nova versão").to_owned();
+    assert_ne!(new_etag, etag);
+    assert_eq!(app.get(&format!("/categories/{id}")).await.header("etag"), Some(new_etag.as_str()));
+
+    // Outro cliente, ainda com a versão velha: 412, e o nome não muda.
+    let stale = app.request(put(&etag, "Meias Grossas")).await.assert_status(StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.problem_code().as_deref(), Some("RORS-WEB-412"));
+    let now: Value = app.get(&format!("/categories/{id}")).await.json();
+    assert_eq!(now["name"], "Meias Finas");
+
+    // Comparação forte: `W/` não casa; `*` casa com qualquer versão existente.
+    app.request(put(&format!("W/{new_etag}"), "X")).await.assert_status(StatusCode::PRECONDITION_FAILED);
+    app.request(put("*", "Meias Coloridas")).await.assert_status(StatusCode::OK);
+    // Sem `If-Match`, a action continua aceitando (o `check` só confere o que vier).
+    app.put_json(&format!("/categories/{id}"), &json!({ "name": "Meias" })).await.assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn fields_keeps_only_the_requested_fields_of_each_item() {
+    let app = app().await;
+    app.post_json("/categories", &json!({ "name": "Cintos" })).await.assert_status(StatusCode::CREATED);
+
+    let page: Value = app.get("/categories?fields=name,slug").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["items"], json!([{ "name": "Cintos", "slug": "cintos" }]));
+    assert_eq!(page["total"], 1, "o resto da página fica");
+
+    // Um campo que a resposta não tem: 400, com os disponíveis.
+    let res = app.get("/categories?fields=name,senha").await.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"));
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("`senha`") && detail.contains("slug"), "{detail}");
+    app.get("/categories?fields=").await.assert_status(StatusCode::BAD_REQUEST);
+
+    // Sem o parâmetro, tudo.
+    let full: Value = app.get("/categories").await.json();
+    assert!(full["items"][0]["id"].is_i64(), "{full}");
+}
+
+#[tokio::test]
+async fn sort_orders_by_the_allowed_fields_only() {
+    let app = app().await;
+    for name in ["Bolsas", "Anéis", "Cintos"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+    let names = |page: &Value| -> Vec<String> {
+        page["items"].as_array().expect("items").iter().filter_map(|c| c["name"].as_str().map(str::to_owned)).collect()
+    };
+    let default: Value = app.get("/categories").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&default), ["Anéis", "Bolsas", "Cintos"], "padrão: pelo nome");
+    let desc: Value = app.get("/categories?sort=-name").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&desc), ["Cintos", "Bolsas", "Anéis"]);
+    let by_slug: Value = app.get("/categories?sort=-slug,name&fields=name").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&by_slug), ["Cintos", "Bolsas", "Anéis"], "com `fields` junto");
+
+    // Fora da lista da action: 400, com os campos aceitos.
+    let res = app.get("/categories?sort=description").await.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"));
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("`description`") && detail.contains("`created_at`"), "{detail}");
+    app.get("/categories?sort=name,name").await.assert_status(StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn filters_are_typed_and_limited_to_the_declared_fields() {
+    let app = app().await;
+    for name in ["Bolsas de Couro", "Anéis", "Cintos de Couro"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+    let names = |page: &Value| -> Vec<String> {
+        page["items"].as_array().expect("items").iter().filter_map(|c| c["name"].as_str().map(str::to_owned)).collect()
+    };
+    let couro: Value = app.get("/categories?filter[name][contains]=couro").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&couro), ["Bolsas de Couro", "Cintos de Couro"]);
+    let one: Value = app.get("/categories?filter%5Bslug%5D=aneis").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&one), ["Anéis"], "colchetes codificados também valem");
+    let both: Value = app
+        .get("/categories?filter[name][contains]=couro&filter[slug]=cintos-de-couro&sort=-name")
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(names(&both), ["Cintos de Couro"]);
+    let listed: Value =
+        app.get("/categories?filter[slug][in]=cintos-de-couro,aneis").await.assert_status(StatusCode::OK).json();
+    assert_eq!(names(&listed), ["Anéis", "Cintos de Couro"], "`in` com a lista (ADR 0186)");
+    let res = app.get("/categories?filter[slug][in]=aneis,,x").await.assert_status(StatusCode::BAD_REQUEST);
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("valor vazio"), "{detail}");
+
+    // Fora do tipo `CategoryFilter`, ou com operador desconhecido: 400.
+    let res = app.get("/categories?filter[description]=x").await.assert_status(StatusCode::BAD_REQUEST);
+    let detail = res.json::<Value>()["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("description") && detail.contains("name_contains"), "{detail}");
+    app.get("/categories?filter[name][like]=x").await.assert_status(StatusCode::BAD_REQUEST);
+    let long = "x".repeat(101);
+    app.get(&format!("/categories?filter[name][contains]={long}"))
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// Os nomes de uma página do feed.
+fn feed_names(page: &Value) -> Vec<String> {
+    page["items"].as_array().expect("itens").iter().map(|c| c["name"].as_str().expect("nome").to_owned()).collect()
+}
+
+#[tokio::test]
+async fn the_feed_walks_the_requested_order_and_binds_the_cursor_to_it() {
+    let app = app().await;
+    for name in ["Bolsas", "Acessórios", "Calçados"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+
+    // `?sort=-name`, uma por página, seguindo o `next_cursor` (ADR 0193)
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let uri = match &cursor {
+            Some(c) => format!("/categories/feed?sort=-name&limit=1&cursor={c}"),
+            None => "/categories/feed?sort=-name&limit=1".to_owned(),
+        };
+        let page: Value = app.get(&uri).await.assert_status(StatusCode::OK).json();
+        seen.extend(feed_names(&page));
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, ["Calçados", "Bolsas", "Acessórios"]);
+
+    // sem `sort`, a ordem do `id`
+    let page: Value = app.get("/categories/feed").await.assert_status(StatusCode::OK).json();
+    assert_eq!(feed_names(&page), ["Bolsas", "Acessórios", "Calçados"]);
+
+    // o cursor de uma ordem não vale em outra: 422, não uma página errada
+    let first: Value = app.get("/categories/feed?sort=-name&limit=1").await.assert_status(StatusCode::OK).json();
+    let cursor = first["next_cursor"].as_str().expect("há mais páginas");
+    for other in ["name", "-created_at", "-id"] {
+        let res = app
+            .get(&format!("/categories/feed?sort={other}&cursor={cursor}"))
+            .await
+            .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-026"), "{other}");
+    }
+    let res = app.get(&format!("/categories/feed?cursor={cursor}")).await;
+    res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn the_feed_refuses_bad_sorts_and_unknown_parameters() {
+    let app = app().await;
+    for (query, why) in [
+        ("sort=slug", "não dá para ordenar por `slug`"),
+        ("sort=name,id", "um campo só"),
+        ("sort=name;id", "letras ASCII"),
+        ("sort=name&sort=id", "duplicate field"),
+        ("sorte=name", "unknown field"),
+        ("filter[name]=x", "unknown field"),
+        ("filter[slug]=a&filter[slug]=b", "duplicate field"),
+        ("filter[created_at][gte]=ontem", "filter[created_at][gte]"),
+    ] {
+        let res = app.get(&format!("/categories/feed?{query}")).await.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-400"), "{query}");
+        assert!(res.text().contains(why), "{query}: {}", res.text());
+    }
+}
+
+#[tokio::test]
+async fn the_feed_applies_the_filters_declared_in_the_query() {
+    let app = app().await;
+    for name in ["Bolsas", "Acessórios"] {
+        app.post_json("/categories", &json!({ "name": name })).await.assert_status(StatusCode::CREATED);
+    }
+    let page: Value = app.get("/categories/feed?filter[slug]=bolsas").await.assert_status(StatusCode::OK).json();
+    assert_eq!(feed_names(&page), ["Bolsas"]);
+    let page: Value = app
+        .get("/categories/feed?sort=-name&filter[created_at][gte]=2000-01-01T00:00:00Z")
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(feed_names(&page), ["Bolsas", "Acessórios"]);
+    let page: Value = app
+        .get("/categories/feed?filter[created_at][gte]=9999-01-01T00:00:00Z")
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(feed_names(&page), Vec::<String>::new());
+}
+
+/// ADR 0330: o `categories.show` põe o `Last-Modified` do `updated_at`, e quem manda
+/// `If-Modified-Since` com essa data recebe `304` sem corpo, com ou sem o `ETag` automático.
+#[tokio::test]
+async fn a_category_not_modified_since_the_client_copy_answers_304() {
+    use rors::axum::body::Body;
+    use rors::axum::http::Request;
+
+    for etag in [true, false] {
+        let app = TestApp::new(hello::app().set("web.etag", etag));
+        let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("porta de administração");
+        admin.migrate().await.expect("migrations do exemplo aplicam");
+        let created: Value =
+            app.post_json("/categories", &json!({ "name": "Meias" })).await.assert_status(StatusCode::CREATED).json();
+        let uri = format!("/categories/{}", created["id"]);
+        let first = app.get(&uri).await.assert_status(StatusCode::OK);
+        let modified = first.header("last-modified").expect("Last-Modified na resposta").to_owned();
+        assert!(modified.ends_with(" GMT"), "data HTTP: {modified}");
+
+        let since =
+            |date: &str| Request::get(&uri).header("if-modified-since", date).body(Body::empty()).expect("requisição");
+        let cached = app.request(since(&modified)).await.assert_status(StatusCode::NOT_MODIFIED);
+        assert!(cached.text().is_empty(), "304 sem corpo");
+        assert_eq!(cached.header("last-modified"), Some(modified.as_str()));
+        assert_eq!(cached.header("etag"), first.header("etag"), "o ETag do 200, quando ligado (etag = {etag})");
+
+        let stale = app.request(since("Thu, 01 Jan 1970 00:00:00 GMT")).await.assert_status(StatusCode::OK);
+        assert_eq!(stale.text(), first.text(), "mudou depois da cópia do cliente");
+        app.request(since("ontem")).await.assert_status(StatusCode::OK);
+    }
+}
+
+/// ADR 0331: o `If-Unmodified-Since` do `PUT` recusa com `412` um recurso alterado depois da
+/// data do cliente; com `If-Match`, vale só a etiqueta.
+#[tokio::test]
+async fn an_update_with_an_older_if_unmodified_since_is_refused_with_412() {
+    use rors::axum::body::Body;
+    use rors::axum::http::Request;
+
+    let app = app().await;
+    let created: Value =
+        app.post_json("/categories", &json!({ "name": "Luvas" })).await.assert_status(StatusCode::CREATED).json();
+    let uri = format!("/categories/{}", created["id"]);
+    let put = |name: &str, headers: &[(&str, &str)]| {
+        let mut req = Request::put(&uri).header("content-type", "application/json");
+        for (header, value) in headers {
+            req = req.header(*header, *value);
+        }
+        req.body(Body::from(json!({ "name": name }).to_string())).expect("requisição")
+    };
+
+    let refused = app.request(put("Luvas de lã", &[("if-unmodified-since", "Thu, 01 Jan 1970 00:00:00 GMT")])).await;
+    let problem: Value = refused.assert_status(StatusCode::PRECONDITION_FAILED).json();
+    assert_eq!(problem["code"], "RORS-WEB-412");
+    let shown: Value = app.get(&uri).await.json();
+    assert_eq!(shown["name"], "Luvas", "nada foi gravado");
+
+    app.request(put("Luvas de lã", &[("if-unmodified-since", "Fri, 31 Dec 9999 23:59:59 GMT")]))
+        .await
+        .assert_status(StatusCode::OK);
+    app.request(put("Luvas finas", &[("if-unmodified-since", "ontem")])).await.assert_status(StatusCode::OK);
+    let both = [("if-match", "*"), ("if-unmodified-since", "Thu, 01 Jan 1970 00:00:00 GMT")];
+    app.request(put("Luvas grossas", &both)).await.assert_status(StatusCode::OK);
 }

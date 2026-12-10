@@ -1,0 +1,6 @@
+<p>Pedido <strong>#{{ order_id }}</strong> confirmado.</p>
+<ul>
+{% for line in lines %}  <li>{{ line.quantity }} x {{ line.name }}: {{ line.subtotal }}</li>
+{% endfor %}</ul>
+<p>Total: <strong>{{ total }}</strong></p>
+<p>Obrigado pela compra!</p>

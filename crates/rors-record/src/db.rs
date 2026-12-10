@@ -80,15 +80,33 @@ pub struct Db {
     pub(crate) pool: Pool,
     dialect: Dialect,
     masked_url: String,
+    /// A réplica de leitura de `database.reader_url` (ADR 0157), se configurada.
+    reader: Option<std::sync::Arc<Db>>,
 }
 
 impl fmt::Debug for Db {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Db").field("dialect", &self.dialect).field("url", &self.masked_url).finish()
+        let mut out = f.debug_struct("Db");
+        out.field("dialect", &self.dialect).field("url", &self.masked_url);
+        if let Some(reader) = &self.reader {
+            out.field("reader", &reader.masked_url);
+        }
+        out.finish()
     }
 }
 
 impl Db {
+    /// Conexões abertas, livres e o máximo do pool, para métricas.
+    pub fn pool_stats(&self) -> rors_core::PoolStats {
+        let (open, idle, max) = match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => (p.size(), p.num_idle(), p.options().get_max_connections()),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => (p.size(), p.num_idle(), p.options().get_max_connections()),
+        };
+        rors_core::PoolStats::new(open, u32::try_from(idle).unwrap_or(u32::MAX), max)
+    }
+
     /// Cria o pool a partir da seção `[database]`. Caminhos SQLite relativos são resolvidos
     /// a partir de `root` (a raiz do projeto), e o arquivo é criado se não existir.
     ///
@@ -114,7 +132,58 @@ impl Db {
         }
         let masked_url = section.masked_url();
         let pool = build_pool(dialect, section, root, &masked_url)?;
-        Ok(Self { pool, dialect, masked_url })
+        let reader = Self::connect_reader(dialect, section, root)?;
+        Ok(Self { pool, dialect, masked_url, reader })
+    }
+
+    /// O pool da réplica de `database.reader_url`, com o mesmo `[database.pool]`; `None` sem ela.
+    fn connect_reader(
+        dialect: Dialect,
+        section: &DatabaseSection,
+        root: &Path,
+    ) -> Result<Option<std::sync::Arc<Db>>, DbError> {
+        if section.reader_url.trim().is_empty() {
+            return Ok(None);
+        }
+        let replica = DatabaseSection { url: section.reader_url.clone(), reader_url: String::new(), ..section.clone() };
+        let masked_url = replica.masked_url();
+        let reader_dialect = Dialect::from_url(&replica.url)?;
+        if reader_dialect != dialect {
+            return Err(DbError::Url(format!(
+                "`database.reader_url` ({masked_url}) é {reader_dialect}, e `database.url` é {dialect}: a réplica \
+                 precisa ser do mesmo banco que o primário"
+            )));
+        }
+        let pool = build_pool(dialect, &replica, root, &masked_url)?;
+        Ok(Some(std::sync::Arc::new(Self { pool, dialect, masked_url, reader: None })))
+    }
+
+    /// O banco para leituras: a réplica de `database.reader_url` (ADR 0157), ou este mesmo banco
+    /// quando ela não está configurada.
+    ///
+    /// A réplica pode estar atrasada em relação ao primário: leia dela o que tolera alguns
+    /// segundos de atraso (listas, relatórios), e do primário o que a mesma requisição acabou de
+    /// gravar. Escrever nela falha no banco, não aqui.
+    ///
+    /// Numa requisição de escrita (`POST`, `PUT`, `PATCH`, `DELETE`), e nas do mesmo cliente
+    /// por `database.sticky_reads` depois dela, devolve o primário: quem acabou de gravar lê o
+    /// que gravou (*sticky reads*, ADR 0207).
+    ///
+    /// ```ignore
+    /// let products = Product::query().order(products::name.asc()).all(ctx.db().reader()).await?;
+    /// ```
+    pub fn reader(&self) -> &Db {
+        // Numa escrita e logo depois dela, o primário: a réplica pode não ter o que foi escrito
+        // (ADR 0207).
+        if rors_core::read_routing::prefers_primary() {
+            return self;
+        }
+        self.reader.as_deref().unwrap_or(self)
+    }
+
+    /// Se há uma réplica de leitura configurada.
+    pub fn has_reader(&self) -> bool {
+        self.reader.is_some()
     }
 
     /// Cria o pool a partir da configuração carregada, aplicando a política de transporte:
@@ -127,14 +196,17 @@ impl Db {
     pub fn from_config(config: &rors_core::Config) -> Result<Self, DbError> {
         let section = &config.framework().database;
         let relaxed_env = matches!(config.env(), "development" | "test");
-        if Dialect::from_url(&section.url)? == Dialect::Postgres && !relaxed_env && !section.allow_insecure_tls {
-            #[cfg(feature = "postgres")]
-            if let Some(problem) = pg_transport_problem(&section.url) {
-                return Err(DbError::InsecureTransport(format!(
-                    "{problem} em `{}` (ambiente `{}`)",
-                    section.masked_url(),
-                    config.env()
-                )));
+        let urls = std::iter::once(&section.url).chain(Some(&section.reader_url).filter(|u| !u.trim().is_empty()));
+        for url in urls {
+            if Dialect::from_url(url)? == Dialect::Postgres && !relaxed_env && !section.allow_insecure_tls {
+                #[cfg(feature = "postgres")]
+                if let Some(problem) = pg_transport_problem(url) {
+                    return Err(DbError::InsecureTransport(format!(
+                        "{problem} em `{}` (ambiente `{}`)",
+                        rors_core::config::mask_url(url),
+                        config.env()
+                    )));
+                }
             }
         }
         Self::connect_lazy(section, config.root())
@@ -150,12 +222,21 @@ impl Db {
         &self.masked_url
     }
 
-    /// Abre uma conexão e executa `SELECT 1`.
+    /// Abre uma conexão e executa `SELECT 1` no primário e, se configurada, na réplica de
+    /// leitura.
     ///
     /// # Errors
     ///
     /// `RORS-DB-003` se o banco estiver inacessível.
     pub async fn ping(&self) -> Result<(), DbError> {
+        self.ping_one().await?;
+        match &self.reader {
+            Some(reader) => reader.ping_one().await,
+            None => Ok(()),
+        }
+    }
+
+    async fn ping_one(&self) -> Result<(), DbError> {
         let context = || format!("conexão com {}", self.masked_url);
         match &self.pool {
             #[cfg(feature = "sqlite")]
@@ -190,6 +271,9 @@ impl Db {
             #[cfg(feature = "postgres")]
             Pool::Postgres(p) => p.close().await,
         }
+        if let Some(reader) = &self.reader {
+            Box::pin(reader.close()).await;
+        }
     }
 
     /// Pool SQLite do `sqlx`, para SQL escrito à mão (escape hatch, sem verificação de schema).
@@ -199,6 +283,25 @@ impl Db {
             Pool::Sqlite(p) => Some(p),
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => None,
+        }
+    }
+
+    /// Prepara `sql` no banco, sem executar: o banco confere a sintaxe, as tabelas, as colunas
+    /// e os tipos (`check sql`, ADR 0068). `Ok(Some(mensagem))` quando o banco recusa a consulta;
+    /// falha de conexão ou do pool é `Err`, para não passar por recusa.
+    pub(crate) async fn prepare(&self, sql: &str) -> Result<Option<String>, DbError> {
+        use sqlx::{Executor as _, SqlSafeStr as _};
+        let sql = sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str();
+        let result = match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.prepare(sql).await.map(drop),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.prepare(sql).await.map(drop),
+        };
+        match result {
+            Ok(()) => Ok(None),
+            Err(sqlx::Error::Database(db)) => Ok(Some(db.message().to_owned())),
+            Err(e) => Err(DbError::driver("preparação das consultas `sql!` (check sql)", e)),
         }
     }
 
@@ -253,16 +356,36 @@ fn pg_transport_problem(url: &str) -> Option<String> {
     use std::str::FromStr as _;
     // URL inválida: o erro com código certo sai de `connect_lazy` logo depois.
     let options = PgConnectOptions::from_str(url).ok()?;
-    let host = options.get_host();
-    let local = options.get_socket().is_some()
-        || host.starts_with('/')
-        || matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    let local = pg_is_local(&options);
     match options.get_ssl_mode() {
         _ if local => None,
         PgSslMode::VerifyCa | PgSslMode::VerifyFull => None,
         mode => Some(format!(
             "conexão PostgreSQL remota com `sslmode={mode:?}` (TLS opcional ou sem verificar o certificado)"
         )),
+    }
+}
+
+/// Conexão por socket Unix ou pelo loopback (`localhost`, `127.0.0.1`, `::1`).
+#[cfg(feature = "postgres")]
+pub(crate) fn pg_is_local(options: &sqlx::postgres::PgConnectOptions) -> bool {
+    let host = options.get_host();
+    options.get_socket().is_some()
+        || host.starts_with('/')
+        || matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
+/// Se o banco da URL está nesta máquina: SQLite sempre; PostgreSQL por socket ou loopback.
+/// URL inválida conta como remota.
+pub(crate) fn is_local(url: &str) -> bool {
+    match Dialect::from_url(url) {
+        Ok(Dialect::Sqlite) => true,
+        #[cfg(feature = "postgres")]
+        Ok(Dialect::Postgres) => {
+            use std::str::FromStr as _;
+            sqlx::postgres::PgConnectOptions::from_str(url).is_ok_and(|o| pg_is_local(&o))
+        }
+        _ => false,
     }
 }
 

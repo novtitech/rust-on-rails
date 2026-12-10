@@ -18,12 +18,19 @@ async fn migrations_declared_with_the_macro_are_discovered_and_applied() {
             (20261205120000, "create_products"),
             (20261205130000, "create_categories"),
             (20261205140000, "add_parent_to_categories"),
+            (20261207120000, "create_rors_sessions"),
+            (20261207130000, "create_rors_jobs"),
+            (20261207140000, "create_audit_entries"),
+            (20261208090000, "add_job_uniqueness"),
+            (20261208100000, "create_rors_job_schedules"),
+            (20261208110000, "add_job_priority"),
+            (20261209120000, "create_rors_idempotency"),
         ]
     );
     assert!(before.iter().all(|m| m.state == MigrationState::Pending));
 
     let applied = admin.migrate().await.unwrap();
-    assert_eq!(applied.len(), 3);
+    assert_eq!(applied.len(), 10);
     assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Applied));
 
     // a tabela existe e aceita linhas
@@ -31,8 +38,8 @@ async fn migrations_declared_with_the_macro_are_discovered_and_applied() {
     let pool = pool.as_sqlite().unwrap();
     rors::record::sqlx::query("INSERT INTO products (name, slug) VALUES ('Café', 'cafe')").execute(pool).await.unwrap();
 
-    let undone = admin.rollback(3).await.unwrap();
-    assert_eq!(undone.len(), 3);
+    let undone = admin.rollback(10).await.unwrap();
+    assert_eq!(undone.len(), 10);
     assert!(admin.status().await.unwrap().iter().all(|m| m.state == MigrationState::Pending));
 }
 
@@ -48,6 +55,10 @@ async fn boot_fails_without_a_database_url() {
     assert!(err.contains("[RORS-DB-001]") && err.contains("RORS__DATABASE__URL"), "{err}");
 }
 
+/// Em produção, o mailer só sobe com SMTP (o transporte conecta só ao enviar).
+const PRODUCTION_MAILER: [(&str, &str); 2] =
+    [("RORS__MAILER__DELIVERY", "smtp"), ("RORS__MAILER__SMTP__HOST", "smtp.exemplo.invalid")];
+
 #[tokio::test]
 async fn production_requires_the_url_from_the_environment() {
     let err = hello::app().env("production").env_vars(Vec::<(String, String)>::new()).build().unwrap_err();
@@ -55,7 +66,7 @@ async fn production_requires_the_url_from_the_environment() {
 
     let ok = hello::app()
         .env("production")
-        .env_vars([("RORS__DATABASE__URL", "sqlite::memory:")])
+        .env_vars([("RORS__DATABASE__URL", "sqlite::memory:")].into_iter().chain(PRODUCTION_MAILER))
         .build()
         .expect("com a URL no ambiente, a aplicação sobe");
     assert_eq!(ok.ctx().db().dialect().as_str(), "sqlite");
@@ -65,6 +76,7 @@ async fn production_requires_the_url_from_the_environment() {
 async fn remote_postgres_outside_development_requires_verified_tls() {
     let build = |url: &str, extra: Option<(&str, &str)>| {
         let mut vars = vec![("RORS__DATABASE__URL".to_owned(), url.to_owned())];
+        vars.extend(PRODUCTION_MAILER.map(|(k, v)| (k.to_owned(), v.to_owned())));
         vars.extend(extra.map(|(k, v)| (k.to_owned(), v.to_owned())));
         hello::app().env("production").env_vars(vars).build()
     };
@@ -79,6 +91,17 @@ async fn remote_postgres_outside_development_requires_verified_tls() {
     build("postgres://app:s3nh4@localhost/loja", None).expect("banco local");
     build("postgres://app:s3nh4@db.interno/loja", Some(("RORS__DATABASE__ALLOW_INSECURE_TLS", "true")))
         .expect("opt-in explícito");
+    // A réplica de leitura (ADR 0157) passa pela mesma exigência.
+    let primary = "postgres://app:s3nh4@db.interno/loja?sslmode=verify-full";
+    let err = build(primary, Some(("RORS__DATABASE__READER_URL", "postgres://app:s3nh4@replica.interno/loja")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("[RORS-DB-011]") && err.contains("replica.interno") && !err.contains("s3nh4"), "{err}");
+    build(
+        primary,
+        Some(("RORS__DATABASE__READER_URL", "postgres://app:s3nh4@replica.interno/loja?sslmode=verify-full")),
+    )
+    .expect("réplica com TLS verificado");
 }
 
 #[tokio::test]

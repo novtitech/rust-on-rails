@@ -29,6 +29,12 @@ confidence-threshold = 0.93
 crate = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
 
+[[licenses.exceptions]]
+# Codificação quoted-printable do `lettre` (mailer, ADR 0023). 0BSD é mais permissiva que a MIT
+# (nem exige manter o aviso). Exceção só para este crate; rever se o `lettre` trocar a dependência.
+crate = "quoted_printable"
+allow = ["0BSD"]
+
 [licenses.private]
 ignore = true
 

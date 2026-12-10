@@ -37,14 +37,15 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-events` | Event bus em processo, assinantes, Transactional Outbox, adaptadores de broker | Active Support Notifications (bem mais completo) |
 | `rors-messaging` | Integração entre sistemas: RabbitMQ, Kafka, NATS, Redis Streams, SQS/SNS, Service Bus, Pub/Sub, Pulsar, MQTT, com outbox/inbox, sagas e AsyncAPI ([Mensageria](16-mensageria.md)) | (não existe no Rails) |
 | `rors-kv`, `rors-document`, `rors-wide`, `rors-analytics`, `rors-es` | Redis, MongoDB, Cassandra/ScyllaDB, ClickHouse e event store ([NoSQL e Event Store](15-nosql-e-event-store.md)) | (gems externas) |
-| `rors-jobs` | Filas no banco (`SKIP LOCKED`), retries, cron, unicidade, prioridades, adaptador Redis opcional | Active Job + Solid Queue |
-| `rors-mailer` | Mailers, templates Askama, preview, entrega via SMTP/SES/SendGrid, envio via job | Action Mailer |
+| `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8), cron com o agendador (M5.9), prioridade com `priority` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)); adaptador Redis opcional planejado | Active Job + Solid Queue |
+| `rors-cron` | Expressões cron sem dependências: leitura, conferência na compilação de `#[job(cron = "…")]` e próximos horários em UTC (M5.9) | Tarefas recorrentes do Solid Queue (`fugit`) |
+| `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); corpos em templates Askama com `#[derive(MailTemplate)]` (M5.11); `#[mailer]` e SES/SendGrid planejados | Action Mailer |
 | `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
 | `rors-view` | Protocolo **Bridge** (páginas React), SSR opcional, templates Askama, islands | Action View |
 | `rors-assets` | Integração com Vite, manifest, fingerprint, embutir assets no binário | Asset Pipeline / Propshaft |
 | `rors-auth` | Senhas (Argon2id), sessões, passkeys (WebAuthn), OAuth/OIDC, MFA TOTP, tokens de API, magic links | Devise / `has_secure_password` / gerador `authentication` do Rails 8 |
 | `rors-policy` | Policies por recurso, escopos de autorização, RBAC/ABAC | Pundit / CanCanCan |
-| `rors-i18n` | Fluent, chaves verificadas em compilação, pluralização, formatação de moeda e data por locale | I18n |
+| `rors-i18n` | Fluent com chaves e argumentos verificados na compilação, plural e ordinais, idioma por `?locale`, sessão e `Accept-Language` (M5.5); formatação de moeda e data por locale planejada | I18n |
 | `rors-telemetry` | Logs estruturados, traces, métricas Prometheus, exportação OTLP, `/up`, `/metrics` | Logger + Instrumentation |
 | `rors-cache` | Cache em memória (moka), Redis, DB, cache de fragmentos e de queries | Active Support Cache |
 | `rors-storage` | Uploads, variantes de imagem, S3/GCS/Azure/disco, URLs assinadas | Active Storage |
@@ -81,7 +82,7 @@ sequenceDiagram
     MW->>R: Request enriquecido
     R->>EX: match O(1) por método+path (radix tree)
     Note over EX: Ctx, Current<User>, Form<ProductForm> (desserializa + valida)<br/>erro de validação → 422 tipado
-    EX->>P: authorize!(user, ProductPolicy::create)
+    EX->>P: authorize!(ProductPolicy::create(&user))
     P-->>A: permitido (ou 403 / redirect para login)
     A->>DB: begin → Product::create(input, &tx)
     A->>OB: tx.emit(ProductCreated) / Job.enqueue(&tx)
@@ -117,7 +118,7 @@ pub async fn create_product(
     user: Current<User>,
     Form(input): Form<ProductForm>,
 ) -> Result<Redirect> {
-    authorize!(user, ProductPolicy::create)?;
+    authorize!(ProductPolicy::create(&user))?;
 
     let tx = ctx.db().begin().await?;
     let product = Product::create(input, &tx).await?;
@@ -239,7 +240,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 |-------|------|---------------|---------------|
 | **Active Record** | `rors-record` | `#[derive(Record)]`, associações, escopos, changesets, 3 níveis de API | Tipos verificados, sem N+1 silencioso, sem callbacks ocultos ([detalhes](04-camada-de-dados.md)) |
 | **Action Controller** | Actions | Uma função por caso de uso, extractors validados | Sem "fat controller" e sem filtros `before_action` invisíveis (middlewares e policies explícitos) |
-| **Action Mailer** | `rors-mailer` | `#[mailer]`, templates Askama (HTML + texto), preview em `/_rors/mail` | Template verificado em compilação, envio sempre via job transacional |
+| **Action Mailer** | `rors-mailer` | `Mail` e `deliver_later` (M5.2, [ADR 0023](decisoes/0023-mailer.md)); preview em `/_rors/mail` (M6.10, [ADR 0037](decisoes/0037-preview-de-emails-no-painel.md)); templates Askama de texto e HTML com `#[derive(MailTemplate)]` (M5.11, [ADR 0048](decisoes/0048-templates-de-email.md)); `#[mailer]` planejado | Template verificado em compilação, envio sempre via job transacional |
 | **Action Cable** | `rors-cable` | `#[channel("orders:{id}")]`, mensagens tipadas, `useChannel()` tipado no TS | Tipos compartilhados, milhões de conexões por nó com Tokio, fallback SSE |
 | **Action View** | `rors-view` | Páginas React via Bridge, ou Askama + islands | Props tipadas, SSR opcional com streaming ([detalhes](05-frontend.md)) |
 | **Asset Pipeline** | `rors-assets` + Vite | Vite no dev (HMR), manifest e fingerprint no build, assets embutidos no binário | Deploy de um arquivo só, `Cache-Control: immutable` automático |
@@ -249,7 +250,7 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 | **Generators** | `rors generate *` | Templates customizáveis em `.rors/templates/` | Geradores do usuário em Rust ou Tera |
 | **Convention over Configuration** | Macros + descoberta automática | Nomes de tabela, rotas REST, filas, chaves I18n por convenção | Convenções verificadas em compilação, `rors explain` |
 | **Hot Reload** | `rors server` | Hot-patching de funções + reinício incremental + Vite HMR | Ver §3.7 |
-| **Background Jobs** | `rors-jobs` | `#[derive(Job)]`, fila no próprio banco (`SKIP LOCKED`), cron | Enfileiramento transacional, sem Redis obrigatório |
+| **Background Jobs** | `rors-jobs` | `#[derive(Job)]`, fila no próprio banco (`SKIP LOCKED`), `#[job(cron = "…")]` | Enfileiramento transacional, sem Redis obrigatório |
 | **I18n** | `rors-i18n` (Fluent) | `t!("chave", var = x)`, arquivos `.ftl` | Chave ausente = erro de compilação, gramática rica (plural, gênero) |
 | **Authentication** | `rors generate auth` | Código gerado na sua app (estilo Rails 8): senha, passkeys, OAuth, MFA | Argon2id, passkeys e proteção contra enumeração por padrão |
 | **Authorization** | `rors-policy` | `impl Policy<Product>`, `authorize!`, `policy_scope` | `rors check` encontra actions sem autorização |
@@ -260,24 +261,36 @@ O comando move `features/catalog` para `crates/catalog/` no workspace, ajusta os
 
 ### Exemplos curtos
 
-**Job**
+**Job** (implementado no M5.1, [ADR 0022](decisoes/0022-jobs-no-banco.md); o `#[mailer]` é planejado)
 ```rust
 #[derive(Job, Serialize, Deserialize)]
-#[job(queue = "mailers", retries = 5, backoff = "exponential", unique_for = "10m")]
-pub struct SendOrderConfirmation { pub order_id: OrderId }
+#[job(queue = "mailers", max_attempts = 5)]
+pub struct SendOrderConfirmation { pub order_id: i64 }
 
 impl Perform for SendOrderConfirmation {
-    async fn perform(self, ctx: JobCtx) -> Result<()> {
-        let order = Order::find(self.order_id, &ctx.db()).await?;
-        OrderMailer::confirmation(&order).deliver_now(&ctx).await
+    async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+        let order = Order::find(OrderId::new(self.order_id), &ctx.db()).await?;
+        let mail = Mail::new(order.email.clone(), "Pedido confirmado")
+            .with_template(&OrderConfirmation { number: order.id.get() })?;
+        ctx.mailer().deliver(&mail).await?;
+        Ok(())
     }
 }
 
+// Corpos em `templates/order_confirmation.txt` e `.html`, ao lado deste arquivo (M5.11)
+#[derive(MailTemplate)]
+#[mail(text = "templates/order_confirmation.txt", html = "templates/order_confirmation.html")]
+struct OrderConfirmation { number: i64 }
+
 // Dentro de uma action: só será executado se a transação fizer commit
-SendOrderConfirmation { order_id: order.id }.enqueue(&tx).await?;
+SendOrderConfirmation { order_id: order.id.get() }.enqueue(&mut tx).await?;
 ```
 
-**Policy**
+Os templates de e-mail são conferidos na compilação: uma variável que não é campo do struct não compila, e o HTML escapa os valores. O texto (`.txt`) é obrigatório, e o HTML (`.html`) é opcional ([ADR 0048](decisoes/0048-templates-de-email.md)). Uma função `#[rors::mailer::mail_preview]` que monta o e-mail com dados fictícios aparece no painel `/_rors/mail`, renderizada sem enviar ([ADR 0145](decisoes/0145-previews-de-email.md)).
+
+Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Um job com `#[job(cron = "30 3 * * *")]` (e `Default`) é enfileirado pelo agendador no horário, em UTC, uma vez por horário mesmo com vários workers ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). Um job com `#[job(priority = 10)]` (de -100 a 100, padrão 0) sai antes dos jobs de menor prioridade já prontos na mesma fila; a coluna vem de `rors::jobs::add_job_priority(m)` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)).
+
+**Policy** (planejado; hoje, policies são funções que devolvem `Decision`, aplicadas com `authorize!`: [ADR 0025](decisoes/0025-policies-e-check-authz.md))
 ```rust
 pub struct ProductPolicy;
 
@@ -318,6 +331,26 @@ catalog-stock = { $count ->
    *[other] Restam { $count } unidades
 }
 ```
+```rust
+// src/lib.rs: os .ftl entram no binário, conferidos na compilação
+rors::App::builder().root(rors::project_root!()).i18n(rors::locales!())
+
+#[action(GET "/ola/{name}", name = "home.greeting")]
+pub async fn greeting(locale: Locale, Path(name): Path<String>) -> Result<Json<Value>> {
+    // Chave em todos os idiomas e argumentos exatos, ou erro de compilação (RORS-I18N-004)
+    Ok(Json(json!({ "greeting": t!(locale, "home-greeting", name = name) })))
+}
+```
+
+> **Estado (M5.5, [ADR 0026](decisoes/0026-i18n-fluent.md)):**
+> - `config/locales/<idioma>/*.ftl` são embutidos por `rors::locales!()` e registrados com `.i18n(..)`; o idioma padrão é `i18n.default_locale` (padrão `pt-BR`), e o boot falha sem ele (`RORS-I18N-001`) ou com um arquivo inválido (`RORS-I18N-002`).
+> - `t!(locale, "chave", arg = valor)` confere na compilação que a chave existe em todos os idiomas e que os argumentos são as variáveis usadas; devolve `String`, sem escapar HTML (use `rors::html::escape` em HTML montado à mão). Os argumentos de texto perdem os controles bidirecionais, e só a função `NUMBER` é aceita.
+> - O extrator `Locale` escolhe o idioma por `?locale=`, depois pela preferência gravada na sessão com `locale.remember(&session)` ([ADR 0077](decisoes/0077-idioma-por-query-e-sessao.md)), depois pelo `Accept-Language` (até 512 bytes e 16 idiomas; o mesmo idioma de outra região serve); fora de requisições, use `ctx.i18n().locale("en")`.
+> - Um `.ftl` novo só é visto com um `build.rs` que tenha `cargo::rerun-if-changed=config/locales`; o `rors new` cria esse `build.rs`, os arquivos `pt-BR` e `en` e o `.i18n(..)`.
+> - `i18n.ts` para o React (M5.10, [ADR 0047](decisoes/0047-i18n-ts.md)): `rors contracts` compila os `.ftl` para TypeScript, com `t("chave", { arg })` tipado e a mesma formatação do servidor.
+> - Uma resposta que usa `Locale` ganha `Vary: Accept-Language`.
+> - `rors check i18n` ([ADR 0078](decisoes/0078-check-i18n.md)) aponta, sem compilar, chaves que faltam em algum idioma e chaves sem uso.
+> - Planejados: recarga dos `.ftl` em desenvolvimento, `DATETIME` e moeda, e mensagens nos geradores de fatia, recurso e autenticação.
 
 ## 3.7 Hot reload em Rust: estratégia realista
 
@@ -333,13 +366,15 @@ Recompilar Rust é mais lento que recarregar Ruby. Por isso, o RoRs combina quat
 
 O `rors server` também mantém o estado do dev (sessão de login, conexões do pool) entre reinícios sempre que possível.
 
+> **Estado (M6.15, [ADR 0051](decisoes/0051-rors-server-com-reinicio.md)):** o `rors server` recompila ao salvar e troca o processo só se compilar. A porta não fecha: a CLI fica com ela e repassa as conexões TCP para a aplicação, numa porta local, em vez de passar o socket com `listenfd`, que exigiria `unsafe`. Hot-patching, recarga de `.ftl` e de `config/` sem reinício e a preservação de sessões em memória são planejados.
+
 ## 3.8 Concorrência, escalabilidade e resiliência
 
 - **Stateless por padrão:** sessões em cookie criptografado (ou DB/Redis), e nenhum estado em memória obrigatório. Nós web escalam horizontalmente atrás de qualquer load balancer.
 - **Jobs:** vários workers consomem a mesma fila com `FOR UPDATE SKIP LOCKED` (PostgreSQL, MySQL 8+, MariaDB 10.6+). Para SQL Server e SQLite, o RoRs usa hints e estratégias equivalentes por dialeto.
 - **Cable:** o pub/sub entre nós começa com PostgreSQL `LISTEN/NOTIFY` e troca para Redis ou NATS sem mudar o código.
 - **Integração entre serviços:** o outbox publica em RabbitMQ, Kafka, NATS ou nos brokers de nuvem, e o broker é escolhido por configuração ([Mensageria](16-mensageria.md)).
-- **Banco:** pool por papel (primário e réplicas), roteamento automático de leituras em Queries e *sticky reads* após escrita na mesma sessão.
+- **Banco:** pool por papel (primário e réplicas), roteamento automático de leituras em Queries e *sticky reads* após escrita na mesma sessão. Hoje existe a réplica de leitura escolhida por consulta, com `ctx.db().reader()` ([ADR 0157](decisoes/0157-replica-de-leitura.md)); os *sticky reads* também existem ([ADR 0207](decisoes/0207-sticky-reads.md)): numa requisição de escrita, e por `database.sticky_reads` (padrão `5s`) nas seguintes do mesmo cliente, o `reader()` usa o primário. O roteamento automático das leituras para a réplica, sem o `reader()`, continua planejado.
 - **Resiliência:** timeouts por action e por query, circuit breaker nos adaptadores (`#[port(circuit_breaker)]`), retries com jitter em jobs e shutdown gracioso (drena requisições e devolve jobs à fila).
 
 ## 3.9 Segurança por padrão

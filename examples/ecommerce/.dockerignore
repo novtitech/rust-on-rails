@@ -1,0 +1,15 @@
+# Gerado por `rors generate dockerfile`: nada daqui entra no contexto do `docker build`.
+.git
+target
+.env
+.env.*
+**/*.key
+**/*.pem
+config/credentials/*.key
+db/*.sqlite3*
+web/node_modules
+public/build
+.rors
+.claude
+Dockerfile
+.dockerignore

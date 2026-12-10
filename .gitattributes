@@ -3,3 +3,9 @@
 
 # Scripts de shell (hooks e skills) precisam de LF para rodar no bash, inclusive no Git Bash do Windows.
 *.sh text eol=lf
+
+# Templates e skills embutidos no binário `rors` com `include_str!`: os geradores procuram e
+# completam trechos com `\n`, e o crate publicado sai em LF. Sem isto, o checkout do Windows
+# (`text=auto`) os traz em CRLF e o `rors generate` de um `rors` compilado ali falha.
+crates/rors-cli/src/templates/** text eol=lf
+crates/rors-cli/src/skills/** text eol=lf

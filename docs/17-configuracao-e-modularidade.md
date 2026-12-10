@@ -136,6 +136,8 @@ flowchart LR
 | Action | Atributo | `#[action(timeout = "60s", body_limit = "50MB", rate_limit = "5/min")]` |
 | Tenant / usuário (runtime) | Feature flags (§17.7) | Novo checkout só para 10% dos tenants |
 
+> **Estado:** os três atributos já existem: `body_limit` ([ADR 0139](decisoes/0139-body-limit-por-action.md)), `timeout` ([ADR 0140](decisoes/0140-timeout-por-action.md)) e `rate_limit` ([ADR 0141](decisoes/0141-rate-limit-por-action.md)). A ordem entre eles é livre, depois do método e do path.
+
 ### Transparência: de onde veio cada valor?
 
 ```text
@@ -234,6 +236,10 @@ O desenvolvedor tem a palavra final, inclusive sobre segurança. A regra é: **p
 
 Nenhuma proteção é removida sem que exista uma linha de texto, em um arquivo versionado, explicando por quê.
 
+> **Estado (`[verify] skip`):** lida só do `rors.toml`. Cada etapa listada sai do `rors verify` como `skipped`, com o motivo "desligada em `[verify] skip` no rors.toml", no terminal e no `--json`, e o `rors ai report` mostra quais estão desligadas (`verify_skip` no JSON). Valem os nomes das etapas (`fmt`, `clippy`, `test`, `config`, `authz`, `security`, `crypto`, `boundaries`, `migrations`, `i18n`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`); `diff_coverage` ainda não existe. A etapa `protected` não pode ser pulada, porque é ela que exige a aprovação humana; pedir isso, ou um nome desconhecido, gera o aviso `RORS-CFG-002` no topo do relatório (`warnings`) e não desliga nada.
+
+> **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** fora de `development` e `test`, `security.csrf.enabled = false`, `security.headers.enabled = false`, `security.headers.csp = ""` e `security.rate_limit.enabled = false` impedem o boot (`RORS-SEC-003`), a menos que o motivo esteja em `[security.allow_insecure]` (`csrf`, `headers`, `csp` ou `rate_limit`). O motivo precisa estar num arquivo versionado: um que venha de variável de ambiente é ignorado, com aviso. Um ambiente que o framework não reconhece, como `staging` ou `prod`, segue as regras de produção. Com o motivo, a aplicação sobe e registra um aviso. As isenções de CSRF por path usam `[[security.csrf.skip]]` com `reason` obrigatório (`RORS-SEC-004`). A aprovação por zonas protegidas já existe: com `[ai.protected]` no `rors.toml`, a etapa `protected` do `rors verify` trata como protegido todo `config/*.toml` cujo `[security.allow_insecure]` ou `[[security.csrf.skip]]` mudou desde a base, mesmo fora de `paths`, e falha com `RORS-AI-001` sem `Approved-By:` (um TOML inválido que cita essas isenções também conta). O aviso no build também existe: o `rors build` lista cada proteção desligada em `[security.allow_insecure]` fora de `development.toml` e `test.toml`, com o motivo (`insecure` no `--json`). O `rors check security` lista as exceções (`allow_insecure`, `csrf_skip` e `skip_authz`), cada uma com o motivo ([ADR 0137](decisoes/0137-check-security.md)). O log de auditoria também existe ([ADR 0136](decisoes/0136-log-de-auditoria.md)): o aviso do boot sai no alvo `rors.audit`, com `code = "RORS-SEC-003"`, `event = "security.insecure"`, `env`, `protection` (`csrf`, `csrf.token`, `headers`, `csp` ou `rate_limit`) e `reason`; o coletor o separa filtrando pelo alvo.
+
 ## 17.7 Feature flags da aplicação (runtime)
 
 Além de ligar e desligar **módulos do framework**, os projetos precisam ligar e desligar **funcionalidades de negócio** sem deploy. O módulo `rors-flags` é compatível com o padrão **OpenFeature** (CNCF):
@@ -268,12 +274,15 @@ O mesmo controle vale para o desenvolvimento com IA. Tudo em `[ai]` é configur�
 
 ```toml
 [ai.mcp.tools]
-disable = ["db.query"]                 # este projeto não permite consultas de agentes nem no banco de dev
+disable = ["db_migrate"]               # este projeto não deixa agentes migrarem nem o banco de dev
 
 [ai.skills]
-disable = ["rors-realtime"]            # o projeto não usa tempo real
-extend = { "rors-page" = ".rors/ai/skills/design-system" }
+disable = ["rors-page"]                # projeto só de API, sem páginas
 ```
+
+Para complementar uma skill oficial, sem trocá-la, não há chave: a skill do projeto declara `extends: rors-page` no próprio cabeçalho do `SKILL.md` (docs/14 §14.6).
+
+Disponível hoje: `ai.permissions.default` (`read` por padrão), `ai.mcp.audit` (`true` por padrão) `ai.mcp.tools.disable` e `ai.skills.disable` (listas vazias por padrão; [ADRs 0122](decisoes/0122-ferramentas-mcp-desligadas.md) e [0123](decisoes/0123-skills-desligadas.md)) `ai.budgets.max_file_lines` (400; [ADR 0124](decisoes/0124-orcamento-de-tamanho-de-arquivo.md)) `ai.budgets.max_fn_lines` (60; [ADR 0125](decisoes/0125-orcamento-de-tamanho-de-funcao.md)) `ai.adapters` (sem adaptadores extras por padrão; [ADR 0127](decisoes/0127-adaptadores-copilot-e-cursor.md); com os do projeto em `.rors/ai/adapters/`, [ADR 0211](decisoes/0211-adaptadores-do-projeto.md)) e `ai.protected.paths`/`patterns`/`owners` (sem zonas por padrão; [ADR 0129](decisoes/0129-zonas-protegidas.md)), lidos só do `rors.toml`. As demais chaves de `[ai]` são planejadas.
 
 Os agentes consultam `config.schema`, `config.show` e `config.explain` via MCP, então sabem **o que está ativo neste projeto** e não sugerem recursos desligados.
 

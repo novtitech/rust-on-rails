@@ -1,0 +1,8 @@
+/target
+.env
+config/credentials/*.key
+.rors/ai/audit.jsonl
+/db/*.sqlite3*
+/web/node_modules
+/public/build
+/tmp/mails/

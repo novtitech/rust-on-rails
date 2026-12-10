@@ -13,6 +13,10 @@ serde.workspace = true
 strsim.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+# `task_local!` do coletor de consultas por requisição (`query_log`); já usado por todo o workspace.
+tokio.workspace = true
+# Avisos das métricas da aplicação (`app_metrics`); já usado por todo o workspace.
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

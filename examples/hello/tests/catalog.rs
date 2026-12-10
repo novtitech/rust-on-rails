@@ -59,7 +59,7 @@ async fn show_product_and_not_found_cases() {
 }
 
 #[tokio::test]
-async fn create_then_fetch_then_delete() {
+async fn create_then_fetch_and_anonymous_delete_is_refused() {
     let app = app();
     let created: Product = app
         .post_json("/products", &json!({"name": "Café Especial", "price_cents": 3_500, "stock": 10}))
@@ -71,8 +71,9 @@ async fn create_then_fetch_then_delete() {
     let fetched: Product = app.get(&format!("/products/{}", created.id)).await.json();
     assert_eq!(fetched, created);
 
-    app.delete(&format!("/products/{}", created.id)).await.assert_status(StatusCode::NO_CONTENT);
-    app.get(&format!("/products/{}", created.id)).await.assert_status(StatusCode::NOT_FOUND);
+    // Apagar exige login e a policy (tests/policy.rs): sem sessão, `401`, e o produto fica.
+    app.delete(&format!("/products/{}", created.id)).await.assert_status(StatusCode::UNAUTHORIZED);
+    app.get(&format!("/products/{}", created.id)).await.assert_status(StatusCode::OK);
 }
 
 #[tokio::test]
@@ -188,6 +189,22 @@ fn boot_fails_when_a_required_service_is_missing() {
         rors::App::builder().root(rors::project_root!()).env("test").require::<dyn ProductRepo>().build().unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("RORS-CORE-002") && msg.contains("ProductRepo"), "{msg}");
+}
+
+#[test]
+fn boot_fails_on_an_invalid_app_version() {
+    for bad in ["", "1.0 beta", "1.0\"}", &"9".repeat(65)] {
+        let err = rors::App::builder().root(rors::project_root!()).env("test").version(bad).build().unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("RORS-CORE-003") && msg.contains("CARGO_PKG_VERSION"), "{bad:?}: {msg}");
+    }
+    let long = "9".repeat(500);
+    let msg =
+        rors::App::builder().root(rors::project_root!()).env("test").version(long).build().unwrap_err().to_string();
+    assert!(msg.len() < 400, "a versão aparece recortada: {msg}");
+    for good in ["0.4.0", "1.2.3-rc.1+build_7"] {
+        assert!(rors::App::builder().root(rors::project_root!()).env("test").version(good).build().is_ok(), "{good}");
+    }
 }
 
 #[test]

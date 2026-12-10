@@ -3,8 +3,21 @@
 //! Cada gerador monta um [`Plan`] com todos os arquivos a criar e alterar, conferindo os
 //! conflitos antes; só então [`Plan::apply`] escreve. Um erro não deixa o projeto pela metade.
 
+mod api;
+mod api_tokens;
+mod auth;
+mod data_migration;
+mod decision;
+mod email_confirmation;
+mod factory;
 mod fields;
+mod job;
+mod mailer;
+mod owned;
+mod page;
+mod port;
 mod render;
+mod scaffold;
 #[cfg(test)]
 mod tests;
 
@@ -15,8 +28,23 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use heck::{ToKebabCase, ToSnakeCase};
 
+#[cfg(test)]
+pub use api::api;
+pub use api::{ApiOpts, api_with_warning};
+pub use api_tokens::api_tokens;
+pub use auth::{AuthPlan, auth};
+pub use data_migration::{DataMigrationPlan, data_migration};
+pub use decision::decision;
+pub use email_confirmation::email_confirmation;
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,
+};
+pub use job::{JobOpts, JobPlan, job};
+pub use mailer::{MailerPlan, mailer};
+pub use page::{PageOpts, WARNING as PAGE_WARNING, page};
+pub use port::{PortOpts, PortPlan, port};
+pub use scaffold::{
+    OWNER_WARNING as SCAFFOLD_OWNER_WARNING, Owner, WARNING as SCAFFOLD_WARNING, scaffold, scaffold_with,
 };
 
 use crate::generate::Change;
@@ -44,6 +72,7 @@ impl Plan {
         if let Some(planned) = self.files.get(rel) {
             return Ok(Some(planned.content.clone()));
         }
+        reject_symlinks(root, rel)?;
         let path = root.join(rel);
         if path.exists() {
             return fs::read_to_string(&path).map(Some).with_context(|| format!("lendo {}", path.display()));
@@ -51,7 +80,7 @@ impl Plan {
         Ok(None)
     }
 
-    fn create(&mut self, root: &Path, rel: &str, content: String) -> Result<()> {
+    pub(crate) fn create(&mut self, root: &Path, rel: &str, content: String) -> Result<()> {
         if self.files.contains_key(rel) || root.join(rel).exists() {
             bail!("{rel} já existe; nada foi alterado");
         }
@@ -77,6 +106,7 @@ impl Plan {
         let mut files = self.files;
         for rel in self.order {
             let Some(planned) = files.remove(&rel) else { continue };
+            reject_symlinks(root, &rel)?;
             if !dry_run {
                 let path = root.join(&rel);
                 if let Some(parent) = path.parent() {
@@ -86,13 +116,41 @@ impl Plan {
             }
             changes.push(Change { action: if planned.create { "create" } else { "update" }, path: PathBuf::from(rel) });
         }
+        // Páginas ou componentes novos entram na lista do `web/AGENTS.md`.
+        let touches_web = changes.iter().any(|c| {
+            c.action == "create" && (c.path.starts_with("web/src/pages") || c.path.starts_with("web/src/components"))
+        });
+        if touches_web && crate::slice_agents::refresh_web(root, dry_run)? {
+            changes.push(Change { action: "update", path: PathBuf::from("web/AGENTS.md") });
+        }
         Ok(changes)
+    }
+
+    /// Arquivos planejados e o conteúdo final de cada um, na ordem em que seriam gravados.
+    pub fn preview(&self) -> Vec<(String, String)> {
+        self.order.iter().filter_map(|rel| Some((rel.clone(), self.files.get(rel)?.content.clone()))).collect()
     }
 
     #[cfg(test)]
     fn content(&self, rel: &str) -> Option<&str> {
         self.files.get(rel).map(|p| p.content.as_str())
     }
+}
+
+/// Os geradores só leem e gravam dentro do projeto: nenhum componente de `rel` pode ser um
+/// link simbólico (que levaria para fora da raiz).
+fn reject_symlinks(root: &Path, rel: &str) -> Result<()> {
+    let mut path = root.to_path_buf();
+    for part in Path::new(rel).components() {
+        let std::path::Component::Normal(part) = part else {
+            bail!("caminho inválido: {rel}");
+        };
+        path.push(part);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!("{} é um link simbólico; os geradores não o seguem. Nada foi alterado", path.display());
+        }
+    }
+    Ok(())
 }
 
 /// O projeto tem banco (`db/migrations/mod.rs`)?
@@ -129,9 +187,18 @@ fn existing_migrations(root: &Path) -> Result<Vec<(u64, String)>> {
     Ok(found)
 }
 
+/// (segundos do carimbo, nome) de um caminho `db/migrations/m<carimbo>_<nome>.rs`.
+fn planned_migration(rel: &str) -> Option<(u64, String)> {
+    let rest = rel.strip_prefix(MIGRATIONS_DIR)?.strip_prefix("/m")?.strip_suffix(".rs")?;
+    let (stamp, label) = (rest.get(..14)?, rest.get(15..)?);
+    Some((parse_stamp(stamp)?, label.to_owned()))
+}
+
 /// Planeja o arquivo da migration e o registro no `mod.rs`. Devolve o nome do módulo.
 fn plan_migration(plan: &mut Plan, root: &Path, label: &str, body: &str, doc: &str, now: u64) -> Result<String> {
-    let existing = existing_migrations(root)?;
+    let mut existing = existing_migrations(root)?;
+    // As já planejadas neste mesmo gerador também contam: duas migrations nunca dividem o carimbo.
+    existing.extend(plan.order.iter().filter_map(|rel| planned_migration(rel)));
     if existing.iter().any(|(_, l)| l == label) {
         bail!("já existe uma migration `{label}` em {MIGRATIONS_DIR}; escolha outro nome");
     }
@@ -143,8 +210,16 @@ fn plan_migration(plan: &mut Plan, root: &Path, label: &str, body: &str, doc: &s
     Ok(module)
 }
 
+/// A migration e, em `AddXToY`, o Record da tabela com os campos novos.
+#[derive(Debug)]
+pub struct MigrationPlan {
+    pub plan: Plan,
+    /// O que o gerador não fez e o próximo passo para fazê-lo.
+    pub warnings: Vec<String>,
+}
+
 /// `rors generate migration <NomeEmCamel> [campos…]`.
-pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<Plan> {
+pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<MigrationPlan> {
     require_database(root)?;
     fields::check_camel("nome de migration", name)?;
     let label = name.to_snake_case();
@@ -156,7 +231,118 @@ pub fn migration(root: &Path, name: &str, args: &[String], now: u64) -> Result<P
     let (body, doc) = migration_body(name, args)?;
     let mut plan = Plan::default();
     plan_migration(&mut plan, root, &label, &body, &doc, now)?;
-    Ok(plan)
+    let mut warnings = Vec::new();
+    if let Some((_, table)) = split_camel(name, "Add", "To")
+        && !name.starts_with("AddIndexTo")
+    {
+        if let Some(field) = parse_fields(args)?.iter().find(|f| matches!(f.kind, Kind::Enum { .. })) {
+            bail!(
+                "`{}:enum{{…}}` numa migration de colunas ainda não é gerado: crie a coluna como `{}:string:null` e \
+                 escreva o enum com `#[derive(DbEnum)]` em records.rs (docs/04)",
+                field.name,
+                field.name
+            );
+        }
+        warnings = plan_record_columns(&mut plan, root, &table.to_snake_case(), &parse_fields(args)?)?;
+    }
+    Ok(MigrationPlan { plan, warnings })
+}
+
+/// Acrescenta as colunas novas ao Record de `table` (ADR 0066, lacuna 1): antes de `created_at`,
+/// se houver, senão no fim da struct. Campos que já existem ficam como estão. Referências e
+/// changesets ficam para quem gerou, com aviso: a referência precisa do `use` do id de outra
+/// fatia, e o changeset mudaria o corpo que os clientes mandam.
+fn plan_record_columns(plan: &mut Plan, root: &Path, table: &str, fields: &[Field]) -> Result<Vec<String>> {
+    let Some((rel, record)) = find_record_by_table(plan, root, table)? else {
+        return Ok(vec![format!(
+            "nenhum Record grava a tabela `{table}` em src/features/*/records.rs: acrescente os campos à struct à mão"
+        )]);
+    };
+    let Some(content) = plan.current(root, &rel)? else { return Ok(Vec::new()) };
+    let mut warnings = Vec::new();
+    let mut lines = Vec::new();
+    for field in fields {
+        let column = field.column();
+        if matches!(field.kind, Kind::References { .. }) {
+            warnings.push(format!(
+                "`{column}` é uma referência: acrescente `pub {column}: {},` a `{record}` em {rel}, com o `use` do id",
+                field.rust_type()
+            ));
+        } else if struct_has_field(&content, &record, &column) {
+            warnings.push(format!("`{record}` já tem o campo `{column}`: ficou como estava"));
+        } else {
+            lines.push(format!("    pub {column}: {},", field.rust_type()));
+        }
+    }
+    if lines.is_empty() {
+        return Ok(warnings);
+    }
+    let Some(updated) = insert_struct_fields(&content, &record, &lines) else {
+        warnings.push(format!("não achei o corpo de `{record}` em {rel}: acrescente os campos à mão"));
+        return Ok(warnings);
+    };
+    plan.put(root, &rel, updated);
+    warnings.push(format!(
+        "os campos novos entraram em `{record}` ({rel}). Se vierem do formulário, acrescente-os também ao changeset"
+    ));
+    Ok(warnings)
+}
+
+/// `(src/features/<fatia>/records.rs, Record)` do `#[record(table = "<table>" …)]`.
+fn find_record_by_table(plan: &Plan, root: &Path, table: &str) -> Result<Option<(String, String)>> {
+    let Ok(dirs) = fs::read_dir(root.join("src/features")) else { return Ok(None) };
+    let mut slices: Vec<String> =
+        dirs.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    slices.sort();
+    let marker = format!("table = \"{table}\"");
+    for slice in slices {
+        let rel = format!("src/features/{slice}/records.rs");
+        let Some(content) = plan.current(root, &rel)? else { continue };
+        let mut lines = content.lines();
+        while let Some(line) = lines.next() {
+            let line = line.trim_start();
+            if !(line.starts_with("#[record(") && line.contains(&marker)) {
+                continue;
+            }
+            let record = lines.find_map(|l| {
+                let rest = l.trim_start().strip_prefix("pub struct ")?;
+                Some(rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()?.to_owned())
+            });
+            if let Some(record) = record.filter(|r| !r.is_empty()) {
+                return Ok(Some((rel, record)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// As linhas do corpo de `pub struct <name> {`, até a `}` na coluna zero.
+fn struct_body<'a>(content: &'a str, name: &str) -> Option<(usize, Vec<&'a str>)> {
+    let head = format!("pub struct {name} {{");
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.iter().position(|l| l.trim_end() == head)?;
+    let len = lines.get(start + 1..)?.iter().position(|l| *l == "}")?;
+    Some((start + 1, lines.get(start + 1..start + 1 + len)?.to_vec()))
+}
+
+fn struct_has_field(content: &str, name: &str, field: &str) -> bool {
+    let prefix = format!("pub {field}:");
+    struct_body(content, name).is_some_and(|(_, body)| body.iter().any(|l| l.trim_start().starts_with(&prefix)))
+}
+
+fn insert_struct_fields(content: &str, name: &str, fields: &[String]) -> Option<String> {
+    let (start, body) = struct_body(content, name)?;
+    let offset = body.iter().position(|l| l.trim_start().starts_with("pub created_at:")).unwrap_or(body.len());
+    let mut lines: Vec<&str> = content.lines().collect();
+    let at = start + offset;
+    for (i, field) in fields.iter().enumerate() {
+        lines.insert(at + i, field);
+    }
+    let mut out = lines.join("\n");
+    if content.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// Corpo da migration conforme o nome (ADR 0007, item 6), e o comentário de documentação.
@@ -181,10 +367,10 @@ fn migration_body(name: &str, args: &[String]) -> Result<(String, String)> {
         if fields.is_empty() {
             bail!("informe as colunas: `rors g migration {name} {}:string:null`", columns.to_snake_case());
         }
-        if let Some(field) = fields.iter().find(|f| !f.nullable) {
+        if let Some(field) = fields.iter().find(|f| !f.nullable && f.default.is_none()) {
             bail!(
-                "a coluna `{}` precisa de `:null` (`{}:…:null`): o SQLite recusa adicionar coluna NOT NULL sem valor \
-                 padrão, e `default=` ainda não está disponível. Preencha os valores e torne-a obrigatória depois",
+                "a coluna `{}` precisa de `:null` ou de um valor padrão (`{}:…:default=<valor>`): numa tabela com \
+                 linhas, o banco não tem o que gravar nas linhas existentes de uma coluna NOT NULL sem padrão",
                 field.column(),
                 field.name
             );
@@ -264,7 +450,7 @@ impl Names {
 }
 
 /// Fatias e Records existentes: procura `pub struct <Nome>` em `src/features/*/records.rs`.
-fn find_record(root: &Path, record: &str) -> Result<Option<String>> {
+pub(super) fn find_record(root: &Path, record: &str) -> Result<Option<String>> {
     let features = root.join("src/features");
     let Ok(dirs) = fs::read_dir(&features) else { return Ok(None) };
     let mut slices: Vec<String> = Vec::new();
@@ -355,7 +541,8 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
         bail!("{FEATURES_MOD} não encontrado: execute dentro de um projeto RoRs");
     }
     let names = Names::new(opts.record, opts.slice)?;
-    let fields = parse_fields(opts.fields)?;
+    let mut fields = parse_fields(opts.fields)?;
+    fields::name_enums(&mut fields, &names.record);
     if fields.is_empty() {
         bail!("informe ao menos um campo: `rors g {command} {} name:string`", names.record);
     }
@@ -364,9 +551,14 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     }
     // Alvos das referências: precisam existir (ADR 0007, item 4).
     let mut imports = Vec::new();
+    let mut targets = Vec::new();
     for field in &fields {
         if let Kind::References { target, .. } = &field.kind {
-            match find_record(root, target)? {
+            let found = find_record(root, target)?;
+            if let Some(slice) = &found {
+                targets.push((target.clone(), slice.clone()));
+            }
+            match found {
                 Some(slice) if slice == names.slice => {}
                 Some(slice) => {
                     imports.push(format!("use crate::features::{slice}::{{{target}, {target}Id}};"));
@@ -392,12 +584,31 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     plan.put(root, &records_rel, merge(current.as_deref(), &needed, &render::record(&names, &fields, command)));
 
     let mod_rel = format!("src/features/{}/mod.rs", names.slice);
-    let mut module = plan.current(root, &mod_rel)?.unwrap_or_else(|| render::slice_mod(&names.slice, command));
+    let existing_module = plan.current(root, &mod_rel)?;
+    if existing_module.is_none() {
+        let manifest = format!("src/features/{}/slice.toml", names.slice);
+        if !root.join(&manifest).exists() {
+            let text = crate::generate::slice_toml(root, &names.slice);
+            let md = crate::slice_agents::new_file(&names.slice, &text);
+            plan.create(root, &manifest, text)?;
+            let agents = format!("src/features/{}/AGENTS.md", names.slice);
+            if let Some(md) = md
+                && !root.join(&agents).exists()
+            {
+                plan.create(root, &agents, md)?;
+            }
+        }
+    }
+    let mut module = existing_module.unwrap_or_else(|| render::slice_mod(&names.slice, command));
     if !module.lines().any(|l| matches!(l.trim(), "mod records;" | "pub mod records;")) {
         module = append_line(&module, "mod records;", "mod ");
     }
     // como no examples/hello: o módulo de colunas fica dentro da fatia
-    let export = format!("pub use records::{{{0}, {0}Form, {0}Id}};", names.record);
+    // Em ordem alfabética, como o `rustfmt` deixa.
+    let mut enum_names = fields::enum_types(&fields);
+    enum_names.sort();
+    let enums: String = enum_names.iter().map(|t| format!(", {t}")).collect();
+    let export = format!("pub use records::{{{0}, {0}Form, {0}Id{enums}}};", names.record);
     module = append_line(&module, &export, "pub use ");
     plan.put(root, &mod_rel, module);
 
@@ -406,6 +617,7 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     if !features.lines().any(|l| l.trim() == line) {
         plan.put(root, FEATURES_MOD, append_line(&features, &line, "pub mod "));
     }
+    factory::plan_factory(&mut plan, root, &names, &fields, &targets, opts.crate_name)?;
     Ok((plan, names, fields))
 }
 
@@ -464,8 +676,13 @@ fn merge(current: Option<&str>, imports: &[String], code: &str) -> String {
         }
         return format!("{head}\n\n{code}");
     };
-    let missing: Vec<String> = imports.iter().filter_map(|i| missing_import(current, i)).collect();
-    let mut lines: Vec<String> = current.trim_end().lines().map(str::to_owned).collect();
+    format!("{}\n\n{code}", add_imports(current, imports).trim_end())
+}
+
+/// Acrescenta os `use` (e os nomes) que faltam em `content`, depois dos existentes.
+fn add_imports(content: &str, imports: &[String]) -> String {
+    let missing: Vec<String> = imports.iter().filter_map(|i| missing_import(content, i)).collect();
+    let mut lines: Vec<String> = content.trim_end().lines().map(str::to_owned).collect();
     if !missing.is_empty() {
         let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
         let at = statements(&borrowed, "use ").last().map_or_else(
@@ -476,7 +693,7 @@ fn merge(current: Option<&str>, imports: &[String], code: &str) -> String {
             lines.insert(at + offset, import);
         }
     }
-    format!("{}\n\n{code}", lines.join("\n"))
+    lines.join("\n") + "\n"
 }
 
 /// O que falta de `import` em `content`: nada, a instrução inteira ou só os nomes ausentes

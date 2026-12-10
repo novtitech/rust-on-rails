@@ -21,10 +21,19 @@ pub enum Kind {
         target: String,
         table: String,
     },
+    /// `enum{draft,published}`: enum Rust `type_name` com `#[derive(DbEnum)]`, gravado como texto
+    /// (ADR 0076). O nome é o do campo até [`name_enums`] o prefixar com o Record.
+    Enum {
+        type_name: String,
+        values: Vec<String>,
+    },
 }
 
+/// Mais valores num `enum{…}`.
+const MAX_ENUM_VALUES: usize = 64;
+
 /// Tipos aceitos, na ordem mostrada nas mensagens.
-const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, references";
+const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, references, enum{a,b}";
 
 /// Tipos previstos no docs/07 que ainda não existem, com a alternativa de hoje.
 const PLANNED_KINDS: &[(&str, &str)] = &[
@@ -32,7 +41,6 @@ const PLANNED_KINDS: &[(&str, &str)] = &[
     ("money", "use `integer` com centavos (`price_cents:integer`)"),
     ("uuid", "use `string`"),
     ("json", "use `text` e serialize no código"),
-    ("enum", "use `string` e valide no changeset"),
     ("attachment", "guarde o caminho do arquivo em `string`"),
 ];
 
@@ -122,6 +130,91 @@ pub struct Field {
     pub nullable: bool,
     pub unique: bool,
     pub index: bool,
+    /// Valor padrão da coluna (`:default=0`), já conferido para o tipo.
+    pub default: Option<DefaultLit>,
+    /// Máximo de caracteres de um `string` (`name:string:120`); sem ele, 255.
+    pub limit: Option<u32>,
+}
+
+/// Tamanho padrão de um `string` (`VARCHAR(255)`).
+pub const STRING_LIMIT: u32 = 255;
+
+/// Maior limite aceito num `string:N` (o maior `VARCHAR` do PostgreSQL); acima, use `text`.
+const MAX_STRING_LIMIT: u32 = 10_485_760;
+
+/// Valor padrão de uma coluna, como literal Rust conferido para o tipo do campo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultLit {
+    /// `integer`: o literal cabe em `i32`.
+    Integer(i64),
+    /// `bigint`.
+    BigInt(i64),
+    /// `float`: o texto de um `f64` finito.
+    Float(String),
+    Boolean(bool),
+    /// `string` e `text`.
+    Text(String),
+}
+
+impl DefaultLit {
+    /// O literal na DSL: `.default(0)`, `.default(0_i64)`, `.default("rascunho")`.
+    fn rust(&self) -> String {
+        match self {
+            DefaultLit::Integer(v) => v.to_string(),
+            DefaultLit::BigInt(v) => format!("{v}_i64"),
+            DefaultLit::Float(v) => format!("{v}_f64"),
+            DefaultLit::Boolean(v) => v.to_string(),
+            // `{:?}` escapa aspas, barras e caracteres especiais: o resultado é um literal válido.
+            DefaultLit::Text(v) => format!("{v:?}"),
+        }
+    }
+}
+
+/// Mais caracteres num padrão de texto.
+const MAX_DEFAULT_TEXT: usize = 255;
+
+/// `default=<valor>` de um campo do tipo `kind`.
+fn parse_default(kind: &Kind, value: &str, arg: &str) -> Result<DefaultLit> {
+    if value.is_empty() {
+        bail!("`default=` sem valor em `{arg}`: use, por exemplo, `stock:integer:default=0`");
+    }
+    Ok(match kind {
+        Kind::Integer => match value.parse::<i32>() {
+            Ok(v) => DefaultLit::Integer(i64::from(v)),
+            Err(_) => {
+                bail!("o padrão `{value}` (em `{arg}`) não é um inteiro de 32 bits; use `bigint` para valores maiores")
+            }
+        },
+        Kind::BigInt => match value.parse::<i64>() {
+            Ok(v) => DefaultLit::BigInt(v),
+            Err(_) => bail!("o padrão `{value}` (em `{arg}`) não é um inteiro de 64 bits"),
+        },
+        Kind::Float => match value.parse::<f64>() {
+            Ok(v) if v.is_finite() => DefaultLit::Float(format!("{v:?}")),
+            _ => bail!("o padrão `{value}` (em `{arg}`) não é um número finito, como `0.5`"),
+        },
+        Kind::Boolean => match value {
+            "true" => DefaultLit::Boolean(true),
+            "false" => DefaultLit::Boolean(false),
+            _ => bail!("o padrão `{value}` (em `{arg}`) precisa ser `true` ou `false`"),
+        },
+        Kind::String | Kind::Text => {
+            if value.chars().count() > MAX_DEFAULT_TEXT || value.chars().any(char::is_control) {
+                bail!("o padrão de texto em `{arg}` tem até {MAX_DEFAULT_TEXT} caracteres, sem caracteres de controle");
+            }
+            DefaultLit::Text(value.to_owned())
+        }
+        Kind::Enum { values, .. } => {
+            if !values.iter().any(|v| v == value) {
+                bail!("o padrão `{value}` (em `{arg}`) precisa ser um dos valores do enum: {}", values.join(", "));
+            }
+            DefaultLit::Text(value.to_owned())
+        }
+        Kind::Date | Kind::DateTime | Kind::Binary | Kind::References { .. } => bail!(
+            "`default=` (em `{arg}`) vale para string, text, integer, bigint, float e boolean; para os outros \
+             tipos, use `.nullable()` ou acrescente o padrão à mão na migration"
+        ),
+    })
 }
 
 impl Field {
@@ -145,6 +238,7 @@ impl Field {
             Kind::DateTime => "Timestamp".to_owned(),
             Kind::Binary => "Vec<u8>".to_owned(),
             Kind::References { target, .. } => format!("{target}Id"),
+            Kind::Enum { type_name, .. } => type_name.clone(),
         };
         if self.nullable { format!("Option<{ty}>") } else { ty }
     }
@@ -162,17 +256,29 @@ impl Field {
                 call.push_str(".on_delete(OnDelete::SetNull)");
             }
         }
+        if let Some(limit) = self.limit {
+            call.push_str(&format!(".limit({limit})"));
+        }
+        if let Some(default) = &self.default {
+            call.push_str(&format!(".default({})", default.rust()));
+        }
         if self.unique {
             call.push_str(".unique()");
         }
         call
     }
 
+    /// Máximo de caracteres de um `string`: o `string:N` ou 255.
+    pub fn max_len(&self) -> u32 {
+        self.limit.unwrap_or(STRING_LIMIT)
+    }
+
     /// Valor de exemplo no JSON dos testes gerados (fictício). Uma referência obrigatória
     /// aponta para um `id` que não existe.
     pub fn sample_json(&self) -> String {
         match &self.kind {
-            Kind::String => "\"Exemplo\"".to_owned(),
+            // Cabe no limite: `uf:string:2` recebe `"Ex"`.
+            Kind::String => format!("\"{}\"", "Exemplo".chars().take(self.max_len() as usize).collect::<String>()),
             Kind::Text => "\"Texto de exemplo\"".to_owned(),
             Kind::Integer | Kind::BigInt => "1".to_owned(),
             Kind::Float => "1.5".to_owned(),
@@ -182,6 +288,7 @@ impl Field {
             Kind::Binary => "[1, 2, 3]".to_owned(),
             Kind::References { .. } if self.nullable => "null".to_owned(),
             Kind::References { .. } => "999".to_owned(),
+            Kind::Enum { values, .. } => format!("\"{}\"", values.first().map_or("", String::as_str)),
         }
     }
 
@@ -213,6 +320,8 @@ fn dsl_method(kind: &Kind) -> &'static str {
         Kind::DateTime => "timestamp",
         Kind::Binary => "binary",
         Kind::References { .. } => "references",
+        // O enum é texto; o `DbEnum` confere o valor.
+        Kind::Enum { .. } => "string",
     }
 }
 
@@ -305,6 +414,12 @@ fn parse_field(arg: &str) -> Result<Field> {
              este campo e acrescente-o à mão com `#[serde(skip_serializing)]`"
         );
     }
+    if kind.starts_with("enum") && !kind.starts_with("enum{") {
+        bail!(
+            "o tipo `{kind}` (em `{arg}`) parece um `enum{{…}}` aberto pelo shell: ponha o campo entre aspas, como \
+             `'status:enum{{draft,published}}'`"
+        );
+    }
     if let Some((_, hint)) = PLANNED_KINDS.iter().find(|(k, _)| kind == *k || kind.starts_with(&format!("{k}{{"))) {
         bail!("o tipo `{kind}` (em `{arg}`) ainda não está disponível; por ora, {hint}");
     }
@@ -319,25 +434,98 @@ fn parse_field(arg: &str) -> Result<Field> {
         "datetime" | "timestamp" => Kind::DateTime,
         "binary" => Kind::Binary,
         "references" => references(name)?,
+        other if other.starts_with("enum{") => enum_kind(name, other, arg)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
     };
-    let mut field = Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false };
+    let mut field =
+        Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None, limit: None };
     for modifier in parts {
         match modifier {
             "null" => field.nullable = true,
             "uniq" => field.unique = true,
             "index" => field.index = true,
-            m if m.starts_with("default") => {
-                bail!("`{m}` (em `{arg}`) ainda não está disponível; acrescente `.default(...)` na migration gerada")
+            m if m.starts_with("default=") => {
+                if field.default.is_some() {
+                    bail!("`default=` aparece mais de uma vez em `{arg}`");
+                }
+                field.default = Some(parse_default(&field.kind, m.trim_start_matches("default="), arg)?);
             }
-            m if m.chars().all(|c| c.is_ascii_digit()) && field.kind == Kind::String => bail!(
-                "o limite `{m}` (em `{arg}`) ainda não está disponível: a coluna é VARCHAR(255) e o changeset valida \
-                 `length(max = 255)`; ajuste a validação no código gerado"
+            m if m.starts_with("default") => {
+                bail!("use `default=<valor>` (em `{arg}`), como `stock:integer:default=0`")
+            }
+            m if !m.is_empty() && m.chars().all(|c| c.is_ascii_digit()) => {
+                if field.kind != Kind::String {
+                    bail!("o limite `{m}` (em `{arg}`) vale só para `string`, como `name:string:120`");
+                }
+                if field.limit.is_some() {
+                    bail!("o limite aparece mais de uma vez em `{arg}`");
+                }
+                match m.parse::<u32>() {
+                    Ok(n) if (1..=MAX_STRING_LIMIT).contains(&n) => field.limit = Some(n),
+                    _ => bail!(
+                        "o limite `{m}` (em `{arg}`) vai de 1 a {MAX_STRING_LIMIT}; para textos maiores, use `text`"
+                    ),
+                }
+            }
+            m => bail!(
+                "modificador `{m}` desconhecido em `{arg}`; use um limite (`string:120`), `null`, `uniq`, `index` ou \
+                 `default=<valor>`"
             ),
-            m => bail!("modificador `{m}` desconhecido em `{arg}`; use `null`, `uniq` ou `index`"),
         }
     }
+    if let (Some(DefaultLit::Text(text)), Some(limit)) = (&field.default, field.limit)
+        && text.chars().count() > limit as usize
+    {
+        bail!("o padrão de `{arg}` passa do limite de {limit} caracteres");
+    }
     Ok(field)
+}
+
+/// `enum{draft,in_review}`: valores em snake_case, sem repetir, que voltam iguais do nome da
+/// variante (`in_review` ↔ `InReview`).
+fn enum_kind(name: &str, kind: &str, arg: &str) -> Result<Kind> {
+    let Some(list) = kind.strip_prefix("enum{").and_then(|k| k.strip_suffix('}')) else {
+        bail!("`{kind}` (em `{arg}`): feche a lista com `}}`, como `status:enum{{draft,published}}`");
+    };
+    let values: Vec<String> = list.split(',').map(|v| v.trim().to_owned()).collect();
+    if values.len() > MAX_ENUM_VALUES || values.iter().all(String::is_empty) {
+        bail!("o enum de `{arg}` precisa de 1 a {MAX_ENUM_VALUES} valores, como `status:enum{{draft,published}}`");
+    }
+    for (i, value) in values.iter().enumerate() {
+        check_snake("valor de enum", value)?;
+        let variant = value.to_upper_camel_case();
+        if variant.to_snake_case() != *value || variant == "Self" {
+            bail!(
+                "o valor `{value}` (em `{arg}`) não volta igual do nome da variante `{variant}`: use snake_case \
+                 simples, como `in_review`"
+            );
+        }
+        if values.iter().take(i).any(|v| v == value) {
+            bail!("o valor `{value}` aparece mais de uma vez em `{arg}`");
+        }
+    }
+    Ok(Kind::Enum { type_name: name.to_upper_camel_case(), values })
+}
+
+/// Os nomes dos enums dos campos (`ProductStatus`), na ordem.
+pub fn enum_types(fields: &[Field]) -> Vec<String> {
+    fields
+        .iter()
+        .filter_map(|f| match &f.kind {
+            Kind::Enum { type_name, .. } => Some(type_name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Dá aos enums o nome `<Record><Campo>` (`ProductStatus`): os contratos TypeScript têm nomes
+/// globais, e dois Records com `status` não podem gerar o mesmo tipo.
+pub fn name_enums(fields: &mut [Field], record: &str) {
+    for field in fields {
+        if let Kind::Enum { type_name, .. } = &mut field.kind {
+            *type_name = format!("{record}{}", field.name.to_upper_camel_case());
+        }
+    }
 }
 
 fn references(name: &str) -> Result<Kind> {

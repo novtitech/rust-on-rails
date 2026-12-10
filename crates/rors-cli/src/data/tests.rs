@@ -32,13 +32,65 @@ fn read(root: &Path, rel: &str) -> String {
     fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
-fn err<T: std::fmt::Debug>(result: Result<T>) -> String {
-    format!("{:#}", result.unwrap_err())
+/// A mensagem do erro esperado. Sem `unwrap_err`: o pânico dele mostraria o valor de sucesso,
+/// que pode ser um arquivo gerado inteiro (com nomes de tokens e senhas de exemplo).
+fn err<T>(result: Result<T>) -> String {
+    match result {
+        Ok(_) => panic!("era esperado um erro"),
+        Err(e) => format!("{e:#}"),
+    }
 }
 
 // -------------------------------------------------------------------------------------------
 // Campos e nomes
 // -------------------------------------------------------------------------------------------
+
+#[test]
+fn defaults_become_typed_literals_in_the_migration() {
+    let fields = parse_fields(&args(&[
+        "stock:integer:default=-3",
+        "views:bigint:default=0",
+        "ratio:float:default=1",
+        "active:boolean:default=true",
+        "note:text:null:default=a\\b",
+    ]))
+    .unwrap();
+    let calls: Vec<String> = fields.iter().map(Field::column_call).collect();
+    assert_eq!(
+        calls,
+        [
+            "t.integer(\"stock\").default(-3)",
+            "t.big_integer(\"views\").default(0_i64)",
+            "t.float(\"ratio\").default(1.0_f64)",
+            "t.boolean(\"active\").default(true)",
+            "t.text(\"note\").nullable().default(\"a\\\\b\")",
+        ]
+    );
+    // O tipo Rust não muda: o padrão é do banco.
+    assert_eq!(fields.first().map(Field::rust_type).as_deref(), Some("i32"));
+}
+
+#[test]
+fn a_string_limit_sizes_the_column_the_validation_the_samples_and_the_form() {
+    let fields = parse_fields(&args(&["sku:string:32:uniq", "uf:string:2", "nickname:string:null"])).unwrap();
+    let calls: Vec<String> = fields.iter().map(Field::column_call).collect();
+    assert_eq!(
+        calls,
+        ["t.string(\"sku\").limit(32).unique()", "t.string(\"uf\").limit(2)", "t.string(\"nickname\").nullable()"]
+    );
+    let samples: Vec<String> = fields.iter().map(Field::sample_json).collect();
+    assert_eq!(samples, ["\"Exemplo\"", "\"Ex\"", "\"Exemplo\""], "o exemplo cabe no limite");
+
+    let dir = project(Database::Sqlite);
+    let fields = args(&["sku:string:32:uniq", "uf:string:2"]);
+    model(dir.path(), &opts("Store", &fields, None), NOW).unwrap().apply(dir.path(), false).unwrap();
+    let records = read(dir.path(), "src/features/stores/records.rs");
+    assert!(records.contains("    #[validate(not_blank, length(max = 32))]\n    pub sku: String,\n"), "{records}");
+    assert!(records.contains("    #[validate(not_blank, length(max = 2))]\n    pub uf: String,\n"), "{records}");
+    let factories = read(dir.path(), "db/seeds/factories.rs");
+    assert!(factories.contains("uf: n.to_string(),"), "o nome não cabe em 2 caracteres:\n{factories}");
+    assert!(factories.contains("sku: format!(\"Sku {n}\"),"), "{factories}");
+}
 
 #[test]
 fn fields_map_to_columns_and_rust_types() {
@@ -90,8 +142,26 @@ fn field_mistakes_say_how_to_fix_them() {
         ("price:decimal", "ainda não está disponível; por ora, use `integer` com centavos"),
         ("price:decimal{12,2}", "ainda não está disponível"),
         ("data:json", "use `text`"),
-        ("name:string:120", "o limite `120`"),
-        ("stock:integer:default=0", "`default=0`"),
+        ("stock:integer:10", "vale só para `string`"),
+        ("name:string:0", "vai de 1 a 10485760"),
+        ("status:enumdraft", "ponha o campo entre aspas"),
+        ("status:enum{draft", "feche a lista"),
+        ("status:enum{}", "de 1 a 64 valores"),
+        ("status:enum{Draft}", "snake_case"),
+        ("status:enum{item_2}", "não volta igual"),
+        ("status:enum{draft,draft}", "mais de uma vez"),
+        ("status:enum{draft}:default=x", "um dos valores do enum"),
+        ("name:string:10485761", "use `text`"),
+        ("name:string:10:20", "mais de uma vez"),
+        ("uf:string:2:default=abc", "passa do limite de 2"),
+        ("stock:integer:default=", "`default=` sem valor"),
+        ("stock:integer:default=x", "não é um inteiro de 32 bits"),
+        ("stock:integer:default=3000000000", "use `bigint`"),
+        ("ratio:float:default=inf", "número finito"),
+        ("active:boolean:default=sim", "`true` ou `false`"),
+        ("born:date:default=2026-01-01", "vale para string, text"),
+        ("stock:integer:default=1:default=2", "mais de uma vez"),
+        ("stock:integer:default", "use `default=<valor>`"),
         ("name:string:unique", "modificador `unique` desconhecido"),
         ("id:integer", "gerado automaticamente"),
         ("created_at:datetime", "gerado automaticamente"),
@@ -200,7 +270,7 @@ fn migration_file(plan: &Plan, label: &str) -> String {
 fn migration_names_choose_the_body() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
-    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW);
+    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW).map(|m| m.plan);
 
     let plan = make("CreateProducts", &["name:string:uniq", "category:references"]).unwrap();
     let file = migration_file(&plan, "create_products");
@@ -217,6 +287,14 @@ fn migration_names_choose_the_body() {
     assert!(file.contains("m.add_unique_index(\"products\", &[\"sku\"]);"), "o SQLite não adiciona coluna UNIQUE");
     let file = migration_file(&make("AddOwnerToItems", &["owner:references:null"]).unwrap(), "add_owner_to_items");
     assert!(file.contains("use rors::record::OnDelete;"), "{file}");
+
+    // Uma coluna NOT NULL nova numa tabela com linhas precisa de um padrão.
+    let file = migration_file(
+        &make("AddStockToProducts", &["stock:integer:default=0", "status:string:default=rascunho \"novo\""]).unwrap(),
+        "add_stock_to_products",
+    );
+    assert!(file.contains("        t.integer(\"stock\").default(0);\n"), "{file}");
+    assert!(file.contains("        t.string(\"status\").default(\"rascunho \\\"novo\\\"\");\n"), "{file}");
 
     let file = migration_file(&make("AddTopicToUsers", &["topic:string:null"]).unwrap(), "add_topic_to_users");
     assert!(file.contains("m.alter_table(\"users\""), "divide no último `To`: {file}");
@@ -235,10 +313,10 @@ fn migration_names_choose_the_body() {
 fn migration_mistakes_are_refused_before_writing() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
-    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW);
+    let make = |name: &str, fields: &[&str]| migration(root, name, &args(fields), NOW).map(|m| m.plan);
     assert!(err(make("create_products", &[])).contains("CamelCase"));
     let message = err(make("AddSkuToProducts", &["sku:string"]));
-    assert!(message.contains("precisa de `:null`") && message.contains("SQLite"), "{message}");
+    assert!(message.contains("precisa de `:null` ou de um valor padrão"), "{message}");
     assert!(err(make("AddSkuToProducts", &[])).contains("informe as colunas"));
     assert!(err(make("AddIndexToProducts", &[])).contains("colunas do índice"));
     assert!(err(make("BackfillSlugs", &["slug:string"])).contains("não segue nenhum padrão"));
@@ -274,12 +352,19 @@ fn model_creates_the_migration_record_changeset_and_test() {
             "create db/migrations/m20261206120000_create_products.rs",
             "update db/migrations/mod.rs",
             "create src/features/products/records.rs",
+            "create src/features/products/slice.toml",
+            "create src/features/products/AGENTS.md",
             "create src/features/products/mod.rs",
             "update src/features/mod.rs",
+            "update db/seeds/mod.rs",
+            "create db/seeds/factories.rs",
             "create tests/products.rs",
         ]
     );
 
+    // A fatia nova ganha o manifesto (ADR 0057), e ele é válido para o `rors check boundaries`.
+    assert!(read(root, "src/features/products/slice.toml").contains("[slice]\nname = \"products\"\nlevel = 1\n"));
+    assert!(crate::boundaries::check(root).unwrap().violations.is_empty());
     let records = read(root, "src/features/products/records.rs");
     assert!(
         records.starts_with("use rors::prelude::*;\nuse rors::record::Date;\nuse serde::{Deserialize, Serialize};\n\n")
@@ -378,7 +463,8 @@ fn a_refused_generation_writes_nothing_and_dry_run_never_writes() {
     fs::remove_file(root.join("tests/products.rs")).unwrap();
 
     let changes = model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, true).unwrap();
-    assert_eq!(changes.len(), 6);
+    assert_eq!(changes.len(), 10, "com o slice.toml e o AGENTS.md da fatia nova e as factories");
+    assert!(!root.join("db/seeds/factories.rs").exists(), "a simulação não grava");
     assert!(!root.join("src/features/products").exists() && !root.join("tests/products.rs").exists());
     assert_eq!(read(root, MIGRATIONS_MOD), before);
 
@@ -421,6 +507,10 @@ fn resource_adds_the_five_actions_and_the_http_test() {
         "#[action(PUT \"/order-items/{id}\", name = \"order_items.update\")]",
         "pub async fn update_order_item(\n    ctx: Ctx,\n    Path(id): Path<OrderItemId>,\n    Json(form): Json<OrderItemForm>,\n) -> Result<Json<OrderItem>> {",
         "#[action(DELETE \"/order-items/{id}\", name = \"order_items.delete\")]",
+        // status na assinatura e `Location` no `201` (ADR 0170)
+        "-> Result<Created<OrderItem>> {",
+        "    let location = format!(\"/order-items/{}\", order_item.id);\n    Ok(Created::new(order_item).at(location))",
+        "pub async fn delete_order_item(ctx: Ctx, Path(id): Path<OrderItemId>) -> Result<NoContent> {",
     ] {
         assert!(actions.contains(expected), "falta {expected}:\n{actions}");
     }
@@ -430,6 +520,10 @@ fn resource_adds_the_five_actions_and_the_http_test() {
     let test = read(root, "tests/order_items.rs");
     assert!(test.contains("async fn order_items_are_created_listed_updated_and_deleted()"), "{test}");
     assert!(test.contains("app.post_json(\"/order-items\", &valid())"));
+    assert!(
+        test.contains("assert_eq!(res.header(\"location\"), Some(format!(\"/order-items/{id}\").as_str()));"),
+        "{test}"
+    );
     assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"));
 }
 
@@ -533,7 +627,7 @@ fn names_that_would_not_compile_are_refused() {
     assert!(err(model(root, &opts("Product", &args(&["name:string"]), Some("type")), NOW)).contains("reservado"));
     assert!(err(migration(root, "Match", &[], NOW)).contains("palavra reservada"));
     // o prefixo só vale seguido de maiúscula
-    let file = migration_file(&migration(root, "CreatedAtBackfill", &[], NOW).unwrap(), "created_at_backfill");
+    let file = migration_file(&migration(root, "CreatedAtBackfill", &[], NOW).unwrap().plan, "created_at_backfill");
     assert!(file.contains("let _ = m;"), "{file}");
     assert!(split_camel("AddressToCheck", "Add", "To").is_none());
 }
@@ -688,7 +782,9 @@ fn invalid_slices_and_column_migrations_are_refused() {
     }
     assert!(!root.join("src/features/products").exists());
     let file = migration_file(
-        &migration(root, "AddOwnerToItems", &args(&["owner:references:null", "note:string:null:index"]), NOW).unwrap(),
+        &migration(root, "AddOwnerToItems", &args(&["owner:references:null", "note:string:null:index"]), NOW)
+            .unwrap()
+            .plan,
         "add_owner_to_items",
     );
     assert!(
@@ -701,4 +797,1562 @@ fn invalid_slices_and_column_migrations_are_refused() {
     fs::write(root.join("db/migrations/m202601011200001_x.rs"), "").unwrap();
     fs::write(root.join("db/migrations/m20260101120000Xfoo.rs"), "").unwrap();
     assert!(existing_migrations(root).unwrap().is_empty());
+}
+
+// -------------------------------------------------------------------------------------------
+// generate auth
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn auth_plans_the_accounts_slice_migrations_config_and_tests() {
+    let tmp = project(Database::Sqlite);
+    let AuthPlan { plan, warnings } = auth(tmp.path(), "loja", NOW).unwrap();
+    // Só o lembrete de produção: nada no projeto conflitou.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("RORS__APP__URL") && warnings[0].contains("worker"), "{warnings:?}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    for expected in [
+        "src/features/accounts/mod.rs",
+        "src/features/accounts/slice.toml",
+        "src/features/accounts/records.rs",
+        "src/features/accounts/actions.rs",
+        "src/features/accounts/password_reset.rs",
+        "src/features/accounts/templates/password_reset.txt",
+        "src/features/accounts/templates/password_reset.html",
+        "tests/accounts.rs",
+        "config/default.toml",
+        "config/test.toml",
+        "config/development.toml",
+        ".gitignore",
+    ] {
+        assert!(paths.contains(&expected.to_owned()), "{expected} em {paths:?}");
+    }
+    // Quatro migrations com carimbos diferentes, todas registradas no `mod.rs`.
+    let migrations: Vec<&String> = paths
+        .iter()
+        .filter(|p| p.starts_with("db/migrations/m") && p.ends_with(".rs") && !p.ends_with("mod.rs"))
+        .collect();
+    let expected = [
+        "db/migrations/m20261206120000_create_users.rs",
+        "db/migrations/m20261206120001_create_rors_sessions.rs",
+        "db/migrations/m20261206120002_create_password_resets.rs",
+        "db/migrations/m20261206120003_create_rors_jobs.rs",
+    ];
+    assert_eq!(migrations, expected.iter().collect::<Vec<_>>(), "carimbos distintos");
+    let mods = plan.content("db/migrations/mod.rs").unwrap();
+    for label in ["create_users", "create_rors_sessions", "create_password_resets", "create_rors_jobs"] {
+        assert!(mods.contains(&format!("_{label};")), "{mods}");
+    }
+    // a fila já nasce com as colunas da unicidade (ADR 0045) e a tabela do agendador (ADR 0046)
+    let queue = plan.content(expected[3]).unwrap();
+    assert!(
+        queue.contains(
+            "rors::jobs::create_jobs_table(m);\n    rors::jobs::add_job_uniqueness(m);\n    rors::jobs::create_job_schedules_table(m);"
+        ),
+        "{queue}"
+    );
+    let resets = plan.content(expected[2]).unwrap();
+    assert!(
+        resets.contains("use rors::record::OnDelete;") && resets.contains("t.string(\"token_hash\").unique()"),
+        "{resets}"
+    );
+
+    let lib = plan.content("src/lib.rs").unwrap();
+    assert!(lib.contains("        .database()\n        .passwords()\n        .jobs()\n        .mailer()\n"), "{lib}");
+    let uses: Vec<usize> = [
+        "use rors::auth::PasswordsExt as _;",
+        "use rors::jobs::JobsExt as _;",
+        "use rors::mailer::MailerExt as _;",
+        "use rors::record::DatabaseExt as _;",
+    ]
+    .iter()
+    .map(|u| lib.find(u).unwrap_or_else(|| panic!("{u} em\n{lib}")))
+    .collect();
+    assert!(uses.is_sorted(), "em ordem alfabética:\n{lib}");
+    assert!(plan.content("src/features/mod.rs").unwrap().contains("pub mod accounts;"));
+    assert!(plan.content("tests/accounts.rs").unwrap().contains("loja::app()"));
+    assert!(!plan.content("tests/accounts.rs").unwrap().contains("__"), "marcadores substituídos");
+    let config = plan.content("config/default.toml").unwrap();
+    assert!(config.contains("store = \"database\"") && config.contains("path = \"/session\""), "{config}");
+    assert!(config.contains("name = \"global\""), "a regra padrão continua valendo:\n{config}");
+    assert!(config.contains("path = \"/password\""), "a troca de senha também é limitada:\n{config}");
+    assert!(config.contains("path = \"/password/reset\"") && config.contains("limit = \"5/min\""), "{config}");
+    let test = plan.content("config/test.toml").unwrap();
+    assert!(test.contains("memory_kib = 64") && test.contains("url = \"http://localhost:3000\""), "{test}");
+    assert!(test.contains("[mailer]\nfrom = "), "{test}");
+    let dev = plan.content("config/development.toml").unwrap();
+    assert!(dev.starts_with("[log]") && dev.contains("[mailer]") && dev.contains("worker_in_server = true"), "{dev}");
+    assert!(plan.content(".gitignore").unwrap().ends_with("/tmp/mails/\n"));
+}
+
+#[test]
+fn the_generated_auth_code_fits_the_default_budgets() {
+    // O `rors verify` do projeto gerado não deve começar com aviso de `budgets` (RORS-AI-015,
+    // 016 e 018) no código que o próprio gerador escreveu.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    api_tokens(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    email_confirmation(root, "loja", NOW + 2).unwrap().plan.apply(root, false).unwrap();
+    // Como o `rors generate` faz depois de gravar: o `rustfmt` do projeto (largura 100) quebra
+    // linhas que no template cabem numa só, e o orçamento conta as linhas formatadas.
+    let accounts = root.join("src/features/accounts");
+    let files: Vec<_> = fs::read_dir(&accounts)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "rs") && !p.ends_with("mod.rs"))
+        .collect();
+    let status = std::process::Command::new("rustfmt").args(["--edition", "2024"]).args(&files).status();
+    assert!(status.is_ok_and(|s| s.success()), "rustfmt formata o código gerado");
+    let report = crate::budgets::check(root);
+    assert!(report.oversized.is_empty(), "{:?}", report.oversized);
+    assert!(report.long_fns.is_empty(), "{:?}", report.long_fns);
+    assert!(report.complex_fns.is_empty(), "{:?}", report.complex_fns);
+}
+
+#[test]
+fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(api_tokens(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = api_tokens(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(
+        module.contains("mod api_tokens;")
+            && module.contains("mod api_scopes;")
+            && module.contains("pub use api_scopes::{ApiAccess, ApiScope};")
+            && module.contains("pub use api_tokens::current_api_user;"),
+        "{module}"
+    );
+    let code = read(root, "src/features/accounts/api_tokens.rs");
+    assert!(code.contains("pub async fn current_api_user(\n    ctx: &Ctx,\n    session: &Session,\n    token: Option<&BearerToken>,\n    needs: impl Into<ApiAccess>,\n) -> Result<User>"));
+    let scopes = read(root, "src/features/accounts/api_scopes.rs");
+    assert!(
+        scopes.contains("pub const fn on(self, resource: &'static str) -> ApiAccess"),
+        "recursos por token (ADR 0208)"
+    );
+    assert!(scopes.contains("fn a_restricted_token_reaches_only_the_resources_it_lists()"), "{scopes}");
+    assert!(code.contains("#[serde(skip)]\n    pub token_hash: String,"), "o hash nunca sai nas respostas");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_api_tokens.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_api_tokens");
+    assert!(migration.contains("t.string(\"token_hash\").unique();"), "{migration}");
+    assert!(migration.contains("on_delete(OnDelete::Cascade)"), "{migration}");
+    assert!(migration.contains("t.text(\"resources\").nullable();"), "{migration}");
+    assert!(read(root, "tests/api_tokens.rs").contains("TestApp::new(loja::app())"));
+    assert!(
+        warnings.iter().any(|w| w.contains("Authorization: Bearer")),
+        "um aviso do `generate api-tokens` explica o cabeçalho `Authorization: Bearer`"
+    );
+
+    assert!(err(api_tokens(root, "loja", NOW + 2)).contains("já tem `mod api_tokens;`"));
+}
+
+#[test]
+fn email_confirmation_needs_the_accounts_slice_and_adds_the_module_the_migration_the_limits_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(email_confirmation(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = email_confirmation(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(
+        module.contains("mod email_confirmation;")
+            && module.contains("pub use email_confirmation::{SendEmailConfirmation, confirmed_user};")
+            && !module.contains("mod email_confirmation_page;"),
+        "sem `web/`, sem página: {module}"
+    );
+    let code = read(root, "src/features/accounts/email_confirmation.rs");
+    assert!(code.contains("pub async fn confirmed_user(ctx: &Ctx, session: &Session) -> Result<User>"), "{code}");
+    assert!(code.contains("u.email == pending.email"), "o link de um endereço antigo não confirma o novo");
+    assert!(read(root, "src/features/accounts/templates/email_confirmation.html").contains("{{ link }}"));
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_email_confirmations.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_email_confirmations");
+    assert!(migration.contains("t.string(\"token_hash\").unique();"), "{migration}");
+    assert!(
+        migration.contains("t.references(\"user_id\", \"users\").on_delete(OnDelete::Cascade).unique();"),
+        "uma confirmação por conta: {migration}"
+    );
+    // As regras entram depois das do `auth`, sem repetir a `global`.
+    let config = read(root, "config/default.toml");
+    assert_eq!(config.matches("name = \"global\"").count(), 1, "{config}");
+    assert!(config.contains("name = \"request_email_confirmation\"\npath = \"/email/confirmation\"\nmethods = [\"POST\"]\nlimit = \"5/min\""), "{config}");
+    let test = read(root, "tests/email_confirmation.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("SendEmailConfirmation { user_id: user.id }")), "{warnings:?}");
+
+    assert!(err(email_confirmation(root, "loja", NOW + 2)).contains("já tem `mod email_confirmation;`"));
+}
+
+#[test]
+fn email_confirmation_adds_the_global_rule_only_when_there_are_no_rules() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    fs::write(root.join("config/default.toml"), "[app]\nname = \"loja\"\n").unwrap();
+    email_confirmation(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let config = read(root, "config/default.toml");
+    assert!(config.starts_with("[app]\nname = \"loja\"\n"), "{config}");
+    assert_eq!(config.matches("name = \"global\"").count(), 1, "definir regras substitui o padrão: {config}");
+    assert!(config.contains("name = \"confirm_email\""), "{config}");
+
+    // Declarado de outro jeito, o limite não é mexido: vira aviso.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let declared = "[security.rate_limit]\nenabled = false\n";
+    fs::write(root.join("config/default.toml"), declared).unwrap();
+    let AuthPlan { plan, warnings } = email_confirmation(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "config/default.toml"), declared);
+    assert!(warnings.iter().any(|w| w.contains("`POST /email/confirmation`")), "{warnings:?}");
+}
+
+#[test]
+fn in_a_fullstack_project_email_confirmation_also_adds_its_page() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let AuthPlan { plan, warnings } = email_confirmation(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert!(read(root, "src/features/accounts/mod.rs").contains("mod email_confirmation_page;"));
+    let page = read(root, "src/features/accounts/email_confirmation_page.rs");
+    assert!(
+        page.contains("#[action(GET \"/email/confirmation/edit\", name = \"accounts.confirm_email_page\")]"),
+        "{page}"
+    );
+    let tsx = read(root, "web/src/pages/accounts/ConfirmEmail.tsx");
+    assert!(tsx.contains("routes.accounts.confirm_email()"), "{tsx}");
+    assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
+}
+
+#[test]
+fn auth_never_overwrites_and_keeps_existing_config() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    fs::write(root.join("config/default.toml"), "[security.session]\nstore = \"memory\"\n").unwrap();
+    let AuthPlan { plan, warnings } = auth(root, "loja", NOW).unwrap();
+    assert_eq!(plan.content("config/default.toml").unwrap().matches("[security.session]").count(), 1);
+    assert!(warnings.iter().any(|w| w.contains("store = \"database\"")), "{warnings:?}");
+    plan.apply(root, false).unwrap();
+
+    assert!(err(auth(root, "loja", NOW)).contains("já existe"));
+    let unchanged = read(root, "src/lib.rs");
+    assert_eq!(unchanged.matches(".passwords()").count(), 1);
+}
+
+#[test]
+fn auth_reuses_jobs_and_mailer_already_in_the_project() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    migration(root, "CreateRorsJobs", &[], NOW).unwrap().plan.apply(root, false).unwrap();
+    let lib = read(root, "src/lib.rs").replace(".database()", ".database()\n        .jobs()");
+    let lib = lib.replace(
+        "use rors::record::DatabaseExt as _;",
+        "use rors::jobs::JobsExt as _;\nuse rors::record::DatabaseExt as _;",
+    );
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    let dev = format!("{}\n[mailer]\nfrom = \"suporte@loja.exemplo\"\n", read(root, "config/development.toml"));
+    fs::write(root.join("config/development.toml"), dev).unwrap();
+
+    let AuthPlan { plan, warnings } = auth(root, "loja", NOW).unwrap();
+    let lib = plan.content("src/lib.rs").unwrap();
+    assert_eq!(lib.matches(".jobs()").count(), 1, "{lib}");
+    assert_eq!(lib.matches("use rors::jobs::JobsExt as _;").count(), 1, "{lib}");
+    assert!(lib.contains(".passwords()") && lib.contains(".mailer()"), "{lib}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert!(!paths.iter().any(|p| p.contains("m2026") && p.ends_with("_create_rors_jobs.rs")), "{paths:?}");
+    let dev = plan.content("config/development.toml").unwrap();
+    assert_eq!(dev.matches("[mailer]").count(), 1, "{dev}");
+    assert!(dev.contains("suporte@loja.exemplo") && dev.contains("worker_in_server = true"), "{dev}");
+    assert!(warnings.iter().any(|w| w.contains("`[mailer]` já existe em config/development.toml")), "{warnings:?}");
+}
+
+#[test]
+fn auth_refuses_projects_without_database_or_with_a_user_record() {
+    let tmp = project(Database::None);
+    assert!(err(auth(tmp.path(), "loja", NOW)).contains("não tem banco"));
+
+    let tmp = project(Database::Sqlite);
+    model(tmp.path(), &opts("User", &args(&["email:string"]), Some("people")), NOW)
+        .unwrap()
+        .apply(tmp.path(), false)
+        .unwrap();
+    assert!(err(auth(tmp.path(), "loja", NOW)).contains("`User` já existe"));
+}
+
+#[test]
+fn auth_adds_pages_only_to_projects_with_rors_react() {
+    let api = project(Database::Sqlite);
+    let AuthPlan { plan, .. } = auth(api.path(), "loja", NOW).unwrap();
+    assert!(plan.content("src/features/accounts/pages.rs").is_none(), "sem web/, sem páginas");
+    assert!(plan.content("web/src/pages/accounts/ResetPassword.tsx").is_none());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = NewProject {
+        name: "loja",
+        preset: "fullstack",
+        rors_dep: rors_dependency(None, Database::Sqlite),
+        rors_dev_dep: crate::generate::rors_dev_dependency(None, Database::Sqlite),
+        database: Database::Sqlite,
+    };
+    new_project(tmp.path(), &opts).unwrap();
+    let AuthPlan { plan, warnings } = auth(tmp.path(), "loja", NOW).unwrap();
+    assert!(plan.content("src/features/accounts/mod.rs").unwrap().contains("mod pages;"));
+    assert!(plan.content("src/features/accounts/pages.rs").unwrap().contains("\"accounts/SignIn\""));
+    assert!(plan.content("web/src/pages/accounts/SignUp.tsx").unwrap().contains("routes.accounts.sign_up()"));
+    let reset = plan.content("web/src/pages/accounts/ResetPassword.tsx").unwrap();
+    assert!(reset.contains("window.location.hash") && reset.contains("routes.accounts.reset_password()"), "{reset}");
+    assert!(plan.content("web/src/pages/accounts/ForgotPassword.tsx").unwrap().contains("request_password_reset()"));
+    assert!(plan.content("web/src/pages/accounts/SignIn.tsx").unwrap().contains("forgot_password_page()"));
+    let change = plan.content("web/src/pages/accounts/ChangePassword.tsx").unwrap();
+    assert!(change.contains("routes.accounts.change_password()") && change.contains("current_password"), "{change}");
+    assert!(plan.content("src/features/accounts/pages.rs").unwrap().contains("\"accounts/ChangePassword\""));
+    let accounts_test = plan.content("tests/accounts.rs").unwrap();
+    assert!(accounts_test.contains("the_account_pages_render_through_the_bridge"));
+    assert!(accounts_test.contains("the_change_password_page_needs_a_login"));
+    // O teste acrescentado não pode depender dos `use` do template base, que mudam com ele.
+    assert!(
+        accounts_test.contains("rors::axum::http::Request::builder()"),
+        "o teste de contas acrescentado usa o caminho completo de `Request`"
+    );
+    assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
+
+    // `web/` sem o `@rors/react` (projetos do M4.6): sem páginas, com aviso.
+    fs::remove_file(tmp.path().join("web/src/rors/index.ts")).unwrap();
+    let AuthPlan { plan, warnings } = auth(tmp.path(), "loja", NOW).unwrap();
+    assert!(plan.content("web/src/pages/accounts/SignIn.tsx").is_none());
+    assert!(warnings.iter().any(|w| w.contains("@rors/react")), "{warnings:?}");
+}
+
+#[test]
+fn generated_pages_are_listed_in_web_agents_md_so_verify_stays_quiet() {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = NewProject {
+        name: "loja",
+        preset: "fullstack",
+        rors_dep: rors_dependency(None, Database::Sqlite),
+        rors_dev_dep: crate::generate::rors_dev_dependency(None, Database::Sqlite),
+        database: Database::Sqlite,
+    };
+    new_project(tmp.path(), &opts).unwrap();
+    let agents = || fs::read_to_string(tmp.path().join("web/AGENTS.md")).unwrap();
+    let before = agents();
+
+    // A simulação anuncia a atualização sem gravar nada.
+    let changes = auth(tmp.path(), "loja", NOW).unwrap().plan.apply(tmp.path(), true).unwrap();
+    assert!(changes.iter().any(|c| c.path == Path::new("web/AGENTS.md") && c.action == "update"), "{changes:?}");
+    assert_eq!(agents(), before);
+
+    let changes = auth(tmp.path(), "loja", NOW).unwrap().plan.apply(tmp.path(), false).unwrap();
+    assert!(changes.iter().any(|c| c.path == Path::new("web/AGENTS.md") && c.action == "update"), "{changes:?}");
+    assert!(agents().contains("`accounts/SignIn`") && agents().contains("`accounts/ChangePassword`"), "{}", agents());
+    assert!(crate::slice_agents::drift(tmp.path()).0.is_empty(), "o `rors verify` não avisa com RORS-AI-010");
+}
+
+// -------------------------------------------------------------------------------------------
+// generate scaffold
+// -------------------------------------------------------------------------------------------
+
+fn fullstack() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = NewProject {
+        name: "loja",
+        preset: "fullstack",
+        rors_dep: rors_dependency(None, Database::Sqlite),
+        rors_dev_dep: crate::generate::rors_dev_dependency(None, Database::Sqlite),
+        database: Database::Sqlite,
+    };
+    new_project(tmp.path(), &opts).unwrap();
+    tmp
+}
+
+const SCAFFOLD_FILES: [&str; 6] = [
+    "src/features/products/actions.rs",
+    "src/features/products/policies.rs",
+    "web/src/pages/products/Index.tsx",
+    "web/src/pages/products/Show.tsx",
+    "web/src/pages/products/New.tsx",
+    "web/src/components/products/ProductForm.tsx",
+];
+
+/// As actions de escrita do scaffold gravam o flash que o `AppLayout` mostra na página seguinte
+/// (ADR 0263), depois de alterar; as páginas não gravam nada.
+fn assert_write_actions_flash(actions: &str, table: &str) {
+    for (name, message) in [
+        ("create", Some("Registro criado.")),
+        ("update", Some("Registro atualizado.")),
+        ("delete", Some("Registro apagado.")),
+        ("index", None),
+        ("show", None),
+    ] {
+        let route = format!("name = \"{table}.{name}\"");
+        let start = actions.find(&route).unwrap_or_else(|| panic!("falta {route}:\n{actions}"));
+        let body = actions.get(start..).unwrap().split("\n}\n").next().unwrap();
+        match message {
+            Some(message) => {
+                let notice = format!("flash.notice(\"{message}\")?;\n    Ok(");
+                assert!(body.contains("flash: Flash,") && body.contains(&notice), "{name}:\n{body}");
+            }
+            None => assert!(!body.contains("flash"), "{name}:\n{body}"),
+        }
+    }
+}
+
+#[test]
+fn scaffold_adds_pages_form_policy_and_contracts() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["name:string", "notes:text:null", "price:integer", "active:boolean", "seen_at:datetime:null"]);
+    let changes = scaffold(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    for rel in SCAFFOLD_FILES.iter().chain(&["web/src/pages/products/Edit.tsx", "tests/products.rs"]) {
+        assert!(changes.iter().any(|c| c.path == Path::new(rel)), "falta {rel}");
+    }
+
+    let records = read(root, "src/features/products/records.rs");
+    assert!(records.contains("#[derive(Record, Debug, Clone, PartialEq, Serialize, Contract)]"), "{records}");
+    assert!(records.contains("#[derive(Changeset, Debug, Deserialize, Contract)]"), "{records}");
+    let module = read(root, "src/features/products/mod.rs");
+    assert!(module.contains("mod actions;\nmod policies;\nmod records;"), "{module}");
+
+    let actions = read(root, "src/features/products/actions.rs");
+    assert!(actions.contains("use super::policies::manage_product;"), "{actions}");
+    for (route, page) in [
+        ("GET \"/products\", name = \"products.index\"", Some("products/Index")),
+        ("GET \"/products/new\", name = \"products.new\"", Some("products/New")),
+        ("GET \"/products/{id}\", name = \"products.show\"", Some("products/Show")),
+        ("GET \"/products/{id}/edit\", name = \"products.edit\"", Some("products/Edit")),
+        ("POST \"/products\", name = \"products.create\"", None),
+        ("PATCH \"/products/{id}\", name = \"products.update\"", None),
+        ("DELETE \"/products/{id}\", name = \"products.delete\"", None),
+    ] {
+        let start = actions.find(route).unwrap_or_else(|| panic!("falta {route}:\n{actions}"));
+        let body = actions.get(start..).unwrap().split("\n}\n").next().unwrap();
+        // só as que alteram dados passam pela policy; as páginas renderizam o componente certo
+        assert_eq!(body.contains("authorize!(manage_product(&ctx))?;"), page.is_none(), "{body}");
+        if let Some(page) = page {
+            assert!(body.contains(&format!("Page::new(\"{page}\"")), "{body}");
+        }
+    }
+    assert_write_actions_flash(&actions, "products");
+
+    let policies = read(root, "src/features/products/policies.rs");
+    assert!(policies.contains("pub fn manage_product(ctx: &Ctx) -> Decision {"), "{policies}");
+    // build de depuração E ambiente local: um binário `--release` sem `RORS_ENV` continua negando
+    assert!(
+        policies.contains("Decision::from(local_development(ctx.env())).with_reason(\"product_policy_not_written\")"),
+        "{policies}"
+    );
+    assert!(
+        policies.contains("    cfg!(debug_assertions) && matches!(env, \"development\" | \"test\")\n"),
+        "{policies}"
+    );
+    // a negação fora do desenvolvimento local é testada sem subir a aplicação noutro ambiente
+    assert!(
+        policies.ends_with(
+            "        assert!(local_development(\"development\") && local_development(\"test\"));\n    }\n}\n"
+        )
+    );
+
+    let form = read(root, "web/src/components/products/ProductForm.tsx");
+    for expected in [
+        "import type { Product, ProductForm as ProductFormData } from \"@/generated/contracts\";",
+        "  notes: null,\n  price: 0,\n  active: false,\n  seen_at: null,\n",
+        "<textarea",
+        "onChange={(e) => form.setData(\"price\", Number(e.target.value))}",
+        "type=\"checkbox\"",
+        "type=\"datetime-local\"",
+        "form.setData(\"seen_at\", e.target.value === \"\" ? null : `${e.target.value}:00Z`)",
+        "onSuccess: (body) => router.visit(routes.products.show({ id: (body as Product).id })),",
+    ] {
+        assert!(form.contains(expected), "falta {expected}:\n{form}");
+    }
+    let show = read(root, "web/src/pages/products/Show.tsx");
+    assert!(show.contains("useForm(routes.products.delete({ id: product.id }), {})"), "{show}");
+    assert!(show.contains("window.confirm("), "{show}");
+    let index = read(root, "web/src/pages/products/Index.tsx");
+    assert!(index.contains("routes.products.index({ page: page.page + 1 })"), "{index}");
+
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("async fn products_are_created_shown_edited_and_deleted()"), "{test}");
+    assert!(test.contains("header(\"X-Inertia\", \"true\")"), "{test}");
+    assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"), "{test}");
+    assert!(!test.contains("in_env"), "o teste HTTP só roda em `test`: {test}");
+}
+
+#[test]
+fn scaffold_adds_the_list_to_the_menu_once_and_only_with_the_mark() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let nav_path = "web/src/layouts/nav.ts";
+    let fresh = read(root, nav_path);
+    assert!(fresh.contains("export const nav: NavLink[] = [\n  // rors:nav\n];\n"), "{fresh}");
+    assert!(!fresh.contains("generated/routes"), "sem link, sem o import das rotas (noUnusedLocals): {fresh}");
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    scaffold(root, &opts("Order", &args(&["total:integer"]), None), NOW + 1).unwrap().apply(root, false).unwrap();
+    let nav = read(root, nav_path);
+    assert!(
+        nav.ends_with(
+            "export const nav: NavLink[] = [\n  { label: \"Products\", href: routes.products.index() },\n  \
+             { label: \"Orders\", href: routes.orders.index() },\n  // rors:nav\n];\n"
+        ),
+        "um link por recurso, na ordem, acima da marca: {nav}"
+    );
+    assert!(
+        nav.starts_with(
+            "import type { Route } from \"@rors/react\";\nimport { routes } from \"@/generated/routes\";\n\n"
+        ),
+        "o import das rotas uma vez, no bloco de imports: {nav}"
+    );
+    // O mesmo link não entra duas vezes.
+    let again = with_nav(&nav, "Product");
+    assert_eq!(again, None);
+    // Sem a marca, o menu é do projeto: o scaffold não mexe.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let edited = fresh.replace("  // rors:nav\n", "");
+    fs::write(root.join(nav_path), &edited).unwrap();
+    let changes =
+        scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    assert!(!changes.iter().any(|c| c.path == Path::new(nav_path)), "sem a marca, intocado");
+    assert_eq!(read(root, nav_path), edited);
+    // Sem o nav.ts (projeto anterior ao menu), o scaffold segue sem ele.
+    let tmp = fullstack();
+    let root = tmp.path();
+    fs::remove_file(root.join(nav_path)).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    assert!(!root.join(nav_path).exists());
+    // Os dois layouts mostram o menu.
+    let layout = include_str!("../templates/web/src/layouts/AppLayout.tsx");
+    let auth_layout = include_str!("../templates/auth/AppLayout.tsx");
+    for text in [layout, auth_layout] {
+        assert!(text.contains("import { nav } from \"./nav\";") && text.contains("{nav.map((link) => ("), "{text}");
+    }
+}
+
+/// O `with_nav_link` de um Record, pelo nome.
+fn with_nav(text: &str, record: &str) -> Option<String> {
+    let table = super::Names::new(record, None).unwrap().table;
+    super::scaffold::with_nav_link(
+        text,
+        &heck::ToTitleCase::to_title_case(table.as_str()),
+        &format!("routes.{table}.index()"),
+    )
+}
+
+#[test]
+fn scaffold_needs_a_frontend_and_form_friendly_fields() {
+    let tmp = project(Database::Sqlite);
+    let message = err(scaffold(tmp.path(), &opts("Product", &args(&["name:string"]), None), NOW));
+    assert!(message.contains("não tem frontend") && message.contains("rors generate resource"), "{message}");
+
+    let tmp = fullstack();
+    let root = tmp.path();
+    let message = err(scaffold(root, &opts("Product", &args(&["name:string", "photo:binary:null"]), None), NOW));
+    assert!(message.contains("`photo:binary:null` é `binary`"), "{message}");
+    for name in ["Route", "Props", "Errors"] {
+        let message = err(scaffold(root, &opts(name, &args(&["name:string"]), None), NOW));
+        assert!(message.contains("já usa em TypeScript"), "{name}: {message}");
+    }
+    assert!(!root.join("src/features/products").exists());
+}
+
+#[test]
+fn scaffold_never_overwrites_pages_or_policies() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("web/src/pages/products")).unwrap();
+    fs::write(root.join("web/src/pages/products/Show.tsx"), "// do usuário\n").unwrap();
+    let message = err(scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW));
+    assert!(message.contains("web/src/pages/products/Show.tsx"), "{message}");
+    assert!(!root.join("src/features/products").exists(), "nada foi escrito");
+    assert_eq!(read(root, "web/src/pages/products/Show.tsx"), "// do usuário\n");
+    fs::remove_dir_all(root.join("web/src/pages/products")).unwrap();
+
+    // uma fatia com policies.rs: a policy nova entra no fim, a do usuário fica
+    fs::create_dir_all(root.join("src/features/shop")).unwrap();
+    fs::write(root.join("src/features/shop/mod.rs"), "mod policies;\n").unwrap();
+    fs::write(
+        root.join("src/features/shop/policies.rs"),
+        "use rors::prelude::*;\n\npub fn open(_: &Ctx) -> bool {\n    true\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn x() {}\n}\n",
+    )
+    .unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), Some("shop")), NOW).unwrap().apply(root, false).unwrap();
+    let policies = read(root, "src/features/shop/policies.rs");
+    assert!(policies.starts_with("use rors::prelude::*;\n\npub fn open(") && policies.contains("fn manage_product("));
+    // nenhum item depois de um módulo de teste (`clippy::items_after_test_module`)
+    let first_test = policies.find("#[cfg(test)]").unwrap();
+    assert!(policies.find("fn manage_product(").unwrap() < first_test, "{policies}");
+    assert!(policies.find("fn local_development(").unwrap() < first_test, "{policies}");
+    assert!(policies.ends_with("mod tests {\n    #[test]\n    fn x() {}\n}\n"), "{policies}");
+    let module = read(root, "src/features/shop/mod.rs");
+    assert_eq!(module.matches("mod policies;").count(), 1, "{module}");
+
+    // um segundo scaffold na mesma fatia soma a sua policy e as suas rotas
+    scaffold(root, &opts("Tag", &args(&["name:string"]), Some("shop")), NOW + 1).unwrap().apply(root, false).unwrap();
+    let policies = read(root, "src/features/shop/policies.rs");
+    assert!(policies.contains("fn manage_product(") && policies.contains("fn manage_tag("), "{policies}");
+    assert_eq!(policies.matches("use rors::prelude::*;").count(), 1, "{policies}");
+    assert_eq!(policies.matches("fn local_development(").count(), 1, "{policies}");
+    assert_eq!(policies.matches("mod generated_policy_tests").count(), 1, "{policies}");
+    assert!(policies.find("fn manage_tag(").unwrap() < policies.find("#[cfg(test)]").unwrap(), "{policies}");
+    let actions = read(root, "src/features/shop/actions.rs");
+    assert!(actions.contains("use super::policies::manage_tag;") && actions.contains("fn list_products("));
+}
+
+#[test]
+fn scaffold_with_a_required_reference_tests_the_refusal() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string", "category:references"]), None), NOW + 1)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("async fn products_need_an_existing_category()"), "{test}");
+    assert!(!test.contains("are_created_shown_edited_and_deleted"), "{test}");
+    let form = read(root, "web/src/components/products/ProductForm.tsx");
+    assert!(form.contains("category_id: 0,") && form.contains("step=\"1\""), "{form}");
+}
+
+// -------------------------------------------------------------------------------------------
+// generate api
+// -------------------------------------------------------------------------------------------
+
+fn api_opts<'a>(record: &'a str, version: &'a str) -> ApiOpts<'a> {
+    ApiOpts { record, version, crate_name: "loja" }
+}
+
+#[test]
+fn api_wraps_an_existing_record_in_a_versioned_resource() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "price:integer", "born_on:date:null"]);
+    model(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let changes = api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    for rel in [
+        "src/features/products/api/mod.rs",
+        "src/features/products/api/v1/mod.rs",
+        "src/features/products/api/v1/products.rs",
+        "src/features/products/policies.rs",
+        "tests/api_v1_products.rs",
+    ] {
+        assert!(changes.iter().any(|c| c.path == Path::new(rel)), "falta {rel}");
+    }
+    assert!(read(root, "src/features/products/api/mod.rs").ends_with("\nmod v1;\n"));
+    assert!(read(root, "src/features/products/api/v1/mod.rs").ends_with("\nmod products;\n"));
+    let module = read(root, "src/features/products/mod.rs");
+    assert!(module.contains("mod api;") && module.contains("mod policies;"), "{module}");
+
+    let code = read(root, "src/features/products/api/v1/products.rs");
+    for expected in [
+        "use rors::record::Date;",
+        "use crate::features::products::policies::manage_product;",
+        "use crate::features::products::records::{Product, ProductForm, ProductId, products};",
+        "#[derive(Debug, Serialize, Contract)]\npub struct ProductResource {\n    pub id: ProductId,\n    pub name: String,\n    pub price: i32,\n    pub born_on: Option<Date>,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}",
+        "            born_on: product.born_on,\n",
+        "Ok((links.next(page.next_cursor.as_deref()), fields.select_items(page.map(ProductResource::from))))",
+        // paginação por cursor (ADR 0072): sem total nem deslocamento
+        "#[derive(Debug, Deserialize, Contract)]\n#[serde(deny_unknown_fields)]\n#[contract(rename = \"ProductResourceListParams\")]\npub struct ListParams {",
+        "    pub cursor: Option<String>,\n",
+        "    pub limit: Option<u32>,\n",
+        // ordenação pedida pelo cliente, com o cursor preso à ordem (ADR 0193): `Option<Date>` fica de fora
+        "    pub sort: Option<Sorting>,\n",
+        "const SORTABLE: &[&str] = &[\"id\", \"name\", \"price\", \"created_at\", \"updated_at\"];",
+        "params.limit.unwrap_or(20).min(100)",
+        "        None => query.cursor_page(cursor, limit, db).await?,\n",
+        "        Some((\"price\", sort)) => query.cursor_page_by(products::price, sort, cursor, limit, db).await?,\n",
+        // filtros declarados na query (ADR 0194): igualdade no texto, intervalo nos números e datas
+        "    #[serde(rename = \"filter[name]\")]\n    pub filter_name: Option<String>,\n",
+        "    #[serde(rename = \"filter[price][gte]\")]\n    pub filter_price_gte: Option<i32>,\n",
+        "    #[serde(rename = \"filter[created_at][lte]\")]\n    pub filter_created_at_lte: Option<Timestamp>,\n",
+        "    if let Some(value) = params.filter_price_lte.take() {\n        query = query.filter(products::price.le(value));\n    }\n",
+        "fn filtered(mut query: QueryOf<Product>, params: &mut ListParams) -> QueryOf<Product> {",
+        // o `///` de cada action vira o `summary` no OpenAPI (ADR 0075)
+        "/// Lista os `Product` em páginas por cursor.\n#[action(GET",
+        "-> Result<(PageLinks, Sparse<CursorPage<ProductResource>>)>",
+        "let page = page_of(Product::query(), params, &ctx.db()).await?;",
+        // `?fields=` na lista, pelo `ListParams`, e no `show`, pelo extrator (ADR 0309)
+        "    pub fields: Option<Fields>,\n",
+        "    let fields = params.fields.take().unwrap_or_default();\n",
+        "fields.select_items(page.map(ProductResource::from))",
+        "Path(id): Path<ProductId>, fields: Fields) -> Result<Sparse<ProductResource>> {",
+        "Ok(fields.select(ProductResource::from(Product::find(id, &ctx.db()).await?)))",
+        ") -> Result<Created<ProductResource>> {",
+        "    let location = format!(\"/api/v1/products/{}\", product.id);\n    Ok(Created::new(ProductResource::from(product)).at(location))",
+        "-> Result<NoContent> {",
+    ] {
+        assert!(code.contains(expected), "falta {expected}:\n{code}");
+    }
+    for absent in ["filter[id]", "filter[born_on]", "filter[name][contains]"] {
+        assert!(!code.contains(absent), "{absent} não é filtro:\n{code}");
+    }
+    for (route, writes) in [
+        ("GET \"/api/v1/products\", name = \"api.v1.products.index\"", false),
+        ("GET \"/api/v1/products/{id}\", name = \"api.v1.products.show\"", false),
+        ("POST \"/api/v1/products\", name = \"api.v1.products.create\"", true),
+        ("PATCH \"/api/v1/products/{id}\", name = \"api.v1.products.update\"", true),
+        ("DELETE \"/api/v1/products/{id}\", name = \"api.v1.products.delete\"", true),
+    ] {
+        let start = code.find(route).unwrap_or_else(|| panic!("falta {route}:\n{code}"));
+        let body = code.get(start..).unwrap().split("\n}\n").next().unwrap();
+        assert_eq!(body.contains("authorize!(manage_product(&ctx))?;"), writes, "{body}");
+    }
+    let policies = read(root, "src/features/products/policies.rs");
+    assert!(policies.contains("pub fn manage_product(ctx: &Ctx) -> Decision {"), "{policies}");
+
+    let test = read(root, "tests/api_v1_products.rs");
+    assert!(test.contains("async fn products_are_created_read_updated_and_deleted_through_the_v1_api()"), "{test}");
+    assert!(test.contains("json!({ \"name\": \"Exemplo\", \"price\": 1, \"born_on\": \"2026-01-15\" })"), "{test}");
+    assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"), "{test}");
+}
+
+#[test]
+fn api_reuses_the_slice_policy_and_adds_versions_side_by_side() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let before = read(root, "src/features/products/policies.rs");
+    let changes = api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    assert!(!changes.iter().any(|c| c.path == Path::new("src/features/products/policies.rs")), "policy reaproveitada");
+    assert_eq!(read(root, "src/features/products/policies.rs"), before);
+
+    api(root, &api_opts("Product", "v2")).unwrap().apply(root, false).unwrap();
+    assert!(read(root, "src/features/products/api/mod.rs").ends_with("\nmod v1;\nmod v2;\n"));
+    let v2 = read(root, "src/features/products/api/v2/products.rs");
+    assert!(v2.contains("pub struct ProductResourceV2 {") && v2.contains("name = \"api.v2.products.index\""));
+    assert!(v2.contains("pub async fn list_products_v2("), "{v2}");
+
+    let message = err(api(root, &api_opts("Product", "v2")));
+    assert!(message.contains("src/features/products/api/v2/products.rs já existe"), "{message}");
+}
+
+#[test]
+fn api_mistakes_are_explained_before_writing() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let message = err(api(root, &api_opts("Product", "v1")));
+    assert!(message.contains("o Record `Product` não existe") && message.contains("rors generate model Product"));
+    model(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    for version in ["1", "v0", "v01", "v1000", "v1a", "../v1"] {
+        assert!(err(api(root, &api_opts("Product", version))).contains("inválida"), "{version}");
+    }
+
+    // Record escrito à mão, sem changeset ou com um tipo que o teste não sabe preencher
+    let records = "src/features/products/records.rs";
+    let original = read(root, records);
+    let without_form = original.split("/// Dados aceitos").next().unwrap().to_owned();
+    fs::write(root.join(records), &without_form).unwrap();
+    let message = err(api(root, &api_opts("Product", "v1")));
+    assert!(message.contains("o changeset `ProductForm` não existe"), "{message}");
+    fs::write(
+        root.join(records),
+        original.replace("    pub name: String,\n}", "    pub name: String,\n    pub tags: Vec<String>,\n}"),
+    )
+    .unwrap();
+    let message = err(api(root, &api_opts("Product", "v1")));
+    assert!(message.contains("`tags: Vec<String>`"), "{message}");
+    assert!(!root.join("src/features/products/api").exists(), "nada foi escrito");
+}
+
+#[test]
+fn api_imports_ids_of_other_slices_and_tests_the_missing_reference() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let fields = args(&["title:string", "category:references"]);
+    model(root, &opts("Item", &fields, None), NOW + 1).unwrap().apply(root, false).unwrap();
+    api(root, &api_opts("Item", "v1")).unwrap().apply(root, false).unwrap();
+    let code = read(root, "src/features/items/api/v1/items.rs");
+    assert!(code.contains("use crate::features::categories::CategoryId;"), "{code}");
+    assert!(code.contains("    pub category_id: CategoryId,\n"), "{code}");
+    let test = read(root, "tests/api_v1_items.rs");
+    assert!(test.contains("async fn the_v1_api_needs_an_existing_category()"), "{test}");
+    assert!(!test.contains("are_created_read_updated_and_deleted"), "{test}");
+}
+
+#[test]
+fn mailer_plans_the_structs_templates_and_module_in_an_existing_slice() {
+    let tmp = project(Database::Sqlite);
+    crate::generate::slice(tmp.path(), "accounts").unwrap();
+    // Sem `.i18n(..)`: o assunto é uma constante (ADR 0049).
+    let lib = read(tmp.path(), "src/lib.rs").replace(".i18n(rors::locales!())", "");
+    fs::write(tmp.path().join("src/lib.rs"), lib).unwrap();
+    let MailerPlan { plan, warnings } =
+        mailer(tmp.path(), "accounts", &args(&["boas_vindas", "pedido_enviado"])).unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(".mailer()"), "{warnings:?}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(
+        paths,
+        [
+            "src/features/accounts/templates/boas_vindas.txt",
+            "src/features/accounts/templates/boas_vindas.html",
+            "src/features/accounts/templates/pedido_enviado.txt",
+            "src/features/accounts/templates/pedido_enviado.html",
+            "src/features/accounts/mailers.rs",
+            "src/features/accounts/mod.rs",
+        ]
+    );
+    let code = plan.content("src/features/accounts/mailers.rs").unwrap();
+    assert!(code.starts_with("//! E-mails da fatia"), "{code}");
+    assert!(code.contains("use rors::mailer::MailError;\nuse rors::prelude::*;\n"), "{code}");
+    for (email, ty, subject) in
+        [("boas_vindas", "BoasVindasMail", "Boas vindas"), ("pedido_enviado", "PedidoEnviadoMail", "Pedido enviado")]
+    {
+        assert!(
+            code.contains(&format!(
+                "#[mail(text = \"templates/{email}.txt\", html = \"templates/{email}.html\")]\npub struct {ty} {{"
+            )),
+            "{code}"
+        );
+        assert!(code.contains(&format!("pub const SUBJECT: &str = \"{subject}\";")), "{code}");
+        assert!(code.contains(&format!("mod {email}_tests {{")), "{code}");
+        assert!(
+            code.contains(&format!(
+                "#[rors::mailer::mail_preview]\npub fn preview_{email}() -> Result<Mail, MailError> {{"
+            )),
+            "{code}"
+        );
+        assert!(plan.content(&format!("src/features/accounts/templates/{email}.txt")).unwrap().contains("{{ name }}"));
+    }
+    assert!(plan.content("src/features/accounts/mod.rs").unwrap().contains("pub mod mailers;"));
+}
+
+#[test]
+fn mailer_takes_the_subject_from_i18n_when_the_app_uses_it() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "user_accounts").unwrap();
+    assert!(read(root, "src/lib.rs").contains(".i18n(rors::locales!())"));
+    let plan = mailer(root, "user_accounts", &args(&["boas_vindas"])).unwrap().plan;
+    let code = plan.content("src/features/user_accounts/mailers.rs").unwrap();
+    let key = "user-accounts-mail-boas-vindas-subject";
+    assert!(code.contains(&format!("Mail::new(to, t!(locale, \"{key}\")).with_template(self)")), "{code}");
+    assert!(code.contains("pub fn to_mail(&self, locale: &Locale, to: impl Into<String>)"), "{code}");
+    assert!(!code.contains("SUBJECT"), "{code}");
+    assert!(code.contains("assert_eq!(mail.subject(), \"Boas vindas\");"), "{code}");
+    assert!(code.contains("I18n::new(rors::locales!(), \"pt-BR\")"), "{code}");
+    let pt = plan.content("config/locales/pt-BR/mailers.ftl").unwrap();
+    assert!(pt.ends_with(&format!("\n{key} = Boas vindas\n")) && !pt.contains("Traduza"), "{pt}");
+    let en = plan.content("config/locales/en/mailers.ftl").unwrap();
+    assert!(en.contains(&format!("# Traduza: copiado do idioma padrão.\n{key} = Boas vindas\n")), "{en}");
+    plan.apply(root, false).unwrap();
+
+    // Um segundo e-mail acrescenta ao mesmo `.ftl`; a chave repetida recusa tudo.
+    let plan = mailer(root, "user_accounts", &args(&["aviso"])).unwrap().plan;
+    let pt = plan.content("config/locales/pt-BR/mailers.ftl").unwrap();
+    assert!(pt.contains(key) && pt.contains("user-accounts-mail-aviso-subject = Aviso"), "{pt}");
+    fs::write(root.join("config/locales/en/mailers.ftl"), "user-accounts-mail-outro-subject = X\n").unwrap();
+    assert!(
+        err(mailer(root, "user_accounts", &args(&["outro"]))).contains("já existe em config/locales/en/mailers.ftl")
+    );
+}
+
+#[test]
+fn mailer_appends_to_an_existing_mailers_file_and_never_overwrites() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "accounts").unwrap();
+    fs::write(root.join("src/features/accounts/mailers.rs"), "//! Meus e-mails.\n\npub const X: u8 = 1;\n").unwrap();
+    let plan = mailer(root, "accounts", &args(&["boas_vindas"])).unwrap().plan;
+    let code = plan.content("src/features/accounts/mailers.rs").unwrap();
+    assert!(code.starts_with("//! Meus e-mails.\n"), "{code}");
+    assert!(code.contains("use rors::mailer::MailError;") && code.contains("use rors::prelude::*;"), "{code}");
+    assert!(code.contains("pub const X: u8 = 1;") && code.contains("pub struct BoasVindasMail {"), "{code}");
+    plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "src/features/accounts/mod.rs").matches("pub mod mailers;").count(), 1);
+
+    // de novo: o struct já existe
+    assert!(err(mailer(root, "accounts", &args(&["boas_vindas"]))).contains("`BoasVindasMail` já existe"));
+    // template solto com o nome de um e-mail novo
+    fs::write(root.join("src/features/accounts/templates/aviso.txt"), "meu").unwrap();
+    assert!(err(mailer(root, "accounts", &args(&["aviso"]))).contains("aviso.txt já existe"));
+    assert_eq!(read(root, "src/features/accounts/templates/aviso.txt"), "meu");
+    // com `.mailer()` no app, nenhum aviso
+    let lib = read(root, "src/lib.rs").replace("rors::App::builder()", "rors::App::builder().mailer()");
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    assert!(mailer(root, "accounts", &args(&["outro"])).unwrap().warnings.is_empty());
+}
+
+#[test]
+fn mailer_validates_the_slice_and_the_names() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(mailer(root, "accounts", &args(&["boas_vindas"]))).contains("rors generate slice accounts"));
+    crate::generate::slice(root, "accounts").unwrap();
+    assert!(err(mailer(root, "accounts", &[])).contains("ao menos um e-mail"));
+    assert!(err(mailer(root, "accounts", &args(&["BoasVindas"]))).contains("nome de e-mail inválido"));
+    assert!(err(mailer(root, "accounts", &args(&["../x"]))).contains("nome de e-mail inválido"));
+    assert!(err(mailer(root, "accounts", &args(&["match"]))).contains("reservado"));
+    assert!(err(mailer(root, "accounts", &args(&["a", "a"]))).contains("duas vezes"));
+    assert!(err(mailer(root, "Accounts", &args(&["a"]))).contains("nome de fatia inválido"));
+    let many: Vec<String> = (0..21).map(|i| format!("e{i}")).collect();
+    assert!(err(mailer(root, "accounts", &many)).contains("no máximo 20"));
+}
+
+fn job_opts<'a>(name: &'a str, queue: Option<&'a str>, cron: Option<&'a str>) -> JobOpts<'a> {
+    JobOpts { slice: "orders", name, queue, cron, crate_name: "loja" }
+}
+
+#[test]
+fn job_plans_the_struct_the_test_the_queue_table_and_the_builder_call() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "orders").unwrap();
+    let JobPlan { plan, warnings } = job(root, &job_opts("SendInvoice", None, None), NOW).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("rors db migrate")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("worker")), "{warnings:?}");
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(
+        paths,
+        [
+            "src/features/orders/jobs.rs",
+            "src/features/orders/mod.rs",
+            "tests/job_send_invoice.rs",
+            "db/migrations/m20261206120000_create_rors_jobs.rs",
+            "db/migrations/mod.rs",
+            "src/lib.rs",
+        ]
+    );
+    let code = plan.content("src/features/orders/jobs.rs").unwrap();
+    assert!(
+        code.contains(
+            "#[derive(Debug, Serialize, Deserialize, Job)]\n#[serde(deny_unknown_fields)]\npub struct SendInvoice {"
+        ),
+        "{code}"
+    );
+    assert!(code.contains("impl Perform for SendInvoice {"), "{code}");
+    assert!(plan.content("src/features/orders/mod.rs").unwrap().contains("pub mod jobs;"));
+    let test = plan.content("tests/job_send_invoice.rs").unwrap();
+    assert!(test.contains("use loja::features::orders::jobs::SendInvoice;"), "{test}");
+    assert!(test.contains("SendInvoice { id: 1 }.enqueue(&app.ctx().db())"), "{test}");
+    let lib = plan.content("src/lib.rs").unwrap();
+    assert!(lib.contains(".database()\n        .jobs()") || lib.contains(".database().jobs()"), "{lib}");
+    assert!(lib.contains("use rors::jobs::JobsExt as _;"), "{lib}");
+    assert!(
+        plan.content("db/migrations/m20261206120000_create_rors_jobs.rs")
+            .unwrap()
+            .contains("create_job_schedules_table")
+    );
+}
+
+#[test]
+fn job_with_cron_and_queue_is_a_unit_struct_with_default() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    crate::generate::slice(root, "orders").unwrap();
+    let plan = job(root, &job_opts("Nightly", Some("reports"), Some("30 3 * * *")), NOW).unwrap().plan;
+    let code = plan.content("src/features/orders/jobs.rs").unwrap();
+    assert!(
+        code.contains("#[derive(Debug, Default, Serialize, Deserialize, Job)]\n#[job(cron = \"30 3 * * *\", queue = \"reports\")]\npub struct Nightly;"),
+        "{code}"
+    );
+    assert!(plan.content("tests/job_nightly.rs").unwrap().contains("    Nightly.enqueue(&app.ctx().db())"));
+    plan.apply(root, false).unwrap();
+
+    // a segunda vez: nem migration nem `.jobs()` de novo, e o arquivo recebe o job novo no fim
+    let JobPlan { plan, warnings } = job(root, &job_opts("Cleanup", None, None), NOW + 60).unwrap();
+    let paths: Vec<String> = plan.preview().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths, ["src/features/orders/jobs.rs", "tests/job_cleanup.rs"], "{warnings:?}");
+    let code = plan.content("src/features/orders/jobs.rs").unwrap();
+    assert!(code.contains("pub struct Nightly;") && code.contains("pub struct Cleanup {"), "{code}");
+    assert_eq!(code.matches("use rors::prelude::*;").count(), 1, "{code}");
+    assert!(err(job(root, &job_opts("Nightly", None, None), NOW)).contains("`Nightly` já existe"));
+}
+
+#[test]
+fn job_validates_the_project_the_slice_and_the_options() {
+    let none = project(Database::None);
+    assert!(err(job(none.path(), &job_opts("SendInvoice", None, None), NOW)).contains("não tem banco"));
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(job(root, &job_opts("SendInvoice", None, None), NOW)).contains("rors generate slice orders"));
+    crate::generate::slice(root, "orders").unwrap();
+    assert!(err(job(root, &job_opts("send_invoice", None, None), NOW)).contains("CamelCase"));
+    assert!(err(job(root, &job_opts("SendInvoice", Some("Alta"), None), NOW)).contains("fila inválida"));
+    assert!(err(job(root, &job_opts("SendInvoice", None, Some("61 * * * *")), NOW)).contains("cron inválido"));
+    assert!(err(job(root, &job_opts("SendInvoice", None, Some("\" ; x")), NOW)).contains("cron inválido"));
+}
+
+#[test]
+fn with_accounts_the_scaffold_and_the_api_require_a_login_and_pass_the_user_to_the_policy() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+
+    let policies = read(root, "src/features/products/policies.rs");
+    assert!(policies.contains("use crate::features::accounts::User;"), "{policies}");
+    assert!(policies.contains("pub fn manage_product(ctx: &Ctx, _user: &User) -> Decision {"), "{policies}");
+    assert!(policies.contains("with_reason(\"product_policy_not_written\")"), "continua negando fora do local");
+    let actions = read(root, "src/features/products/actions.rs");
+    assert!(actions.contains("use crate::features::accounts::current_user;"), "{actions}");
+    let guard = "let user = current_user(&ctx, &session).await?;\n    authorize!(manage_product(&ctx, &user))?;";
+    assert_eq!(actions.matches(guard).count(), 3, "as três escritas exigem login:\n{actions}");
+    // ADR 0070: o corpo só é lido depois do `authorize!` (403 antes de 422).
+    let parse_after_guard = format!("{guard}\n    let form = body.parse()?;");
+    assert_eq!(actions.matches(&parse_after_guard).count(), 2, "{actions}");
+    assert!(actions.contains("body: Body<ProductForm>") && !actions.contains("Json(form)"), "{actions}");
+    let test = read(root, "tests/products.rs");
+    assert!(test.contains("async fn signed_in(app: &TestApp) -> TestClient<'_> {"), "{test}");
+    assert!(test.contains("async fn writing_products_needs_a_login()"), "{test}");
+    assert!(test.contains("let created: Value = client.post_json(\"/products\""), "{test}");
+
+    api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    let v1 = read(root, "src/features/products/api/v1/products.rs");
+    assert!(v1.contains("use crate::features::accounts::current_user;"), "{v1}");
+    assert_eq!(v1.matches("authorize!(manage_product(&ctx, &user))?;").count(), 3, "{v1}");
+    assert_eq!(
+        v1.matches("authorize!(manage_product(&ctx, &user))?;\n    let form = body.parse()?;").count(),
+        2,
+        "{v1}"
+    );
+    let test = read(root, "tests/api_v1_products.rs");
+    assert!(test.contains("async fn writing_products_through_the_v1_api_needs_a_login()"), "{test}");
+}
+
+#[test]
+fn with_api_tokens_the_generated_api_also_accepts_a_bearer_token() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    api_tokens(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW + 2).unwrap().apply(root, false).unwrap();
+    let (plan, warnings) = api_with_warning(root, &api_opts("Product", "v1")).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("também aceitam `Authorization: Bearer`")), "{warnings:?}");
+    plan.apply(root, false).unwrap();
+
+    let v1 = read(root, "src/features/products/api/v1/products.rs");
+    assert!(
+        v1.contains("use crate::features::accounts::{ApiScope, current_api_user};") && !v1.contains("current_user;"),
+        "{v1}"
+    );
+    // As três actions de escrita pedem o escopo `write` (ADR 0189) sobre o recurso (ADR 0208).
+    let guard = "let user = current_api_user(&ctx, &session, token.as_ref(), ApiScope::Write.on(\"products\")).await?;";
+    assert_eq!(v1.matches(guard).count(), 3, "{v1}");
+    assert_eq!(v1.matches("token: Option<BearerToken>").count(), 3, "{v1}");
+    // As páginas continuam só com a sessão.
+    let actions = read(root, "src/features/products/actions.rs");
+    assert!(!actions.contains("BearerToken"), "{actions}");
+    let test = read(root, "tests/api_v1_products.rs");
+    assert!(test.contains("async fn the_v1_api_of_products_accepts_an_api_token()"), "{test}");
+}
+
+#[test]
+fn the_api_follows_a_policy_written_before_the_login_existed() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    api(root, &api_opts("Product", "v1")).unwrap().apply(root, false).unwrap();
+    let v1 = read(root, "src/features/products/api/v1/products.rs");
+    assert!(v1.contains("authorize!(manage_product(&ctx))?;"), "a assinatura da policy decide:\n{v1}");
+    assert!(!v1.contains("current_user"), "{v1}");
+}
+
+#[test]
+fn adding_columns_also_adds_the_fields_to_the_record_of_the_table() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("User", &args(&["email:string"]), Some("accounts")), NOW).unwrap().apply(root, false).unwrap();
+    let before = read(root, "src/features/accounts/records.rs");
+
+    let fields =
+        args(&["admin:boolean:default=false", "nickname:string:null", "email:string:null", "team:references:null"]);
+    let MigrationPlan { plan, warnings } = migration(root, "AddAdminToUsers", &fields, NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let records = read(root, "src/features/accounts/records.rs");
+    let record = records.split("pub struct User {").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(
+        record.contains("    pub admin: bool,\n    pub nickname: Option<String>,\n    pub created_at: Timestamp,"),
+        "os campos entram antes dos timestamps:\n{record}"
+    );
+    assert_eq!(record.matches("pub email:").count(), 1, "campo que já existe fica como estava");
+    assert!(!record.contains("team_id"), "referência fica para quem gerou");
+    let form = records.split("pub struct UserForm {").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(!form.contains("admin"), "o changeset não muda: {form}");
+    assert!(warnings.iter().any(|w| w.contains("`team_id` é uma referência")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("já tem o campo `email`")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("acrescente-os também ao changeset")), "{warnings:?}");
+    assert_ne!(records, before);
+
+    let MigrationPlan { plan, warnings } =
+        migration(root, "AddSkuToProducts", &args(&["sku:string:null"]), NOW + 2).unwrap();
+    assert!(plan.preview().iter().all(|(rel, _)| !rel.ends_with("records.rs")));
+    assert!(warnings.iter().any(|w| w.contains("nenhum Record grava a tabela `products`")), "{warnings:?}");
+    let MigrationPlan { warnings, .. } = migration(root, "AddIndexToUsers", &args(&["admin"]), NOW + 3).unwrap();
+    assert!(warnings.is_empty(), "índice não mexe no Record: {warnings:?}");
+}
+
+#[test]
+fn models_get_a_factory_with_valid_fictitious_data_shared_by_tests_and_seeds() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    model(root, &opts("Category", &args(&["name:string:uniq"]), Some("catalog")), NOW)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    model(root, &opts("Owner", &args(&["name:string"]), Some("catalog")), NOW + 2).unwrap().apply(root, false).unwrap();
+    let fields = args(&[
+        "name:string",
+        "notes:text:null",
+        "price:integer",
+        "sku:integer:uniq",
+        "born_on:date",
+        "category:references",
+        "owner:references:null",
+    ]);
+    model(root, &opts("Product", &fields, Some("shop")), NOW + 3).unwrap().apply(root, false).unwrap();
+
+    let seeds = read(root, "db/seeds/mod.rs");
+    assert_eq!(seeds.matches("pub mod factories;").count(), 1, "declarado uma vez só:\n{seeds}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("pub fn category_form(n: u32) -> CategoryForm {"), "{factories}");
+    assert!(factories.contains("pub fn product_form(n: u32, category_id: CategoryId) -> ProductForm {"), "{factories}");
+    assert!(factories.contains("use crate::features::catalog::CategoryId;"), "{factories}");
+    assert!(factories.contains("use crate::features::shop::{Product, ProductForm};"), "{factories}");
+    for line in [
+        "name: format!(\"Name {n}\"),",
+        "notes: None,",
+        "price: 1,",
+        "sku: i32::try_from(n).unwrap_or(i32::MAX),",
+        "born_on: rors::record::Date::today(),",
+        "category_id,",
+        "owner_id: None,",
+    ] {
+        assert!(factories.contains(&format!("        {line}\n")), "falta {line}:\n{factories}");
+    }
+    assert!(
+        factories.contains("pub async fn create_product<'e>(n: u32, category_id: CategoryId, exec: impl Executor<'e>)"),
+        "{factories}"
+    );
+    assert_eq!(factories.matches("//! Factories").count(), 1, "o cabeçalho entra uma vez");
+    assert!(factories.contains("`loja::seeds::factories::create_category(1, &db).await?`"), "{factories}");
+    assert!(!factories.contains("category_id: category_id"), "clippy::redundant_field_names");
+}
+
+#[test]
+fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_policy() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["title:string"]);
+    let message = err(scaffold_with(root, &opts("Note", &fields, None), NOW, Owner::SignedInUser));
+    assert!(message.contains("rors generate auth"), "{message}");
+
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let wrong = args(&["user:string"]);
+    let message = err(scaffold_with(root, &opts("Note", &wrong, None), NOW, Owner::SignedInUser));
+    assert!(message.contains("`user` é o dono"), "{message}");
+    scaffold_with(root, &opts("Note", &fields, None), NOW, Owner::SignedInUser).unwrap().apply(root, false).unwrap();
+
+    let records = read(root, "src/features/notes/records.rs");
+    assert!(records.contains("pub user_id: UserId,"), "o dono entra no Record:\n{records}");
+    let actions = read(root, "src/features/notes/actions.rs");
+    assert!(
+        actions.contains("pub struct NoteInput {\n    pub title: String,\n}"),
+        "o corpo não tem o dono:\n{actions}"
+    );
+    assert!(actions.contains("NoteForm { user_id, title: self.title }"), "{actions}");
+    assert!(actions.contains("Note::create(input.into_form(user.id), &db)"), "o cadastro grava o usuário logado");
+    assert!(
+        actions.contains("let owner = note.user_id;\n    note.update(input.into_form(owner), &db)"),
+        "a alteração mantém o dono"
+    );
+    assert!(actions.contains(".filter(notes::user_id.eq(user.id))"), "a lista é só do usuário:\n{actions}");
+    assert_write_actions_flash(&actions, "notes");
+    assert!(actions.contains("skip_authz = \"o dono é o usuário logado\""), "{actions}");
+    assert_eq!(actions.matches("authorize!(manage_note(&user, &note))?;").count(), 4, "{actions}");
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert!(policies.contains("pub fn manage_note(user: &User, note: &Note) -> Decision {"), "{policies}");
+    assert!(policies.contains("Decision::from(note.user_id == user.id).with_reason(\"owner_only\")"), "{policies}");
+    assert!(!policies.contains("local_development"), "a regra já está escrita:\n{policies}");
+    let form = read(root, "web/src/components/notes/NoteForm.tsx");
+    assert!(form.contains("NoteInput as NoteFormData") && !form.contains("user_id"), "{form}");
+    let test = read(root, "tests/notes.rs");
+    assert!(test.contains("async fn only_the_owner_sees_edits_and_deletes_a_note()"), "{test}");
+    assert!(test.contains("async fn the_owner_comes_from_the_session_never_from_the_body()"), "{test}");
+
+    // A API do Record com dono segue as mesmas regras: login, lista do usuário, policy com o
+    // registro e o dono vindo da sessão (`<Record>Input` de `actions.rs`).
+    let (plan, warnings) = api_with_warning(root, &api_opts("Note", "v1")).unwrap();
+    assert_eq!(warnings.first(), Some(&super::api::OWNER_WARNING));
+    assert!(warnings.iter().any(|w| w.contains("rode `rors generate api-tokens` antes")), "{warnings:?}");
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/notes/api/v1/notes.rs");
+    assert!(module.contains("use crate::features::notes::actions::NoteInput;"), "{module}");
+    assert!(!module.contains("NoteForm"), "o Form não é usado:\n{module}");
+    assert!(
+        module.contains("page_of(Note::query().filter(notes::user_id.eq(user.id)), params, &ctx.db())"),
+        "{module}"
+    );
+    assert_eq!(module.matches("authorize!(manage_note(&user, &note))?;").count(), 3, "{module}");
+    assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
+    assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");
+    assert!(module.contains("Note::create(input.into_form(user.id), &db)"), "{module}");
+    let test = read(root, "tests/api_v1_notes.rs");
+    assert!(test.contains("async fn only_the_owner_reads_updates_and_deletes_a_note_through_the_v1_api()"), "{test}");
+    assert!(test.contains("async fn the_v1_api_takes_the_owner_of_notes_from_the_session()"), "{test}");
+
+    // Uma referência a um Record com dono só aceita um registro do próprio usuário (achado da
+    // revisão de segurança): a action o carrega e aplica a policy dele antes de gravar.
+    let comment = args(&["note:references", "text:string"]);
+    let message = err(scaffold_with(root, &opts("Comment", &comment, None), NOW + 1, Owner::SignedInUser));
+    assert!(message.contains("Gere `Comment` com `--in notes`"), "{message}");
+    scaffold_with(root, &opts("Comment", &comment, Some("notes")), NOW + 1, Owner::SignedInUser)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    let actions = read(root, "src/features/notes/actions.rs");
+    let check = "let note = Note::find(input.note_id, &db).await?;\n    authorize!(manage_note(&user, &note))?;";
+    assert_eq!(actions.matches(check).count(), 2, "no cadastro e na alteração:\n{actions}");
+    assert!(!actions.contains("name = \"comments.create\", skip_authz"), "o cadastro decide acesso:\n{actions}");
+    let test = read(root, "tests/comments.rs");
+    assert!(test.contains("async fn a_comment_cannot_point_to_a_note_of_another_user()"), "{test}");
+    assert!(test.contains("loja::seeds::factories::create_note(1, rors::record::Id::new(ana_id), &db)"), "{test}");
+
+    api(root, &api_opts("Comment", "v1")).unwrap().apply(root, false).unwrap();
+    let module = read(root, "src/features/notes/api/v1/comments.rs");
+    assert_eq!(module.matches(check).count(), 2, "a API também confere a nota:\n{module}");
+    assert!(!module.contains("skip_authz"), "{module}");
+    let test = read(root, "tests/api_v1_comments.rs");
+    assert!(test.contains("async fn the_v1_api_refuses_a_note_of_another_user()"), "{test}");
+}
+
+#[test]
+fn an_enum_field_becomes_a_db_enum_named_after_the_record() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["title:string", "state:enum{open,in_review}:default=open", "previous:enum{open,closed}:null"]);
+    scaffold(root, &opts("Ticket", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let records = read(root, "src/features/tickets/records.rs");
+    assert!(
+        records.contains(
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, DbEnum, Contract)]\n\
+             #[serde(rename_all = \"snake_case\")]\npub enum TicketState {\n    Open,\n    InReview,\n}"
+        ),
+        "{records}"
+    );
+    assert!(records.contains("    pub state: TicketState,\n"), "{records}");
+    assert!(records.contains("    pub previous: Option<TicketPrevious>,\n"), "{records}");
+    let create = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().contains("create_tickets"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .unwrap();
+    assert!(create.contains("t.string(\"state\").default(\"open\");"), "{create}");
+    assert!(create.contains("t.string(\"previous\").nullable();"), "{create}");
+    let module = read(root, "src/features/tickets/mod.rs");
+    assert!(
+        module.contains("pub use records::{Ticket, TicketForm, TicketId, TicketPrevious, TicketState};"),
+        "{module}"
+    );
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(
+        factories.contains("use crate::features::tickets::{Ticket, TicketForm, TicketState};"),
+        "o opcional recebe None:\n{factories}"
+    );
+    assert!(factories.contains("state: TicketState::Open,"), "{factories}");
+    let form = read(root, "web/src/components/tickets/TicketForm.tsx");
+    assert!(form.contains("<option value=\"in_review\">in_review</option>"), "{form}");
+    assert!(form.contains("state: \"open\","), "o valor inicial é o primeiro:\n{form}");
+    assert!(
+        form.contains("e.target.value === \"\" ? null : (e.target.value as NonNullable<typeof form.data.previous>)"),
+        "{form}"
+    );
+    let test = read(root, "tests/tickets.rs");
+    assert!(test.contains("\"state\": \"open\""), "{test}");
+
+    // A API relê o enum de records.rs para o corpo de exemplo e importa o tipo.
+    api(root, &ApiOpts { record: "Ticket", version: "v1", crate_name: "loja" }).unwrap().apply(root, false).unwrap();
+    let code = read(root, "src/features/tickets/api/v1/tickets.rs");
+    assert!(code.contains("TicketPrevious") && code.contains("TicketState"), "{code}");
+    assert!(read(root, "tests/api_v1_tickets.rs").contains("\"state\": \"open\""));
+
+    // Numa migration de colunas, o enum ainda não é gerado.
+    let message =
+        err(migration(root, "AddPriorityToTickets", &args(&["priority:enum{low,high}:null"]), NOW).map(|m| m.plan));
+    assert!(message.contains("`#[derive(DbEnum)]`"), "{message}");
+}
+
+// -------------------------------------------------------------------------------------------
+// Migrations de dados (ADR 0104)
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn data_migration_creates_the_file_the_folder_module_and_wires_lib_once() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let first = data_migration(root, "BackfillProductSlugs", NOW).unwrap();
+    assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+    first.plan.apply(root, false).unwrap();
+    let file = "db/data_migrations/d20261206120000_backfill_product_slugs.rs";
+    let body = read(root, file);
+    assert!(body.contains("#[rors::data_migration(\"20261206120000_backfill_product_slugs\")]"), "{body}");
+    assert!(body.contains("pub async fn backfill_product_slugs(tx: &mut Tx, after: Option<i64>)"), "{body}");
+    assert!(body.contains("UnimplementedDataMigration") && body.contains(file), "falha até ser escrita: {body}");
+    assert!(read(root, "db/data_migrations/mod.rs").contains("mod d20261206120000_backfill_product_slugs;"));
+    let lib = read(root, "src/lib.rs");
+    assert!(lib.contains("#[path = \"../db/data_migrations/mod.rs\"]\nmod data_migrations;"), "{lib}");
+
+    // a segunda: carimbo seguinte, o `lib.rs` não muda, nome repetido é recusado
+    data_migration(root, "CopyStock", NOW).unwrap().plan.apply(root, false).unwrap();
+    assert!(root.join("db/data_migrations/d20261206120001_copy_stock.rs").is_file());
+    assert_eq!(read(root, "src/lib.rs"), lib);
+    assert_eq!(read(root, "db/data_migrations/mod.rs").matches("mod d").count(), 2);
+    assert!(err(data_migration(root, "CopyStock", NOW)).contains("já existe uma migration de dados `copy_stock`"));
+    assert!(err(data_migration(root, "copy_stock", NOW)).contains("CamelCase"));
+}
+
+#[test]
+fn data_migration_needs_a_database() {
+    let tmp = project(Database::None);
+    assert!(err(data_migration(tmp.path(), "BackfillProductSlugs", NOW)).contains("não tem banco"));
+}
+
+/// O `rors g auth` põe o usuário logado nas props compartilhadas do `fullstack` (ADR 0264), só com
+/// o `id` e o `email`, e não mexe num `layouts.rs` editado.
+#[test]
+fn auth_adds_the_signed_in_user_to_the_shared_props_of_an_untouched_layout() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    let layouts = read(root, "src/shared/layouts.rs");
+    assert!(
+        layouts.contains(
+            "pub struct SharedProps {\n    pub flash: FlashMessages,\n    pub user: Option<SignedInUser>,\n}"
+        ),
+        "{layouts}"
+    );
+    assert!(layouts.contains("pub struct SignedInUser {\n    pub id: UserId,\n    pub email: String,\n}"), "{layouts}");
+    assert!(layouts.contains("MaybeCurrent::<User>::from_request_parts(parts, ctx).await?"), "{layouts}");
+    assert!(!generated.warnings.iter().any(|w| w.contains("layouts.rs")), "{:?}", generated.warnings);
+
+    // Editado pelo projeto: fica como está, com um aviso que diz o que acrescentar.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let edited = format!("{}\n// regra do projeto\n", read(root, "src/shared/layouts.rs"));
+    std::fs::write(root.join("src/shared/layouts.rs"), &edited).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "src/shared/layouts.rs"), edited);
+    let warning = generated.warnings.iter().find(|w| w.contains("src/shared/layouts.rs foi alterado"));
+    assert!(warning.is_some_and(|w| w.contains("MaybeCurrent<User>")), "{:?}", generated.warnings);
+
+    // Sem `src/shared/` (preset `api`), nada é criado.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    assert!(!root.join("src/shared").exists());
+}
+
+#[test]
+fn auth_shows_the_signed_in_user_and_sign_out_in_an_untouched_app_layout() {
+    const LAYOUT: &str = "web/src/layouts/AppLayout.tsx";
+    let tmp = fullstack();
+    let root = tmp.path();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    let layout = read(root, LAYOUT);
+    for expected in [
+        "const { flash, user } = useShared<Partial<SharedProps>>();",
+        "<span>{user.email}</span>",
+        "<Link href={routes.accounts.change_password_page()}>Trocar a senha</Link>",
+        "<Link href={routes.accounts.sign_in_page()}>Entrar</Link>",
+        "const form = useForm(routes.accounts.sign_out(), {});",
+        "onClick={() => void form.submit({ visit: routes.accounts.sign_in_page() })}",
+        "{flash.notice}",
+    ] {
+        assert!(layout.contains(expected), "falta {expected:?} em\n{layout}");
+    }
+    assert!(!generated.warnings.iter().any(|w| w.contains("AppLayout")), "{:?}", generated.warnings);
+
+    // Editado pelo projeto: fica como está, com um aviso que diz o que ler.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let edited = format!("{}\n// regra do projeto\n", read(root, LAYOUT));
+    std::fs::write(root.join(LAYOUT), &edited).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    generated.plan.apply(root, false).unwrap();
+    assert_eq!(read(root, LAYOUT), edited);
+    let warning = generated.warnings.iter().find(|w| w.contains("AppLayout.tsx foi alterado"));
+    assert!(warning.is_some_and(|w| w.contains("routes.accounts.sign_out()")), "{:?}", generated.warnings);
+
+    // Com o `layouts.rs` editado, o `SharedProps` não ganha `user`, e o layout intacto não muda.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let original = read(root, LAYOUT);
+    let shared = format!("{}\n// regra do projeto\n", read(root, "src/shared/layouts.rs"));
+    std::fs::write(root.join("src/shared/layouts.rs"), shared).unwrap();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    assert_eq!(read(root, LAYOUT), original);
+}
+
+#[test]
+fn auth_errors_come_from_the_ftl_in_both_presets() {
+    for (tmp, preset) in [(project(Database::Sqlite), "api"), (fullstack(), "fullstack")] {
+        let root = tmp.path();
+        auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+        let actions = read(root, "src/features/accounts/actions.rs");
+        let reset = read(root, "src/features/accounts/password_reset.rs");
+        for expected in [
+            ".check(\"email\", is_email(&email), &t!(locale, \"accounts-invalid-email\"))",
+            ".check(\"current_password\", valid, &t!(locale, \"accounts-wrong-current-password\"))",
+            "    locale: Locale,\n    Json(form): Json<Credentials>,\n) -> Result<(StatusCode, Json<User>)> {",
+        ] {
+            assert!(actions.contains(expected), "{preset}: falta {expected:?} em\n{actions}");
+        }
+        assert_eq!(actions.matches("invalid_credentials(&t!(locale, \"accounts-invalid-credentials\"))").count(), 3);
+        assert_eq!(actions.matches("&t!(locale, \"accounts-short-password\")").count(), 2, "{preset}");
+        assert!(!actions.contains("\"E-mail ou senha incorretos.\""), "{preset}: {actions}");
+        for expected in [
+            "    ctx: Ctx,\n    locale: Locale,\n    Json(form): Json<ResetRequest>,",
+            "valid_reset(&ctx, &token_hash, &t!(locale, \"accounts-invalid-token\")).await?",
+            "return Err(invalid_token(&t!(locale, \"accounts-invalid-token\")));",
+        ] {
+            assert!(reset.contains(expected), "{preset}: falta {expected:?} em\n{reset}");
+        }
+        assert!(!actions.contains("__") && !reset.contains("__"), "{preset}: marcador sem troca");
+        let (pt, en) = (read(root, "config/locales/pt-BR/accounts.ftl"), read(root, "config/locales/en/accounts.ftl"));
+        for (key, pt_text, en_text) in [
+            ("accounts-invalid-email", "informe um e-mail válido", "enter a valid e-mail"),
+            ("accounts-short-password", "use ao menos 15 caracteres", "use at least 15 characters"),
+            ("accounts-wrong-current-password", "a senha atual não confere", "the current password does not match"),
+            ("accounts-invalid-credentials", "E-mail ou senha incorretos.", "Wrong e-mail or password."),
+            (
+                "accounts-invalid-token",
+                "o link é inválido ou venceu; peça um novo",
+                "the link is invalid or expired; request a new one",
+            ),
+        ] {
+            assert!(pt.contains(&format!("{key} = {pt_text}\n")), "{preset}: {pt}");
+            assert!(en.contains(&format!("{key} = {en_text}\n")), "{preset}: {en}");
+        }
+        // Sem páginas, o `.ftl` não traz as mensagens do flash, que ficariam sem uso.
+        assert_eq!(pt.contains("accounts-signed-in = "), preset == "fullstack", "{preset}: {pt}");
+        assert_eq!(en.contains("accounts-signed-out = "), preset == "fullstack", "{preset}: {en}");
+        let test = read(root, "tests/accounts.rs");
+        assert!(test.contains("async fn the_errors_follow_the_language_of_the_request()"), "{preset}: {test}");
+        assert!(test.contains(r#"[("en", "Wrong e-mail or password."), ("pt-BR", "E-mail ou senha incorretos.")]"#));
+    }
+    // Sem idiomas, as mensagens ficam em português no código, sem `Locale` nem o teste.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let lib = read(root, "src/lib.rs").replace(".i18n(rors::locales!())", "");
+    std::fs::write(root.join("src/lib.rs"), lib).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    assert!(generated.warnings.iter().any(|w| w.contains("ficam em português no código")), "{:?}", generated.warnings);
+    generated.plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    assert!(actions.contains("invalid_credentials(\"E-mail ou senha incorretos.\")"), "{actions}");
+    assert!(!actions.contains("Locale") && !actions.contains("__"), "{actions}");
+    assert!(!read(root, "tests/accounts.rs").contains("the_errors_follow_the_language"));
+}
+
+#[test]
+fn auth_flashes_after_sign_in_sign_out_and_password_changes_only_with_pages() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    // As mensagens vêm do `.ftl` de cada idioma, pelo `t!` com o `Locale` da requisição (ADR 0310).
+    for expected in [
+        "    session: Session,\n    flash: Flash,\n    locale: Locale,\n    Json(form): Json<Credentials>,\n) -> Result<StatusCode> {",
+        "    sign_in_as(&session, &user)?;\n    flash.notice(t!(locale, \"accounts-signed-in\"))?;\n    Ok(StatusCode::NO_CONTENT)",
+        "pub async fn sign_out(session: Session, flash: Flash, locale: Locale) -> Result<StatusCode> {\n    session.logout();",
+        "    flash.notice(t!(locale, \"accounts-signed-out\"))?;\n    Ok(StatusCode::NO_CONTENT)\n}",
+        "    session: Session,\n    flash: Flash,\n    locale: Locale,\n    Json(form): Json<PasswordChange>,",
+        "    sign_in_as(&session, &user)?;\n    flash.notice(t!(locale, \"accounts-password-changed\"))?;",
+    ] {
+        assert!(actions.contains(expected), "falta {expected:?} em\n{actions}");
+    }
+    // O cadastro responde com o usuário em JSON e não grava flash.
+    assert_eq!(actions.matches("flash.notice(").count(), 3, "{actions}");
+    assert!(!actions.contains("__"), "marcador sem troca:\n{actions}");
+    let reset = read(root, "src/features/accounts/password_reset.rs");
+    assert!(
+        reset.contains(
+            "    session: Session,\n    flash: Flash,\n    locale: Locale,\n    Json(form): Json<ResetForm>,"
+        ),
+        "{reset}"
+    );
+    assert!(
+        reset.contains("    flash.notice(t!(locale, \"accounts-password-reset\"))?;\n    Ok(StatusCode::NO_CONTENT)"),
+        "{reset}"
+    );
+    let pt = read(root, "config/locales/pt-BR/accounts.ftl");
+    let en = read(root, "config/locales/en/accounts.ftl");
+    assert!(pt.contains("accounts-signed-in = Você entrou.\n"), "{pt}");
+    assert!(pt.contains("accounts-password-reset = Senha redefinida. Entre com a senha nova.\n"), "{pt}");
+    assert!(en.contains("accounts-signed-out = You are signed out.\n"), "{en}");
+    for key in ["accounts-signed-in", "accounts-signed-out", "accounts-password-changed", "accounts-password-reset"] {
+        assert!(pt.contains(&format!("{key} = ")) && en.contains(&format!("{key} = ")), "{key}");
+    }
+    // O teste gerado confere o flash no idioma da requisição.
+    let test = read(root, "tests/accounts.rs");
+    assert!(test.contains("async fn the_flash_follows_the_language_of_the_request()"), "{test}");
+    assert!(test.contains(r#"[("en", "You are signed out."), ("pt-BR", "Você saiu.")]"#), "{test}");
+
+    // Um idioma sem tradução recebe o inglês, com o aviso para traduzir: o `t!` exige a chave.
+    let tmp = fullstack();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("config/locales/es")).unwrap();
+    std::fs::write(root.join("config/locales/es/app.ftl"), "home-running = ok\n").unwrap();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let es = read(root, "config/locales/es/accounts.ftl");
+    assert!(
+        es.starts_with("# TODO: traduza para `es`") && es.contains("accounts-signed-in = You are signed in.\n"),
+        "{es}"
+    );
+
+    // Um `accounts.ftl` que já existe não é sobrescrito: nada é gerado.
+    let tmp = fullstack();
+    let root = tmp.path();
+    std::fs::write(root.join("config/locales/en/accounts.ftl"), "minha = mensagem\n").unwrap();
+    let err = auth(root, "loja", NOW).unwrap_err().to_string();
+    assert!(err.contains("config/locales/en/accounts.ftl já existe"), "{err}");
+    assert_eq!(read(root, "config/locales/en/accounts.ftl"), "minha = mensagem\n");
+
+    // Sem idiomas registrados no app, as mensagens ficam em português no código, com um aviso.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let lib = read(root, "src/lib.rs").replace("        .i18n(rors::locales!())\n", "");
+    std::fs::write(root.join("src/lib.rs"), lib).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    assert!(generated.warnings.iter().any(|w| w.contains("não registra idiomas")), "{:?}", generated.warnings);
+    generated.plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    assert!(actions.contains("    flash.notice(\"Você entrou.\")?;\n"), "{actions}");
+    assert!(
+        actions.contains("pub async fn sign_out(session: Session, flash: Flash) -> Result<StatusCode> {"),
+        "{actions}"
+    );
+    assert!(!actions.contains("Locale") && !actions.contains("t!("), "{actions}");
+    assert!(!root.join("config/locales/pt-BR/accounts.ftl").exists());
+    assert!(!read(root, "tests/accounts.rs").contains("the_flash_follows_the_language"), "sem idiomas, sem o teste");
+
+    // Sem páginas (preset `api`): as actions ficam como no template, sem flash.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    assert!(!actions.contains("Flash") && !actions.contains("flash"), "{actions}");
+    assert!(actions.contains("pub async fn sign_out(session: Session) -> StatusCode {"), "{actions}");
+    assert!(!read(root, "src/features/accounts/password_reset.rs").contains("flash"));
 }

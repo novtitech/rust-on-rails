@@ -116,6 +116,61 @@ pub enum DbError {
     )]
     UnfilteredDelete { table: &'static str },
 
+    /// `update_all` numa consulta sem filtro: alteraria a tabela inteira (ADR 0085).
+    #[error(
+        "[RORS-DB-028] `update_all` sem filtro em `{table}` alteraria a tabela inteira; acrescente um `filter` \
+         ou, se é isso mesmo, use `update_all_rows`"
+    )]
+    UnfilteredUpdate { table: &'static str },
+
+    /// Um lote de migration de dados falhou; só ele foi desfeito (ADR 0103).
+    #[error(
+        "[RORS-DB-033] a migration de dados {id} falhou no lote depois do cursor {}: {source}. \
+         O lote foi desfeito; corrija e rode `db data` de novo, que ela retoma do mesmo ponto",
+        cursor.map_or_else(|| "inicial".to_owned(), |c| c.to_string())
+    )]
+    DataMigrationFailed {
+        id: String,
+        cursor: Option<i64>,
+        #[source]
+        source: Source,
+    },
+
+    /// Migration de dados gerada por `rors g data_migration` e ainda não escrita (ADR 0104).
+    #[error(
+        "[RORS-DB-035] a migration de dados {id} ainda não foi implementada: escreva o lote em {file} e rode \
+         `db data` de novo (nada foi gravado)"
+    )]
+    UnimplementedDataMigration { id: String, file: String },
+
+    /// Uma migration de dados devolveu um cursor que não avança (ADR 0103).
+    #[error(
+        "[RORS-DB-034] a migration de dados {id} devolveu `DataStep::Next({next})` depois do cursor {}: o cursor \
+         precisa crescer a cada lote, senão ela nunca termina. Devolva o maior `id` processado no lote, ou \
+         `DataStep::Done` quando não houver mais linhas",
+        previous.map_or_else(|| "inicial".to_owned(), |c| c.to_string())
+    )]
+    CursorNotAdvancing { id: String, previous: Option<i64>, next: i64 },
+
+    /// `for_update` executado no pool, fora de uma transação (ADR 0097).
+    #[error(
+        "[RORS-DB-032] `for_update` em `{table}` fora de uma transação: a trava acabaria junto com a consulta. \
+         Abra uma transação (`let mut tx = db.begin().await?`) e passe `&mut tx`"
+    )]
+    LockOutsideTransaction { table: &'static str },
+
+    /// Projeção agrupada com coluna solta fora do `group_by` (ADR 0091).
+    #[error("[RORS-DB-031] consulta agrupada em `{table}`: {problem}")]
+    InvalidGrouping { table: &'static str, problem: String },
+
+    /// `upsert` sem chave, ou com coluna da chave ou de `update` fora do changeset (ADR 0088).
+    #[error("[RORS-DB-030] `upsert` em `{table}`: {problem}")]
+    InvalidUpsert { table: &'static str, problem: String },
+
+    /// Atribuições de `update_all` vazias, com coluna repetida ou com o `id` (ADR 0085).
+    #[error("[RORS-DB-029] `update_all` em `{table}`: {problem}")]
+    InvalidAssignments { table: &'static str, problem: String },
+
     /// Condição com aninhamento acima do limite (em geral, `and`/`or`/`not` alternados num
     /// laço sobre a entrada).
     #[error(
@@ -123,6 +178,53 @@ pub enum DbError {
          simplifique-a (para uma lista de valores, use `eq_any`)"
     )]
     TooDeep { table: &'static str, max: u16 },
+
+    /// Cursor de `cursor_page` que não veio de um `next_cursor` (ADR 0072). Vira `422` com o
+    /// erro no campo `cursor`.
+    #[error("[RORS-DB-026] cursor de paginação inválido em `{table}`: repasse o `next_cursor` da página anterior")]
+    InvalidCursor {
+        table: &'static str,
+        #[source]
+        class: ErrorClass,
+    },
+
+    /// `cursor_page` numa consulta com `order`: a ordem do cursor é a do `id`.
+    #[error(
+        "[RORS-DB-027] `cursor_page` em `{table}` ordena pelo `id` e não aceita `order`; tire o `order` da \
+         consulta ou use `paginate`"
+    )]
+    CursorWithOrder { table: &'static str },
+
+    /// `cursor_page_by` numa consulta com `order` (ADR 0105).
+    #[error(
+        "[RORS-DB-036] `cursor_page_by` em `{table}` ordena pela coluna e pelo `id` que recebe e não aceita \
+         `order`; tire o `order` da consulta e passe a direção em `Sort::Asc` ou `Sort::Desc`"
+    )]
+    CursorByWithOrder { table: &'static str },
+
+    /// Falha ao gravar `db/schema.rs` depois de `db migrate`, `db rollback` ou `db schema`.
+    #[error("[RORS-DB-018] não foi possível gravar `{path}`: {source}; confira as permissões da pasta `db/`")]
+    SchemaWrite {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// `db/schema.rs` diverge do banco ou de um Record.
+    #[error("[RORS-DB-019] {0}")]
+    SchemaMismatch(String),
+
+    /// `db create` ou `db drop` não conseguiu criar ou apagar o banco (ADR 0053).
+    #[error("[RORS-DB-023] {0}")]
+    Lifecycle(String),
+
+    /// `db query` recusou a consulta, ou o banco não a executou (ADR 0144).
+    #[error("[RORS-DB-037] {0}")]
+    ReadOnlyQuery(String),
+
+    /// O plano de uma consulta gravada pelo painel não saiu (ADR 0171).
+    #[error("[RORS-DB-039] {0}")]
+    Plan(String),
 }
 
 impl DbError {
