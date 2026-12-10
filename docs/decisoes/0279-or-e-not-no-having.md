@@ -44,7 +44,7 @@ O `having` (ADR 0092) recebe uma comparação sobre uma agregação (`count_star
 - **Negativas:** o `Having` guarda uma árvore em vez de uma comparação; o SQL de uma comparação sozinha não muda.
 - **Fora deste incremento:**
   - `or` entre agregações das duas tabelas no join;
-  - join por `has_many`;
+  - join por `has_many` (chegou no ADR 0282);
   - mais de um join por consulta.
 
 ## Verificação

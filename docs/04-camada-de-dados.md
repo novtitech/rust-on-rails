@@ -359,6 +359,7 @@ let rows = Post::query()
 ```
 
 - Sem `select`, o `all` devolve os pares `(Post, Author)`. Também há `first`, `count`, `limit` e `offset`. A ordem termina no `id` da tabela da consulta.
+- **Por `has_many`** ([ADR 0282](decisoes/0282-join-por-has-many.md)): `Author::query().join(authors::posts)` dá um par `(Author, Post)` por post, com tudo o que vale no join por `belongs_to`. Autores sem posts ficam de fora. O `scope` da associação filtra as linhas ligadas (`join(authors::drafts)`), o `order` dela não vale, e o `id` da ligada desempata depois do da consulta. `has_one`, `through` e `many_to_many` não entram no `join`: para o `has_one`, há o `join_load`.
 - Cada lado vira uma subconsulta com os próprios filtros e o soft delete, então os nomes das colunas nunca ficam ambíguos. A ordem, o `limit` e o `offset` pedidos antes do `join` passam para ele.
 - Records sem alvo ficam de fora: chave nula, ou alvo apagado por soft delete. Para mantê-los, com o alvo opcional, use o `join_load` (§4.9).
 - O lado de cada item sai do tipo do Record dele. Num join da tabela com ela mesma (`nodes::parent`), o compilador não tem como saber, e o lado vem explícito: `.filter::<OnJoined>(..)`, `.order::<OnBase>(..)` e `.select::<(OnBase, OnJoined), _>(..)`.
@@ -379,7 +380,7 @@ let rows = Post::query()
   ```
 - `having(condição)` filtra os grupos por uma agregação de qualquer das duas tabelas, com o mesmo `Having` do `having` sem join (`sum(authors::age).ge(30)`), somando com `AND` às anteriores ([ADR 0277](decisoes/0277-having-no-join.md)). Com `or` e `not` ([ADR 0279](decisoes/0279-or-e-not-no-having.md)), uma combinação junta agregações da mesma tabela; as de tabelas diferentes somam com `AND`, em chamadas separadas. Sem `group_by` nem agregação na projeção, dá `RORS-DB-031`.
 - `order` depois do `select` aceita uma coluna ou uma agregação de qualquer das duas tabelas (`count_star::<Post>().desc()`), na sequência das chamadas e depois da ordem do join ([ADR 0278](decisoes/0278-ordem-por-agregacao.md)).
-- Joins por `has_many` e mais de um join por consulta ainda não existem.
+- Mais de um join por consulta ainda não existe.
 
 Ainda não disponível: `stream`. O plano de cada consulta de uma requisição está no painel `/_rors` ([ADR 0171](decisoes/0171-plano-no-painel.md)).
 

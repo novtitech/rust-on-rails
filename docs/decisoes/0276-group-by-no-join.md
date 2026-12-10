@@ -48,7 +48,7 @@ O join tipado (ADR 0155) projeta colunas das duas tabelas, e o ADR 0274 trouxe a
   - a ordem por uma agregação ainda não existia, nem no join nem fora dele (chegou no ADR 0278).
 - **Fora deste incremento:**
   - `having` sobre o join (chegou no ADR 0277);
-  - join por `has_many`;
+  - join por `has_many` (chegou no ADR 0282);
   - mais de um join por consulta.
 
 ## Verificação
