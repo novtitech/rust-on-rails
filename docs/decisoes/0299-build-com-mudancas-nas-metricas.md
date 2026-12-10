@@ -23,7 +23,7 @@ O `rors build` passa o commit do git ao compilador, e o `/metrics` o publica no 
 4. **Fora deste incremento:**
    - a marca na imagem do `rors build --docker`, que precisaria de outro `ARG` no `Dockerfile` gerado (chegou no [ADR 0308](0308-build-com-mudancas-na-imagem.md));
    - a marca nos logs, ao lado do `commit` (chegou no formato `json` no [ADR 0303](0303-build-com-mudancas-nos-logs.md));
-   - recusar o deploy de um build marcado.
+   - recusar o deploy de um build marcado (chegou no `rors deploy onprem`, com `--allow-dirty`, no [ADR 0313](0313-deploy-recusa-build-com-mudancas.md)).
 
 ## Alternativas consideradas
 

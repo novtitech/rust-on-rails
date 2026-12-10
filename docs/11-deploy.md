@@ -179,7 +179,7 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 >
 > Os passos de instalação estão comentados no topo de cada unidade.
 >
-> **Estado (M6.6, [ADR 0033](decisoes/0033-deploy-onprem.md)):** existe o `rors deploy onprem [--rollback] [--skip-build] [--skip-verify] [--json]`, configurado em `config/deploy.toml` (`[onprem]`). Em cada host, em ordem, ele:
+> **Estado (M6.6, [ADR 0033](decisoes/0033-deploy-onprem.md)):** existe o `rors deploy onprem [--rollback] [--skip-build] [--skip-verify] [--allow-dirty] [--json]`, configurado em `config/deploy.toml` (`[onprem]`). Um build com mudanças não commitadas é recusado antes de compilar, e um pacote marcado `dirty` no `--skip-build` também; `--allow-dirty` aceita ([ADR 0313](decisoes/0313-deploy-recusa-build-com-mudancas.md)). Em cada host, em ordem, ele:
 > 1. confere as ferramentas, a pasta de releases e, ao enviar um pacote, se a arquitetura do servidor (`uname -m`) roda o binário; `[onprem] target` escolhe a plataforma do build ([ADR 0239](decisoes/0239-plataforma-no-deploy-onprem.md));
 > 2. envia o pacote do `rors build` por `tar` sobre `ssh` para `<path>/releases/<data>-<versão>` e confere o SHA-256 de cada arquivo contra o `build-manifest.json`;
 > 3. no primeiro host, roda as migrations pela `<app>-migrate.service`. Se falharem, nada é trocado;

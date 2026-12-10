@@ -682,6 +682,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- O `rors deploy onprem` recusa um build com mudanças não commitadas (o projeto, antes de compilar, ou o pacote do `--skip-build`); `--allow-dirty` aceita, com a marca `dirty` no `/metrics` e nos logs ([ADR 0313](docs/decisoes/0313-deploy-recusa-build-com-mudancas.md)).
 - O `next_cursor` do `cursor_page_by` leva a coluna e a direção (`<coluna>.<a|d>.<valor>_<id>`): um cursor de outra ordem é `422` (`RORS-DB-026`) em vez de uma página errada, e um cursor emitido antes desta versão é recusado uma vez; o cliente recomeça da primeira página ([ADR 0193](docs/decisoes/0193-ordenacao-e-paginacao-na-query-tipada.md)).
 - `SecuritySection` ganhou o campo `cors` ([ADR 0143](docs/decisoes/0143-cors.md)); quem monta a seção campo a campo precisa acrescentá-lo (o `Default` já o preenche).
 - `WebSection` ganhou o campo `max_concurrent_requests` ([ADR 0142](docs/decisoes/0142-limite-de-requisicoes-simultaneas.md)), e o `ActionDef` os campos `body_limit`, `timeout` e `rate_limit` (ADRs 0139 a 0141). Quem monta essas structs campo a campo precisa acrescentá-los; o `#[action]` e o `Default` já os preenchem.
