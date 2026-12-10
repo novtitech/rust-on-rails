@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use toml::Value;
 
 use crate::action::{RouteInfo, RouteProblem, RouteTable, format_routes};
-use crate::bridge::{ASSETS_PREFIX, Bridge, csp_with_dev_server, dev_origin};
+use crate::bridge::{ASSETS_PREFIX, Bridge, SharedProps, csp_with_dev_server, dev_origin};
 use crate::error::AppError;
 use crate::middleware::{DefaultStack, apply_default_stack};
 use crate::rate_limit::{LimiterEnv, RateLimiter};
@@ -138,6 +138,7 @@ pub struct AppBuilder {
     hooks: Vec<BootHook>,
     routes: Vec<RoutesHook>,
     version: Option<String>,
+    shared: Option<SharedProps>,
 }
 
 /// Tamanho máximo da versão do app: vira rótulo do `/metrics`.
@@ -156,6 +157,7 @@ impl fmt::Debug for AppBuilder {
             .field("root", &self.root)
             .field("env", &self.env)
             .field("version", &self.version)
+            .field("shared", &self.shared)
             .field("services", &self.services)
             .finish_non_exhaustive()
     }
@@ -177,7 +179,46 @@ impl AppBuilder {
             hooks: Vec::new(),
             routes: Vec::new(),
             version: None,
+            shared: None,
         }
+    }
+
+    /// Props compartilhadas: `S` é extraído da requisição e entra em `props.shared` de toda
+    /// [`Page`](crate::Page) (ADR 0260), onde o `useShared<S>()` do `@rors/react` o lê.
+    ///
+    /// `S` é um extrator do Axum (`FromRequestParts<Ctx>`) que serializa para um objeto JSON:
+    /// usuário atual, flash, locale. Ele roda depois da action e só quando a resposta é uma
+    /// página; a rejeição dele vira a resposta (um `401`, por exemplo). Uma página com a prop
+    /// `shared` dá `RORS-VIEW-005`. Chamar de novo troca o tipo anterior.
+    ///
+    /// As props vão para o navegador: nunca coloque nelas dados que o usuário não pode ver.
+    ///
+    /// ```
+    /// use axum::extract::FromRequestParts;
+    /// use axum::http::request::Parts;
+    ///
+    /// #[derive(serde::Serialize)]
+    /// struct Compartilhadas {
+    ///     ambiente: String,
+    /// }
+    ///
+    /// impl FromRequestParts<rors_core::Ctx> for Compartilhadas {
+    ///     type Rejection = std::convert::Infallible;
+    ///
+    ///     async fn from_request_parts(_: &mut Parts, ctx: &rors_core::Ctx) -> Result<Self, Self::Rejection> {
+    ///         Ok(Self { ambiente: ctx.env().to_owned() })
+    ///     }
+    /// }
+    ///
+    /// let builder = rors_web::App::builder().shared_props::<Compartilhadas>();
+    /// # drop(builder);
+    /// ```
+    pub fn shared_props<S>(mut self) -> Self
+    where
+        S: axum::extract::FromRequestParts<Ctx> + serde::Serialize + Send + 'static,
+    {
+        self.shared = Some(SharedProps::of::<S>());
+        self
     }
 
     /// A versão do app, publicada no `/metrics` como o rótulo `service_version` de
@@ -562,7 +603,7 @@ impl AppBuilder {
                 traceparent: web.traceparent,
                 security,
                 rate_limiter,
-                bridge: Arc::new(bridge),
+                bridge: Arc::new(bridge.with_shared(self.shared.take(), &ctx)),
                 sessions,
                 sticky_reads: {
                     let db = &ctx.config().framework().database;

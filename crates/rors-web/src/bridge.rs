@@ -2,13 +2,18 @@
 //! do Inertia (v2) e monta o shell HTML com os assets do Vite.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::extract::Request;
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next as AxumNext;
 use axum::response::{IntoResponse, Response};
+use rors_core::Ctx;
 use rors_core::config::FrontendSection;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -32,6 +37,64 @@ const X_INERTIA_LOCATION: &str = "x-inertia-location";
 const X_PARTIAL_COMPONENT: &str = "x-inertia-partial-component";
 const X_PARTIAL_DATA: &str = "x-inertia-partial-data";
 const X_PARTIAL_EXCEPT: &str = "x-inertia-partial-except";
+/// Prop em que as props compartilhadas chegam a toda página (`useShared` no cliente).
+const SHARED_PROP: &str = "shared";
+
+type SharedFuture = Pin<Box<dyn Future<Output = Result<Map<String, Value>, Response>> + Send>>;
+type SharedFn = dyn Fn(Parts, Ctx) -> SharedFuture + Send + Sync;
+
+/// Props compartilhadas (ADR 0260): o extrator de [`crate::AppBuilder::shared_props`], rodado só
+/// quando a resposta é uma [`Page`].
+#[derive(Clone)]
+pub(crate) struct SharedProps {
+    type_name: &'static str,
+    produce: Arc<SharedFn>,
+}
+
+impl fmt::Debug for SharedProps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedProps").field("type", &self.type_name).finish_non_exhaustive()
+    }
+}
+
+impl SharedProps {
+    pub(crate) fn of<S>() -> Self
+    where
+        S: FromRequestParts<Ctx> + Serialize + Send + 'static,
+    {
+        let type_name = std::any::type_name::<S>();
+        let produce = move |mut parts: Parts, ctx: Ctx| -> SharedFuture {
+            Box::pin(async move {
+                let shared = S::from_request_parts(&mut parts, &ctx).await.map_err(IntoResponse::into_response)?;
+                match serde_json::to_value(shared) {
+                    Ok(Value::Object(map)) => Ok(map),
+                    Ok(other) => Err(shared_error(format!(
+                        "as props compartilhadas `{type_name}` viraram {} e não um objeto JSON",
+                        kind_of(&other)
+                    ))),
+                    Err(e) => Err(shared_error(format!("as props compartilhadas `{type_name}` não serializam: {e}"))),
+                }
+            })
+        };
+        Self { type_name, produce: Arc::new(produce) }
+    }
+}
+
+fn shared_error(detail: String) -> Response {
+    AppError::internal(format!("[RORS-VIEW-004] {detail}")).with_code("RORS-VIEW-004").into_response()
+}
+
+/// Cópia das partes da requisição para o extrator das props compartilhadas, que roda depois da
+/// action (a requisição original já foi consumida por ela).
+fn snapshot(req: &Request) -> Parts {
+    let (mut parts, ()) = Request::new(()).into_parts();
+    parts.method = req.method().clone();
+    parts.uri = req.uri().clone();
+    parts.version = req.version();
+    parts.headers = req.headers().clone();
+    parts.extensions = req.extensions().clone();
+    parts
+}
 
 /// Página React do Bridge: o componente (caminho em `web/src/pages/`, sem extensão) e as
 /// props, que precisam serializar para um objeto JSON.
@@ -158,6 +221,8 @@ pub(crate) struct Bridge {
     root_id: String,
     lang: String,
     title: String,
+    /// Props compartilhadas e o `Ctx` que o extrator recebe; `None` sem `shared_props`.
+    shared: Option<(SharedProps, Ctx)>,
 }
 
 impl Bridge {
@@ -223,7 +288,16 @@ impl Bridge {
             root_id: cfg.root_id.clone(),
             lang: cfg.lang.clone(),
             title: title.to_owned(),
+            shared: None,
         })
+    }
+
+    /// Liga as props compartilhadas; sem frontend, não há página que as receba.
+    pub(crate) fn with_shared(mut self, shared: Option<SharedProps>, ctx: &Ctx) -> Self {
+        if !matches!(self.source, Source::Disabled) {
+            self.shared = shared.map(|s| (s, ctx.clone()));
+        }
+        self
     }
 
     /// Pasta servida em `/build/assets/`, quando os assets vêm do manifest. Só `assets/` é
@@ -266,6 +340,7 @@ impl Bridge {
         let url = || same_origin_url(uri.path_and_query().map_or("/", |p| p.as_str()));
         let nonce = req.extensions().get::<CspNonce>().cloned();
         let partial = inertia.then(|| Partial::from_headers(req.headers()));
+        let parts = self.shared.is_some().then(|| snapshot(&req));
 
         let sent_version = req.headers().get(X_INERTIA_VERSION).and_then(|v| v.to_str().ok()).map(str::to_owned);
         if inertia
@@ -283,7 +358,11 @@ impl Bridge {
 
         if let Some(payload) = response.extensions_mut().remove::<PagePayload>() {
             return self
-                .render(response, payload, &url(), inertia, partial, nonce.as_ref().map(CspNonce::as_str))
+                .render(
+                    response,
+                    payload,
+                    Visit { url: &url(), inertia, partial, parts, nonce: nonce.as_ref().map(CspNonce::as_str) },
+                )
                 .await;
         }
         if inertia
@@ -295,15 +374,8 @@ impl Bridge {
         response
     }
 
-    async fn render(
-        &self,
-        response: Response,
-        mut page: PagePayload,
-        url: &str,
-        inertia: bool,
-        partial: Option<Partial>,
-        nonce: Option<&str>,
-    ) -> Response {
+    async fn render(&self, response: Response, mut page: PagePayload, visit: Visit<'_>) -> Response {
+        let Visit { url, inertia, partial, parts, nonce } = visit;
         if matches!(self.source, Source::Disabled) {
             return AppError::internal(format!(
                 "[RORS-VIEW-003] a action devolveu a página `{}`, mas `frontend.kind = \"none\"`",
@@ -320,6 +392,24 @@ impl Bridge {
             partial.apply(&mut page.props);
         }
         page.props.entry("errors").or_insert_with(|| Value::Object(Map::new()));
+        if let (Some((shared, ctx)), Some(parts)) = (&self.shared, parts) {
+            if page.props.contains_key(SHARED_PROP) {
+                return AppError::internal(format!(
+                    "[RORS-VIEW-005] a página `{}` tem a prop `{SHARED_PROP}`, reservada às props compartilhadas \
+                     (`shared_props`); renomeie a prop da página",
+                    page.component
+                ))
+                .with_code("RORS-VIEW-005")
+                .into_response();
+            }
+            match (shared.produce)(parts, ctx.clone()).await {
+                // Fora do filtro da recarga parcial: o layout lê as compartilhadas em toda visita.
+                Ok(map) => {
+                    page.props.insert(SHARED_PROP.to_owned(), Value::Object(map));
+                }
+                Err(response) => return response,
+            }
+        }
         let object = PageObject {
             component: &page.component,
             props: &page.props,
@@ -408,6 +498,16 @@ struct PageObject<'a> {
     version: String,
     encrypt_history: bool,
     clear_history: bool,
+}
+
+/// O que a camada leu da requisição para entregar a página.
+struct Visit<'a> {
+    url: &'a str,
+    inertia: bool,
+    partial: Option<Partial>,
+    /// Cópia das partes da requisição, só com `shared_props` ligado.
+    parts: Option<Parts>,
+    nonce: Option<&'a str>,
 }
 
 /// Recarga parcial (`X-Inertia-Partial-*`).

@@ -323,6 +323,8 @@ catalog! {
         "Defina `[frontend] kind = \"react\"` (o `rors new` já faz isso) ou devolva `Json` numa aplicação só de API.";
     "RORS-VIEW-004", "docs/05-frontend.md", "As props de uma `Page` não viram um objeto JSON.",
         "Use uma struct com `#[derive(Serialize)]` (ou um mapa) como props: números, listas e textos soltos não são aceitos, e mapas precisam de chaves de texto.";
+    "RORS-VIEW-005", "docs/05-frontend.md", "Uma `Page` tem a prop `shared`, reservada às props compartilhadas de `shared_props`.",
+        "Renomeie a prop da página: com `App::builder().shared_props::<T>()`, `props.shared` é onde o `useShared` lê as props compartilhadas.";
     "RORS-WEB-001", "docs/08-sistema-web.md", "Path de action que não começa com `/`.",
         "Escreva o path a partir da raiz: `#[action(GET \"/products\")]`.";
     "RORS-WEB-002", "docs/08-sistema-web.md", "Path de action com a sintaxe antiga `:param` ou `*resto`.",

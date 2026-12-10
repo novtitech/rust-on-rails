@@ -476,6 +476,7 @@ pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/src/rors/app.tsx", include_str!("templates/web/src/rors/app.tsx")),
     ("web/src/rors/form.ts", include_str!("templates/web/src/rors/form.ts")),
     ("web/src/rors/http.ts", include_str!("templates/web/src/rors/http.ts")),
+    ("web/src/rors/shared.ts", include_str!("templates/web/src/rors/shared.ts")),
     ("web/src/pages/Home.tsx", include_str!("templates/web/src/pages/Home.tsx")),
     ("web/src/styles/app.css", include_str!("templates/web/src/styles/app.css")),
 ];

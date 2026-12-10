@@ -472,6 +472,8 @@ mod tests {
         // `@rors/react` fica no projeto, com o mesmo alias no TypeScript e no Vite.
         assert!(read("web/src/main.tsx").contains("import { createBridgeApp } from \"@rors/react\";"));
         assert!(read("web/src/rors/index.ts").contains("export { useForm"));
+        assert!(read("web/src/rors/index.ts").contains("export { useShared } from \"./shared\";"));
+        assert!(read("web/src/rors/shared.ts").contains("export function useShared<"));
         let tsconfig: serde_json::Value = serde_json::from_str(&read("web/tsconfig.json")).unwrap();
         assert_eq!(tsconfig["compilerOptions"]["paths"]["@rors/react"][0], "./src/rors/index.ts");
         assert!(read("web/vite.config.ts").contains("{ find: \"@rors/react\", replacement: \"/src/rors/index.ts\" }"));
@@ -500,7 +502,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 41 + crate::skills::official().len());
+        assert_eq!(changes.len(), 42 + crate::skills::official().len());
         assert!(crate::slice_agents::drift(&dir).0.is_empty(), "os AGENTS.md da fatia home e de web/ estão em dia");
         assert!(fs::read_to_string(dir.join("web/AGENTS.md")).unwrap().contains("**Páginas**"));
         assert!(

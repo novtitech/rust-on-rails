@@ -270,3 +270,97 @@ async fn pages_keep_the_action_vary_and_are_not_shared_by_caches() {
     let first = app.get("/com-vary").await;
     assert_eq!(first.header("cache-control"), Some("no-store"));
 }
+
+/// Props compartilhadas de mentira (ADR 0260): o ambiente, o caminho pedido e um bloqueio por
+/// cabeçalho para exercitar a rejeição.
+#[derive(serde::Serialize)]
+struct Compartilhadas {
+    env: String,
+    caminho: String,
+}
+
+impl rors::axum::extract::FromRequestParts<rors::Ctx> for Compartilhadas {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(
+        parts: &mut rors::axum::http::request::Parts,
+        ctx: &rors::Ctx,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.headers.contains_key("x-bloqueia") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Ok(Self { env: ctx.env().to_owned(), caminho: parts.uri.path().to_owned() })
+    }
+}
+
+fn shared_app() -> TestApp {
+    TestApp::new(
+        hello::app()
+            .set("frontend.kind", "react")
+            .set("frontend.dev_server", DEV)
+            .shared_props::<Compartilhadas>()
+            .routes(|r| {
+                r.route(
+                    "/colide",
+                    rors::axum::routing::get(|| async {
+                        rors::Page::new("Dashboard", serde_json::json!({ "shared": 1 }))
+                    }),
+                )
+                .route("/texto", rors::axum::routing::get(|| async { "sem página" }))
+            }),
+    )
+}
+
+#[tokio::test]
+async fn every_page_carries_the_shared_props_even_on_partial_reloads() {
+    let app = shared_app();
+    let html = app.get("/painel").await.assert_status(StatusCode::OK).text();
+    let shared = serde_json::json!({ "env": "test", "caminho": "/painel" });
+    assert_eq!(data_page(&html)["props"]["shared"], shared);
+
+    let inertia = [("x-inertia", "true"), ("x-inertia-version", "dev")];
+    let page: Value = app.request(get("/painel", &inertia)).await.json();
+    assert_eq!(page["props"]["shared"], shared);
+    assert!(page["props"].get("store_name").is_some(), "as props da página continuam");
+
+    // O layout lê as compartilhadas em toda visita: a recarga parcial não as tira.
+    let only = [
+        ("x-inertia", "true"),
+        ("x-inertia-version", "dev"),
+        ("x-inertia-partial-component", "Dashboard"),
+        ("x-inertia-partial-data", "env"),
+    ];
+    let page: Value = app.request(get("/painel", &only)).await.json();
+    let mut keys: Vec<_> = page["props"].as_object().expect("props").keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["env", "errors", "shared"]);
+
+    // Sem `shared_props`, a página não ganha a prop.
+    let page: Value = dev_app().request(get("/painel", &inertia)).await.json();
+    assert!(page["props"].get("shared").is_none());
+}
+
+#[tokio::test]
+async fn the_shared_props_only_run_for_pages_and_their_rejection_is_the_response() {
+    let app = shared_app();
+    // Uma resposta que não é página não roda o extrator: o bloqueio não a alcança.
+    let res = app.request(get("/texto", &[("x-bloqueia", "1")])).await.assert_status(StatusCode::OK);
+    assert_eq!(res.text(), "sem página");
+    // Numa página, a rejeição do extrator vira a resposta: nada da página vaza.
+    let res = app.request(get("/painel", &[("x-bloqueia", "1")])).await.assert_status(StatusCode::UNAUTHORIZED);
+    assert!(!res.text().contains("Dashboard"));
+}
+
+#[tokio::test]
+async fn a_page_prop_named_shared_is_a_coded_error_when_shared_props_are_on() {
+    let res = shared_app().get("/colide").await.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-VIEW-005"));
+    // Sem `shared_props`, `shared` é uma prop qualquer.
+    let app = TestApp::new(hello::app().set("frontend.kind", "react").set("frontend.dev_server", DEV).routes(|r| {
+        r.route(
+            "/colide",
+            rors::axum::routing::get(|| async { rors::Page::new("Dashboard", serde_json::json!({ "shared": 1 })) }),
+        )
+    }));
+    app.get("/colide").await.assert_status(StatusCode::OK);
+}
