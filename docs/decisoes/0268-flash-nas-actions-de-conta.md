@@ -44,7 +44,7 @@ O `rors g auth` gera o login, o logout, a troca e a redefinição de senha. As a
   - Depois do logout, o navegador recebe um cookie de sessão novo, sem login, com a mensagem. Ela some na página seguinte, mas a sessão anônima vive até expirar.
 - **Fora deste incremento:**
   - o `AppLayout` gerado mostrar o usuário e o botão de sair (chegou no ADR 0269);
-  - as mensagens no `.ftl` com `t!(..)`;
+  - as mensagens no `.ftl` com `t!(..)` (chegou no [ADR 0310](0310-mensagens-de-conta-no-ftl.md));
   - um projeto que já rodou o `rors g auth` ganhar o flash (o gerador não reescreve a fatia).
 
 ## Verificação

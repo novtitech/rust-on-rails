@@ -647,6 +647,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O `rors generate auth`, no preset `fullstack`, grava as mensagens do flash das actions de conta em `config/locales/<idioma>/accounts.ftl` e as lê com `t!(locale, ..)`: o flash sai no idioma da requisição ([ADR 0310](docs/decisoes/0310-mensagens-de-conta-no-ftl.md)).
 - O `examples/ecommerce` declara a versão do app com `.version(env!("CARGO_PKG_VERSION"))`, como o projeto gerado, e o `rors_build_info` dele traz o `service_version` ([ADR 0307](docs/decisoes/0307-versao-no-exemplo-ecommerce.md)).
 - `PageLinks::next` põe também `Link: <…>; rel="first"` fora da primeira página da paginação por cursor (a mesma query, sem o `cursor`); a última página, antes sem `Link`, leva só o `first` ([ADR 0305](docs/decisoes/0305-link-first-na-paginacao-por-cursor.md)).
 - O `Job` da migração do `rors deploy k8s --eject kustomize` pede os mesmos recursos do web (os padrões ou os do `--web-resources`): sem pedidos, um namespace com `ResourceQuota` recusava o pod, e o deploy parava antes do web ([ADR 0304](docs/decisoes/0304-recursos-do-job-da-migracao.md)).
