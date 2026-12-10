@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `config/slo.toml`: `match.slice`, `match.kind` e `match.action` casam o SLO pela fatia, pelo tipo e pela action, pelos rótulos `rors_slice` e `rors_action` do `/metrics` ([ADR 0253](docs/decisoes/0253-slo-por-fatia-tipo-e-action.md)).
 - `/metrics`: o histograma HTTP e o `rors_db_n_plus_one_total` ganham `rors_action` e `rors_slice`, tirados da tabela de rotas, sem séries novas ([ADR 0252](docs/decisoes/0252-action-e-fatia-nas-metricas-http.md)).
 - Log `processo iniciado` nos papéis `worker` e `scheduler`, com `role`, `service_version` e `commit` ([ADR 0251](docs/decisoes/0251-versao-e-commit-no-inicio-do-worker.md)).
 - Log `servidor iniciado` com `service_version` e `commit`, os mesmos do `rors_build_info`, quando existem ([ADR 0250](docs/decisoes/0250-versao-e-commit-no-log-de-inicio.md)).

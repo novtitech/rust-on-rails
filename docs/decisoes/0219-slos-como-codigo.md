@@ -45,7 +45,7 @@ As regras do ADR 0217 alertam por limites fixos (mais de 5% de `5xx`, p99 acima 
 
    Um par com fator abaixo de 1 ou com limite de erro de 100% ou mais nunca dispararia e fica de fora. Um SLO sem nenhum par válido é recusado.
 5. **Fora deste incremento:**
-   - casar por fatia, tipo ou action (dependem de rótulos que o `/metrics` ainda não tem);
+   - casar por fatia, tipo ou action (dependem de rótulos que o `/metrics` ainda não tem; chegou nos ADRs 0252 e 0253);
    - os painéis de error budget no Grafana;
    - o bloqueio de deploy por error budget (`deploy.guard = "slo"`).
 

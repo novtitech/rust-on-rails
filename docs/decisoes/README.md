@@ -255,4 +255,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0250](0250-versao-e-commit-no-log-de-inicio.md) | Versão e commit no log de início do servidor | Proposta |
 | [0251](0251-versao-e-commit-no-inicio-do-worker.md) | Versão e commit no início do `worker` e do `scheduler` | Proposta |
 | [0252](0252-action-e-fatia-nas-metricas-http.md) | Action e fatia nas métricas HTTP | Proposta |
+| [0253](0253-slo-por-fatia-tipo-e-action.md) | SLO por fatia, tipo e action | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
