@@ -16,7 +16,7 @@ O exemplo do "Design completo" do query builder no docs/04 ordena por dois crit�
 3. **A chamada com um `Order` não muda.** O tipo do parâmetro passa de `Order<R>` para `impl QueryOrder<R>`, e o código que já existe compila igual.
 4. **Uma tupla de um elemento não é aceita.** Para um critério, o `Order` solto basta.
 5. **Fora deste incremento:**
-   - tuplas no `order` depois do `select` (`Selected::order` e `JoinedSelect::order`);
+   - tuplas no `order` depois do `select` (`Selected::order` e `JoinedSelect::order`; chegaram no ADR 0291);
    - tuplas na janela (`partition_by(..).order(..)`).
 
 ## Alternativas consideradas

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `order` depois do `select` também aceita uma tupla de colunas e agregações: `.order((count_star::<Post>().asc(), authors::name.asc()))`, com e sem join ([ADR 0291](docs/decisoes/0291-tupla-na-ordem-depois-do-select.md)).
 - `order` aceita uma tupla de dois a quatro critérios, na ordem dela: `.order((products::price.desc(), products::name.asc()))`, também no join com as duas tabelas misturadas ([ADR 0290](docs/decisoes/0290-ordem-por-tupla.md)).
 - Join por `has_many(.., through = ..)` no join tipado: `Reader::query().join(readers::books)` dá um par por alvo, cada um uma vez, sem as linhas de junção apagadas por soft delete ([ADR 0289](docs/decisoes/0289-join-por-has-many-through.md)).
 - Join por `many_to_many` no join tipado: `Reader::query().join(readers::wishlist)` dá um par por alvo ligado na tabela de junção, cada alvo uma vez, com o `id` do alvo desempatando ([ADR 0288](docs/decisoes/0288-join-por-many-to-many.md)).
