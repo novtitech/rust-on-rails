@@ -23,7 +23,7 @@ A docs/08 promete a paginação por cursor "com `Link` header". O `CursorPage` j
 7. **Fora deste incremento:**
    - `rel="prev"` e `rel="first"` (o `first` chegou no [ADR 0305](0305-link-first-na-paginacao-por-cursor.md));
    - o `Link` na paginação por offset (`Paginated`);
-   - o cabeçalho no documento OpenAPI.
+   - o cabeçalho no documento OpenAPI (chegou no [ADR 0187](0187-link-e-status-das-tuplas-no-openapi.md)).
 
 ## Alternativas consideradas
 

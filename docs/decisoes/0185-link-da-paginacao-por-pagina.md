@@ -23,7 +23,7 @@ O [ADR 0178](0178-link-da-paginacao.md) pôs o endereço da página seguinte no 
 5. **No exemplo:** `GET /categories` (`categories.index`) no `hello` responde com o `Link`.
 6. **Fora deste incremento:**
    - `rel="prev"` na paginação por cursor, que só anda para a frente;
-   - o cabeçalho no documento OpenAPI.
+   - o cabeçalho no documento OpenAPI (chegou no [ADR 0187](0187-link-e-status-das-tuplas-no-openapi.md)).
 
 ## Alternativas consideradas
 
