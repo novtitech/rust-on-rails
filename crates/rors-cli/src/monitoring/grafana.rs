@@ -54,7 +54,7 @@ pub fn dashboards(app: &str) -> Vec<(String, String)> {
     let sel = Sel(app);
     [
         ("overview", "Visão geral", overview(&sel), vec![slice_variable(&sel)]),
-        ("database", "Banco", database(&sel), vec![]),
+        ("database", "Banco", database(&sel), vec![slice_variable(&sel)]),
         ("jobs", "Jobs", jobs(&sel), vec![]),
         ("runtime", "Runtime", runtime(&sel), vec![]),
     ]
@@ -258,11 +258,14 @@ fn borrowed(targets: Vec<(String, &'static str)>) -> Vec<(String, Cow<'static, s
 
 const RATE: &str = "[$__rate_interval]";
 
-/// O filtro das séries HTTP pela variável `slice` da Visão geral (ADR 0256).
+/// O filtro das séries HTTP pela variável `slice` da Visão geral (ADR 0256) e das de N+1 do
+/// Banco (ADR 0322).
 const SLICE_FILTER: &str = "rors_slice=~\"$slice\"";
 
-/// A variável `slice` da Visão geral: as fatias que o `/metrics` publica em `rors_slice`
-/// (ADR 0252), várias de uma vez, e "All" (`.*`, que inclui as séries sem fatia) por padrão.
+/// A variável `slice` da Visão geral e do Banco: as fatias que o `/metrics` publica em
+/// `rors_slice` (ADR 0252), várias de uma vez, e "All" (`.*`, que inclui as séries sem fatia) por
+/// padrão. Os valores vêm do histograma HTTP nos dois dashboards: uma fatia sem N+1 continua na
+/// lista do Banco (ADR 0322).
 fn slice_variable(s: &Sel<'_>) -> Value {
     let query = format!("label_values({}, rors_slice)", s.of("http_server_request_duration_seconds_count"));
     json!({
@@ -439,7 +442,8 @@ fn database(s: &Sel<'_>) -> Vec<Panel> {
             "Requisições em que o detector viu a mesma consulta repetida (docs/10).",
             "short",
             vec![(
-                format!("sum by (http_route) (increase({}{RATE}))", s.of("rors_db_n_plus_one_total")),
+                // Só as rotas das fatias escolhidas (ADR 0322); "All" inclui as sem fatia.
+                format!("sum by (http_route) (increase({}{RATE}))", s.with("rors_db_n_plus_one_total", SLICE_FILTER)),
                 "{{http_route}}",
             )],
         ),
@@ -451,7 +455,7 @@ fn database(s: &Sel<'_>) -> Vec<Panel> {
             vec![(
                 format!(
                     "sum by (rors_slice) (increase({}{RATE}))",
-                    s.with("rors_db_n_plus_one_total", "rors_slice!=\"\"")
+                    s.with("rors_db_n_plus_one_total", &format!("{SLICE_FILTER},rors_slice!=\"\""))
                 ),
                 "{{rors_slice}}",
             )],
@@ -735,7 +739,7 @@ mod tests {
         }
         assert!(http >= 8, "{http}");
         for (path, dashboard) in &dashboards {
-            if !path.ends_with("/overview.json") {
+            if !path.ends_with("/overview.json") && !path.ends_with("/database.json") {
                 assert_eq!(dashboard["templating"]["list"].as_array().unwrap().len(), 1, "{path}");
             }
         }
@@ -749,9 +753,38 @@ mod tests {
             database["panels"].as_array().unwrap().iter().find(|p| p["title"] == "Prováveis N+1, por fatia").unwrap();
         assert_eq!(
             panel["targets"][0]["expr"],
-            "sum by (rors_slice) (increase(rors_db_n_plus_one_total{job=\"loja\",rors_slice!=\"\"}[$__rate_interval]))"
+            "sum by (rors_slice) (increase(rors_db_n_plus_one_total{job=\"loja\",rors_slice=~\"$slice\",rors_slice!=\"\"}[$__rate_interval]))"
         );
         assert_eq!(panel["targets"][0]["legendFormat"], "{{rors_slice}}");
+    }
+
+    #[test]
+    fn the_database_dashboard_filters_the_n_plus_one_by_the_slice_variable() {
+        let dashboards = parsed("loja");
+        let overview = &dashboards.iter().find(|(path, _)| path.ends_with("/overview.json")).unwrap().1;
+        let database = &dashboards.iter().find(|(path, _)| path.ends_with("/database.json")).unwrap().1;
+        let vars = database["templating"]["list"].as_array().unwrap();
+        assert_eq!(vars.len(), 2, "datasource e slice");
+        assert_eq!(vars[1], overview["templating"]["list"][1], "a mesma variável da Visão geral");
+        let mut n_plus_one = 0;
+        for panel in database["panels"].as_array().unwrap() {
+            for target in panel["targets"].as_array().unwrap() {
+                let expr = target["expr"].as_str().unwrap();
+                if expr.contains("rors_db_n_plus_one_total") {
+                    assert!(expr.contains("{job=\"loja\",rors_slice=~\"$slice\""), "{expr}");
+                    n_plus_one += 1;
+                } else {
+                    assert!(!expr.contains("$slice"), "série sem rors_slice não filtra: {expr}");
+                }
+            }
+        }
+        assert_eq!(n_plus_one, 2, "os painéis por rota e por fatia");
+        let route =
+            database["panels"].as_array().unwrap().iter().find(|p| p["title"] == "Prováveis N+1, por rota").unwrap();
+        assert_eq!(
+            route["targets"][0]["expr"],
+            "sum by (http_route) (increase(rors_db_n_plus_one_total{job=\"loja\",rors_slice=~\"$slice\"}[$__rate_interval]))"
+        );
     }
 
     #[test]
