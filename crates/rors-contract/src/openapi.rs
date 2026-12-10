@@ -366,7 +366,7 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
             "headers".to_owned(),
             json!({
                 "Link": {
-                    "description": "Os endereços das páginas vizinhas (RFC 8288): `rel=\"next\"` na paginação por cursor; `first`, `prev`, `next` e `last` na paginação por página. Ausente quando não há vizinha.",
+                    "description": "Os endereços das páginas vizinhas (RFC 8288): `rel=\"next\"` na paginação por cursor, com `first` fora da primeira página; `first`, `prev`, `next` e `last` na paginação por página. Ausente quando não há vizinha.",
                     "schema": { "type": "string" }
                 }
             }),

@@ -13,7 +13,9 @@ use crate::error::AppError;
 /// Como extrator, guarda o caminho e a query da requisição. [`PageLinks::next`] troca o
 /// `cursor` da query pelo da página seguinte e, como parte da resposta, acrescenta
 /// `Link: </api/v1/products?limit=20&cursor=42>; rel="next"`. Na última página (`None`), não
-/// acrescenta nada. O endereço é relativo: não depende do `Host`, que o cliente controla.
+/// acrescenta nada. Fora da primeira página (a requisição trouxe um `cursor`), põe antes
+/// `rel="first"`, a mesma query sem o `cursor` (ADR 0305). O endereço é relativo: não depende
+/// do `Host`, que o cliente controla.
 ///
 /// Na paginação por número de página, [`PageLinks::pages`] troca o `page` da query e põe
 /// `rel="first"`, `rel="prev"`, `rel="next"` e `rel="last"`, cada um só quando existe.
@@ -35,9 +37,17 @@ pub struct PageLinks {
 }
 
 impl PageLinks {
-    /// O `Link` para a página do cursor `cursor`; `None` (a última página) não põe o `Link`.
+    /// O `Link` para a página do cursor `cursor`; `None` (a última página) não põe o `next`.
+    /// Fora da primeira página (a requisição trouxe um `cursor` não vazio), põe antes o
+    /// `first`: a mesma query, sem o `cursor`.
     #[must_use]
     pub fn next(mut self, cursor: Option<&str>) -> Self {
+        let paged =
+            self.query.iter().any(|pair| pair.split_once('=').is_some_and(|(k, v)| k == "cursor" && !v.is_empty()));
+        if paged {
+            let link = self.first_link("cursor");
+            self.push(&link);
+        }
         if let Some(cursor) = cursor {
             let link = self.link("cursor", &encode(cursor), "next");
             self.push(&link);
@@ -84,6 +94,17 @@ impl PageLinks {
             self.links.push_str(", ");
         }
         self.links.push_str(link);
+    }
+
+    /// `<caminho?query>; rel="first"`, sem o `nome` da query; sem `?` quando ela fica vazia.
+    fn first_link(&self, name: &str) -> String {
+        let query: Vec<&str> =
+            self.query.iter().map(String::as_str).filter(|pair| pair.split('=').next() != Some(name)).collect();
+        if query.is_empty() {
+            format!("<{}>; rel=\"first\"", self.path)
+        } else {
+            format!("<{}?{}>; rel=\"first\"", self.path, query.join("&"))
+        }
     }
 
     /// `<caminho?query&nome=valor>; rel="rel"`, sem o `nome` que já estava na query.
@@ -149,12 +170,31 @@ mod tests {
     #[tokio::test]
     async fn the_next_link_keeps_the_query_and_replaces_the_cursor() {
         let next = links("/api/v1/products?limit=20&cursor=7&q=caf%C3%A9").await.next(Some("42"));
-        assert_eq!(next.header(), Some("</api/v1/products?limit=20&q=caf%C3%A9&cursor=42>; rel=\"next\""));
+        assert_eq!(
+            next.header(),
+            Some(
+                "</api/v1/products?limit=20&q=caf%C3%A9>; rel=\"first\", \
+                 </api/v1/products?limit=20&q=caf%C3%A9&cursor=42>; rel=\"next\""
+            )
+        );
         let first = links("/p").await.next(Some("a b/&c"));
         assert_eq!(first.header(), Some("</p?cursor=a%20b%2F%26c>; rel=\"next\""));
-        assert_eq!(links("/p?cursor=9").await.next(None).header(), None, "última página");
+        assert_eq!(links("/p?cursor=9").await.next(None).header(), Some("</p>; rel=\"first\""), "última página");
+        assert_eq!(links("/p").await.next(None).header(), None, "página única");
         let other = links("/p?cursorx=1&cursor&x=2").await.next(Some("3"));
         assert_eq!(other.header(), Some("</p?cursorx=1&x=2&cursor=3>; rel=\"next\""));
+    }
+
+    #[tokio::test]
+    async fn the_first_link_appears_only_after_the_first_page() {
+        // Sem `cursor`, vazio ou sem valor: é a primeira página, e não há `first`.
+        for uri in ["/p?limit=5", "/p?cursor=&limit=5", "/p?limit=5&cursor"] {
+            assert_eq!(links(uri).await.next(Some("6")).header(), Some("</p?limit=5&cursor=6>; rel=\"next\""), "{uri}");
+        }
+        // Um nome que só começa com `cursor` não é o cursor.
+        assert_eq!(links("/p?cursorx=1").await.next(None).header(), None);
+        let deep = links("/p?a=1&cursor=8&b=2").await.next(Some("12"));
+        assert_eq!(deep.header(), Some("</p?a=1&b=2>; rel=\"first\", </p?a=1&b=2&cursor=12>; rel=\"next\""));
     }
 
     #[tokio::test]
