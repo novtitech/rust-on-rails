@@ -22,7 +22,7 @@ O `rors build` passa o commit do git ao compilador, e o `/metrics` o publica no 
 3. **A anotação "Deploys" dos dashboards não muda.** Ela agrupa por `service_version` e `commit`, e o rótulo novo não cria deploys a mais.
 4. **Fora deste incremento:**
    - a marca na imagem do `rors build --docker`, que precisaria de outro `ARG` no `Dockerfile` gerado;
-   - a marca nos logs, ao lado do `commit`;
+   - a marca nos logs, ao lado do `commit` (chegou no formato `json` no [ADR 0303](0303-build-com-mudancas-nos-logs.md));
    - recusar o deploy de um build marcado.
 
 ## Alternativas consideradas
