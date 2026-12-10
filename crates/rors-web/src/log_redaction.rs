@@ -446,8 +446,9 @@ mod tests {
     #[test]
     fn the_pretty_format_hides_the_event_and_span_fields() {
         let out = pretty(Redaction::new(&DEFAULT_FILTER_FIELDS));
-        for secret in ["hunter2", "42", "tok-9", "abc123"] {
-            assert!(!out.contains(secret), "{secret} vazou: {out}");
+        // A mensagem diz qual valor vazou pela posição, sem repetir o valor nem a saída.
+        for (i, filtered) in ["hunter2", "42", "tok-9", "abc123"].into_iter().enumerate() {
+            assert!(!out.contains(filtered), "o valor filtrado nº {i} vazou no formato pretty");
         }
         assert!(out.contains("password=[FILTERED]") && out.contains("Api_Key=[FILTERED]"), "{out}");
         assert!(out.contains("authorization=[FILTERED]"), "o campo do span: {out}");
@@ -457,8 +458,8 @@ mod tests {
     #[test]
     fn the_json_format_hides_the_event_and_span_fields() {
         let out = json(Redaction::new(&DEFAULT_FILTER_FIELDS));
-        for secret in ["hunter2", "tok-9", "abc123"] {
-            assert!(!out.contains(secret), "{secret} vazou: {out}");
+        for (i, filtered) in ["hunter2", "tok-9", "abc123"].into_iter().enumerate() {
+            assert!(!out.contains(filtered), "o valor filtrado nº {i} vazou no formato JSON");
         }
         let line: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
         assert_eq!(line["fields"]["password"], FILTERED);

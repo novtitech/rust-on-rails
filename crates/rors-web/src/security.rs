@@ -889,16 +889,17 @@ X-Injetado: 1"
     fn headers_carry_the_nonce_and_hsts_only_in_production() {
         let dev = Security::from_config(&section(), "development").unwrap().headers.unwrap();
         let mut map = HeaderMap::new();
-        dev.apply(&mut map, "abc123");
+        let nonce = new_nonce().unwrap();
+        dev.apply(&mut map, &nonce);
         let csp = map.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
-        assert!(csp.contains("'nonce-abc123'") && !csp.contains("unsafe-inline"), "{csp}");
+        assert!(csp.contains(&format!("'nonce-{nonce}'")) && !csp.contains("unsafe-inline"), "{csp}");
         assert_eq!(map.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
         assert!(map.get(header::STRICT_TRANSPORT_SECURITY).is_none());
         let staging = Security::from_config(&section(), "staging").unwrap().headers.unwrap();
         assert!(staging.hsts.is_some(), "HSTS fora dos ambientes locais");
         let prod = Security::from_config(&section(), "production").unwrap().headers.unwrap();
         let mut map = headers(&[("content-security-policy", "default-src 'none'")]);
-        prod.apply(&mut map, "n");
+        prod.apply(&mut map, &new_nonce().unwrap());
         assert!(map.get(header::STRICT_TRANSPORT_SECURITY).is_some());
         assert_eq!(map.get(header::CONTENT_SECURITY_POLICY).unwrap(), "default-src 'none'", "a da action prevalece");
     }

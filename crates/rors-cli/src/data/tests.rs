@@ -32,8 +32,13 @@ fn read(root: &Path, rel: &str) -> String {
     fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
-fn err<T: std::fmt::Debug>(result: Result<T>) -> String {
-    format!("{:#}", result.unwrap_err())
+/// A mensagem do erro esperado. Sem `unwrap_err`: o pânico dele mostraria o valor de sucesso,
+/// que pode ser um arquivo gerado inteiro (com nomes de tokens e senhas de exemplo).
+fn err<T>(result: Result<T>) -> String {
+    match result {
+        Ok(_) => panic!("era esperado um erro"),
+        Err(e) => format!("{e:#}"),
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1116,7 +1121,10 @@ fn auth_adds_pages_only_to_projects_with_rors_react() {
     assert!(accounts_test.contains("the_account_pages_render_through_the_bridge"));
     assert!(accounts_test.contains("the_change_password_page_needs_a_login"));
     // O teste acrescentado não pode depender dos `use` do template base, que mudam com ele.
-    assert!(accounts_test.contains("rors::axum::http::Request::builder()"), "{accounts_test}");
+    assert!(
+        accounts_test.contains("rors::axum::http::Request::builder()"),
+        "o teste de contas acrescentado usa o caminho completo de `Request`"
+    );
     assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
 
     // `web/` sem o `@rors/react` (projetos do M4.6): sem páginas, com aviso.

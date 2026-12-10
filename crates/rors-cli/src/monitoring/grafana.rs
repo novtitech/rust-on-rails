@@ -856,8 +856,8 @@ mod tests {
         let mut uids = std::collections::BTreeSet::new();
         for (path, d) in &all {
             let uid = d["uid"].as_str().unwrap();
-            assert!(uid.len() <= MAX_UID, "{uid}");
-            assert!(uids.insert(uid.to_owned()), "uid repetido: {uid}");
+            assert!(uid.len() <= MAX_UID, "uid longo demais em {path}");
+            assert!(uids.insert(uid.to_owned()), "uid repetido em {path}");
             assert_eq!(d["templating"]["list"][0]["type"], "datasource", "{path}");
             let panels = d["panels"].as_array().unwrap();
             let mut ids = std::collections::BTreeSet::new();

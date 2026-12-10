@@ -31,9 +31,16 @@ fn debug_hides_sensitive_fields_and_keeps_the_rest() {
         token_count: 3,
     };
     let shown = format!("{account:?}");
-    assert!(!shown.contains("segredo") && !shown.contains("90000"), "{shown}");
-    assert!(shown.contains("password_hash: [FILTERED]") && shown.contains("phone: [FILTERED]"), "{shown}");
-    assert!(shown.contains("email: \"ana@example.com\"") && shown.contains("token_count: 3"), "{shown}");
+    // As mensagens não repetem a saída: se o teste falhar, é justamente porque ela tem um segredo.
+    assert!(!shown.contains("segredo") && !shown.contains("90000"), "o Debug mostrou um campo `#[sensitive]`");
+    assert!(
+        shown.contains("password_hash: [FILTERED]") && shown.contains("phone: [FILTERED]"),
+        "os campos `#[sensitive]` aparecem como [FILTERED]"
+    );
+    assert!(
+        shown.contains("email: \"ana@example.com\"") && shown.contains("token_count: 3"),
+        "os campos comuns aparecem com o valor"
+    );
     assert_eq!(format!("{:?}", Cpf("123.456.789-09".into())), "Cpf([FILTERED])");
     assert!(!format!("{account:#?}").contains("segredo"), "o formato alternativo também filtra");
 }

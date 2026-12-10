@@ -160,7 +160,8 @@ pub struct Passwords {
 struct Inner {
     params: Params,
     /// Hash de referência para [`Passwords::verify_unknown_user`], calculado na construção:
-    /// assim nenhuma chamada paga um hash a mais.
+    /// assim nenhuma chamada paga um hash a mais. A senha dele vem do CSPRNG e é descartada,
+    /// então nenhuma senha conhecida passa por ele.
     dummy: PasswordHash,
     /// Hashes simultâneos nas versões `*_async`.
     slots: Arc<Semaphore>,
@@ -189,7 +190,7 @@ impl Passwords {
     /// # Errors
     ///
     /// `RORS-AUTH-001` se os parâmetros estiverem fora da faixa; `RORS-AUTH-003` se o hash de
-    /// referência não puder ser calculado.
+    /// referência não puder ser calculado; `RORS-AUTH-008` se o CSPRNG do sistema falhar.
     pub fn from_config(config: &Config) -> Result<Self, AuthError> {
         Self::new(config.framework().security.password)
     }
@@ -207,7 +208,11 @@ impl Passwords {
             0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
             n => usize::try_from(n).unwrap_or(1),
         };
-        let dummy = hash_with(&params, b"rors-usuario-inexistente")?;
+        // Senha aleatória e descartada: um valor fixo no código seria uma senha conhecida que
+        // confere com o hash de referência.
+        let mut unknown = Zeroizing::new([0u8; 32]);
+        getrandom::fill(unknown.as_mut_slice()).map_err(|_| AuthError::Random)?;
+        let dummy = hash_with(&params, unknown.as_slice())?;
         Ok(Self { inner: Arc::new(Inner { params, dummy, slots: Arc::new(Semaphore::new(slots)) }) })
     }
 
@@ -323,6 +328,19 @@ fn hash_with(params: &Params, password: &[u8]) -> Result<PasswordHash, AuthError
 mod tests {
     use super::*;
 
+    /// Senha fictícia gerada na execução (128 bits do CSPRNG, em hexadecimal): nenhum valor
+    /// fixo chega ao hash, e cada teste usa uma senha diferente.
+    fn secret() -> String {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).unwrap();
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Senha fictícia de `len` bytes, para os limites de tamanho.
+    fn secret_of_len(len: usize) -> String {
+        secret().chars().cycle().take(len).collect()
+    }
+
     /// Parâmetros mínimos: testes rápidos (o padrão OWASP leva dezenas de ms por hash).
     fn fast() -> Passwords {
         let mut s = PasswordSection::default();
@@ -334,32 +352,34 @@ mod tests {
     #[test]
     fn hashes_are_salted_argon2id_and_verify() {
         let p = fast();
-        let a = p.hash(&Password::new("segredo-de-teste")).unwrap();
-        let b = p.hash(&Password::new("segredo-de-teste")).unwrap();
+        let pw = secret();
+        let a = p.hash(&Password::new(pw.clone())).unwrap();
+        let b = p.hash(&Password::new(pw.clone())).unwrap();
         assert_ne!(a, b, "sal aleatório");
         assert!(a.as_str().starts_with("$argon2id$v=19$m=64,t=1,p=1$"), "{}", a.as_str());
-        assert_eq!(p.verify(&Password::new("segredo-de-teste"), &a), Verification::Valid);
-        assert_eq!(p.verify(&Password::new("segredo-de-testE"), &a), Verification::Invalid);
-        assert!(!p.verify(&Password::new(""), &a).is_valid());
+        assert_eq!(p.verify(&Password::new(pw.clone()), &a), Verification::Valid);
+        assert_eq!(p.verify(&Password::new(pw.to_uppercase()), &a), Verification::Invalid);
+        assert!(!p.verify(&Password::new(String::new()), &a).is_valid());
     }
 
     #[test]
     fn old_parameters_ask_for_a_rehash() {
         let old = fast();
-        let hash = old.hash(&Password::new("x")).unwrap();
+        let x = secret();
+        let hash = old.hash(&Password::new(x.clone())).unwrap();
         let mut s = PasswordSection::default();
         s.memory_kib = 128;
         s.iterations = 1;
         let new = Passwords::new(s).unwrap();
-        assert_eq!(new.verify(&Password::new("x"), &hash), Verification::ValidNeedsRehash);
-        assert_eq!(new.verify(&Password::new("y"), &hash), Verification::Invalid);
+        assert_eq!(new.verify(&Password::new(x.clone()), &hash), Verification::ValidNeedsRehash);
+        assert_eq!(new.verify(&Password::new(secret()), &hash), Verification::Invalid);
         // Argon2i (outro algoritmo da família) também é aceito e pede rehash.
         let argon2i = Argon2::new(Algorithm::Argon2i, Version::V0x13, Params::new(64, 1, 1, None).unwrap())
-            .hash_password(b"x")
+            .hash_password(x.as_bytes())
             .unwrap()
             .to_string();
         assert_eq!(
-            old.verify(&Password::new("x"), &PasswordHash::parse(argon2i).unwrap()),
+            old.verify(&Password::new(x.clone()), &PasswordHash::parse(argon2i).unwrap()),
             Verification::ValidNeedsRehash
         );
     }
@@ -367,16 +387,17 @@ mod tests {
     #[test]
     fn length_limits_and_secrets_stay_hidden() {
         let p = fast();
-        let long = Password::new("a".repeat(MAX_PASSWORD_BYTES + 1));
+        let long = Password::new(secret_of_len(MAX_PASSWORD_BYTES + 1));
         let err = p.hash(&long).unwrap_err();
         assert!(err.to_string().contains("RORS-AUTH-002"));
         let class = rors_core::error_class::classify(&err).expect("classificado para 422");
         assert_eq!(class.code, "RORS-AUTH-002");
-        assert!(p.hash(&Password::new("")).is_err());
-        assert!(p.hash(&Password::new("a".repeat(MAX_PASSWORD_BYTES))).is_ok());
+        assert!(p.hash(&Password::new(String::new())).is_err());
+        assert!(p.hash(&Password::new(secret_of_len(MAX_PASSWORD_BYTES))).is_ok());
 
-        assert_eq!(format!("{:?}", Password::new("segredo")), "Password([oculta])");
-        let hash = p.hash(&Password::new("segredo")).unwrap();
+        let pw = secret();
+        assert_eq!(format!("{:?}", Password::new(pw.clone())), "Password([oculta])");
+        let hash = p.hash(&Password::new(pw)).unwrap();
         assert_eq!(format!("{hash:?}"), "PasswordHash($argon2id$…)");
     }
 
@@ -391,7 +412,7 @@ mod tests {
         let too_long = format!(r#"{{"password":"{}"}}"#, "a".repeat(MAX_PASSWORD_BYTES + 1));
         assert!(serde_json::from_str::<Login>(&too_long).is_err());
 
-        let hash = fast().hash(&Password::new("abc")).unwrap();
+        let hash = fast().hash(&Password::new(secret())).unwrap();
         let json = serde_json::to_string(&hash).unwrap();
         assert_eq!(serde_json::from_str::<PasswordHash>(&json).unwrap(), hash);
         assert!(serde_json::from_str::<PasswordHash>(r#""md5:abc""#).is_err());
@@ -401,11 +422,11 @@ mod tests {
     #[test]
     fn unknown_users_cost_a_verification_and_never_pass() {
         let p = fast();
-        assert_eq!(p.verify_unknown_user(&Password::new("rors-usuario-inexistente")), Verification::Invalid);
+        assert_eq!(p.verify_unknown_user(&Password::new(secret())), Verification::Invalid);
         // O hash de referência é calculado na construção, com os parâmetros atuais: a chamada
         // custa exatamente uma verificação, como a de um usuário existente.
         assert!(p.inner.dummy.as_str().starts_with("$argon2id$v=19$m=64,t=1,p=1$"), "{:?}", p.inner.dummy);
-        assert_eq!(p.verify(&Password::new("rors-usuario-inexistente"), &p.inner.dummy), Verification::Valid);
+        assert_ne!(fast().inner.dummy, p.inner.dummy, "cada construção tem o próprio hash de referência");
     }
 
     /// O PHC de `hash` com o parâmetro `from` trocado por `to`.
@@ -416,44 +437,49 @@ mod tests {
     #[test]
     fn stored_hashes_with_excessive_cost_or_argon2d_are_refused_without_computing() {
         let p = fast();
-        let hash = p.hash(&Password::new("x")).unwrap();
+        let x = secret();
+        let hash = p.hash(&Password::new(x.clone())).unwrap();
         // Com t = u32::MAX o cálculo levaria horas: a recusa precisa vir antes dele.
         let start = std::time::Instant::now();
-        assert_eq!(p.verify(&Password::new("x"), &tampered(&hash, "t=1", "t=4294967295")), Verification::Invalid);
-        assert_eq!(p.verify(&Password::new("x"), &tampered(&hash, "m=64", "m=4194304")), Verification::Invalid);
-        assert_eq!(p.verify(&Password::new("x"), &tampered(&hash, "p=1", "p=17")), Verification::Invalid);
+        assert_eq!(p.verify(&Password::new(x.clone()), &tampered(&hash, "t=1", "t=4294967295")), Verification::Invalid);
+        assert_eq!(p.verify(&Password::new(x.clone()), &tampered(&hash, "m=64", "m=4194304")), Verification::Invalid);
+        assert_eq!(p.verify(&Password::new(x.clone()), &tampered(&hash, "p=1", "p=17")), Verification::Invalid);
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
         // Até 4 vezes o custo atual ainda é verificado (parâmetros reduzidos depois).
         let older = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(256, 4, 1, None).unwrap())
-            .hash_password(b"x")
+            .hash_password(x.as_bytes())
             .unwrap()
             .to_string();
-        assert_eq!(p.verify(&Password::new("x"), &PasswordHash::parse(older).unwrap()), Verification::ValidNeedsRehash);
+        assert_eq!(
+            p.verify(&Password::new(x.clone()), &PasswordHash::parse(older).unwrap()),
+            Verification::ValidNeedsRehash
+        );
         let argon2d = Argon2::new(Algorithm::Argon2d, Version::V0x13, Params::new(64, 1, 1, None).unwrap())
-            .hash_password(b"x")
+            .hash_password(x.as_bytes())
             .unwrap()
             .to_string();
-        assert_eq!(p.verify(&Password::new("x"), &PasswordHash::parse(argon2d).unwrap()), Verification::Invalid);
+        assert_eq!(p.verify(&Password::new(x.clone()), &PasswordHash::parse(argon2d).unwrap()), Verification::Invalid);
     }
 
     #[test]
     fn hashes_with_short_output_or_salt_ask_for_a_rehash() {
         let p = fast();
+        let x = secret();
         let short_output = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(64, 1, 1, Some(16)).unwrap())
-            .hash_password(b"x")
+            .hash_password(x.as_bytes())
             .unwrap()
             .to_string();
         assert_eq!(
-            p.verify(&Password::new("x"), &PasswordHash::parse(short_output).unwrap()),
+            p.verify(&Password::new(x.clone()), &PasswordHash::parse(short_output).unwrap()),
             Verification::ValidNeedsRehash
         );
         let salt = phc::Salt::from_b64("c2FsdHNhbHQ").unwrap(); // 8 bytes
         let short_salt = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(64, 1, 1, None).unwrap())
-            .hash_password_with_salt(b"x", salt.as_ref())
+            .hash_password_with_salt(x.as_bytes(), salt.as_ref())
             .unwrap()
             .to_string();
         assert_eq!(
-            p.verify(&Password::new("x"), &PasswordHash::parse(short_salt).unwrap()),
+            p.verify(&Password::new(x.clone()), &PasswordHash::parse(short_salt).unwrap()),
             Verification::ValidNeedsRehash
         );
     }
@@ -465,11 +491,12 @@ mod tests {
         s.iterations = 1;
         s.max_concurrent = 1;
         let p = Passwords::new(s).unwrap();
+        let x = secret();
         assert_eq!(p.inner.slots.available_permits(), 1);
         let tasks: Vec<_> = (0..4)
             .map(|_| {
-                let p = p.clone();
-                tokio::spawn(async move { p.hash_async(Password::new("x")).await })
+                let (p, x) = (p.clone(), x.clone());
+                tokio::spawn(async move { p.hash_async(Password::new(x.clone())).await })
             })
             .collect();
         for t in tasks {
@@ -503,8 +530,9 @@ mod tests {
     #[tokio::test]
     async fn async_variants_run_off_the_runtime_threads() {
         let p = fast();
-        let hash = p.hash_async(Password::new("x")).await.unwrap();
-        assert!(p.verify_async(Password::new("x"), hash.clone()).await.is_valid());
-        assert!(!p.verify_unknown_user_async(Password::new("x")).await.is_valid());
+        let x = secret();
+        let hash = p.hash_async(Password::new(x.clone())).await.unwrap();
+        assert!(p.verify_async(Password::new(x.clone()), hash.clone()).await.is_valid());
+        assert!(!p.verify_unknown_user_async(Password::new(x.clone())).await.is_valid());
     }
 }

@@ -651,10 +651,11 @@ mod https {
         // da chave e a do certificado) também não impedem o início: o emissor os refaz.
         let blog = dir.path().join("acme/blog");
         std::fs::create_dir_all(&blog).unwrap();
-        for (cert, key) in [("loja.pem", "loja.key"), ("admin.pem", "loja.key")] {
+        for (case, (cert, key)) in [("loja.pem", "loja.key"), ("admin.pem", "loja.key")].into_iter().enumerate() {
             std::fs::copy(dir.path().join(cert), blog.join("cert.pem")).unwrap();
             std::fs::copy(dir.path().join(key), blog.join("key.pem")).unwrap();
-            rors_proxy::check_tls(&cfg).unwrap_or_else(|e| panic!("{cert} + {key}: {e}"));
+            // Pela posição do caso: a mensagem não carrega nomes de arquivos de chave.
+            rors_proxy::check_tls(&cfg).unwrap_or_else(|e| panic!("caso nº {case} dos arquivos ACME: {e}"));
             let (_, https, proxy) = start_tls(&cfg).await;
             let (res, _) = request(&connector, https, "loja.test", "loja.test", "/who").await.unwrap();
             assert!(res.starts_with("HTTP/1.1 200"), "{res}");

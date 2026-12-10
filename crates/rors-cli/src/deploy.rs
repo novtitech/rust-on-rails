@@ -537,8 +537,8 @@ mod tests {
         assert!(docker.contains("EXPOSE 3000"));
         assert!(!docker.contains("node:"), "sem web/, sem estágio do Node");
         assert!(!docker.contains("public/build"));
-        for secret in [".env", "**/*.key", "**/*.pem", "target"] {
-            assert!(ignore.lines().any(|l| l == secret), "{secret} fora do .dockerignore:\n{ignore}");
+        for pattern in [".env", "**/*.key", "**/*.pem", "target"] {
+            assert!(ignore.lines().any(|l| l == pattern), "{pattern} fora do .dockerignore:\n{ignore}");
         }
         assert!(warnings.is_empty(), "{warnings:?}");
     }
