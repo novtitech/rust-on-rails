@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `rors-proxy status` mostra os túneis WebSocket abertos de cada app, na coluna `TÚNEIS` e no campo `tunnels` do `--json`; um proxy anterior, sem o campo, aparece com `0` ([ADR 0326](docs/decisoes/0326-tuneis-no-status-do-proxy.md)).
 - O `rors-proxy` repassa WebSocket: um `GET` com `Upgrade: websocket` vira um túnel com o upstream depois do `101`, contando nos limites de conexões e fechado pelo `server.idle_timeout`, no desligamento ou quando uma ponta fecha. Antes, o `Upgrade` era removido. Outros `Upgrade` continuam removidos, e um `101` para outro protocolo vira `502` ([ADR 0325](docs/decisoes/0325-websocket-no-rors-proxy.md)).
 - O `preflight` do `rors deploy onprem` confere, com um pacote ligado à glibc, se o servidor a tem (`getconf GNU_LIBC_VERSION`), e para antes do envio num servidor musl (Alpine), sugerindo a plataforma `*-linux-musl` ([ADR 0324](docs/decisoes/0324-glibc-no-preflight.md)).
 - `rors deploy k8s --gateway [namespace/]nome:listener` prende o `HTTPRoute` a um listener do Gateway pelo `sectionName` ([ADR 0323](docs/decisoes/0323-listener-do-gateway.md)).
