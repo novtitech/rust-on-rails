@@ -1499,6 +1499,8 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         ") -> Result<(ETag, Json<ProductResource>)> {",
         "    if_match.check(&ETag::of_json(&ProductResource::from(product.clone()))?)?;\n    product.update(form, &db).await?;",
         "    Ok((ETag::of_json(&updated)?, Json(updated)))",
+        // e no `delete` (ADR 0333)
+        "    if_match.check(&ETag::of_json(&ProductResource::from(product.clone()))?)?;\n    product.delete(&db).await?;",
     ] {
         assert!(code.contains(expected), "falta {expected}:\n{code}");
     }
@@ -1525,6 +1527,10 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
     assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"), "{test}");
     assert!(test.contains(".header(\"if-match\", if_match)"), "o teste gerado confere o If-Match:\n{test}");
     assert!(test.contains("Some(\"RORS-WEB-412\")"), "{test}");
+    assert!(
+        test.contains("rors::axum::http::Request::delete("),
+        "o teste gerado confere o If-Match no delete:\n{test}"
+    );
 }
 
 #[test]
@@ -2010,10 +2016,14 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
     assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");
     // `If-Match` depois da policy: quem não é dono recebe 403, não 412 (ADR 0332)
-    assert!(
-        module.contains(
-            "authorize!(manage_note(&user, &note))?;\n    if_match.check(&ETag::of_json(&NoteResource::from(note.clone()))?)?;"
-        ),
+    // no `update` e no `delete` (ADR 0333)
+    assert_eq!(
+        module
+            .matches(
+                "authorize!(manage_note(&user, &note))?;\n    if_match.check(&ETag::of_json(&NoteResource::from(note.clone()))?)?;"
+            )
+            .count(),
+        2,
         "{module}"
     );
     assert!(module.contains("Note::create(input.into_form(user.id), &db)"), "{module}");

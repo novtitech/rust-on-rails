@@ -671,12 +671,19 @@ pub async fn update_{var}_{version}(
     Ok((ETag::of_json(&updated)?, Json(updated)))
 }}
 
-/// Apaga um `{record}`.
+/// Apaga um `{record}`. Com `If-Match` (o `ETag` do `show` sem `?fields=`), só apaga a
+/// versão que o cliente leu (ADR 0333).
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
-pub async fn delete_{var}_{version}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<NoContent> {{
+pub async fn delete_{var}_{version}(
+    ctx: Ctx,
+    {session}Path(id): Path<{record}Id>,
+    if_match: IfMatch,
+) -> Result<NoContent> {{
     {guard}
     let db = ctx.db();
-    {record}::find(id, &db).await?.delete(&db).await?;
+    let {var} = {record}::find(id, &db).await?;
+    if_match.check(&ETag::of_json(&{resource}::from({var}.clone()))?)?;
+    {var}.delete(&db).await?;
     Ok(NoContent)
 }}
 "#
@@ -793,7 +800,17 @@ async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api(
     assert_eq!(stale.problem_code().as_deref(), Some("RORS-WEB-412"));
     let res = {writer}.request(patch(&etag)).await.assert_status(StatusCode::OK);
     assert!(res.header("etag").is_some(), "a resposta leva o ETag da nova versão");
-    {writer}.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    // `If-Match` também no `delete`: com outra versão é 412 e o registro fica (ADR 0333)
+    let delete = |if_match: &str| {{
+        rors::axum::http::Request::delete(format!("{base}/{{id}}"))
+            .header("if-match", if_match)
+            .body(rors::axum::body::Body::empty())
+            .expect("requisição válida")
+    }};
+    let stale = {writer}.request(delete("\"outra\"")).await.assert_status(StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.problem_code().as_deref(), Some("RORS-WEB-412"));
+    let etag = app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).header("etag").expect("ETag no show").to_owned();
+    {writer}.request(delete(&etag)).await.assert_status(StatusCode::NO_CONTENT);
     app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
 }}
 "#

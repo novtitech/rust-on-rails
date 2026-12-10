@@ -608,13 +608,19 @@ pub async fn update_{var}_{version}(
     Ok((ETag::of_json(&updated)?, Json(updated)))
 }}
 
-/// Apaga um `{record}`.
+/// Apaga um `{record}`. Com `If-Match`, só apaga a versão que o cliente leu (ADR 0333).
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
-pub async fn delete_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<NoContent> {{
+pub async fn delete_{var}_{version}(
+    ctx: Ctx,
+    session: Session,
+    Path(id): Path<{record}Id>,
+    if_match: IfMatch,
+) -> Result<NoContent> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
     let {var} = {record}::find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
+    if_match.check(&ETag::of_json(&{resource}::from({var}.clone()))?)?;
     {var}.delete(&db).await?;
     Ok(NoContent)
 }}
