@@ -56,6 +56,9 @@ pub(crate) struct Options<'a> {
     pub(crate) web_resources: Option<&'a str>,
     /// Os recursos do contêiner de cada worker, no mesmo formato (ADR 0302).
     pub(crate) worker_resources: Option<&'a str>,
+    /// Os recursos do contêiner do `Job` da migração, no mesmo formato (ADR 0311); sem eles, os do
+    /// web (ADR 0304).
+    pub(crate) migrate_resources: Option<&'a str>,
     /// Os passos do canary do `--rollouts`, `<peso>:<pausa>,…` (ADR 0306); sem eles, `20:5m,50:5m`.
     pub(crate) canary_steps: Option<&'a str>,
 }
@@ -154,6 +157,8 @@ struct Project {
     web_resources: Resources,
     /// Os recursos do contêiner de cada worker (ADR 0302).
     worker_resources: Resources,
+    /// Os recursos do contêiner do `Job` da migração (ADR 0311).
+    migrate_resources: Resources,
     /// Os passos do canary (ADR 0306): o peso da versão nova e a pausa depois dele.
     canary_steps: Vec<(u32, String)>,
 }
@@ -289,6 +294,10 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         opts.web_resources.map(|v| check_resources("--web-resources", v)).transpose()?.unwrap_or_default();
     let worker_resources =
         opts.worker_resources.map(|v| check_resources("--worker-resources", v)).transpose()?.unwrap_or_default();
+    let migrate_resources = match opts.migrate_resources {
+        Some(value) => check_resources("--migrate-resources", value)?,
+        None => web_resources.clone(),
+    };
     if opts.canary_steps.is_some() && opts.rollouts.is_none() {
         bail!("--canary-steps são os passos do canary do Argo Rollouts: use junto do --rollouts");
     }
@@ -322,6 +331,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         worker_replicas,
         web_resources,
         worker_resources,
+        migrate_resources,
         canary_steps,
         app,
         bin,
@@ -605,8 +615,9 @@ fn worker(p: &Project, w: &Worker) -> String {
 
 /// O `Job` da migração, com os recursos do web (ADR 0304): é o mesmo binário, com a mesma
 /// configuração, e um namespace com `ResourceQuota` de CPU ou memória recusa o pod sem pedidos.
+/// O `--migrate-resources` troca esses recursos, para uma migração que move mais dados (ADR 0311).
 fn migrate_job(p: &Project) -> String {
-    let container = container(p, "migrate", &p.web_resources.yaml()).replacen(
+    let container = container(p, "migrate", &p.migrate_resources.yaml()).replacen(
         "args: [\"migrate\"]",
         "args: [\"db\", \"migrate\"]",
         1,
@@ -1164,6 +1175,7 @@ mod tests {
         worker_replicas: None,
         web_resources: None,
         worker_resources: None,
+        migrate_resources: None,
         canary_steps: None,
     };
 
@@ -1237,6 +1249,37 @@ mod tests {
         let job = file(&files(dir.path(), &opts), "migrate/job.yaml").to_owned();
         assert!(job.contains(&block("500m", "1Gi", "2Gi")), "o --web-resources: {job}");
         assert_eq!(job.matches("resources:").count(), 1, "{job}");
+    }
+
+    #[test]
+    fn migrate_resources_replace_the_resources_of_the_web_only_in_the_job() {
+        let dir = project_dir("rors::app()\n");
+        let opts = Options {
+            web_resources: Some("cpu=500m,memory=1Gi,memory-limit=2Gi"),
+            migrate_resources: Some("cpu=1,memory=2Gi,memory-limit=4Gi"),
+            ..NONE
+        };
+        let all = files(dir.path(), &opts);
+        let job = file(&all, "migrate/job.yaml");
+        assert!(
+            job.contains(
+                "              cpu: 1\n              memory: 2Gi\n            limits:\n              memory: 4Gi\n"
+            ),
+            "{job}"
+        );
+        assert!(!job.contains("1Gi"), "o Job não leva os recursos do web: {job}");
+        let web = file(&all, "deployment-web.yaml");
+        assert!(
+            web.contains("              cpu: 500m\n              memory: 1Gi\n"),
+            "o web continua com os seus: {web}"
+        );
+        assert!(!web.contains("4Gi"), "{web}");
+        let err = kustomize(dir.path(), &Options { migrate_resources: Some("memory=4Gi,memory-limit=1Gi"), ..NONE })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--migrate-resources"), "o erro nomeia a opção: {err}");
+        let err = kustomize(dir.path(), &Options { migrate_resources: Some("cpu=0"), ..NONE }).unwrap_err().to_string();
+        assert!(err.contains("--migrate-resources"), "{err}");
     }
 
     #[test]
