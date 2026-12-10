@@ -5,6 +5,7 @@
 //! contratos ([`CONTRACTS`]) e os geradores de `contracts.ts` ([`contracts_ts`]) e `routes.ts`
 //! ([`routes_ts`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -120,6 +121,17 @@ ts_primitive!("null", serde_json::json!({ "type": "null" }); ());
 ts_primitive!("unknown", serde_json::json!({}); serde_json::Value);
 
 impl<T: TsType + ?Sized> TsType for &T {
+    fn ts_type() -> String {
+        T::ts_type()
+    }
+
+    fn json_schema() -> serde_json::Value {
+        T::json_schema()
+    }
+}
+
+/// `Cow<'a, str>` e os outros empréstimos que o serde escreve como o valor de dentro (ADR 0297).
+impl<T: TsType + ToOwned + ?Sized> TsType for Cow<'_, T> {
     fn ts_type() -> String {
         T::ts_type()
     }

@@ -65,18 +65,23 @@ struct Meta<'a> {
     /// O nome Rust, sem `r#`.
     plain: String,
     params: Vec<&'a syn::Ident>,
+    /// Os lifetimes (ADR 0297); no registro, cada um vira `'static`. Os limites entre eles
+    /// (`'b: 'a`) ficam na definição: o Rust os deduz no `impl`.
+    lifetimes: Vec<&'a syn::Lifetime>,
     description: TokenStream,
 }
 
-/// Os parâmetros de tipo de `generics` (ADR 0272). Só parâmetros de tipo sem limites nem
-/// padrão: o registro do contrato usa um tipo marcador no lugar de cada um, e um limite na
-/// definição (`T: Clone`) exigiria que o marcador o cumprisse. Os limites ficam nos `impl`.
-fn type_params(generics: &syn::Generics) -> syn::Result<Vec<&syn::Ident>> {
+/// Os parâmetros de tipo e os lifetimes de `generics` (ADRs 0272 e 0297). Só parâmetros de tipo
+/// sem limites nem padrão: o registro do contrato usa um tipo marcador no lugar de cada um, e um
+/// limite na definição (`T: Clone`) exigiria que o marcador o cumprisse. Os limites ficam nos
+/// `impl`. Um lifetime não muda o JSON: o registro usa `'static`, que cumpre qualquer limite
+/// entre lifetimes (`'b: 'a`), e um parâmetro de tipo com lifetime (`T: 'a`) fica recusado.
+fn type_params(generics: &syn::Generics) -> syn::Result<(Vec<&syn::Ident>, Vec<&syn::Lifetime>)> {
     let refuse = |span: &dyn quote::ToTokens| {
         syn::Error::new_spanned(
             span,
             format!(
-                "{UNSUPPORTED} `#[derive(Contract)]` aceita só parâmetros de tipo sem limites (`struct Page<T>`), sem lifetimes nem `const`; ponha os limites (`T: Serialize`) nos `impl`, não na definição"
+                "{UNSUPPORTED} `#[derive(Contract)]` aceita só lifetimes e parâmetros de tipo sem limites (`struct Page<'a, T>`), sem `const`; ponha os limites (`T: Serialize`) nos `impl`, não na definição"
             ),
         )
     };
@@ -84,17 +89,19 @@ fn type_params(generics: &syn::Generics) -> syn::Result<Vec<&syn::Ident>> {
         return Err(refuse(clause));
     }
     let mut params = Vec::new();
+    let mut lifetimes = Vec::new();
     for param in &generics.params {
         match param {
             syn::GenericParam::Type(t) if t.bounds.is_empty() && t.default.is_none() => params.push(&t.ident),
+            syn::GenericParam::Lifetime(l) => lifetimes.push(&l.lifetime),
             other => return Err(refuse(other)),
         }
     }
-    Ok(params)
+    Ok((params, lifetimes))
 }
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let params = type_params(&input.generics)?;
+    let (params, lifetimes) = type_params(&input.generics)?;
     let container = container_opts(&input.attrs)?;
     let ident = &input.ident;
     let plain = syn::ext::IdentExt::unraw(ident).to_string();
@@ -106,7 +113,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         format!("{name}<{}>", list.join(", "))
     };
     let docs = doc_comment(&input.attrs, "");
-    let meta = Meta { ident, name, header, plain, params, description: opt_str(doc_text(&input.attrs)) };
+    let meta = Meta { ident, name, header, plain, params, lifetimes, description: opt_str(doc_text(&input.attrs)) };
     let (body, schema) = match &input.data {
         Data::Struct(data) => {
             if container.tag.is_some() || container.content.is_some() || container.untagged {
@@ -183,7 +190,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 /// O registro usa um marcador por parâmetro, cujo TypeScript é o próprio nome (`T`), e a
 /// declaração sai como `export interface Page<T>`.
 fn finish(meta: &Meta<'_>, body: &TokenStream, schema: &TokenStream) -> TokenStream {
-    let Meta { ident, name, plain, params, description, .. } = meta;
+    let Meta { ident, name, plain, params, lifetimes, description, .. } = meta;
     // Sem trocar a caixa: `Foo` e `FOO` no mesmo módulo geram statics diferentes.
     let static_name = format_ident!("__RORS_CONTRACT_{}", plain);
     let ident_str = plain;
@@ -192,19 +199,26 @@ fn finish(meta: &Meta<'_>, body: &TokenStream, schema: &TokenStream) -> TokenStr
         .map(|p| format_ident!("__RorsContractParam_{}_{}", plain, syn::ext::IdentExt::unraw(*p).to_string()))
         .collect();
     let marker_names: Vec<String> = params.iter().map(|p| syn::ext::IdentExt::unraw(*p).to_string()).collect();
+    let names = lifetimes;
+    let statics = names.iter().map(|_| quote! { 'static });
     let (impl_generics, ty_generics, registered, ts_type, json_schema) = if params.is_empty() {
+        let (impl_generics, ty_generics, registered) = if names.is_empty() {
+            (quote! {}, quote! {}, quote! { #ident })
+        } else {
+            (quote! { <#(#names),*> }, quote! { <#(#names),*> }, quote! { #ident<#(#statics),*> })
+        };
         (
-            quote! {},
-            quote! {},
-            quote! { #ident },
+            impl_generics,
+            ty_generics,
+            registered,
             quote! { ::std::borrow::ToOwned::to_owned(#name) },
             quote! { ::rors::__private::contract::schema::reference(#name) },
         )
     } else {
         (
-            quote! { <#(#params: ::rors::__private::contract::TsType),*> },
-            quote! { <#(#params),*> },
-            quote! { #ident<#(#markers),*> },
+            quote! { <#(#names,)* #(#params: ::rors::__private::contract::TsType),*> },
+            quote! { <#(#names,)* #(#params),*> },
+            quote! { #ident<#(#statics,)* #(#markers),*> },
             quote! {
                 ::std::format!(
                     "{}<{}>",
@@ -1044,10 +1058,13 @@ mod tests {
         // Genéricos (ADR 0272): só parâmetros de tipo sem limites na definição.
         assert!(error_of("struct Page<T> { items: Vec<T>, total: u64 }").is_empty());
         assert!(error_of("#[serde(tag = \"t\")] enum E<A, B> { X { a: A }, Y { b: B } }").is_empty());
+        // Lifetimes (ADR 0297), também com limite entre eles e junto de um parâmetro de tipo.
+        assert!(error_of("struct A<'a> { a: &'a str }").is_empty());
+        assert!(error_of("struct A<'a, 'b: 'a, T> { a: &'a str, b: &'b T }").is_empty());
         for src in [
             "struct A<T: Clone> { a: T }",
             "struct A<T> where T: Clone { a: T }",
-            "struct A<'a> { a: &'a str }",
+            "struct A<'a, T: 'a> { a: &'a T }",
             "struct A<const N: usize> { a: [u8; N] }",
             "struct A<T = u32> { a: T }",
         ] {

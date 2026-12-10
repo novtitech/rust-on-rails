@@ -1,6 +1,7 @@
 //! Contratos TypeScript (docs/05, ADR 0016): `#[derive(Contract)]`, `contracts.ts` e `routes.ts`.
 #![expect(clippy::expect_used, reason = "asserções sobre o texto gerado")]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use rors::Contract;
@@ -117,6 +118,28 @@ pub struct Draft {
     pub title: String,
     #[serde(flatten)]
     pub audit: Option<Audit>,
+}
+
+/// Cartão de produto com textos emprestados, sem cópia (ADR 0297).
+#[derive(Debug, Serialize, Contract)]
+pub struct ProductCardRef<'a> {
+    pub name: &'a str,
+    pub tags: Vec<Cow<'a, str>>,
+}
+
+/// Rótulo com lifetimes e um parâmetro de tipo, um limitado pelo outro.
+#[derive(Debug, Serialize, Contract)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Labeled<'a, 'b: 'a, T> {
+    Plain { label: &'a str },
+    Valued { label: &'b str, value: T },
+}
+
+/// Props de uma vitrine, montadas com empréstimos dos dados carregados.
+#[derive(Debug, Serialize, Contract)]
+pub struct ShelfProps<'a> {
+    pub featured: ProductCardRef<'a>,
+    pub labels: Vec<Labeled<'a, 'a, u32>>,
 }
 
 /// Uma página de itens de qualquer tipo (ADR 0272).
@@ -323,6 +346,44 @@ async fn a_flattened_option_has_all_of_its_fields_or_none() {
     let schema = Draft::schema();
     assert_eq!(schema["allOf"][0]["required"], json!(["title"]));
     assert_eq!(schema["allOf"][1], json!({ "anyOf": [{ "$ref": "#/components/schemas/Audit" }, {}] }));
+}
+
+#[tokio::test]
+async fn contracts_with_lifetimes_are_declared_without_them() {
+    use rors::contract::Contract as _;
+    use serde_json::{json, to_value};
+
+    let (contracts, _) = files();
+    for expected in [
+        "export interface ProductCardRef {\n  name: string;\n  tags: string[];\n}",
+        "export type Labeled<T> =\n  | { kind: \"plain\"; label: string }\n  | { kind: \"valued\"; label: string; value: T };",
+        "export interface ShelfProps {\n  featured: ProductCardRef;\n  labels: Labeled<number>[];\n}",
+    ] {
+        assert!(contracts.contains(expected), "falta {expected}\nem\n{contracts}");
+    }
+    assert_eq!(contracts.matches("export interface ProductCardRef ").count(), 1, "uma declaração por tipo");
+
+    // O JSON do serde com os empréstimos, igual ao de um tipo com dados próprios.
+    let name = String::from("Café");
+    let props = ShelfProps {
+        featured: ProductCardRef { name: &name, tags: vec![Cow::Borrowed("novo"), Cow::Owned("moído".into())] },
+        labels: vec![Labeled::Plain { label: &name }, Labeled::Valued { label: "estoque", value: 3 }],
+    };
+    assert_eq!(
+        to_value(&props).expect("serializa"),
+        json!({
+            "featured": { "name": "Café", "tags": ["novo", "moído"] },
+            "labels": [{ "kind": "plain", "label": "Café" }, { "kind": "valued", "label": "estoque", "value": 3 }]
+        })
+    );
+
+    let schema = ShelfProps::schema();
+    assert_eq!(schema["properties"]["featured"], json!({ "$ref": "#/components/schemas/ProductCardRef" }));
+    assert_eq!(schema["properties"]["labels"]["items"]["oneOf"][1]["properties"]["value"]["type"], "integer");
+    assert_eq!(
+        ProductCardRef::schema()["properties"]["tags"],
+        json!({ "type": "array", "items": { "type": "string" } })
+    );
 }
 
 #[tokio::test]

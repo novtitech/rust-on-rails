@@ -40,7 +40,7 @@ pub async fn index(ctx: Ctx) -> Result<Page> {
 - O nome do componente é o caminho em `web/src/pages/` sem `.tsx`.
 - Todo tipo usado nas props também deriva `Contract` (ou é um tipo conhecido: textos, números, `Option`, `Vec`, `Id`, `Timestamp`, `Paginated`).
 - Envie só o que a página mostra. As props vão para o HTML da página: nunca coloque segredos, hashes ou dados de outros usuários.
-- Genéricos sem limites, enums com dados e `#[serde(flatten)]` (também num `Option`) são aceitos. Limites, lifetimes e `const` nos genéricos, e o `flatten` num mapa ou com `skip_serializing_if`, ainda não (`RORS-CONTRACT-005`).
+- Genéricos sem limites, lifetimes (`&'a str`), enums com dados e `#[serde(flatten)]` (também num `Option`) são aceitos. Limites e `const` nos genéricos, e o `flatten` num mapa ou com `skip_serializing_if`, ainda não (`RORS-CONTRACT-005`).
 
 ## 2. Tipos e rotas
 
