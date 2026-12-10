@@ -19,7 +19,7 @@ Com `--keda`, o `rors deploy k8s --eject kustomize` escala o worker pela fila, d
    - só `<dígitos>-<dígitos>`.
 
    Um valor inválido sai com código 1 e uma mensagem que diz o formato e o motivo do mínimo.
-4. **Os mesmos limites para todos os grupos.** Um limite por grupo (`--worker critico=critical` com limites próprios) fica fora deste incremento, como os recursos (CPU e memória) configuráveis.
+4. **Os mesmos limites para todos os grupos.** Um limite por grupo (`--worker critico=critical` com limites próprios) fica fora deste incremento, como os recursos (CPU e memória) configuráveis, que chegaram no [ADR 0302](0302-recursos-dos-conteineres-no-k8s.md), os mesmos para todos os grupos.
 
 ## Alternativas consideradas
 

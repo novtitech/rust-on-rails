@@ -420,7 +420,7 @@ Pipeline (falha rápido):
 ```bash
 rors deploy                          # usa o alvo padrão de config/deploy.toml
 rors deploy production --target ssh|docker|fly|k8s   # planejado
-rors deploy k8s --eject kustomize [--image ghcr.io/org/app:1.4.2|ghcr.io/org/app@sha256:…] [--host loja.exemplo.com.br [--gateway infra/publico]] [--keda] [--external-secrets vault-producao] [--worker critico=critical] [--rps 50] [--rollouts] [--prometheus http://prometheus.monitoring:9090] [--web-replicas 3-20] [--worker-replicas 2-30]  # ADRs 0224, 0225, 0227 a 0229, 0232, 0236, 0237 e 0300
+rors deploy k8s --eject kustomize [--image ghcr.io/org/app:1.4.2|ghcr.io/org/app@sha256:…] [--host loja.exemplo.com.br [--gateway infra/publico]] [--keda] [--external-secrets vault-producao] [--worker critico=critical] [--rps 50] [--rollouts] [--prometheus http://prometheus.monitoring:9090] [--web-replicas 3-20] [--worker-replicas 2-30] [--web-resources cpu=250m,memory=256Mi,memory-limit=1Gi] [--worker-resources memory-limit=1Gi]  # ADRs 0224, 0225, 0227 a 0229, 0232, 0236, 0237 e 0300
 rors deploy rollback                 # volta para a release anterior
 rors deploy status | logs | exec "migrate"
 ```

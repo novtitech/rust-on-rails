@@ -26,7 +26,7 @@ O `rors deploy k8s` (ADR 0224) gera um Deployment de worker para todas as filas 
    - sem `.jobs()` no app, o `--worker` é recusado.
 4. **A `NetworkPolicy` sem entrada passa a valer para todo componente do app que não é o `web`** (`NotIn ["web"]`), em vez de listar `worker` e `migrate`. Os grupos ficam sem entrada sem outra mudança, e um componente novo nasce fechado.
 5. **Fora deste incremento:**
-   - limites de réplicas e de recursos por grupo (os mesmos limites de réplicas para todos os grupos chegaram no [ADR 0301](0301-limites-de-replicas-do-worker-no-keda.md));
+   - limites de réplicas e de recursos por grupo (os mesmos limites de réplicas para todos os grupos chegaram no [ADR 0301](0301-limites-de-replicas-do-worker-no-keda.md), e os mesmos recursos no [ADR 0302](0302-recursos-dos-conteineres-no-k8s.md));
    - um agendador separado dos workers;
    - grupos no `rors generate systemd`, que chegaram no [ADR 0233](0233-grupos-de-worker-no-systemd.md).
 

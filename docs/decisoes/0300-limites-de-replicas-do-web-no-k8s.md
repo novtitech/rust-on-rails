@@ -21,7 +21,7 @@ O `rors deploy k8s --eject kustomize` escala o web de 2 a 10 réplicas, pelo HPA
 3. **O worker não muda:** ele escala pela fila com o `--keda` (ADR 0225), com limites próprios.
 4. **Fora deste incremento:**
    - os limites do worker no `--keda` (chegou no [ADR 0301](0301-limites-de-replicas-do-worker-no-keda.md));
-   - os recursos (CPU e memória) configuráveis.
+   - os recursos (CPU e memória) configuráveis (chegaram no [ADR 0302](0302-recursos-dos-conteineres-no-k8s.md)).
 
 ## Alternativas consideradas
 
