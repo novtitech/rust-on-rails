@@ -312,7 +312,7 @@ fn pipeline(root: &Path, opts: &BuildOpts, report: &mut Report) -> Result<()> {
 
     if opts.docker {
         let image = format!("{}:{}", pkg.name.to_ascii_lowercase(), pkg.version);
-        let cmd = docker_build(root, &image, meta.commit.as_deref());
+        let cmd = docker_build(root, &image, &meta);
         step(report, progress, "docker", cmd, "o `docker build` falhou")?;
         report.image = Some(image);
     }
@@ -438,13 +438,22 @@ fn cargo_build(root: &Path, bin: &str, target: Option<&str>, commit: Option<&str
     cmd
 }
 
+/// Prefixo das anotações de imagem da OCI (`org.opencontainers.image.*`).
+const OCI_LABEL: &str = "org.opencontainers.image";
+
 /// O `docker build` da imagem, com o commit no `--build-arg` [`COMMIT_ENV`] que o `Dockerfile`
 /// gerado declara como `ARG` do estágio de build (ADR 0248). Fora de um repositório git, o
 /// argumento não é passado e o binário da imagem sai sem o rótulo `commit`.
-fn docker_build(root: &Path, image: &str, commit: Option<&str>) -> Command {
+///
+/// A imagem recebe os rótulos OCI `title`, `version` e, num repositório git, `revision`
+/// (ADR 0249), postos pelo próprio `docker build`: valem também para um `Dockerfile` antigo.
+fn docker_build(root: &Path, image: &str, meta: &BundleMeta<'_>) -> Command {
     let mut cmd = Command::new("docker");
     cmd.current_dir(root).args(["build", "-t", image]);
-    if let Some(commit) = commit {
+    cmd.arg("--label").arg(format!("{OCI_LABEL}.title={}", meta.app));
+    cmd.arg("--label").arg(format!("{OCI_LABEL}.version={}", meta.version));
+    if let Some(commit) = &meta.commit {
+        cmd.arg("--label").arg(format!("{OCI_LABEL}.revision={commit}"));
         cmd.arg("--build-arg").arg(format!("{COMMIT_ENV}={commit}"));
     }
     cmd.arg(".");
@@ -632,10 +641,48 @@ mod tests {
         let args = |cmd: &std::process::Command| -> Vec<String> {
             cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
         };
-        let with = super::docker_build(dir.path(), "loja:0.1.0", Some("0123abcd"));
-        assert_eq!(args(&with), ["build", "-t", "loja:0.1.0", "--build-arg", "RORS_BUILD_COMMIT=0123abcd", "."]);
-        let without = super::docker_build(dir.path(), "loja:0.1.0", None);
-        assert_eq!(args(&without), ["build", "-t", "loja:0.1.0", "."]);
+        let meta = |commit: Option<&str>| super::BundleMeta {
+            app: "loja",
+            version: "0.1.0",
+            commit: commit.map(str::to_owned),
+            dirty: false,
+            built_at: String::new(),
+            sbom: None,
+            target: None,
+        };
+        let with = super::docker_build(dir.path(), "loja:0.1.0", &meta(Some("0123abcd")));
+        assert_eq!(
+            args(&with),
+            [
+                "build",
+                "-t",
+                "loja:0.1.0",
+                "--label",
+                "org.opencontainers.image.title=loja",
+                "--label",
+                "org.opencontainers.image.version=0.1.0",
+                "--label",
+                "org.opencontainers.image.revision=0123abcd",
+                "--build-arg",
+                "RORS_BUILD_COMMIT=0123abcd",
+                "."
+            ]
+        );
+        let without = super::docker_build(dir.path(), "loja:0.1.0", &meta(None));
+        assert_eq!(
+            args(&without),
+            [
+                "build",
+                "-t",
+                "loja:0.1.0",
+                "--label",
+                "org.opencontainers.image.title=loja",
+                "--label",
+                "org.opencontainers.image.version=0.1.0",
+                "."
+            ],
+            "fora do git, sem revision nem build-arg"
+        );
     }
 
     use super::*;
