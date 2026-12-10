@@ -19,7 +19,7 @@ Esse código também importa:
 2. **Links simbólicos continuam sem ser seguidos**, inclusive um `build.rs` que seja link.
 3. **As demais pastas ficam de fora:** `target/`, `vendor/`, `web/` e as crates de um workspace em outras pastas. O código de terceiros é coberto pelo inventário (`rors crypto inventory`) e pelo `cargo deny`.
 4. **Os efeitos chegam a todos os pontos que usam o exame:** o `rors verify` (etapa `crypto`), o `rors security scan` e o MCP (`check` com `kind: "crypto"`). A mensagem de sucesso deixa de dizer `src/` e passa a dizer "no código".
-5. **Fora deste incremento:** as crates de um workspace e os perfis de `crypto.profile`.
+5. **Fora deste incremento:** as crates de um workspace (chegaram no ADR 0257) e os perfis de `crypto.profile`.
 
 ## Alternativas consideradas
 
