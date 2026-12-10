@@ -409,6 +409,19 @@ fn database(s: &Sel<'_>) -> Vec<Panel> {
                 "{{http_route}}",
             )],
         ),
+        // Por fatia (ADR 0255), como os painéis HTTP da Visão geral (ADR 0254).
+        ts(
+            "Prováveis N+1, por fatia",
+            "Requisições com N+1 nas actions de cada fatia (src/features/<fatia>).",
+            "short",
+            vec![(
+                format!(
+                    "sum by (rors_slice) (increase({}{RATE}))",
+                    s.with("rors_db_n_plus_one_total", "rors_slice!=\"\"")
+                ),
+                "{{rors_slice}}",
+            )],
+        ),
     ]
 }
 
@@ -653,6 +666,19 @@ mod tests {
             "histogram_quantile(0.95, sum by (rors_slice, le) \
              (rate(http_server_request_duration_seconds_bucket{job=\"loja\",rors_slice!=\"\"}[$__rate_interval])))"
         );
+    }
+
+    #[test]
+    fn the_database_dashboard_counts_the_n_plus_one_by_slice() {
+        let dashboards = parsed("loja");
+        let database = &dashboards.iter().find(|(path, _)| path.ends_with("/database.json")).unwrap().1;
+        let panel =
+            database["panels"].as_array().unwrap().iter().find(|p| p["title"] == "Prováveis N+1, por fatia").unwrap();
+        assert_eq!(
+            panel["targets"][0]["expr"],
+            "sum by (rors_slice) (increase(rors_db_n_plus_one_total{job=\"loja\",rors_slice!=\"\"}[$__rate_interval]))"
+        );
+        assert_eq!(panel["targets"][0]["legendFormat"], "{{rors_slice}}");
     }
 
     #[test]
