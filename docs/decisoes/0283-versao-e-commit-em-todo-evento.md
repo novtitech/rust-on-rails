@@ -23,7 +23,7 @@ O exemplo de linha de log do docs/10 traz a versão em todo evento. Os ADRs 0250
 7. **Não há chave nova.** Os campos só existem quando o app informa a versão ou o binário vem do `rors build`. Para tirá-los, basta não informar a versão ou compilar com `cargo build`.
 8. **Fora deste incremento:**
    - o commit nos atributos de recurso dos traces, que dependem do OpenTelemetry;
-   - os demais campos do exemplo do docs/10 que ainda não existem, como `service` e `role` em todo evento.
+   - os demais campos do exemplo do docs/10 que ainda não existem, como `service` e `role` em todo evento (chegaram no ADR 0285, com o `env`).
 
 ## Alternativas consideradas
 
