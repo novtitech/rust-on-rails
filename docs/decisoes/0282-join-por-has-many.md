@@ -42,7 +42,7 @@ Os ADRs 0155 a 0279 deixaram o join por `has_many` de fora.
 - **Positivas:** relatórios do lado "um" da associação, filtrados e agrupados pelas duas tabelas, saem do query builder sem trocar a tabela da consulta.
 - **Negativas:** o par se repete por linha associada, como no SQL. Para contar Records, e não pares, use `count_distinct(authors::id)` ou o `group_by`.
 - **Fora deste incremento:**
-  - join por `has_one`, `through` e `many_to_many`;
+  - join por `has_one` (chegou no ADR 0287), `through` e `many_to_many`;
   - mais de um join por consulta.
 
 ## Verificação

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Join por `has_one` no join tipado: `Author::query().join(authors::latest_post)` dá um par por Record, com a linha que a associação escolhe pelo `order` e pelo `scope`, a mesma do `with` e do `join_load` ([ADR 0287](docs/decisoes/0287-join-por-has-one.md)).
 - No formato `json` dos logs, o `trace_id` e o `request_id` do span mais interno sobem para a raiz da linha, sem o `-` de quando faltam; os spans continuam com eles ([ADR 0286](docs/decisoes/0286-trace-e-request-id-na-raiz-do-log.md)).
 - No formato `json` dos logs, toda linha leva também `service` (`app.name`), `env` e `role` (`serve`, `all`, `worker` ou `scheduler`) na raiz ([ADR 0285](docs/decisoes/0285-servico-ambiente-e-papel-em-todo-evento.md)).
 - `rors generate page <fatia>/<Pagina> --defer <prop>` (e `defer` no MCP) gera a página com uma prop adiada de exemplo: a action a calcula só na recarga parcial, o componente a mostra num `<Deferred>` e o teste confere as duas visitas ([ADR 0284](docs/decisoes/0284-prop-adiada-no-generate-page.md)).
