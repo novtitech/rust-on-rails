@@ -330,4 +330,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0325](0325-websocket-no-rors-proxy.md) | WebSocket no `rors-proxy` | Proposta |
 | [0326](0326-tuneis-no-status-do-proxy.md) | Túneis WebSocket no `status` do `rors-proxy` | Proposta |
 | [0327](0327-depreciacao-no-rors-routes.md) | Depreciação no `rors routes` | Proposta |
+| [0328](0328-depreciacao-no-painel.md) | Depreciação no painel `/_rors` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
