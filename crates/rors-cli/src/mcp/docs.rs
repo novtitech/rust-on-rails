@@ -377,6 +377,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0331-if-unmodified-since",
     "decisoes/0332-if-match-no-generate-api",
     "decisoes/0333-if-match-no-delete-do-generate-api",
+    "decisoes/0334-depreciacao-por-action",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

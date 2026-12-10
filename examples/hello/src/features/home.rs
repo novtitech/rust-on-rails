@@ -54,6 +54,19 @@ pub async fn greeting(ctx: Ctx, locale: Locale, Path(name): Path<String>) -> Res
     })))
 }
 
+/// O caminho antigo da saudação, depreciado só nesta rota (ADR 0334): responde como
+/// `/ola/{name}` e avisa a saída com `Deprecation`, `Sunset` e `Link`.
+#[action(
+    GET "/oi/{name}",
+    name = "home.greeting_legacy",
+    deprecated = "2026-11-01",
+    sunset = "2027-03-31",
+    deprecation_link = "https://exemplo.com/migracao-oi"
+)]
+pub async fn greeting_legacy(ctx: Ctx, locale: Locale, name: Path<String>) -> Result<Json<rors::serde_json::Value>> {
+    greeting(ctx, locale, name).await
+}
+
 /// O IP do cliente como o servidor o vê (ADR 0169): o da conexão ou, atrás de um proxy de
 /// `security.rate_limit.trusted_proxies`, o do `X-Forwarded-For`.
 #[action(GET "/meu-ip", name = "home.client_ip")]

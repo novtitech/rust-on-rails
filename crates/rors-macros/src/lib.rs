@@ -36,6 +36,52 @@ struct ActionArgs {
     timeout_ms: Option<u64>,
     /// `rate_limit = "5/min"`: limite por IP só nesta action (ADR 0141).
     rate_limit: Option<LitStr>,
+    /// `deprecated = "AAAA-MM-DD"`, com `sunset` e `deprecation_link` opcionais (ADR 0334).
+    deprecated: Option<LitStr>,
+    sunset: Option<LitStr>,
+    deprecation_link: Option<LitStr>,
+}
+
+/// Uma data `AAAA-MM-DD` que existe no calendário (anos 1970 a 9999), como as de
+/// `[[web.deprecations]]`. A comparação de duas datas válidas pode ser pelo texto.
+fn check_date(text: &str) -> Result<(), String> {
+    let mut parts = text.split('-');
+    let (Some(year), Some(month), Some(day), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err("use `AAAA-MM-DD`".into());
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 || !text.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err("use `AAAA-MM-DD`".into());
+    }
+    let parse = |s: &str| s.parse::<u32>().map_err(|_| "use `AAAA-MM-DD`".to_owned());
+    let (y, m, d) = (parse(year)?, parse(month)?, parse(day)?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(format!("o mês {m} não existe")),
+    };
+    if !(1970..=9999).contains(&y) {
+        return Err("o ano vai de 1970 a 9999".into());
+    }
+    if d == 0 || d > month_days {
+        return Err(format!("o dia {d} não existe nesse mês"));
+    }
+    Ok(())
+}
+
+/// A página de migração: `https://` ou `http://`, sem espaços, controles nem `<>"`, que
+/// quebrariam o cabeçalho `Link`.
+fn check_link(text: &str) -> Result<(), String> {
+    let rest = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://"));
+    if rest.is_none_or(str::is_empty) {
+        return Err("use uma URL `https://`".into());
+    }
+    if text.len() > 2048 || text.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"')) {
+        return Err("sem espaços, controles nem `<>\"`, com até 2048 caracteres".into());
+    }
+    Ok(())
 }
 
 /// `N/s`, `N/min`, `N/h` ou `N/d`, com N de 1 a 1.000.000 (a mesma forma de
@@ -133,6 +179,9 @@ impl Parse for ActionArgs {
         let mut body_limit = None;
         let mut timeout_ms = None;
         let mut rate_limit = None;
+        let mut deprecated: Option<LitStr> = None;
+        let mut sunset: Option<LitStr> = None;
+        let mut deprecation_link: Option<LitStr> = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
@@ -194,17 +243,59 @@ impl Parse for ActionArgs {
                         return Err(syn::Error::new(key.span(), "`rate_limit` repetido"));
                     }
                 }
+                "deprecated" | "sunset" => {
+                    let lit: LitStr = input.parse()?;
+                    check_date(&lit.value()).map_err(|e| {
+                        syn::Error::new(lit.span(), format!("`{key}` inválido: {e} (ex.: \"2027-06-30\")"))
+                    })?;
+                    let slot = if key == "deprecated" { &mut deprecated } else { &mut sunset };
+                    if slot.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), format!("`{key}` repetido")));
+                    }
+                }
+                "deprecation_link" => {
+                    let lit: LitStr = input.parse()?;
+                    check_link(&lit.value())
+                        .map_err(|e| syn::Error::new(lit.span(), format!("`deprecation_link` inválido: {e}")))?;
+                    if deprecation_link.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), "`deprecation_link` repetido"));
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", body_limit = \"10MB\", timeout = \"60s\" e rate_limit = \"5/min\""
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", body_limit = \"10MB\", timeout = \"60s\", rate_limit = \"5/min\", deprecated = \"AAAA-MM-DD\", sunset = \"AAAA-MM-DD\" e deprecation_link = \"https://…\""
                         ),
                     ));
                 }
             }
         }
-        Ok(Self { method, path, name, skip_authz, body_limit, timeout_ms, rate_limit })
+        if deprecated.is_none()
+            && let Some(extra) = sunset.as_ref().or(deprecation_link.as_ref())
+        {
+            return Err(syn::Error::new(
+                extra.span(),
+                "`sunset` e `deprecation_link` acompanham `deprecated = \"AAAA-MM-DD\"`, a data da depreciação",
+            ));
+        }
+        if let (Some(since), Some(end)) = (&deprecated, &sunset)
+            && end.value() < since.value()
+        {
+            return Err(syn::Error::new(end.span(), "`sunset` não pode vir antes de `deprecated`"));
+        }
+        Ok(Self {
+            method,
+            path,
+            name,
+            skip_authz,
+            body_limit,
+            timeout_ms,
+            rate_limit,
+            deprecated,
+            sunset,
+            deprecation_link,
+        })
     }
 }
 
@@ -290,6 +381,21 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
         Some(ms) => quote!(::core::option::Option::Some(::core::time::Duration::from_millis(#ms))),
         None => quote!(::core::option::Option::None),
     };
+    let optional = |lit: &Option<LitStr>| match lit {
+        Some(lit) => quote!(::core::option::Option::Some(#lit)),
+        None => quote!(::core::option::Option::None),
+    };
+    let deprecated = match &args.deprecated {
+        Some(since) => {
+            let (sunset, link) = (optional(&args.sunset), optional(&args.deprecation_link));
+            quote!(::core::option::Option::Some(::rors::__private::ActionDeprecation {
+                since: #since,
+                sunset: #sunset,
+                link: #link,
+            }))
+        }
+        None => quote!(::core::option::Option::None),
+    };
 
     Ok(quote! {
         #func
@@ -310,6 +416,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             body_limit: #body_limit,
             timeout: #timeout,
             rate_limit: #rate_limit,
+            deprecated: #deprecated,
             api: #api,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
@@ -911,7 +1018,7 @@ mod migration_id_tests {
 mod action_tests {
     use quote::quote;
 
-    use super::{ActionArgs, check_rate_limit, expand_action, parse_body_limit, parse_timeout};
+    use super::{ActionArgs, check_date, check_link, check_rate_limit, expand_action, parse_body_limit, parse_timeout};
 
     fn expand(args: proc_macro2::TokenStream, body: proc_macro2::TokenStream) -> Result<String, String> {
         let args: ActionArgs = syn::parse2(args).map_err(|e| e.to_string())?;
@@ -1020,6 +1127,50 @@ mod action_tests {
         for args in [quote!(GET "/x", timeout = "1h"), quote!(GET "/x", timeout = "1s", timeout = "2s")] {
             let err = expand(args, quote!({ Ok(1) })).unwrap_err();
             assert!(err.contains("timeout"), "{err}");
+        }
+    }
+
+    #[test]
+    fn deprecated_takes_calendar_dates_and_an_optional_sunset_and_link() {
+        for ok in ["2026-12-01", "2028-02-29", "1970-01-01"] {
+            assert_eq!(check_date(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "2027-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-04-31",
+            "26-12-01",
+            "2026-1-01",
+            "1969-12-31",
+            "2026-12-01x",
+        ] {
+            assert!(check_date(bad).is_err(), "{bad}");
+        }
+        assert_eq!(check_link("https://exemplo.com/migracao"), Ok(()));
+        for bad in ["exemplo.com", "https://", "https://a b", "https://a\">", "javascript:alert(1)"] {
+            assert!(check_link(bad).is_err(), "{bad}");
+        }
+        let out = expand(
+            quote!(GET "/x", deprecated = "2026-12-01", sunset = "2027-06-30", deprecation_link = "https://a.test/m"),
+            quote!({ Ok(1) }),
+        )
+        .unwrap();
+        assert!(out.contains("ActionDeprecation"), "{out}");
+        assert!(out.contains("since : \"2026-12-01\""), "{out}");
+        assert!(out.contains("sunset : :: core :: option :: Option :: Some (\"2027-06-30\")"), "{out}");
+        let out = expand(quote!(GET "/x"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("deprecated : :: core :: option :: Option :: None"), "{out}");
+        for (args, expected) in [
+            (quote!(GET "/x", deprecated = "2026-02-30"), "`deprecated` inválido"),
+            (quote!(GET "/x", sunset = "2027-06-30"), "acompanham `deprecated"),
+            (quote!(GET "/x", deprecation_link = "https://a.test"), "acompanham `deprecated"),
+            (quote!(GET "/x", deprecated = "2026-12-01", sunset = "2026-11-30"), "antes de `deprecated`"),
+            (quote!(GET "/x", deprecated = "2026-12-01", deprecated = "2026-12-02"), "`deprecated` repetido"),
+            (quote!(GET "/x", deprecated = "2026-12-01", deprecation_link = "ftp://a"), "`deprecation_link` inválido"),
+        ] {
+            let err = expand(args, quote!({ Ok(1) })).unwrap_err();
+            assert!(err.contains(expected), "{expected}: {err}");
         }
     }
 

@@ -396,7 +396,15 @@ async fn the_panel_marks_the_deprecated_routes() {
     let routes = routes["routes"].as_array().expect("lista");
     let ola = routes.iter().find(|r| r["path"] == "/ola/{name}").expect("a rota de saudação");
     assert_eq!(ola["deprecated"], serde_json::json!({"since": "2026-12-01", "sunset": "2027-06-30"}));
-    assert!(routes.iter().filter(|r| r["path"] != "/ola/{name}").all(|r| r.get("deprecated").is_none()));
+    // ADR 0334: a `/oi/{name}` é depreciada no próprio `#[action]`, com as datas dela.
+    let oi = routes.iter().find(|r| r["path"] == "/oi/{name}").expect("a saudação antiga");
+    assert_eq!(oi["deprecated"], serde_json::json!({"since": "2026-11-01", "sunset": "2027-03-31"}));
+    assert!(
+        routes
+            .iter()
+            .filter(|r| r["path"] != "/ola/{name}" && r["path"] != "/oi/{name}")
+            .all(|r| r.get("deprecated").is_none())
+    );
 
     let html = panel(&app, "/_rors", Some(LOOPBACK), None).await.text();
     assert!(
@@ -405,5 +413,11 @@ async fn the_panel_marks_the_deprecated_routes() {
         ),
         "{html}"
     );
-    assert_eq!(html.matches("class=\"warn\"").count(), 1, "só a rota coberta");
+    assert!(
+        html.contains(
+            "<code>/oi/{name}</code> <span class=\"warn\">depreciada desde 2026-11-01, sai em 2027-03-31</span>"
+        ),
+        "{html}"
+    );
+    assert_eq!(html.matches("class=\"warn\"").count(), 2, "só as rotas cobertas");
 }

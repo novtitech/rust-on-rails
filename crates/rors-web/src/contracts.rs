@@ -77,7 +77,7 @@ pub(crate) fn openapi_document(
             method: d.method.as_str(),
             path: d.path,
             shape: &d.api,
-            deprecated: deprecations.covers(d.path),
+            deprecated: d.deprecated.is_some() || deprecations.covers(d.path),
         })
         .collect();
     if ops.is_empty() {
@@ -285,6 +285,22 @@ mod tests {
         assert_eq!(list(&["contracts.ts", "routes.ts", "i18n.ts"]), "contracts.ts, routes.ts e i18n.ts");
         assert_eq!(list(&["a.ts"]), "a.ts");
         assert_eq!(list(&[]), "");
+    }
+
+    /// ADR 0334: a action com a própria depreciação sai `deprecated: true` no OpenAPI, sem
+    /// nenhuma regra de prefixo.
+    #[test]
+    fn an_action_deprecated_in_its_attribute_is_deprecated_in_the_openapi() {
+        use crate::action::{ActionDeprecation, HttpMethod, tests::def_with};
+        let since = Some(ActionDeprecation { since: "2026-11-01", sunset: None, link: None });
+        let actions = [
+            def_with("api.velha", HttpMethod::Get, "/api/velha", since),
+            def_with("api.nova", HttpMethod::Get, "/api/nova", None),
+        ];
+        let doc = openapi_document(&actions, "loja", &crate::deprecation::Deprecations::default()).unwrap().unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(doc["paths"]["/api/velha"]["get"]["deprecated"], true, "{doc}");
+        assert_eq!(doc["paths"]["/api/nova"]["get"].get("deprecated"), None, "{doc}");
     }
 
     #[test]
