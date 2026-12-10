@@ -605,6 +605,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- `rors check security` (e a etapa `security` do `rors verify`) lista também os `skip_authz` das crates de `[workspace] members` ([ADR 0258](docs/decisoes/0258-check-security-no-workspace.md)).
 - `rors check crypto` (e a etapa `crypto` do `rors verify`) lê também as crates de `[workspace] members`, sem sair da raiz do projeto, e não segue uma pasta de código que é link simbólico ([ADR 0257](docs/decisoes/0257-check-crypto-no-workspace.md)).
 - `rors check crypto` (e as etapas `crypto` do `rors verify` e do `rors security scan`): lê também o `build.rs`, `tests/`, `benches/` e `examples/`, com as mesmas regras e exceções; um uso recusado nesses arquivos passa a falhar ([ADR 0243](docs/decisoes/0243-check-crypto-fora-de-src.md)).
 - O `rors generate auth` e o `rors generate api-tokens` geram o `User`, o `PasswordReset`, o `ApiToken`, o `CreatedApiToken` e o `ResetForm` com `#[derive(RedactedDebug)]` no lugar do `Debug` escrito à mão: os campos com nome de segredo saem como `[FILTERED]`, e o `tests/accounts.rs` gerado confere que o `Debug` do `User` não mostra o hash ([ADR 0191](docs/decisoes/0191-redacted-debug.md)).

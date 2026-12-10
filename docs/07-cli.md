@@ -824,7 +824,7 @@ O `--json` traz `{"tool": "check.boundaries", "status": "passed" | "failed", "sl
 
 ### `rors check security`
 
-Disponível desde o [ADR 0137](decisoes/0137-check-security.md). `rors check security [--json]` lê o projeto sem compilar e lista cada exceção de segurança com o motivo: `allow_insecure` (chaves de `[security.allow_insecure]` no `rors.toml` e em `config/*.toml`, menos os `credentials*`), `csrf_skip` (cada `[[security.csrf.skip]]`) e `skip_authz` (cada `#[action(.., skip_authz = "motivo")]` em `src/`, com a linha). Um `[[security.csrf.skip]]` sem `reason` é erro `RORS-SEC-004` e o comando sai com `1`; exceções com motivo saem com `0`, para revisão no PR. O `rors verify` roda o mesmo exame na etapa `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)): erro é falha, também fora do CI. No `examples/hello`:
+Disponível desde o [ADR 0137](decisoes/0137-check-security.md). `rors check security [--json]` lê o projeto sem compilar e lista cada exceção de segurança com o motivo: `allow_insecure` (chaves de `[security.allow_insecure]` no `rors.toml` e em `config/*.toml`, menos os `credentials*`), `csrf_skip` (cada `[[security.csrf.skip]]`) e `skip_authz` (cada `#[action(.., skip_authz = "motivo")]` em `src/` e no `src/` das crates de `[workspace] members`, com a linha, [ADR 0258](decisoes/0258-check-security-no-workspace.md)). Um `[[security.csrf.skip]]` sem `reason` é erro `RORS-SEC-004` e o comando sai com `1`; exceções com motivo saem com `0`, para revisão no PR. O `rors verify` roda o mesmo exame na etapa `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)): erro é falha, também fora do CI. No `examples/hello`:
 
 ```text
 $ rors check security

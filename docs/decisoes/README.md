@@ -260,4 +260,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0255](0255-n-mais-1-por-fatia.md) | N+1 por fatia no dashboard Banco | Proposta |
 | [0256](0256-variavel-de-fatia-no-dashboard.md) | Variável de fatia na Visão geral | Proposta |
 | [0257](0257-check-crypto-no-workspace.md) | `rors check crypto` nas crates do workspace | Proposta |
+| [0258](0258-check-security-no-workspace.md) | `rors check security` nas crates do workspace | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
