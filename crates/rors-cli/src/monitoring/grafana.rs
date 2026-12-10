@@ -53,13 +53,15 @@ impl Sel<'_> {
 pub fn dashboards(app: &str) -> Vec<(String, String)> {
     let sel = Sel(app);
     [
-        ("overview", "Visão geral", overview(&sel)),
-        ("database", "Banco", database(&sel)),
-        ("jobs", "Jobs", jobs(&sel)),
-        ("runtime", "Runtime", runtime(&sel)),
+        ("overview", "Visão geral", overview(&sel), vec![slice_variable(&sel)]),
+        ("database", "Banco", database(&sel), vec![]),
+        ("jobs", "Jobs", jobs(&sel), vec![]),
+        ("runtime", "Runtime", runtime(&sel), vec![]),
     ]
     .into_iter()
-    .map(|(file, title, panels)| (format!("{DASHBOARDS}/{file}.json"), pretty(&dashboard(app, file, title, &panels))))
+    .map(|(file, title, panels, vars)| {
+        (format!("{DASHBOARDS}/{file}.json"), pretty(&dashboard(app, file, title, &panels, vars)))
+    })
     .collect()
 }
 
@@ -124,7 +126,7 @@ pub fn slo_dashboard(app: &str, slos: &[Slo]) -> String {
             targets: each(&|slo: &Slo| format!("slo:sli_error:ratio_rate{}d{}", slo.days(), sel(slo))),
         },
     ];
-    pretty(&dashboard(app, "slo", "SLOs", &panels))
+    pretty(&dashboard(app, "slo", "SLOs", &panels, vec![]))
 }
 
 /// O `uid` estável do dashboard: o nome do app (até 31 bytes, ASCII) e o sufixo.
@@ -133,7 +135,8 @@ fn uid(app: &str, suffix: &str) -> String {
     format!("{prefix}-{suffix}")
 }
 
-fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
+/// Um dashboard com os painéis e, depois da fonte de dados, as variáveis `vars`.
+fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel], vars: Vec<Value>) -> Value {
     let datasource = json!({ "type": "prometheus", "uid": "${datasource}" });
     let panels: Vec<Value> = panels
         .iter()
@@ -170,6 +173,15 @@ fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
             })
         })
         .collect();
+    let mut templating = vec![json!({
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0
+    })];
+    templating.extend(vars);
     json!({
         "uid": uid(app, file),
         "title": format!("{app} · {title}"),
@@ -182,14 +194,7 @@ fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
         "refresh": "30s",
         "time": { "from": "now-6h", "to": "now" },
         "links": [{ "type": "dashboards", "tags": [app], "asDropdown": true, "title": app, "includeVars": true }],
-        "templating": { "list": [{
-            "name": "datasource",
-            "label": "Prometheus",
-            "type": "datasource",
-            "query": "prometheus",
-            "current": {},
-            "hide": 0
-        }] },
+        "templating": { "list": templating },
         "annotations": { "list": [restarts(app, &datasource), deploys(app, &datasource)] },
         "panels": panels
     })
@@ -253,20 +258,49 @@ fn borrowed(targets: Vec<(String, &'static str)>) -> Vec<(String, Cow<'static, s
 
 const RATE: &str = "[$__rate_interval]";
 
+/// O filtro das séries HTTP pela variável `slice` da Visão geral (ADR 0256).
+const SLICE_FILTER: &str = "rors_slice=~\"$slice\"";
+
+/// A variável `slice` da Visão geral: as fatias que o `/metrics` publica em `rors_slice`
+/// (ADR 0252), várias de uma vez, e "All" (`.*`, que inclui as séries sem fatia) por padrão.
+fn slice_variable(s: &Sel<'_>) -> Value {
+    let query = format!("label_values({}, rors_slice)", s.of("http_server_request_duration_seconds_count"));
+    json!({
+        "name": "slice",
+        "label": "Fatia",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "definition": query,
+        "query": { "query": query, "refId": "slice" },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": { "text": "All", "value": "$__all" },
+        "refresh": 2,
+        "sort": 1,
+        "hide": 0
+    })
+}
+
 fn overview(s: &Sel<'_>) -> Vec<Panel> {
     let count = "http_server_request_duration_seconds_count";
     let bucket = "http_server_request_duration_seconds_bucket";
-    let errors = s.with(count, "http_response_status_code=~\"5..\"");
-    let sliced = s.with(count, "rors_slice!=\"\"");
-    let sliced_errors = s.with(count, "rors_slice!=\"\",http_response_status_code=~\"5..\"");
+    // Toda série HTTP passa pela variável `slice` (ADR 0256); com "All" (`.*`), as séries sem
+    // fatia (404, actions fora de `features::<fatia>::`) também entram.
+    let http = |metric: &str, extra: &str| {
+        if extra.is_empty() { s.with(metric, SLICE_FILTER) } else { s.with(metric, &format!("{SLICE_FILTER},{extra}")) }
+    };
+    let errors = http(count, "http_response_status_code=~\"5..\"");
+    let sliced = http(count, "rors_slice!=\"\"");
+    let sliced_errors = http(count, "rors_slice!=\"\",http_response_status_code=~\"5..\"");
     let quantile =
-        |q: &str, by: &str| format!("histogram_quantile({q}, sum by ({by}le) (rate({}{RATE})))", s.of(bucket));
+        |q: &str, by: &str| format!("histogram_quantile({q}, sum by ({by}le) (rate({}{RATE})))", http(bucket, ""));
     vec![
         ts(
             "Requisições por segundo, por rota",
             "Taxa de requisições por rota modelo (sem a rota: 404 e afins).",
             "reqps",
-            vec![(format!("sum by (http_route) (rate({}{RATE}))", s.of(count)), "{{http_route}}")],
+            vec![(format!("sum by (http_route) (rate({}{RATE}))", http(count, "")), "{{http_route}}")],
         ),
         ts(
             "Fração de 5xx, por rota",
@@ -275,7 +309,7 @@ fn overview(s: &Sel<'_>) -> Vec<Panel> {
             vec![(
                 format!(
                     "sum by (http_route) (rate({errors}{RATE})) / sum by (http_route) (rate({}{RATE}))",
-                    s.of(count)
+                    http(count, "")
                 ),
                 "{{http_route}}",
             )],
@@ -318,7 +352,7 @@ fn overview(s: &Sel<'_>) -> Vec<Panel> {
             vec![(
                 format!(
                     "histogram_quantile(0.95, sum by (rors_slice, le) (rate({}{RATE})))",
-                    s.with(bucket, "rors_slice!=\"\"")
+                    http(bucket, "rors_slice!=\"\"")
                 ),
                 "{{rors_slice}}",
             )],
@@ -328,7 +362,7 @@ fn overview(s: &Sel<'_>) -> Vec<Panel> {
             "Taxa de respostas por código HTTP.",
             "reqps",
             vec![(
-                format!("sum by (http_response_status_code) (rate({}{RATE}))", s.of(count)),
+                format!("sum by (http_response_status_code) (rate({}{RATE}))", http(count, "")),
                 "{{http_response_status_code}}",
             )],
         ),
@@ -653,19 +687,58 @@ mod tests {
         };
         assert_eq!(
             expr("Requisições por segundo, por fatia"),
-            "sum by (rors_slice) (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice!=\"\"}[$__rate_interval]))"
+            "sum by (rors_slice) (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice=~\"$slice\",rors_slice!=\"\"}[$__rate_interval]))"
         );
         assert_eq!(
             expr("Fração de 5xx, por fatia"),
-            "sum by (rors_slice) (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice!=\"\",\
+            "sum by (rors_slice) (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice=~\"$slice\",rors_slice!=\"\",\
              http_response_status_code=~\"5..\"}[$__rate_interval])) / sum by (rors_slice) \
-             (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice!=\"\"}[$__rate_interval]))"
+             (rate(http_server_request_duration_seconds_count{job=\"loja\",rors_slice=~\"$slice\",rors_slice!=\"\"}[$__rate_interval]))"
         );
         assert_eq!(
             expr("Latência p95, por fatia"),
             "histogram_quantile(0.95, sum by (rors_slice, le) \
-             (rate(http_server_request_duration_seconds_bucket{job=\"loja\",rors_slice!=\"\"}[$__rate_interval])))"
+             (rate(http_server_request_duration_seconds_bucket{job=\"loja\",rors_slice=~\"$slice\",rors_slice!=\"\"}[$__rate_interval])))"
         );
+    }
+
+    #[test]
+    fn the_overview_filters_every_http_query_by_the_slice_variable() {
+        let dashboards = parsed("loja");
+        let overview = &dashboards.iter().find(|(path, _)| path.ends_with("/overview.json")).unwrap().1;
+        let vars = overview["templating"]["list"].as_array().unwrap();
+        assert_eq!(vars.len(), 2, "datasource e slice");
+        let slice = &vars[1];
+        assert_eq!(slice["name"], "slice");
+        assert_eq!(
+            slice["query"]["query"],
+            "label_values(http_server_request_duration_seconds_count{job=\"loja\"}, rors_slice)"
+        );
+        assert_eq!(slice["allValue"], ".*", "All inclui as séries sem fatia");
+        assert_eq!((slice["multi"].as_bool(), slice["includeAll"].as_bool()), (Some(true), Some(true)));
+        let mut http = 0;
+        for panel in overview["panels"].as_array().unwrap() {
+            for target in panel["targets"].as_array().unwrap() {
+                let expr = target["expr"].as_str().unwrap();
+                if expr.contains("http_server_request_duration_seconds") {
+                    for (name, labels) in selected(expr) {
+                        assert!(
+                            labels.starts_with("job=\"loja\",rors_slice=~\"$slice\""),
+                            "{name} sem o filtro da fatia: {expr}"
+                        );
+                    }
+                    http += 1;
+                } else {
+                    assert!(!expr.contains("$slice"), "série sem rors_slice não filtra: {expr}");
+                }
+            }
+        }
+        assert!(http >= 8, "{http}");
+        for (path, dashboard) in &dashboards {
+            if !path.ends_with("/overview.json") {
+                assert_eq!(dashboard["templating"]["list"].as_array().unwrap().len(), 1, "{path}");
+            }
+        }
     }
 
     #[test]
