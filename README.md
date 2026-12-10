@@ -37,7 +37,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 
 ## Estado do projeto
 
-**Versão 0.4.0: marco 1 do MVP, governança para agentes de IA e a camada de dados até as associações e os geradores (M2.1 a M2.5).** Ainda não publicado no crates.io; use a partir do código-fonte.
+**Versão 0.4.1: marco 1 do MVP, governança para agentes de IA e a camada de dados até as associações e os geradores (M2.1 a M2.5); a 0.4.1 corrige vulnerabilidades no `serde_json`.** Ainda não publicado no crates.io; use a partir do código-fonte.
 
 | Marco | Escopo | Situação |
 |-------|--------|----------|

@@ -579,7 +579,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rors",
  "serde",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "rors"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "linkme",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "rors-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "rors-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "serde",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "rors-macros"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "rors-record"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libsqlite3-sys",
  "linkme",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "rors-web"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "linkme",

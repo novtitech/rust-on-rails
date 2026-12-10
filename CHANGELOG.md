@@ -6,6 +6,17 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.4.1] - 2026-12-10
+
+### Segurança
+
+- `serde_json` atualizado de 1.0.154 para 1.0.157, que corrige o [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) (JSON muito aninhado vindo de fora podia estourar a pilha) e o [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (`RawValue` desserializado de um mapa pulava a validação do JSON). ([#17](https://github.com/novtitech/rust-on-rails/pull/17))
+- `serde`, `serde_core` e `serde_derive` atualizados de 1.0.229, retirada do crates.io, para 1.0.230. ([#17](https://github.com/novtitech/rust-on-rails/pull/17))
+
+### Adicionado
+
+- Governança para agentes de IA ([ADR 0326](docs/decisoes/0326-regras-impostas-e-evidencia-executavel.md)): achados de revisão com nível de evidência (Crítica e Alta reproduzidas pelo `validador-achados`), skills `avaliando-impacto` e `corrigindo-recorrencia`, tabela "Regras e o que as impõe" em `.claude/README.md` e uma tabela única de contratos em `.claude/referencias/contratos.md`. ([#16](https://github.com/novtitech/rust-on-rails/pull/16))
+
 ## [0.4.0] - 2026-12-06
 
 ### Adicionado
@@ -98,7 +109,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `examples/hello`: aplicação de referência com CRUD e 17 testes de integração.
 - Documentação de arquitetura em `docs/` (17 documentos).
 
-[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.4.0...develop
+[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.4.1...develop
+[0.4.1]: https://github.com/novtitech/rust-on-rails/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/novtitech/rust-on-rails/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/novtitech/rust-on-rails/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/novtitech/rust-on-rails/compare/v0.1.0...v0.2.0
