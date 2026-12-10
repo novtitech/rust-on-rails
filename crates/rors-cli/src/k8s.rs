@@ -56,6 +56,8 @@ pub(crate) struct Options<'a> {
     pub(crate) web_resources: Option<&'a str>,
     /// Os recursos do contêiner de cada worker, no mesmo formato (ADR 0302).
     pub(crate) worker_resources: Option<&'a str>,
+    /// Os passos do canary do `--rollouts`, `<peso>:<pausa>,…` (ADR 0306); sem eles, `20:5m,50:5m`.
+    pub(crate) canary_steps: Option<&'a str>,
 }
 
 /// A escala do web por requisições por segundo (ADR 0236).
@@ -78,6 +80,12 @@ const WORKER_REPLICAS: (u32, u32) = (1, 10);
 
 /// Mais réplicas aceitas em `--web-replicas` e `--worker-replicas`.
 const MAX_REPLICAS: u32 = 1000;
+
+/// Os passos do canary sem `--canary-steps`: 20% e 50% das réplicas, 5 minutos em cada.
+const CANARY_STEPS: &str = "20:5m,50:5m";
+
+/// Mais passos aceitos em `--canary-steps`.
+const MAX_CANARY_STEPS: usize = 10;
 
 /// Mais CPU aceita em `--web-resources` e `--worker-resources`, em milicores (256 núcleos).
 const MAX_CPU_MILLI: u64 = 256_000;
@@ -146,6 +154,8 @@ struct Project {
     web_resources: Resources,
     /// Os recursos do contêiner de cada worker (ADR 0302).
     worker_resources: Resources,
+    /// Os passos do canary (ADR 0306): o peso da versão nova e a pausa depois dele.
+    canary_steps: Vec<(u32, String)>,
 }
 
 impl Project {
@@ -279,6 +289,10 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         opts.web_resources.map(|v| check_resources("--web-resources", v)).transpose()?.unwrap_or_default();
     let worker_resources =
         opts.worker_resources.map(|v| check_resources("--worker-resources", v)).transpose()?.unwrap_or_default();
+    if opts.canary_steps.is_some() && opts.rollouts.is_none() {
+        bail!("--canary-steps são os passos do canary do Argo Rollouts: use junto do --rollouts");
+    }
+    let canary_steps = check_canary_steps(opts.canary_steps.unwrap_or(CANARY_STEPS))?;
     let rollouts = match opts.rollouts {
         Some(prometheus) => {
             let limits = crate::monitoring::canary_limits(root).context(
@@ -308,6 +322,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         worker_replicas,
         web_resources,
         worker_resources,
+        canary_steps,
         app,
         bin,
         image_name,
@@ -534,11 +549,14 @@ fn web(p: &Project) -> String {
         api = p.web_kind().0,
         kind = p.web_kind().1,
         rollout_note = if p.rollouts.is_some() {
-            "# Com --rollouts (ADR 0237), um Rollout do Argo Rollouts: a versão nova recebe 20% e depois\n\
-             # 50% das réplicas, com a análise dos SLOs (analysis.yaml) rodando ao fundo; um SLO estourado\n\
-             # aborta e volta tudo para a versão estável.\n"
+            format!(
+                "# Com --rollouts (ADR 0237), um Rollout do Argo Rollouts: a versão nova recebe {weights}\n\
+                 # das réplicas, com a análise dos SLOs (analysis.yaml) rodando ao fundo; um SLO estourado\n\
+                 # aborta e volta tudo para a versão estável.\n",
+                weights = canary_weights(&p.canary_steps),
+            )
         } else {
-            ""
+            String::new()
         },
         strategy = if p.rollouts.is_some() { canary(p) } else { String::new() },
         labels4 = labels(p, "web", 4),
@@ -829,12 +847,69 @@ fn keda_web(p: &Project, target: u32, prometheus: &str) -> String {
 /// A estratégia do `Rollout` (ADR 0237): 20%, pausa, 50%, pausa e 100%, com a análise dos SLOs
 /// ao fundo desde o primeiro passo.
 fn canary(p: &Project) -> String {
+    let steps: String = p
+        .canary_steps
+        .iter()
+        .map(|(weight, pause)| format!("        - setWeight: {weight}\n        - pause: {{duration: {pause}}}\n"))
+        .collect();
     format!(
         "  strategy:\n    canary:\n      analysis:\n        templates:\n          - templateName: {app}-slo\n        \
-         startingStep: 1\n      steps:\n        - setWeight: 20\n        - pause: {{duration: 5m}}\n        \
-         - setWeight: 50\n        - pause: {{duration: 5m}}\n",
+         startingStep: 1\n      steps:\n{steps}",
         app = p.app,
     )
+}
+
+/// Os pesos do canary por extenso: `20% e depois 50%`, `10%, 25% e depois 50%`.
+fn canary_weights(steps: &[(u32, String)]) -> String {
+    let weights: Vec<String> = steps.iter().map(|(w, _)| format!("{w}%")).collect();
+    match weights.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} e depois {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+/// `<peso>:<pausa>,…` (ADR 0306): de 1 a [`MAX_CANARY_STEPS`] passos, pesos de 1 a 99 sempre
+/// crescentes (o 100% é o fim do Rollout) e pausas de 1 minuto, o intervalo da análise, a 24
+/// horas, em `s`, `m` ou `h`.
+fn check_canary_steps(value: &str) -> Result<Vec<(u32, String)>> {
+    let usage = || {
+        format!(
+            "--canary-steps `{value}` inválido: use <peso>:<pausa>,…, como 10:5m,25:10m,50:10m, com até \
+             {MAX_CANARY_STEPS} passos, pesos de 1 a 99 sempre crescentes (o 100% é o fim do Rollout) e pausas \
+             de 1m (o intervalo da análise) a 24h, em s, m ou h"
+        )
+    };
+    let mut steps: Vec<(u32, String)> = Vec::new();
+    for step in value.split(',') {
+        let (weight, pause) = step.split_once(':').with_context(usage)?;
+        let weight = small_number(weight).filter(|w| (1..=99).contains(w)).with_context(usage)?;
+        let seconds = pause_seconds(pause).with_context(usage)?;
+        let growing = steps.last().is_none_or(|(previous, _)| weight > *previous);
+        if !(growing && (60..=86_400).contains(&seconds) && steps.len() < MAX_CANARY_STEPS) {
+            bail!(usage());
+        }
+        steps.push((weight, pause.to_owned()));
+    }
+    Ok(steps)
+}
+
+/// Um número decimal sem sinal de 1 a 5 dígitos.
+fn small_number(digits: &str) -> Option<u32> {
+    let ok = !digits.is_empty() && digits.len() <= 5 && digits.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| digits.parse().ok()).flatten()
+}
+
+/// Uma pausa do Argo Rollouts em segundos: `<n>s`, `<n>m` ou `<n>h`.
+fn pause_seconds(pause: &str) -> Option<u32> {
+    let (number, unit) = pause.split_at_checked(pause.len().checked_sub(1)?)?;
+    let factor = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return None,
+    };
+    small_number(number)?.checked_mul(factor)
 }
 
 /// O `AnalysisTemplate` do canary (ADR 0237): uma métrica por SLO de `config/slo.toml`, pela
@@ -1089,6 +1164,7 @@ mod tests {
         worker_replicas: None,
         web_resources: None,
         worker_resources: None,
+        canary_steps: None,
     };
 
     #[test]
@@ -1681,6 +1757,59 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn canary_steps_set_the_weights_and_the_pauses_of_the_rollout() {
+        let dir = slo_project();
+        let opts = Options { canary_steps: Some("10:2m,25:10m,50:1h"), ..ROLLOUTS };
+        let web = file(&files(dir.path(), &opts), "deployment-web.yaml").to_owned();
+        assert!(
+            web.ends_with(
+                "      steps:\n        - setWeight: 10\n        - pause: {duration: 2m}\n        - setWeight: 25\n        \
+                 - pause: {duration: 10m}\n        - setWeight: 50\n        - pause: {duration: 1h}\n"
+            ),
+            "{web}"
+        );
+        assert!(web.contains("a versão nova recebe 10%, 25% e depois 50%\n# das réplicas"), "{web}");
+        // Um passo só, nos limites.
+        let one =
+            file(&files(dir.path(), &Options { canary_steps: Some("99:86400s"), ..ROLLOUTS }), "deployment-web.yaml")
+                .to_owned();
+        assert!(one.ends_with("      steps:\n        - setWeight: 99\n        - pause: {duration: 86400s}\n"), "{one}");
+        assert!(one.contains("a versão nova recebe 99%\n"), "{one}");
+        // Sem a opção, o de antes.
+        let plain = file(&files(dir.path(), &ROLLOUTS), "deployment-web.yaml").to_owned();
+        assert!(plain.contains("a versão nova recebe 20% e depois 50%\n# das réplicas"), "{plain}");
+        let ten = (1..=10).map(|w| format!("{w}:1m")).collect::<Vec<_>>().join(",");
+        assert!(kustomize(dir.path(), &Options { canary_steps: Some(&ten), ..ROLLOUTS }).is_ok(), "dez passos");
+        let eleven = format!("{ten},11:1m");
+        for bad in [
+            "",
+            "20",
+            "20:",
+            ":5m",
+            "0:5m",
+            "100:5m",
+            "20:5m,20:5m",
+            "50:5m,20:5m",
+            "20:59s",
+            "20:25h",
+            "20:5",
+            "20:5d",
+            "20:m",
+            "20:-5m",
+            "20:5m,",
+            " 20:5m",
+            "20:5M",
+            "20:1.5m",
+            eleven.as_str(),
+        ] {
+            let err = kustomize(dir.path(), &Options { canary_steps: Some(bad), ..ROLLOUTS }).unwrap_err().to_string();
+            assert!(err.contains("--canary-steps") && err.contains("sempre crescentes"), "{bad:?}: {err}");
+        }
+        let err = kustomize(dir.path(), &Options { canary_steps: Some("20:5m"), ..NONE }).unwrap_err().to_string();
+        assert!(err.contains("use junto do --rollouts"), "{err}");
     }
 
     #[test]

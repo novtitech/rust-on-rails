@@ -308,4 +308,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0303](0303-build-com-mudancas-nos-logs.md) | Build com mudanças nos logs `json` | Proposta |
 | [0304](0304-recursos-do-job-da-migracao.md) | Recursos do Job da migração no Kubernetes | Proposta |
 | [0305](0305-link-first-na-paginacao-por-cursor.md) | `rel="first"` na paginação por cursor | Proposta |
+| [0306](0306-passos-do-canary.md) | Passos do canary configuráveis | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

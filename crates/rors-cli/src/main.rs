@@ -525,56 +525,7 @@ enum GenerateCmd {
 #[derive(Debug, Subcommand)]
 enum DeployCmd {
     /// Kubernetes: grava os manifestos Kustomize em deploy/k8s/ (aplicar no cluster é planejado)
-    K8s {
-        /// Formato dos manifestos: `kustomize` (o Helm é planejado)
-        #[arg(long, value_parser = ["kustomize"])]
-        eject: Option<String>,
-        /// Imagem com tag fixa (`ghcr.io/org/app:1.4.2`) ou digest (`ghcr.io/org/app@sha256:…`); padrão `<app>:<versão do Cargo.toml>`
-        #[arg(long)]
-        image: Option<String>,
-        /// Domínio do Ingress com TLS; sem ele, nada de Ingress
-        #[arg(long)]
-        host: Option<String>,
-        /// Escala o worker pela fila de jobs com o KEDA (PostgreSQL)
-        #[arg(long)]
-        keda: bool,
-        /// Gateway (`[namespace/]nome`) do Gateway API: um HTTPRoute para o --host no lugar do Ingress
-        #[arg(long, requires = "host")]
-        gateway: Option<String>,
-        /// ClusterSecretStore do External Secrets Operator que cria os Secrets do app
-        #[arg(long, value_name = "STORE")]
-        external_secrets: Option<String>,
-        /// Um Deployment de worker por grupo de filas, como `critico=critical` (repita para mais grupos)
-        #[arg(long = "worker", value_name = "NOME=FILAS")]
-        workers: Vec<String>,
-        /// Escala o web também por requisições por segundo, com o KEDA: o alvo por réplica
-        #[arg(long, value_name = "REQ_POR_S", requires = "prometheus")]
-        rps: Option<u32>,
-        /// Canary do web com o Argo Rollouts, abortado se um SLO de config/slo.toml estourar
-        #[arg(long, requires = "prometheus")]
-        rollouts: bool,
-        /// Endereço do Prometheus que raspa o /metrics do app, para o --rps e o --rollouts (ex.: http://prometheus.monitoring:9090)
-        #[arg(long, value_name = "URL")]
-        prometheus: Option<String>,
-        /// Mínimo e máximo de réplicas do web no HPA (ou no ScaledObject do --rps); padrão 2-10
-        #[arg(long, value_name = "MIN-MAX")]
-        web_replicas: Option<String>,
-        /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10
-        #[arg(long, value_name = "MIN-MAX", requires = "keda")]
-        worker_replicas: Option<String>,
-        /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi; padrão 100m, 128Mi e 512Mi
-        #[arg(long, value_name = "RECURSOS")]
-        web_resources: Option<String>,
-        /// Recursos do contêiner de cada worker, no mesmo formato do --web-resources
-        #[arg(long, value_name = "RECURSOS")]
-        worker_resources: Option<String>,
-        /// Mostra o que seria criado, sem escrever
-        #[arg(long)]
-        dry_run: bool,
-        /// Resultado estruturado para agentes e CI
-        #[arg(long)]
-        json: bool,
-    },
+    K8s(Box<K8sArgs>),
     /// Servidores Linux por SSH: envia o pacote do `rors build`, migra, troca a release e confere o /ready
     Onprem {
         /// Volta cada host para a release anterior à ativa
@@ -605,6 +556,62 @@ enum DeployCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// As opções do `rors deploy k8s`, numa caixa: a variante seria a maior do `DeployCmd`.
+#[derive(Debug, clap::Args)]
+struct K8sArgs {
+    /// Formato dos manifestos: `kustomize` (o Helm é planejado)
+    #[arg(long, value_parser = ["kustomize"])]
+    eject: Option<String>,
+    /// Imagem com tag fixa (`ghcr.io/org/app:1.4.2`) ou digest (`ghcr.io/org/app@sha256:…`); padrão `<app>:<versão do Cargo.toml>`
+    #[arg(long)]
+    image: Option<String>,
+    /// Domínio do Ingress com TLS; sem ele, nada de Ingress
+    #[arg(long)]
+    host: Option<String>,
+    /// Escala o worker pela fila de jobs com o KEDA (PostgreSQL)
+    #[arg(long)]
+    keda: bool,
+    /// Gateway (`[namespace/]nome`) do Gateway API: um HTTPRoute para o --host no lugar do Ingress
+    #[arg(long, requires = "host")]
+    gateway: Option<String>,
+    /// ClusterSecretStore do External Secrets Operator que cria os Secrets do app
+    #[arg(long, value_name = "STORE")]
+    external_secrets: Option<String>,
+    /// Um Deployment de worker por grupo de filas, como `critico=critical` (repita para mais grupos)
+    #[arg(long = "worker", value_name = "NOME=FILAS")]
+    workers: Vec<String>,
+    /// Escala o web também por requisições por segundo, com o KEDA: o alvo por réplica
+    #[arg(long, value_name = "REQ_POR_S", requires = "prometheus")]
+    rps: Option<u32>,
+    /// Canary do web com o Argo Rollouts, abortado se um SLO de config/slo.toml estourar
+    #[arg(long, requires = "prometheus")]
+    rollouts: bool,
+    /// Endereço do Prometheus que raspa o /metrics do app, para o --rps e o --rollouts (ex.: http://prometheus.monitoring:9090)
+    #[arg(long, value_name = "URL")]
+    prometheus: Option<String>,
+    /// Mínimo e máximo de réplicas do web no HPA (ou no ScaledObject do --rps); padrão 2-10
+    #[arg(long, value_name = "MIN-MAX")]
+    web_replicas: Option<String>,
+    /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10
+    #[arg(long, value_name = "MIN-MAX", requires = "keda")]
+    worker_replicas: Option<String>,
+    /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi; padrão 100m, 128Mi e 512Mi
+    #[arg(long, value_name = "RECURSOS")]
+    web_resources: Option<String>,
+    /// Recursos do contêiner de cada worker, no mesmo formato do --web-resources
+    #[arg(long, value_name = "RECURSOS")]
+    worker_resources: Option<String>,
+    /// Passos do canary do --rollouts, <peso>:<pausa>,… (ex.: 10:5m,25:10m,50:10m); padrão 20:5m,50:5m
+    #[arg(long, value_name = "PASSOS", requires = "rollouts")]
+    canary_steps: Option<String>,
+    /// Mostra o que seria criado, sem escrever
+    #[arg(long)]
+    dry_run: bool,
+    /// Resultado estruturado para agentes e CI
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1074,24 +1081,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cargo_run(&root, &args, true)
         }
         Cmd::Verify { json, impact } => verify::run(&project_root()?, json, impact.as_deref()),
-        Cmd::Deploy(DeployCmd::K8s {
-            eject,
-            image,
-            host,
-            keda,
-            gateway,
-            external_secrets,
-            workers,
-            rps,
-            rollouts,
-            prometheus,
-            web_replicas,
-            worker_replicas,
-            web_resources,
-            worker_resources,
-            dry_run,
-            json,
-        }) => {
+        Cmd::Deploy(DeployCmd::K8s(args)) => {
+            let K8sArgs {
+                eject,
+                image,
+                host,
+                keda,
+                gateway,
+                external_secrets,
+                workers,
+                rps,
+                rollouts,
+                prometheus,
+                web_replicas,
+                worker_replicas,
+                web_resources,
+                worker_resources,
+                canary_steps,
+                dry_run,
+                json,
+            } = *args;
             if eject.is_none() {
                 anyhow::bail!(
                     "aplicar no cluster direto é planejado: use `rors deploy k8s --eject kustomize` e o `kubectl apply -k`"
@@ -1114,6 +1123,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 worker_replicas: worker_replicas.as_deref(),
                 web_resources: web_resources.as_deref(),
                 worker_resources: worker_resources.as_deref(),
+                canary_steps: canary_steps.as_deref(),
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
