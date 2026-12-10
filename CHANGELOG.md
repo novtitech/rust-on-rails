@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `rors-proxy` repassa WebSocket: um `GET` com `Upgrade: websocket` vira um túnel com o upstream depois do `101`, contando nos limites de conexões e fechado pelo `server.idle_timeout`, no desligamento ou quando uma ponta fecha. Antes, o `Upgrade` era removido. Outros `Upgrade` continuam removidos, e um `101` para outro protocolo vira `502` ([ADR 0325](docs/decisoes/0325-websocket-no-rors-proxy.md)).
 - O `preflight` do `rors deploy onprem` confere, com um pacote ligado à glibc, se o servidor a tem (`getconf GNU_LIBC_VERSION`), e para antes do envio num servidor musl (Alpine), sugerindo a plataforma `*-linux-musl` ([ADR 0324](docs/decisoes/0324-glibc-no-preflight.md)).
 - `rors deploy k8s --gateway [namespace/]nome:listener` prende o `HTTPRoute` a um listener do Gateway pelo `sectionName` ([ADR 0323](docs/decisoes/0323-listener-do-gateway.md)).
 - O dashboard Banco do `rors g monitoring --grafana` ganha a variável `slice` da Visão geral, que filtra os painéis de N+1 por rota e por fatia ([ADR 0322](docs/decisoes/0322-variavel-de-fatia-no-banco.md)).

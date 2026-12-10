@@ -65,7 +65,7 @@ O proxy fica exposto à internet, então os limites e a escolha do destino preci
 6. **Estado:** no início, o `state.json` vale mais que o `upstream` do `proxy.toml`, então a última troca sobrevive a um reinício. Um estado ilegível é ignorado com aviso, porque um arquivo corrompido não pode derrubar o site.
 7. **Desligamento:** no `SIGTERM`, o proxy para de aceitar conexões, espera as requisições em andamento por até `drain_timeout` e apaga o socket.
 8. **Fora deste incremento:**
-   - TLS (certificado fixo, ACME e X25519MLKEM768), HTTP/2 e WebSocket;
+   - TLS (certificado fixo, ACME e X25519MLKEM768), HTTP/2 e WebSocket (o WebSocket chegou no [ADR 0325](0325-websocket-no-rors-proxy.md));
    - a unidade systemd do proxy;
    - o `rors deploy onprem` usando o proxy: subir a release nova em outra porta, trocar e parar a antiga.
 
@@ -89,7 +89,7 @@ O proxy fica exposto à internet, então os limites e a escolha do destino preci
   - mais um processo exposto à internet, com o próprio limite de conexões e de prazos;
   - sem TLS neste incremento: use só em rede interna ou sem dados sensíveis até o próximo incremento. Não ponha um balanceador na frente: o proxy descarta o `X-Forwarded-For` de quem o chama, então todos os clientes apareceriam com o IP do balanceador. Proxies confiáveis na frente do `rors-proxy` chegam junto com o TLS;
   - quem está no grupo do socket redireciona o tráfego de todos os apps do proxy;
-  - WebSocket não passa pelo proxy (o `Upgrade` é removido).
+  - WebSocket não passa pelo proxy (o `Upgrade` é removido; passou no [ADR 0325](0325-websocket-no-rors-proxy.md)).
 - **Migração e compatibilidade:**
   - crate novo;
   - `hyper`, `hyper-util` e `bytes` entraram como dependências do workspace; já estavam no `Cargo.lock` pelo `axum`;

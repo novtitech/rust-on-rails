@@ -211,7 +211,13 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > allow_from = ["10.0.0.5/32"]
 > ```
 >
-> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). HTTP/2 e WebSocket são planejados.
+> **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). O HTTP/2 é planejado.
+> - **WebSocket ([ADR 0325](decisoes/0325-websocket-no-rors-proxy.md)):** um `GET` com `Connection: upgrade` e `Upgrade: websocket` vira um túnel com o upstream ativo depois do `101` dele. O túnel:
+>   - conta nos limites de conexões e fecha parado além do `server.idle_timeout` (o app manda pings);
+>   - fica no upstream em que nasceu depois de um `switch`;
+>   - fecha na hora no desligamento.
+>
+>   Outros `Upgrade` (`h2c`) continuam saindo, e um `101` para outro protocolo vira `502`.
 > - **Encaminhamento:** o app é escolhido pelo `Host`. O proxy escreve `X-Forwarded-For`, `-Proto` e `-Host` e descarta os que vieram do cliente; no app, use `security.rate_limit.trusted_proxies = ["127.0.0.1"]`. Um upstream que não responde dá `502`; um que passa do prazo, `504`. Exige um único `Host`, coerente com a URI (senão `400`), e recusa `CONNECT` (`405`).
 > - **Limites:** `server.max_connections` (10000), `server.max_connections_per_ip` (256), `server.header_timeout` (10 s) e `server.idle_timeout` (60 s, fecha também o cliente que para de ler). Avisa no início se o `LimitNOFILE` não comporta `max_connections`.
 > - **Troca:** `rors-proxy switch <app> <IP:porta>` só troca quando o `/ready` do upstream novo responde `200` (senão, `RORS-PROXY-002`, e o tráfego fica onde estava). Grava `server.state` antes de trocar e deixa as requisições em andamento terminarem no upstream anterior.

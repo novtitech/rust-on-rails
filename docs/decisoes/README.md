@@ -327,4 +327,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0322](0322-variavel-de-fatia-no-banco.md) | Variável de fatia no dashboard Banco | Proposta |
 | [0323](0323-listener-do-gateway.md) | Listener do Gateway no `HTTPRoute` | Proposta |
 | [0324](0324-glibc-no-preflight.md) | A glibc do servidor no `preflight` do deploy | Proposta |
+| [0325](0325-websocket-no-rors-proxy.md) | WebSocket no `rors-proxy` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
