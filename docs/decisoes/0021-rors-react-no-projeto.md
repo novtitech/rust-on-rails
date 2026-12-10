@@ -35,7 +35,7 @@ Publicar um pacote npm exige conta, versionamento e uma etapa de release, coisas
    - põe os erros por campo do `422` em `errors.<campo>`, e o `detail` de outros erros em `errors._form`;
    - tem `processing`, `isDirty`, `reset` e `submit({ visit, onSuccess })`, que pode navegar depois do sucesso.
 4. **Fora deste incremento:**
-   - `<Deferred>`, props compartilhadas (`useShared`, chegou no ADR 0260), atualização otimista, upload com progresso, `can(...)`, `useChannel` e I18n. Dependem de recursos do servidor que ainda não existem;
+   - `<Deferred>` (chegou no ADR 0266), props compartilhadas (`useShared`, chegou no ADR 0260), atualização otimista, upload com progresso, `can(...)`, `useChannel` e I18n. Dependem de recursos do servidor que ainda não existem;
    - o pacote publicado no npm.
 
 ## Alternativas consideradas

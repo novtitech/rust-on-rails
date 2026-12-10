@@ -55,7 +55,7 @@ rors::axum::routing::get(move |reload: rors::PartialReload| async move {
 - **Negativas:** o nome da página aparece na action e no `wants`; um nome errado faz o cálculo de sempre, sem erro.
 - **Fora deste incremento:**
   - o atributo `#[bridge(lazy)]`;
-  - as props adiadas (`<Deferred>`);
+  - as props adiadas (`<Deferred>`, chegaram no ADR 0266);
   - o `rors g scaffold` usar o extrator.
 
 ## Verificação

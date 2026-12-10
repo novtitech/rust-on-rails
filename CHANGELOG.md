@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Props adiadas: `Page::defer(prop)` e `Page::defer_in(grupo, prop)` anunciam a prop em `deferredProps`, fora da primeira resposta, e o cliente a busca numa recarga parcial; o `@rors/react` do projeto gerado reexporta o `<Deferred>` (ADR 0266).
 - Extrator `PartialReload`: `wants(pagina, prop)` deixa a action pular o cálculo de uma prop que a recarga parcial do Inertia deixou de fora, e `requested(pagina, prop)` faz a prop preguiçosa, calculada só quando pedida pelo nome (ADR 0265).
 - `rors new --preset fullstack` gera `src/shared/layouts.rs` com `SharedProps` (o flash), registrado por `.shared_props(..)` no `src/lib.rs`, e `web/src/layouts/AppLayout.tsx`, o layout de toda página, que mostra o `notice` e o `alert` (ADR 0262).
 - Flash: o extrator `Flash` grava `notice` e `alert` na sessão, e o extrator `FlashMessages` os tira dela, uma vez só, para as props compartilhadas da página seguinte (ADR 0261).
