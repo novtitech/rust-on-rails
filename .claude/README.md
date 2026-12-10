@@ -86,7 +86,7 @@ Todos os revisores são **somente leitura** e seguem o [formato comum de achados
 
 ## Hooks e permissões
 
-- [`proteger-git.sh`](hooks/proteger-git.sh) (antes de comandos de shell): bloqueia commit ou push em `main`/`develop`, push com `--force`/`+refspec` e `--no-verify`.
+- [`proteger-git.sh`](hooks/proteger-git.sh) (antes de comandos de shell): bloqueia commit ou push em `main`/`develop`, push com `--force`/`-f`/`+refspec` e `--no-verify`/`-n`. Lê o comando inteiro (com aspas escapadas) e confere cada comando simples separado, então o `-f` de um `rm` ao lado não bloqueia o push. O corpo de um heredoc também é lido como comando: mensagem de commit que cite um force push vai por `git commit -F arquivo`. Casos em [`proteger-git.test.sh`](hooks/proteger-git.test.sh): `bash .claude/hooks/proteger-git.test.sh`.
 - [`formatar-rust.sh`](hooks/formatar-rust.sh) (depois de editar `.rs`): aplica `rustfmt` com a configuração do projeto.
 - Permissões: leitura de `.env`, credenciais e chaves é negada; `cargo publish`, `gh pr merge` e exclusões pela API são negados; `git push` e criação de PR pedem confirmação.
 
