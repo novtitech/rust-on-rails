@@ -357,7 +357,8 @@ mod tests {
         let opts = parse_args(args(&["--rors", "/b/rors", "--rors-path", "/r/crates/rors", "--records", "3"]))
             .expect("válido");
         assert_eq!((opts.records, opts.restarts, opts.keep, opts.json), (3, 3, false, false));
-        assert_eq!(opts.rors, PathBuf::from("/b/rors"));
+        // Caminho absoluto da plataforma: no Windows, `/b/rors` ganha a unidade atual (`D:\b\rors`).
+        assert_eq!(opts.rors, std::path::absolute("/b/rors").unwrap());
         assert!(parse_args(args(&["--rors-path", "/r"])).is_err_and(|e| e.contains("--rors")));
         assert!(parse_args(args(&["--rors", "/b", "--rors-path", "/r", "--records", "0"])).is_err());
         assert!(parse_args(args(&["--rors", "/b", "--rors-path", "/r", "--restarts", "11"])).is_err());
