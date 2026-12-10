@@ -270,7 +270,7 @@ let category = Category::find_by(categories::slug.eq(&slug), &ctx.db()).await?; 
 | Ordem | `.order(col.asc())`, `.order(col.desc())`; o `id` sempre desempata; `NULL` por último em `asc` e primeiro em `desc`, nos dois bancos |
 | Execução | `.all`, `.first` (`Option`), `.count`, `.exists`, `.limit(n)`, `.offset(n)` |
 | Projeção | `.select(col)` → `Vec<T>` e `.select((a, b))` (até 4) → `Vec<(A, B)>`, no tipo das colunas, com `.all` e `.first`; filtros, ordem e limites valem ([ADR 0090](decisoes/0090-projecoes-tipadas.md)) |
-| Agrupamento | `.select((col, count_star(), count(c), count_distinct(c), sum(c), avg(c), min(c), max(c))).group_by(col)` → uma linha por grupo, em ordem do grupo; coluna solta fora do grupo (na projeção ou na ordem) é `RORS-DB-031` ([ADR 0091](decisoes/0091-group-by.md)); `.having(count_star().gt(10))` filtra os grupos (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, somadas com `AND`) ([ADR 0092](decisoes/0092-having.md)) |
+| Agrupamento | `.select((col, count_star(), count(c), count_distinct(c), sum(c), avg(c), min(c), max(c))).group_by(col)` → uma linha por grupo, em ordem do grupo; coluna solta fora do grupo (na projeção ou na ordem) é `RORS-DB-031` ([ADR 0091](decisoes/0091-group-by.md)); `.having(count_star().gt(10))` filtra os grupos (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, somadas com `AND`) ([ADR 0092](decisoes/0092-having.md)); `.order(count_star().desc())` depois do `select` ordena pela agregação, e `.order(col.asc())` ali também aceita colunas, na sequência das chamadas e depois da ordem pedida antes do `select`; ordem por agregação sem grupo nem agregação na projeção é `RORS-DB-031` ([ADR 0278](decisoes/0278-ordem-por-agregacao.md)) |
 | Janela | `.select((col, row_number().over(partition_by(col).order(col.desc())), count_star().over(partition_by(col))))`, com `rank()`, `dense_rank()` e qualquer agregação com `.over(..)` (`order_by(col)` para uma janela sem partição) → `i64` nas funções de posição e o tipo da agregação nas demais; as linhas não são agrupadas, e o `row_number` desempata pelo `id`; janela com agregação comum, `group_by` ou `having` é recusada (`RORS-DB-031`) ([ADR 0108](decisoes/0108-funcoes-de-janela.md)) |
 | Agregação | `.count_distinct(col, &db)` (`i64`, sem `NULL`; [ADR 0093](decisoes/0093-count-distinct.md)), `.sum(col, &db)` (`i64` em colunas inteiras, `f64` nas fracionárias), `.avg(col, &db)` (`f64`), `.min(col, &db)` e `.max(col, &db)` (no tipo da coluna); `None` sem linhas, `NULL` ignorado; os filtros valem, ordem e limite não ([ADR 0086](decisoes/0086-agregacoes-simples.md)) |
 | Alteração em massa | `.update_all([col.set(v), col.increment(n), col.decrement(n)], &db)` num só `UPDATE`, devolve as linhas alteradas; sem filtro, `RORS-DB-028`; `.update_all_rows` (a tabela inteira, explícito); sem atribuições, coluna repetida ou `id`, `RORS-DB-029` ([ADR 0085](decisoes/0085-update-all.md)) |
@@ -376,6 +376,7 @@ let rows = Post::query()
       .unwrap();
   ```
 - `having(condição)` filtra os grupos por uma agregação de qualquer das duas tabelas, com o mesmo `Having` do `having` sem join (`sum(authors::age).ge(30)`), somando com `AND` às anteriores ([ADR 0277](decisoes/0277-having-no-join.md)). Sem `group_by` nem agregação na projeção, dá `RORS-DB-031`.
+- `order` depois do `select` aceita uma coluna ou uma agregação de qualquer das duas tabelas (`count_star::<Post>().desc()`), na sequência das chamadas e depois da ordem do join ([ADR 0278](decisoes/0278-ordem-por-agregacao.md)).
 - Joins por `has_many` e mais de um join por consulta ainda não existem.
 
 Ainda não disponível: `stream`. O plano de cada consulta de uma requisição está no painel `/_rors` ([ADR 0171](decisoes/0171-plano-no-painel.md)).
@@ -453,6 +454,7 @@ let rows: Vec<CategoryStats> = sql!(
 | NULL | `.filter(products::deleted_at.is_null())` | `WHERE deleted_at IS NULL` |
 | Agregações | `.select((products::category_id, count_star(), avg(products::price))).group_by(products::category_id)` (existe: §4.4, [ADR 0091](decisoes/0091-group-by.md)) | `GROUP BY … ` → `Vec<(CategoryId, i64, Option<f64>)>` |
 | HAVING | `.having(count_star().gt(10))` (existe: §4.4, [ADR 0092](decisoes/0092-having.md)) | `HAVING COUNT(*) > $1` |
+| Ordem por agregação | `.order(count_star().desc())` depois do `select` (existe: §4.4, [ADR 0278](decisoes/0278-ordem-por-agregacao.md)) | `ORDER BY COUNT(*) DESC NULLS FIRST` |
 | EXISTS | `.filter(products::reviews.has(reviews::rating.ge(4)))` com associação, ou `.filter(products::id.in_query(Review::query().filter(..), reviews::product_id))` sem ela; não há `exists(..)` à parte ([ADR 0098](decisoes/0098-exists-por-has-e-in-query.md)) | `id IN (SELECT product_id …)`, equivalente ao `EXISTS` correlacionado |
 | CTE | `with_cte("top", |q| …).from("top")` | `WITH top AS (…)` |
 | Window | `.select((products::name, row_number().over(partition_by(products::category_id).order(products::price.desc()))))` (existe: §4.4, [ADR 0108](decisoes/0108-funcoes-de-janela.md)) | `ROW_NUMBER() OVER (…)` |
@@ -868,7 +870,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-028` | `update_all` numa consulta sem filtro (use `update_all_rows` para a tabela inteira) |
 | `RORS-DB-029` | `update_all` sem atribuições, com a mesma coluna duas vezes ou atribuindo o `id` |
 | `RORS-DB-030` | `upsert` sem `on_conflict`, com chave fora do changeset, ou `update` com coluna da chave ou fora do changeset |
-| `RORS-DB-031` | consulta agrupada com coluna solta (na projeção ou na ordem) fora do `group_by`, ou `having` sem grupo nem agregação |
+| `RORS-DB-031` | consulta agrupada com coluna solta (na projeção ou na ordem) fora do `group_by`, ou `having` ou ordem por agregação sem grupo nem agregação |
 | `RORS-DB-032` | consulta com `for_update` ou `skip_locked` executada no pool, fora de uma transação |
 | `RORS-DB-033` | lote de uma migration de dados que falhou; só ele foi desfeito, e o `db data` seguinte retoma do mesmo cursor |
 | `RORS-DB-034` | migration de dados que devolveu `DataStep::Next` com um cursor que não cresce |

@@ -47,7 +47,7 @@ O ADR 0276 trouxe o `group_by` e as agregações na projeção do join tipado, m
 - **Positivas:** relatórios por grupo filtrados pela agregação saem do query builder, com o valor sempre como parâmetro.
 - **Negativas:** o `Having` guarda a agregação duas vezes, uma como texto pronto e outra em partes; é um custo pequeno, só na montagem da consulta.
 - **Fora deste incremento:**
-  - a ordem por uma agregação, no join e fora dele;
+  - a ordem por uma agregação, no join e fora dele (chegou no ADR 0278);
   - join por `has_many`;
   - mais de um join por consulta.
 

@@ -17,7 +17,7 @@ Há também uma diferença entre os bancos. O SQLite aceita uma coluna fora do `
 2. **`Selected::group_by(col)` ou `group_by((a, b))`**, depois do `select`. Fica na consulta com projeção, e não na `QueryOf`: um `all()` ou `count()` comum não herda um agrupamento.
 3. **A mesma regra nos dois bancos.** Com `group_by` ou com alguma agregação, toda coluna solta da projeção e da ordem precisa estar no `group_by`. Senão, `RORS-DB-031` (código novo), antes de ir ao banco. Só agregações, sem `group_by`, dão uma linha.
 4. **Ordem determinística:** a ordem pedida vem primeiro e as colunas do grupo desempatam, sem o `id`, que não está no grupo. Filtros, `limit` e `offset` valem.
-5. **Fora deste incremento:** `HAVING`, ordenar por uma agregação, e agrupar por colunas de outra tabela (precisa do join).
+5. **Fora deste incremento:** `HAVING`, ordenar por uma agregação (chegou no ADR 0278), e agrupar por colunas de outra tabela (precisa do join; chegou no ADR 0276).
 
 ## Alternativas consideradas
 

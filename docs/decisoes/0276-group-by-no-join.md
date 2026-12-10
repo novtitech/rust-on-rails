@@ -45,7 +45,7 @@ O join tipado (ADR 0155) projeta colunas das duas tabelas, e o ADR 0274 trouxe a
 - **Positivas:** relatórios por grupo com dados das duas tabelas saem do query builder, tipados e conferidos antes de ir ao banco.
 - **Negativas:**
   - o `Aggregate` passou a guardar a função e a coluna separadas, para qualificar a coluna no join, sem mudar o SQL gerado sem join;
-  - a ordem por uma agregação ainda não existe, nem no join nem fora dele.
+  - a ordem por uma agregação ainda não existia, nem no join nem fora dele (chegou no ADR 0278).
 - **Fora deste incremento:**
   - `having` sobre o join (chegou no ADR 0277);
   - join por `has_many`;
