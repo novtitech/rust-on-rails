@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `/metrics`: o histograma HTTP e o `rors_db_n_plus_one_total` ganham `rors_action` e `rors_slice`, tirados da tabela de rotas, sem séries novas ([ADR 0252](docs/decisoes/0252-action-e-fatia-nas-metricas-http.md)).
 - Log `processo iniciado` nos papéis `worker` e `scheduler`, com `role`, `service_version` e `commit` ([ADR 0251](docs/decisoes/0251-versao-e-commit-no-inicio-do-worker.md)).
 - Log `servidor iniciado` com `service_version` e `commit`, os mesmos do `rors_build_info`, quando existem ([ADR 0250](docs/decisoes/0250-versao-e-commit-no-log-de-inicio.md)).
 - `rors build --docker`: a imagem recebe os rótulos OCI `org.opencontainers.image.title`, `version` e, num repositório git, `revision`, passados por `--label` ao `docker build` ([ADR 0249](docs/decisoes/0249-rotulos-oci-na-imagem.md)).
