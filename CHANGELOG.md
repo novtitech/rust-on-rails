@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors::LastModified` põe o `Last-Modified` na resposta (`from_unix_secs`, `from_unix_micros`, `from_system_time`), e o `GET` com `If-Modified-Since` igual ou mais novo recebe `304` sem corpo, mesmo com `web.etag = false`; com `If-None-Match`, vale só a etiqueta. As três formas de data HTTP da RFC 9110 são aceitas ([ADR 0329](docs/decisoes/0329-last-modified.md)).
 - O painel `/_rors` marca as rotas de um prefixo de `[[web.deprecations]]` com as datas da regra, no HTML e no campo `deprecated` do `/_rors/api/routes` ([ADR 0328](docs/decisoes/0328-depreciacao-no-painel.md)).
 - O `rors routes` avisa as rotas de um prefixo de `[[web.deprecations]]` com as datas da regra (`⚠ depreciada desde …, sai em …`), e o `--json` (e o `routes_list` do MCP) traz o campo `deprecated`; `App::route_infos()` devolve as rotas já marcadas ([ADR 0327](docs/decisoes/0327-depreciacao-no-rors-routes.md)).
 - O `rors-proxy status` mostra os túneis WebSocket abertos de cada app, na coluna `TÚNEIS` e no campo `tunnels` do `--json`; um proxy anterior, sem o campo, aparece com `0` ([ADR 0326](docs/decisoes/0326-tuneis-no-status-do-proxy.md)).
