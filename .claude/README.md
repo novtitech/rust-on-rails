@@ -28,11 +28,36 @@ Tudo aqui é carregado automaticamente pelo Claude Code ao abrir o repositório.
 | [documentacao.md](rules/documentacao.md) | `*.md`, `docs/**` | pt-BR, docs em sincronia com o código, ADRs |
 | [ci-github.md](rules/ci-github.md) | `.github/**` | Permissões mínimas, actions fixadas, injeção em workflows |
 
-Várias regras também são verificadas por ferramenta: `unsafe_code = "forbid"` e os lints `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `todo`, `dbg_macro` e `allow_attributes_without_reason` no [`Cargo.toml`](../Cargo.toml) (liberados em testes por [`clippy.toml`](../clippy.toml)), e a política de supply chain em [`deny.toml`](../deny.toml).
+### Regras e o que as impõe
+
+Regra que só existe em texto depende de alguém lembrar dela. Esta tabela mostra o que falha sozinho quando cada regra é quebrada; as linhas "só revisão" são as candidatas à skill [`corrigindo-recorrencia`](skills/corrigindo-recorrencia/SKILL.md) quando o erro se repetir. Os contratos públicos (códigos de erro, configuração, API, formatos) têm tabela própria em [`referencias/contratos.md`](referencias/contratos.md).
+
+| Regra | Escrita em | Imposta por |
+|-------|------------|-------------|
+| fmt, clippy com `-D warnings` e testes verdes | `AGENTS.md` (1) | `ci.yml` (fmt, clippy, testes em Linux e Windows, PostgreSQL); hook `formatar-rust.sh` |
+| Sem `unsafe` | `AGENTS.md` (2), `rust-codigo.md` | Lint `unsafe_code = "forbid"` |
+| Sem `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, `dbg!` e indexação em código de biblioteca | `rust-codigo.md` | Lints do workspace no [`Cargo.toml`](../Cargo.toml), liberados em testes pelo [`clippy.toml`](../clippy.toml), barrados pelo `-D warnings` do CI |
+| Silenciar lint só com motivo | `rust-codigo.md` | Lint `allow_attributes_without_reason` |
+| Código de erro `RORS-` estável | `AGENTS.md` (3) | Só revisão |
+| Chave de configuração documentada em `KEY_DOCS` | `AGENTS.md` (4) | Teste `every_framework_key_is_documented` (`rors-core`) |
+| Padrão seguro e desligável | `AGENTS.md` (5), `seguranca.md` | Só revisão |
+| Template alterado passa em `rors verify` | `AGENTS.md` (6) | Só manual |
+| Sem commit ou push em `main`/`develop`, sem force push nem `--no-verify` | `AGENTS.md` (7), `colaboracao-git.md` | Hook `proteger-git.sh`; `deny` do `settings.json` |
+| Título em Conventional Commits; `main` só recebe `release/*` e `hotfix/*` | `colaboracao-git.md` | `pr-regras.yml` |
+| Governança revisada por mantenedor | `colaboracao-git.md` | `CODEOWNERS` |
+| Licenças, fontes e crates banidas | `dependencias.md` | `cargo-deny` (`seguranca.yml`), trava o PR; versões duplicadas só avisam |
+| Advisories de segurança (RustSec) | `dependencias.md` | `cargo-deny` (`seguranca.yml`): avisa no PR, falha no agendamento semanal; revisão de dependências em PRs |
+| Actions fixadas por SHA, sem injeção em workflows | `ci-github.md` | `zizmor` (`seguranca.yml`) |
+| Não ler `.env`, credenciais e chaves | `seguranca.md` | `deny` de leitura no `settings.json` |
+| Sem `println!` em biblioteca | `rust-codigo.md` | Só revisão (candidato: `clippy::print_stdout`, `print_stderr`) |
+| Sem `as` que trunca dado externo | `rust-codigo.md` | Só revisão (candidato: `clippy::cast_possible_truncation`) |
+| Não ignorar `Result` sem motivo | `rust-codigo.md` | Só revisão (candidato: `clippy::let_underscore_must_use`) |
+| Teste que falharia sem a mudança | `testes.md` | Só revisão (`engenheiro-testes`) |
+| Documentação em pt-BR e em sincronia com o código | `documentacao.md` | Só revisão (`revisor-documentacao`) |
 
 ## Agentes
 
-Todos os revisores são **somente leitura** e seguem o [formato comum de achados](referencias/formato-de-achados.md): severidade (Crítica, Alta, Média, Baixa), confiança de 0 a 100 (só reportam ≥ 80) e evidência concreta.
+Todos os revisores são **somente leitura** e seguem o [formato comum de achados](referencias/formato-de-achados.md): severidade, confiança e nível de evidência, com o nível exigido para cada severidade e o destino de cada achado definidos ali. O `validador-achados` é o único que executa reproduções, numa worktree temporária, sem tocar a árvore do autor.
 
 | Agente | Modelo | Foco |
 |--------|--------|------|
@@ -55,6 +80,8 @@ Todos os revisores são **somente leitura** e seguem o [formato comum de achados
 | [auditando-colaboracao](skills/auditando-colaboracao/SKILL.md) | Proteção de branches, commits sem PR, PRs sem aprovação, alertas |
 | [preparando-release](skills/preparando-release/SKILL.md) | SemVer, changelog, branch `release/*` (só por pedido) |
 | [registrando-decisao](skills/registrando-decisao/SKILL.md) | ADR em `docs/decisoes/` |
+| [avaliando-impacto](skills/avaliando-impacto/SKILL.md) | O que a mudança quebra fora do diff, com o fato de segurança provado por execução |
+| [corrigindo-recorrencia](skills/corrigindo-recorrencia/SKILL.md) | Erro repetido vira arquitetura, tipo, lint ou teste, e o texto redundante sai |
 | [triando-issue](skills/triando-issue/SKILL.md) | Classificar e reproduzir issues sem alterá-las |
 
 ## Hooks e permissões

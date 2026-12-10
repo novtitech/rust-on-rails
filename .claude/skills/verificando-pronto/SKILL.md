@@ -16,7 +16,7 @@ Copie e marque conforme avança:
 - [ ] 2. cargo clippy --workspace --all-targets -- -D warnings
 - [ ] 3. cargo test --workspace
 - [ ] 4. cargo deny check            (se cargo-deny estiver instalado)
-- [ ] 5. Contratos (ver abaixo) conferidos para o que mudou
+- [ ] 5. Contratos tocados pelo diff conferidos (ver abaixo)
 - [ ] 6. Mudou template da CLI? projeto gerado passa em `rors verify`
 - [ ] 7. git diff revisado: nada fora do escopo, nenhum segredo, nenhum dbg!/todo!/println! esquecido
 ```
@@ -25,13 +25,7 @@ Falhou algum passo: corrija a causa (não silencie com `#[allow]`, `#[ignore]` o
 
 ## Contratos a conferir
 
-| Mudou… | Confira |
-|--------|---------|
-| Erro voltado ao usuário | Código `RORS-<ÁREA>-<NNN>` novo e único (`grep -rn "RORS-" crates`), mensagem diz como corrigir |
-| Chave de configuração | Entrada em `KEY_DOCS` (`crates/rors-core/src/config.rs`) e teste de origem/validação |
-| API pública (`pub` em `crates/rors*`) | Doc comment, exemplo, `docs/` atualizado; mudança incompatível marcada com `!` no commit |
-| Comportamento observável | Teste em `examples/hello/tests` ou teste unitário que falharia sem a mudança |
-| Formato JSON de saída (`--json`, problem+json) | Tratado como mudança incompatível |
+Para cada contrato que o diff toca, siga a coluna **Como conferir** de [`.claude/referencias/contratos.md`](../../referencias/contratos.md). Onde a coluna **Imposto por** não cita teste, lint ou CI, nada falha sozinho: confira você mesmo. Se o diff toca um contrato consumido fora dele (formato JSON, migrations, templates, macros), rode também a skill `avaliando-impacto`.
 
 ## Relato final
 

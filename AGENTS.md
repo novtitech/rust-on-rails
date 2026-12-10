@@ -19,7 +19,8 @@ Regras, agentes revisores, skills e hooks ficam em [`.claude/`](.claude/README.m
 
 - **Regras:** [`.claude/rules/`](.claude/rules): leia as que se aplicam aos arquivos que vai editar (cada uma declara seus caminhos em `paths:`); `seguranca.md` e `colaboracao-git.md` valem sempre.
 - **Antes de concluir:** siga [`.claude/skills/verificando-pronto/SKILL.md`](.claude/skills/verificando-pronto/SKILL.md): sem evidência não há "pronto".
-- **Para implementar:** [`implementando-funcionalidade`](.claude/skills/implementando-funcionalidade/SKILL.md); **para revisar:** [`revisando-pr`](.claude/skills/revisando-pr/SKILL.md).
+- **Para implementar:** [`implementando-funcionalidade`](.claude/skills/implementando-funcionalidade/SKILL.md); **para revisar:** [`revisando-pr`](.claude/skills/revisando-pr/SKILL.md); **para o que a mudança quebra fora do diff:** [`avaliando-impacto`](.claude/skills/avaliando-impacto/SKILL.md).
+- **Erro corrigido pela segunda vez?** Não acrescente texto: use [`corrigindo-recorrencia`](.claude/skills/corrigindo-recorrencia/SKILL.md) para virar tipo, lint ou teste. O que cada regra tem de checagem está em [`.claude/README.md`](.claude/README.md#regras-e-o-que-as-impõe).
 - Decisões de arquitetura viram ADR em [`docs/decisoes/`](docs/decisoes/README.md).
 
 ## Comandos
