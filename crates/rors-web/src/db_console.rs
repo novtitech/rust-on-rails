@@ -220,14 +220,19 @@ mod tests {
         assert_eq!(p.args, ["postgres://app@h/loja?options=-c%20default_transaction_read_only%3Don"]);
         assert!(p.env.is_empty());
         let s = program("sqlite://db/production.sqlite3", Path::new("/srv/app"), Access::ReadOnly).unwrap();
-        assert_eq!(s.args, ["-readonly", "/srv/app/db/production.sqlite3"]);
+        assert_eq!(s.args.first().map(String::as_str), Some("-readonly"));
+        assert_eq!(s.args.len(), 2);
+        assert_eq!(s.args.last().map(Path::new), Some(Path::new("/srv/app/db/production.sqlite3")));
     }
 
     #[test]
     fn sqlite_files_are_relative_to_the_project_root_and_memory_has_no_console() {
         let s = program("sqlite://db/development.sqlite3?mode=rwc", Path::new("/p"), Access::ReadWrite).unwrap();
         assert_eq!(s.program, "sqlite3");
-        assert_eq!(s.args, ["/p/db/development.sqlite3"]);
+        // Comparados como `Path`: no Windows o `join` põe `\` entre as partes, e lá `/` e `\` são
+        // o mesmo separador.
+        assert_eq!(s.args.len(), 1);
+        assert_eq!(s.args.first().map(Path::new), Some(Path::new("/p/db/development.sqlite3")));
         let s = program("sqlite:/var/lib/app.db", Path::new("/p"), Access::ReadWrite).unwrap();
         assert_eq!(s.args, ["/var/lib/app.db"]);
         for url in ["sqlite::memory:", "sqlite://", "sqlite:file:x?mode=memory"] {

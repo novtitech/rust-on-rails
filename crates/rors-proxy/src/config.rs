@@ -419,7 +419,10 @@ pub(crate) fn normalize_host(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-#[cfg(test)]
+// O proxy só roda em Linux (ADR 0038) e a configuração valida caminhos do Linux: no Windows,
+// `/var/lib/...` não é absoluto (falta a unidade), nem o `acme.dir` padrão. Fora do Unix o
+// binário só explica isso e sai, sem ler configuração.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
