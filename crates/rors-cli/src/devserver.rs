@@ -637,8 +637,8 @@ mod tests {
     fn without_an_app_the_connection_gets_a_503() {
         let state: Shared = Arc::new(Mutex::new(Upstream::Down));
         let reply = ask(proxy(&state), b"GET / HTTP/1.1\r\n\r\n");
-        // `{:?}` escapa quebras de linha e controles: o que veio da rede não forja linhas na saída.
-        assert!(reply.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{reply:?}");
-        assert!(reply.contains("rors server"), "{reply:?}");
+        // Mensagens fixas: o que veio da rede não vai para a saída do teste.
+        assert!(reply.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "a resposta não começa com o status 503");
+        assert!(reply.contains("rors server"), "a resposta 503 não sugere o `rors server`");
     }
 }

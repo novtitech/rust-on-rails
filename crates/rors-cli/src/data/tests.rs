@@ -946,7 +946,10 @@ fn api_tokens_need_the_accounts_slice_and_add_the_module_the_migration_and_the_t
     assert!(migration.contains("on_delete(OnDelete::Cascade)"), "{migration}");
     assert!(migration.contains("t.text(\"resources\").nullable();"), "{migration}");
     assert!(read(root, "tests/api_tokens.rs").contains("TestApp::new(loja::app())"));
-    assert!(warnings.iter().any(|w| w.contains("Authorization: Bearer")), "{warnings:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains("Authorization: Bearer")),
+        "um aviso do `generate api-tokens` explica o cabeçalho `Authorization: Bearer`"
+    );
 
     assert!(err(api_tokens(root, "loja", NOW + 2)).contains("já tem `mod api_tokens;`"));
 }
