@@ -336,4 +336,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0331](0331-if-unmodified-since.md) | `If-Unmodified-Since` | Proposta |
 | [0332](0332-if-match-no-generate-api.md) | `If-Match` no `update` do `rors g api` | Proposta |
 | [0333](0333-if-match-no-delete-do-generate-api.md) | `If-Match` no `delete` do `rors g api` | Proposta |
+| [0334](0334-depreciacao-por-action.md) | Depreciação por action no `#[action]` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
