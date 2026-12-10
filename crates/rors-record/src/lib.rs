@@ -54,11 +54,11 @@ pub use record::{
     Aggregate, AggregateOrder, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Columns, CursorKey, CursorPage,
     Date, DbEnum, Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item,
     JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery,
-    JoinSelectOrder, JoinWithQuery, Joined, JoinedSelect, LimitPer, Load, MAX_PAGE_SIZE, ManyToMany, Nest, Numeric,
-    OnBase, OnJoined, Operand, Order, Ordered, Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, Ranking,
-    Record, References, SelectOrder, Selected, Sort, Sql, Then, Timestamp, ToParam, TypedColumn, Upsert, Window, With,
-    WithQuery, WritesNested, avg, count, count_distinct, count_star, dense_rank, max, min, order_by, partition_by,
-    preload, rank, row_number, sum,
+    JoinSelectOrder, JoinVia, JoinWithQuery, Joined, JoinedSelect, LimitPer, Load, MAX_PAGE_SIZE, ManyToMany, Nest,
+    Numeric, OnBase, OnJoined, Operand, Order, Ordered, Over, Paginated, ParseError, PolyTarget, Projection, QueryOf,
+    Ranking, Record, References, SelectOrder, Selected, Sort, Sql, Then, Timestamp, ToParam, TypedColumn, Upsert,
+    Window, With, WithQuery, WritesNested, avg, count, count_distinct, count_star, dense_rank, max, min, order_by,
+    partition_by, preload, rank, row_number, sum,
 };
 #[doc(hidden)]
 pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};

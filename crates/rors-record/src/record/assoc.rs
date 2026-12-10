@@ -173,6 +173,14 @@ pub struct HasMany<R, T> {
 
 descriptor_common!(HasMany<R, T>);
 
+impl<R, T: Record> HasMany<R, T> {
+    /// A chave estrangeira no alvo e a consulta base das linhas associadas, com o `scope` e o
+    /// `order` (ADR 0082), para o join (ADR 0282).
+    pub(crate) fn join_parts(self) -> (&'static str, QueryOf<T>) {
+        (self.fk, base(self.refine))
+    }
+}
+
 /// `has_one`: como `has_many`, mas com no máximo uma linha por Record (`authors::profile`).
 pub struct HasOne<R, T> {
     name: &'static str,

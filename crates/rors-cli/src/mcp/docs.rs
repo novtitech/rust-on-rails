@@ -325,6 +325,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0279-or-e-not-no-having",
     "decisoes/0280-reload",
     "decisoes/0281-exists-e-preload",
+    "decisoes/0282-join-por-has-many",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -202,7 +202,7 @@ pub mod record {
         Columns, CtxDbExt, CursorKey, CursorPage, DataMigrationInfo, DataMigrator, DataStep, Date, Db, DbEnum, DbError,
         DefaultValue, Dialect, Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having,
         Id, Item, JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection,
-        JoinQuery, JoinSelectOrder, JoinWithQuery, Joined, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE,
+        JoinQuery, JoinSelectOrder, JoinVia, JoinWithQuery, Joined, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE,
         ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, Operand, Order, Over, Paginated, ParseError,
         PolyTarget, Projection, QueryOf, Ranking, Record, References, Schema, SelectOrder, Selected, Sort, Sql,
         SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn, Upsert, Window, With, WithQuery,

@@ -284,4 +284,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0279](0279-or-e-not-no-having.md) | `or` e `not` entre condições de `having` | Proposta |
 | [0280](0280-reload.md) | `reload` nos Records | Proposta |
 | [0281](0281-exists-e-preload.md) | `exists` e `preload` nos Records | Proposta |
+| [0282](0282-join-por-has-many.md) | Join por `has_many` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

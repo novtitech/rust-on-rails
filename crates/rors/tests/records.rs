@@ -1274,6 +1274,63 @@ async fn join_select_orders_by_aggregates_and_columns_of_either_table() {
 }
 
 #[tokio::test]
+async fn join_by_has_many_pairs_each_record_with_each_associated_row() {
+    use rors::record::count_star;
+    both("join_has_many", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "Rascunho A"), (bia, "Rascunho B")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let pairs = |rows: Vec<(Author, Post)>| {
+            rows.into_iter().map(|(a, p)| format!("{}/{}", a.name, p.title)).collect::<Vec<_>>()
+        };
+
+        // Um par por post, na ordem do autor e, no empate, do post; quem não tem post fica de fora.
+        let all = Author::query().join(authors::posts).all(&db).await.unwrap();
+        assert_eq!(pairs(all), ["Ana Souza/Rust", "Ana Souza/Rascunho A", "Bia Lima/Axum", "Bia Lima/Rascunho B"]);
+        assert_eq!(Author::query().join(authors::posts).count(&db).await.unwrap(), 4);
+
+        // O `scope` da associação filtra as linhas ligadas; o `order` dela não vale no join.
+        let drafts = Author::query().join(authors::drafts).all(&db).await.unwrap();
+        assert_eq!(pairs(drafts), ["Ana Souza/Rascunho A", "Bia Lima/Rascunho B"]);
+
+        // Filtros das duas tabelas, ordem por coluna da ligada e páginas estáveis.
+        let filtered = Author::query()
+            .filter(authors::name.contains("Bia"))
+            .join(authors::posts)
+            .filter(posts::title.ne("Axum"))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(pairs(filtered), ["Bia Lima/Rascunho B"]);
+        let page = Author::query().join(authors::posts).paginate(2, 1, &db).await.unwrap();
+        assert_eq!((pairs(page.items), page.total), (vec!["Ana Souza/Rascunho A".to_owned()], 4));
+        let titles = Author::query()
+            .join(authors::posts)
+            .order(posts::title.desc())
+            .select(posts::title)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(titles, ["Rust", "Rascunho B", "Rascunho A", "Axum"]);
+
+        // Agrupado pelo autor, conta os posts de cada um.
+        let per_author = Author::query()
+            .join(authors::posts)
+            .filter(posts::title.ne("Axum"))
+            .select((authors::name, count_star::<Post>()))
+            .group_by(authors::name)
+            .all(&db)
+            .await
+            .unwrap();
+        let per_author: Vec<(&str, i64)> = per_author.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+        assert_eq!(per_author, [("Ana Souza", 2), ("Bia Lima", 1)]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
     use rors::record::{OnBase, OnJoined};
     both("join_self", |db| async move {
