@@ -25,7 +25,7 @@ O `rors deploy k8s --eject kustomize` grava os mesmos recursos no contêiner do 
 5. **Fora deste incremento:**
    - recursos por grupo de worker (chegaram no [ADR 0314](0314-recursos-por-grupo-de-worker.md), com `<grupo>:` no `--worker-resources`);
    - recursos no `Job` da migração, que continua sem eles (chegaram no [ADR 0304](0304-recursos-do-job-da-migracao.md), os mesmos do web);
-   - outras unidades (`k`, `M`, `G`, `Ti`) e o limite de CPU.
+   - outras unidades (`k`, `M`, `G`, `Ti`) (chegaram no [ADR 0321](0321-unidades-de-memoria-no-k8s.md), com os oito sufixos de memória do Kubernetes) e o limite de CPU.
 
 ## Alternativas consideradas
 

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- A memória do `--web-resources`, do `--worker-resources` e do `--migrate-resources` aceita os sufixos `Ki`, `Ti`, `k`, `M`, `G` e `T` do Kubernetes, além de `Mi` e `Gi`, de 1Mi a 1024Gi contados em bytes ([ADR 0321](docs/decisoes/0321-unidades-de-memoria-no-k8s.md)).
 - Os eventos `servidor iniciado` e `processo iniciado` de um binário do `rors build` com mudanças não commitadas ganham o campo `dirty=true`, também no formato `pretty` ([ADR 0320](docs/decisoes/0320-build-com-mudancas-no-inicio.md)).
 - O `rors check crypto` e o `rors check security` leem as crates de padrões de `members` com `*` em qualquer nível (`crates/*/*`, `plugins/*/impl/*`), até 4 `*`, sem `**` nem glob parcial e sem seguir links simbólicos ([ADR 0319](docs/decisoes/0319-globs-de-varios-niveis-no-workspace.md)).
 - `rors g page <fatia>/<Pagina> --nav` (e `nav: true` no MCP) põe a página no menu do `AppLayout`, acima da marca `// rors:nav` de `web/src/layouts/nav.ts`; sem o arquivo ou sem a marca, recusa sem gravar nada ([ADR 0317](docs/decisoes/0317-pagina-no-menu.md)).
