@@ -689,6 +689,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- E-mails de templates salvos com CRLF (o checkout do Git no Windows com `text=auto`): o corpo saía com `\r\n` entre as linhas e um `\r` sobrando no fim, porque o Askama tira só o `\n` final do arquivo. `Mail::with_template` agora entrega os corpos em LF; o transporte põe o CRLF do protocolo.
 - Alertas do CodeQL: o hash de referência de `Passwords::verify_unknown_user` vinha de uma senha fixa no código; agora vem de 32 bytes do CSPRNG, descartados depois do cálculo (`RORS-AUTH-008` se o gerador falhar na construção). Os testes deixam de usar senhas e nonces literais (são gerados na execução) e as mensagens de `assert` deixam de repetir valores sensíveis e dados lidos da rede.
 - Os geradores que criam páginas ou componentes (`rors generate auth`, `scaffold`…) atualizam o bloco gerado do `web/AGENTS.md`; antes, o `rors verify` de um projeto `fullstack` terminava com o aviso `RORS-AI-010` até um `rors ai sync` manual.
 - O `password_reset.rs` gerado pelo `rors generate auth` cabe no orçamento de 60 linhas por função depois do `rustfmt`: a busca do pedido válido virou a função `valid_reset`, e o `rors verify` de um projeto novo com auth deixa de avisar `RORS-AI-016` em `reset_password`. Um teste gera o auth e os tokens, formata e confere os orçamentos.

@@ -34,7 +34,8 @@ pub trait MailTemplate {
 
 impl Mail {
     /// Os corpos renderizados de `template`: o texto e, se houver, o HTML. Substitui os corpos
-    /// já definidos.
+    /// já definidos. Os fins de linha saem em LF, mesmo de templates salvos com CRLF (o checkout
+    /// do Git no Windows): o transporte é quem põe o CRLF do protocolo.
     ///
     /// # Errors
     ///
@@ -42,11 +43,24 @@ impl Mail {
     pub fn with_template(self, template: &impl MailTemplate) -> Result<Self, MailError> {
         let text = template.render_text()?;
         let html = template.render_html()?;
-        let mail = self.with_text(text);
+        let mail = self.with_text(lf_line_endings(&text));
         Ok(match html {
-            Some(html) => mail.with_html(html),
+            Some(html) => mail.with_html(lf_line_endings(&html)),
             None => mail.without_html(),
         })
+    }
+}
+
+/// Troca CRLF por LF. O Askama tira o `\n` final do arquivo do template; num arquivo com CRLF
+/// sobra o `\r` dele no fim do corpo, que sai junto.
+fn lf_line_endings(body: &str) -> String {
+    if !body.contains('\r') {
+        return body.to_owned();
+    }
+    let lf = body.replace("\r\n", "\n");
+    match lf.strip_suffix('\r') {
+        Some(trimmed) => trimmed.to_owned(),
+        None => lf,
     }
 }
 
@@ -90,6 +104,27 @@ mod tests {
         let mail = Mail::new("ana@exemplo.com", "Oi").with_html("<p>antigo</p>").with_template(&Fixed(None)).unwrap();
         assert_eq!(mail.text(), "texto");
         assert_eq!(mail.html(), None);
+    }
+
+    /// Um template salvo com CRLF, já sem o `\n` final (o que o Askama faz).
+    struct Crlf;
+
+    impl MailTemplate for Crlf {
+        fn render_text(&self) -> Result<String, MailError> {
+            Ok("Olá,\r\n\r\nAna\r".to_owned())
+        }
+
+        fn render_html(&self) -> Result<Option<String>, MailError> {
+            Ok(Some("<p>Olá</p>\r\n<p>Ana</p>\r".to_owned()))
+        }
+    }
+
+    #[test]
+    fn templates_saved_with_crlf_render_with_lf() {
+        let mail = Mail::new("ana@exemplo.com", "Oi").with_template(&Crlf).unwrap();
+        assert_eq!(mail.text(), "Olá,\n\nAna");
+        assert_eq!(mail.html(), Some("<p>Olá</p>\n<p>Ana</p>"));
+        assert_eq!(lf_line_endings("sem retorno\nde carro"), "sem retorno\nde carro");
     }
 
     #[test]
