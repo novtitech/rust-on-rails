@@ -364,3 +364,73 @@ async fn a_page_prop_named_shared_is_a_coded_error_when_shared_props_are_on() {
     }));
     app.get("/colide").await.assert_status(StatusCode::OK);
 }
+
+/// Página com uma prop cara (contada) e uma preguiçosa, para o `PartialReload` (ADR 0265).
+fn reload_app(computed: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> TestApp {
+    TestApp::new(hello::app().set("frontend.kind", "react").set("frontend.dev_server", DEV).routes(move |r| {
+        r.route(
+            "/relatorio",
+            rors::axum::routing::get(move |reload: rors::PartialReload| async move {
+                let mut props = serde_json::Map::new();
+                props.insert("rapida".into(), 1.into());
+                if reload.wants("Relatorio", "lenta") {
+                    computed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    props.insert("lenta".into(), 2.into());
+                }
+                if reload.requested("Relatorio", "sob_demanda") {
+                    props.insert("sob_demanda".into(), 3.into());
+                }
+                rors::Page::new("Relatorio", props)
+            }),
+        )
+    }))
+}
+
+fn reload_keys(page: &Value) -> Vec<String> {
+    let mut keys: Vec<_> = page["props"].as_object().expect("props").keys().cloned().collect();
+    keys.sort();
+    keys
+}
+
+#[tokio::test]
+async fn the_action_computes_only_the_props_a_partial_reload_asks_for() {
+    use std::sync::atomic::Ordering;
+    let computed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = reload_app(std::sync::Arc::clone(&computed));
+    let partial = |only: Option<&'static str>, except: Option<&'static str>, component: &'static str| {
+        let mut headers =
+            vec![("x-inertia", "true"), ("x-inertia-version", "dev"), ("x-inertia-partial-component", component)];
+        if let Some(only) = only {
+            headers.push(("x-inertia-partial-data", only));
+        }
+        if let Some(except) = except {
+            headers.push(("x-inertia-partial-except", except));
+        }
+        get("/relatorio", &headers)
+    };
+
+    // Primeira visita: a cara é calculada, a preguiçosa não.
+    let page = data_page(&app.get("/relatorio").await.assert_status(StatusCode::OK).text());
+    assert_eq!(reload_keys(&page), ["errors", "lenta", "rapida"]);
+    assert_eq!(computed.load(Ordering::SeqCst), 1);
+
+    // Recarga parcial só da rápida: a cara não é calculada.
+    let page: Value = app.request(partial(Some("rapida"), None, "Relatorio")).await.json();
+    assert_eq!(reload_keys(&page), ["errors", "rapida"]);
+    assert_eq!(computed.load(Ordering::SeqCst), 1, "a prop não pedida não foi calculada");
+
+    // `except` também poupa o cálculo.
+    let page: Value = app.request(partial(None, Some("lenta"), "Relatorio")).await.json();
+    assert_eq!(reload_keys(&page), ["errors", "rapida"]);
+    assert_eq!(computed.load(Ordering::SeqCst), 1);
+
+    // A preguiçosa só vem quando pedida pelo nome.
+    let page: Value = app.request(partial(Some("sob_demanda"), None, "Relatorio")).await.json();
+    assert_eq!(reload_keys(&page), ["errors", "sob_demanda"]);
+    assert_eq!(computed.load(Ordering::SeqCst), 1);
+
+    // Recarga parcial de outra página: esta vai inteira, sem a preguiçosa.
+    let page: Value = app.request(partial(Some("rapida"), None, "OutraPagina")).await.json();
+    assert_eq!(reload_keys(&page), ["errors", "lenta", "rapida"]);
+    assert_eq!(computed.load(Ordering::SeqCst), 2);
+}

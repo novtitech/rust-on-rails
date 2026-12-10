@@ -53,7 +53,7 @@ mod vary;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
-pub use bridge::Page;
+pub use bridge::{Page, PartialReload};
 pub use client_ip::ClientIp;
 pub use contracts::TypeScriptFile;
 pub use cookies::{Cookie, Cookies};

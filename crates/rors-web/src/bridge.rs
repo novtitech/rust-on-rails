@@ -511,7 +511,7 @@ struct Visit<'a> {
 }
 
 /// Recarga parcial (`X-Inertia-Partial-*`).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Partial {
     component: Option<String>,
     only: Option<BTreeSet<String>>,
@@ -535,6 +535,64 @@ impl Partial {
         if let Some(except) = &self.except {
             props.retain(|k, _| !except.contains(k));
         }
+    }
+}
+
+/// A recarga parcial que o cliente pediu (`router.reload({ only: [..] })`), para a action calcular
+/// só as props que vão na resposta (ADR 0265).
+///
+/// A camada `bridge` filtra as props de qualquer jeito; este extrator evita o trabalho de calcular
+/// o que seria descartado. Fora de uma recarga parcial da mesma página, toda prop é pedida.
+///
+/// ```
+/// use rors_web::{Page, PartialReload};
+///
+/// async fn painel(reload: PartialReload) -> Page {
+///     let mut props = serde_json::Map::new();
+///     props.insert("total".into(), 3.into());
+///     if reload.wants("Dashboard", "relatorio") {
+///         // … a consulta cara, só quando a prop vai na resposta …
+///         props.insert("relatorio".into(), serde_json::json!([]));
+///     }
+///     Page::new("Dashboard", props)
+/// }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct PartialReload {
+    partial: Option<Partial>,
+}
+
+impl PartialReload {
+    /// A recarga parcial, se for da página `component`.
+    fn of(&self, component: &str) -> Option<&Partial> {
+        self.partial.as_ref().filter(|p| p.component.as_deref() == Some(component))
+    }
+
+    /// A prop `prop` da página `component` vai na resposta? Sempre, fora de uma recarga parcial
+    /// dessa página; nela, se `only` a lista (ou não existe) e `except` não a lista.
+    pub fn wants(&self, component: &str, prop: &str) -> bool {
+        self.of(component).is_none_or(|p| {
+            p.only.as_ref().is_none_or(|only| only.contains(prop))
+                && !p.except.as_ref().is_some_and(|except| except.contains(prop))
+        })
+    }
+
+    /// Prop preguiçosa: só numa recarga parcial da página `component` que a pede pelo nome em
+    /// `only` (`router.reload({ only: ["prop"] })`). Na primeira visita e nas navegações, não vai.
+    pub fn requested(&self, component: &str, prop: &str) -> bool {
+        self.of(component).is_some_and(|p| {
+            p.only.as_ref().is_some_and(|only| only.contains(prop))
+                && !p.except.as_ref().is_some_and(|except| except.contains(prop))
+        })
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PartialReload {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let partial = is_inertia(&parts.headers).then(|| Partial::from_headers(&parts.headers));
+        Ok(Self { partial })
     }
 }
 
