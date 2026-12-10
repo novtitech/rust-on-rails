@@ -41,7 +41,7 @@ async fn salvar(flash: Flash) -> Result<Redirect, AppError> {
 
 - **Positivas:** o "salvo com sucesso" depois do `303` sai em poucas linhas. O formato é tipado no servidor e no cliente, e quem não usa o flash não paga nada.
 - **Negativas:** a mensagem ocupa a cota de 4 KiB da sessão. Sem sessão na rota (fora da pilha padrão), os dois extratores respondem `RORS-AUTH-006`, como o `Session`.
-- **Fora deste incremento:** o `rors g scaffold` e o `rors g auth` gravarem flash nas suas actions; um layout gerado que mostre as mensagens; o flash "agora" (na mesma resposta, sem redirecionamento).
+- **Fora deste incremento:** o `rors g scaffold` e o `rors g auth` gravarem flash nas suas actions; um layout gerado que mostre as mensagens (chegou no ADR 0262); o flash "agora" (na mesma resposta, sem redirecionamento).
 
 ## Verificação
 

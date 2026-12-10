@@ -53,7 +53,7 @@ impl rors::axum::extract::FromRequestParts<rors::Ctx> for Compartilhadas {
 | Uma closure `Fn(&Parts, &Ctx) -> Map` | Síncrona: não consulta o banco (usuário atual) nem reaproveita os extratores que já existem |
 | Juntar as compartilhadas no nível de cima das props, como o Inertia faz | Uma prop da página com o mesmo nome sobrescreveria (ou seria sobrescrita) em silêncio; `props.shared` tem um só ponto de conflito, recusado com código |
 | Rodar o extrator antes da action, em toda requisição | Toda resposta JSON pagaria a consulta; e a página mostraria o estado de antes da action |
-| `shared/layouts.rs` gerado pelo `rors new` já com usuário e flash | O projeto gerado não tem usuário até o `rors g auth`, e o framework ainda não tem flash; fica para um próximo incremento |
+| `shared/layouts.rs` gerado pelo `rors new` já com usuário e flash | O projeto gerado não tem usuário até o `rors g auth`, e o framework ainda não tem flash; fica para um próximo incremento (chegou no ADR 0262, só com o flash) |
 
 ## Consequências
 
