@@ -29,7 +29,7 @@ Em clusters que já o usam, um `Ingress` gerado ou é ignorado ou exige um contr
 3. **Entrada conferida:** cada parte de `[namespace/]nome` é um rótulo DNS (minúsculas, dígitos e `-`, até 63). Uma barra a mais, uma parte vazia ou uma maiúscula é recusada com o formato esperado. Sem `--host`, a CLI recusa o `--gateway`.
 4. **Fora deste incremento:**
    - gerar o próprio Gateway;
-   - o `sectionName` de um listener específico;
+   - o `sectionName` de um listener específico (chegou no [ADR 0323](0323-listener-do-gateway.md), com `--gateway [namespace/]nome:listener`);
    - o `ReferenceGrant`;
    - os filtros (cabeçalhos, redirecionamentos);
    - divisão de tráfego para canary.

@@ -325,4 +325,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0320](0320-build-com-mudancas-no-inicio.md) | Build com mudanças nos eventos de início | Proposta |
 | [0321](0321-unidades-de-memoria-no-k8s.md) | Unidades de memória do Kubernetes nos recursos | Proposta |
 | [0322](0322-variavel-de-fatia-no-banco.md) | Variável de fatia no dashboard Banco | Proposta |
+| [0323](0323-listener-do-gateway.md) | Listener do Gateway no `HTTPRoute` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
