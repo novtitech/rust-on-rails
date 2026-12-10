@@ -1295,11 +1295,17 @@ pub(crate) async fn auto_dump_schema(app: &App, admin: &dyn DatabaseAdmin) -> Re
     write_schema(root, admin).await.map(Some)
 }
 
+/// Se o `db/schema.rs` do disco tem o conteúdo gerado. Ignora o CRLF: no Windows, o git faz o
+/// checkout com `\r\n`, e o arquivo versionado com `\n` continua o mesmo.
+fn same_schema(on_disk: &str, generated: &str) -> bool {
+    if on_disk.contains('\r') { on_disk.replace("\r\n", "\n") == generated } else { on_disk == generated }
+}
+
 async fn write_schema(root: std::path::PathBuf, admin: &dyn DatabaseAdmin) -> Result<SchemaFile, String> {
     let content = admin.schema().await.map_err(|e| e.to_string())?;
     let path = root.join(SCHEMA_PATH);
     tokio::task::spawn_blocking(move || {
-        if std::fs::read_to_string(&path).is_ok_and(|current| current == content) {
+        if std::fs::read_to_string(&path).is_ok_and(|current| same_schema(&current, &content)) {
             return Ok(SchemaFile::Unchanged);
         }
         let write = |path: &std::path::Path| {
@@ -1508,7 +1514,7 @@ async fn run_db_schema(app: &App, admin: &dyn DatabaseAdmin, cli: &Cli) -> ExitC
                 let path = root.join(SCHEMA_PATH);
                 let current =
                     tokio::task::spawn_blocking(move || std::fs::read_to_string(path).ok()).await.ok().flatten();
-                if current.as_deref() == Some(content.as_str()) {
+                if current.as_deref().is_some_and(|current| same_schema(current, &content)) {
                     Ok("up_to_date")
                 } else {
                     Err(format!(
@@ -1855,6 +1861,16 @@ mod tests {
     }
 
     use super::*;
+
+    /// No Windows, o checkout traz o `db/schema.rs` com CRLF; o conteúdo continua o mesmo.
+    #[test]
+    fn the_schema_on_disk_matches_with_either_line_ending() {
+        let generated = "// gerado\nschema! {}\n";
+        assert!(same_schema(generated, generated));
+        assert!(same_schema("// gerado\r\nschema! {}\r\n", generated), "CRLF do checkout no Windows");
+        assert!(!same_schema("// gerado\r\nschema! { x }\r\n", generated), "conteúdo diferente continua diferente");
+        assert!(!same_schema("// gerado\nschema! {}", generated));
+    }
     use rors_core::admin::{AdminFuture, MigrationInfo};
 
     struct FakeAdmin;
