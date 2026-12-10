@@ -559,7 +559,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("loja");
         let changes = new_in(&dir);
-        assert_eq!(changes.len(), 45 + crate::skills::official().len());
+        assert_eq!(changes.len(), 46 + crate::skills::official().len());
         assert!(crate::slice_agents::drift(&dir).0.is_empty(), "os AGENTS.md da fatia home e de web/ estão em dia");
         assert!(fs::read_to_string(dir.join("web/AGENTS.md")).unwrap().contains("**Páginas**"));
         assert!(

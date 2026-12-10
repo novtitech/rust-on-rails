@@ -359,6 +359,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0313-deploy-recusa-build-com-mudancas",
     "decisoes/0314-recursos-por-grupo-de-worker",
     "decisoes/0315-replicas-por-grupo-de-worker",
+    "decisoes/0316-menu-de-navegacao-do-scaffold",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

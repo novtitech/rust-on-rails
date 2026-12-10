@@ -1282,6 +1282,61 @@ fn scaffold_adds_pages_form_policy_and_contracts() {
 }
 
 #[test]
+fn scaffold_adds_the_list_to_the_menu_once_and_only_with_the_mark() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let nav_path = "web/src/layouts/nav.ts";
+    let fresh = read(root, nav_path);
+    assert!(fresh.contains("export const nav: NavLink[] = [\n  // rors:nav\n];\n"), "{fresh}");
+    assert!(!fresh.contains("generated/routes"), "sem link, sem o import das rotas (noUnusedLocals): {fresh}");
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    scaffold(root, &opts("Order", &args(&["total:integer"]), None), NOW + 1).unwrap().apply(root, false).unwrap();
+    let nav = read(root, nav_path);
+    assert!(
+        nav.ends_with(
+            "export const nav: NavLink[] = [\n  { label: \"Products\", href: routes.products.index() },\n  \
+             { label: \"Orders\", href: routes.orders.index() },\n  // rors:nav\n];\n"
+        ),
+        "um link por recurso, na ordem, acima da marca: {nav}"
+    );
+    assert!(
+        nav.starts_with(
+            "import type { Route } from \"@rors/react\";\nimport { routes } from \"@/generated/routes\";\n\n"
+        ),
+        "o import das rotas uma vez, no bloco de imports: {nav}"
+    );
+    // O mesmo link não entra duas vezes.
+    let again = with_nav(&nav, "Product");
+    assert_eq!(again, None);
+    // Sem a marca, o menu é do projeto: o scaffold não mexe.
+    let tmp = fullstack();
+    let root = tmp.path();
+    let edited = fresh.replace("  // rors:nav\n", "");
+    fs::write(root.join(nav_path), &edited).unwrap();
+    let changes =
+        scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    assert!(!changes.iter().any(|c| c.path == Path::new(nav_path)), "sem a marca, intocado");
+    assert_eq!(read(root, nav_path), edited);
+    // Sem o nav.ts (projeto anterior ao menu), o scaffold segue sem ele.
+    let tmp = fullstack();
+    let root = tmp.path();
+    fs::remove_file(root.join(nav_path)).unwrap();
+    scaffold(root, &opts("Product", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    assert!(!root.join(nav_path).exists());
+    // Os dois layouts mostram o menu.
+    let layout = include_str!("../templates/web/src/layouts/AppLayout.tsx");
+    let auth_layout = include_str!("../templates/auth/AppLayout.tsx");
+    for text in [layout, auth_layout] {
+        assert!(text.contains("import { nav } from \"./nav\";") && text.contains("{nav.map((link) => ("), "{text}");
+    }
+}
+
+/// O `with_nav_link` de um Record, pelo nome.
+fn with_nav(text: &str, record: &str) -> Option<String> {
+    super::scaffold::with_nav_link(text, &super::Names::new(record, None).unwrap())
+}
+
+#[test]
 fn scaffold_needs_a_frontend_and_form_friendly_fields() {
     let tmp = project(Database::Sqlite);
     let message = err(scaffold(tmp.path(), &opts("Product", &args(&["name:string"]), None), NOW));

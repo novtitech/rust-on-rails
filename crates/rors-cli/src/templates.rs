@@ -473,6 +473,7 @@ pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/vite.config.ts", include_str!("templates/web/vite.config.ts")),
     ("web/src/main.tsx", include_str!("templates/web/src/main.tsx")),
     ("web/src/layouts/AppLayout.tsx", APP_LAYOUT_TSX),
+    ("web/src/layouts/nav.ts", include_str!("templates/web/src/layouts/nav.ts")),
     ("web/src/rors/index.ts", include_str!("templates/web/src/rors/index.ts")),
     ("web/src/rors/app.tsx", include_str!("templates/web/src/rors/app.tsx")),
     ("web/src/rors/form.ts", include_str!("templates/web/src/rors/form.ts")),
