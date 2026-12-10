@@ -13,7 +13,7 @@ O ADR 0252 pôs `rors_slice` também no contador `rors_db_n_plus_one_total`, e o
 
 1. **O dashboard Banco ganha o painel "Prováveis N+1, por fatia":** `sum by (rors_slice) (increase(rors_db_n_plus_one_total{…,rors_slice!=""}[…]))`, ao lado do painel por rota, que continua igual.
 2. **Só as séries com fatia entram,** como no ADR 0254; o N+1 de uma rota fora de `features::<fatia>::` segue no painel por rota.
-3. **Fora deste incremento:** a variável `slice` para filtrar os painéis por rota, que mudaria todas as consultas dos dashboards.
+3. **Fora deste incremento:** a variável `slice` para filtrar os painéis por rota, que mudaria todas as consultas dos dashboards (na Visão geral, chegou no ADR 0256).
 
 ## Alternativas consideradas
 

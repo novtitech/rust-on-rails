@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors g monitoring --grafana`: a Visão geral ganha a variável `slice`, que filtra os painéis HTTP por fatia ([ADR 0256](docs/decisoes/0256-variavel-de-fatia-no-dashboard.md)).
 - `rors g monitoring --grafana`: o dashboard Banco ganha os prováveis N+1 por fatia ([ADR 0255](docs/decisoes/0255-n-mais-1-por-fatia.md)).
 - `rors g monitoring --grafana`: a Visão geral ganha taxa, fração de `5xx` e p95 por fatia ([ADR 0254](docs/decisoes/0254-paineis-por-fatia.md)).
 - `config/slo.toml`: `match.slice`, `match.kind` e `match.action` casam o SLO pela fatia, pelo tipo e pela action, pelos rótulos `rors_slice` e `rors_action` do `/metrics` ([ADR 0253](docs/decisoes/0253-slo-por-fatia-tipo-e-action.md)).

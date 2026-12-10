@@ -19,7 +19,7 @@ O docs/10 §10.7 planeja painéis por fatia, e o ADR 0218 os deixou para depois 
 3. **O p95, não o p99:** com o tráfego dividido por fatia, o p99 de uma fatia pequena varia demais.
 4. **Os demais dashboards não mudam.** O Banco, os Jobs e o Runtime não têm rótulo de fatia.
 5. **Fora deste incremento:**
-   - uma variável `slice` no dashboard, para filtrar os painéis por rota;
+   - uma variável `slice` no dashboard, para filtrar os painéis por rota (chegou no ADR 0256);
    - o N+1 por fatia no dashboard Banco (chegou no ADR 0255);
    - os links para traces e os dashboards de tempo real, segurança e IA, que dependem de métricas que ainda não existem.
 
