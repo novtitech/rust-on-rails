@@ -31,7 +31,7 @@ A tabela de convenções de API da docs/08 prevê `?filter[price][gte]=10&filter
    - o teste de OpenAPI confere os parâmetros de um `Filter<NoteFilter>`.
 6. **Fora deste incremento:**
    - listas (`filter[id][in]=1,2`) e intervalos num parâmetro só;
-   - o filtro no código do `rors g api`.
+   - o filtro no código do `rors g api` (chegou no [ADR 0194](0194-filtros-na-query-tipada.md), como campos do `ListParams`).
 
 ## Alternativas consideradas
 

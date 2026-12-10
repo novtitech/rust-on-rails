@@ -26,7 +26,7 @@ A tabela de convenções de API da docs/08 prevê `?sort=-created_at,name` com u
 5. **OpenAPI:** a action que recebe `Sorting` ganha o parâmetro `sort` (`array` de 1 a 8 itens, `style: form`, `explode: false`).
 6. **No exemplo:** o `categories.index` do `hello` aceita `name`, `slug` e `created_at`, e o padrão é `name`.
 7. **Fora deste incremento:**
-   - o `sort` no código do `rors g api`, que pagina por cursor na ordem do `id` ([ADR 0072](0072-paginacao-por-cursor.md));
+   - o `sort` no código do `rors g api`, que pagina por cursor na ordem do `id` ([ADR 0072](0072-paginacao-por-cursor.md)); chegou no [ADR 0193](0193-ordenacao-e-paginacao-na-query-tipada.md);
    - a lista de campos aceitos no documento OpenAPI.
 
 ## Alternativas consideradas

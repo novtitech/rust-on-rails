@@ -27,7 +27,7 @@ O [ADR 0180](0180-filtros-pedidos-pelo-cliente.md) criou o extrator `Filter<T>` 
 6. **Fora deste incremento:**
    - valores com vírgula na lista;
    - intervalos num parâmetro só;
-   - o filtro no código do `rors g api`.
+   - o filtro no código do `rors g api` (chegou no [ADR 0194](0194-filtros-na-query-tipada.md), como campos do `ListParams`).
 
 ## Alternativas consideradas
 
