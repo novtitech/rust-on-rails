@@ -47,6 +47,8 @@ pub(crate) struct Options<'a> {
     /// Canary do web com o Argo Rollouts e a análise pelos SLOs (ADR 0237): o endereço do
     /// Prometheus que tem as regras do `rors g monitoring --slo`.
     pub(crate) rollouts: Option<&'a str>,
+    /// Os limites de réplicas do web, `<min>-<max>` (ADR 0300); sem eles, de 2 a 10.
+    pub(crate) web_replicas: Option<&'a str>,
 }
 
 /// A escala do web por requisições por segundo (ADR 0236).
@@ -60,6 +62,12 @@ pub(crate) struct Rps<'a> {
 
 /// Limite do alvo de requisições por segundo por réplica.
 const MAX_RPS: u32 = 100_000;
+
+/// As réplicas do web sem `--web-replicas`.
+const WEB_REPLICAS: (u32, u32) = (2, 10);
+
+/// Mais réplicas do web aceitas em `--web-replicas`.
+const MAX_WEB_REPLICAS: u32 = 1000;
 
 /// Os fatos do projeto que os manifestos usam.
 #[derive(Debug)]
@@ -88,6 +96,8 @@ struct Project {
     rps: Option<(u32, String)>,
     /// O Prometheus e os SLOs (nome e limite) da análise do canary (ADR 0237).
     rollouts: Option<(String, Vec<(String, String)>)>,
+    /// O mínimo e o máximo de réplicas do web (ADR 0300).
+    web_replicas: (u32, u32),
 }
 
 impl Project {
@@ -212,6 +222,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         gateway_ref(gateway)?;
     }
     let rps = opts.rps.map(check_rps).transpose()?;
+    let web_replicas = opts.web_replicas.map(check_web_replicas).transpose()?.unwrap_or(WEB_REPLICAS);
     let rollouts = match opts.rollouts {
         Some(prometheus) => {
             let limits = crate::monitoring::canary_limits(root).context(
@@ -237,6 +248,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         external_secrets: opts.external_secrets.is_some(),
         rps,
         rollouts,
+        web_replicas,
         app,
         bin,
         image_name,
@@ -594,6 +606,23 @@ fn queue_depth(queues: &[String]) -> String {
     format!("{QUEUE_DEPTH} AND queue IN ({})", list.join(", "))
 }
 
+/// `<min>-<max>` das réplicas do web: o mínimo a partir de 2, porque o `PodDisruptionBudget`
+/// gerado mantém uma réplica no ar (`minAvailable: 1`) e, com uma só, travaria a drenagem do nó;
+/// o máximo até [`MAX_WEB_REPLICAS`] e nunca menor que o mínimo.
+fn check_web_replicas(value: &str) -> Result<(u32, u32)> {
+    let parsed = value.split_once('-').and_then(|(min, max)| {
+        let digits = |s: &str| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(min) && digits(max)).then(|| Some((min.parse::<u32>().ok()?, max.parse::<u32>().ok()?))).flatten()
+    });
+    match parsed {
+        Some((min, max)) if min >= 2 && min <= max && max <= MAX_WEB_REPLICAS => Ok((min, max)),
+        _ => bail!(
+            "--web-replicas `{value}` inválido: use <min>-<max>, como 3-20, com o mínimo a partir de 2 (o \
+             PodDisruptionBudget mantém uma réplica no ar durante a drenagem de um nó) e o máximo até {MAX_WEB_REPLICAS}"
+        ),
+    }
+}
+
 /// O alvo entre 1 e [`MAX_RPS`] e o endereço do Prometheus: `http(s)://host[:porta][/caminho]`,
 /// sem usuário nem senha (o endereço fica no repositório) e só com caracteres que dispensam
 /// escape no YAML.
@@ -636,18 +665,20 @@ fn rps_query(app: &str) -> String {
 fn keda_web(p: &Project, target: u32, prometheus: &str) -> String {
     format!(
         "# Escala o web pela CPU e pelas requisições por segundo (ADR 0236), com o KEDA (keda.sh)\n\
-         # instalado no cluster: uma réplica a cada {target} req/s, de 2 a 10. O KEDA cria o HPA\n\
+         # instalado no cluster: uma réplica a cada {target} req/s, de {min} a {max}. O KEDA cria o HPA\n\
          # do web a partir deste ScaledObject. As requisições vêm do Prometheus que raspa o /metrics\n\
          # pelo ServiceMonitor do `rors g monitoring --prometheus` (job = {app}).\n\
          apiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nmetadata:\n  name: {app}-web\nspec:\n  \
-         scaleTargetRef:\n    apiVersion: {api}\n    kind: {kind}\n    name: {app}-web\n  minReplicaCount: 2\n  \
-         maxReplicaCount: 10\n  pollingInterval: 15\n  triggers:\n    - type: cpu\n      metricType: Utilization\n      metadata:\n        value: \"70\"\n    \
+         scaleTargetRef:\n    apiVersion: {api}\n    kind: {kind}\n    name: {app}-web\n  minReplicaCount: {min}\n  \
+         maxReplicaCount: {max}\n  pollingInterval: 15\n  triggers:\n    - type: cpu\n      metricType: Utilization\n      metadata:\n        value: \"70\"\n    \
          - type: prometheus\n      metadata:\n        serverAddress: {prometheus}\n        \
          query: \"{query}\"\n        threshold: \"{target}\"\n",
         app = p.app,
         query = rps_query(&p.app),
         api = p.web_kind().0,
         kind = p.web_kind().1,
+        min = p.web_replicas.0,
+        max = p.web_replicas.1,
     )
 }
 
@@ -700,12 +731,14 @@ fn hpa(p: &Project) -> String {
     format!(
         "# Escala o web pela CPU; com --rps, o ScaledObject do KEDA em keda-web.yaml no lugar (ADR 0236).\n\
          apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: {app}-web\nspec:\n  scaleTargetRef:\n    \
-         apiVersion: {api}\n    kind: {kind}\n    name: {app}-web\n  minReplicas: 2\n  maxReplicas: 10\n  metrics:\n    \
+         apiVersion: {api}\n    kind: {kind}\n    name: {app}-web\n  minReplicas: {min}\n  maxReplicas: {max}\n  metrics:\n    \
          - type: Resource\n      resource:\n        name: cpu\n        target:\n          type: Utilization\n          \
          averageUtilization: 70\n",
         app = p.app,
         api = p.web_kind().0,
         kind = p.web_kind().1,
+        min = p.web_replicas.0,
+        max = p.web_replicas.1,
     )
 }
 
@@ -908,6 +941,7 @@ mod tests {
         workers: &[],
         rps: None,
         rollouts: None,
+        web_replicas: None,
     };
 
     #[test]
@@ -1302,6 +1336,31 @@ mod tests {
 
     const RPS: Options<'static> =
         Options { rps: Some(Rps { target: 50, prometheus: "http://prometheus.monitoring:9090/" }), ..NONE };
+
+    #[test]
+    fn web_replicas_set_the_limits_of_the_hpa_and_of_the_keda_scaler() {
+        let dir = project_dir("rors::app()\n");
+        let all = files(dir.path(), &Options { web_replicas: Some("3-20"), ..NONE });
+        let hpa = file(&all, "hpa.yaml");
+        assert!(hpa.contains("  minReplicas: 3\n  maxReplicas: 20\n"), "{hpa}");
+        let scaled = files(dir.path(), &Options { web_replicas: Some("4-40"), ..RPS });
+        let keda = file(&scaled, "keda-web.yaml");
+        assert!(keda.contains("  minReplicaCount: 4\n  maxReplicaCount: 40\n"), "{keda}");
+        assert!(keda.contains("uma réplica a cada 50 req/s, de 4 a 40."), "{keda}");
+        // Sem a opção, o de antes.
+        assert!(file(&files(dir.path(), &NONE), "hpa.yaml").contains("  minReplicas: 2\n  maxReplicas: 10\n"));
+        assert!(
+            files(dir.path(), &Options { web_replicas: Some("2-2"), ..NONE })
+                .iter()
+                .any(|(name, body)| name.ends_with("hpa.yaml") && body.contains("minReplicas: 2\n  maxReplicas: 2\n")),
+            "mínimo igual ao máximo: réplicas fixas"
+        );
+        for bad in ["1-10", "0-5", "10-3", "2-1001", "3", "3-", "-3", "a-b", "3-20-30", " 3-20", "+3-20", "99999-99999"]
+        {
+            let err = kustomize(dir.path(), &Options { web_replicas: Some(bad), ..NONE }).unwrap_err().to_string();
+            assert!(err.contains("--web-replicas") && err.contains("mínimo a partir de 2"), "{bad}: {err}");
+        }
+    }
 
     #[test]
     fn rps_scales_the_web_with_keda_instead_of_the_hpa() {

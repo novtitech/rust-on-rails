@@ -556,6 +556,9 @@ enum DeployCmd {
         /// Endereço do Prometheus que raspa o /metrics do app, para o --rps e o --rollouts (ex.: http://prometheus.monitoring:9090)
         #[arg(long, value_name = "URL")]
         prometheus: Option<String>,
+        /// Mínimo e máximo de réplicas do web no HPA (ou no ScaledObject do --rps); padrão 2-10
+        #[arg(long, value_name = "MIN-MAX")]
+        web_replicas: Option<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1073,6 +1076,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             rps,
             rollouts,
             prometheus,
+            web_replicas,
             dry_run,
             json,
         }) => {
@@ -1094,6 +1098,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 workers: &workers,
                 rps: rps.zip(prometheus.as_deref()).map(|(target, prometheus)| k8s::Rps { target, prometheus }),
                 rollouts: prometheus.as_deref().filter(|_| rollouts),
+                web_replicas: web_replicas.as_deref(),
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };

@@ -343,6 +343,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0297-lifetimes-nos-contratos",
     "decisoes/0298-status-e-texto-nos-testes-de-fumaca",
     "decisoes/0299-build-com-mudancas-nas-metricas",
+    "decisoes/0300-limites-de-replicas-do-web-no-k8s",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
