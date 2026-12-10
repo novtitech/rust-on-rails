@@ -517,7 +517,7 @@ fn struct_schema(fields: &Fields, container: &Container) -> syn::Result<TokenStr
             continue;
         }
         if opts.flatten {
-            flat.push(schema_of(&field.ty));
+            flat.push(flat_schema(&field.ty));
         } else {
             kept.push((field, opts));
         }
@@ -629,8 +629,7 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
                     continue;
                 }
                 if opts.flatten {
-                    let ty = &field.ty;
-                    flat.push(quote! { <#ty as ::rors::__private::contract::TsType>::ts_type() });
+                    flat.push(flat_ts(&field.ty));
                     continue;
                 }
                 let Some(ident) = &field.ident else { continue };
@@ -757,9 +756,9 @@ fn field_opts(attrs: &[Attribute], place: Place) -> syn::Result<FieldOpts> {
     Ok(f)
 }
 
-/// Confere um campo com `#[serde(flatten)]` (ADR 0271). Só numa struct com campos nomeados, e
-/// só com um tipo que sempre escreve os próprios campos: um `Option` escreve nada quando é
-/// `None`, e `skip_serializing_if` some com todos eles; o TypeScript não teria como dizer isso.
+/// Confere um campo com `#[serde(flatten)]` (ADR 0271). Só numa struct com campos nomeados, sem
+/// `skip_serializing_if` (que some com todos os campos sem o tipo dizer quando) e sem mapa. Um
+/// `Option<T>` é aceito (ADR 0296): vira "todos os campos de `T` ou nenhum".
 fn check_flatten(field: &syn::Field, opts: &FieldOpts, named_struct: bool) -> syn::Result<()> {
     if !opts.flatten || opts.skip {
         return Ok(());
@@ -768,8 +767,8 @@ fn check_flatten(field: &syn::Field, opts: &FieldOpts, named_struct: bool) -> sy
         Some("só numa struct com campos nomeados (não numa tupla, num newtype ou numa variante de enum)")
     } else if opts.optional {
         Some("junto de `skip_serializing_if`")
-    } else if last_segment_is(&field.ty, "Option") {
-        Some("num `Option` (os campos somem quando é `None`); achate um tipo que sempre tem os campos")
+    } else if last_segment_is(&field.ty, "Option") && option_inner(&field.ty).is_none() {
+        Some("num `Option` sem o tipo de dentro; escreva `Option<Tipo>`")
     } else if ["HashMap", "BTreeMap", "IndexMap"].iter().any(|m| last_segment_is(&field.ty, m)) {
         Some("num mapa: as chaves livres conflitariam, no TypeScript, com o tipo dos outros campos")
     } else {
@@ -785,6 +784,43 @@ fn check_flatten(field: &syn::Field, opts: &FieldOpts, named_struct: bool) -> sy
 }
 
 /// Se o último segmento do caminho do tipo é `name` (`Option`, `std::option::Option`).
+/// O `T` de um `Option<T>` (pelo nome, como em [`last_segment_is`]).
+fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(p) = ty else { return None };
+    let last = p.path.segments.last().filter(|s| s.ident == "Option")?;
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else { return None };
+    match args.args.first() {
+        Some(syn::GenericArgument::Type(inner)) if args.args.len() == 1 => Some(inner),
+        _ => None,
+    }
+}
+
+/// O TypeScript de um tipo achatado: num `Option<T>` (ADR 0296), ou todos os campos de `T` ou
+/// nenhum, como o serde escreve.
+fn flat_ts(ty: &syn::Type) -> TokenStream {
+    match option_inner(ty) {
+        Some(inner) => quote! {{
+            let inner = <#inner as ::rors::__private::contract::TsType>::ts_type();
+            ::std::format!("({inner} | {{ [K in keyof {inner}]?: never }})")
+        }},
+        None => quote! { <#ty as ::rors::__private::contract::TsType>::ts_type() },
+    }
+}
+
+/// O JSON Schema de um tipo achatado: num `Option<T>`, o de `T` ou nenhum campo dele, que o
+/// JSON Schema não sabe dizer sem conhecer os campos; fica o `anyOf` com o esquema vazio.
+fn flat_schema(ty: &syn::Type) -> TokenStream {
+    match option_inner(ty) {
+        Some(inner) => quote! {
+            ::rors::__private::contract::schema::any_of(::std::vec![
+                <#inner as ::rors::__private::contract::TsType>::json_schema(),
+                ::rors::__private::contract::serde_json::json!({}),
+            ])
+        },
+        None => quote! { <#ty as ::rors::__private::contract::TsType>::json_schema() },
+    }
+}
+
 fn last_segment_is(ty: &syn::Type, name: &str) -> bool {
     match ty {
         syn::Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == name),
@@ -995,7 +1031,7 @@ mod tests {
         assert!(error_of("struct A { a: u32, #[serde(flatten)] b: B, #[serde(flatten)] c: C }").is_empty());
         assert!(error_of("struct A { #[serde(flatten, skip)] b: Option<B> }").is_empty(), "pulado");
         for (src, expected) in [
-            ("struct A { #[serde(flatten)] b: Option<B> }", "num `Option`"),
+            ("struct A { #[serde(flatten)] b: Option }", "num `Option` sem o tipo"),
             ("struct A { #[serde(flatten)] b: std::collections::BTreeMap<String, u32> }", "num mapa"),
             ("struct A { #[serde(flatten)] b: HashMap<String, u32> }", "num mapa"),
             ("struct A { #[serde(flatten, skip_serializing_if = \"x\")] b: B }", "skip_serializing_if"),

@@ -628,7 +628,8 @@ pub fn derive_db_enum(input: TokenStream) -> TokenStream {
 /// `#[contract(rename = "Nome")]` muda o nome em TypeScript. Structs, newtypes, tuplas, enums
 /// sem dados (união de textos) e enums com dados, também com `tag`, `content` ou `untagged`
 /// (uma união com uma variante por linha, ADR 0270), são aceitos, assim como
-/// `#[serde(flatten)]` numa struct com campos nomeados (uma interseção, ADR 0271), e tipos
+/// `#[serde(flatten)]` numa struct com campos nomeados (uma interseção, ADR 0271; num `Option`,
+/// todos os campos ou nenhum, ADR 0296), e tipos
 /// genéricos sem limites na definição (`Listing<T>`, ADR 0272); limites, lifetimes e `const`
 /// ainda não (`RORS-CONTRACT-005`). Os `///` do tipo, dos campos, das variantes e dos campos de
 /// variante viram JSDoc e `description` no JSON Schema (ADR 0294).

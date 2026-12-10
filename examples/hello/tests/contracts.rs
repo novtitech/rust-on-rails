@@ -111,6 +111,14 @@ pub struct AuditOnly {
     pub audit: Audit,
 }
 
+/// Rascunho com a auditoria só depois de salvo: todos os campos dela ou nenhum (ADR 0296).
+#[derive(Debug, Serialize, Contract)]
+pub struct Draft {
+    pub title: String,
+    #[serde(flatten)]
+    pub audit: Option<Audit>,
+}
+
 /// Uma página de itens de qualquer tipo (ADR 0272).
 #[derive(Debug, Serialize, Contract)]
 pub struct Listing<T> {
@@ -292,6 +300,29 @@ async fn variant_docs_become_jsdoc_and_schema_descriptions() {
     assert_eq!(delivery["oneOf"][1]["properties"]["zip"]["type"], json!("string"));
     assert!(delivery["oneOf"][2].get("description").is_none(), "variante sem `///`, sem description");
     assert!(delivery["oneOf"][2]["properties"]["name"].get("description").is_none());
+}
+
+#[tokio::test]
+async fn a_flattened_option_has_all_of_its_fields_or_none() {
+    use rors::contract::Contract as _;
+    use serde_json::{json, to_value};
+
+    let (contracts, _) = files();
+    let expected = "export type Draft = {\n  title: string;\n} & (Audit | { [K in keyof Audit]?: never });";
+    assert!(contracts.contains(expected), "falta {expected}\nem\n{contracts}");
+
+    // O JSON do serde: com `None`, nenhum campo de `Audit`; com `Some`, todos.
+    let empty = Draft { title: "Rascunho".into(), audit: None };
+    assert_eq!(to_value(&empty).expect("serializa"), json!({ "title": "Rascunho" }));
+    let saved = Draft { title: "Rascunho".into(), audit: Some(Audit { created_by: "ana".into(), updated_by: None }) };
+    assert_eq!(
+        to_value(&saved).expect("serializa"),
+        json!({ "title": "Rascunho", "created_by": "ana", "updated_by": null })
+    );
+
+    let schema = Draft::schema();
+    assert_eq!(schema["allOf"][0]["required"], json!(["title"]));
+    assert_eq!(schema["allOf"][1], json!({ "anyOf": [{ "$ref": "#/components/schemas/Audit" }, {}] }));
 }
 
 #[tokio::test]
