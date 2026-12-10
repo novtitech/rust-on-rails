@@ -90,11 +90,20 @@ struct RawMatch {
     #[serde(default)]
     routes: Vec<String>,
     method: Option<String>,
-    // Planejados (docs/10 §10.8): o `/metrics` ainda não tem a fatia nem a action.
-    slice: Option<toml::Value>,
-    kind: Option<toml::Value>,
-    action: Option<toml::Value>,
+    /// A fatia, pelo rótulo `rors_slice` do `/metrics` (ADR 0252).
+    slice: Option<String>,
+    /// `query` ou `command`, pelos métodos de cada tipo.
+    kind: Option<String>,
+    /// O nome da action (`products.show`, como em `rors routes`), pelo rótulo `rors_action`.
+    action: Option<String>,
 }
+
+/// O tipo da action pelos métodos (rors-web `HttpMethod::kind`).
+const QUERY_METHODS: &str = "GET|HEAD|OPTIONS";
+const COMMAND_METHODS: &str = "POST|PUT|PATCH|DELETE";
+
+/// Tamanho máximo do nome de uma fatia ou action em `match`.
+const MAX_IDENT: usize = 128;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +118,10 @@ pub struct Slo {
     name: String,
     routes: Vec<String>,
     method: Option<&'static str>,
+    /// Os métodos de `match.kind` (`GET|HEAD|OPTIONS` ou `POST|PUT|PATCH|DELETE`).
+    kind: Option<&'static str>,
+    slice: Option<String>,
+    action: Option<String>,
     sli: Sli,
     /// Objetivo como fração (0,999).
     objective: f64,
@@ -177,11 +190,35 @@ fn check(raw: RawSlo) -> Result<Slo> {
         bail!("nome de SLO inválido `{name}`: use minúsculas, dígitos e `-`, até 63");
     }
     let m = raw.matcher;
-    if m.slice.is_some() || m.kind.is_some() || m.action.is_some() {
-        bail!(
-            "SLO `{name}`: `match.slice`, `match.kind` e `match.action` são planejados (o /metrics ainda não tem \
-             esses rótulos); use `match.routes` com as rotas modelo, como em `rors routes`"
-        );
+    if let Some(slice) = &m.slice {
+        let ok = (1..=MAX_IDENT).contains(&slice.len())
+            && slice.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && !slice.starts_with(|c: char| c.is_ascii_digit());
+        if !ok {
+            bail!(
+                "SLO `{name}`: fatia inválida `{slice}`: use o nome do módulo em `src/features/` (minúsculas, \
+                 dígitos e `_`)"
+            );
+        }
+    }
+    if let Some(action) = &m.action {
+        let ok = (1..=MAX_IDENT).contains(&action.len())
+            && action.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+        if !ok {
+            bail!(
+                "SLO `{name}`: action inválida `{action}`: use o nome da coluna NOME de `rors routes`, como \
+                 `products.show`"
+            );
+        }
+    }
+    let kind = match m.kind.as_deref() {
+        None => None,
+        Some("query") => Some(QUERY_METHODS),
+        Some("command") => Some(COMMAND_METHODS),
+        Some(other) => bail!("SLO `{name}`: tipo `{other}` inválido; use `query` ou `command`"),
+    };
+    if kind.is_some() && m.method.is_some() {
+        bail!("SLO `{name}`: `match.kind` e `match.method` escolhem os métodos; use um dos dois");
     }
     if m.routes.len() > MAX_ROUTES {
         bail!("SLO `{name}`: mais de {MAX_ROUTES} rotas");
@@ -212,7 +249,17 @@ fn check(raw: RawSlo) -> Result<Slo> {
     if !window.as_secs().is_multiple_of(86_400) || !(7..=90).contains(&days) {
         bail!("SLO `{name}`: a janela é um número inteiro de dias entre 7d e 90d (ex.: \"30d\")");
     }
-    let slo = Slo { name, routes: m.routes, method, sli, objective: percent / 100.0, days };
+    let slo = Slo {
+        name,
+        routes: m.routes,
+        method,
+        kind,
+        slice: m.slice,
+        action: m.action,
+        sli,
+        objective: percent / 100.0,
+        days,
+    };
     if slo.tiers().is_empty() {
         bail!(
             "SLO `{}`: com o objetivo de {percent}% nenhum alerta de burn rate pode disparar (o erro passaria de \
@@ -307,6 +354,16 @@ impl Slo {
         }
         if let Some(method) = self.method {
             let _ = write!(labels, ",http_request_method=\"{method}\""); // idem
+        }
+        if let Some(methods) = self.kind {
+            let _ = write!(labels, ",http_request_method=~\"{methods}\""); // idem
+        }
+        // Os dois só com letras, dígitos, `_`, `.` e `-` (conferidos em `check`): nada a escapar.
+        if let Some(slice) = &self.slice {
+            let _ = write!(labels, ",rors_slice=\"{slice}\""); // idem
+        }
+        if let Some(action) = &self.action {
+            let _ = write!(labels, ",rors_action=\"{action}\""); // idem
         }
         if !extra.is_empty() {
             labels.push(',');
@@ -484,6 +541,46 @@ latency = { threshold = "250ms", objective = 99.0 }
     }
 
     #[test]
+    fn a_slo_selects_by_slice_kind_and_action_labels() {
+        let text = r#"
+[[slo]]
+name = "pedidos-disponibilidade"
+match = { slice = "orders", kind = "command" }
+objective = 99.9
+
+[[slo]]
+name = "catalogo-latencia"
+match = { action = "products.index" }
+latency = { threshold = "250ms", objective = 99.0 }
+
+[[slo]]
+name = "consultas"
+match = { kind = "query" }
+objective = 99.0
+"#;
+        let rules = groups("loja", &parse(text).unwrap());
+        assert!(
+            rules.contains(
+                "http_server_request_duration_seconds_count{job=\"loja\",http_request_method=~\"POST|PUT|PATCH|DELETE\",\
+                 rors_slice=\"orders\",http_response_status_code=~\"5..\"}[1h]"
+            ),
+            "{rules}"
+        );
+        assert!(
+            rules.contains(
+                "http_server_request_duration_seconds_bucket{job=\"loja\",rors_action=\"products.index\",le=\"0.25\"}[5m]"
+            ),
+            "{rules}"
+        );
+        assert!(
+            rules.contains(
+                "http_server_request_duration_seconds_count{job=\"loja\",http_request_method=~\"GET|HEAD|OPTIONS\"}[1h]"
+            ),
+            "{rules}"
+        );
+    }
+
+    #[test]
     fn the_rules_select_the_routes_of_the_app_and_count_the_bad_requests() {
         let rules = groups("loja", &parse(EXAMPLE).unwrap());
         assert!(
@@ -535,7 +632,15 @@ latency = { threshold = "250ms", objective = 99.0 }
             ("[[slo]]\nname = \"a\"\nobjective = 99.0\nwindow = \"36h\"\n", "inteiro de dias"),
             ("[[slo]]\nname = \"a\"\nobjective = 99.0\nwindow = \"365d\"\n", "entre 7d e 90d"),
             ("[[slo]]\nname = \"a\"\nobjective = 20.0\nwindow = \"7d\"\n", "nenhum alerta"),
-            ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { slice = \"orders\" }\n", "planejados"),
+            ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { slice = \"Orders\" }\n", "fatia inválida"),
+            ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { slice = \"a\\\"}\" }\n", "fatia inválida"),
+            ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { action = \"x\\\"}\" }\n", "action inválida"),
+            ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { action = \"\" }\n", "action inválida"),
+            ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { kind = \"read\" }\n", "tipo `read` inválido"),
+            (
+                "[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { kind = \"query\", method = \"GET\" }\n",
+                "use um dos dois",
+            ),
             ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { routes = [\"orders\"] }\n", "rota inválida"),
             ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { routes = [\"/a\\\"}\"] }\n", "rota inválida"),
             ("[[slo]]\nname = \"a\"\nobjective = 99.0\nmatch = { method = \"get\" }\n", "método `get` inválido"),
