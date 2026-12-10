@@ -22,7 +22,7 @@ Com `--rollouts`, o `rors deploy k8s --eject kustomize` faz do web um `Rollout` 
    Um valor inválido sai com código 1 e uma mensagem que diz o formato e os limites.
 4. **A análise não muda:** começa no primeiro passo (`startingStep: 1`) e roda até o fim.
 5. **Fora deste incremento:**
-   - a pausa sem prazo (`pause: {}`), que espera a promoção manual;
+   - a pausa sem prazo (`pause: {}`), que espera a promoção manual (chegou no [ADR 0312](0312-pausa-manual-no-canary.md));
    - a divisão do tráfego pelo Ingress, pelo Gateway API ou por uma malha de serviço;
    - o blue/green do Argo Rollouts.
 
