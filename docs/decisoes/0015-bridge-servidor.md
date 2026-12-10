@@ -18,7 +18,7 @@ O Bridge completo envolve várias peças: o protocolo no servidor, os tipos Type
    - **M4.5:** `#[derive(Contract)]` e a geração de `contracts.ts` e `routes.ts`;
    - **M4.6:** `web/` no `rors new` (Vite, React, TypeScript, Tailwind, `@inertiajs/react`) e a skill `rors-page`.
 
-   O SSR, as props adiadas e preguiçosas e as props compartilhadas ficam para depois.
+   O SSR, as props adiadas e preguiçosas e as props compartilhadas ficam para depois (as compartilhadas chegaram no ADR 0260).
 2. **`rors::Page`**, a resposta de uma página:
 
    ```rust
