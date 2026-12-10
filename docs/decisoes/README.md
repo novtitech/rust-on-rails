@@ -300,4 +300,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0295](0295-quebras-nas-variantes-dos-enums.md) | Quebras de compatibilidade nas variantes dos enums | Proposta |
 | [0296](0296-flatten-num-option-nos-contratos.md) | `flatten` num `Option` nos contratos | Proposta |
 | [0297](0297-lifetimes-nos-contratos.md) | Lifetimes nos contratos | Proposta |
+| [0298](0298-status-e-texto-nos-testes-de-fumaca.md) | Status e texto nos testes de fumaça | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

@@ -135,8 +135,8 @@ pub struct Target {
     pub proxy: Option<ProxyTarget>,
     pub firewall: Option<crate::firewall::FirewallTarget>,
     pub node_exporter: Option<crate::firewall::NodeExporterTarget>,
-    /// Os caminhos dos testes de fumaça (`GET`), já conferidos.
-    pub smoke: Vec<String>,
+    /// Os testes de fumaça (`GET`), já conferidos.
+    pub smoke: Vec<Smoke>,
     /// A plataforma do build (`[onprem] target`, ADR 0239), já conferida.
     pub build_target: Option<String>,
     /// Os `uname -m` aceitos para o pacote que vai ser enviado (ADR 0239); vazio, sem conferência
@@ -162,18 +162,84 @@ pub(crate) fn machines_for(target: Option<&str>) -> Vec<&'static str> {
 /// Limite de testes de fumaça: cada um é uma requisição a mais por host no deploy.
 const MAX_SMOKE: usize = 20;
 
-/// `"GET /caminho"` em caminho: só `GET` (o teste não pode mudar dados), caminho absoluto com
-/// caracteres de URL comuns, sem espaço, `#` nem nada que o shell ou o `curl` leiam diferente.
-fn smoke_path(entry: &str) -> Result<String> {
-    let path = entry.strip_prefix("GET ").filter(|p| {
-        p.starts_with('/')
-            && !p.starts_with("//")
-            && p.len() <= 512
-            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.~?=&%+,:@".contains(&b))
-    });
-    path.map(str::to_owned).with_context(|| {
-        format!("[onprem] smoke: `{entry}` inválido; use `GET /caminho`, como \"GET /products\" (só GET: o teste não muda dados)")
-    })
+/// Maior texto esperado no corpo de um teste de fumaça.
+const MAX_SMOKE_TEXT: usize = 200;
+
+/// Um teste de fumaça: `GET <caminho> [<status>] [<texto>]` (ADRs 0230 e 0298).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Smoke {
+    pub path: String,
+    /// O status exato; sem ele, qualquer 2xx ou 3xx passa.
+    pub status: Option<u16>,
+    /// Um texto que o corpo precisa conter (comparação literal).
+    pub text: Option<String>,
+}
+
+impl Smoke {
+    /// Como aparece no aviso de falha: a entrada da configuração.
+    fn label(&self) -> String {
+        let mut label = format!("GET {}", self.path);
+        if let Some(status) = self.status {
+            label.push_str(&format!(" {status}"));
+        }
+        if let Some(text) = &self.text {
+            label.push(' ');
+            label.push_str(text);
+        }
+        label
+    }
+}
+
+/// Lê `"GET /caminho [status] [texto]"`: só `GET` (o teste não pode mudar dados), caminho
+/// absoluto com caracteres de URL comuns, sem espaço, `#` nem nada que o shell ou o `curl` leiam
+/// diferente. Depois do caminho, um número de três dígitos é o status exato (100 a 599), e o
+/// resto é o texto esperado no corpo, sem caracteres de controle.
+fn smoke_entry(entry: &str) -> Result<Smoke> {
+    let invalid = || {
+        anyhow::anyhow!(
+            "[onprem] smoke: `{entry}` inválido; use `GET /caminho [status] [texto]`, como \"GET /products\" ou \"GET /products 200 Produtos\" (só GET: o teste não muda dados)"
+        )
+    };
+    let rest = entry.strip_prefix("GET ").ok_or_else(invalid)?;
+    let (path, tail) = match rest.split_once(' ') {
+        Some((path, tail)) => (path, Some(tail)),
+        None => (rest, None),
+    };
+    let path_ok = path.starts_with('/')
+        && !path.starts_with("//")
+        && path.len() <= 512
+        && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.~?=&%+,:@".contains(&b));
+    if !path_ok {
+        return Err(invalid());
+    }
+    let (status, text) = match tail {
+        None => (None, None),
+        Some(tail) => {
+            let (head, after) = match tail.split_once(' ') {
+                Some((head, after)) => (head, Some(after)),
+                None => (tail, None),
+            };
+            if head.len() == 3 && head.bytes().all(|b| b.is_ascii_digit()) {
+                let status: u16 = head.parse().map_err(|_| invalid())?;
+                if !(100..=599).contains(&status) {
+                    return Err(invalid());
+                }
+                (Some(status), after)
+            } else {
+                (None, Some(tail))
+            }
+        }
+    };
+    if let Some(text) = text {
+        let text_ok = !text.trim().is_empty()
+            && text.trim() == text
+            && text.len() <= MAX_SMOKE_TEXT
+            && !text.chars().any(char::is_control);
+        if !text_ok {
+            return Err(invalid());
+        }
+    }
+    Ok(Smoke { path: path.to_owned(), status, text: text.map(str::to_owned) })
 }
 
 /// Lê e valida `config/deploy.toml`.
@@ -232,7 +298,7 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
     if cfg.smoke.len() > MAX_SMOKE {
         bail!("[onprem] smoke tem {} testes; o limite é {MAX_SMOKE}", cfg.smoke.len());
     }
-    let smoke = cfg.smoke.iter().map(|entry| smoke_path(entry)).collect::<Result<Vec<_>>>()?;
+    let smoke = cfg.smoke.iter().map(|entry| smoke_entry(entry)).collect::<Result<Vec<_>>>()?;
     let build_target = cfg.target;
     if let Some(target) = &build_target {
         crate::release::validate_target(target).context("[onprem] target")?;
@@ -710,17 +776,39 @@ fn ready_script(t: &Target, port: u16) -> String {
     )
 }
 
-/// Os testes de fumaça na porta da release nova, um `curl` por caminho; para no primeiro que
-/// não responde 2xx ou 3xx.
+/// Os testes de fumaça na porta da release nova, um `curl` por teste; para no primeiro que
+/// falha. Sem status nem texto, passa um 2xx ou 3xx; com status, só ele (um `302` para o login
+/// não passa por um `200`); com texto, o corpo precisa contê-lo (ADR 0298).
 fn smoke_script(t: &Target, port: u16) -> String {
     let (scheme, insecure) = if t.https { ("https", "-k ") } else { ("http", "") };
     let checks: Vec<String> = t
         .smoke
         .iter()
-        .map(|path| {
-            let url = q(&format!("{scheme}://127.0.0.1:{port}{path}"));
-            let label = q(&format!("GET {path}"));
-            format!("curl -fsS {insecure}-o /dev/null --max-time 10 {url} || {{ echo \"teste de fumaça falhou: \"{label}; exit 1; }}")
+        .map(|smoke| {
+            let url = q(&format!("{scheme}://127.0.0.1:{port}{}", smoke.path));
+            let label = q(&smoke.label());
+            if smoke.status.is_none() && smoke.text.is_none() {
+                return format!(
+                    "curl -fsS {insecure}-o /dev/null --max-time 10 {url} || {{ echo \"teste de fumaça falhou: \"{label}; exit 1; }}"
+                );
+            }
+            let fail = |why: &str| format!("{{ rm -f \"$f\"; echo \"teste de fumaça falhou: \"{label}\"{why}\"; exit 1; }}");
+            // O corpo vai para um arquivo temporário, com tamanho limitado, só para o `grep`.
+            let mut check = format!(
+                "f=$(mktemp) && code=$(curl -sS {insecure}-o \"$f\" -w '%{{http_code}}' --max-time 10 --max-filesize 1048576 {url}) || {}",
+                fail("")
+            );
+            match smoke.status {
+                Some(status) => {
+                    check.push_str(&format!("; [ \"$code\" = {status} ] || {}", fail(" (status $code)")))
+                }
+                None => check.push_str(&format!("; case \"$code\" in 2??|3??) ;; *) {};; esac", fail(" (status $code)"))),
+            }
+            if let Some(text) = &smoke.text {
+                check.push_str(&format!("; grep -qF -e {} \"$f\" || {}", q(text), fail(" (sem o texto esperado)")));
+            }
+            check.push_str("; rm -f \"$f\"");
+            check
         })
         .collect();
     format!("set -u; {}", checks.join("; "))
@@ -1689,7 +1777,8 @@ mod tests {
     }
 
     fn smoked(base: Target) -> Target {
-        Target { smoke: vec!["/up".into(), "/products?page=1".into()], ..base }
+        let smoke = |path: &str| Smoke { path: path.into(), status: None, text: None };
+        Target { smoke: vec![smoke("/up"), smoke("/products?page=1")], ..base }
     }
 
     #[test]
@@ -1762,6 +1851,51 @@ mod tests {
     }
 
     #[test]
+    fn smoke_tests_can_require_an_exact_status_and_a_text_in_the_body() {
+        let entry = |e: &str| smoke_entry(e).unwrap();
+        assert_eq!(entry("GET /up 200"), Smoke { path: "/up".into(), status: Some(200), text: None });
+        assert_eq!(
+            entry("GET /products 200 Lista de produtos"),
+            Smoke { path: "/products".into(), status: Some(200), text: Some("Lista de produtos".into()) }
+        );
+        assert_eq!(
+            entry("GET /status Tudo certo: 'ok'"),
+            Smoke { path: "/status".into(), status: None, text: Some("Tudo certo: 'ok'".into()) }
+        );
+        assert_eq!(entry("GET /login 302"), Smoke { path: "/login".into(), status: Some(302), text: None });
+
+        let t = Target {
+            smoke: vec![
+                entry("GET /up"),
+                entry("GET /products 200 Lista de produtos"),
+                entry("GET /status Tudo certo: 'ok'"),
+            ],
+            ..target()
+        };
+        let script = smoke_script(&t, 3000);
+        // O teste sem status nem texto continua o de antes.
+        assert!(script.contains("curl -fsS -o /dev/null --max-time 10 'http://127.0.0.1:3000/up' || "), "{script}");
+        // Com status: o código exato, sem seguir redirecionamentos.
+        assert!(
+            script.contains("-w '%{http_code}' --max-time 10 --max-filesize 1048576 'http://127.0.0.1:3000/products')"),
+            "{script}"
+        );
+        assert!(
+            script.contains(
+                r#"[ "$code" = 200 ] || { rm -f "$f"; echo "teste de fumaça falhou: "'GET /products 200 Lista de produtos'" (status $code)"; exit 1; }"#
+            ),
+            "{script}"
+        );
+        assert!(script.contains(r#"grep -qF -e 'Lista de produtos' "$f""#), "{script}");
+        // Sem status: 2xx ou 3xx; o texto com aspas simples vai escapado.
+        assert!(script.contains(r#"case "$code" in 2??|3??) ;;"#), "{script}");
+        assert!(script.contains(r#"grep -qF -e 'Tudo certo: '\''ok'\''' "$f""#), "{script}");
+        // Cada falha apaga o corpo; cada teste com corpo também, no fim.
+        assert_eq!(script.matches(r#"rm -f "$f"; echo"#).count(), 6, "{script}");
+        assert_eq!(script.matches(r#"rm -f "$f"; "#).count() + usize::from(script.ends_with(r#"rm -f "$f""#)), 8);
+    }
+
+    #[test]
     fn smoke_entries_are_validated() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("rors.toml"), "").unwrap();
@@ -1772,14 +1906,21 @@ mod tests {
             cfg("[onprem]\nhosts = [\"a\"]\nsmoke = [\"GET /up\", \"GET /a/b?c=1&d=%20\"]\n"),
         )
         .unwrap();
-        assert_eq!(t.smoke, ["/up", "/a/b?c=1&d=%20"]);
+        let paths: Vec<&str> = t.smoke.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, ["/up", "/a/b?c=1&d=%20"]);
+        assert!(t.smoke.iter().all(|s| s.status.is_none() && s.text.is_none()));
         for bad in [
             "POST /orders",
             "/up",
             "GET up",
             "GET //evil.com/x",
-            "GET /a b",
+            "GET /a\tb",
             "GET /a'b",
+            "GET /up 600",
+            "GET /up 099",
+            "GET /up 200 ",
+            "GET /up  ok",
+            "GET /up 200 a\nb",
             "GET /a;rm",
             "GET /a#b",
             "GET /a$(x)",
@@ -1788,7 +1929,7 @@ mod tests {
         ] {
             let text = format!("[onprem]\nhosts = [\"a\"]\nsmoke = [{}]\n", toml::Value::String(bad.into()));
             let err = format!("{:#}", resolve(dir.path(), "loja", cfg(&text)).unwrap_err());
-            assert!(err.contains("smoke") && err.contains("GET /caminho"), "{bad}: {err}");
+            assert!(err.contains("smoke") && err.contains("GET /caminho [status] [texto]"), "{bad}: {err}");
         }
         let many: Vec<String> = (0..=MAX_SMOKE).map(|i| format!("\"GET /{i}\"")).collect();
         let text = format!("[onprem]\nhosts = [\"a\"]\nsmoke = [{}]\n", many.join(", "));
