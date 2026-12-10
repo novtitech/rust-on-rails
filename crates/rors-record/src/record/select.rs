@@ -290,7 +290,8 @@ impl<R> sealed::Sealed for AggregateOrder<R> {}
 impl<R> sealed::Sealed for Order<R> {}
 
 /// Critério aceito pelo [`Selected::order`]: a ordem por uma coluna (`posts::title.asc()`) ou
-/// por uma agregação (`count_star().desc()`; ADR 0278).
+/// por uma agregação (`count_star().desc()`; ADR 0278), ou uma tupla de dois a quatro deles,
+/// na ordem da tupla (ADR 0291).
 pub trait SelectOrder<R>: sealed::Sealed {
     #[doc(hidden)]
     fn __apply<P>(&self, selected: &mut Selected<R, P>);
@@ -308,6 +309,21 @@ impl<R> SelectOrder<R> for AggregateOrder<R> {
         selected.order.push(OrderTerm::Aggregate(self.function, self.direction));
     }
 }
+
+macro_rules! select_order_tuple {
+    ($($t:ident $v:ident),+) => {
+        impl<R, $($t: SelectOrder<R>),+> SelectOrder<R> for ($($t,)+) {
+            fn __apply<P>(&self, selected: &mut Selected<R, P>) {
+                let ($($v,)+) = self;
+                $($v.__apply(selected);)+
+            }
+        }
+    };
+}
+
+select_order_tuple!(A a, B b);
+select_order_tuple!(A a, B b, C c);
+select_order_tuple!(A a, B b, C c, D d);
 
 /// Condição de `HAVING` sobre uma agregação, criada por `count_star().gt(10)` (ADR 0092) e
 /// combinada com [`Having::and`], [`Having::or`] e [`Having::not`] (ADR 0279).

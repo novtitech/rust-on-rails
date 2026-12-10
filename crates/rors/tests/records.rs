@@ -1421,6 +1421,7 @@ async fn join_by_has_many_pairs_each_record_with_each_associated_row() {
 
 #[tokio::test]
 async fn order_takes_a_tuple_of_criteria_in_its_order() {
+    use rors::record::count_star;
     both("order_tuple", |db| async move {
         let people = people(&db).await;
         // `active` decrescente, depois `score` crescente: (Caio 5.0, Ana 7.5) e (100% 1.0, Bia 9.0).
@@ -1448,6 +1449,25 @@ async fn order_takes_a_tuple_of_criteria_in_its_order() {
             .unwrap();
         let rows: Vec<(&str, &str)> = rows.iter().map(|(t, n)| (t.as_str(), n.as_str())).collect();
         assert_eq!(rows, [("A", "Caio Souza"), ("A", "Ana Souza"), ("B", "Ana Souza")]);
+
+        // Depois do `select` (ADR 0291): colunas e agregações numa tupla.
+        let selected = Author::query()
+            .select(authors::name)
+            .order((authors::active.desc(), authors::score.asc()))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(selected, ["Caio Souza", "Ana Souza", "100%_real", "Bia Lima"]);
+        let per_author = Post::query()
+            .join(posts::author)
+            .select((authors::name, count_star::<Post>()))
+            .group_by(authors::name)
+            .order((count_star::<Post>().asc(), authors::name.asc()))
+            .all(&db)
+            .await
+            .unwrap();
+        let per_author: Vec<(&str, i64)> = per_author.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+        assert_eq!(per_author, [("Caio Souza", 1), ("Ana Souza", 2)], "não é a ordem do grupo");
     })
     .await;
 }

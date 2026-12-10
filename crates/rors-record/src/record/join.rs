@@ -57,7 +57,8 @@ impl JoinTerm {
 }
 
 /// Critério aceito pelo [`JoinedSelect::order`]: a ordem por uma coluna ou por uma agregação,
-/// de qualquer das duas tabelas (`authors::name.asc()`, `count_star::<Post>().desc()`; ADR 0278).
+/// de qualquer das duas tabelas (`authors::name.asc()`, `count_star::<Post>().desc()`; ADR 0278),
+/// ou uma tupla de dois a quatro deles, com as tabelas misturadas (ADR 0291).
 pub trait JoinSelectOrder<R, T, M>: sealed::Sealed {
     #[doc(hidden)]
     fn __apply<P, N>(&self, select: &mut JoinedSelect<R, T, P, N>);
@@ -318,6 +319,14 @@ macro_rules! join_order_tuple {
         impl<R, T, $($marker,)+ $($name: JoinOrder<R, T, $marker>),+> JoinOrder<R, T, ($($marker,)+)> for ($($name,)+) {
             fn __apply(&self, query: &mut Joined<R, T>) {
                 $(self.$index.__apply(query);)+
+            }
+        }
+
+        impl<R, T, $($marker,)+ $($name: JoinSelectOrder<R, T, $marker>),+> JoinSelectOrder<R, T, ($($marker,)+)>
+            for ($($name,)+)
+        {
+            fn __apply<P, N>(&self, select: &mut JoinedSelect<R, T, P, N>) {
+                $(self.$index.__apply(select);)+
             }
         }
     };

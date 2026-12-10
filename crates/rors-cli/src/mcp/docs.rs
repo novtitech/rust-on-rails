@@ -334,6 +334,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0288-join-por-many-to-many",
     "decisoes/0289-join-por-has-many-through",
     "decisoes/0290-ordem-por-tupla",
+    "decisoes/0291-tupla-na-ordem-depois-do-select",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
