@@ -381,6 +381,7 @@ impl AppBuilder {
                     .map_err(BootError::Security)?;
             let info =
                 crate::metrics::BuildInfo { app: config.framework().app.name.clone(), env: config.env().to_owned() };
+            crate::runtime_metrics::mark_start();
             Some((Arc::new(crate::metrics::HttpMetrics::default()), Arc::new(access), info))
         } else {
             None

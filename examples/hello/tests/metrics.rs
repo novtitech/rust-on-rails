@@ -93,6 +93,9 @@ async fn jobs_queues_and_the_database_pool_are_collected_at_scrape_time() {
     assert!(text.contains(r#"db_client_operation_duration_seconds_bucket{db_operation_name="INSERT",le="+Inf"} "#));
     assert!(text.contains(r#"db_client_operation_duration_seconds_bucket{db_operation_name="SELECT",le="0.001"} "#));
 
+    // Início do processo (ADR 0245), marcado no boot com o `/metrics`.
+    assert!(text.contains("# TYPE process_start_time_seconds gauge"), "{text}");
+
     // Espera por conexão do pool (ADR 0240): cada consulta fora de transação pede uma.
     assert!(text.contains("# TYPE db_client_connection_wait_time_seconds histogram"), "{text}");
     let waits: u64 = text

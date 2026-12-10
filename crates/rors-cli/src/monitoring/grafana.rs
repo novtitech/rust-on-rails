@@ -190,8 +190,27 @@ fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
             "current": {},
             "hide": 0
         }] },
-        "annotations": { "list": [] },
+        "annotations": { "list": [restarts(app, &datasource)] },
         "panels": panels
+    })
+}
+
+/// Janela, em segundos, em que um processo novo marca o gráfico.
+const RESTART_WINDOW: u32 = 120;
+
+/// Anotação dos reinícios (ADR 0245): um processo do app que subiu nos últimos dois minutos.
+/// Cada deploy reinicia o app; uma queda também aparece. A comparação com `time()` pega também
+/// as instâncias novas (pods), que a `changes()` de uma série só não veria.
+fn restarts(app: &str, datasource: &Value) -> Value {
+    json!({
+        "name": "Reinícios",
+        "datasource": datasource,
+        "enable": true,
+        "iconColor": "orange",
+        "expr": format!("process_start_time_seconds{{job=\"{app}\"}} > time() - {RESTART_WINDOW}"),
+        "step": "60s",
+        "titleFormat": "Reinício",
+        "textFormat": "{{instance}}"
     })
 }
 
@@ -272,6 +291,7 @@ fn overview(s: &Sel<'_>) -> Vec<Panel> {
 
 fn database(s: &Sel<'_>) -> Vec<Panel> {
     let bucket = "db_client_operation_duration_seconds_bucket";
+    let wait = "db_client_connection_wait_time_seconds_bucket";
     vec![
         ts(
             "Conexões do pool",
@@ -297,6 +317,15 @@ fn database(s: &Sel<'_>) -> Vec<Panel> {
                 ),
                 "{{instance}}",
             )],
+        ),
+        ts(
+            "Espera por conexão, p95 e p99",
+            "Quanto as consultas fora de transação esperaram por uma conexão livre (ADR 0240); espera alta com latência baixa é pool pequeno.",
+            "s",
+            vec![
+                (format!("histogram_quantile(0.95, sum by (le) (rate({}{RATE})))", s.of(wait)), "p95"),
+                (format!("histogram_quantile(0.99, sum by (le) (rate({}{RATE})))", s.of(wait)), "p99"),
+            ],
         ),
         ts(
             "Operações por segundo",
@@ -482,6 +511,8 @@ mod tests {
         "http_server_active_requests",
         "db_client_connection_count",
         "db_client_connection_max",
+        "db_client_connection_wait_time_seconds_bucket",
+        "process_start_time_seconds",
         "db_client_operation_duration_seconds_count",
         "db_client_operation_duration_seconds_bucket",
         "rors_db_n_plus_one_total",
@@ -543,6 +574,45 @@ mod tests {
             }
         }
         assert!(metrics >= 25, "{metrics}");
+    }
+
+    #[test]
+    fn every_dashboard_marks_the_restarts_of_the_app() {
+        let mut all = parsed("minha-loja");
+        let slo = slos("[[slo]]\nname = \"api\"\nobjective = 99.9\n");
+        all.push(("slo".into(), serde_json::from_str(&slo_dashboard("minha-loja", &slo)).unwrap()));
+        for (path, dashboard) in all {
+            let list = dashboard["annotations"]["list"].as_array().unwrap();
+            assert_eq!(list.len(), 1, "{path}");
+            let restart = &list[0];
+            assert_eq!(restart["name"], "Reinícios", "{path}");
+            assert_eq!(restart["datasource"]["uid"], "${datasource}", "{path}");
+            assert_eq!(restart["expr"], "process_start_time_seconds{job=\"minha-loja\"} > time() - 120", "{path}");
+            for (name, _) in selected(restart["expr"].as_str().unwrap()) {
+                assert!(PUBLISHED.contains(&name.as_str()), "{path}: `{name}` não é publicada");
+            }
+        }
+    }
+
+    #[test]
+    fn the_database_dashboard_shows_the_wait_for_a_connection() {
+        let (_, database) = parsed("minha-loja").into_iter().find(|(p, _)| p.ends_with("database.json")).unwrap();
+        let panel = database["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["title"] == "Espera por conexão, p95 e p99")
+            .expect("painel da espera");
+        let exprs: Vec<&str> =
+            panel["targets"].as_array().unwrap().iter().map(|t| t["expr"].as_str().unwrap()).collect();
+        assert_eq!(
+            exprs,
+            [
+                "histogram_quantile(0.95, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{job=\"minha-loja\"}[$__rate_interval])))",
+                "histogram_quantile(0.99, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{job=\"minha-loja\"}[$__rate_interval])))",
+            ]
+        );
+        assert_eq!(panel["fieldConfig"]["defaults"]["unit"], "s");
     }
 
     #[test]

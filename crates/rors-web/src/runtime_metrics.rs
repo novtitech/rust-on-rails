@@ -2,9 +2,23 @@
 //!
 //! O runtime vem da API estável do Tokio (`RuntimeMetrics`). A memória residente e o tempo de CPU
 //! do processo vêm do `/proc/self` e só existem no Linux; nos demais sistemas, as séries são
-//! omitidas, e não publicadas com zero.
+//! omitidas, e não publicadas com zero. O início do processo (`process_start_time_seconds`,
+//! ADR 0245) é marcado no boot e existe em todo sistema.
 
 use std::fmt::Write as _;
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Quando o processo subiu, em segundos desde a época Unix: marcado no boot com o `/metrics`.
+static STARTED: OnceLock<f64> = OnceLock::new();
+
+/// Marca o início do processo; só a primeira chamada vale.
+pub(crate) fn mark_start() {
+    // Um relógio antes de 1970 não tem início a publicar.
+    if let Ok(since) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        let _ = STARTED.set(since.as_secs_f64()); // Já marcado: o primeiro valor fica.
+    }
+}
 
 /// Tiques por segundo dos tempos de `/proc/self/stat` (`USER_HZ`): o kernel expõe 100 ao
 /// espaço do usuário em todas as arquiteturas suportadas, independente do `HZ` interno.
@@ -23,6 +37,11 @@ pub(crate) async fn render() -> String {
             "Tarefas na fila global do runtime Tokio, esperando uma thread.",
             m.global_queue_depth(),
         );
+    }
+    if let Some(started) = STARTED.get() {
+        let _ = writeln!(out, "# HELP process_start_time_seconds Início do processo, em segundos desde a época Unix.");
+        let _ = writeln!(out, "# TYPE process_start_time_seconds gauge");
+        let _ = writeln!(out, "process_start_time_seconds {started}");
     }
     // A leitura do `/proc` é I/O síncrono: fora das threads do runtime.
     let process = tokio::task::spawn_blocking(read_process).await.ok().flatten();
@@ -116,5 +135,18 @@ mod tests {
         assert!(text.contains("rors_runtime_global_queue_depth "), "{text}");
         assert_eq!(text.contains("process_resident_memory_bytes "), cfg!(target_os = "linux"), "{text}");
         assert_eq!(text.contains("process_cpu_seconds_total "), cfg!(target_os = "linux"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_start_time_is_marked_once_at_boot() {
+        mark_start();
+        let first = *STARTED.get().expect("marcado");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+        assert!(first > 1.7e9 && first <= now, "{first}");
+        mark_start();
+        assert_eq!(STARTED.get(), Some(&first), "o primeiro valor fica");
+        let text = render().await;
+        assert!(text.contains("# TYPE process_start_time_seconds gauge\n"), "{text}");
+        assert!(text.contains(&format!("process_start_time_seconds {first}\n")), "{text}");
     }
 }
