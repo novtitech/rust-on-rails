@@ -328,6 +328,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0282-join-por-has-many",
     "decisoes/0283-versao-e-commit-em-todo-evento",
     "decisoes/0284-prop-adiada-no-generate-page",
+    "decisoes/0285-servico-ambiente-e-papel-em-todo-evento",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

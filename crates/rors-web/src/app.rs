@@ -684,19 +684,21 @@ impl App {
         } else {
             None
         };
-        self.serve_with(jobs).await
+        self.serve_with(jobs, "serve").await
     }
 
     /// O papel `all` (ADR 0190): o servidor com o worker de jobs no mesmo processo sempre que
     /// a aplicação tem `.jobs()`, qualquer que seja `jobs.worker_in_server`.
     async fn serve_all(self) -> std::io::Result<()> {
         let jobs = self.ctx.try_get::<dyn rors_core::JobsAdmin>();
-        self.serve_with(jobs).await
+        self.serve_with(jobs, "all").await
     }
 
-    async fn serve_with(self, jobs: Option<Arc<dyn rors_core::JobsAdmin>>) -> std::io::Result<()> {
+    /// `role` é o papel nos campos de toda linha de log `json` (ADR 0285).
+    async fn serve_with(self, jobs: Option<Arc<dyn rors_core::JobsAdmin>>, role: &'static str) -> std::io::Result<()> {
         let fw = self.ctx.config().framework().clone();
-        init_tracing_with(&fw.log, crate::log_redaction::Stamp::of_build(self.version.as_deref()));
+        let stamp = crate::log_redaction::Stamp::of_process(&self.ctx, role, self.version.as_deref());
+        init_tracing_with(&fw.log, stamp);
         let listener = tokio::net::TcpListener::bind((fw.server.host.as_str(), fw.server.port)).await?;
         let addr = listener.local_addr()?;
         let scheme = if self.tls.is_some() { "https" } else { "http" };
@@ -778,7 +780,7 @@ fn shared_idempotency(
 pub fn init_tracing(level: &str, format: LogFormat) {
     init_tracing_with(
         &LogSection { level: level.to_owned(), format, ..LogSection::default() },
-        crate::log_redaction::Stamp::of_build(None),
+        crate::log_redaction::Stamp::of_build(),
     );
 }
 
@@ -1838,6 +1840,20 @@ mod tests {
             .env_vars(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())))
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn the_log_stamp_carries_the_app_name_the_env_and_the_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), "test", &[("RORS__APP__NAME", "ecommerce")]);
+        let stamp = crate::log_redaction::Stamp::of_process(app.ctx(), "worker", Some("1.4.2"));
+        assert_eq!(stamp.service.as_deref(), Some("ecommerce"));
+        assert_eq!(stamp.env.as_deref(), Some("test"));
+        assert_eq!(stamp.role, Some("worker"));
+        assert_eq!(stamp.service_version.as_deref(), Some("1.4.2"));
+        assert_eq!(stamp.commit, crate::metrics::build_commit());
+        let bare = crate::log_redaction::Stamp::of_build();
+        assert!(bare.service.is_none() && bare.env.is_none() && bare.role.is_none() && bare.service_version.is_none());
     }
 
     #[tokio::test]

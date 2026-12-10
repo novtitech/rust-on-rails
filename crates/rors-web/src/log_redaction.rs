@@ -7,8 +7,9 @@
 //! objetos `fields`, `span` e `spans`. A captura do painel ([`crate::log_capture`]) usa a mesma
 //! lista.
 //!
-//! No `json`, a mesma passada põe na raiz de cada linha a versão do app e o commit do build
-//! ([`Stamp`], ADR 0283), com os nomes do `rors_build_info`.
+//! No `json`, a mesma passada põe na raiz de cada linha os campos do processo ([`Stamp`]): a
+//! versão do app e o commit do build (ADR 0283), com os nomes do `rors_build_info`, e o nome
+//! do app, o ambiente e o papel (ADR 0285).
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -138,24 +139,48 @@ impl VisitFmt for RedactingVisitor<'_> {
     }
 }
 
-/// A versão do app e o commit do build, postos na raiz de toda linha `json` (ADR 0283): os
-/// mesmos `service_version` e `commit` do evento de início e do `rors_build_info`. Um valor
-/// ausente fica de fora.
+/// Os campos do processo, postos na raiz de toda linha `json`:
+/// - `service_version` e `commit` (ADR 0283), os mesmos do evento de início e do `rors_build_info`;
+/// - `service`, `env` e `role` (ADR 0285): `app.name`, o ambiente e o papel do processo.
+///
+/// Um valor ausente fica de fora.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stamp {
+    pub(crate) service: Option<String>,
+    pub(crate) env: Option<String>,
+    pub(crate) role: Option<&'static str>,
     pub(crate) service_version: Option<String>,
     pub(crate) commit: Option<&'static str>,
 }
 
 impl Stamp {
-    /// A versão de `App::builder().version(..)` e o commit do binário do `rors build`.
-    pub(crate) fn of_build(service_version: Option<&str>) -> Self {
-        Self { service_version: service_version.map(str::to_owned), commit: crate::metrics::build_commit() }
+    /// Só o commit do binário do `rors build`: o [`crate::init_tracing`] não conhece o app.
+    pub(crate) fn of_build() -> Self {
+        Self { commit: crate::metrics::build_commit(), ..Self::default() }
+    }
+
+    /// Os campos de um processo do app: o nome em `app.name`, o ambiente, o papel (`serve`,
+    /// `all`, `worker` ou `scheduler`), a versão de `App::builder().version(..)` e o commit.
+    pub(crate) fn of_process(ctx: &rors_core::Ctx, role: &'static str, service_version: Option<&str>) -> Self {
+        let name = &ctx.config().framework().app.name;
+        Self {
+            service: (!name.is_empty()).then(|| name.clone()),
+            env: Some(ctx.env().to_owned()),
+            role: Some(role),
+            service_version: service_version.map(str::to_owned),
+            ..Self::of_build()
+        }
     }
 
     /// Põe os campos na raiz da linha; uma chave que o formatador já escreveu não é trocada.
     fn apply(&self, object: &mut serde_json::Map<String, serde_json::Value>) {
-        let pairs = [("service_version", self.service_version.as_deref()), ("commit", self.commit)];
+        let pairs = [
+            ("service", self.service.as_deref()),
+            ("env", self.env.as_deref()),
+            ("role", self.role),
+            ("service_version", self.service_version.as_deref()),
+            ("commit", self.commit),
+        ];
         for (key, value) in pairs {
             if let Some(value) = value {
                 object.entry(key).or_insert_with(|| serde_json::Value::String(value.to_owned()));
@@ -307,7 +332,13 @@ mod tests {
 
     #[test]
     fn every_json_line_carries_the_version_and_the_commit_at_the_root() {
-        let stamp = Stamp { service_version: Some("1.4.2".into()), commit: Some("81bcb940f4ea") };
+        let stamp = Stamp {
+            service: Some("ecommerce".into()),
+            env: Some("production".into()),
+            role: Some("worker"),
+            service_version: Some("1.4.2".into()),
+            commit: Some("81bcb940f4ea"),
+        };
         let out = json_with(Redaction::new::<&str>(&[]), stamp, || {
             tracing::info!("primeiro");
             tracing::warn!(pedido = 9, "segundo");
@@ -315,6 +346,9 @@ mod tests {
         let lines = lines(&out);
         assert_eq!(lines.len(), 2, "{out}");
         for line in &lines {
+            assert_eq!(line["service"], "ecommerce", "{out}");
+            assert_eq!(line["env"], "production", "{out}");
+            assert_eq!(line["role"], "worker", "{out}");
             assert_eq!(line["service_version"], "1.4.2", "{out}");
             assert_eq!(line["commit"], "81bcb940f4ea", "{out}");
         }
@@ -323,12 +357,14 @@ mod tests {
 
     #[test]
     fn a_missing_version_or_commit_is_left_out_and_an_event_field_is_kept() {
-        let stamp = Stamp { service_version: None, commit: Some("81bcb940f4ea") };
+        let stamp = Stamp { commit: Some("81bcb940f4ea"), ..Stamp::default() };
         let out = json_with(Redaction::new(&DEFAULT_FILTER_FIELDS), stamp, || {
             tracing::info!(commit = "do evento", password = "hunter2", "entrou");
         });
         let line = &lines(&out)[0];
-        assert!(line.get("service_version").is_none(), "{out}");
+        for key in ["service", "env", "role", "service_version"] {
+            assert!(line.get(key).is_none(), "{key}: {out}");
+        }
         assert_eq!(line["commit"], "81bcb940f4ea");
         assert_eq!(line["fields"]["commit"], "do evento");
         assert_eq!(line["fields"]["password"], FILTERED, "a redação continua: {out}");
