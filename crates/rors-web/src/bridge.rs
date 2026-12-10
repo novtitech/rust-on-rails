@@ -121,6 +121,8 @@ fn snapshot(req: &Request) -> Parts {
 pub struct Page {
     component: String,
     props: Result<Map<String, Value>, String>,
+    /// Props adiadas por grupo (ADR 0266), em `deferredProps` do objeto da página.
+    deferred: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Page {
@@ -131,7 +133,40 @@ impl Page {
             Ok(other) => Err(format!("as props viraram {} e não um objeto JSON", kind_of(&other))),
             Err(e) => Err(format!("as props não serializam: {e}")),
         };
-        Self { component: component.into(), props }
+        Self { component: component.into(), props, deferred: std::collections::BTreeMap::new() }
+    }
+
+    /// Adia a prop `prop` (ADR 0266): ela fica fora da primeira resposta, e o cliente a busca
+    /// numa recarga parcial logo depois de mostrar a página (`<Deferred data="prop">` no React).
+    ///
+    /// A action calcula a prop só quando ela é pedida, com
+    /// [`PartialReload::requested`](crate::PartialReload::requested):
+    ///
+    /// ```
+    /// use rors_web::{Page, PartialReload};
+    ///
+    /// async fn painel(reload: PartialReload) -> Page {
+    ///     let mut props = serde_json::Map::new();
+    ///     if reload.requested("Dashboard", "relatorio") {
+    ///         // … a consulta lenta, fora da primeira resposta …
+    ///         props.insert("relatorio".into(), serde_json::json!([]));
+    ///     }
+    ///     Page::new("Dashboard", props).defer("relatorio")
+    /// }
+    /// ```
+    pub fn defer(self, prop: impl Into<String>) -> Self {
+        self.defer_in("default", prop)
+    }
+
+    /// Como [`Page::defer`], no grupo `group`: cada grupo é uma requisição do cliente, e as props
+    /// de um grupo lento não atrasam as dos outros.
+    pub fn defer_in(mut self, group: impl Into<String>, prop: impl Into<String>) -> Self {
+        let prop = prop.into();
+        let list = self.deferred.entry(group.into()).or_default();
+        if !list.contains(&prop) {
+            list.push(prop);
+        }
+        self
     }
 
     /// O componente.
@@ -156,6 +191,7 @@ fn kind_of(v: &Value) -> &'static str {
 struct PagePayload {
     component: String,
     props: Map<String, Value>,
+    deferred: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl IntoResponse for Page {
@@ -163,7 +199,11 @@ impl IntoResponse for Page {
         match self.props {
             Ok(props) => {
                 let mut response = StatusCode::OK.into_response();
-                response.extensions_mut().insert(PagePayload { component: self.component, props });
+                response.extensions_mut().insert(PagePayload {
+                    component: self.component,
+                    props,
+                    deferred: self.deferred,
+                });
                 response
             }
             Err(detail) => AppError::internal(format!("[RORS-VIEW-004] página `{}`: {detail}", self.component))
@@ -388,7 +428,13 @@ impl Bridge {
             Ok(assets) => assets,
             Err(e) => return AppError::internal(e).with_code("RORS-VIEW-002").into_response(),
         };
-        if let Some(partial) = partial.filter(|p| p.component.as_deref() == Some(page.component.as_str())) {
+        let partial = partial.filter(|p| p.component.as_deref() == Some(page.component.as_str()));
+        // Numa recarga parcial (a que busca as adiadas, inclusive), as adiadas não são anunciadas
+        // de novo: o cliente não repete o pedido.
+        if partial.is_some() {
+            page.deferred.clear();
+        }
+        if let Some(partial) = partial {
             partial.apply(&mut page.props);
         }
         page.props.entry("errors").or_insert_with(|| Value::Object(Map::new()));
@@ -417,6 +463,7 @@ impl Bridge {
             version: self.version(assets.as_deref()),
             encrypt_history: false,
             clear_history: false,
+            deferred_props: &page.deferred,
         };
         let json = match serde_json::to_string(&object) {
             Ok(json) => json,
@@ -498,6 +545,8 @@ struct PageObject<'a> {
     version: String,
     encrypt_history: bool,
     clear_history: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    deferred_props: &'a std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// O que a camada leu da requisição para entregar a página.

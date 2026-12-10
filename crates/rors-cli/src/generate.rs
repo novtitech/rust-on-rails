@@ -498,6 +498,7 @@ mod tests {
         assert!(read("web/src/main.tsx").contains("import { createBridgeApp } from \"@rors/react\";"));
         assert!(read("web/src/rors/index.ts").contains("export { useForm"));
         assert!(read("web/src/rors/index.ts").contains("export { useShared } from \"./shared\";"));
+        assert!(read("web/src/rors/index.ts").contains("export { Deferred, Head, Link, router, usePage }"));
         assert!(read("web/src/rors/shared.ts").contains("export function useShared<"));
         // As props compartilhadas com o flash, registradas no `lib.rs` e lidas pelo layout (ADR 0262).
         let lib = read("src/lib.rs");

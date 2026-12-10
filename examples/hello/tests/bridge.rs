@@ -434,3 +434,47 @@ async fn the_action_computes_only_the_props_a_partial_reload_asks_for() {
     assert_eq!(reload_keys(&page), ["errors", "lenta", "rapida"]);
     assert_eq!(computed.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn deferred_props_are_announced_on_the_first_visit_and_fetched_by_a_partial_reload() {
+    let app = TestApp::new(hello::app().set("frontend.kind", "react").set("frontend.dev_server", DEV).routes(|r| {
+        r.route(
+            "/adiada",
+            rors::axum::routing::get(|reload: rors::PartialReload| async move {
+                let mut props = serde_json::Map::new();
+                props.insert("rapida".into(), 1.into());
+                for prop in ["relatorio", "grafico", "lista"] {
+                    if reload.requested("Painel", prop) {
+                        props.insert(prop.into(), prop.into());
+                    }
+                }
+                rors::Page::new("Painel", props)
+                    .defer("relatorio")
+                    .defer("relatorio")
+                    .defer_in("lentas", "grafico")
+                    .defer_in("lentas", "lista")
+            }),
+        )
+    }));
+
+    // Primeira visita: as adiadas ficam de fora e são anunciadas por grupo, sem repetição.
+    let page = data_page(&app.get("/adiada").await.assert_status(StatusCode::OK).text());
+    assert_eq!(page["deferredProps"], serde_json::json!({ "default": ["relatorio"], "lentas": ["grafico", "lista"] }));
+    assert_eq!(reload_keys(&page), ["errors", "rapida"]);
+
+    // O cliente busca um grupo numa recarga parcial: a prop vem, e nada é anunciado de novo.
+    let headers = [
+        ("x-inertia", "true"),
+        ("x-inertia-version", "dev"),
+        ("x-inertia-partial-component", "Painel"),
+        ("x-inertia-partial-data", "grafico,lista"),
+    ];
+    let page: Value = app.request(get("/adiada", &headers)).await.json();
+    assert_eq!(reload_keys(&page), ["errors", "grafico", "lista"]);
+    assert!(page.get("deferredProps").is_none(), "{page}");
+
+    // Sem `defer`, o objeto da página não tem a chave.
+    let page: Value =
+        dev_app().request(get("/painel", &[("x-inertia", "true"), ("x-inertia-version", "dev")])).await.json();
+    assert!(page.get("deferredProps").is_none(), "{page}");
+}
