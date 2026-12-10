@@ -12,7 +12,7 @@ use std::fmt;
 
 use crate::db::Dialect;
 use crate::error::DbError;
-use crate::record::assoc::{BelongsTo, HasMany, References};
+use crate::record::assoc::{BelongsTo, HasMany, HasOne, References};
 use crate::record::exec::{Conn, Executor};
 use crate::record::query::{
     Direction, Expr, HavingCond, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, aggregate_order_term,
@@ -109,7 +109,7 @@ pub enum OnJoined {}
 pub struct Joined<R, T> {
     base: QueryOf<R>,
     joined: QueryOf<T>,
-    on: On,
+    on: On<T>,
     /// Os critérios do `ORDER BY`, com o apelido do lado.
     order: Vec<(Key, Direction)>,
     limit: Option<u32>,
@@ -121,7 +121,7 @@ impl<R, T> Clone for Joined<R, T> {
         Self {
             base: self.base.clone(),
             joined: self.joined.clone(),
-            on: self.on,
+            on: self.on.clone(),
             order: self.order.clone(),
             limit: self.limit,
             offset: self.offset,
@@ -138,16 +138,28 @@ impl<R: Record, T: Record> fmt::Debug for Joined<R, T> {
 }
 
 /// A condição do `INNER JOIN`.
-#[derive(Clone, Copy, Debug)]
-enum On {
+enum On<T> {
     /// `belongs_to`: a chave está na tabela da consulta (`"j"."id" = "p"."<fk>"`).
     Parent(&'static str),
     /// `has_many`: a chave está na tabela ligada (`"j"."<fk>" = "p"."id"`, ADR 0282).
     Children(&'static str),
+    /// `has_one`: a linha ligada é a primeira do Record, na ordem e no escopo da associação
+    /// (`"j"."id" = (SELECT "id" .. LIMIT 1)`, ADR 0287).
+    FirstChild(&'static str, QueryOf<T>),
 }
 
-/// Associação aceita pelo [`QueryOf::join`]: um `belongs_to` (`posts::author`, ADR 0155) ou um
-/// `has_many` (`authors::posts`, ADR 0282).
+impl<T> Clone for On<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Parent(fk) => Self::Parent(fk),
+            Self::Children(fk) => Self::Children(fk),
+            Self::FirstChild(fk, first) => Self::FirstChild(fk, first.clone()),
+        }
+    }
+}
+
+/// Associação aceita pelo [`QueryOf::join`]: um `belongs_to` (`posts::author`, ADR 0155), um
+/// `has_many` (`authors::posts`, ADR 0282) ou um `has_one` (`authors::profile`, ADR 0287).
 pub trait JoinVia<R>: sealed::Sealed {
     /// O Record da tabela ligada.
     type Target: Record;
@@ -157,6 +169,7 @@ pub trait JoinVia<R>: sealed::Sealed {
 
 impl<R, T, F> sealed::Sealed for BelongsTo<R, T, F> {}
 impl<R, T> sealed::Sealed for HasMany<R, T> {}
+impl<R, T> sealed::Sealed for HasOne<R, T> {}
 
 impl<R: Record, T: Record, F: References<T>> JoinVia<R> for BelongsTo<R, T, F> {
     type Target = T;
@@ -175,8 +188,17 @@ impl<R: Record, T: Record> JoinVia<R> for HasMany<R, T> {
     }
 }
 
+impl<R: Record, T: Record> JoinVia<R> for HasOne<R, T> {
+    type Target = T;
+
+    fn __join(self, base: QueryOf<R>) -> Joined<R, T> {
+        let (fk, first) = self.join_parts();
+        Joined::new(base, QueryOf::new(), On::FirstChild(fk, first))
+    }
+}
+
 impl<R: Record, T> Joined<R, T> {
-    fn new(mut base: QueryOf<R>, joined: QueryOf<T>, on: On) -> Self {
+    fn new(mut base: QueryOf<R>, joined: QueryOf<T>, on: On<T>) -> Self {
         let (order, limit, offset) = base.take_order_and_limits();
         Joined {
             base,
@@ -192,12 +214,16 @@ impl<R: Record, T> Joined<R, T> {
 impl<R: Record> QueryOf<R> {
     /// Junta cada Record ao alvo do `belongs_to` (`INNER JOIN`, ADR 0155):
     /// `Post::query().join(posts::author)`, ou às linhas do `has_many` (ADR 0282):
-    /// `Author::query().join(authors::posts)`, um par por post. Depois dele, `filter`, `order` e
-    /// `select` aceitam colunas das duas tabelas. Records sem alvo (chave nula, alvo apagado por
-    /// soft delete ou, no `has_many`, sem linhas associadas) ficam de fora.
+    /// `Author::query().join(authors::posts)`, um par por post, ou à linha do `has_one` (ADR
+    /// 0287): `Author::query().join(authors::profile)`, um par por autor. Depois dele, `filter`,
+    /// `order` e `select` aceitam colunas das duas tabelas. Records sem alvo (chave nula, alvo
+    /// apagado por soft delete ou, no `has_many` e no `has_one`, sem linhas associadas) ficam de
+    /// fora.
     ///
     /// No `has_many`, o `scope` da associação filtra as linhas ligadas; o `order` dela não vale
-    /// (a ordem é a do join).
+    /// (a ordem é a do join). No `has_one`, a linha ligada é a mesma do `with`: a primeira na
+    /// ordem e no escopo da associação. Um filtro na tabela ligada vale depois da escolha: o
+    /// Record cuja linha não passa fica de fora, sem trocar pela seguinte.
     ///
     /// A ordem, o `limit` e o `offset` já pedidos passam para o join; os filtros continuam
     /// valendo para a tabela da consulta.
@@ -795,11 +821,15 @@ impl<R: Record, T: Record> Joined<R, T> {
         self.base.write_source(out);
         out.push(&format!(") AS \"{BASE}\" INNER JOIN ("));
         self.joined.write_source(out);
-        let on = match self.on {
-            On::Parent(fk) => format!("{} = {}", qualified(JOINED, "id"), qualified(BASE, fk)),
-            On::Children(fk) => format!("{} = {}", qualified(JOINED, fk), qualified(BASE, "id")),
-        };
-        out.push(&format!(") AS \"{JOINED}\" ON {on}"));
+        out.push(&format!(") AS \"{JOINED}\" ON "));
+        match &self.on {
+            On::Parent(fk) => out.push(&format!("{} = {}", qualified(JOINED, "id"), qualified(BASE, fk))),
+            On::Children(fk) => out.push(&format!("{} = {}", qualified(JOINED, fk), qualified(BASE, "id"))),
+            On::FirstChild(fk, first) => {
+                out.push(&format!("{} = ", qualified(JOINED, "id")));
+                first.write_first_child(out, fk);
+            }
+        }
         let mut order: Vec<JoinTerm> = self.order.iter().map(|(key, d)| JoinTerm::Column(*key, *d)).collect();
         let limits = match shape {
             Shape::Unordered => return,

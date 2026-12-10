@@ -191,6 +191,14 @@ pub struct HasOne<R, T> {
 
 descriptor_common!(HasOne<R, T>);
 
+impl<R, T: Record> HasOne<R, T> {
+    /// A chave estrangeira no alvo e a consulta com o `scope` e o `order` da associação, que
+    /// escolhem a linha do Record, para o join (ADR 0287).
+    pub(crate) fn join_parts(self) -> (&'static str, QueryOf<T>) {
+        (self.fk, base(self.refine))
+    }
+}
+
 macro_rules! children_filters {
     ($name:ident) => {
         impl<R: Record, T: Record> $name<R, T> {

@@ -1331,6 +1331,43 @@ async fn join_by_has_many_pairs_each_record_with_each_associated_row() {
 }
 
 #[tokio::test]
+async fn join_by_has_one_pairs_each_record_with_its_chosen_row() {
+    both("join_has_one", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "Rascunho A"), (ana, "Rascunho C"), (bia, "Tokio")]
+        {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let pairs = |rows: Vec<(Author, Post)>| {
+            rows.into_iter().map(|(a, p)| format!("{}/{}", a.name, p.title)).collect::<Vec<_>>()
+        };
+
+        // Um par por Record, com a linha que o `has_one` escolhe: a última pelo `order = "id desc"`.
+        let latest = Author::query().join(authors::latest_post).all(&db).await.unwrap();
+        assert_eq!(pairs(latest), ["Ana Souza/Rascunho C", "Bia Lima/Tokio"]);
+        assert_eq!(Author::query().join(authors::latest_post).count(&db).await.unwrap(), 2);
+
+        // O `scope` escolhe entre as do escopo; quem não tem rascunho fica de fora.
+        let draft = Author::query().join(authors::first_draft).all(&db).await.unwrap();
+        assert_eq!(pairs(draft), ["Ana Souza/Rascunho A"]);
+
+        // O filtro na ligada vale depois da escolha: não troca pela linha seguinte.
+        let filtered = Author::query()
+            .join(authors::latest_post)
+            .filter(posts::title.ne("Tokio"))
+            .select((authors::name, posts::title))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(filtered, [("Ana Souza".to_owned(), "Rascunho C".to_owned())]);
+        let first = Author::query().join(authors::latest_post).order(posts::title.asc()).first(&db).await.unwrap();
+        assert_eq!(pairs(first.into_iter().collect()), ["Ana Souza/Rascunho C"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
     use rors::record::{OnBase, OnJoined};
     both("join_self", |db| async move {

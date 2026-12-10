@@ -1054,6 +1054,26 @@ impl<R: Record> QueryOf<R> {
         }
     }
 
+    /// A primeira linha associada de um `has_one`, na ordem da associação e entre as do escopo
+    /// (o mesmo do `with`, ADR 0100), numa subconsulta correlacionada com o apelido `"p"`:
+    /// `(SELECT "id" FROM <tabela> WHERE <fk> = "p"."id" AND (<escopo>) ORDER BY .., "id" LIMIT 1)`.
+    /// Usada pelo `join_load` (ADR 0115) e pelo `join` (ADR 0287).
+    pub(crate) fn write_first_child(&self, out: &mut SqlBuf, fk: &'static str) {
+        // Nomes de colunas e tabelas do Record (do derive), não texto externo.
+        out.push(&format!("(SELECT \"id\" FROM {} WHERE ", sql::quote(R::TABLE)));
+        out.column(fk);
+        out.push(" = \"p\".\"id\"");
+        if let Some(filter) = self.scoped() {
+            out.push(" AND (");
+            out.node(&filter.node);
+            out.push(")");
+        }
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        order.push(("id", Direction::Asc));
+        out.push(&order_sql_in(None, &order));
+        out.push(" LIMIT 1)");
+    }
+
     /// Tira da consulta a ordem e os limites pedidos, que o join passa a aplicar por fora.
     pub(crate) fn take_order_and_limits(&mut self) -> (Vec<(&'static str, Direction)>, Option<u32>, Option<u64>) {
         (std::mem::take(&mut self.order), self.limit.take(), self.offset.take())
@@ -1103,22 +1123,7 @@ impl<R: Record> QueryOf<R> {
                     out.push(" AND \"j\".\"deleted_at\" IS NULL");
                 }
             }
-            crate::record::assoc::JoinOn::FirstChild(fk, base) => {
-                // A primeira linha associada, na ordem da associação, entre as do escopo: o
-                // mesmo `has_one` do `with` (ADR 0100), numa subconsulta correlacionada.
-                out.push(&format!("(SELECT \"id\" FROM {} WHERE ", sql::quote(T::TABLE)));
-                out.column(fk);
-                out.push(" = \"p\".\"id\"");
-                if let Some(filter) = base.scoped() {
-                    out.push(" AND (");
-                    out.node(&filter.node);
-                    out.push(")");
-                }
-                let mut order: Vec<(&str, Direction)> = base.order.iter().map(|(c, d)| (*c, *d)).collect();
-                order.push(("id", Direction::Asc));
-                out.push(&order_sql_in(None, &order));
-                out.push(" LIMIT 1)");
-            }
+            crate::record::assoc::JoinOn::FirstChild(fk, base) => base.write_first_child(&mut out, fk),
         }
         let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
         order.push(("id", Direction::Asc));
