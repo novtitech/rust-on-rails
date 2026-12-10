@@ -36,7 +36,7 @@ O `rors g scaffold` gera o CRUD inteiro pelo Bridge. O formulário envia JSON pe
 - **Negativas:**
   - Um `POST` anônimo em `development` cria uma sessão só para guardar a mensagem.
   - Num projeto criado antes do ADR 0262, sem `SharedProps`, a mensagem fica na sessão sem ser lida, até o projeto registrar as props compartilhadas. Cada escrita troca a anterior, então ela não acumula.
-- **Fora deste incremento:** o `rors g auth` gravar flash no login, no logout e na troca de senha.
+- **Fora deste incremento:** o `rors g auth` gravar flash no login, no logout e na troca de senha (chegou no ADR 0268).
 
 ## Verificação
 
