@@ -314,4 +314,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0309](0309-campos-esparsos-no-generate-api.md) | Campos esparsos no `rors g api` | Proposta |
 | [0310](0310-mensagens-de-conta-no-ftl.md) | Mensagens das actions de conta no `.ftl` | Proposta |
 | [0311](0311-recursos-proprios-da-migracao.md) | Recursos próprios do Job da migração | Proposta |
+| [0312](0312-pausa-manual-no-canary.md) | Pausa manual no canary | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

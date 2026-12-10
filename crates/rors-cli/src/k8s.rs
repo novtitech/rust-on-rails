@@ -160,7 +160,8 @@ struct Project {
     /// Os recursos do contêiner do `Job` da migração (ADR 0311).
     migrate_resources: Resources,
     /// Os passos do canary (ADR 0306): o peso da versão nova e a pausa depois dele.
-    canary_steps: Vec<(u32, String)>,
+    /// Sem pausa (`None`), o passo espera a promoção manual (ADR 0312).
+    canary_steps: Vec<(u32, Option<String>)>,
 }
 
 impl Project {
@@ -562,8 +563,13 @@ fn web(p: &Project) -> String {
             format!(
                 "# Com --rollouts (ADR 0237), um Rollout do Argo Rollouts: a versão nova recebe {weights}\n\
                  # das réplicas, com a análise dos SLOs (analysis.yaml) rodando ao fundo; um SLO estourado\n\
-                 # aborta e volta tudo para a versão estável.\n",
+                 # aborta e volta tudo para a versão estável.\n{manual}",
                 weights = canary_weights(&p.canary_steps),
+                manual = if p.canary_steps.iter().any(|(_, pause)| pause.is_none()) {
+                    "# Um passo `manual` (ADR 0312) espera, sem prazo, o `kubectl argo rollouts promote`.\n"
+                } else {
+                    ""
+                },
             )
         } else {
             String::new()
@@ -861,7 +867,10 @@ fn canary(p: &Project) -> String {
     let steps: String = p
         .canary_steps
         .iter()
-        .map(|(weight, pause)| format!("        - setWeight: {weight}\n        - pause: {{duration: {pause}}}\n"))
+        .map(|(weight, pause)| match pause {
+            Some(pause) => format!("        - setWeight: {weight}\n        - pause: {{duration: {pause}}}\n"),
+            None => format!("        - setWeight: {weight}\n        - pause: {{}}\n"),
+        })
         .collect();
     format!(
         "  strategy:\n    canary:\n      analysis:\n        templates:\n          - templateName: {app}-slo\n        \
@@ -871,7 +880,7 @@ fn canary(p: &Project) -> String {
 }
 
 /// Os pesos do canary por extenso: `20% e depois 50%`, `10%, 25% e depois 50%`.
-fn canary_weights(steps: &[(u32, String)]) -> String {
+fn canary_weights(steps: &[(u32, Option<String>)]) -> String {
     let weights: Vec<String> = steps.iter().map(|(w, _)| format!("{w}%")).collect();
     match weights.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} e depois {last}", rest.join(", ")),
@@ -882,25 +891,34 @@ fn canary_weights(steps: &[(u32, String)]) -> String {
 
 /// `<peso>:<pausa>,…` (ADR 0306): de 1 a [`MAX_CANARY_STEPS`] passos, pesos de 1 a 99 sempre
 /// crescentes (o 100% é o fim do Rollout) e pausas de 1 minuto, o intervalo da análise, a 24
-/// horas, em `s`, `m` ou `h`.
-fn check_canary_steps(value: &str) -> Result<Vec<(u32, String)>> {
+/// horas, em `s`, `m` ou `h`; a pausa `manual` espera a promoção, sem prazo (ADR 0312).
+fn check_canary_steps(value: &str) -> Result<Vec<(u32, Option<String>)>> {
     let usage = || {
         format!(
             "--canary-steps `{value}` inválido: use <peso>:<pausa>,…, como 10:5m,25:10m,50:10m, com até \
              {MAX_CANARY_STEPS} passos, pesos de 1 a 99 sempre crescentes (o 100% é o fim do Rollout) e pausas \
-             de 1m (o intervalo da análise) a 24h, em s, m ou h"
+             de 1m (o intervalo da análise) a 24h, em s, m ou h, ou manual, que espera o promote"
         )
     };
-    let mut steps: Vec<(u32, String)> = Vec::new();
+    let mut steps: Vec<(u32, Option<String>)> = Vec::new();
     for step in value.split(',') {
         let (weight, pause) = step.split_once(':').with_context(usage)?;
         let weight = small_number(weight).filter(|w| (1..=99).contains(w)).with_context(usage)?;
-        let seconds = pause_seconds(pause).with_context(usage)?;
+        let pause = match pause {
+            "manual" => None,
+            timed => {
+                let seconds = pause_seconds(timed).with_context(usage)?;
+                if !(60..=86_400).contains(&seconds) {
+                    bail!(usage());
+                }
+                Some(timed.to_owned())
+            }
+        };
         let growing = steps.last().is_none_or(|(previous, _)| weight > *previous);
-        if !(growing && (60..=86_400).contains(&seconds) && steps.len() < MAX_CANARY_STEPS) {
+        if !(growing && steps.len() < MAX_CANARY_STEPS) {
             bail!(usage());
         }
-        steps.push((weight, pause.to_owned()));
+        steps.push((weight, pause));
     }
     Ok(steps)
 }
@@ -1853,6 +1871,31 @@ mod tests {
         }
         let err = kustomize(dir.path(), &Options { canary_steps: Some("20:5m"), ..NONE }).unwrap_err().to_string();
         assert!(err.contains("use junto do --rollouts"), "{err}");
+    }
+
+    #[test]
+    fn a_manual_pause_waits_for_the_promotion_without_a_deadline() {
+        let dir = slo_project();
+        let opts = Options { canary_steps: Some("10:5m,50:manual"), ..ROLLOUTS };
+        let web = file(&files(dir.path(), &opts), "deployment-web.yaml").to_owned();
+        assert!(
+            web.ends_with(
+                "      steps:\n        - setWeight: 10\n        - pause: {duration: 5m}\n        - setWeight: 50\n        \
+                 - pause: {}\n"
+            ),
+            "{web}"
+        );
+        assert!(web.contains("a versão nova recebe 10% e depois 50%\n"), "{web}");
+        assert!(
+            web.contains("# Um passo `manual` (ADR 0312) espera, sem prazo, o `kubectl argo rollouts promote`.\n"),
+            "{web}"
+        );
+        let timed = file(&files(dir.path(), &ROLLOUTS), "deployment-web.yaml").to_owned();
+        assert!(!timed.contains("manual") && !timed.contains("pause: {}"), "sem passo manual, sem a nota: {timed}");
+        for bad in ["20:Manual", "20:manual5m", "20:manual,10:5m", "manual:5m"] {
+            let err = kustomize(dir.path(), &Options { canary_steps: Some(bad), ..ROLLOUTS }).unwrap_err().to_string();
+            assert!(err.contains("ou manual"), "{bad:?}: {err}");
+        }
     }
 
     #[test]

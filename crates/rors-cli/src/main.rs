@@ -606,7 +606,7 @@ struct K8sArgs {
     /// Recursos do contêiner do Job da migração, no mesmo formato do --web-resources; padrão, os do web
     #[arg(long, value_name = "RECURSOS")]
     migrate_resources: Option<String>,
-    /// Passos do canary do --rollouts, <peso>:<pausa>,… (ex.: 10:5m,25:10m,50:10m); padrão 20:5m,50:5m
+    /// Passos do canary do --rollouts, <peso>:<pausa>,… (ex.: 10:5m,25:10m,50:manual); padrão 20:5m,50:5m
     #[arg(long, value_name = "PASSOS", requires = "rollouts")]
     canary_steps: Option<String>,
     /// Mostra o que seria criado, sem escrever
