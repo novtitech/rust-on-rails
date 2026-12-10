@@ -129,7 +129,7 @@ async fn refusals_are_measured_and_carry_the_request_id() {
         .body(Body::empty())
         .expect("requisição válida");
     let text = app.request(scrape).await.assert_status(StatusCode::OK).text();
-    let labels = r#"http_request_method="GET",http_route="/products",http_response_status_code="429""#;
+    let labels = r#"http_request_method="GET",http_route="/products",http_response_status_code="429",rors_action="products.index",rors_slice="catalog""#;
     assert!(text.contains(&format!("http_server_request_duration_seconds_count{{{labels}}} 1")), "{text}");
 }
 

@@ -24,11 +24,15 @@ async fn requests_are_measured_by_route_template() {
 
     let res = scrape(&app, Some(&format!("Bearer {TOKEN}"))).await.assert_status(StatusCode::OK);
     let text = res.text();
-    let labels = r#"http_request_method="GET",http_route="/products/{id}",http_response_status_code="200""#;
+    // A action e a fatia vêm da tabela de rotas (ADR 0252): o SLO pode casar por elas.
+    let labels = r#"http_request_method="GET",http_route="/products/{id}",http_response_status_code="200",rors_action="products.show",rors_slice="catalog""#;
     assert!(text.contains(&format!("http_server_request_duration_seconds_count{{{labels}}} 2")), "{text}");
     assert!(!text.contains("/products/1"), "nunca o caminho real");
     assert!(!text.contains("nao-existe"), "rota inexistente sem o caminho");
-    assert!(text.contains(r#"http_request_method="GET",http_response_status_code="404""#), "{text}");
+    assert!(
+        text.contains(r#"{http_request_method="GET",http_response_status_code="404",le="+Inf"}"#),
+        "sem rota, sem action: {text}"
+    );
     assert!(text.contains(r#"app="hello",env="test","#), "{text}");
 }
 

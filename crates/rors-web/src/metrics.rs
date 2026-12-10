@@ -155,6 +155,7 @@ impl HttpMetrics {
                 let _ = write!(labels, ",http_route=\"{}\"", escape(route));
             }
             let _ = write!(labels, ",http_response_status_code=\"{}\"", key.status);
+            labels.push_str(&action_label(info, key.method, key.route.as_deref()));
             for (limit, count) in BUCKETS.iter().zip(h.buckets) {
                 let _ = writeln!(out, "http_server_request_duration_seconds_bucket{{{labels},le=\"{limit}\"}} {count}");
             }
@@ -177,6 +178,7 @@ impl HttpMetrics {
             if let Some(route) = &key.1 {
                 let _ = write!(labels, ",http_route=\"{}\"", escape(route));
             }
+            labels.push_str(&action_label(info, key.0, key.1.as_deref()));
             let _ = writeln!(out, "rors_db_n_plus_one_total{{{labels}}} {count}");
         }
         drop(counts);
@@ -246,13 +248,44 @@ fn escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }
 
-/// Rótulos fixos de `rors_build_info`.
+/// Rótulos fixos de `rors_build_info` e a action de cada rota.
 #[derive(Debug, Clone)]
 pub(crate) struct BuildInfo {
     pub(crate) app: String,
     pub(crate) env: String,
     /// A versão do app, de `App::builder().version(..)`.
     pub(crate) version: Option<String>,
+    /// A action e a fatia de cada método e rota modelo, da tabela de rotas (ADR 0252).
+    pub(crate) actions: Arc<ActionLabels>,
+}
+
+/// Método e rota modelo de uma action → seu nome e, se fica em `features::<fatia>::`, a fatia.
+pub(crate) type ActionLabels = HashMap<(&'static str, &'static str), (&'static str, Option<&'static str>)>;
+
+/// A action e a fatia de cada rota da tabela (ADR 0252).
+pub(crate) fn action_labels(actions: &[&'static crate::action::ActionDef]) -> ActionLabels {
+    actions.iter().map(|def| ((def.method.as_str(), def.path), (def.name, slice_of(def.handler)))).collect()
+}
+
+/// A fatia de um handler: o módulo logo depois de `features`, se houver algo depois dele
+/// (`loja::features::catalog::actions::show` → `catalog`).
+fn slice_of(handler: &'static str) -> Option<&'static str> {
+    let segments: Vec<&'static str> = handler.split("::").collect();
+    let at = segments.iter().position(|s| *s == "features")?;
+    segments.get(at.checked_add(2)?)?;
+    segments.get(at.checked_add(1)?).copied()
+}
+
+/// `,rors_action="…"` e, com fatia, `,rors_slice="…"`; vazio para rota sem action (404).
+fn action_label(info: &BuildInfo, method: &str, route: Option<&str>) -> String {
+    let Some((action, slice)) = route.and_then(|route| info.actions.get(&(method, route))) else {
+        return String::new();
+    };
+    let mut labels = format!(",rors_action=\"{}\"", escape(action));
+    if let Some(slice) = slice {
+        let _ = write!(labels, ",rors_slice=\"{}\"", escape(slice)); // escrever numa String não falha
+    }
+    labels
 }
 
 /// Quem pode ler o endpoint.
@@ -526,7 +559,8 @@ mod tests {
         m.record("GET", Some("/products/{id}"), 200, 0.003);
         m.record("GET", Some("/products/{id}"), 200, 0.2);
         m.record("_OTHER", None, 404, 0.001);
-        let text = m.render(&BuildInfo { app: "loja".into(), env: "test".into(), version: None });
+        let text =
+            m.render(&BuildInfo { app: "loja".into(), env: "test".into(), version: None, actions: Arc::default() });
         let labels = r#"http_request_method="GET",http_route="/products/{id}",http_response_status_code="200""#;
         assert!(
             text.contains(&format!("http_server_request_duration_seconds_bucket{{{labels},le=\"0.005\"}} 1")),
@@ -540,6 +574,42 @@ mod tests {
         );
         assert!(text.contains("http_server_active_requests 0"));
         assert!(text.contains(r#"rors_build_info{version=""#) && text.contains(r#"app="loja",env="test"} 1"#));
+    }
+
+    #[test]
+    fn the_action_and_slice_label_the_route_series_and_the_n_plus_one_counter() {
+        let m = HttpMetrics::default();
+        m.record("GET", Some("/products/{id}"), 200, 0.003);
+        m.record("POST", Some("/products/{id}"), 405, 0.001);
+        m.record_n_plus_one("GET", Some("/products/{id}"), 2);
+        let actions = HashMap::from([(("GET", "/products/{id}"), ("products.show", Some("catalog")))]);
+        let info = BuildInfo { app: "loja".into(), env: "test".into(), version: None, actions: Arc::new(actions) };
+        let text = m.render(&info);
+        let action = r#"rors_action="products.show",rors_slice="catalog""#;
+        assert!(
+            text.contains(&format!(
+                r#"http_server_request_duration_seconds_count{{http_request_method="GET",http_route="/products/{{id}}",http_response_status_code="200",{action}}} 1"#
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#"http_server_request_duration_seconds_count{http_request_method="POST",http_route="/products/{id}",http_response_status_code="405"} 1"#),
+            "outro método na mesma rota não é a action: {text}"
+        );
+        assert!(
+            text.contains(&format!(
+                r#"rors_db_n_plus_one_total{{http_request_method="GET",http_route="/products/{{id}}",{action}}} 2"#
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_slice_is_the_module_right_after_features() {
+        assert_eq!(slice_of("loja::features::catalog::actions::show"), Some("catalog"));
+        assert_eq!(slice_of("loja::features::home::index"), Some("home"));
+        assert_eq!(slice_of("loja::features::index"), None, "função direto em features: sem fatia");
+        assert_eq!(slice_of("loja::web::health"), None);
     }
 
     #[test]

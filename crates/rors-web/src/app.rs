@@ -422,6 +422,7 @@ impl AppBuilder {
                 app: config.framework().app.name.clone(),
                 env: config.env().to_owned(),
                 version: self.version.clone(),
+                actions: Arc::new(crate::metrics::action_labels(table.actions())),
             };
             crate::runtime_metrics::mark_start();
             Some((Arc::new(crate::metrics::HttpMetrics::default()), Arc::new(access), info))
