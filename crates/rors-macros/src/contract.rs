@@ -138,6 +138,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
             let mut variants = Vec::new();
             let mut values = Vec::new();
+            let mut variant_docs = Vec::new();
             for v in &data.variants {
                 let opts = field_opts(&v.attrs, Place::Variant)?;
                 if opts.skip {
@@ -146,10 +147,18 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 let variant = syn::ext::IdentExt::unraw(&v.ident).to_string();
                 let rendered = opts.rename.unwrap_or_else(|| rename_variant(&variant, container.rename_all.as_deref()));
                 variants.push(ts_string(&rendered));
+                variant_docs.push(doc_comment(&v.attrs, "  "));
                 values.push(rendered);
             }
-            let union = if variants.is_empty() { "never".to_owned() } else { variants.join(" | ") };
-            let decl = format!("{docs}export type {} = {union};", meta.header);
+            let decl = if variant_docs.iter().all(String::is_empty) {
+                let union = if variants.is_empty() { "never".to_owned() } else { variants.join(" | ") };
+                format!("{docs}export type {} = {union};", meta.header)
+            } else {
+                // Uma variante documentada (ADR 0294): uma linha por variante, com o JSDoc acima.
+                let lines: String =
+                    variants.iter().zip(&variant_docs).map(|(v, doc)| format!("\n{doc}  | {v}")).collect();
+                format!("{docs}export type {} ={lines};", meta.header)
+            };
             let schema = if values.is_empty() {
                 quote! { ::rors::__private::contract::serde_json::json!({ "not": {} }) }
             } else {
@@ -275,6 +284,8 @@ fn enum_with_data(
     let schema_of = |ty: &syn::Type| quote! { <#ty as ::rors::__private::contract::TsType>::json_schema() };
     let mut ts = Vec::new();
     let mut schemas = Vec::new();
+    // O JSDoc de cada variante, acima da sua linha na união (ADR 0294).
+    let mut docs_of_variants: Vec<String> = Vec::new();
     for v in &data.variants {
         let opts = field_opts(&v.attrs, Place::Variant)?;
         if opts.skip {
@@ -316,10 +327,16 @@ fn enum_with_data(
                     }
                     let Some(fident) = &field.ident else { continue };
                     let key = fopts.rename.unwrap_or_else(|| syn::ext::IdentExt::unraw(fident).to_string());
-                    let head = format!("{}{}: ", ts_key(&key), if fopts.optional { "?" } else { "" });
+                    let head = format!(
+                        "{}{}{}: ",
+                        inline_doc(&field.attrs),
+                        ts_key(&key),
+                        if fopts.optional { "?" } else { "" }
+                    );
                     let ty_ts = ts_of(&field.ty);
                     let ty_schema = schema_of(&field.ty);
                     let required = !fopts.optional;
+                    let description = opt_str(doc_text(&field.attrs));
                     members.push((
                         key.clone(),
                         quote! { ::std::format!("{}{}", #head, #ty_ts) },
@@ -328,7 +345,7 @@ fn enum_with_data(
                                 name: #key,
                                 schema: #ty_schema,
                                 required: #required,
-                                description: ::core::option::Option::None,
+                                description: #description,
                             }
                         },
                     ));
@@ -452,16 +469,22 @@ fn enum_with_data(
             },
         };
         ts.push(variant_ts_expr);
-        schemas.push(variant_schema);
+        docs_of_variants.push(doc_comment(&v.attrs, "  "));
+        schemas.push(match doc_text(&v.attrs) {
+            Some(text) => quote! { ::rors::__private::contract::schema::describe(#variant_schema, #text) },
+            None => variant_schema,
+        });
     }
     let prefix = format!("{docs}export type {} =", meta.header);
+    let count = docs_of_variants.len();
     let body = quote! {{
         let variants: ::std::vec::Vec<::std::string::String> = ::std::vec![#(#ts),*];
+        let docs: [&str; #count] = [#(#docs_of_variants),*];
         if variants.is_empty() {
             ::std::format!("{} never;", #prefix)
         } else {
             let lines: ::std::vec::Vec<::std::string::String> =
-                variants.iter().map(|v| ::std::format!("\n  | {v}")).collect();
+                variants.iter().zip(docs).map(|(v, doc)| ::std::format!("\n{doc}  | {v}")).collect();
             ::std::format!("{}{};", #prefix, lines.concat())
         }
     }};
@@ -825,6 +848,17 @@ fn doc_comment(attrs: &[Attribute], indent: &str) -> String {
     out
 }
 
+/// Os `///` de um campo dentro de um objeto inline, numa linha só (`/** texto */ `), ou nada.
+fn inline_doc(attrs: &[Attribute]) -> String {
+    match doc_text(attrs) {
+        Some(text) => {
+            let line: Vec<&str> = text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
+            format!("/** {} */ ", line.join(" ").replace("*/", "*\\/"))
+        }
+        None => String::new(),
+    }
+}
+
 /// O texto da documentação (`///`), para o `description` do JSON Schema.
 pub(crate) fn doc_text(attrs: &[Attribute]) -> Option<String> {
     let lines: Vec<String> = attrs
@@ -1014,6 +1048,17 @@ mod tests {
         assert!(error_of("#[serde(transparent)] struct A { a: u32 }").is_empty());
         assert!(error_of("#[serde(transparent)] struct A { a: u32, b: u32 }").contains("exatamente um campo"));
         assert!(error_of("struct r#Tipo { r#type: u32 }").is_empty(), "identificador bruto");
+    }
+
+    #[test]
+    fn inline_docs_join_the_lines_and_cannot_close_the_comment() {
+        let attrs: Vec<Attribute> = vec![
+            syn::parse_quote!(#[doc = " Primeira linha"]),
+            syn::parse_quote!(#[doc = ""]),
+            syn::parse_quote!(#[doc = " fecha */ cedo"]),
+        ];
+        assert_eq!(inline_doc(&attrs), "/** Primeira linha fecha *\\/ cedo */ ");
+        assert_eq!(inline_doc(&[]), "");
     }
 
     #[test]

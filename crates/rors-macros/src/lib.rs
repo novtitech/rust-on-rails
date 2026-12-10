@@ -630,7 +630,8 @@ pub fn derive_db_enum(input: TokenStream) -> TokenStream {
 /// (uma união com uma variante por linha, ADR 0270), são aceitos, assim como
 /// `#[serde(flatten)]` numa struct com campos nomeados (uma interseção, ADR 0271), e tipos
 /// genéricos sem limites na definição (`Listing<T>`, ADR 0272); limites, lifetimes e `const`
-/// ainda não (`RORS-CONTRACT-005`). Os `///` viram JSDoc.
+/// ainda não (`RORS-CONTRACT-005`). Os `///` do tipo, dos campos, das variantes e dos campos de
+/// variante viram JSDoc e `description` no JSON Schema (ADR 0294).
 ///
 /// ```ignore
 /// #[derive(Serialize, Contract)]

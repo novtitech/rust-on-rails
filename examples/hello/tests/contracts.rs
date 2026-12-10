@@ -133,6 +133,37 @@ pub struct CatalogProps {
     pub last_import: Outcome<u32, String>,
 }
 
+/// Prioridade de um chamado, com cada valor documentado (ADR 0294).
+#[derive(Debug, Serialize, Contract)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    /// Atender hoje.
+    Urgent,
+    Normal,
+}
+
+/// Como entregar um pedido, com as variantes e os campos documentados (ADR 0294).
+#[derive(Debug, Serialize, Contract)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum Delivery {
+    /// Retirada na loja.
+    Pickup,
+    /// Envio pelo correio.
+    ///
+    /// Pode levar dias.
+    Mail {
+        /// CEP de destino.
+        zip: String,
+        /// Código de rastreio, quando já houver.
+        /// Vem do correio.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tracking: Option<String>,
+    },
+    Courier {
+        name: String,
+    },
+}
+
 #[derive(Debug, Serialize, Contract)]
 #[serde(untagged)]
 pub enum Loose {
@@ -237,6 +268,30 @@ fn enums_with_data_have_a_one_of_json_schema() {
     let message = Message::schema();
     assert_eq!(message["oneOf"][2]["required"], json!(["t", "c"]));
     assert_eq!(Loose::schema()["anyOf"][2], json!({ "type": "null" }), "untagged: as formas podem coincidir");
+}
+
+#[tokio::test]
+async fn variant_docs_become_jsdoc_and_schema_descriptions() {
+    use rors::contract::Contract as _;
+    use serde_json::json;
+
+    let (contracts, _) = files();
+    for expected in [
+        "export type Priority =\n  /**\n   * Atender hoje.\n   */\n  | \"urgent\"\n  | \"normal\";",
+        "export type Delivery =\n  /**\n   * Retirada na loja.\n   */\n  | { via: \"pickup\" }\n  /**\n   * Envio pelo correio.\n   *\n   * Pode levar dias.\n   */\n  | { via: \"mail\"; /** CEP de destino. */ zip: string; /** Código de rastreio, quando já houver. Vem do correio. */ tracking?: string | null }\n  | { via: \"courier\"; name: string };",
+    ] {
+        assert!(contracts.contains(expected), "falta {expected}\nem\n{contracts}");
+    }
+    // Sem nenhuma variante documentada, a união continua numa linha.
+    assert!(contracts.contains("export type OrderStatus = \"awaiting_payment\" | \"shipped\" | \"cancelado\";"));
+
+    let delivery = Delivery::schema();
+    assert_eq!(delivery["oneOf"][0]["description"], "Retirada na loja.");
+    assert_eq!(delivery["oneOf"][1]["description"], "Envio pelo correio.\n\nPode levar dias.");
+    assert_eq!(delivery["oneOf"][1]["properties"]["zip"]["description"], "CEP de destino.");
+    assert_eq!(delivery["oneOf"][1]["properties"]["zip"]["type"], json!("string"));
+    assert!(delivery["oneOf"][2].get("description").is_none(), "variante sem `///`, sem description");
+    assert!(delivery["oneOf"][2]["properties"]["name"].get("description").is_none());
 }
 
 #[tokio::test]
