@@ -66,8 +66,8 @@ fn named_fields<'a>(input: &'a DeriveInput, derive: &str) -> syn::Result<Vec<Nam
 // Associações (ADR 0006)
 // -------------------------------------------------------------------------------------------
 
-/// Métodos que o `#[derive(Record)]` gera ou que estão reservados para ele (ADR 0004:
-/// `reload`, `exists`, `preload`), e os métodos de `With` (`record`, `loaded`, `into_parts`),
+/// Métodos que o `#[derive(Record)]` gera (o `reload` desde o ADR 0280) ou que estão
+/// reservados para ele (ADR 0004: `exists`, `preload`), e os métodos de `With` (`record`, `loaded`, `into_parts`),
 /// que esconderiam a navegação de mesmo nome num Record carregado: uma associação não pode
 /// ter esses nomes.
 const RESERVED_METHODS: &[&str] = &[
@@ -1304,6 +1304,22 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 C: ::rors::record::WritesNested<Record = Self>,
             {
                 *self = ::rors::__private::record::update_nested(::rors::record::Record::id(self), changeset, exec).await?;
+                ::core::result::Result::Ok(())
+            }
+
+            /// Relê a linha do banco (ADR 0280): `self` passa a ser o que está gravado agora, com
+            /// o que outra requisição, um job ou um `update_all` mudaram. Em caso de erro, `self`
+            /// não muda.
+            ///
+            /// # Errors
+            ///
+            /// `RORS-DB-012` (`404`) se a linha não existir mais (também se foi apagada por soft
+            /// delete); `RORS-DB-003` em falha do banco.
+            pub async fn reload<'e>(
+                &mut self,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<(), ::rors::record::DbError> {
+                *self = ::rors::__private::record::find(::rors::record::Record::id(self), exec).await?;
                 ::core::result::Result::Ok(())
             }
 

@@ -1299,6 +1299,41 @@ async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
 }
 
 #[tokio::test]
+async fn reload_rereads_the_row_and_keeps_self_when_it_is_gone() {
+    both("reload", |db| async move {
+        let people = people(&db).await;
+        let mut ana = people[0].clone();
+
+        // Outra escrita (aqui um `update_all`) muda a linha; o `reload` traz o que está gravado.
+        let changed = Author::query()
+            .filter(authors::id.eq(ana.id))
+            .update_all([authors::age.increment(1), authors::name.set("Ana Lima")], &db)
+            .await
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert_eq!(ana.name, "Ana Souza", "sem `reload`, o valor em memória é o antigo");
+        ana.reload(&db).await.unwrap();
+        assert_eq!((ana.name.as_str(), ana.age), ("Ana Lima", Some(35)));
+        assert_eq!(ana, Author::find(ana.id, &db).await.unwrap());
+
+        // Apagada por outra cópia: `RORS-DB-012`, e `self` não muda.
+        let mut bia = people[1].clone();
+        people[1].clone().delete(&db).await.unwrap();
+        let err = bia.reload(&db).await.unwrap_err();
+        assert!(err.to_string().contains("RORS-DB-012"), "{err}");
+        assert_eq!(bia, people[1]);
+
+        // Com soft delete, a linha marcada some do `reload` como do `find`.
+        let mut shelf = Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();
+        shelf.clone().delete(&db).await.unwrap();
+        let err = shelf.reload(&db).await.unwrap_err();
+        assert!(err.to_string().contains("RORS-DB-012"), "{err}");
+        assert_eq!(shelf.name, "Ficção");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_leaves_out_records_whose_target_was_soft_deleted() {
     both("join_soft", |db| async move {
         let kept = Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();

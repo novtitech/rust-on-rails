@@ -453,8 +453,8 @@ fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::Token
 }
 
 /// Liga um struct a uma tabela e gera `find`, `find_by`, `all`, `page`, `count`, `create`,
-/// `update`, `delete` e `query`, além do apelido `<Struct>Id` para a chave primária (ADRs 0004
-/// e 0005).
+/// `update`, `reload`, `delete` e `query`, além do apelido `<Struct>Id` para a chave primária
+/// (ADRs 0004, 0005 e 0280).
 ///
 /// Exige `#[record(table = "...")]` e o campo `id`. Com `#[record(timestamps)]`, os campos
 /// `created_at` e `updated_at` são preenchidos pelo framework.
@@ -480,8 +480,8 @@ fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::Token
 /// `exists()`. O alvo é o nome do Record ou um caminho `crate::...`, nunca `self::`/`super::`.
 ///
 /// Os métodos são inerentes ao struct, então seus nomes ficam reservados: não defina no
-/// mesmo struct `find`, `find_by`, `all`, `page`, `count`, `create`, `update`, `delete`,
-/// `query`, os nomes previstos para os próximos marcos (`reload`, `exists`, `preload`) nem os
+/// mesmo struct `find`, `find_by`, `all`, `page`, `count`, `create`, `update`, `reload`,
+/// `delete`, `query`, os nomes previstos para os próximos marcos (`exists`, `preload`) nem os
 /// nomes das associações, e não declare outro item chamado `<Struct>Id` ou com o nome do
 /// módulo de colunas no mesmo módulo. Uma associação não pode se chamar como um campo, como
 /// outra associação, como esses métodos ou como os de `With` (`record`, `loaded`,

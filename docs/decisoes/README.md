@@ -282,4 +282,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0277](0277-having-no-join.md) | `having` no join tipado | Proposta |
 | [0278](0278-ordem-por-agregacao.md) | Ordem por agregação nas projeções | Proposta |
 | [0279](0279-or-e-not-no-having.md) | `or` e `not` entre condições de `having` | Proposta |
+| [0280](0280-reload.md) | `reload` nos Records | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
