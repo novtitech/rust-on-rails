@@ -739,7 +739,9 @@ pub fn derive_db_enum(input: TokenStream) -> TokenStream {
 /// todos os campos ou nenhum, ADR 0296), e tipos genéricos sem limites na definição
 /// (`Listing<T>`, ADR 0272), também com lifetimes (ADR 0297); limites e `const` ainda não
 /// (`RORS-CONTRACT-005`). Os `///` do tipo, dos campos, das variantes e dos campos de
-/// variante viram JSDoc e `description` no JSON Schema (ADR 0294).
+/// variante viram JSDoc e `description` no JSON Schema (ADR 0294). Um campo que vai sair da
+/// API leva `#[contract(deprecated)]` ou `#[contract(deprecated = "nota")]`: `@deprecated` no
+/// JSDoc e `deprecated: true` no esquema (ADR 0336).
 ///
 /// ```ignore
 /// #[derive(Serialize, Contract)]
