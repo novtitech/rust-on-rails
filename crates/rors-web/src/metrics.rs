@@ -180,11 +180,14 @@ impl HttpMetrics {
             let _ = writeln!(out, "rors_db_n_plus_one_total{{{labels}}} {count}");
         }
         drop(counts);
-        let _ = writeln!(out, "# HELP rors_build_info Versão do framework, aplicação e ambiente.");
+        let _ = writeln!(out, "# HELP rors_build_info Versão do framework, aplicação, versão da aplicação e ambiente.");
         let _ = writeln!(out, "# TYPE rors_build_info gauge");
+        // `service_version` só com `App::builder().version(..)` (ADR 0246).
+        let service_version =
+            info.version.as_deref().map(|v| format!(",service_version=\"{}\"", escape(v))).unwrap_or_default();
         let _ = writeln!(
             out,
-            "rors_build_info{{version=\"{}\",app=\"{}\",env=\"{}\"}} 1",
+            "rors_build_info{{version=\"{}\",app=\"{}\",env=\"{}\"{service_version}}} 1",
             escape(env!("CARGO_PKG_VERSION")),
             escape(&info.app),
             escape(&info.env)
@@ -222,6 +225,8 @@ fn escape(value: &str) -> String {
 pub(crate) struct BuildInfo {
     pub(crate) app: String,
     pub(crate) env: String,
+    /// A versão do app, de `App::builder().version(..)`.
+    pub(crate) version: Option<String>,
 }
 
 /// Quem pode ler o endpoint.
@@ -495,7 +500,7 @@ mod tests {
         m.record("GET", Some("/products/{id}"), 200, 0.003);
         m.record("GET", Some("/products/{id}"), 200, 0.2);
         m.record("_OTHER", None, 404, 0.001);
-        let text = m.render(&BuildInfo { app: "loja".into(), env: "test".into() });
+        let text = m.render(&BuildInfo { app: "loja".into(), env: "test".into(), version: None });
         let labels = r#"http_request_method="GET",http_route="/products/{id}",http_response_status_code="200""#;
         assert!(
             text.contains(&format!("http_server_request_duration_seconds_bucket{{{labels},le=\"0.005\"}} 1")),

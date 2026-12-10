@@ -99,6 +99,7 @@ pub struct Settings {
 pub fn app() -> rors::AppBuilder {
     rors::App::builder()
         .root(rors::project_root!())
+        .version(env!("CARGO_PKG_VERSION"))
         .settings::<Settings>()
         .i18n(rors::locales!())
 }
@@ -138,6 +139,7 @@ pub struct Settings {
 pub fn app() -> rors::AppBuilder {
     rors::App::builder()
         .root(rors::project_root!())
+        .version(env!("CARGO_PKG_VERSION"))
         .settings::<Settings>()
         .database()
         .seeds(seeds::run)

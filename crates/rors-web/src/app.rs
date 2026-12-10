@@ -48,6 +48,9 @@ pub enum BootError {
     Tls(String),
     /// Um gancho de [`AppBuilder::on_boot`] falhou; a mensagem traz o código do erro.
     Hook(BootHookError),
+    /// A versão de [`AppBuilder::version`] é vazia, longa demais ou tem caracteres fora do
+    /// permitido (`RORS-CORE-003`).
+    Version(String),
 }
 
 impl fmt::Display for BootError {
@@ -71,6 +74,12 @@ impl fmt::Display for BootError {
             BootError::InvalidHeader(h) => write!(f, "[RORS-CFG-004] web.request_id_header inválido: `{h}`"),
             BootError::Security(e) | BootError::Frontend(e) | BootError::Tls(e) => write!(f, "{e}"),
             BootError::Hook(e) => write!(f, "{e}"),
+            BootError::Version(v) => write!(
+                f,
+                // Recortada: a versão aparece para o desenvolvedor corrigir, não inteira.
+                "[RORS-CORE-003] versão do app inválida: `{}`; use até {MAX_VERSION} caracteres entre letras, dígitos, `.`, `-`, `+` e `_` (ex.: `.version(env!(\"CARGO_PKG_VERSION\"))`)",
+                v.chars().take(MAX_VERSION + 16).collect::<String>()
+            ),
         }
     }
 }
@@ -128,6 +137,17 @@ pub struct AppBuilder {
     required: Vec<Requirement>,
     hooks: Vec<BootHook>,
     routes: Vec<RoutesHook>,
+    version: Option<String>,
+}
+
+/// Tamanho máximo da versão do app: vira rótulo do `/metrics`.
+const MAX_VERSION: usize = 64;
+
+/// A versão do app vira rótulo do `/metrics` (`service_version`): curta e sem caracteres que
+/// precisem de escape.
+fn valid_version(version: &str) -> bool {
+    (1..=MAX_VERSION).contains(&version.len())
+        && version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
 }
 
 impl fmt::Debug for AppBuilder {
@@ -135,6 +155,7 @@ impl fmt::Debug for AppBuilder {
         f.debug_struct("AppBuilder")
             .field("root", &self.root)
             .field("env", &self.env)
+            .field("version", &self.version)
             .field("services", &self.services)
             .finish_non_exhaustive()
     }
@@ -155,7 +176,22 @@ impl AppBuilder {
             required: Vec::new(),
             hooks: Vec::new(),
             routes: Vec::new(),
+            version: None,
         }
+    }
+
+    /// A versão do app, publicada no `/metrics` como o rótulo `service_version` de
+    /// `rors_build_info` (ADR 0246); os dashboards gerados anotam os deploys quando ela muda.
+    ///
+    /// ```ignore
+    /// rors::App::builder().root(rors::project_root!()).version(env!("CARGO_PKG_VERSION"))
+    /// ```
+    ///
+    /// Até 64 caracteres entre letras, dígitos, `.`, `-`, `+` e `_`; outra coisa impede o boot
+    /// (`RORS-CORE-003`).
+    pub fn version(mut self, version: impl Into<String>) -> Self {
+        self.version = Some(version.into());
+        self
     }
 
     /// Raiz do projeto (onde ficam `rors.toml` e `config/`). Se o diretório não existir
@@ -275,6 +311,9 @@ impl AppBuilder {
             loader = loader.set(k, v);
         }
         let config = loader.load()?;
+        if let Some(version) = self.version.as_deref().filter(|v| !valid_version(v)) {
+            return Err(BootError::Version(version.to_owned()));
+        }
         let tls = crate::tls::from_config(&config.framework().server.tls, config.root()).map_err(BootError::Tls)?;
         // Proteções validadas antes dos ganchos: falha sem abrir conexões.
         let mut security_cfg = config.framework().security.clone();
@@ -379,8 +418,11 @@ impl AppBuilder {
             let access =
                 crate::metrics::MetricsAccess::from_config(&metrics_cfg, &security_cfg.rate_limit.trusted_proxies)
                     .map_err(BootError::Security)?;
-            let info =
-                crate::metrics::BuildInfo { app: config.framework().app.name.clone(), env: config.env().to_owned() };
+            let info = crate::metrics::BuildInfo {
+                app: config.framework().app.name.clone(),
+                env: config.env().to_owned(),
+                version: self.version.clone(),
+            };
             crate::runtime_metrics::mark_start();
             Some((Arc::new(crate::metrics::HttpMetrics::default()), Arc::new(access), info))
         } else {

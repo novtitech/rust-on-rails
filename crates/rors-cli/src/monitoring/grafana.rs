@@ -190,7 +190,7 @@ fn dashboard(app: &str, file: &str, title: &str, panels: &[Panel]) -> Value {
             "current": {},
             "hide": 0
         }] },
-        "annotations": { "list": [restarts(app, &datasource)] },
+        "annotations": { "list": [restarts(app, &datasource), deploys(app, &datasource)] },
         "panels": panels
     })
 }
@@ -211,6 +211,25 @@ fn restarts(app: &str, datasource: &Value) -> Value {
         "step": "60s",
         "titleFormat": "Reinício",
         "textFormat": "{{instance}}"
+    })
+}
+
+/// Anotação dos deploys (ADR 0246): uma versão do app (`service_version`, de
+/// `App::builder().version(..)`) que não existia dois minutos antes. Sem a versão no app, não
+/// aparece nada.
+fn deploys(app: &str, datasource: &Value) -> Value {
+    let info = format!("rors_build_info{{job=\"{app}\"}}");
+    json!({
+        "name": "Deploys",
+        "datasource": datasource,
+        "enable": true,
+        "iconColor": "blue",
+        "expr": format!(
+            "group by (service_version) ({info}) unless group by (service_version) ({info} offset {RESTART_WINDOW}s)"
+        ),
+        "step": "60s",
+        "titleFormat": "Deploy",
+        "textFormat": "{{service_version}}"
     })
 }
 
@@ -513,6 +532,7 @@ mod tests {
         "db_client_connection_max",
         "db_client_connection_wait_time_seconds_bucket",
         "process_start_time_seconds",
+        "rors_build_info",
         "db_client_operation_duration_seconds_count",
         "db_client_operation_duration_seconds_bucket",
         "rors_db_n_plus_one_total",
@@ -583,7 +603,20 @@ mod tests {
         all.push(("slo".into(), serde_json::from_str(&slo_dashboard("minha-loja", &slo)).unwrap()));
         for (path, dashboard) in all {
             let list = dashboard["annotations"]["list"].as_array().unwrap();
-            assert_eq!(list.len(), 1, "{path}");
+            assert_eq!(list.len(), 2, "{path}");
+            let deploy = &list[1];
+            assert_eq!(deploy["name"], "Deploys", "{path}");
+            assert_eq!(deploy["datasource"]["uid"], "${datasource}", "{path}");
+            assert_eq!(
+                deploy["expr"],
+                "group by (service_version) (rors_build_info{job=\"minha-loja\"}) unless group by (service_version) (rors_build_info{job=\"minha-loja\"} offset 120s)",
+                "{path}"
+            );
+            assert_eq!(deploy["textFormat"], "{{service_version}}", "{path}");
+            for (name, labels) in selected(deploy["expr"].as_str().unwrap()) {
+                assert!(PUBLISHED.contains(&name.as_str()), "{path}: `{name}` não é publicada");
+                assert_eq!(labels, "job=\"minha-loja\"", "{path}");
+            }
             let restart = &list[0];
             assert_eq!(restart["name"], "Reinícios", "{path}");
             assert_eq!(restart["datasource"]["uid"], "${datasource}", "{path}");

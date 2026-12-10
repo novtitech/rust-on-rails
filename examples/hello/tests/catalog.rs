@@ -192,6 +192,22 @@ fn boot_fails_when_a_required_service_is_missing() {
 }
 
 #[test]
+fn boot_fails_on_an_invalid_app_version() {
+    for bad in ["", "1.0 beta", "1.0\"}", &"9".repeat(65)] {
+        let err = rors::App::builder().root(rors::project_root!()).env("test").version(bad).build().unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("RORS-CORE-003") && msg.contains("CARGO_PKG_VERSION"), "{bad:?}: {msg}");
+    }
+    let long = "9".repeat(500);
+    let msg =
+        rors::App::builder().root(rors::project_root!()).env("test").version(long).build().unwrap_err().to_string();
+    assert!(msg.len() < 400, "a versão aparece recortada: {msg}");
+    for good in ["0.4.0", "1.2.3-rc.1+build_7"] {
+        assert!(rors::App::builder().root(rors::project_root!()).env("test").version(good).build().is_ok(), "{good}");
+    }
+}
+
+#[test]
 fn boot_fails_on_invalid_settings() {
     let err = hello::app().env("test").set("settings.unknown", 1).build().unwrap_err();
     assert!(err.to_string().contains("RORS-CFG-003"), "{err}");

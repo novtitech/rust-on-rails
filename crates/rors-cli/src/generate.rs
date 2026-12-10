@@ -510,6 +510,10 @@ mod tests {
         );
         assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".i18n(rors::locales!())"));
         assert!(fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".seeds(seeds::run)"));
+        assert!(
+            fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains(".version(env!(\"CARGO_PKG_VERSION\"))"),
+            "a versão do app vai para o /metrics (ADR 0246)"
+        );
         assert!(fs::read_to_string(dir.join("db/seeds/mod.rs")).unwrap().contains("pub async fn run(ctx: rors::Ctx)"));
         assert!(fs::read_to_string(dir.join("config/locales/en/app.ftl")).unwrap().contains("home-running ="));
         assert!(fs::read_to_string(dir.join("build.rs")).unwrap().contains("rerun-if-changed=config/locales"));

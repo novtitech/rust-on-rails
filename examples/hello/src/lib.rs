@@ -46,6 +46,7 @@ fn default_page_size() -> usize {
 pub fn app() -> rors::AppBuilder {
     rors::App::builder()
         .root(rors::project_root!())
+        .version(env!("CARGO_PKG_VERSION"))
         .settings::<Settings>()
         .database()
         .seeds(seeds::run)

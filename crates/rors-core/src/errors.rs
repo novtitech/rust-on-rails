@@ -123,6 +123,8 @@ catalog! {
         "Registre com `App::builder().provide::<dyn Porta>(Arc::new(Adaptador))` e declare `.require::<dyn Porta>()`.";
     "RORS-CORE-002", "docs/03-arquitetura-interna.md", "Serviços exigidos com `.require` não foram registrados (o boot falha).",
         "Registre cada serviço listado com `.provide(...)` em `app()`.";
+    "RORS-CORE-003", "docs/10-observabilidade.md", "A versão de `App::builder().version(..)` é vazia, passa de 64 caracteres ou tem caracteres fora de letras, dígitos, `.`, `-`, `+` e `_`; a aplicação não sobe.",
+        "Passe a versão do crate: `.version(env!(\"CARGO_PKG_VERSION\"))`.";
     "RORS-DB-001", "docs/04-camada-de-dados.md", "`database.url` ausente ou inválida.",
         "Defina `RORS__DATABASE__URL` (ou `[database] url` no arquivo do ambiente).";
     "RORS-DB-002", "docs/04-camada-de-dados.md", "Dialeto não suportado ou feature do banco desligada.",
