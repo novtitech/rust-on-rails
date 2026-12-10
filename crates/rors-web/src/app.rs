@@ -696,7 +696,7 @@ impl App {
 
     async fn serve_with(self, jobs: Option<Arc<dyn rors_core::JobsAdmin>>) -> std::io::Result<()> {
         let fw = self.ctx.config().framework().clone();
-        init_tracing_with(&fw.log);
+        init_tracing_with(&fw.log, crate::log_redaction::Stamp::of_build(self.version.as_deref()));
         let listener = tokio::net::TcpListener::bind((fw.server.host.as_str(), fw.server.port)).await?;
         let addr = listener.local_addr()?;
         let scheme = if self.tls.is_some() { "https" } else { "http" };
@@ -776,7 +776,10 @@ fn shared_idempotency(
 /// Inicializa os logs (idempotente), com os padrões da seção `[log]` para o resto: os campos
 /// sensíveis trocados por `[FILTERED]` (ADR 0197) e o limite por callsite (ADR 0198).
 pub fn init_tracing(level: &str, format: LogFormat) {
-    init_tracing_with(&LogSection { level: level.to_owned(), format, ..LogSection::default() });
+    init_tracing_with(
+        &LogSection { level: level.to_owned(), format, ..LogSection::default() },
+        crate::log_redaction::Stamp::of_build(None),
+    );
 }
 
 /// O [`init_tracing`] com a seção `[log]` da configuração.
@@ -792,13 +795,16 @@ pub(crate) fn log_process_started(role: &str, env: &str, version: Option<&str>, 
     tracing::info!(role, env, service_version = version, commit, "processo iniciado");
 }
 
-pub(crate) fn init_tracing_with(log: &LogSection) {
+/// No formato `json`, toda linha leva a versão do app e o commit do build da `stamp` (ADR 0283).
+pub(crate) fn init_tracing_with(log: &LogSection, stamp: crate::log_redaction::Stamp) {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
 
     use crate::log_limit::{CallsiteLimit, LimitLayer};
     use crate::log_redaction::{RedactingFields, RedactingJson, Redaction};
+    // Uma linha só de formatador `json`: a redação e a `stamp` passam pela mesma leitura.
+    let json = |redaction| RedactingJson { inner: tracing_subscriber::fmt::format().json(), redaction, stamp };
     let filter = EnvFilter::try_new(&log.level).unwrap_or_else(|_| EnvFilter::new("info"));
     // Já fixada (outro boot no mesmo processo): a primeira vale, como o subscriber.
     let redaction = Redaction::new(&log.filter_fields).install().clone();
@@ -809,14 +815,9 @@ pub(crate) fn init_tracing_with(log: &LogSection) {
     let limit_layer = LimitLayer(Arc::clone(&limit));
     // Já inicializado (outro boot no mesmo processo): o primeiro vale.
     let installed = match (log.format, redaction.is_empty()) {
-        (LogFormat::Json, true) => builder.json().finish().with(capture).with(limit_layer).try_init(),
-        (LogFormat::Json, false) => builder
-            .json()
-            .event_format(RedactingJson { inner: tracing_subscriber::fmt::format().json(), redaction })
-            .finish()
-            .with(capture)
-            .with(limit_layer)
-            .try_init(),
+        (LogFormat::Json, _) => {
+            builder.json().event_format(json(redaction)).finish().with(capture).with(limit_layer).try_init()
+        }
         (LogFormat::Pretty, true) => builder.compact().finish().with(capture).with(limit_layer).try_init(),
         (LogFormat::Pretty, false) => {
             builder.fmt_fields(RedactingFields(redaction)).compact().finish().with(capture).with(limit_layer).try_init()

@@ -6,6 +6,9 @@
 //! passar pelo formatador de campos, então o [`RedactingJson`] filtra a linha pronta: os
 //! objetos `fields`, `span` e `spans`. A captura do painel ([`crate::log_capture`]) usa a mesma
 //! lista.
+//!
+//! No `json`, a mesma passada põe na raiz de cada linha a versão do app e o commit do build
+//! ([`Stamp`], ADR 0283), com os nomes do `rors_build_info`.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -135,11 +138,38 @@ impl VisitFmt for RedactingVisitor<'_> {
     }
 }
 
-/// O formato `json`, com os campos filtrados na linha pronta.
+/// A versão do app e o commit do build, postos na raiz de toda linha `json` (ADR 0283): os
+/// mesmos `service_version` e `commit` do evento de início e do `rors_build_info`. Um valor
+/// ausente fica de fora.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Stamp {
+    pub(crate) service_version: Option<String>,
+    pub(crate) commit: Option<&'static str>,
+}
+
+impl Stamp {
+    /// A versão de `App::builder().version(..)` e o commit do binário do `rors build`.
+    pub(crate) fn of_build(service_version: Option<&str>) -> Self {
+        Self { service_version: service_version.map(str::to_owned), commit: crate::metrics::build_commit() }
+    }
+
+    /// Põe os campos na raiz da linha; uma chave que o formatador já escreveu não é trocada.
+    fn apply(&self, object: &mut serde_json::Map<String, serde_json::Value>) {
+        let pairs = [("service_version", self.service_version.as_deref()), ("commit", self.commit)];
+        for (key, value) in pairs {
+            if let Some(value) = value {
+                object.entry(key).or_insert_with(|| serde_json::Value::String(value.to_owned()));
+            }
+        }
+    }
+}
+
+/// O formato `json`, com os campos filtrados e a [`Stamp`] na linha pronta.
 #[derive(Debug, Clone)]
 pub(crate) struct RedactingJson<F> {
     pub(crate) inner: F,
     pub(crate) redaction: Redaction,
+    pub(crate) stamp: Stamp,
 }
 
 impl<S, N, F> FormatEvent<S, N> for RedactingJson<F>
@@ -151,13 +181,13 @@ where
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
         let mut line = String::new();
         self.inner.format_event(ctx, Writer::new(&mut line), event)?;
-        writer.write_str(&redact_json_line(&line, &self.redaction))
+        writer.write_str(&redact_json_line(&line, &self.redaction, &self.stamp))
     }
 }
 
-/// A linha JSON com os campos filtrados. Uma linha que não é um objeto JSON (o formatador do
+/// A linha JSON com os campos filtrados e a [`Stamp`] na raiz. Uma linha que não é um objeto JSON (o formatador do
 /// `tracing-subscriber` nunca produz isso) não sai: sairia sem filtro.
-fn redact_json_line(line: &str, redaction: &Redaction) -> String {
+fn redact_json_line(line: &str, redaction: &Redaction, stamp: &Stamp) -> String {
     let Ok(serde_json::Value::Object(mut object)) = serde_json::from_str::<serde_json::Value>(line) else {
         return "{\"level\":\"ERROR\",\"fields\":{\"message\":\"linha de log descartada: o formato json não gerou um objeto\"}}\n".to_owned();
     };
@@ -174,6 +204,7 @@ fn redact_json_line(line: &str, redaction: &Redaction) -> String {
             }
         }
     }
+    stamp.apply(&mut object);
     let mut out = serde_json::Value::Object(object).to_string();
     out.push('\n');
     out
@@ -256,14 +287,54 @@ mod tests {
     }
 
     fn json(redaction: Redaction) -> String {
+        json_with(redaction, Stamp::default(), emit)
+    }
+
+    fn json_with(redaction: Redaction, stamp: Stamp, events: impl FnOnce()) -> String {
         let sink = Sink::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(sink.clone())
             .json()
-            .event_format(RedactingJson { inner: tracing_subscriber::fmt::format().json(), redaction })
+            .event_format(RedactingJson { inner: tracing_subscriber::fmt::format().json(), redaction, stamp })
             .finish();
-        tracing::subscriber::with_default(subscriber, emit);
+        tracing::subscriber::with_default(subscriber, events);
         sink.text()
+    }
+
+    fn lines(out: &str) -> Vec<serde_json::Value> {
+        out.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn every_json_line_carries_the_version_and_the_commit_at_the_root() {
+        let stamp = Stamp { service_version: Some("1.4.2".into()), commit: Some("81bcb940f4ea") };
+        let out = json_with(Redaction::new::<&str>(&[]), stamp, || {
+            tracing::info!("primeiro");
+            tracing::warn!(pedido = 9, "segundo");
+        });
+        let lines = lines(&out);
+        assert_eq!(lines.len(), 2, "{out}");
+        for line in &lines {
+            assert_eq!(line["service_version"], "1.4.2", "{out}");
+            assert_eq!(line["commit"], "81bcb940f4ea", "{out}");
+        }
+        assert_eq!(lines[1]["fields"]["pedido"], 9, "os campos do evento seguem em `fields`: {out}");
+    }
+
+    #[test]
+    fn a_missing_version_or_commit_is_left_out_and_an_event_field_is_kept() {
+        let stamp = Stamp { service_version: None, commit: Some("81bcb940f4ea") };
+        let out = json_with(Redaction::new(&DEFAULT_FILTER_FIELDS), stamp, || {
+            tracing::info!(commit = "do evento", password = "hunter2", "entrou");
+        });
+        let line = &lines(&out)[0];
+        assert!(line.get("service_version").is_none(), "{out}");
+        assert_eq!(line["commit"], "81bcb940f4ea");
+        assert_eq!(line["fields"]["commit"], "do evento");
+        assert_eq!(line["fields"]["password"], FILTERED, "a redação continua: {out}");
+        let none = json_with(Redaction::new::<&str>(&[]), Stamp::default(), || tracing::info!("x"));
+        let line = &lines(&none)[0];
+        assert!(line.get("service_version").is_none() && line.get("commit").is_none(), "{none}");
     }
 
     #[test]
@@ -310,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_a_json_object_is_dropped() {
-        let out = redact_json_line("password=hunter2\n", &Redaction::new(&["password"]));
+        let out = redact_json_line("password=hunter2\n", &Redaction::new(&["password"]), &Stamp::default());
         assert!(!out.contains("hunter2") && out.contains("descartada"), "{out}");
     }
 }
