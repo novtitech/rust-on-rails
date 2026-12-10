@@ -562,6 +562,12 @@ enum DeployCmd {
         /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10
         #[arg(long, value_name = "MIN-MAX", requires = "keda")]
         worker_replicas: Option<String>,
+        /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi; padrão 100m, 128Mi e 512Mi
+        #[arg(long, value_name = "RECURSOS")]
+        web_resources: Option<String>,
+        /// Recursos do contêiner de cada worker, no mesmo formato do --web-resources
+        #[arg(long, value_name = "RECURSOS")]
+        worker_resources: Option<String>,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1081,6 +1087,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             prometheus,
             web_replicas,
             worker_replicas,
+            web_resources,
+            worker_resources,
             dry_run,
             json,
         }) => {
@@ -1104,6 +1112,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 rollouts: prometheus.as_deref().filter(|_| rollouts),
                 web_replicas: web_replicas.as_deref(),
                 worker_replicas: worker_replicas.as_deref(),
+                web_resources: web_resources.as_deref(),
+                worker_resources: worker_resources.as_deref(),
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };

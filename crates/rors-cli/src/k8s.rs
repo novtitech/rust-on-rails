@@ -52,6 +52,10 @@ pub(crate) struct Options<'a> {
     /// Os limites de réplicas de cada worker no `--keda`, `<min>-<max>` (ADR 0301); sem eles,
     /// de 1 a 10.
     pub(crate) worker_replicas: Option<&'a str>,
+    /// Os recursos do contêiner do web, `cpu=…,memory=…,memory-limit=…` (ADR 0302).
+    pub(crate) web_resources: Option<&'a str>,
+    /// Os recursos do contêiner de cada worker, no mesmo formato (ADR 0302).
+    pub(crate) worker_resources: Option<&'a str>,
 }
 
 /// A escala do web por requisições por segundo (ADR 0236).
@@ -74,6 +78,38 @@ const WORKER_REPLICAS: (u32, u32) = (1, 10);
 
 /// Mais réplicas aceitas em `--web-replicas` e `--worker-replicas`.
 const MAX_REPLICAS: u32 = 1000;
+
+/// Mais CPU aceita em `--web-resources` e `--worker-resources`, em milicores (256 núcleos).
+const MAX_CPU_MILLI: u64 = 256_000;
+
+/// Mais memória aceita em `--web-resources` e `--worker-resources`, em MiB (1 TiB).
+const MAX_MEMORY_MIB: u64 = 1024 * 1024;
+
+/// Os recursos de um contêiner (ADR 0302): o pedido de CPU, o pedido e o limite de memória. Sem
+/// limite de CPU, de propósito: ele estrangula o processo mesmo com o nó ocioso.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Resources {
+    cpu: String,
+    memory: String,
+    memory_limit: String,
+}
+
+impl Default for Resources {
+    fn default() -> Self {
+        Self { cpu: "100m".into(), memory: "128Mi".into(), memory_limit: "512Mi".into() }
+    }
+}
+
+impl Resources {
+    /// O bloco `resources:` do contêiner, com a indentação dos Deployments.
+    fn yaml(&self) -> String {
+        format!(
+            "          resources:\n            requests:\n              cpu: {}\n              memory: {}\n            \
+             limits:\n              memory: {}\n",
+            self.cpu, self.memory, self.memory_limit
+        )
+    }
+}
 
 /// Os fatos do projeto que os manifestos usam.
 #[derive(Debug)]
@@ -106,6 +142,10 @@ struct Project {
     web_replicas: (u32, u32),
     /// O mínimo e o máximo de réplicas de cada worker no `--keda` (ADR 0301).
     worker_replicas: (u32, u32),
+    /// Os recursos do contêiner do web (ADR 0302).
+    web_resources: Resources,
+    /// Os recursos do contêiner de cada worker (ADR 0302).
+    worker_resources: Resources,
 }
 
 impl Project {
@@ -235,6 +275,10 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         bail!("--worker-replicas são os limites do KEDA no worker: use junto do --keda");
     }
     let worker_replicas = opts.worker_replicas.map(check_worker_replicas).transpose()?.unwrap_or(WORKER_REPLICAS);
+    let web_resources =
+        opts.web_resources.map(|v| check_resources("--web-resources", v)).transpose()?.unwrap_or_default();
+    let worker_resources =
+        opts.worker_resources.map(|v| check_resources("--worker-resources", v)).transpose()?.unwrap_or_default();
     let rollouts = match opts.rollouts {
         Some(prometheus) => {
             let limits = crate::monitoring::canary_limits(root).context(
@@ -262,6 +306,8 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         rollouts,
         web_replicas,
         worker_replicas,
+        web_resources,
+        worker_resources,
         app,
         bin,
         image_name,
@@ -468,15 +514,10 @@ fn web(p: &Project) -> String {
               path: /ready
               port: http
             periodSeconds: 5
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              memory: 512Mi
-"#,
+{resources}"#,
         port = p.port,
         health = p.health,
+        resources = p.web_resources.yaml(),
     );
     format!(
         "# O papel web (`{bin} serve`), gerado por `rors deploy k8s --eject kustomize` (ADR 0224).\n\
@@ -510,8 +551,7 @@ fn web(p: &Project) -> String {
 }
 
 fn worker(p: &Project, w: &Worker) -> String {
-    let resources = "          resources:\n            requests:\n              cpu: 100m\n              memory: 128Mi\n            \
-                     limits:\n              memory: 512Mi\n";
+    let resources = &p.worker_resources.yaml();
     let component = w.component();
     let (command, container) = match &w.queues {
         None => (format!("`{} worker`", p.bin), container(p, "worker", resources)),
@@ -655,6 +695,70 @@ fn check_worker_replicas(value: &str) -> Result<(u32, u32)> {
              agendador dos jobs com cron roda no worker: nunca zero) e o máximo até {MAX_REPLICAS}"
         )
     })
+}
+
+/// `cpu=…,memory=…,memory-limit=…` (ADR 0302), cada chave uma vez e opcional (a ausente fica com o
+/// padrão). A CPU em milicores (`250m`) ou núcleos inteiros (`2`); a memória em `Mi` ou `Gi`. O
+/// limite de memória nunca fica abaixo do pedido, que o Kubernetes recusaria no `apply`.
+fn check_resources(flag: &str, value: &str) -> Result<Resources> {
+    let usage = || {
+        format!(
+            "{flag} `{value}` inválido: use cpu=<n>m|<n>,memory=<n>Mi|<n>Gi,memory-limit=<n>Mi|<n>Gi, como \
+             cpu=250m,memory=256Mi,memory-limit=1Gi, cada chave uma vez (a ausente fica com o padrão \
+             100m, 128Mi e 512Mi), a CPU até 256 núcleos e a memória até 1024Gi"
+        )
+    };
+    let mut out = Resources::default();
+    let mut seen = [false; 3];
+    for pair in value.split(',') {
+        let (key, quantity) = pair.split_once('=').with_context(usage)?;
+        let (slot, field) = match key {
+            "cpu" => (0, &mut out.cpu),
+            "memory" => (1, &mut out.memory),
+            "memory-limit" => (2, &mut out.memory_limit),
+            _ => bail!(usage()),
+        };
+        let ok = if slot == 0 { cpu_milli(quantity).is_some() } else { memory_mib(quantity).is_some() };
+        let first = seen.get_mut(slot).is_some_and(|s| !std::mem::replace(s, true));
+        if !(ok && first) {
+            bail!(usage());
+        }
+        *field = quantity.to_owned();
+    }
+    let (request, limit) = (memory_mib(&out.memory), memory_mib(&out.memory_limit));
+    if request > limit {
+        bail!(
+            "{flag} `{value}`: o pedido de memória ({}) passa do limite ({}); suba também o memory-limit",
+            out.memory,
+            out.memory_limit
+        );
+    }
+    Ok(out)
+}
+
+/// Um número decimal sem sinal, de 1 a 6 dígitos e diferente de zero.
+fn quantity_number(digits: &str) -> Option<u64> {
+    let ok = !digits.is_empty() && digits.len() <= 6 && digits.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| digits.parse::<u64>().ok()).flatten().filter(|n| *n > 0)
+}
+
+/// CPU em milicores (`250m`) ou núcleos inteiros (`2`), até [`MAX_CPU_MILLI`].
+fn cpu_milli(value: &str) -> Option<u64> {
+    let milli = match value.strip_suffix('m') {
+        Some(n) => quantity_number(n)?,
+        None => quantity_number(value)?.checked_mul(1000)?,
+    };
+    (milli <= MAX_CPU_MILLI).then_some(milli)
+}
+
+/// Memória em `Mi` ou `Gi`, até [`MAX_MEMORY_MIB`].
+fn memory_mib(value: &str) -> Option<u64> {
+    let mib = if let Some(n) = value.strip_suffix("Mi") {
+        quantity_number(n)?
+    } else {
+        quantity_number(value.strip_suffix("Gi")?)?.checked_mul(1024)?
+    };
+    (mib <= MAX_MEMORY_MIB).then_some(mib)
 }
 
 /// O alvo entre 1 e [`MAX_RPS`] e o endereço do Prometheus: `http(s)://host[:porta][/caminho]`,
@@ -977,6 +1081,8 @@ mod tests {
         rollouts: None,
         web_replicas: None,
         worker_replicas: None,
+        web_resources: None,
+        worker_resources: None,
     };
 
     #[test]
@@ -1298,6 +1404,76 @@ mod tests {
 
     fn groups() -> Vec<String> {
         vec!["critico=critical".into(), "geral=default,mailers".into()]
+    }
+
+    #[test]
+    fn resources_set_the_requests_and_the_memory_limit_of_the_web_and_of_every_worker() {
+        let dir = postgres_project("rors::app()\n    .jobs()\n", "");
+        let groups = ["critico=critical".to_owned(), "geral=default".to_owned()];
+        let opts = Options {
+            web_resources: Some("cpu=2,memory=1Gi,memory-limit=2Gi"),
+            worker_resources: Some("memory-limit=768Mi,cpu=250m"),
+            workers: &groups,
+            ..NONE
+        };
+        let all = files(dir.path(), &opts);
+        let web = file(&all, "deployment-web.yaml");
+        assert!(
+            web.contains("resources:\n            requests:\n              cpu: 2\n              memory: 1Gi\n            limits:\n              memory: 2Gi\n"),
+            "{web}"
+        );
+        let workers: Vec<&str> =
+            all.iter().filter(|(name, _)| name.contains("deployment-worker")).map(|(_, body)| body.as_str()).collect();
+        assert_eq!(workers.len(), 2, "um Deployment por grupo");
+        for worker in workers {
+            // A chave ausente (memory) fica com o padrão.
+            assert!(
+                worker.contains("requests:\n              cpu: 250m\n              memory: 128Mi\n            limits:\n              memory: 768Mi\n"),
+                "{worker}"
+            );
+            assert!(!worker.contains("limits:\n              cpu"), "sem limite de CPU: {worker}");
+        }
+        // Sem as opções, o de antes.
+        let plain = files(dir.path(), &NONE);
+        for name in ["deployment-web.yaml", "deployment-worker.yaml"] {
+            assert!(
+                file(&plain, name).contains(
+                    "cpu: 100m\n              memory: 128Mi\n            limits:\n              memory: 512Mi\n"
+                ),
+                "{name}"
+            );
+        }
+        for bad in [
+            "",
+            "cpu",
+            "cpu=",
+            "gpu=1",
+            "cpu=0",
+            "cpu=0m",
+            "cpu=257",
+            "cpu=256001m",
+            "cpu=1.5",
+            "cpu=-1",
+            "cpu=100m,cpu=200m",
+            "memory=128",
+            "memory=1G",
+            "memory=1Ti",
+            "memory=1025Gi",
+            "memory=0Mi",
+            "memory=1Gi ",
+            " cpu=1",
+            "cpu=1,,memory=1Gi",
+        ] {
+            let err = kustomize(dir.path(), &Options { web_resources: Some(bad), ..NONE }).unwrap_err().to_string();
+            assert!(err.contains("--web-resources") && err.contains("cada chave uma vez"), "{bad:?}: {err}");
+        }
+        let err =
+            kustomize(dir.path(), &Options { worker_resources: Some("memory=1Gi"), ..NONE }).unwrap_err().to_string();
+        assert!(err.contains("--worker-resources") && err.contains("passa do limite (512Mi)"), "{err}");
+        assert!(
+            kustomize(dir.path(), &Options { web_resources: Some("memory=512Mi"), ..NONE }).is_ok(),
+            "pedido igual ao limite"
+        );
     }
 
     #[test]

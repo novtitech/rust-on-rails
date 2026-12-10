@@ -304,4 +304,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0299](0299-build-com-mudancas-nas-metricas.md) | Build com mudanças não commitadas nas métricas | Proposta |
 | [0300](0300-limites-de-replicas-do-web-no-k8s.md) | Limites de réplicas do web no Kubernetes | Proposta |
 | [0301](0301-limites-de-replicas-do-worker-no-keda.md) | Limites de réplicas do worker no KEDA | Proposta |
+| [0302](0302-recursos-dos-conteineres-no-k8s.md) | Recursos dos contêineres no Kubernetes | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
