@@ -15,7 +15,7 @@ O `rors deploy k8s --eject kustomize` grava a migração num `Job` em `deploy/k8
 2. **Sem opção nova.** A migração roda o mesmo binário, com a mesma configuração, e o boot do app é o que mais pesa nela. Quem aumenta a memória do web por causa do boot quer o mesmo na migração.
 3. **Sem limite de CPU,** como no web (ADR 0302).
 4. **Fora deste incremento:**
-   - uma opção própria para a migração (`--migrate-resources`), para uma migração com carga de dados maior que o web;
+   - uma opção própria para a migração (`--migrate-resources`), para uma migração com carga de dados maior que o web (chegou no [ADR 0311](0311-recursos-proprios-da-migracao.md));
    - o `activeDeadlineSeconds` do `Job`.
 
 ## Alternativas consideradas
