@@ -29,7 +29,7 @@ A docs/08 §8.4 prevê campos esparsos: `?fields=id,name,price` devolve só os c
 7. **Fora deste incremento:**
    - campos aninhados (`fields=parent.name`), que chegaram no [ADR 0199](0199-campos-esparsos-aninhados.md);
    - a projeção na consulta SQL (o `SELECT` ainda traz todas as colunas);
-   - o `Fields` no código gerado pelo `rors g api`.
+   - o `Fields` no código gerado pelo `rors g api` (chegou no [ADR 0309](0309-campos-esparsos-no-generate-api.md)).
 
 ## Alternativas consideradas
 
