@@ -33,7 +33,7 @@ Hoje o `kubectl apply` troca todas as réplicas do web pela versão nova. Uma ve
 5. **Fora deste incremento:**
    - divisão do tráfego pelo Ingress, pelo Gateway API ou por uma malha de serviço (sem ela, o peso é aproximado pelo número de réplicas);
    - análise só das réplicas novas. A fração de erros soma as duas versões, porque o `/metrics` não tem um rótulo de versão;
-   - os passos e as pausas configuráveis;
+   - os passos e as pausas configuráveis (chegaram no [ADR 0306](0306-passos-do-canary.md));
    - o blue/green do Argo Rollouts.
 
 ## Alternativas consideradas
