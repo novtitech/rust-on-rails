@@ -608,6 +608,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O `rors generate auth`, num projeto `fullstack` com o `src/shared/layouts.rs` do `rors new` intacto, acrescenta ao `SharedProps` o usuário logado (`user: Option<SignedInUser>`, só `id` e `email`, por `MaybeCurrent<User>`); um arquivo editado fica como está, com um aviso ([ADR 0264](docs/decisoes/0264-usuario-nas-props-compartilhadas.md)).
 - O `rors generate scaffold` (também com `--owner`) grava o flash no `create`, no `update` e no `delete` ("Registro criado.", "Registro atualizado.", "Registro apagado."), que o `AppLayout` do preset `fullstack` mostra na página seguinte ([ADR 0263](docs/decisoes/0263-flash-no-scaffold.md)).
 - A etapa `budgets` do `rors verify` mede também o `src/` das crates de `[workspace] members` ([ADR 0259](docs/decisoes/0259-orcamentos-no-workspace.md)).
 - `rors check security` (e a etapa `security` do `rors verify`) lista também os `skip_authz` das crates de `[workspace] members` ([ADR 0258](docs/decisoes/0258-check-security-no-workspace.md)).

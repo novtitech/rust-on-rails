@@ -227,6 +227,7 @@ rors g api Product --version v1 --auth token
 > - `.passwords()`, `.jobs()`, `.mailer()` e `.on_boot(features::accounts::require_app_url)` no `src/lib.rs` (sem `app.url`, o boot falha);
 > - `security.session.store = "database"` e limites por IP em `config/default.toml`: `10/min` no login, no cadastro, na troca de senha e na redefinição, e `5/min` no pedido de redefinição;
 > - Argon2id rápido em `config/test.toml`; `app.url` e `mailer.from` em `config/development.toml` e `config/test.toml`; o worker no `serve` em development (`jobs.worker_in_server`);
+> - no preset `fullstack`, o usuário logado nas props compartilhadas: um `src/shared/layouts.rs` ainda igual ao do `rors new` ganha `user: Option<SignedInUser>`, só com o `id` e o `email`, lido por `MaybeCurrent<User>`; um arquivo editado fica como está, com um aviso ([ADR 0264](decisoes/0264-usuario-nas-props-compartilhadas.md));
 > - `tests/accounts.rs`, que confere também que o `Debug` do `User` (`#[derive(RedactedDebug)]`, [ADR 0191](decisoes/0191-redacted-debug.md)) não mostra o hash;
 > - em projetos com o `@rors/react` (M4.11), as páginas `accounts/SignIn` (`GET /session/new`), `accounts/SignUp` (`GET /registration/new`), `accounts/ForgotPassword` (`GET /password/reset/new`), `accounts/ResetPassword` (`GET /password/reset/edit`) e `accounts/ChangePassword` (`GET /password/edit`, só com login; sem ele, `303` para `/session/new`), com formulários pelo `useForm`. Depois, rode `rors contracts`.
 >

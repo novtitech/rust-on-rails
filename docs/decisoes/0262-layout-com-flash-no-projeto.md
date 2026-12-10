@@ -37,7 +37,7 @@ Os ADRs 0260 e 0261 trouxeram as props compartilhadas e o flash, mas o projeto g
 - **Positivas:** o projeto novo já mostra o flash. `flash.notice(t!(..))?` numa action e o redirecionamento bastam. O layout persistente passa a ser usado e é o lugar óbvio para cabeçalho e navegação.
 - **Negativas:** três arquivos a mais no projeto novo. Toda página roda o extrator do flash, uma leitura da sessão já carregada.
 - **Fora deste incremento:**
-  - o `rors g auth` acrescentar o usuário atual ao `SharedProps`;
+  - o `rors g auth` acrescentar o usuário atual ao `SharedProps` (chegou no ADR 0264);
   - o `rors g scaffold` gravar flash depois de criar, editar e apagar (chegou no ADR 0263);
   - um projeto já existente ganhar os arquivos (o `rors new` não reescreve nada).
 
