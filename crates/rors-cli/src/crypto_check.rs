@@ -97,18 +97,94 @@ fn message(code: &str) -> &'static str {
 /// testes, benchmarks e exemplos também têm chaves e algoritmos que vazam ou viram cópia.
 const CODE_DIRS: &[&str] = &["src", "tests", "benches", "examples"];
 
-/// Os `.rs` do pacote: o `build.rs` (sem seguir link simbólico) e os de [`CODE_DIRS`].
+/// Os `.rs` do projeto: os do pacote da raiz e os de cada crate do workspace (ADR 0257).
 fn code_files(root: &Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
-    let build = root.join("build.rs");
+    package_files(root, &mut files);
+    for member in workspace_members(root) {
+        package_files(&member, &mut files);
+    }
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// Os `.rs` de um pacote: o `build.rs` e os de [`CODE_DIRS`], sem seguir links simbólicos.
+fn package_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
+    let build = dir.join("build.rs");
     if std::fs::symlink_metadata(&build).is_ok_and(|m| m.is_file()) {
         files.push(build);
     }
-    for dir in CODE_DIRS {
-        collect_rs(&root.join(dir), &mut files);
+    for code in CODE_DIRS {
+        let path = dir.join(code);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            collect_rs(&path, files);
+        }
     }
-    files.sort();
-    files
+}
+
+/// Máximo de crates do workspace lidas: um `members` maior fica cortado.
+const MAX_MEMBERS: usize = 256;
+
+/// As pastas das crates de `[workspace] members` do `Cargo.toml` da raiz, sem as de `exclude`
+/// (ADR 0257). Aceita caminhos relativos e o glob de um nível `pasta/*`; um caminho absoluto,
+/// com `..` ou com outro glob fica de fora, e nenhum link simbólico é seguido: a leitura não
+/// sai da raiz do projeto.
+fn workspace_members(root: &Path) -> Vec<std::path::PathBuf> {
+    let Some(text) = read_small(&root.join("Cargo.toml")) else { return Vec::new() };
+    let Ok(manifest) = text.parse::<toml::Table>() else { return Vec::new() };
+    let Some(workspace) = manifest.get("workspace").and_then(toml::Value::as_table) else { return Vec::new() };
+    let list = |key: &str| -> Vec<&str> {
+        workspace
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .map(|items| items.iter().filter_map(toml::Value::as_str).collect())
+            .unwrap_or_default()
+    };
+    let exclude: Vec<std::path::PathBuf> = list("exclude").into_iter().filter_map(|e| inside(root, e)).collect();
+    let mut members = Vec::new();
+    for pattern in list("members") {
+        match pattern.strip_suffix("/*") {
+            Some(parent) => {
+                let Some(parent) = inside(root, parent) else { continue };
+                let Ok(entries) = std::fs::read_dir(&parent) else { continue };
+                let mut found: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                found.sort();
+                members.extend(found.into_iter().filter(|p| is_package(p)));
+            }
+            None => members.extend(inside(root, pattern).filter(|p| is_package(p))),
+        }
+    }
+    members.retain(|m| m != root && !exclude.contains(m));
+    members.truncate(MAX_MEMBERS);
+    members
+}
+
+/// `rel` dentro de `root`: relativo, sem `..` nem glob, e sem link simbólico no caminho.
+fn inside(root: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    let rel = rel.trim_end_matches('/');
+    if rel.is_empty() || rel.contains(['*', '?', '[', '\\']) {
+        return None;
+    }
+    let mut path = root.to_path_buf();
+    for part in Path::new(rel).components() {
+        match part {
+            std::path::Component::Normal(name) => {
+                path.push(name);
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return None;
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+/// Uma pasta de verdade (não um link) com `Cargo.toml`.
+fn is_package(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) && dir.join("Cargo.toml").is_file()
 }
 
 pub(crate) fn check(root: &Path) -> Report {
@@ -425,5 +501,74 @@ mod tests {
         let dir = project(&[("fora/build.rs", "fn t() { md5::compute(b\"\"); }\n")]);
         std::os::unix::fs::symlink(dir.path().join("fora/build.rs"), dir.path().join("build.rs")).unwrap();
         assert!(check(dir.path()).findings.is_empty());
+    }
+
+    #[test]
+    fn the_crates_of_a_workspace_are_read_too() {
+        let md5 = "fn t() { md5::compute(b\"\"); }\n";
+        let manifest = "[package]\nname = \"x\"\n";
+        let dir = project(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\".\", \"crates/*\", \"tools/gen\", \"../fora\", \"/etc\", \"x/**\"]\n\
+                 exclude = [\"crates/velha\"]\n",
+            ),
+            ("crates/core/Cargo.toml", manifest),
+            ("crates/core/src/lib.rs", md5),
+            ("crates/core/build.rs", md5),
+            ("crates/web/Cargo.toml", manifest),
+            ("crates/web/tests/t.rs", md5),
+            ("crates/velha/Cargo.toml", manifest),
+            ("crates/velha/src/lib.rs", md5),
+            ("crates/sem-manifesto/src/lib.rs", md5),
+            ("tools/gen/Cargo.toml", manifest),
+            ("tools/gen/src/main.rs", md5),
+            ("x/y/Cargo.toml", manifest),
+            ("x/y/src/lib.rs", md5),
+        ]);
+        let report = check(dir.path());
+        let files: Vec<&str> = report.findings.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(
+            files,
+            ["crates/core/build.rs", "crates/core/src/lib.rs", "crates/web/tests/t.rs", "tools/gen/src/main.rs"],
+            "exclude, pasta sem Cargo.toml, caminho fora da raiz e outro glob ficam de fora"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_member_behind_a_symlink_is_not_followed() {
+        let md5 = "fn t() { md5::compute(b\"\"); }\n";
+        let dir = project(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\", \"ligada\"]\n"),
+            ("fora/Cargo.toml", "[package]\nname = \"x\"\n"),
+            ("fora/src/lib.rs", md5),
+        ]);
+        std::fs::create_dir_all(dir.path().join("crates")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("fora"), dir.path().join("crates/fora")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("fora"), dir.path().join("ligada")).unwrap();
+        assert!(check(dir.path()).findings.is_empty(), "{:?}", check(dir.path()).findings);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_middle_of_a_member_path_is_not_followed() {
+        let dir = project(&[
+            ("app/Cargo.toml", "[workspace]\nmembers = [\"ponte/core\"]\n"),
+            ("fora/core/Cargo.toml", "[package]\nname = \"x\"\n"),
+            ("fora/core/src/lib.rs", "fn t() { md5::compute(b\"\"); }\n"),
+        ]);
+        std::os::unix::fs::symlink(dir.path().join("fora"), dir.path().join("app/ponte")).unwrap();
+        assert!(check(&dir.path().join("app")).findings.is_empty());
+    }
+
+    #[test]
+    fn a_member_outside_the_project_root_is_not_read() {
+        let dir = project(&[
+            ("app/Cargo.toml", "[workspace]\nmembers = [\"../fora\", \"./../fora\"]\n"),
+            ("fora/Cargo.toml", "[package]\nname = \"x\"\n"),
+            ("fora/src/lib.rs", "fn t() { md5::compute(b\"\"); }\n"),
+        ]);
+        assert!(check(&dir.path().join("app")).findings.is_empty());
     }
 }
