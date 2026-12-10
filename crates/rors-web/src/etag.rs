@@ -1,5 +1,6 @@
 //! `ETag` automático e `304 Not Modified` com `If-None-Match` (ADR 0163); `If-Match` com `412`
-//! e `428` para a concorrência otimista (ADR 0166).
+//! e `428` para a concorrência otimista (ADR 0166); `Last-Modified` com `If-Modified-Since`
+//! (ADR 0329).
 //!
 //! Só em `GET` com resposta `200` e corpo de tamanho conhecido até [`MAX_BODY`]: o corpo já está
 //! em memória, e o hash não lê nada além dele. Respostas com `ETag` próprio ou
@@ -62,6 +63,66 @@ impl IntoResponseParts for ETag {
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
         res.headers_mut().insert(header::ETAG, self.0);
+        Ok(res)
+    }
+}
+
+/// A data da última alteração do recurso, no cabeçalho `Last-Modified` (RFC 9110 §8.8.2,
+/// ADR 0329).
+///
+/// Com ela na resposta `200` de um `GET`, o cliente que manda `If-Modified-Since` com a mesma
+/// data ou uma mais nova recebe `304 Not Modified` sem corpo. A data HTTP tem resolução de
+/// segundos: o que mudou duas vezes no mesmo segundo tem a mesma data, e o `ETag` automático
+/// continua distinguindo as duas versões.
+///
+/// ```ignore
+/// let category = Category::find(id, &db).await?;
+/// let modified = LastModified::from_unix_micros(category.updated_at.unix_micros())
+///     .ok_or_else(|| AppError::internal("`updated_at` fora das datas HTTP"))?;
+/// Ok((modified, Json(category)))
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LastModified(i64);
+
+impl LastModified {
+    /// A data de `secs` segundos desde 1970-01-01 UTC; `None` antes de 1970 ou depois de 9999.
+    pub fn from_unix_secs(secs: i64) -> Option<Self> {
+        (0..crate::http_date::MAX_SECS).contains(&secs).then_some(Self(secs))
+    }
+
+    /// A data de `micros` microssegundos desde 1970, a unidade do `Timestamp` do `rors-record`;
+    /// a fração de segundo é descartada.
+    pub fn from_unix_micros(micros: i64) -> Option<Self> {
+        Self::from_unix_secs(micros.div_euclid(1_000_000))
+    }
+
+    /// A data de um `SystemTime`, como o `modified()` dos metadados de um arquivo.
+    pub fn from_system_time(time: std::time::SystemTime) -> Option<Self> {
+        let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Self::from_unix_secs(i64::try_from(secs).ok()?)
+    }
+
+    /// Os segundos desde 1970-01-01 UTC.
+    pub fn unix_secs(self) -> i64 {
+        self.0
+    }
+}
+
+/// A data HTTP (`Sun, 06 Nov 1994 08:49:37 GMT`).
+impl std::fmt::Display for LastModified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::http_date::format(self.0))
+    }
+}
+
+/// `(LastModified::from_unix_secs(s)?, Json(x))`: a resposta leva o `Last-Modified`.
+impl IntoResponseParts for LastModified {
+    type Error = std::convert::Infallible;
+
+    fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
+        if let Ok(value) = HeaderValue::from_str(&self.to_string()) {
+            res.headers_mut().insert(header::LAST_MODIFIED, value);
+        }
         Ok(res)
     }
 }
@@ -150,42 +211,85 @@ pub(crate) const MAX_BODY: u64 = 1024 * 1024;
 /// requisição (ADR 0062).
 #[derive(Debug)]
 pub(crate) enum Conditional {
-    /// Não é `GET`, ou o `ETag` está desligado: a resposta passa intacta. No `HEAD` o corpo
-    /// chega vazio, e o hash dele não seria o do `GET`.
+    /// Não é `GET`, ou o `ETag` está desligado e não veio `If-Modified-Since`: a resposta passa
+    /// intacta. No `HEAD` o corpo chega vazio, e o hash dele não seria o do `GET`.
     Skip,
-    /// `GET`, com o `If-None-Match` que veio (se veio).
-    Get(Option<HeaderValue>),
+    /// `GET`, com o que a requisição trouxe.
+    Get {
+        /// `web.etag`: se a resposta recebe o `ETag` automático.
+        etag: bool,
+        if_none_match: Option<HeaderValue>,
+        /// O `If-Modified-Since` em segundos desde 1970, quando é uma data HTTP e não veio
+        /// `If-None-Match` (RFC 9110 §13.1.3: com os dois, vale só a etiqueta).
+        if_modified_since: Option<i64>,
+    },
 }
 
 impl Conditional {
-    pub(crate) fn of(req: &Request, enabled: bool) -> Self {
-        if !enabled || req.method() != Method::GET {
+    pub(crate) fn of(req: &Request, etag: bool) -> Self {
+        if req.method() != Method::GET {
             return Self::Skip;
         }
-        Self::Get(req.headers().get(header::IF_NONE_MATCH).cloned())
+        let headers = req.headers();
+        let if_none_match = headers.get(header::IF_NONE_MATCH).cloned();
+        let if_modified_since = match if_none_match {
+            Some(_) => None,
+            // Uma data inválida é ignorada (RFC 9110 §13.1.3), e a resposta segue completa.
+            None => {
+                headers.get(header::IF_MODIFIED_SINCE).and_then(|v| v.to_str().ok()).and_then(crate::http_date::parse)
+            }
+        };
+        if !etag && if_modified_since.is_none() {
+            return Self::Skip;
+        }
+        Self::Get { etag, if_none_match, if_modified_since }
     }
 
-    /// Põe o `ETag` na resposta, ou troca por `304` se o cliente já tem o mesmo corpo.
+    /// Põe o `ETag` na resposta, ou troca por `304` se o cliente já tem o mesmo corpo ou se o
+    /// `Last-Modified` da action não é mais novo que o `If-Modified-Since`.
     pub(crate) async fn apply(self, response: Response) -> Response {
         match self {
             Self::Skip => response,
-            Self::Get(if_none_match) => tag(response, if_none_match.as_ref()).await,
+            Self::Get { etag, if_none_match, if_modified_since } => {
+                // O `ETag` primeiro: o `304` leva o mesmo `ETag` que o `200` levaria (RFC 9110 §15.4.5).
+                let response = if etag { tag(response, if_none_match.as_ref()).await } else { response };
+                match if_modified_since {
+                    Some(since) if unmodified_since(&response, since) => not_modified(response),
+                    _ => response,
+                }
+            }
         }
     }
+}
+
+/// Se a resposta é um `200` revalidável (sem `no-store`) com `Last-Modified` que não passa de
+/// `since`. A sessão marca `no-store` quando grava um cookie novo: essa resposta segue inteira.
+fn unmodified_since(response: &Response, since: i64) -> bool {
+    response.status() == StatusCode::OK
+        && !no_store(response.headers())
+        && response
+            .headers()
+            .get(header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::http_date::parse)
+            .is_some_and(|modified| modified <= since)
+}
+
+/// A resposta vira `304` sem corpo; os demais cabeçalhos ficam.
+fn not_modified(response: Response) -> Response {
+    let (mut parts, _body) = response.into_parts();
+    parts.status = StatusCode::NOT_MODIFIED;
+    strip_content_headers(&mut parts.headers);
+    Response::from_parts(parts, Body::empty())
 }
 
 /// Se a resposta recebe `ETag`: `200`, sem `ETag` próprio, sem `no-store` e com corpo de
 /// tamanho conhecido até [`MAX_BODY`].
 fn taggable(response: &Response) -> bool {
     let headers = response.headers();
-    let no_store = headers
-        .get_all(header::CACHE_CONTROL)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.split(',').any(|d| d.trim().eq_ignore_ascii_case("no-store")));
     response.status() == StatusCode::OK
         && !headers.contains_key(header::ETAG)
-        && !no_store
+        && !no_store(headers)
         && response.body().size_hint().exact().is_some_and(|len| len <= MAX_BODY)
 }
 
@@ -208,6 +312,15 @@ async fn tag(response: Response, if_none_match: Option<&HeaderValue>) -> Respons
     }
     parts.headers.insert(header::ETAG, etag);
     Response::from_parts(parts, Body::from(bytes))
+}
+
+/// `Cache-Control: no-store`: a resposta não é guardada, então não é revalidada com `304`.
+fn no_store(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.split(',').any(|d| d.trim().eq_ignore_ascii_case("no-store")))
 }
 
 /// `ETag` forte: os primeiros 16 bytes do SHA-256 do corpo, em hexadecimal e entre aspas.
@@ -292,6 +405,101 @@ mod tests {
         assert!(!matches(&value("\"abcd\""), &ours));
         assert!(!matches(&value("abc"), &ours), "sem aspas não é a mesma etiqueta");
         assert!(!matches(&value(""), &ours));
+    }
+
+    /// O exemplo da RFC 9110 §5.6.7.
+    const MODIFIED: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
+
+    async fn conditional(
+        etag: bool,
+        method: Method,
+        request: &[(header::HeaderName, &str)],
+        status: StatusCode,
+    ) -> Response {
+        let mut req = Request::builder().method(method).uri("/x");
+        for (name, value) in request {
+            req = req.header(name, *value);
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let mut response = Response::new(Body::from("corpo"));
+        *response.status_mut() = status;
+        response.headers_mut().insert(header::LAST_MODIFIED, value(MODIFIED));
+        response.headers_mut().insert(header::CONTENT_TYPE, value("text/plain"));
+        Conditional::of(&req, etag).apply(response).await
+    }
+
+    async fn body_of(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), 1024).await.unwrap().to_vec()
+    }
+
+    #[tokio::test]
+    async fn if_modified_since_answers_304_when_the_resource_did_not_change_after_it() {
+        let ims = |date: &'static str| [(header::IF_MODIFIED_SINCE, date)];
+        for (etag, date) in [(true, MODIFIED), (true, "Mon, 07 Nov 1994 00:00:00 GMT"), (false, MODIFIED)] {
+            let res = conditional(etag, Method::GET, &ims(date), StatusCode::OK).await;
+            assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{date} (etag = {etag})");
+            assert_eq!(res.headers()[header::LAST_MODIFIED], MODIFIED);
+            assert!(!res.headers().contains_key(header::CONTENT_TYPE));
+            assert_eq!(res.headers().contains_key(header::ETAG), etag, "o 304 leva o ETag que o 200 levaria");
+            assert!(body_of(res).await.is_empty());
+        }
+        let newer = conditional(true, Method::GET, &ims("Sun, 06 Nov 1994 08:49:36 GMT"), StatusCode::OK).await;
+        assert_eq!(newer.status(), StatusCode::OK, "mudou depois da data do cliente");
+        assert_eq!(body_of(newer).await, b"corpo");
+    }
+
+    #[tokio::test]
+    async fn if_modified_since_is_ignored_with_if_none_match_an_invalid_date_or_another_answer() {
+        let later = "Mon, 07 Nov 1994 00:00:00 GMT";
+        let with_tag = conditional(
+            true,
+            Method::GET,
+            &[(header::IF_NONE_MATCH, "\"outra\""), (header::IF_MODIFIED_SINCE, later)],
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(with_tag.status(), StatusCode::OK, "RFC 9110 §13.1.3: vale só a etiqueta");
+        for (method, date, status) in [
+            (Method::GET, "ontem", StatusCode::OK),
+            (Method::POST, later, StatusCode::OK),
+            (Method::GET, later, StatusCode::CREATED),
+        ] {
+            let res = conditional(true, method.clone(), &[(header::IF_MODIFIED_SINCE, date)], status).await;
+            assert_eq!(res.status(), status, "{method} {date}");
+            assert_eq!(body_of(res).await, b"corpo");
+        }
+    }
+
+    /// Achado da auditoria do ADR 0329: a sessão marca `no-store` quando grava um cookie novo,
+    /// e essa resposta não vira `304` pela data, como já não virava pelo `ETag`.
+    #[tokio::test]
+    async fn a_no_store_response_is_not_revalidated_by_date() {
+        let mut response = Response::new(Body::from("corpo"));
+        response.headers_mut().insert(header::LAST_MODIFIED, value(MODIFIED));
+        response.headers_mut().insert(header::CACHE_CONTROL, value("private, no-store"));
+        response.headers_mut().insert(header::SET_COOKIE, value("sessao=nova"));
+        for etag in [true, false] {
+            let req = Request::get("/x").header(header::IF_MODIFIED_SINCE, MODIFIED).body(Body::empty()).unwrap();
+            let mut copy = Response::new(Body::from("corpo"));
+            *copy.headers_mut() = response.headers().clone();
+            let res = Conditional::of(&req, etag).apply(copy).await;
+            assert_eq!(res.status(), StatusCode::OK, "etag = {etag}");
+            assert_eq!(body_of(res).await, b"corpo");
+        }
+    }
+
+    #[test]
+    fn last_modified_takes_the_dates_an_http_date_can_carry() {
+        let at = LastModified::from_unix_secs(784_111_777).unwrap();
+        assert_eq!(at.to_string(), MODIFIED);
+        assert_eq!(LastModified::from_unix_micros(784_111_777_999_999), Some(at), "a fração é descartada");
+        assert_eq!(LastModified::from_unix_secs(-1), None);
+        assert_eq!(LastModified::from_unix_micros(-1), None, "antes de 1970");
+        assert_eq!(LastModified::from_unix_secs(253_402_300_800), None, "depois de 9999");
+        let file = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
+        assert_eq!(LastModified::from_system_time(file), Some(at));
+        let response = (at, ()).into_response();
+        assert_eq!(response.headers()[header::LAST_MODIFIED], MODIFIED);
     }
 
     #[test]

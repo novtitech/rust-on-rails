@@ -95,7 +95,7 @@ fn response(output: &ReturnType) -> (&'static str, Option<&Type>) {
             let Some((body, parts)) = elems.split_last() else { return ("200", None) };
             // Só partes da resposta antes do corpo (`(PageLinks, Json<T>)`): o status é o do
             // corpo (ADR 0187). Um `StatusCode` na tupla deixa a action escolher: `2XX`.
-            if parts.iter().all(|t| matches!(last(t), Some(("PageLinks" | "ETag" | "Cookie", _)))) {
+            if parts.iter().all(|t| matches!(last(t), Some(("PageLinks" | "ETag" | "LastModified" | "Cookie", _)))) {
                 return single(body);
             }
             let json = match last(body) {
@@ -143,6 +143,7 @@ fn last(ty: &Type) -> Option<(&str, Option<&Type>)> {
         "Accepted",
         "PageLinks",
         "ETag",
+        "LastModified",
         "Cookie",
         "NoContent",
         "Body",
@@ -286,6 +287,8 @@ mod tests {
         assert!(paged.contains("status : \"200\"") && paged.contains("Probe :: < CursorPage < Item > >"), "{paged}");
         let tagged = shape_of("async fn f() -> Result<(ETag, Cookie, Created<Item>)> {}");
         assert!(tagged.contains("status : \"201\"") && tagged.contains("links : false"), "{tagged}");
+        let dated = shape_of("async fn f() -> Result<(LastModified, Json<Item>)> {}");
+        assert!(dated.contains("status : \"200\"") && dated.contains("Probe :: < Item >"), "ADR 0329: {dated}");
         let plain = shape_of("async fn f(links: PageLinks) -> Result<Json<Vec<Item>>> {}");
         assert!(plain.contains("links : false"), "só o extrator não põe o cabeçalho: {plain}");
     }

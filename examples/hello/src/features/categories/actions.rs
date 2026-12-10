@@ -211,10 +211,15 @@ pub async fn list_children(
     Ok(Json(page))
 }
 
+/// Uma categoria. O `Last-Modified` vem do `updated_at`: quem manda `If-Modified-Since` com essa data recebe
+/// `304` sem corpo (ADR 0329).
 #[action(GET "/categories/{id}", name = "categories.show")]
-pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<Json<Category>> {
+pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<(LastModified, Json<Category>)> {
     // Da réplica, quando há uma: logo depois de criar, o mesmo cliente lê do primário (ADR 0207).
-    Ok(Json(Category::find(id, ctx.db().reader()).await?))
+    let category = Category::find(id, ctx.db().reader()).await?;
+    let modified = LastModified::from_unix_micros(category.updated_at.unix_micros())
+        .ok_or_else(|| AppError::internal("`updated_at` fora das datas HTTP"))?;
+    Ok((modified, Json(category)))
 }
 
 /// Categorias criadas, no `/metrics` (métrica da aplicação, ADR 0212).

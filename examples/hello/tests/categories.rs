@@ -417,3 +417,34 @@ async fn the_feed_applies_the_filters_declared_in_the_query() {
         .json();
     assert_eq!(feed_names(&page), Vec::<String>::new());
 }
+
+/// ADR 0329: o `categories.show` põe o `Last-Modified` do `updated_at`, e quem manda
+/// `If-Modified-Since` com essa data recebe `304` sem corpo, com ou sem o `ETag` automático.
+#[tokio::test]
+async fn a_category_not_modified_since_the_client_copy_answers_304() {
+    use rors::axum::body::Body;
+    use rors::axum::http::Request;
+
+    for etag in [true, false] {
+        let app = TestApp::new(hello::app().set("web.etag", etag));
+        let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("porta de administração");
+        admin.migrate().await.expect("migrations do exemplo aplicam");
+        let created: Value =
+            app.post_json("/categories", &json!({ "name": "Meias" })).await.assert_status(StatusCode::CREATED).json();
+        let uri = format!("/categories/{}", created["id"]);
+        let first = app.get(&uri).await.assert_status(StatusCode::OK);
+        let modified = first.header("last-modified").expect("Last-Modified na resposta").to_owned();
+        assert!(modified.ends_with(" GMT"), "data HTTP: {modified}");
+
+        let since =
+            |date: &str| Request::get(&uri).header("if-modified-since", date).body(Body::empty()).expect("requisição");
+        let cached = app.request(since(&modified)).await.assert_status(StatusCode::NOT_MODIFIED);
+        assert!(cached.text().is_empty(), "304 sem corpo");
+        assert_eq!(cached.header("last-modified"), Some(modified.as_str()));
+        assert_eq!(cached.header("etag"), first.header("etag"), "o ETag do 200, quando ligado (etag = {etag})");
+
+        let stale = app.request(since("Thu, 01 Jan 1970 00:00:00 GMT")).await.assert_status(StatusCode::OK);
+        assert_eq!(stale.text(), first.text(), "mudou depois da cópia do cliente");
+        app.request(since("ontem")).await.assert_status(StatusCode::OK);
+    }
+}
