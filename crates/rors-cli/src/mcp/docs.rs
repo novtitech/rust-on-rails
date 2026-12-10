@@ -380,6 +380,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0334-depreciacao-por-action",
     "decisoes/0335-deprecated-no-api-client",
     "decisoes/0336-campos-depreciados-nos-contratos",
+    "decisoes/0337-parametros-depreciados-no-openapi",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

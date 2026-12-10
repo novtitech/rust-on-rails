@@ -279,11 +279,8 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
                 // Na entrada, o serde aceita a falta de um campo `Option`: só é obrigatório o
                 // que está em `required` e não aceita `null`.
                 let needed = required.contains(name.as_str()) && !schema::accepts_null(schema);
-                let mut param = json!({ "name": name, "in": "query", "required": needed, "schema": schema });
-                if let (Some(text), Some(object)) = (schema.get("description"), param.as_object_mut()) {
-                    object.insert("description".to_owned(), text.clone());
-                }
-                params.push(param);
+                let param = json!({ "name": name, "in": "query", "required": needed, "schema": schema });
+                params.push(with_field_metadata(param, schema));
             }
         }
     }
@@ -291,12 +288,8 @@ fn operation(op: &Operation<'_>, names: &[String], all: &Map<String, Value>) -> 
         let filter = resolve(&filter, all);
         if let Some(props) = filter.get("properties").and_then(Value::as_object) {
             for (name, schema) in props {
-                let mut param =
-                    json!({ "name": filter_param(name), "in": "query", "required": false, "schema": schema });
-                if let (Some(text), Some(object)) = (schema.get("description"), param.as_object_mut()) {
-                    object.insert("description".to_owned(), text.clone());
-                }
-                params.push(param);
+                let param = json!({ "name": filter_param(name), "in": "query", "required": false, "schema": schema });
+                params.push(with_field_metadata(param, schema));
             }
         }
     }
@@ -456,6 +449,21 @@ fn problem() -> Value {
     })
 }
 
+/// O parâmetro com a `description` do campo e, se o campo é `deprecated` (ADR 0336), o
+/// `deprecated: true` do próprio parâmetro, que é onde as ferramentas do OpenAPI o leem
+/// (ADR 0337).
+fn with_field_metadata(mut param: Value, schema: &Value) -> Value {
+    if let Some(object) = param.as_object_mut() {
+        if let Some(text) = schema.get("description") {
+            object.insert("description".to_owned(), text.clone());
+        }
+        if schema.get("deprecated") == Some(&Value::Bool(true)) {
+            object.insert("deprecated".to_owned(), Value::Bool(true));
+        }
+    }
+    param
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,6 +524,35 @@ mod tests {
         assert_eq!(params[0]["name"], "filter[category]");
         assert_eq!(params[1]["name"], "filter[price][gte]");
         assert_eq!((&params[1]["required"], &params[1]["description"]), (&json!(false), &json!("Preço mínimo")));
+    }
+
+    /// ADR 0337: um campo `deprecated` da query ou do filtro vira um parâmetro `deprecated`;
+    /// os outros, não.
+    #[test]
+    fn deprecated_query_and_filter_fields_become_deprecated_parameters() {
+        let shape = Shape {
+            query: Some(|| {
+                Some(json!({ "type": "object", "properties": {
+                    "page": { "type": ["integer", "null"], "deprecated": true, "description": "Use `cursor`." },
+                    "cursor": { "type": ["string", "null"] }
+                } }))
+            }),
+            filter: Some(|| {
+                Some(json!({ "type": "object", "properties": {
+                    "name_contains": { "type": ["string", "null"], "deprecated": true },
+                    "category": { "type": ["string", "null"] }
+                } }))
+            }),
+            ..Shape::EMPTY
+        };
+        let doc = doc(&[Operation { name: "p.index", method: "GET", path: "/p", shape: &shape, deprecated: false }]);
+        let params = doc["paths"]["/p"]["get"]["parameters"].as_array().unwrap();
+        let by_name = |n: &str| params.iter().find(|p| p["name"] == n).unwrap();
+        assert_eq!(by_name("page")["deprecated"], json!(true), "{params:?}");
+        assert_eq!(by_name("page")["description"], "Use `cursor`.");
+        assert_eq!(by_name("filter[name][contains]")["deprecated"], json!(true), "{params:?}");
+        assert!(by_name("cursor").get("deprecated").is_none(), "{params:?}");
+        assert!(by_name("filter[category]").get("deprecated").is_none(), "{params:?}");
     }
 
     #[test]
