@@ -65,6 +65,8 @@ pub(crate) struct Options<'a> {
     pub(crate) migrate_resources: Option<&'a str>,
     /// Os passos do canary do `--rollouts`, `<peso>:<pausa>,…` (ADR 0306); sem eles, `20:5m,50:5m`.
     pub(crate) canary_steps: Option<&'a str>,
+    /// O prazo do `Job` da migração, `<n>s`, `<n>m` ou `<n>h` (ADR 0338); sem ele, `10m`.
+    pub(crate) migrate_timeout: Option<&'a str>,
 }
 
 /// A escala do web por requisições por segundo (ADR 0236).
@@ -184,6 +186,9 @@ struct Project {
     group_resources: std::collections::BTreeMap<String, Resources>,
     /// Os recursos do contêiner do `Job` da migração (ADR 0311).
     migrate_resources: Resources,
+    /// O prazo do `Job` da migração (ADR 0338): como foi escrito, para o `kubectl wait`, e em
+    /// segundos, para o `activeDeadlineSeconds`.
+    migrate_timeout: (String, u32),
     /// Os passos do canary (ADR 0306): o peso da versão nova e a pausa depois dele.
     /// Sem pausa (`None`), o passo espera a promoção manual (ADR 0312).
     canary_steps: Vec<(u32, Option<String>)>,
@@ -328,6 +333,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         Some(value) => check_resources("--migrate-resources", value)?,
         None => web_resources.clone(),
     };
+    let migrate_timeout = check_migrate_timeout(opts.migrate_timeout.unwrap_or(MIGRATE_TIMEOUT))?;
     if opts.canary_steps.is_some() && opts.rollouts.is_none() {
         bail!("--canary-steps são os passos do canary do Argo Rollouts: use junto do --rollouts");
     }
@@ -364,6 +370,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         worker_resources,
         group_resources,
         migrate_resources,
+        migrate_timeout,
         canary_steps,
         app,
         bin,
@@ -664,16 +671,31 @@ fn migrate_job(p: &Project) -> String {
          # depois de criado: apague o anterior, aplique e espere antes do `kubectl apply -k deploy/k8s`:\n\
          #   kubectl delete job {app}-migrate --ignore-not-found\n\
          #   kubectl apply -k deploy/k8s/migrate\n\
-         #   kubectl wait --for=condition=complete job/{app}-migrate --timeout=10m\n\
+         #   kubectl wait --for=condition=complete job/{app}-migrate --timeout={timeout}\n\
+         # Passado o prazo (--migrate-timeout, ADR 0338), o Kubernetes encerra o pod e marca o Job\n\
+         # como falho: uma migração travada num lock não segura o deploy para sempre.\n\
          apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: {app}-migrate\n  labels:\n{labels4}spec:\n  backoffLimit: 0\n  \
-         ttlSecondsAfterFinished: 86400\n  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
+         activeDeadlineSeconds: {deadline}\n  ttlSecondsAfterFinished: 86400\n  template:\n    metadata:\n      labels:\n{labels8}    spec:\n      \
          restartPolicy: Never\n{security}{container}",
         bin = p.bin,
         app = p.app,
         labels4 = labels(p, "migrate", 4),
         labels8 = labels(p, "migrate", 8),
         security = pod_security(),
+        timeout = p.migrate_timeout.0,
+        deadline = p.migrate_timeout.1,
     )
+}
+
+/// O prazo padrão da migração: o mesmo do `kubectl wait` que o `Job` sempre sugeriu.
+const MIGRATE_TIMEOUT: &str = "10m";
+
+/// `--migrate-timeout` (ADR 0338): `<n>s`, `<n>m` ou `<n>h`, de 1 minuto a 24 horas.
+fn check_migrate_timeout(value: &str) -> Result<(String, u32)> {
+    match pause_seconds(value).filter(|s| (60..=86_400).contains(s)) {
+        Some(seconds) => Ok((value.to_owned(), seconds)),
+        None => bail!("--migrate-timeout `{value}` inválido: use de 1m a 24h, em s, m ou h, como 30m ou 2h"),
+    }
 }
 
 fn service(p: &Project) -> String {
@@ -1290,6 +1312,7 @@ mod tests {
         worker_resources: &[],
         migrate_resources: None,
         canary_steps: None,
+        migrate_timeout: None,
     };
 
     #[test]
@@ -1362,6 +1385,29 @@ mod tests {
         let job = file(&files(dir.path(), &opts), "migrate/job.yaml").to_owned();
         assert!(job.contains(&block("500m", "1Gi", "2Gi")), "o --web-resources: {job}");
         assert_eq!(job.matches("resources:").count(), 1, "{job}");
+    }
+
+    /// ADR 0338: o `Job` da migração tem prazo (padrão de 10 minutos, o mesmo do `kubectl wait`
+    /// sugerido), trocado pelo `--migrate-timeout`, de 1m a 24h.
+    #[test]
+    fn the_migration_job_has_a_deadline_that_migrate_timeout_changes() {
+        let dir = project_dir("rors::app()\n");
+        let job = file(&files(dir.path(), &NONE), "migrate/job.yaml").to_owned();
+        assert!(job.contains("  backoffLimit: 0\n  activeDeadlineSeconds: 600\n"), "{job}");
+        assert!(job.contains("--timeout=10m\n"), "{job}");
+        let opts = Options { migrate_timeout: Some("2h"), ..NONE };
+        let job = file(&files(dir.path(), &opts), "migrate/job.yaml").to_owned();
+        assert!(job.contains("  activeDeadlineSeconds: 7200\n") && job.contains("--timeout=2h\n"), "{job}");
+        for bad in ["59s", "25h", "0m", "10", "m", "10d", "-5m", "1e3s", ""] {
+            let err = kustomize(dir.path(), &Options { migrate_timeout: Some(bad), ..NONE })
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(err.contains("--migrate-timeout"), "{bad:?}: {err}");
+        }
+        for ok in ["60s", "1m", "24h"] {
+            assert!(kustomize(dir.path(), &Options { migrate_timeout: Some(ok), ..NONE }).is_ok(), "{ok}");
+        }
     }
 
     #[test]
