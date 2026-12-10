@@ -48,4 +48,4 @@ O [ADR 0164](0164-deprecation-e-sunset.md) deprecia um prefixo inteiro por `[[we
   - os atributos são novos e opcionais;
   - `ActionDef` ganha o campo `deprecated` em `rors::__private`, preenchido pela macro.
 - **Fora deste incremento:**
-  - o aviso de compilação para quem chama a action pelo cliente tipado (`api-client.ts`) com `@deprecated` no JSDoc.
+  - o aviso de compilação para quem chama a action pelo cliente tipado (`api-client.ts`) com `@deprecated` no JSDoc (chegou no [ADR 0335](0335-deprecated-no-api-client.md)).

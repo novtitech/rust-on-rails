@@ -10,6 +10,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `api-client.ts`: a função de uma rota depreciada (no `#[action]` ou por `[[web.deprecations]]`) leva `/** @deprecated Depreciada desde …; sai em …. Veja … */`, e o editor risca a chamada ([ADR 0335](docs/decisoes/0335-deprecated-no-api-client.md)).
 - `#[action(.., deprecated = "AAAA-MM-DD", sunset = "AAAA-MM-DD", deprecation_link = "https://…")]`: a rota da action responde com `Deprecation`, `Sunset` e `Link: rel="deprecation"`, inclusive nos erros, e sai depreciada no OpenAPI, no `rors routes` e no painel; as datas e o link são conferidos na compilação, e a action vence a regra de prefixo de `[[web.deprecations]]` ([ADR 0334](docs/decisoes/0334-depreciacao-por-action.md)).
 - `rors g api`: o `delete` gerado também confere o `If-Match`: com a etiqueta de outra versão é `412` (`RORS-WEB-412`) e o registro fica; sem o cabeçalho, apaga como antes ([ADR 0333](docs/decisoes/0333-if-match-no-delete-do-generate-api.md)).
 - `rors g api`: o `update` gerado aceita `If-Match` com o `ETag` do `show` e responde `412` (`RORS-WEB-412`) a uma etiqueta de outra versão; a resposta leva o `ETag` novo. Sem o cabeçalho, grava como antes; com dono, a policy vem antes da conferência. O teste gerado cobre o `412` e o sucesso ([ADR 0332](docs/decisoes/0332-if-match-no-generate-api.md)).
@@ -708,6 +709,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- `ActionDef` ganhou o campo `deprecated` ([ADR 0334](docs/decisoes/0334-depreciacao-por-action.md)), preenchido pelo `#[action]`, e `rors_contract::client::ClientOp` o campo `deprecated` ([ADR 0335](docs/decisoes/0335-deprecated-no-api-client.md)); quem monta um deles campo a campo precisa acrescentar `deprecated: None`.
 - O `rors deploy onprem` recusa um build com mudanças não commitadas (o projeto, antes de compilar, ou o pacote do `--skip-build`); `--allow-dirty` aceita, com a marca `dirty` no `/metrics` e nos logs ([ADR 0313](docs/decisoes/0313-deploy-recusa-build-com-mudancas.md)).
 - O `next_cursor` do `cursor_page_by` leva a coluna e a direção (`<coluna>.<a|d>.<valor>_<id>`): um cursor de outra ordem é `422` (`RORS-DB-026`) em vez de uma página errada, e um cursor emitido antes desta versão é recusado uma vez; o cliente recomeça da primeira página ([ADR 0193](docs/decisoes/0193-ordenacao-e-paginacao-na-query-tipada.md)).
 - `SecuritySection` ganhou o campo `cors` ([ADR 0143](docs/decisoes/0143-cors.md)); quem monta a seção campo a campo precisa acrescentá-lo (o `Default` já o preenche).
