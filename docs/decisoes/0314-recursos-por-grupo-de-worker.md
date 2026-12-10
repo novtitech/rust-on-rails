@@ -24,7 +24,7 @@ O `--worker <nome>=<filas>` separa os workers por grupo de filas, cada um num `D
 3. **Um grupo que o `--worker` não declara é recusado,** com o próximo passo: declarar o grupo ou tirar o prefixo. Sem `--worker`, nenhum prefixo é aceito.
 4. **O erro de formato nomeia o grupo** (`--worker-resources lote: …`), e as regras do valor são as do ADR 0302.
 5. **Fora deste incremento:**
-   - os limites de réplicas do KEDA por grupo (o `--worker-replicas` continua valendo para todos);
+   - os limites de réplicas do KEDA por grupo (chegaram no [ADR 0315](0315-replicas-por-grupo-de-worker.md), com `<grupo>:` no `--worker-replicas`);
    - os recursos por grupo nas unidades do systemd.
 
 ## Alternativas consideradas
