@@ -1008,6 +1008,31 @@ impl<R: Record> QueryOf<R> {
     }
 }
 
+/// Carrega associações para Records já lidos, com uma consulta por associação (não uma por
+/// Record), como o [`QueryOf::with`] (ADR 0281). Serve para Records que vieram de outro
+/// caminho (`find_by`, `sql!`, um `paginate` já feito); para um Record só, há o
+/// `record.preload(..)` gerado pelo `#[derive(Record)]`.
+///
+/// ```ignore
+/// let posts = Post::query().filter(posts::title.contains("Rust")).all(&db).await?;
+/// let rows = rors::record::preload(posts, posts::author, &db).await?;   // Vec<With<Post, Author>>
+/// ```
+///
+/// # Errors
+///
+/// Os mesmos de [`WithQuery::all`].
+pub async fn preload<'e, R: Record, L: Load<R>>(
+    records: Vec<R>,
+    associations: L,
+    exec: impl Executor<'e>,
+) -> Result<Vec<With<R, L::Output>>, DbError> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let loaded = associations.load(&records, exec.conn()).await?;
+    Ok(records.into_iter().zip(loaded).map(|(record, loaded)| With { record, loaded }).collect())
+}
+
 impl<R: Record, L: Load<R>> WithQuery<R, L> {
     async fn run(
         &self,

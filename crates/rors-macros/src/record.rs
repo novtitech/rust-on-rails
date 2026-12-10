@@ -66,8 +66,8 @@ fn named_fields<'a>(input: &'a DeriveInput, derive: &str) -> syn::Result<Vec<Nam
 // Associações (ADR 0006)
 // -------------------------------------------------------------------------------------------
 
-/// Métodos que o `#[derive(Record)]` gera (o `reload` desde o ADR 0280) ou que estão
-/// reservados para ele (ADR 0004: `exists`, `preload`), e os métodos de `With` (`record`, `loaded`, `into_parts`),
+/// Métodos que o `#[derive(Record)]` gera (`reload` desde o ADR 0280, `exists` e `preload`
+/// desde o ADR 0281), e os métodos de `With` (`record`, `loaded`, `into_parts`),
 /// que esconderiam a navegação de mesmo nome num Record carregado: uma associação não pode
 /// ter esses nomes.
 const RESERVED_METHODS: &[&str] = &[
@@ -1305,6 +1305,42 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             {
                 *self = ::rors::__private::record::update_nested(::rors::record::Record::id(self), changeset, exec).await?;
                 ::core::result::Result::Ok(())
+            }
+
+            /// Se a linha `id` existe (ADR 0281), sem ler as colunas. Com `#[record(soft_delete)]`,
+            /// uma linha marcada como apagada não existe.
+            ///
+            /// # Errors
+            ///
+            /// `RORS-DB-003` em falha do banco.
+            pub async fn exists<'e>(
+                id: ::rors::record::Id<Self>,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<bool, ::rors::record::DbError> {
+                ::rors::__private::record::exists(id, exec).await
+            }
+
+            /// Carrega associações para este Record, já lido (ADR 0281): `post.preload(posts::author, &db)`
+            /// devolve o mesmo `With` do `query().with(..)`, com uma consulta por associação. Para
+            /// uma lista de Records, use `rors::record::preload(records, ..)`, que não faz uma
+            /// consulta por Record.
+            ///
+            /// # Errors
+            ///
+            /// `RORS-DB-012` (`404`) se um `belongs_to` obrigatório apontar para uma linha que não
+            /// existe; `RORS-DB-003` em falha do banco.
+            pub async fn preload<'e, L>(
+                self,
+                associations: L,
+                exec: impl ::rors::record::Executor<'e>,
+            ) -> ::core::result::Result<
+                ::rors::record::With<Self, <L as ::rors::record::Load<Self>>::Output>,
+                ::rors::record::DbError,
+            >
+            where
+                L: ::rors::record::Load<Self>,
+            {
+                ::rors::__private::record::preload_one(self, associations, exec).await
             }
 
             /// Relê a linha do banco (ADR 0280): `self` passa a ser o que está gravado agora, com

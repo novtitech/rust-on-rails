@@ -1334,6 +1334,46 @@ async fn reload_rereads_the_row_and_keeps_self_when_it_is_gone() {
 }
 
 #[tokio::test]
+async fn exists_and_preload_work_on_records_already_read() {
+    both("exists_preload", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        let rust = Post::create(NewPost { author_id: ana.id, title: "Rust".into() }, &db).await.unwrap();
+        Post::create(NewPost { author_id: bia.id, title: "Axum".into() }, &db).await.unwrap();
+        Post::create(NewPost { author_id: ana.id, title: "SQL".into() }, &db).await.unwrap();
+
+        // `exists` pela chave, sem ler as colunas; a linha apagada, e a marcada por soft
+        // delete, não existem.
+        assert!(Author::exists(ana.id, &db).await.unwrap());
+        let gone = people[3].id;
+        people[3].clone().delete(&db).await.unwrap();
+        assert!(!Author::exists(gone, &db).await.unwrap());
+        let shelf = Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();
+        assert!(Shelf::exists(shelf.id, &db).await.unwrap());
+        shelf.clone().delete(&db).await.unwrap();
+        assert!(!Shelf::exists(shelf.id, &db).await.unwrap());
+
+        // `preload` num Record já lido: o mesmo `With` do `query().with(..)`.
+        let loaded = ana.clone().preload((authors::posts, authors::sample), &db).await.unwrap();
+        assert_eq!(loaded.record(), ana);
+        let titles: Vec<&str> = loaded.loaded().0.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!((titles, loaded.loaded().1.is_none()), (vec!["Rust", "SQL"], true));
+        let with_author = rust.clone().preload(posts::author, &db).await.unwrap();
+        assert_eq!((with_author.record(), with_author.loaded()), (&rust, ana));
+        let via_query = Author::query().filter(authors::id.eq(ana.id)).with((authors::posts, authors::sample));
+        assert_eq!(via_query.first(&db).await.unwrap(), Some(loaded));
+
+        // Numa lista lida por outro caminho, cada Record com o próprio alvo, na mesma ordem.
+        let posts = Post::query().filter(posts::title.ne("SQL")).all(&db).await.unwrap();
+        let rows = rors::record::preload(posts, posts::author, &db).await.unwrap();
+        let pairs: Vec<(&str, &str)> = rows.iter().map(|r| (r.title.as_str(), r.loaded().name.as_str())).collect();
+        assert_eq!(pairs, [("Rust", "Ana Souza"), ("Axum", "Bia Lima")]);
+        assert!(rors::record::preload(Vec::<Post>::new(), posts::author, &db).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_leaves_out_records_whose_target_was_soft_deleted() {
     both("join_soft", |db| async move {
         let kept = Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();

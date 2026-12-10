@@ -50,7 +50,7 @@ use rors_core::{ErrorClass, FieldErrors};
 
 pub use assoc::{
     BelongsTo, BelongsToPoly, Filtered, HasMany, HasManyThrough, HasOne, JoinLoad, JoinQuery, JoinWithQuery, LimitPer,
-    Load, ManyToMany, Nest, PolyTarget, References, Then, With, WithQuery,
+    Load, ManyToMany, Nest, PolyTarget, References, Then, With, WithQuery, preload,
 };
 pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
@@ -172,6 +172,22 @@ pub mod ops {
             id,
             class: ErrorClass::not_found("RORS-DB-012", "Registro não encontrado."),
         }
+    }
+
+    /// Se a linha `id` existe, com o soft delete (ADR 0281).
+    pub async fn exists<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<bool, DbError> {
+        query::<R>().filter(by_id(id)).exists(exec).await
+    }
+
+    /// As associações de um Record já lido (ADR 0281).
+    pub async fn preload_one<'e, R: Record, L: Load<R>>(
+        record: R,
+        associations: L,
+        exec: impl Executor<'e>,
+    ) -> Result<With<R, L::Output>, DbError> {
+        let loaded = super::assoc::preload(vec![record], associations, exec).await?;
+        // `preload` devolve um item por Record recebido; com um Record, há exatamente um.
+        loaded.into_iter().next().ok_or_else(|| DbError::driver(format!("carga em `{}`", R::TABLE), "sem o Record"))
     }
 
     pub async fn find<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {

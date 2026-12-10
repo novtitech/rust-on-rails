@@ -58,7 +58,7 @@ pub use record::{
     OnBase, OnJoined, Operand, Order, Ordered, Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, Ranking,
     Record, References, SelectOrder, Selected, Sort, Sql, Then, Timestamp, ToParam, TypedColumn, Upsert, Window, With,
     WithQuery, WritesNested, avg, count, count_distinct, count_star, dense_rank, max, min, order_by, partition_by,
-    rank, row_number, sum,
+    preload, rank, row_number, sum,
 };
 #[doc(hidden)]
 pub use registry::{RECORDS, RecordDef, SQL_QUERIES, SqlDef};
