@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `--worker-resources` do `rors deploy k8s` é repetível: `--worker-resources lote:cpu=2,memory=2Gi,memory-limit=4Gi` troca os recursos só do grupo `lote` do `--worker`, e o valor sem prefixo continua valendo para os outros ([ADR 0314](docs/decisoes/0314-recursos-por-grupo-de-worker.md)).
 - A pausa `manual` no `--canary-steps` (`10:5m,50:manual`) gera `pause: {}`: o canary espera, sem prazo, o `kubectl argo rollouts promote`, com a análise dos SLOs rodando ao fundo ([ADR 0312](docs/decisoes/0312-pausa-manual-no-canary.md)).
 - `rors deploy k8s --eject kustomize --migrate-resources cpu=1,memory=2Gi,memory-limit=4Gi` troca os recursos do `Job` da migração, para uma migração que move mais dados que uma requisição do web; sem a opção, o `Job` segue o web ([ADR 0311](docs/decisoes/0311-recursos-proprios-da-migracao.md)).
 - O `rors g api` gera `?fields=id,name` na lista (`fields: Option<Fields>` no `ListParams`) e no `show` (extrator `Fields`), também na versão com dono; `Fields` passa a ser campo de uma struct de query com `deny_unknown_fields`, como o `Sorting` ([ADR 0309](docs/decisoes/0309-campos-esparsos-no-generate-api.md)).
