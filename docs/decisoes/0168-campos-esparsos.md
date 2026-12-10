@@ -27,7 +27,7 @@ A docs/08 §8.4 prevê campos esparsos: `?fields=id,name,price` devolve só os c
 5. **No OpenAPI:** o `#[action]` trata `Sparse<T>` como `Json<T>`, e o documento mostra o esquema completo de `T`. A action que recebe `Fields` ganha o parâmetro de query `fields` (`style: form`, `explode: false`: uma lista separada por vírgula, de 1 a 64 nomes).
 6. **No exemplo:** o `categories.index` do `hello` aceita `?fields=`.
 7. **Fora deste incremento:**
-   - campos aninhados (`fields=parent.name`);
+   - campos aninhados (`fields=parent.name`), que chegaram no [ADR 0199](0199-campos-esparsos-aninhados.md);
    - a projeção na consulta SQL (o `SELECT` ainda traz todas as colunas);
    - o `Fields` no código gerado pelo `rors g api`.
 
