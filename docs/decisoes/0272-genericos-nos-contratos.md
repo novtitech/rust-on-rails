@@ -20,7 +20,7 @@ O `#[derive(Contract)]` recusava tipos genéricos com `RORS-CONTRACT-005`. Uma l
 3. **O JSON Schema de um uso vem inline,** com o esquema de cada argumento. O JSON Schema e os `components` do OpenAPI não têm tipos genéricos. Por isso:
    - um campo `Listing<Stock>` tem o objeto da lista com `{"$ref": "#/components/schemas/Stock"}` nos itens;
    - o `components.schemas.Listing` registrado traz o parâmetro como `{}` (qualquer valor).
-4. **Só parâmetros de tipo sem limites nem padrão na definição.** Um limite (`T: Clone`), um `where`, um padrão (`T = u32`), um lifetime ou um `const` continuam recusados com `RORS-CONTRACT-005`. O marcador teria de cumprir o limite, e o derive não tem como gerar isso para um trait qualquer. Em Rust, o costume é pôr os limites nos `impl`, e o `#[derive(Serialize)]` faz isso sozinho.
+4. **Só parâmetros de tipo sem limites nem padrão na definição.** Um limite (`T: Clone`), um `where`, um padrão (`T = u32`), um lifetime (aceito no ADR 0297) ou um `const` continuam recusados com `RORS-CONTRACT-005`. O marcador teria de cumprir o limite, e o derive não tem como gerar isso para um trait qualquer. Em Rust, o costume é pôr os limites nos `impl`, e o `#[derive(Serialize)]` faz isso sozinho.
 
 ## Alternativas consideradas
 
@@ -39,7 +39,7 @@ O `#[derive(Contract)]` recusava tipos genéricos com `RORS-CONTRACT-005`. Uma l
   - O `components.schemas` de um genérico tem os parâmetros como `{}`. Um leitor do OpenAPI deve olhar o uso (inline), não o componente.
   - Um tipo genérico com limite na definição precisa movê-lo para os `impl`.
 - **Fora deste incremento:**
-  - lifetimes (props com `&'a str`);
+  - lifetimes (props com `&'a str`; chegaram no ADR 0297);
   - parâmetros `const`;
   - limites na definição.
 

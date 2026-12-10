@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `#[derive(Contract)]` aceita lifetimes (`ProductCardRef<'a>` com `&'a str`), que somem no TypeScript e no JSON Schema, e `Cow<'_, T>` tem o tipo de `T` ([ADR 0297](docs/decisoes/0297-lifetimes-nos-contratos.md)).
 - `#[serde(flatten)]` num `Option<T>` nos contratos: no TypeScript, todos os campos de `T` ou nenhum (`Draft = { title: string } & (Audit | { [K in keyof Audit]?: never })`); no JSON Schema, um `anyOf` com o esquema de `T` ([ADR 0296](docs/decisoes/0296-flatten-num-option-nos-contratos.md)).
 - O `rors contracts` compara as variantes dos enums com dados do `openapi.json` pela etiqueta: uma variante removida, uma variante nova num esquema de resposta e as quebras dos campos dentro de cada variante são recusadas ([ADR 0295](docs/decisoes/0295-quebras-nas-variantes-dos-enums.md)).
 - Nos contratos, o `///` de uma variante de enum vira JSDoc acima da linha dela na união e `description` no ramo do `oneOf`; o de um campo de variante, JSDoc inline e `description` da propriedade ([ADR 0294](docs/decisoes/0294-jsdoc-das-variantes-nos-contratos.md)).
