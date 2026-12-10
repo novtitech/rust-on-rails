@@ -16,7 +16,7 @@ O ADR 0247 leva o commit do git ao binário do `rors build` pela variável `RORS
 3. **Nada muda no `rors-web`:** o rótulo continua aceito só com 7 a 64 dígitos hexadecimais minúsculos (ADR 0247). Um `--build-arg` manual com outro valor não vira rótulo.
 4. **Projetos existentes:** o gerador nunca sobrescreve o `Dockerfile`. Um `Dockerfile` antigo recebe o `--build-arg`, o Docker avisa que o argumento não foi usado, e a imagem sai sem o rótulo, como antes. Para ganhar o rótulo, acrescente a linha `ARG RORS_BUILD_COMMIT` ao estágio `builder`, logo antes do `RUN cargo build`, ou apague o `Dockerfile` e rode `rors g dockerfile`.
 5. **Fora deste incremento:**
-   - a marca de mudanças não commitadas (`dirty`) na imagem;
+   - a marca de mudanças não commitadas (`dirty`) na imagem (chegou no [ADR 0308](0308-build-com-mudancas-na-imagem.md));
    - o commit como `LABEL org.opencontainers.image.revision` da imagem (chegou no ADR 0249, como `--label` do `docker build`);
    - o commit nos logs e nos traces (nos logs, no evento de início do servidor, chegou no ADR 0250).
 

@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `Dockerfile` gerado declara `ARG RORS_BUILD_DIRTY`, e o `rors build --docker` passa `--build-arg RORS_BUILD_DIRTY=1` com mudanças não commitadas: a imagem leva a marca `dirty` ao `/metrics` e aos logs, como o binário do `rors build` ([ADR 0308](docs/decisoes/0308-build-com-mudancas-na-imagem.md)).
 - `rors deploy k8s --eject kustomize --rollouts --canary-steps 10:5m,25:10m,50:10m` troca os passos do canary do Argo Rollouts (padrão `20:5m,50:5m`; pesos crescentes de 1 a 99 e pausas de 1m a 24h) ([ADR 0306](docs/decisoes/0306-passos-do-canary.md)).
 - No formato `json`, toda linha de log de um binário do `rors build` com mudanças não commitadas leva `"dirty": true` na raiz, ao lado do `commit`, com a mesma regra do rótulo `dirty` do `rors_build_info` ([ADR 0303](docs/decisoes/0303-build-com-mudancas-nos-logs.md)).
 - `rors deploy k8s --eject kustomize --web-resources cpu=250m,memory=256Mi,memory-limit=1Gi` (e `--worker-resources`) troca os recursos do contêiner do web e de cada worker; a chave ausente fica com o padrão (100m, 128Mi e 512Mi), e o pedido de memória acima do limite é recusado antes do `apply` ([ADR 0302](docs/decisoes/0302-recursos-dos-conteineres-no-k8s.md)).

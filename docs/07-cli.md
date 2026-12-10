@@ -1020,7 +1020,7 @@ $ rors generate dockerfile
 | Estágio | Imagem | Faz |
 |---------|--------|-----|
 | `web` (só com `web/package.json`) | `node:22-bookworm-slim` | `npm ci` e `npm run build` para `public/build` |
-| `chef`, `planner`, `builder` | `rust:1.94-slim-bookworm` | `cargo-chef`: as dependências ficam numa camada própria; mudar só o código não as recompila. O `builder` declara `ARG RORS_BUILD_COMMIT` depois do `cargo chef cook`: o commit vai para o `rors_build_info` sem invalidar a camada das dependências ([ADR 0248](decisoes/0248-commit-na-imagem-docker.md)) |
+| `chef`, `planner`, `builder` | `rust:1.94-slim-bookworm` | `cargo-chef`: as dependências ficam numa camada própria; mudar só o código não as recompila. O `builder` declara `ARG RORS_BUILD_COMMIT` e `ARG RORS_BUILD_DIRTY` depois do `cargo chef cook`: o commit e a marca de mudanças não commitadas vão para o `rors_build_info` sem invalidar a camada das dependências ([ADR 0248](decisoes/0248-commit-na-imagem-docker.md), [ADR 0308](decisoes/0308-build-com-mudancas-na-imagem.md)) |
 | final | `gcr.io/distroless/cc-debian12:nonroot` | binário, `rors.toml`, `config/` e `public/build`; usuário `65532`, `RORS_ENV=production`, `CMD ["serve"]` |
 
 A mesma imagem roda todos os papéis:
@@ -1032,7 +1032,7 @@ docker run -d --read-only -p 3000:3000 -v loja-data:/data -e RORS__DATABASE__URL
 docker run -d -e RORS__DATABASE__URL=… loja worker   # com .jobs() no App::builder()
 ```
 
-Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` roda o build e, em seguida, o `docker build` com esse `Dockerfile`, passando o commit em `--build-arg RORS_BUILD_COMMIT`. Um `Dockerfile` gerado antes do ADR 0248 não declara o `ARG`: o Docker avisa que o argumento não foi usado, e a imagem sai sem o rótulo `commit` até que a linha `ARG RORS_BUILD_COMMIT` entre no estágio `builder`, antes do `cargo build`.
+Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` roda o build e, em seguida, o `docker build` com esse `Dockerfile`, passando o commit em `--build-arg RORS_BUILD_COMMIT` e, com mudanças não commitadas, `--build-arg RORS_BUILD_DIRTY=1`. Um `Dockerfile` gerado antes do ADR 0248 não declara o `ARG`: o Docker avisa que o argumento não foi usado, e a imagem sai sem o rótulo `commit` até que a linha `ARG RORS_BUILD_COMMIT` entre no estágio `builder`, antes do `cargo build`.
 
 ### `rors generate compose`
 
