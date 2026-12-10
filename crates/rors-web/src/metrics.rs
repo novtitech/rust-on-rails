@@ -180,14 +180,19 @@ impl HttpMetrics {
             let _ = writeln!(out, "rors_db_n_plus_one_total{{{labels}}} {count}");
         }
         drop(counts);
-        let _ = writeln!(out, "# HELP rors_build_info Versão do framework, aplicação, versão da aplicação e ambiente.");
-        let _ = writeln!(out, "# TYPE rors_build_info gauge");
-        // `service_version` só com `App::builder().version(..)` (ADR 0246).
-        let service_version =
-            info.version.as_deref().map(|v| format!(",service_version=\"{}\"", escape(v))).unwrap_or_default();
         let _ = writeln!(
             out,
-            "rors_build_info{{version=\"{}\",app=\"{}\",env=\"{}\"{service_version}}} 1",
+            "# HELP rors_build_info Versão do framework, aplicação, ambiente, versão e commit da aplicação."
+        );
+        let _ = writeln!(out, "# TYPE rors_build_info gauge");
+        // `service_version` só com `App::builder().version(..)` (ADR 0246), e `commit` só num
+        // binário do `rors build` (ADR 0247).
+        let service_version =
+            info.version.as_deref().map(|v| format!(",service_version=\"{}\"", escape(v))).unwrap_or_default();
+        let commit = commit_label(BUILD_COMMIT);
+        let _ = writeln!(
+            out,
+            "rors_build_info{{version=\"{}\",app=\"{}\",env=\"{}\"{service_version}{commit}}} 1",
             escape(env!("CARGO_PKG_VERSION")),
             escape(&info.app),
             escape(&info.env)
@@ -213,6 +218,18 @@ impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// O commit do build, posto pelo `rors build` na compilação (ADR 0247).
+const BUILD_COMMIT: Option<&str> = option_env!("RORS_BUILD_COMMIT");
+
+/// O rótulo `commit`: só um SHA do git (7 a 64 dígitos hexadecimais minúsculos). Um valor
+/// posto à mão que não seja um commit fica de fora, em vez de entrar como rótulo.
+fn commit_label(commit: Option<&str>) -> String {
+    commit
+        .filter(|c| (7..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .map(|c| format!(",commit=\"{c}\""))
+        .unwrap_or_default()
 }
 
 /// Valor de rótulo escapado (`\`, `"` e quebra de linha).
@@ -557,6 +574,17 @@ mod tests {
         assert!(!with.allows(&auth, Some(remote)));
         auth.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
         assert!(!with.allows(&auth, Some(remote)));
+    }
+
+    #[test]
+    fn the_commit_label_takes_only_a_git_sha() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(commit_label(Some(sha)), format!(",commit=\"{sha}\""));
+        assert_eq!(commit_label(Some("abc1234")), ",commit=\"abc1234\"");
+        for bad in ["", "abc123", "ABC1234", "abc1234\"} 1", "main", &"a".repeat(65)] {
+            assert_eq!(commit_label(Some(bad)), "", "{bad:?}");
+        }
+        assert_eq!(commit_label(None), "");
     }
 
     #[test]

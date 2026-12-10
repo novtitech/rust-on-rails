@@ -273,14 +273,8 @@ fn pipeline(root: &Path, opts: &BuildOpts, report: &mut Report) -> Result<()> {
         step(report, progress, "frontend", cmd, "o build do frontend falhou (`npm run build` em web/)")?;
     }
 
-    let mut cmd = Command::new("cargo");
-    cmd.current_dir(root).args(["build", "--release", "--bin", &pkg.name]);
-    if let Some(target) = &opts.target {
-        cmd.args(["--target", target]);
-    }
-    if root.join("Cargo.lock").is_file() {
-        cmd.arg("--locked");
-    }
+    let (commit, dirty) = git_state(root);
+    let cmd = cargo_build(root, &pkg.name, opts.target.as_deref(), commit.as_deref());
     let failure = match &opts.target {
         Some(target) => format!(
             "o `cargo build --release --target {target}` falhou (a plataforma está instalada? `rustup target add {target}`; \
@@ -293,7 +287,6 @@ fn pipeline(root: &Path, opts: &BuildOpts, report: &mut Report) -> Result<()> {
     let start = Instant::now();
     let binary = release_binary(&pkg, opts.target.as_deref());
     let dest = pkg.target_dir.join("rors").join(&pkg.name);
-    let (commit, dirty) = git_state(root);
     let built_at =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
     let sbom = if opts.sbom { Some(crate::sbom::collect(root, &built_at, opts.target.as_deref())?) } else { None };
@@ -422,6 +415,28 @@ fn parse_metadata(root: &Path, json: &[u8]) -> Result<Package> {
     let name = field("name").context("pacote sem nome")?;
     crate::deploy::validate_package_name(&name)?;
     Ok(Package { name, version: field("version").unwrap_or_else(|| "0.0.0".into()), target_dir: target_dir.into() })
+}
+
+/// Variável com o commit do build, lida pelo `rors-web` na compilação (`option_env!`) e
+/// publicada no `rors_build_info` do `/metrics` (ADR 0247).
+const COMMIT_ENV: &str = "RORS_BUILD_COMMIT";
+
+/// O `cargo build --release` do pacote, com o commit em [`COMMIT_ENV`]. Fora de um repositório
+/// git, a variável é removida: um valor herdado do shell não vira o commit do binário.
+fn cargo_build(root: &Path, bin: &str, target: Option<&str>, commit: Option<&str>) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["build", "--release", "--bin", bin]);
+    if let Some(target) = target {
+        cmd.args(["--target", target]);
+    }
+    if root.join("Cargo.lock").is_file() {
+        cmd.arg("--locked");
+    }
+    match commit {
+        Some(commit) => cmd.env(COMMIT_ENV, commit),
+        None => cmd.env_remove(COMMIT_ENV),
+    };
+    cmd
 }
 
 /// Commit atual e se há mudanças não commitadas; `(None, false)` fora de um repositório git.
@@ -582,6 +597,23 @@ fn sha256_file(path: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_release_build_carries_the_commit_or_drops_an_inherited_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = |cmd: &std::process::Command| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == std::ffi::OsStr::new(super::COMMIT_ENV))
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let with = super::cargo_build(dir.path(), "loja", None, Some("0123abcd"));
+        assert_eq!(env(&with), Some(Some("0123abcd".to_owned())));
+        let args: Vec<_> = with.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["build", "--release", "--bin", "loja"]);
+        let without = super::cargo_build(dir.path(), "loja", Some("aarch64-unknown-linux-gnu"), None);
+        assert_eq!(env(&without), Some(None), "fora do git, a variável herdada é removida");
+        assert!(without.get_args().any(|a| a == "aarch64-unknown-linux-gnu"));
+    }
+
     use super::*;
 
     fn project() -> tempfile::TempDir {

@@ -214,9 +214,9 @@ fn restarts(app: &str, datasource: &Value) -> Value {
     })
 }
 
-/// Anotação dos deploys (ADR 0246): uma versão do app (`service_version`, de
-/// `App::builder().version(..)`) que não existia dois minutos antes. Sem a versão no app, não
-/// aparece nada.
+/// Anotação dos deploys (ADR 0246 e 0247): uma versão do app (`service_version`, de
+/// `App::builder().version(..)`) ou um commit (`commit`, do `rors build`) que não existia dois
+/// minutos antes. Sem nenhum dos dois no `/metrics`, não aparece nada.
 fn deploys(app: &str, datasource: &Value) -> Value {
     let info = format!("rors_build_info{{job=\"{app}\"}}");
     json!({
@@ -225,11 +225,11 @@ fn deploys(app: &str, datasource: &Value) -> Value {
         "enable": true,
         "iconColor": "blue",
         "expr": format!(
-            "group by (service_version) ({info}) unless group by (service_version) ({info} offset {RESTART_WINDOW}s)"
+            "group by (service_version, commit) ({info}) unless group by (service_version, commit) ({info} offset {RESTART_WINDOW}s)"
         ),
         "step": "60s",
         "titleFormat": "Deploy",
-        "textFormat": "{{service_version}}"
+        "textFormat": "{{service_version}} {{commit}}"
     })
 }
 
@@ -609,10 +609,10 @@ mod tests {
             assert_eq!(deploy["datasource"]["uid"], "${datasource}", "{path}");
             assert_eq!(
                 deploy["expr"],
-                "group by (service_version) (rors_build_info{job=\"minha-loja\"}) unless group by (service_version) (rors_build_info{job=\"minha-loja\"} offset 120s)",
+                "group by (service_version, commit) (rors_build_info{job=\"minha-loja\"}) unless group by (service_version, commit) (rors_build_info{job=\"minha-loja\"} offset 120s)",
                 "{path}"
             );
-            assert_eq!(deploy["textFormat"], "{{service_version}}", "{path}");
+            assert_eq!(deploy["textFormat"], "{{service_version}} {{commit}}", "{path}");
             for (name, labels) in selected(deploy["expr"].as_str().unwrap()) {
                 assert!(PUBLISHED.contains(&name.as_str()), "{path}: `{name}` não é publicada");
                 assert_eq!(labels, "job=\"minha-loja\"", "{path}");
