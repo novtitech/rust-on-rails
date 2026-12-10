@@ -6,7 +6,10 @@ use std::marker::PhantomData;
 
 use crate::error::DbError;
 use crate::record::exec::Executor;
-use crate::record::query::{HavingCond, Numeric, Operand, Order, Ordered, QueryOf, TypedColumn, window_order_sql};
+use crate::record::query::{
+    Direction, HavingCond, Numeric, Operand, Order, OrderTerm, Ordered, ProjectionShape, QueryOf, TypedColumn,
+    window_order_sql,
+};
 use crate::record::upsert::Columns;
 use crate::record::value::{FieldType, Row};
 use crate::record::{Record, sql};
@@ -122,6 +125,18 @@ impl<R, O> Aggregate<R, O> {
     /// join, ADR 0276).
     pub(crate) fn sql_on(&self, side: Option<&str>) -> String {
         self.function.sql_on(side)
+    }
+
+    /// Ordem crescente pela agregação, com os nulos no fim, para o `order` de uma projeção
+    /// agrupada (ADR 0278): `count_star().asc()`.
+    pub fn asc(&self) -> AggregateOrder<R> {
+        AggregateOrder { function: self.function, direction: Direction::Asc, _record: PhantomData }
+    }
+
+    /// Ordem decrescente pela agregação, com os nulos no começo (ADR 0278):
+    /// `sum(posts::views).desc()`.
+    pub fn desc(&self) -> AggregateOrder<R> {
+        AggregateOrder { function: self.function, direction: Direction::Desc, _record: PhantomData }
     }
 
     /// A agregação como função de janela: calculada sobre a partição de cada linha, sem
@@ -248,6 +263,49 @@ pub fn rank<R>() -> Ranking<R> {
 /// `DENSE_RANK()`: como [`rank`], sem saltos depois dos empates (1, 1, 2).
 pub fn dense_rank<R>() -> Ranking<R> {
     Ranking { function: "DENSE_RANK", tie_break: false, _record: PhantomData }
+}
+
+/// Critério de ordem por uma agregação, criado por `agregação.asc()` ou `.desc()` (ADR 0278).
+pub struct AggregateOrder<R> {
+    function: AggregateSql,
+    direction: Direction,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> fmt::Debug for AggregateOrder<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AggregateOrder({} {:?})", self.function.sql_on(None), self.direction)
+    }
+}
+
+impl<R> AggregateOrder<R> {
+    /// A agregação e a direção (para o join, ADR 0278).
+    pub(crate) fn parts(&self) -> (AggregateSql, Direction) {
+        (self.function, self.direction)
+    }
+}
+
+impl<R> sealed::Sealed for AggregateOrder<R> {}
+impl<R> sealed::Sealed for Order<R> {}
+
+/// Critério aceito pelo [`Selected::order`]: a ordem por uma coluna (`posts::title.asc()`) ou
+/// por uma agregação (`count_star().desc()`; ADR 0278).
+pub trait SelectOrder<R>: sealed::Sealed {
+    #[doc(hidden)]
+    fn __apply<P>(&self, selected: &mut Selected<R, P>);
+}
+
+impl<R> SelectOrder<R> for Order<R> {
+    fn __apply<P>(&self, selected: &mut Selected<R, P>) {
+        let (column, direction) = self.parts();
+        selected.order.push(OrderTerm::Column(column, direction));
+    }
+}
+
+impl<R> SelectOrder<R> for AggregateOrder<R> {
+    fn __apply<P>(&self, selected: &mut Selected<R, P>) {
+        selected.order.push(OrderTerm::Aggregate(self.function, self.direction));
+    }
 }
 
 /// Condição de `HAVING` sobre uma agregação, criada por `count_star().gt(10)` (ADR 0092).
@@ -458,6 +516,8 @@ pub struct Selected<R, P> {
     projection: P,
     group: Vec<&'static str>,
     having: Vec<HavingCond>,
+    /// A ordem pedida depois do `select`, depois da ordem da consulta (ADR 0278).
+    order: Vec<OrderTerm>,
 }
 
 impl<R: Record, P> fmt::Debug for Selected<R, P> {
@@ -468,7 +528,7 @@ impl<R: Record, P> fmt::Debug for Selected<R, P> {
 
 impl<R: Record, P: Projection<R>> Selected<R, P> {
     pub(crate) fn new(query: QueryOf<R>, projection: P) -> Self {
-        Self { query, projection, group: Vec::new(), having: Vec::new() }
+        Self { query, projection, group: Vec::new(), having: Vec::new(), order: Vec::new() }
     }
 
     /// Agrupa pelas colunas (`categories::id` ou `(a, b)`): uma linha por grupo, com as
@@ -487,6 +547,24 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
         self
     }
 
+    /// Acrescenta um critério de ordem, depois dos pedidos antes do `select`: uma coluna
+    /// (`posts::title.asc()`) ou uma agregação (`count_star().desc()`), que exige agrupamento
+    /// ou agregação na projeção (ADR 0278).
+    ///
+    /// ```ignore
+    /// let top = Post::query()
+    ///     .select((posts::author_id, count_star()))
+    ///     .group_by(posts::author_id)
+    ///     .order(count_star().desc())
+    ///     .all(&db)
+    ///     .await?;
+    /// ```
+    #[must_use]
+    pub fn order(mut self, order: impl SelectOrder<R>) -> Self {
+        order.__apply(&mut self);
+        self
+    }
+
     /// `None` sem agrupamento nem agregação; senão, as colunas do grupo, depois de conferir
     /// que toda coluna solta da projeção e da ordem está nele.
     fn grouping(&self) -> Result<Option<&[&'static str]>, DbError> {
@@ -494,12 +572,13 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
         let plain = self.projection.plain();
         let invalid = |problem: String| DbError::InvalidGrouping { table: R::TABLE, problem };
         let aggregated = plain.iter().zip(&windowed).any(|(column, window)| column.is_none() && !window);
+        let by_aggregate = self.order.iter().any(|t| matches!(t, OrderTerm::Aggregate(..)));
         if windowed.contains(&true) {
             // Uma janela não agrupa: as colunas soltas ficam como estão (ADR 0108).
-            if aggregated || !self.group.is_empty() || !self.having.is_empty() {
+            if aggregated || by_aggregate || !self.group.is_empty() || !self.having.is_empty() {
                 return Err(invalid(
-                    "função de janela com agregação, `group_by` ou `having`; agrupe numa consulta e calcule a \
-                     janela em outra"
+                    "função de janela com agregação, `group_by`, `having` ou ordem por agregação; agrupe numa \
+                     consulta e calcule a janela em outra"
                         .to_owned(),
                 ));
             }
@@ -508,6 +587,9 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
         if self.group.is_empty() && !aggregated {
             if !self.having.is_empty() {
                 return Err(invalid("`having` sem `group_by` nem agregação na projeção".to_owned()));
+            }
+            if by_aggregate {
+                return Err(invalid("ordem por agregação sem `group_by` nem agregação na projeção".to_owned()));
             }
             return Ok(None);
         }
@@ -518,7 +600,11 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
                 )));
             }
         }
-        for column in self.query.order_columns() {
+        let ordered = self.order.iter().filter_map(|t| match t {
+            OrderTerm::Column(column, _) => Some(*column),
+            OrderTerm::Aggregate(..) => None,
+        });
+        for column in self.query.order_columns().chain(ordered) {
             if !self.group.contains(&column) {
                 return Err(invalid(format!("a ordem usa `{column}`, que não está no `group_by`")));
             }
@@ -557,6 +643,7 @@ impl<R: Record, P: Projection<R>> Selected<R, P> {
     ) -> Result<Vec<Row>, DbError> {
         let grouped = self.grouping()?;
         let expressions = self.projection.expressions();
-        self.query.fetch_projection(exec.conn(), &expressions, grouped, &self.having, limit, offset).await
+        let shape = ProjectionShape { grouped, having: &self.having, order: &self.order };
+        self.query.fetch_projection(exec.conn(), &expressions, &shape, limit, offset).await
     }
 }

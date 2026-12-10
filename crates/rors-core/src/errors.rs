@@ -185,7 +185,7 @@ catalog! {
         "Passe ao menos uma atribuição (`coluna.set(v)`, `coluna.increment(n)`), cada coluna uma vez, sem o `id`.";
     "RORS-DB-030", "docs/04-camada-de-dados.md", "`upsert` sem `on_conflict`, com uma coluna da chave que o changeset não grava, ou com `update` que cita a chave ou uma coluna fora do changeset.",
         "Chame `.on_conflict(coluna)` com as colunas de um índice único, todas campos do changeset; em `.update(..)`, só campos do changeset fora da chave.";
-    "RORS-DB-031", "docs/04-camada-de-dados.md", "Projeção com `group_by` ou agregação em que uma coluna solta (na projeção ou na ordem) não está no `group_by`, ou `having` sem grupo nem agregação.",
+    "RORS-DB-031", "docs/04-camada-de-dados.md", "Projeção com `group_by` ou agregação em que uma coluna solta (na projeção ou na ordem) não está no `group_by`, ou `having` ou ordem por agregação sem grupo nem agregação.",
         "Acrescente a coluna ao `group_by`, troque-a por uma agregação (`min`, `max`, `count_star`) ou tire-a da ordem.";
     "RORS-DB-032", "docs/04-camada-de-dados.md", "Consulta com `for_update` ou `skip_locked` executada no pool, fora de uma transação: a trava acabaria junto com a consulta.",
         "Abra uma transação (`db.begin()`), passe `&mut tx` à consulta e faça a alteração na mesma transação.";

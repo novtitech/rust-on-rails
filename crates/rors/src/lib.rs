@@ -198,15 +198,16 @@ pub mod record {
     };
     pub use rors_macros::{Changeset, DbEnum, Record, Row, scopes};
     pub use rors_record::{
-        Aggregate, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Column, ColumnDef, ColumnType, Columns,
-        CtxDbExt, CursorKey, CursorPage, DataMigrationInfo, DataMigrator, DataStep, Date, Db, DbEnum, DbError,
+        Aggregate, AggregateOrder, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Column, ColumnDef, ColumnType,
+        Columns, CtxDbExt, CursorKey, CursorPage, DataMigrationInfo, DataMigrator, DataStep, Date, Db, DbEnum, DbError,
         DefaultValue, Dialect, Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having,
         Id, Item, JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection,
-        JoinQuery, JoinWithQuery, Joined, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE, ManyToMany, Migration,
-        Migrator, Nest, OnBase, OnDelete, OnJoined, Operand, Order, Over, Paginated, ParseError, PolyTarget,
-        Projection, QueryOf, Ranking, Record, References, Schema, Selected, Sort, Sql, SqlType, TableBuilder, TableDef,
-        Then, Timestamp, ToParam, Tx, TypedColumn, Upsert, Window, With, WithQuery, WritesNested, avg, count,
-        count_distinct, count_star, dense_rank, max, min, order_by, partition_by, rank, row_number, sqlx, sum,
+        JoinQuery, JoinSelectOrder, JoinWithQuery, Joined, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE,
+        ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, Operand, Order, Over, Paginated, ParseError,
+        PolyTarget, Projection, QueryOf, Ranking, Record, References, Schema, SelectOrder, Selected, Sort, Sql,
+        SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn, Upsert, Window, With, WithQuery,
+        WritesNested, avg, count, count_distinct, count_star, dense_rank, max, min, order_by, partition_by, rank,
+        row_number, sqlx, sum,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::Dialect;
 use crate::error::DbError;
 use crate::record::exec::{Conn, Executor};
+use crate::record::select::AggregateSql;
 use crate::record::value::{FieldType, Param};
 use crate::record::{MAX_PAGE_SIZE, Record, Write, ops, sql, write_error};
 
@@ -918,7 +919,7 @@ impl<R: Record> QueryOf<R> {
 
     fn select_sql(&self, dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
-        let mut out = self.select_list_sql(dialect, &columns.join(", "), None, &[], limit, offset);
+        let mut out = self.select_list_sql(dialect, &columns.join(", "), &ProjectionShape::default(), limit, offset);
         match (self.lock, dialect) {
             (None, _) | (_, Dialect::Sqlite) => {}
             (Some(Lock::Wait), Dialect::Postgres) => out.push(" FOR UPDATE"),
@@ -934,16 +935,38 @@ impl<R: Record> QueryOf<R> {
         &self,
         dialect: Dialect,
         list: &str,
-        grouped: Option<&[&'static str]>,
-        having: &[HavingCond],
+        shape: &ProjectionShape<'_>,
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> SqlBuf {
+        let ProjectionShape { grouped, having, order: extra_order } = *shape;
         let mut out = SqlBuf::new(dialect);
         out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
         let scoped = self.scoped();
         out.filter(scoped.as_deref().map(|e| &e.node));
+        // A ordem da consulta, depois a pedida na projeção (ADR 0278).
         let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        let mut terms: Vec<String> = Vec::new();
+        for term in extra_order {
+            match term {
+                OrderTerm::Column(column, direction) => order.push((column, *direction)),
+                OrderTerm::Aggregate(function, direction) => {
+                    // Antes dos termos de `order` que vierem depois dele, os termos ficam na
+                    // ordem pedida: `terms` guarda as colunas já vistas e a agregação.
+                    terms.extend(order.drain(..).map(|(c, d)| order_term(None, c, d)));
+                    terms.push(aggregate_order_term(&function.sql_on(None), *direction));
+                }
+            }
+        }
+        let seen: Vec<&str> = self
+            .order
+            .iter()
+            .map(|(c, _)| *c)
+            .chain(extra_order.iter().filter_map(|t| match t {
+                OrderTerm::Column(c, _) => Some(*c),
+                OrderTerm::Aggregate(..) => None,
+            }))
+            .collect();
         match grouped {
             None => order.push(("id", Direction::Asc)),
             Some(group) => {
@@ -958,13 +981,16 @@ impl<R: Record> QueryOf<R> {
                     out.param(cond.value.clone());
                 }
                 for column in group {
-                    if !order.iter().any(|(c, _)| c == column) {
+                    if !seen.contains(column) {
                         order.push((column, Direction::Asc));
                     }
                 }
             }
         }
-        out.push(&order_sql(&order));
+        terms.extend(order.iter().map(|(c, d)| order_term(None, c, *d)));
+        if !terms.is_empty() {
+            out.push(&format!(" ORDER BY {}", terms.join(", ")));
+        }
         out.push(&limit_sql(dialect, limit, offset));
         out
     }
@@ -1203,13 +1229,12 @@ impl<R: Record> QueryOf<R> {
         &self,
         conn: Conn<'_>,
         expressions: &[String],
-        grouped: Option<&[&'static str]>,
-        having: &[HavingCond],
+        shape: &ProjectionShape<'_>,
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<crate::record::Row>, DbError> {
         let list: Vec<String> = expressions.iter().enumerate().map(|(i, e)| format!("{e} AS \"p{i}\"")).collect();
-        let query = self.select_list_sql(conn.dialect(), &list.join(", "), grouped, having, limit, offset);
+        let query = self.select_list_sql(conn.dialect(), &list.join(", "), shape, limit, offset);
         query.check::<R>()?;
         conn.fetch_all(query.text, query.params)
             .await
@@ -1852,6 +1877,31 @@ fn order_sql_in(table: Option<&str>, order: &[(&str, Direction)]) -> String {
         out.push_str(&order_term(table, column, *direction));
     }
     out
+}
+
+/// O agrupamento, o `HAVING` e a ordem pedida de uma projeção (ADRs 0091, 0092 e 0278).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ProjectionShape<'a> {
+    /// As colunas do grupo, com agrupamento ou agregação; `None` sem eles.
+    pub(crate) grouped: Option<&'a [&'static str]>,
+    pub(crate) having: &'a [HavingCond],
+    /// A ordem pedida depois do `select`.
+    pub(crate) order: &'a [OrderTerm],
+}
+
+/// Um critério de ordem pedido na projeção (ADR 0278): uma coluna ou uma agregação.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OrderTerm {
+    Column(&'static str, Direction),
+    Aggregate(AggregateSql, Direction),
+}
+
+/// Um critério do `ORDER BY` sobre uma agregação (ADR 0278), com os nulos como nas colunas.
+pub(crate) fn aggregate_order_term(expression: &str, direction: Direction) -> String {
+    match direction {
+        Direction::Asc => format!("{expression} ASC NULLS LAST"),
+        Direction::Desc => format!("{expression} DESC NULLS FIRST"),
+    }
 }
 
 /// Um critério do `ORDER BY`: a coluna (qualificada por `table` quando há um) e a direção,

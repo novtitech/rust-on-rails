@@ -321,6 +321,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0275-paginate-no-join",
     "decisoes/0276-group-by-no-join",
     "decisoes/0277-having-no-join",
+    "decisoes/0278-ordem-por-agregacao",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

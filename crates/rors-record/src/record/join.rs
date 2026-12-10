@@ -14,9 +14,10 @@ use crate::error::DbError;
 use crate::record::assoc::{BelongsTo, References};
 use crate::record::exec::{Conn, Executor};
 use crate::record::query::{
-    Direction, Expr, HavingCond, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, limit_sql, order_term,
+    Direction, Expr, HavingCond, Numeric, Order, Ordered, QueryOf, SqlBuf, TypedColumn, aggregate_order_term,
+    limit_sql, order_term,
 };
-use crate::record::select::{Aggregate, Having};
+use crate::record::select::{Aggregate, AggregateOrder, Having};
 use crate::record::value::{FieldType, Row};
 use crate::record::{MAX_PAGE_SIZE, Paginated, Record, sql};
 
@@ -34,6 +35,60 @@ impl<R> sealed::Sealed for Order<R> {}
 impl<R, X> sealed::Sealed for TypedColumn<R, X> {}
 impl<R, O> sealed::Sealed for Aggregate<R, O> {}
 impl<R> sealed::Sealed for Having<R> {}
+impl<R> sealed::Sealed for AggregateOrder<R> {}
+
+/// Um critério de ordem pedido na projeção do join (ADR 0278).
+#[derive(Clone, Debug)]
+enum JoinTerm {
+    /// Uma coluna de um dos lados.
+    Column(Key, Direction),
+    /// Uma agregação, com a coluna já qualificada pelo lado.
+    Aggregate(String, Direction),
+}
+
+impl JoinTerm {
+    fn sql(&self) -> String {
+        match self {
+            Self::Column((side, column), direction) => order_term(Some(side), column, *direction),
+            Self::Aggregate(expression, direction) => aggregate_order_term(expression, *direction),
+        }
+    }
+}
+
+/// Critério aceito pelo [`JoinedSelect::order`]: a ordem por uma coluna ou por uma agregação,
+/// de qualquer das duas tabelas (`authors::name.asc()`, `count_star::<Post>().desc()`; ADR 0278).
+pub trait JoinSelectOrder<R, T, M>: sealed::Sealed {
+    #[doc(hidden)]
+    fn __apply<P, N>(&self, select: &mut JoinedSelect<R, T, P, N>);
+}
+
+impl<R, T> JoinSelectOrder<R, T, OnBase> for Order<R> {
+    fn __apply<P, N>(&self, select: &mut JoinedSelect<R, T, P, N>) {
+        let (column, direction) = self.parts();
+        select.order.push(JoinTerm::Column((BASE, column), direction));
+    }
+}
+
+impl<R, T> JoinSelectOrder<R, T, OnJoined> for Order<T> {
+    fn __apply<P, N>(&self, select: &mut JoinedSelect<R, T, P, N>) {
+        let (column, direction) = self.parts();
+        select.order.push(JoinTerm::Column((JOINED, column), direction));
+    }
+}
+
+impl<R, T> JoinSelectOrder<R, T, OnBase> for AggregateOrder<R> {
+    fn __apply<P, N>(&self, select: &mut JoinedSelect<R, T, P, N>) {
+        let (function, direction) = self.parts();
+        select.order.push(JoinTerm::Aggregate(function.sql_on(Some(BASE)), direction));
+    }
+}
+
+impl<R, T> JoinSelectOrder<R, T, OnJoined> for AggregateOrder<T> {
+    fn __apply<P, N>(&self, select: &mut JoinedSelect<R, T, P, N>) {
+        let (function, direction) = self.parts();
+        select.order.push(JoinTerm::Aggregate(function.sql_on(Some(JOINED)), direction));
+    }
+}
 
 /// Uma coluna no join: o apelido do lado ([`BASE`] ou [`JOINED`]) e o nome.
 type Key = (&'static str, &'static str);
@@ -76,7 +131,7 @@ impl<R, T> Clone for Joined<R, T> {
 /// Mostra o SQL (dialeto SQLite) com `?` no lugar dos valores.
 impl<R: Record, T: Record> fmt::Debug for Joined<R, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let sql = self.sql(Dialect::Sqlite, &pair_list::<R, T>(), Shape::Rows(self.limit, self.offset));
+        let sql = self.sql(Dialect::Sqlite, &pair_list::<R, T>(), Shape::Rows(&[], self.limit, self.offset));
         write!(f, "Joined({})", sql.text)
     }
 }
@@ -405,11 +460,12 @@ group_tuples!(
 enum Shape<'a> {
     /// Sem ordem nem limites (contagem e agregação).
     Unordered,
-    /// A ordem pedida, o `id` da tabela da consulta desempatando, e os limites.
-    Rows(Option<u32>, Option<u64>),
+    /// A ordem pedida (a do join e a da projeção, ADR 0278), o `id` da tabela da consulta
+    /// desempatando, e os limites.
+    Rows(&'a [JoinTerm], Option<u32>, Option<u64>),
     /// `GROUP BY` nas colunas e o `HAVING` (ADR 0277); com `Some`, a ordem pedida, as colunas
     /// do grupo desempatando, e os limites (ADR 0276).
-    Groups(&'a [Key], &'a [HavingCond], Option<(Option<u32>, Option<u64>)>),
+    Groups(&'a [Key], &'a [HavingCond], Option<(&'a [JoinTerm], Option<u32>, Option<u64>)>),
 }
 
 /// As colunas dos dois Records: as de `R` com o próprio nome e as de `T` apelidadas `"j.<coluna>"`,
@@ -460,6 +516,7 @@ impl<R: Record, T: Record> Joined<R, T> {
             projection,
             group: Vec::new(),
             having: Vec::new(),
+            order: Vec::new(),
             _marker: std::marker::PhantomData,
         }
     }
@@ -497,7 +554,7 @@ impl<R: Record, T: Record> Joined<R, T> {
     }
 
     async fn pairs(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<(R, T)>, DbError> {
-        let rows = self.fetch(conn, &pair_list::<R, T>(), Shape::Rows(limit, offset)).await?;
+        let rows = self.fetch(conn, &pair_list::<R, T>(), Shape::Rows(&[], limit, offset)).await?;
         rows.into_iter()
             .map(|mut row| {
                 let record = R::__decode(&row)?;
@@ -688,11 +745,12 @@ impl<R: Record, T: Record> Joined<R, T> {
         out.push(&format!(") AS \"{BASE}\" INNER JOIN ("));
         self.joined.write_source(out);
         out.push(&format!(") AS \"{JOINED}\" ON \"{JOINED}\".\"id\" = \"{BASE}\".{}", sql::quote(self.fk)));
-        let mut order = self.order.clone();
+        let mut order: Vec<JoinTerm> = self.order.iter().map(|(key, d)| JoinTerm::Column(*key, *d)).collect();
         let limits = match shape {
             Shape::Unordered => return,
-            Shape::Rows(limit, offset) => {
-                order.push(((BASE, "id"), Direction::Asc));
+            Shape::Rows(extra, limit, offset) => {
+                order.extend_from_slice(extra);
+                order.push(JoinTerm::Column((BASE, "id"), Direction::Asc));
                 (limit, offset)
             }
             Shape::Groups(group, having, limits) => {
@@ -707,18 +765,18 @@ impl<R: Record, T: Record> Joined<R, T> {
                     out.push(&format!("{} {} ", cond.expression, cond.op));
                     out.param(cond.value.clone());
                 }
-                let Some(limits) = limits else { return };
+                let Some((extra, limit, offset)) = limits else { return };
+                order.extend_from_slice(extra);
                 for key in group {
-                    if !order.iter().any(|(k, _)| k == key) {
-                        order.push((*key, Direction::Asc));
+                    if !order.iter().any(|t| matches!(t, JoinTerm::Column(k, _) if k == key)) {
+                        order.push(JoinTerm::Column(*key, Direction::Asc));
                     }
                 }
-                limits
+                (limit, offset)
             }
         };
         if !order.is_empty() {
-            let terms: Vec<String> =
-                order.iter().map(|((side, column), direction)| order_term(Some(side), column, *direction)).collect();
+            let terms: Vec<String> = order.iter().map(JoinTerm::sql).collect();
             out.push(&format!(" ORDER BY {}", terms.join(", ")));
         }
         out.push(&limit_sql(out.dialect, limits.0, limits.1));
@@ -748,6 +806,8 @@ pub struct JoinedSelect<R, T, P, M> {
     group: Vec<Key>,
     /// As condições do `having` (ADR 0277).
     having: Vec<HavingCond>,
+    /// A ordem pedida depois do `select`, depois da do join (ADR 0278).
+    order: Vec<JoinTerm>,
     _marker: std::marker::PhantomData<fn() -> M>,
 }
 
@@ -797,6 +857,25 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
     #[must_use]
     pub fn having<H>(mut self, condition: impl JoinHaving<R, T, H>) -> Self {
         condition.__apply(&mut self);
+        self
+    }
+
+    /// Acrescenta um critério de ordem, depois dos pedidos antes do `select`: uma coluna ou uma
+    /// agregação, de qualquer das duas tabelas (ADR 0278). A agregação exige `group_by` ou
+    /// agregação na projeção.
+    ///
+    /// ```ignore
+    /// let top = Post::query()
+    ///     .join(posts::author)
+    ///     .select((authors::name, count_star::<Post>()))
+    ///     .group_by(authors::name)
+    ///     .order(count_star::<Post>().desc())
+    ///     .all(&db)
+    ///     .await?;
+    /// ```
+    #[must_use]
+    pub fn order<O>(mut self, order: impl JoinSelectOrder<R, T, O>) -> Self {
+        order.__apply(&mut self);
         self
     }
 
@@ -854,6 +933,9 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
             if !self.having.is_empty() {
                 return Err(invalid("`having` sem `group_by` nem agregação na projeção".to_owned()));
             }
+            if self.order.iter().any(|t| matches!(t, JoinTerm::Aggregate(..))) {
+                return Err(invalid("ordem por agregação sem `group_by` nem agregação na projeção".to_owned()));
+            }
             return Ok(None);
         }
         for key in items.iter().filter_map(|(_, plain, _)| *plain) {
@@ -864,7 +946,11 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
                 )));
             }
         }
-        for (key, _) in &self.query.order {
+        let ordered = self.order.iter().filter_map(|t| match t {
+            JoinTerm::Column(key, _) => Some(key),
+            JoinTerm::Aggregate(..) => None,
+        });
+        for key in self.query.order.iter().map(|(key, _)| key).chain(ordered) {
             if !self.group.contains(key) {
                 return Err(invalid(format!("a ordem usa `{}`, que não está no `group_by`", label::<R, T>(*key))));
             }
@@ -882,8 +968,8 @@ impl<R: Record, T: Record, M, P: JoinProjection<R, T, M>> JoinedSelect<R, T, P, 
 
     async fn run(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<P::Output>, DbError> {
         let shape = match self.grouping()? {
-            Some(group) => Shape::Groups(group, &self.having, Some((limit, offset))),
-            None => Shape::Rows(limit, offset),
+            Some(group) => Shape::Groups(group, &self.having, Some((&self.order, limit, offset))),
+            None => Shape::Rows(&self.order, limit, offset),
         };
         let tables: Vec<&'static str> = self.projection.__items().iter().map(|(_, _, table)| *table).collect();
         let rows = self.query.fetch(conn, &self.list(), shape).await?;

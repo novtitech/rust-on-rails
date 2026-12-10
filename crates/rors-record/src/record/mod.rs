@@ -56,8 +56,8 @@ pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
 pub use id::Id;
 pub use join::{
-    JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinOrder, JoinProjection, Joined, JoinedSelect, OnBase,
-    OnJoined,
+    JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinOrder, JoinProjection, JoinSelectOrder, Joined,
+    JoinedSelect, OnBase, OnJoined,
 };
 pub use nested::WritesNested;
 #[doc(hidden)]
@@ -70,8 +70,8 @@ pub use query::{
 pub use raw::{BindTo, bind, param, types};
 pub use raw::{FromRow, Sql, ToParam};
 pub use select::{
-    Aggregate, Having, Item, Over, Projection, Ranking, Selected, Window, avg, count, count_distinct, count_star,
-    dense_rank, max, min, order_by, partition_by, rank, row_number, sum,
+    Aggregate, AggregateOrder, Having, Item, Over, Projection, Ranking, SelectOrder, Selected, Window, avg, count,
+    count_distinct, count_star, dense_rank, max, min, order_by, partition_by, rank, row_number, sum,
 };
 pub use upsert::{Columns, Upsert};
 pub use value::{DbEnum, FieldType, Param, Row, enum_field};

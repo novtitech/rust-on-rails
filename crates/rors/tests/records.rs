@@ -1204,6 +1204,66 @@ async fn join_having_keeps_the_groups_whose_aggregate_of_either_table_passes() {
 }
 
 #[tokio::test]
+async fn join_select_orders_by_aggregates_and_columns_of_either_table() {
+    use rors::record::{count_star, max};
+    both("join_order", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia, caio) = (&people[0], &people[1], &people[2]);
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL"), (caio, "Zig")] {
+            Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap();
+        }
+        let joined = || Post::query().join(posts::author);
+
+        // Por uma agregação da tabela da consulta e, no empate, por uma coluna da ligada.
+        let rows = joined()
+            .select((authors::name, count_star::<Post>()))
+            .group_by(authors::name)
+            .order(count_star::<Post>().desc())
+            .order(authors::name.desc())
+            .all(&db)
+            .await
+            .unwrap();
+        let rows: Vec<String> = rows.into_iter().map(|(n, c)| format!("{n}:{c}")).collect();
+        assert_eq!(rows, ["Ana Souza:2", "Caio Souza:1", "Bia Lima:1"]);
+
+        // Por uma agregação da tabela ligada: `id` existe nas duas e não fica ambíguo.
+        let titles = joined()
+            .select((posts::title, max(authors::id)))
+            .group_by(posts::title)
+            .order(max(authors::id).desc())
+            .order(posts::title.asc())
+            .all(&db)
+            .await
+            .unwrap();
+        let titles: Vec<&str> = titles.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(titles, ["Zig", "Axum", "Rust", "SQL"]);
+
+        // Sem agrupamento, colunas das duas tabelas, também no `paginate`.
+        let pairs =
+            || joined().select((posts::title, authors::name)).order(authors::name.asc()).order(posts::title.desc());
+        let all = pairs().all(&db).await.unwrap();
+        let all: Vec<&str> = all.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(all, ["SQL", "Rust", "Axum", "Zig"]);
+        let page = pairs().paginate(2, 2, &db).await.unwrap();
+        let page: Vec<&str> = page.items.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(page, ["Axum", "Zig"]);
+
+        // Ordem por agregação sem grupo, ou por coluna fora dele: RORS-DB-031.
+        let err = joined().select(posts::title).order(count_star::<Post>().desc()).all(&db).await.unwrap_err();
+        assert!(err.to_string().contains("RORS-DB-031") && err.to_string().contains("ordem por agregação"), "{err}");
+        let err = joined()
+            .select((authors::name, count_star::<Post>()))
+            .group_by(authors::name)
+            .order(posts::title.asc())
+            .all(&db)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("a ordem usa `posts.title`"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn join_on_the_same_table_takes_the_side_as_an_explicit_marker() {
     use rors::record::{OnBase, OnJoined};
     both("join_self", |db| async move {
@@ -2727,6 +2787,79 @@ async fn having_filters_the_groups_by_their_aggregates() {
         // sem grupo e sem agregação, `having` não faz sentido
         let err = Author::query().select(authors::name).having(count_star().gt(1)).all(&db).await.unwrap_err();
         assert!(err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("having"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_orders_by_aggregates_and_columns_in_the_requested_sequence() {
+    use rors::record::{count_star, max, partition_by, sum};
+    both("order_aggregate", |db| async move {
+        let all = people(&db).await;
+        for (author, n) in [(&all[0], 3), (&all[1], 2), (&all[2], 1)] {
+            for i in 0..n {
+                Post::create(NewPost { author_id: author.id, title: format!("{} {i}", author.name) }, &db)
+                    .await
+                    .unwrap();
+            }
+        }
+        let per_author = || Post::query().select((posts::author_id, count_star())).group_by(posts::author_id);
+        let ascending = per_author().order(count_star().asc()).all(&db).await.unwrap();
+        assert_eq!(ascending, [(all[2].id, 1), (all[1].id, 2), (all[0].id, 3)]);
+        let descending = per_author().order(count_star().desc()).all(&db).await.unwrap();
+        assert_eq!(descending, [(all[0].id, 3), (all[1].id, 2), (all[2].id, 1)]);
+
+        // Agregação nula (a idade da Bia): no começo na decrescente e no fim na crescente, nos
+        // dois bancos.
+        let by_age = |order: rors::record::AggregateOrder<Author>| {
+            Author::query().select((authors::name, max(authors::age))).group_by(authors::name).order(order)
+        };
+        let names = |rows: Vec<(String, Option<i32>)>| rows.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let desc = by_age(max(authors::age).desc()).all(&db).await.unwrap();
+        assert_eq!(names(desc), ["Bia Lima", "100%_real", "Ana Souza", "Caio Souza"]);
+        let asc = by_age(max(authors::age).asc()).all(&db).await.unwrap();
+        assert_eq!(names(asc), ["Caio Souza", "Ana Souza", "100%_real", "Bia Lima"]);
+
+        // Os critérios valem na ordem pedida: a da consulta, depois os do `select`. No empate de
+        // `count_star`, a coluna pedida depois decide; sem ela, o grupo desempataria ao contrário.
+        let rows = Author::query()
+            .select((authors::active, count_star()))
+            .group_by(authors::active)
+            .order(count_star().desc())
+            .order(authors::active.desc())
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, [(true, 2), (false, 2)]);
+        let rows = Author::query()
+            .order(authors::active.asc())
+            .select((authors::active, sum(authors::age)))
+            .group_by(authors::active)
+            .order(sum(authors::age).desc())
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, [(false, Some(40)), (true, Some(54))]);
+
+        // Sem agrupamento, a ordem por coluna depois do `select` vale como antes dele.
+        let names_desc = Author::query().select(authors::name).order(authors::name.desc()).all(&db).await.unwrap();
+        assert_eq!(names_desc, ["Caio Souza", "Bia Lima", "Ana Souza", "100%_real"]);
+
+        // Recusados antes do banco: agregação sem grupo, coluna fora do grupo e janela.
+        let err = Author::query().select(authors::name).order(count_star().desc()).all(&db).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("ordem por agregação"),
+            "{err}"
+        );
+        let err = per_author().order(posts::title.asc()).all(&db).await.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("`title`"), "{err}");
+        let windowed = Author::query()
+            .select((authors::name, count_star().over(partition_by(authors::active))))
+            .order(count_star().desc())
+            .all(&db)
+            .await;
+        let err = windowed.unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-031]") && err.to_string().contains("janela"), "{err}");
     })
     .await;
 }
