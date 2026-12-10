@@ -453,11 +453,12 @@ pub async fn {new_fn}() -> Page {{
 }}
 
 #[action(POST "/{path}", name = "{table}.create")]
-pub async fn {create}(ctx: Ctx, {session}body: Body<{record}Form>) -> Result<Created<{record}>> {{
+pub async fn {create}(ctx: Ctx, {session}flash: Flash, body: Body<{record}Form>) -> Result<Created<{record}>> {{
     {guard}
     let form = body.parse()?;
     let {var} = {record}::create(form, &ctx.db()).await?;
     let location = format!("/{path}/{{}}", {var}.id);
+    flash.notice("Registro criado.")?;
     Ok(Created::new({var}).at(location))
 }}
 
@@ -478,7 +479,8 @@ pub async fn {edit}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Page> {{
 #[action(PATCH "/{path}/{{id}}", name = "{table}.update")]
 pub async fn {update}(
     ctx: Ctx,
-    {session}Path(id): Path<{record}Id>,
+    {session}flash: Flash,
+    Path(id): Path<{record}Id>,
     body: Body<{record}Form>,
 ) -> Result<Json<{record}>> {{
     {guard}
@@ -486,14 +488,16 @@ pub async fn {update}(
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
     {var}.update(form, &db).await?;
+    flash.notice("Registro atualizado.")?;
     Ok(Json({var}))
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<NoContent> {{
+pub async fn {delete}(ctx: Ctx, {session}flash: Flash, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     {guard}
     let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
+    flash.notice("Registro apagado.")?;
     Ok(NoContent)
 }}
 "#

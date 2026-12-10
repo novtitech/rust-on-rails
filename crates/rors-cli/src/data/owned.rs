@@ -248,12 +248,13 @@ pub async fn {new_fn}() -> Page {{
 
 /// Cria um `{record}` do usuário logado: o dono vem da sessão.
 #[action(POST "/{path}", name = "{table}.create"{create_attr})]
-pub async fn {create}(ctx: Ctx, session: Session, body: Body<{record}Input>) -> Result<Created<{record}>> {{
+pub async fn {create}(ctx: Ctx, session: Session, flash: Flash, body: Body<{record}Input>) -> Result<Created<{record}>> {{
     let user = current_user(&ctx, &session).await?;
     let input = body.parse()?;
     let db = ctx.db();
 {checks}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
     let location = format!("/{path}/{{}}", {var}.id);
+    flash.notice("Registro criado.")?;
     Ok(Created::new({var}).at(location))
 }}
 
@@ -279,6 +280,7 @@ pub async fn {edit}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> R
 pub async fn {update}(
     ctx: Ctx,
     session: Session,
+    flash: Flash,
     Path(id): Path<{record}Id>,
     body: Body<{record}Input>,
 ) -> Result<Json<{record}>> {{
@@ -289,16 +291,18 @@ pub async fn {update}(
     let input = body.parse()?;
 {checks}    let owner = {var}.user_id;
     {var}.update(input.into_form(owner), &db).await?;
+    flash.notice("Registro atualizado.")?;
     Ok(Json({var}))
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<NoContent> {{
+pub async fn {delete}(ctx: Ctx, session: Session, flash: Flash, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
     let {var} = {record}::find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     {var}.delete(&db).await?;
+    flash.notice("Registro apagado.")?;
     Ok(NoContent)
 }}
 "#

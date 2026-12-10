@@ -1177,6 +1177,29 @@ const SCAFFOLD_FILES: [&str; 6] = [
     "web/src/components/products/ProductForm.tsx",
 ];
 
+/// As actions de escrita do scaffold gravam o flash que o `AppLayout` mostra na página seguinte
+/// (ADR 0263), depois de alterar; as páginas não gravam nada.
+fn assert_write_actions_flash(actions: &str, table: &str) {
+    for (name, message) in [
+        ("create", Some("Registro criado.")),
+        ("update", Some("Registro atualizado.")),
+        ("delete", Some("Registro apagado.")),
+        ("index", None),
+        ("show", None),
+    ] {
+        let route = format!("name = \"{table}.{name}\"");
+        let start = actions.find(&route).unwrap_or_else(|| panic!("falta {route}:\n{actions}"));
+        let body = actions.get(start..).unwrap().split("\n}\n").next().unwrap();
+        match message {
+            Some(message) => {
+                let notice = format!("flash.notice(\"{message}\")?;\n    Ok(");
+                assert!(body.contains("flash: Flash,") && body.contains(&notice), "{name}:\n{body}");
+            }
+            None => assert!(!body.contains("flash"), "{name}:\n{body}"),
+        }
+    }
+}
+
 #[test]
 fn scaffold_adds_pages_form_policy_and_contracts() {
     let tmp = fullstack();
@@ -1212,6 +1235,7 @@ fn scaffold_adds_pages_form_policy_and_contracts() {
             assert!(body.contains(&format!("Page::new(\"{page}\"")), "{body}");
         }
     }
+    assert_write_actions_flash(&actions, "products");
 
     let policies = read(root, "src/features/products/policies.rs");
     assert!(policies.contains("pub fn manage_product(ctx: &Ctx) -> Decision {"), "{policies}");
@@ -1872,6 +1896,7 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
         "a alteração mantém o dono"
     );
     assert!(actions.contains(".filter(notes::user_id.eq(user.id))"), "a lista é só do usuário:\n{actions}");
+    assert_write_actions_flash(&actions, "notes");
     assert!(actions.contains("skip_authz = \"o dono é o usuário logado\""), "{actions}");
     assert_eq!(actions.matches("authorize!(manage_note(&user, &note))?;").count(), 4, "{actions}");
     let policies = read(root, "src/features/notes/policies.rs");
