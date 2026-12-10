@@ -60,11 +60,11 @@ pub struct ResetForm {
 #[action(POST "/password/reset", name = "accounts.request_password_reset", skip_authz = "redefinição de senha")]
 pub async fn request_password_reset(
     ctx: Ctx,
-    Json(form): Json<ResetRequest>,
+__LOCALE_PARAM__    Json(form): Json<ResetRequest>,
 ) -> Result<StatusCode> {
     let email = normalize_email(&form.email);
     Validation::new()
-        .check("email", is_email(&email), "informe um e-mail válido")
+        .check("email", is_email(&email), __INVALID_EMAIL__)
         .finish()?;
     SendPasswordReset { email }.enqueue(&ctx.db()).await?;
     Ok(StatusCode::ACCEPTED)
@@ -72,12 +72,12 @@ pub async fn request_password_reset(
 
 /// O pedido de redefinição com este hash de token, ainda dentro do prazo. Conferido antes do
 /// Argon2id, que é caro, e fora da transação, que não fica aberta durante o cálculo.
-async fn valid_reset(ctx: &Ctx, token_hash: &str) -> Result<PasswordReset> {
+async fn valid_reset(ctx: &Ctx, token_hash: &str, invalid: &str) -> Result<PasswordReset> {
     PasswordReset::query()
         .filter(password_resets::token_hash.eq(token_hash).and(password_resets::expires_at.gt(now_secs())))
         .first(&ctx.db())
         .await?
-        .ok_or_else(invalid_token)
+        .ok_or_else(|| invalid_token(invalid))
 }
 
 /// Troca a senha com o token do link e encerra todas as sessões da conta.
@@ -85,20 +85,20 @@ async fn valid_reset(ctx: &Ctx, token_hash: &str) -> Result<PasswordReset> {
 pub async fn reset_password(
     ctx: Ctx,
     session: Session,
-    Json(form): Json<ResetForm>,
+__LOCALE_PARAM__    Json(form): Json<ResetForm>,
 ) -> Result<StatusCode> {
     let token_hash = OneTimeToken::hash_of(form.token.trim());
     Validation::new()
         .check(
             "password",
             form.password.expose().chars().count() >= MIN_PASSWORD_CHARS,
-            "use ao menos 15 caracteres",
+            __SHORT_PASSWORD__,
         )
         .finish()?;
     let Some(token_hash) = token_hash else {
-        return Err(invalid_token());
+        return Err(invalid_token(__INVALID_TOKEN__));
     };
-    let reset = valid_reset(&ctx, &token_hash).await?;
+    let reset = valid_reset(&ctx, &token_hash, __INVALID_TOKEN__).await?;
     let hash = ctx.passwords().hash_async(form.password).await?;
 
     let mut tx = ctx.db().begin().await?;
@@ -112,7 +112,7 @@ pub async fn reset_password(
         .first(&mut tx)
         .await?;
     let (1, Some(mut user)) = (consumed, user) else {
-        return Err(invalid_token());
+        return Err(invalid_token(__INVALID_TOKEN__));
     };
     let change = NewPassword {
         password_hash: hash.as_str().to_owned(),
@@ -201,11 +201,11 @@ struct PasswordResetMail<'a> {
 }
 
 /// Mesma resposta para token inexistente, vencido ou já usado.
-fn invalid_token() -> AppError {
+fn invalid_token(message: &str) -> AppError {
     let mut fields = FieldErrors::new();
     fields.insert(
         "token".to_owned(),
-        vec!["o link é inválido ou venceu; peça um novo".to_owned()],
+        vec![message.to_owned()],
     );
     AppError::validation(fields)
 }

@@ -85,15 +85,15 @@ fn sign_in_as(session: &Session, user: &User) -> Result<()> {
 pub async fn sign_up(
     ctx: Ctx,
     session: Session,
-    Json(form): Json<Credentials>,
+__LOCALE_PARAM__    Json(form): Json<Credentials>,
 ) -> Result<(StatusCode, Json<User>)> {
     let email = normalize_email(&form.email);
     Validation::new()
-        .check("email", is_email(&email), "informe um e-mail válido")
+        .check("email", is_email(&email), __INVALID_EMAIL__)
         .check(
             "password",
             form.password.expose().chars().count() >= MIN_PASSWORD_CHARS,
-            "use ao menos 15 caracteres",
+            __SHORT_PASSWORD__,
         )
         .finish()?;
     let hash = ctx.passwords().hash_async(form.password).await?;
@@ -114,7 +114,7 @@ pub async fn sign_up(
 pub async fn sign_in(
     ctx: Ctx,
     session: Session,
-    Json(form): Json<Credentials>,
+__LOCALE_PARAM__    Json(form): Json<Credentials>,
 ) -> Result<StatusCode> {
     let db = ctx.db();
     let passwords = ctx.passwords();
@@ -126,13 +126,13 @@ pub async fn sign_in(
     else {
         // O mesmo custo de uma conta existente: o tempo não revela quais e-mails têm conta.
         let _ignored = passwords.verify_unknown_user_async(form.password).await;
-        return Err(invalid_credentials());
+        return Err(invalid_credentials(__INVALID_CREDENTIALS__));
     };
     let Ok(hash) = PasswordHash::parse(user.password_hash.clone()) else {
-        return Err(invalid_credentials());
+        return Err(invalid_credentials(__INVALID_CREDENTIALS__));
     };
     match passwords.verify_async(form.password.clone(), hash).await {
-        Verification::Invalid => return Err(invalid_credentials()),
+        Verification::Invalid => return Err(invalid_credentials(__INVALID_CREDENTIALS__)),
         Verification::ValidNeedsRehash => {
             // Parâmetros do Argon2id mudaram: grava o hash novo enquanto a senha está em mãos,
             // só se a senha não foi trocada no meio do caminho (a troca vence).
@@ -166,7 +166,7 @@ pub async fn me(Current(user): Current<User>) -> Json<User> {
 pub async fn change_password(
     ctx: Ctx,
     session: Session,
-    Json(form): Json<PasswordChange>,
+__LOCALE_PARAM__    Json(form): Json<PasswordChange>,
 ) -> Result<StatusCode> {
     let mut user = current_user(&ctx, &session).await?;
     let passwords = ctx.passwords();
@@ -179,11 +179,11 @@ pub async fn change_password(
         None => false,
     };
     Validation::new()
-        .check("current_password", valid, "a senha atual não confere")
+        .check("current_password", valid, __WRONG_PASSWORD__)
         .check(
             "password",
             form.password.expose().chars().count() >= MIN_PASSWORD_CHARS,
-            "use ao menos 15 caracteres",
+            __SHORT_PASSWORD__,
         )
         .finish()?;
     let hash = passwords.hash_async(form.password).await?;
@@ -203,8 +203,8 @@ fn sign_in_required() -> AppError {
     AppError::unauthorized("Faça login para continuar.")
 }
 
-fn invalid_credentials() -> AppError {
-    AppError::unauthorized("E-mail ou senha incorretos.")
+fn invalid_credentials(message: &str) -> AppError {
+    AppError::unauthorized(message)
 }
 
 /// E-mails são comparados sem espaços nas pontas e em minúsculas.

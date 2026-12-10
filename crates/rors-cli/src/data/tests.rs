@@ -2194,6 +2194,67 @@ fn auth_shows_the_signed_in_user_and_sign_out_in_an_untouched_app_layout() {
 }
 
 #[test]
+fn auth_errors_come_from_the_ftl_in_both_presets() {
+    for (tmp, preset) in [(project(Database::Sqlite), "api"), (fullstack(), "fullstack")] {
+        let root = tmp.path();
+        auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+        let actions = read(root, "src/features/accounts/actions.rs");
+        let reset = read(root, "src/features/accounts/password_reset.rs");
+        for expected in [
+            ".check(\"email\", is_email(&email), &t!(locale, \"accounts-invalid-email\"))",
+            ".check(\"current_password\", valid, &t!(locale, \"accounts-wrong-current-password\"))",
+            "    locale: Locale,\n    Json(form): Json<Credentials>,\n) -> Result<(StatusCode, Json<User>)> {",
+        ] {
+            assert!(actions.contains(expected), "{preset}: falta {expected:?} em\n{actions}");
+        }
+        assert_eq!(actions.matches("invalid_credentials(&t!(locale, \"accounts-invalid-credentials\"))").count(), 3);
+        assert_eq!(actions.matches("&t!(locale, \"accounts-short-password\")").count(), 2, "{preset}");
+        assert!(!actions.contains("\"E-mail ou senha incorretos.\""), "{preset}: {actions}");
+        for expected in [
+            "    ctx: Ctx,\n    locale: Locale,\n    Json(form): Json<ResetRequest>,",
+            "valid_reset(&ctx, &token_hash, &t!(locale, \"accounts-invalid-token\")).await?",
+            "return Err(invalid_token(&t!(locale, \"accounts-invalid-token\")));",
+        ] {
+            assert!(reset.contains(expected), "{preset}: falta {expected:?} em\n{reset}");
+        }
+        assert!(!actions.contains("__") && !reset.contains("__"), "{preset}: marcador sem troca");
+        let (pt, en) = (read(root, "config/locales/pt-BR/accounts.ftl"), read(root, "config/locales/en/accounts.ftl"));
+        for (key, pt_text, en_text) in [
+            ("accounts-invalid-email", "informe um e-mail válido", "enter a valid e-mail"),
+            ("accounts-short-password", "use ao menos 15 caracteres", "use at least 15 characters"),
+            ("accounts-wrong-current-password", "a senha atual não confere", "the current password does not match"),
+            ("accounts-invalid-credentials", "E-mail ou senha incorretos.", "Wrong e-mail or password."),
+            (
+                "accounts-invalid-token",
+                "o link é inválido ou venceu; peça um novo",
+                "the link is invalid or expired; request a new one",
+            ),
+        ] {
+            assert!(pt.contains(&format!("{key} = {pt_text}\n")), "{preset}: {pt}");
+            assert!(en.contains(&format!("{key} = {en_text}\n")), "{preset}: {en}");
+        }
+        // Sem páginas, o `.ftl` não traz as mensagens do flash, que ficariam sem uso.
+        assert_eq!(pt.contains("accounts-signed-in = "), preset == "fullstack", "{preset}: {pt}");
+        assert_eq!(en.contains("accounts-signed-out = "), preset == "fullstack", "{preset}: {en}");
+        let test = read(root, "tests/accounts.rs");
+        assert!(test.contains("async fn the_errors_follow_the_language_of_the_request()"), "{preset}: {test}");
+        assert!(test.contains(r#"[("en", "Wrong e-mail or password."), ("pt-BR", "E-mail ou senha incorretos.")]"#));
+    }
+    // Sem idiomas, as mensagens ficam em português no código, sem `Locale` nem o teste.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let lib = read(root, "src/lib.rs").replace(".i18n(rors::locales!())", "");
+    std::fs::write(root.join("src/lib.rs"), lib).unwrap();
+    let generated = auth(root, "loja", NOW).unwrap();
+    assert!(generated.warnings.iter().any(|w| w.contains("ficam em português no código")), "{:?}", generated.warnings);
+    generated.plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    assert!(actions.contains("invalid_credentials(\"E-mail ou senha incorretos.\")"), "{actions}");
+    assert!(!actions.contains("Locale") && !actions.contains("__"), "{actions}");
+    assert!(!read(root, "tests/accounts.rs").contains("the_errors_follow_the_language"));
+}
+
+#[test]
 fn auth_flashes_after_sign_in_sign_out_and_password_changes_only_with_pages() {
     let tmp = fullstack();
     let root = tmp.path();
