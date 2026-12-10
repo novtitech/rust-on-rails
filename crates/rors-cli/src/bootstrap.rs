@@ -543,6 +543,7 @@ mod tests {
             smoke: Vec::new(),
             build_target: None,
             machines: Vec::new(),
+            musl_alternative: None,
         }
     }
 

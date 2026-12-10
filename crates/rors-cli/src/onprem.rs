@@ -142,6 +142,9 @@ pub struct Target {
     /// Os `uname -m` aceitos para o pacote que vai ser enviado (ADR 0239); vazio, sem conferência
     /// (no `--rollback`, ou numa arquitetura que o deploy não conhece).
     pub machines: Vec<&'static str>,
+    /// A plataforma musl a sugerir quando o pacote precisa da glibc e o servidor não a tem
+    /// (ADR 0324); `None`, sem conferência (pacote musl, outra plataforma ou `--rollback`).
+    pub musl_alternative: Option<String>,
 }
 
 /// Os `uname -m` que rodam um binário da arquitetura da plataforma `target` (a primeira parte,
@@ -156,6 +159,17 @@ pub(crate) fn machines_for(target: Option<&str>) -> Vec<&'static str> {
         "x86" | "i586" | "i686" => vec!["i386", "i486", "i586", "i686"],
         "arm" | "armv7" => vec!["armv7l", "armv8l"],
         _ => Vec::new(),
+    }
+}
+
+/// A plataforma musl equivalente de um pacote ligado à glibc (ADR 0324): a `target` com `-linux-gnu`
+/// trocado por `-linux-musl` ou, sem ela, a da máquina do build quando ela é Linux com glibc. `None`
+/// para um pacote musl ou de outro sistema, que não precisa da glibc do servidor.
+pub(crate) fn musl_alternative(target: Option<&str>) -> Option<String> {
+    match target {
+        Some(target) => target.contains("-linux-gnu").then(|| target.replacen("-linux-gnu", "-linux-musl", 1)),
+        None => cfg!(all(target_os = "linux", target_env = "gnu"))
+            .then(|| format!("{}-unknown-linux-musl", std::env::consts::ARCH)),
     }
 }
 
@@ -331,6 +345,7 @@ fn resolve(root: &Path, app: &str, cfg: OnpremConfig) -> Result<Target> {
         smoke,
         build_target,
         machines: Vec::new(),
+        musl_alternative: None,
     })
 }
 
@@ -673,8 +688,17 @@ fn preflight<R: Remote>(run: &mut HostRun<'_, R>, t: &Target) -> Result<Listing>
             first = t.machines.first().copied().unwrap_or_default(),
         )
     };
+    // Um binário ligado à glibc não sobe num servidor musl (Alpine): `getconf GNU_LIBC_VERSION`
+    // só responde com a glibc (ADR 0324).
+    let libc = t.musl_alternative.as_deref().map_or_else(String::new, |musl| {
+        format!(
+            "getconf GNU_LIBC_VERSION >/dev/null 2>&1 || {{ echo \"o servidor não tem a glibc (Alpine e outras \
+             distribuições com musl), e o pacote precisa dela: use [onprem] target = \\\"{musl}\\\" em \
+             config/deploy.toml\"; exit 3; }}; "
+        )
+    });
     let script = format!(
-        "set -u; {machine}for c in tar sha256sum curl sudo systemctl; do command -v \"$c\" >/dev/null 2>&1 || {{ echo \"falta o comando $c no servidor\"; exit 3; }}; done; \
+        "set -u; {machine}{libc}for c in tar sha256sum curl sudo systemctl; do command -v \"$c\" >/dev/null 2>&1 || {{ echo \"falta o comando $c no servidor\"; exit 3; }}; done; \
          test -d {p}/releases -a -w {p}/releases || {{ echo \"{path}/releases não existe ou não é gravável pelo usuário do ssh (veja o topo de deploy/systemd/{app}.service)\"; exit 3; }}; \
          echo \"current=$(readlink {p}/current 2>/dev/null)\"; \
          for d in {p}/releases/*; do [ -d \"$d\" ] || continue; n=${{d##*/}}; \
@@ -1134,6 +1158,7 @@ pub fn run(root: &Path, opts: DeployOpts) -> Result<ExitCode> {
         check_clean(manifest.dirty, opts.allow_dirty, "o pacote do `rors build`")?;
         check_bundle_target(&manifest, target.build_target.as_deref())?;
         target.machines = machines_for(manifest.target.as_deref());
+        target.musl_alternative = musl_alternative(manifest.target.as_deref());
         let id = release_id(time::OffsetDateTime::now_utc(), &manifest.version)?;
         if progress {
             println!("\n  release {id}");
@@ -1181,6 +1206,7 @@ mod tests {
             smoke: Vec::new(),
             build_target: None,
             machines: Vec::new(),
+            musl_alternative: None,
         }
     }
 
@@ -1763,6 +1789,48 @@ mod tests {
         );
         deploy(&mut plain, &target());
         assert_eq!(plain.ran("deploy@app1", "uname -m"), 0, "sem pacote (o --rollback), sem conferência");
+    }
+
+    #[test]
+    fn a_glibc_package_needs_a_server_with_glibc() {
+        assert_eq!(musl_alternative(Some("aarch64-unknown-linux-gnu")).as_deref(), Some("aarch64-unknown-linux-musl"));
+        assert_eq!(
+            musl_alternative(Some("armv7-unknown-linux-gnueabihf")).as_deref(),
+            Some("armv7-unknown-linux-musleabihf")
+        );
+        assert_eq!(musl_alternative(Some("x86_64-unknown-linux-musl")), None, "o musl não precisa da glibc");
+        assert_eq!(musl_alternative(Some("x86_64-unknown-freebsd")), None);
+        if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            assert_eq!(musl_alternative(None), Some(format!("{}-unknown-linux-musl", std::env::consts::ARCH)));
+        }
+
+        let t = Target { musl_alternative: Some("x86_64-unknown-linux-musl".into()), ..target() };
+        let mut alpine = Fake::default()
+            .on(
+                "*",
+                "getconf GNU_LIBC_VERSION",
+                false,
+                "o servidor não tem a glibc (Alpine e outras distribuições com musl), e o pacote precisa dela",
+            )
+            .on("*", "sha256sum {}", true, "aa  ./loja\n");
+        let report = deploy(&mut alpine, &t);
+        assert_eq!(report.status, "failed");
+        assert_eq!(alpine.ran("deploy@app1", "sha256sum {}"), 0, "parou no preflight, antes do envio");
+        assert_eq!(alpine.log.len(), 1, "só o preflight rodou: {:?}", alpine.log);
+        assert_eq!(alpine.ran("deploy@app2", ""), 0, "o segundo host não é tocado");
+        let preflight = &alpine.log[0].1;
+        assert!(
+            preflight.contains(
+                "getconf GNU_LIBC_VERSION >/dev/null 2>&1 || { echo \"o servidor não tem a glibc (Alpine e outras \
+                 distribuições com musl), e o pacote precisa dela: use [onprem] target = \\\"x86_64-unknown-linux-musl\\\" \
+                 em config/deploy.toml\"; exit 3; }"
+            ),
+            "{preflight}"
+        );
+
+        let mut plain = healthy();
+        assert_eq!(deploy(&mut plain, &target()).status, "passed");
+        assert_eq!(plain.ran("deploy@app1", "getconf"), 0, "um pacote musl (ou o --rollback) não confere a libc");
     }
 
     #[test]
