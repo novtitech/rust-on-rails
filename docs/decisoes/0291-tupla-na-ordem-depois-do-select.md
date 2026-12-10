@@ -15,7 +15,7 @@ O ADR 0290 deu ao `order` da consulta e do join uma tupla de critérios e deixou
 2. **`JoinedSelect::order` aceita o mesmo, com as tabelas misturadas:** `.order((count_star::<Post>().asc(), authors::name.asc()))`.
 3. **As regras do ADR 0278 valem para cada elemento:** uma coluna solta fora do grupo é recusada, e a agregação sem `group_by` nem agregação na projeção também (`RORS-DB-031`).
 4. **A chamada com um critério não muda.** Os traits `SelectOrder` e `JoinSelectOrder`, já selados, ganham as tuplas.
-5. **Fora deste incremento:** tuplas na janela (`partition_by(..).order(..)` e `order_by(..)`).
+5. **Fora deste incremento:** tuplas na janela (`partition_by(..).order(..)` e `order_by(..)`; chegaram no ADR 0292).
 
 ## Alternativas consideradas
 

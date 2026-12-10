@@ -17,7 +17,7 @@ O exemplo do "Design completo" do query builder no docs/04 ordena por dois crit�
 4. **Uma tupla de um elemento não é aceita.** Para um critério, o `Order` solto basta.
 5. **Fora deste incremento:**
    - tuplas no `order` depois do `select` (`Selected::order` e `JoinedSelect::order`; chegaram no ADR 0291);
-   - tuplas na janela (`partition_by(..).order(..)`).
+   - tuplas na janela (`partition_by(..).order(..)`; chegaram no ADR 0292).
 
 ## Alternativas consideradas
 
