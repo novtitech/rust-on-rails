@@ -18,7 +18,7 @@ O ADR 0247 leva o commit do git ao binário do `rors build` pela variável `RORS
 5. **Fora deste incremento:**
    - a marca de mudanças não commitadas (`dirty`) na imagem;
    - o commit como `LABEL org.opencontainers.image.revision` da imagem (chegou no ADR 0249, como `--label` do `docker build`);
-   - o commit nos logs e nos traces.
+   - o commit nos logs e nos traces (nos logs, no evento de início do servidor, chegou no ADR 0250).
 
 ## Alternativas consideradas
 

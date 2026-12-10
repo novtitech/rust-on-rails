@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Log `servidor iniciado` com `service_version` e `commit`, os mesmos do `rors_build_info`, quando existem ([ADR 0250](docs/decisoes/0250-versao-e-commit-no-log-de-inicio.md)).
 - `rors build --docker`: a imagem recebe os rótulos OCI `org.opencontainers.image.title`, `version` e, num repositório git, `revision`, passados por `--label` ao `docker build` ([ADR 0249](docs/decisoes/0249-rotulos-oci-na-imagem.md)).
 - `rors build --docker`: a imagem traz o commit do git no `rors_build_info`, passado por `--build-arg RORS_BUILD_COMMIT` ao `ARG` que o `Dockerfile` gerado declara no estágio `builder`, depois do `cargo chef cook` ([ADR 0248](docs/decisoes/0248-commit-na-imagem-docker.md)).
 - `rors build`: o commit do git vai para o binário (`RORS_BUILD_COMMIT` na compilação) e para o rótulo `commit` do `rors_build_info`; a anotação "Deploys" dos dashboards passa a marcar também um commit novo ([ADR 0247](docs/decisoes/0247-commit-no-binario.md)).

@@ -252,4 +252,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0247](0247-commit-no-binario.md) | Commit do build no `/metrics` | Proposta |
 | [0248](0248-commit-na-imagem-docker.md) | Commit do build na imagem do `rors build --docker` | Proposta |
 | [0249](0249-rotulos-oci-na-imagem.md) | Rótulos OCI na imagem do `rors build --docker` | Proposta |
+| [0250](0250-versao-e-commit-no-log-de-inicio.md) | Versão e commit no log de início do servidor | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

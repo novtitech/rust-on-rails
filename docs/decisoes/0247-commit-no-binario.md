@@ -25,7 +25,7 @@ O `rors build` já lê o commit do git e o grava no `build-manifest.json`. O bin
 4. **Fora deste incremento:**
    - o commit na imagem do `rors build --docker`: o `Dockerfile` gerado compila dentro do contêiner, sem a variável, e precisaria de um `ARG` (chegou no ADR 0248);
    - a marca de mudanças não commitadas (`dirty`), que fica só no `build-manifest.json`;
-   - o commit nos logs e nos traces.
+   - o commit nos logs e nos traces (nos logs, no evento de início do servidor, chegou no ADR 0250).
 
 ## Alternativas consideradas
 
