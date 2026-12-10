@@ -24,7 +24,7 @@ A docs/08 prevê o snapshot do OpenAPI como teste de contrato: "uma quebra de co
    - ou confirmar a quebra com `rors contracts --allow-breaking`, uma opção de nome explícito.
 4. **O `--check` continua recusando qualquer diferença** (`RORS-CONTRACT-003`) e, quando o `openapi.json` está entre os arquivos desatualizados, lista também as quebras. O CI mostra o motivo sem rodar outro comando.
 5. **Sem `openapi.json` anterior**, nada a comparar. Um arquivo anterior que não é JSON conta como quebra e exige a confirmação.
-6. **A comparação é conservadora** (`rors_contract::breaking::breaking_changes`): aponta o que pode quebrar um cliente que já funciona, sem provar que nada mais quebra. Mudanças dentro de esquemas aninhados sem nome, como `oneOf` e restrições de tamanho, ficam de fora.
+6. **A comparação é conservadora** (`rors_contract::breaking::breaking_changes`): aponta o que pode quebrar um cliente que já funciona, sem provar que nada mais quebra. Mudanças dentro de esquemas aninhados sem nome, como `oneOf` e restrições de tamanho, ficam de fora (as variantes do `oneOf` dos enums chegaram no ADR 0295).
 
 ## Alternativas consideradas
 

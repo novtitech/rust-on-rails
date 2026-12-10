@@ -47,11 +47,11 @@ O `#[derive(Contract)]` (ADR 0016) só aceitava enums sem dados, que viram uma u
   - O TypeScript recusa uma variante que não existe ou uma variante sem os seus campos.
 - **Negativas:**
   - A newtype com etiqueta interna vira `{ t: "A" } & T`. Se `T` não for um objeto, o serde falha ao serializar, e o derive não tem como conferir isso na compilação.
-  - O detector de quebras do `openapi.json` (ADR 0181) não olha dentro de `oneOf` e `anyOf`. Uma variante removida não aparece como quebra.
+  - O detector de quebras do `openapi.json` (ADR 0181) não olha dentro de `oneOf` e `anyOf`. Uma variante removida não aparece como quebra (até o ADR 0295).
 - **Fora deste incremento:**
   - genéricos e `flatten` (o `flatten` chegou no ADR 0271, e os genéricos no ADR 0272);
   - o JSDoc das variantes e dos campos de variante (os `///` do enum continuam no tipo; chegou no ADR 0294);
-  - as quebras dentro de `oneOf` no `rors contracts --breaking`.
+  - as quebras dentro de `oneOf` no `rors contracts --breaking` (chegaram no ADR 0295).
 
 ## Verificação
 
