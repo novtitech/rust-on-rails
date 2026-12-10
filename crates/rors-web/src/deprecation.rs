@@ -3,6 +3,8 @@
 use axum::http::{HeaderMap, HeaderValue, header};
 use rors_core::config::Deprecation;
 
+use crate::action::{RouteDeprecation, RouteInfo};
+
 /// Os prefixos depreciados, com os cabeçalhos já montados no boot.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Deprecations {
@@ -17,6 +19,8 @@ struct Rule {
     deprecation: HeaderValue,
     sunset: Option<HeaderValue>,
     link: Option<HeaderValue>,
+    /// As datas como na configuração, para o `rors routes` (ADR 0327).
+    notice: RouteDeprecation,
 }
 
 impl Deprecations {
@@ -32,7 +36,11 @@ impl Deprecations {
                 let link = (!rule.link.is_empty())
                     .then(|| HeaderValue::from_str(&format!("<{}>; rel=\"deprecation\"", rule.link)).ok())
                     .flatten();
-                Some(Rule { prefix: rule.path.trim_end_matches('/').to_owned(), deprecation, sunset, link })
+                let notice = RouteDeprecation {
+                    since: rule.since.clone(),
+                    sunset: rule.sunset_days().map(|_| rule.sunset.clone()),
+                };
+                Some(Rule { prefix: rule.path.trim_end_matches('/').to_owned(), deprecation, sunset, link, notice })
             })
             .collect();
         rules.sort_by_key(|r| std::cmp::Reverse(r.prefix.len()));
@@ -46,6 +54,14 @@ impl Deprecations {
     /// Se alguma regra cobre `path` (o modelo da rota, no OpenAPI).
     pub(crate) fn covers(&self, path: &str) -> bool {
         self.rules.iter().any(|r| covers(&r.prefix, path))
+    }
+
+    /// Marca as rotas que alguma regra cobre, com as datas da regra que vale (a de prefixo
+    /// mais longo, a mesma dos cabeçalhos).
+    pub(crate) fn mark(&self, infos: &mut [RouteInfo]) {
+        for info in infos {
+            info.deprecated = self.rules.iter().find(|r| covers(&r.prefix, info.path)).map(|r| r.notice.clone());
+        }
     }
 
     /// Acrescenta os cabeçalhos da regra que cobre `path`, se houver.
@@ -87,7 +103,7 @@ fn http_date(days: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn rule(path: &str, since: &str, sunset: &str, link: &str) -> Deprecation {
@@ -122,6 +138,37 @@ mod tests {
         assert!(!api.contains_key("sunset") && !api.contains_key("link"));
         assert!(headers("/apis").is_empty() && headers("/").is_empty());
         assert!(Deprecations::from_config(&[]).is_empty());
+    }
+
+    pub(crate) fn info(path: &'static str) -> RouteInfo {
+        RouteInfo {
+            name: "x.y",
+            method: crate::action::HttpMethod::Get,
+            path,
+            kind: crate::action::ActionKind::Query,
+            handler: "app::x::y",
+            file: "src/x.rs".into(),
+            line: 1,
+            authz: crate::policy::Authz::Skipped,
+            skip_authz: None,
+            body_limit: None,
+            timeout_ms: None,
+            rate_limit: None,
+            deprecated: None,
+        }
+    }
+
+    #[test]
+    fn the_routes_carry_the_dates_of_the_rule_that_wins() {
+        let deps = Deprecations::from_config(&[
+            rule("/api", "2026-12-01", "", ""),
+            rule("/api/v1", "2026-01-01", "2027-06-30", ""),
+        ]);
+        let mut infos = [info("/api/v1/products"), info("/api/v10"), info("/apis")];
+        deps.mark(&mut infos);
+        let dates: Vec<_> =
+            infos.iter().map(|i| i.deprecated.as_ref().map(|d| (d.since.as_str(), d.sunset.as_deref()))).collect();
+        assert_eq!(dates, [Some(("2026-01-01", Some("2027-06-30"))), Some(("2026-12-01", None)), None]);
     }
 
     #[test]

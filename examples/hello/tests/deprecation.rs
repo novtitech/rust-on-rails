@@ -60,3 +60,18 @@ async fn an_invalid_deprecation_stops_the_boot() {
         .to_string();
     assert!(err.contains("RORS-CFG-002") && err.contains("vem antes de `since`"), "{err}");
 }
+
+/// ADR 0327: o `rors routes` (e o `routes_list` do MCP, que lê o `--json`) avisa as rotas
+/// depreciadas com as datas da regra.
+#[tokio::test]
+async fn the_routes_of_a_deprecated_prefix_carry_its_dates() {
+    let app = hello::app()
+        .set("web.deprecations", vec![deprecation("/ola", "2026-12-01", "2027-06-30", "")])
+        .build()
+        .expect("o app sobe");
+    let infos = app.route_infos();
+    let ola = infos.iter().find(|r| r.path == "/ola/{name}").expect("a rota de saudação");
+    let dates = ola.deprecated.as_ref().map(|d| (d.since.as_str(), d.sunset.as_deref()));
+    assert_eq!(dates, Some(("2026-12-01", Some("2027-06-30"))));
+    assert!(infos.iter().filter(|r| !r.path.starts_with("/ola")).all(|r| r.deprecated.is_none()));
+}

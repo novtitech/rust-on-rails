@@ -158,6 +158,20 @@ pub struct RouteInfo {
     /// Taxa por IP, quando a action declara `rate_limit`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<&'static str>,
+    /// A depreciação de `[[web.deprecations]]` que cobre o path (ADR 0327).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<RouteDeprecation>,
+}
+
+/// A regra de `[[web.deprecations]]` que cobre uma rota, com as datas como na configuração.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct RouteDeprecation {
+    /// `AAAA-MM-DD` do cabeçalho `Deprecation`.
+    pub since: String,
+    /// `AAAA-MM-DD` do cabeçalho `Sunset`, quando a regra tem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sunset: Option<String>,
 }
 
 impl From<&ActionDef> for RouteInfo {
@@ -175,6 +189,7 @@ impl From<&ActionDef> for RouteInfo {
             body_limit: def.body_limit,
             timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
             rate_limit: def.rate_limit,
+            deprecated: None,
         }
     }
 }
@@ -316,8 +331,15 @@ pub fn format_routes(infos: &[RouteInfo]) -> String {
             ActionKind::Query => "query",
             ActionKind::Command => "command",
         };
+        let notice = match &i.deprecated {
+            Some(RouteDeprecation { since, sunset: Some(sunset) }) => {
+                format!("  ⚠ depreciada desde {since}, sai em {sunset}")
+            }
+            Some(RouteDeprecation { since, sunset: None }) => format!("  ⚠ depreciada desde {since}"),
+            None => String::new(),
+        };
         out.push_str(&format!(
-            "{:<w_name$}  {:<7}  {:<w_path$}  {:<7}  {}\n",
+            "{:<w_name$}  {:<7}  {:<w_path$}  {:<7}  {}{notice}\n",
             i.name,
             i.method.as_str(),
             i.path,
@@ -331,6 +353,22 @@ pub fn format_routes(infos: &[RouteInfo]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deprecated_route_shows_its_dates_in_the_table() {
+        let info = |path, deprecated| RouteInfo { path, deprecated, ..crate::deprecation::tests::info("/") };
+        let table = format_routes(&[
+            info("/api/v1/x", Some(RouteDeprecation { since: "2026-01-01".into(), sunset: Some("2027-06-30".into()) })),
+            info("/api/v2/x", Some(RouteDeprecation { since: "2026-12-01".into(), sunset: None })),
+            info("/x", None),
+        ]);
+        let lines: Vec<&str> = table.lines().collect();
+        assert!(
+            lines.get(1).is_some_and(|l| l.ends_with("app::x::y  ⚠ depreciada desde 2026-01-01, sai em 2027-06-30"))
+        );
+        assert!(lines.get(2).is_some_and(|l| l.ends_with("app::x::y  ⚠ depreciada desde 2026-12-01")));
+        assert!(lines.get(3).is_some_and(|l| l.ends_with("app::x::y")), "{table}");
+    }
 
     fn noop() -> ActionRoute {
         axum::routing::get(|| async { "ok" })

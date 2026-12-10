@@ -52,7 +52,7 @@ mod tls;
 mod trace_context;
 mod vary;
 
-pub use action::{ActionDef, ActionKind, HttpMethod, RouteInfo, RouteTable};
+pub use action::{ActionDef, ActionKind, HttpMethod, RouteDeprecation, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
 pub use bridge::{Page, PartialReload};
 pub use client_ip::ClientIp;

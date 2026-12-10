@@ -660,6 +660,14 @@ impl App {
         &self.table
     }
 
+    /// As rotas como o `rors routes` as mostra: as de um prefixo de `[[web.deprecations]]`
+    /// trazem as datas da regra que vale (ADR 0327).
+    pub fn route_infos(&self) -> Vec<RouteInfo> {
+        let mut infos = self.table.infos();
+        crate::deprecation::Deprecations::from_config(&self.ctx.config().framework().web.deprecations).mark(&mut infos);
+        infos
+    }
+
     /// Roteador completo (com estado e middleware), útil para testes e embutir em outro servidor.
     ///
     /// Ao servir por conta própria, use
@@ -1597,7 +1605,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
         },
         ["all"] => run_all(app, &cli).await,
         ["routes"] => {
-            let infos = app.routes().infos();
+            let infos = app.route_infos();
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&infos).unwrap_or_default());
             } else {

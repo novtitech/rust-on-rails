@@ -25,8 +25,8 @@ pub use rors_web::{
     BootHookError, ClientIp, Cookie, Cookies, Created, CspNonce, CsrfField, Current, Download, ETag, FieldErrors,
     Fields, Filter, FilterList, Flash, FlashMessages, Headers, HttpMethod, IdempotencyKey, IfMatch, Json, LastEventId,
     MAX_BEARER_TOKEN_BYTES, MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks,
-    PartialReload, Path, Query, RequestId, Result, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse,
-    TraceContext, TypeScriptFile, Validation, run, testing,
+    PartialReload, Path, Query, RequestId, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session,
+    Sorting, Sparse, TraceContext, TypeScriptFile, Validation, run, testing,
 };
 
 /// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];
