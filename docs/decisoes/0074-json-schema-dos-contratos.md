@@ -20,7 +20,7 @@ Esta é a etapa 1 do OpenAPI: o JSON Schema de cada contrato. As operações vê
    - `Option<T>` aceita `null`: `"type": [T, "null"]` quando `T` tem um `type` simples; senão `anyOf` com `{"type": "null"}`.
    - Do `rors-record`: `Id` (`int64`), `Timestamp` (`date-time`), `Date` (`date`), `Paginated<T>` e `CursorPage<T>`.
 2. **`Contract::schema()`** devolve o esquema completo do tipo nomeado; o `json_schema()` dele é só `{"$ref": "#/components/schemas/<Nome>"}`.
-3. **`#[derive(Contract)]`** gera os dois a partir dos mesmos atributos `serde` que montam a declaração TypeScript (`rename`, `rename_all`, `skip`, `transparent`, `skip_serializing_if`); o que o derive já recusa (`flatten`, enums com dados, genéricos) continua sendo erro de compilação.
+3. **`#[derive(Contract)]`** gera os dois a partir dos mesmos atributos `serde` que montam a declaração TypeScript (`rename`, `rename_all`, `skip`, `transparent`, `skip_serializing_if`); o que o derive já recusa (`flatten`, enums com dados, genéricos) continua sendo erro de compilação (os enums com dados chegaram depois, com `oneOf`, no [ADR 0270](0270-enums-com-dados-nos-contratos.md), e o `flatten`, com `allOf`, no [ADR 0271](0271-flatten-nos-contratos.md)).
    - Struct com campos: `object` com `properties` e `required`. Só um campo com `skip_serializing_if` fica fora de `required`, porque pode faltar no JSON; um `Option` sem ele sempre aparece, com `null`.
    - Enum sem dados: `string` com `enum`; enum vazio: `{"not": {}}`.
    - O `///` do tipo e de cada campo vira `description`.

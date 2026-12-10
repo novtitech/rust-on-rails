@@ -62,7 +62,7 @@ O docs/05 promete que `web/src/generated/` contenha `contracts.ts`, com os tipos
 
    Ainda não aceita, e falha na compilação com `RORS-CONTRACT-005`:
    - tipos genéricos;
-   - `#[serde(flatten)]`;
+   - `#[serde(flatten)]` (chegou no ADR 0271);
    - enums com dados (chegaram no ADR 0270);
    - enums com `tag`, `untagged` ou `content` (chegaram no ADR 0270).
 4. **`contracts.ts`:** todos os contratos do binário, em ordem alfabética, para que o arquivo não mude entre compilações. Dois tipos com o mesmo nome TypeScript são erro (`RORS-CONTRACT-001`), com o caminho Rust dos dois.
@@ -83,7 +83,7 @@ O docs/05 promete que `web/src/generated/` contenha `contracts.ts`, com os tipos
    - etapa no `rors verify`, que entra com o `web/` (M4.6);
    - `channels.ts`, `i18n.ts`, `api-client.ts` e o OpenAPI;
    - a ferramenta MCP `contracts.get`;
-   - genéricos, `flatten` e enums com dados (os enums chegaram no ADR 0270).
+   - genéricos, `flatten` e enums com dados (os enums chegaram no ADR 0270, e o `flatten` no ADR 0271).
 
 ## Alternativas consideradas
 

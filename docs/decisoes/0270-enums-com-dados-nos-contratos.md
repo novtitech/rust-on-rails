@@ -49,7 +49,7 @@ O `#[derive(Contract)]` (ADR 0016) só aceitava enums sem dados, que viram uma u
   - A newtype com etiqueta interna vira `{ t: "A" } & T`. Se `T` não for um objeto, o serde falha ao serializar, e o derive não tem como conferir isso na compilação.
   - O detector de quebras do `openapi.json` (ADR 0181) não olha dentro de `oneOf` e `anyOf`. Uma variante removida não aparece como quebra.
 - **Fora deste incremento:**
-  - genéricos e `flatten`;
+  - genéricos e `flatten` (o `flatten` chegou no ADR 0271);
   - o JSDoc das variantes e dos campos de variante (os `///` do enum continuam no tipo);
   - as quebras dentro de `oneOf` no `rors contracts --breaking`.
 
