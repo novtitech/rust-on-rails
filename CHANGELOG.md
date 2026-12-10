@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `preflight` do `rors deploy onprem` confere, com um pacote ligado à glibc, se o servidor a tem (`getconf GNU_LIBC_VERSION`), e para antes do envio num servidor musl (Alpine), sugerindo a plataforma `*-linux-musl` ([ADR 0324](docs/decisoes/0324-glibc-no-preflight.md)).
 - `rors deploy k8s --gateway [namespace/]nome:listener` prende o `HTTPRoute` a um listener do Gateway pelo `sectionName` ([ADR 0323](docs/decisoes/0323-listener-do-gateway.md)).
 - O dashboard Banco do `rors g monitoring --grafana` ganha a variável `slice` da Visão geral, que filtra os painéis de N+1 por rota e por fatia ([ADR 0322](docs/decisoes/0322-variavel-de-fatia-no-banco.md)).
 - A memória do `--web-resources`, do `--worker-resources` e do `--migrate-resources` aceita os sufixos `Ki`, `Ti`, `k`, `M`, `G` e `T` do Kubernetes, além de `Mi` e `Gi`, de 1Mi a 1024Gi contados em bytes ([ADR 0321](docs/decisoes/0321-unidades-de-memoria-no-k8s.md)).

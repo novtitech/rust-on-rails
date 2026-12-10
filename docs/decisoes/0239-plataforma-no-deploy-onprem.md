@@ -22,7 +22,7 @@ O `rors build --target` (ADR 0238) gera o pacote para outra plataforma, mas o `r
    - um servidor diferente para o host com a mensagem `o servidor é <m>, e o pacote é para <arquitetura>`;
    - com uma arquitetura que o deploy não conhece, ou no `--rollback`, que não envia pacote, não há conferência.
 4. **Fora deste incremento:**
-   - conferir a libc do servidor (um binário `gnu` num servidor musl, ou uma glibc antiga);
+   - conferir a libc do servidor (um binário `gnu` num servidor musl, ou uma glibc antiga; o servidor sem glibc chegou no [ADR 0324](0324-glibc-no-preflight.md), e a glibc antiga continua de fora);
    - uma plataforma por host;
    - o `--target` no `rors deploy k8s` (a imagem é construída pelo `Dockerfile`).
 
