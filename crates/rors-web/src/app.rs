@@ -710,7 +710,14 @@ impl App {
             self.table.actions().len(),
             fw.web.health_path,
         );
-        log_started(addr, scheme, self.ctx.env(), self.version.as_deref(), crate::metrics::build_commit());
+        log_started(
+            addr,
+            scheme,
+            self.ctx.env(),
+            self.version.as_deref(),
+            crate::metrics::build_commit(),
+            crate::metrics::build_dirty(),
+        );
         // Um sinal só para o servidor e o worker: os dois param juntos.
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let worker = jobs.map(|admin| {
@@ -786,15 +793,32 @@ pub fn init_tracing(level: &str, format: LogFormat) {
 
 /// O [`init_tracing`] com a seção `[log]` da configuração.
 /// O log de início do servidor, com a versão do app e o commit do build quando existem: os
-/// mesmos `service_version` e `commit` do `rors_build_info` (ADR 0250).
-fn log_started(addr: std::net::SocketAddr, scheme: &str, env: &str, version: Option<&str>, commit: Option<&str>) {
-    tracing::info!(%addr, scheme, env, service_version = version, commit, "servidor iniciado");
+/// mesmos `service_version` e `commit` do `rors_build_info` (ADR 0250). Um build marcado
+/// (`dirty`) ganha `dirty=true`, também no formato `pretty` (ADR 0320).
+fn log_started(
+    addr: std::net::SocketAddr,
+    scheme: &str,
+    env: &str,
+    version: Option<&str>,
+    commit: Option<&str>,
+    dirty: bool,
+) {
+    let dirty = dirty_field(dirty);
+    tracing::info!(%addr, scheme, env, service_version = version, commit, dirty, "servidor iniciado");
 }
 
 /// O log de início do `worker` e do `scheduler`, com o papel, a versão do app e o commit do
-/// build quando existem, como o `servidor iniciado` (ADR 0251).
-pub(crate) fn log_process_started(role: &str, env: &str, version: Option<&str>, commit: Option<&str>) {
-    tracing::info!(role, env, service_version = version, commit, "processo iniciado");
+/// build quando existem, como o `servidor iniciado` (ADR 0251), e a marca de um build com
+/// mudanças (ADR 0320).
+pub(crate) fn log_process_started(role: &str, env: &str, version: Option<&str>, commit: Option<&str>, dirty: bool) {
+    let dirty = dirty_field(dirty);
+    tracing::info!(role, env, service_version = version, commit, dirty, "processo iniciado");
+}
+
+/// O campo `dirty` dos eventos de início: só `true`, num build marcado. O build limpo não ganha
+/// campo, como na raiz das linhas `json` (ADR 0303).
+fn dirty_field(dirty: bool) -> Option<bool> {
+    dirty.then_some(true)
 }
 
 /// No formato `json`, toda linha leva a versão do app e o commit do build da `stamp` (ADR 0283).
@@ -1682,7 +1706,7 @@ mod tests {
     /// Os campos do evento `servidor iniciado`, como `nome=valor`.
     fn started_fields(version: Option<&str>, commit: Option<&str>) -> Vec<String> {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));
-        event_fields(|| super::log_started(addr, "http", "production", version, commit))
+        event_fields(|| super::log_started(addr, "http", "production", version, commit, false))
     }
 
     /// Os campos dos eventos que `emit` registra, como `nome=valor`.
@@ -1737,7 +1761,7 @@ mod tests {
     fn the_worker_and_scheduler_start_log_carries_the_role_version_and_commit_only_when_present() {
         let sha = "81bcb940f4ea48881bffc1d63822656d68a710db";
         assert_eq!(
-            event_fields(|| super::log_process_started("worker", "production", Some("0.1.0"), Some(sha))),
+            event_fields(|| super::log_process_started("worker", "production", Some("0.1.0"), Some(sha), false)),
             [
                 "message=processo iniciado",
                 "role=worker",
@@ -1747,9 +1771,21 @@ mod tests {
             ]
         );
         assert_eq!(
-            event_fields(|| super::log_process_started("scheduler", "production", None, None)),
+            event_fields(|| super::log_process_started("scheduler", "production", None, None, false)),
             ["message=processo iniciado", "role=scheduler", "env=production"]
         );
+    }
+
+    #[test]
+    fn a_dirty_build_marks_the_start_events_and_a_clean_one_does_not() {
+        let sha = "81bcb940f4ea48881bffc1d63822656d68a710db";
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));
+        let started = event_fields(|| super::log_started(addr, "http", "production", None, Some(sha), true));
+        assert_eq!(started.last().map(String::as_str), Some("dirty=true"), "{started:?}");
+        let process = event_fields(|| super::log_process_started("worker", "production", None, Some(sha), true));
+        assert_eq!(process.last().map(String::as_str), Some("dirty=true"), "{process:?}");
+        let clean = event_fields(|| super::log_process_started("worker", "production", None, Some(sha), false));
+        assert!(clean.iter().all(|field| !field.starts_with("dirty")), "o build limpo não ganha campo: {clean:?}");
     }
 
     #[test]
