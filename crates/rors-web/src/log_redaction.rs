@@ -142,6 +142,8 @@ impl VisitFmt for RedactingVisitor<'_> {
 
 /// Os campos do processo, postos na raiz de toda linha `json`:
 /// - `service_version` e `commit` (ADR 0283), os mesmos do evento de início e do `rors_build_info`;
+/// - `dirty: true` (ADR 0303) quando o binário veio de uma árvore com mudanças não commitadas, o
+///   mesmo do rótulo `dirty` do `rors_build_info`;
 /// - `service`, `env` e `role` (ADR 0285): `app.name`, o ambiente e o papel do processo.
 ///
 /// Um valor ausente fica de fora.
@@ -152,12 +154,13 @@ pub(crate) struct Stamp {
     pub(crate) role: Option<&'static str>,
     pub(crate) service_version: Option<String>,
     pub(crate) commit: Option<&'static str>,
+    pub(crate) dirty: bool,
 }
 
 impl Stamp {
     /// Só o commit do binário do `rors build`: o [`crate::init_tracing`] não conhece o app.
     pub(crate) fn of_build() -> Self {
-        Self { commit: crate::metrics::build_commit(), ..Self::default() }
+        Self { commit: crate::metrics::build_commit(), dirty: crate::metrics::build_dirty(), ..Self::default() }
     }
 
     /// Os campos de um processo do app: o nome em `app.name`, o ambiente, o papel (`serve`,
@@ -186,6 +189,10 @@ impl Stamp {
             if let Some(value) = value {
                 object.entry(key).or_insert_with(|| serde_json::Value::String(value.to_owned()));
             }
+        }
+        // Só a marca, nunca `false`: o binário limpo não ganha campo, como no `/metrics`.
+        if self.dirty && self.commit.is_some() {
+            object.entry("dirty").or_insert(serde_json::Value::Bool(true));
         }
     }
 }
@@ -362,6 +369,7 @@ mod tests {
             role: Some("worker"),
             service_version: Some("1.4.2".into()),
             commit: Some("81bcb940f4ea"),
+            dirty: false,
         };
         let out = json_with(Redaction::new::<&str>(&[]), stamp, || {
             tracing::info!("primeiro");
@@ -377,6 +385,36 @@ mod tests {
             assert_eq!(line["commit"], "81bcb940f4ea", "{out}");
         }
         assert_eq!(lines[1]["fields"]["pedido"], 9, "os campos do evento seguem em `fields`: {out}");
+    }
+
+    #[test]
+    fn a_dirty_build_marks_every_json_line_and_a_clean_one_does_not() {
+        let stamp = Stamp { commit: Some("81bcb940f4ea"), dirty: true, ..Stamp::default() };
+        let out = json_with(Redaction::new::<&str>(&[]), stamp, || {
+            tracing::info!("primeiro");
+            tracing::info!(dirty = "do evento", "segundo");
+        });
+        let lines = lines(&out);
+        assert_eq!(lines.len(), 2, "{out}");
+        for line in &lines {
+            assert_eq!(line["dirty"], serde_json::Value::Bool(true), "{out}");
+        }
+        assert_eq!(lines[1]["fields"]["dirty"], "do evento", "o campo do evento fica em `fields`: {out}");
+        // O build limpo não ganha campo, nem `false`.
+        let clean =
+            json_with(Redaction::new::<&str>(&[]), Stamp { commit: Some("81bcb940f4ea"), ..Stamp::default() }, || {
+                tracing::info!("x");
+            });
+        assert!(lines_of(&clean).get("dirty").is_none(), "{clean}");
+        // Sem commit, não há de que o binário se afaste: sem marca, como no `/metrics`.
+        let orphan = json_with(Redaction::new::<&str>(&[]), Stamp { dirty: true, ..Stamp::default() }, || {
+            tracing::info!("x");
+        });
+        assert!(lines_of(&orphan).get("dirty").is_none(), "{orphan}");
+    }
+
+    fn lines_of(out: &str) -> serde_json::Value {
+        lines(out).into_iter().next().expect("uma linha")
     }
 
     #[test]

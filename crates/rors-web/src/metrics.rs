@@ -242,10 +242,21 @@ fn valid_commit(commit: Option<&str>) -> Option<&str> {
 /// A marca de mudanças não commitadas no build, posta pelo `rors build` (ADR 0299).
 const BUILD_DIRTY: Option<&str> = option_env!("RORS_BUILD_DIRTY");
 
-/// O rótulo `dirty="true"` de `rors_build_info`: só com um commit válido e a marca `1`. O
-/// binário não veio exatamente daquele commit, e o rótulo avisa quem olha o `/metrics`.
+/// O binário veio de uma árvore com mudanças não commitadas (ADR 0299): o mesmo do rótulo
+/// `dirty` de `rors_build_info` e do campo `dirty` dos logs `json` (ADR 0303).
+pub(crate) fn build_dirty() -> bool {
+    is_dirty(BUILD_COMMIT, BUILD_DIRTY)
+}
+
+/// Só com um commit válido e a marca `1`: sem commit, não há de que o binário se afaste.
+fn is_dirty(commit: Option<&str>, dirty: Option<&str>) -> bool {
+    valid_commit(commit).is_some() && dirty == Some("1")
+}
+
+/// O rótulo `dirty="true"` de `rors_build_info`. O binário não veio exatamente daquele commit,
+/// e o rótulo avisa quem olha o `/metrics`.
 fn dirty_label(commit: Option<&str>, dirty: Option<&str>) -> &'static str {
-    if valid_commit(commit).is_some() && dirty == Some("1") { ",dirty=\"true\"" } else { "" }
+    if is_dirty(commit, dirty) { ",dirty=\"true\"" } else { "" }
 }
 
 /// O rótulo `commit` de `rors_build_info`, vazio sem um commit válido.
