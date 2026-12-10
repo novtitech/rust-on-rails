@@ -40,7 +40,7 @@ Faltava ordenar pela tabela ligada (posts pelo nome do autor) e ler colunas das 
 - Listas ordenadas pela tabela ligada e relatórios com colunas das duas tabelas ficam tipados, sem `sql!`.
 - Nova API pública: `Joined`, `JoinedSelect`, `JoinFilter`, `JoinOrder`, `JoinColumn`, `JoinProjection`, `OnBase` e `OnJoined`. Os traits são selados, então novos lados (outros joins) podem ser acrescentados sem quebrar ninguém.
 - Fora deste incremento:
-  - agregações e `group_by` sobre o join;
+  - agregações e `group_by` sobre o join (as agregações chegaram no ADR 0274);
   - join por `has_many`;
   - mais de um join por consulta;
   - `paginate` no join.

@@ -360,7 +360,9 @@ let rows = Post::query()
 - Cada lado vira uma subconsulta com os próprios filtros e o soft delete, então os nomes das colunas nunca ficam ambíguos. A ordem, o `limit` e o `offset` pedidos antes do `join` passam para ele.
 - Records sem alvo ficam de fora: chave nula, ou alvo apagado por soft delete. Para mantê-los, com o alvo opcional, use o `join_load` (§4.9).
 - O lado de cada item sai do tipo do Record dele. Num join da tabela com ela mesma (`nodes::parent`), o compilador não tem como saber, e o lado vem explícito: `.filter::<OnJoined>(..)`, `.order::<OnBase>(..)` e `.select::<(OnBase, OnJoined), _>(..)`.
-- A projeção aceita colunas, em tuplas de até 4. Agregações e `group_by` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
+- A projeção aceita colunas, em tuplas de até 4.
+- `sum`, `avg`, `min`, `max` e `count_distinct` aceitam uma coluna de qualquer das duas tabelas, uma linha por par: `joined.sum(authors::age, &db)` soma a idade de um autor uma vez por post dele. Ordem, limite e deslocamento não contam, como no `count` ([ADR 0274](decisoes/0274-agregacoes-no-join.md)).
+- `group_by` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
 
 Ainda não disponível: `stream`. O plano de cada consulta de uma requisição está no painel `/_rors` ([ADR 0171](decisoes/0171-plano-no-painel.md)).
 

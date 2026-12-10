@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O join tipado ganha `sum`, `avg`, `min`, `max` e `count_distinct` com uma coluna de qualquer das duas tabelas (`Post::query().join(posts::author).sum(authors::age, &db)`), uma linha por par, com os filtros dos dois lados ([ADR 0274](docs/decisoes/0274-agregacoes-no-join.md)).
 - `create_nested` e `update_nested` gravam os changesets aninhados em mais de um nível (autor, posts e as etiquetas de cada post), cada nível com a chave do de cima, na mesma transação; antes, os campos `nested` de um changeset de dentro eram validados, mas não gravados ([ADR 0273](docs/decisoes/0273-gravacao-aninhada-em-niveis.md)).
 - `#[derive(Contract)]` aceita tipos genéricos sem limites na definição: `export interface Listing<T>` no `contracts.ts`, `Listing<Stock>` em cada uso e o JSON Schema inline com o esquema dos argumentos ([ADR 0272](docs/decisoes/0272-genericos-nos-contratos.md)).
 - `#[derive(Contract)]` aceita `#[serde(flatten)]` numa struct com campos nomeados: a declaração é a interseção dos próprios campos com cada tipo achatado (`{ .. } & Audit`), e o JSON Schema, um `allOf`; num `Option` ou num mapa continua `RORS-CONTRACT-005` ([ADR 0271](docs/decisoes/0271-flatten-nos-contratos.md)).
