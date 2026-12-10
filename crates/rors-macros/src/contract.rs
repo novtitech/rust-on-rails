@@ -55,21 +55,58 @@ struct FieldOpts {
     flatten: bool,
 }
 
-pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    if !input.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
+/// O que identifica o contrato: o tipo Rust, o nome TypeScript e os parâmetros genéricos.
+struct Meta<'a> {
+    ident: &'a syn::Ident,
+    /// O nome TypeScript, sem parâmetros (`Contract::NAME`).
+    name: String,
+    /// O início da declaração: `Nome` ou `Nome<T, U>` (ADR 0272).
+    header: String,
+    /// O nome Rust, sem `r#`.
+    plain: String,
+    params: Vec<&'a syn::Ident>,
+    description: TokenStream,
+}
+
+/// Os parâmetros de tipo de `generics` (ADR 0272). Só parâmetros de tipo sem limites nem
+/// padrão: o registro do contrato usa um tipo marcador no lugar de cada um, e um limite na
+/// definição (`T: Clone`) exigiria que o marcador o cumprisse. Os limites ficam nos `impl`.
+fn type_params(generics: &syn::Generics) -> syn::Result<Vec<&syn::Ident>> {
+    let refuse = |span: &dyn quote::ToTokens| {
+        syn::Error::new_spanned(
+            span,
             format!(
-                "{UNSUPPORTED} `#[derive(Contract)]` ainda não aceita tipos genéricos: declare um tipo concreto para as props"
+                "{UNSUPPORTED} `#[derive(Contract)]` aceita só parâmetros de tipo sem limites (`struct Page<T>`), sem lifetimes nem `const`; ponha os limites (`T: Serialize`) nos `impl`, não na definição"
             ),
-        ));
+        )
+    };
+    if let Some(clause) = &generics.where_clause {
+        return Err(refuse(clause));
     }
+    let mut params = Vec::new();
+    for param in &generics.params {
+        match param {
+            syn::GenericParam::Type(t) if t.bounds.is_empty() && t.default.is_none() => params.push(&t.ident),
+            other => return Err(refuse(other)),
+        }
+    }
+    Ok(params)
+}
+
+pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let params = type_params(&input.generics)?;
     let container = container_opts(&input.attrs)?;
     let ident = &input.ident;
     let plain = syn::ext::IdentExt::unraw(ident).to_string();
     let name = container.ts_name.clone().unwrap_or_else(|| plain.clone());
+    let header = if params.is_empty() {
+        name.clone()
+    } else {
+        let list: Vec<String> = params.iter().map(|p| syn::ext::IdentExt::unraw(*p).to_string()).collect();
+        format!("{name}<{}>", list.join(", "))
+    };
     let docs = doc_comment(&input.attrs, "");
-    let description = opt_str(doc_text(&input.attrs));
+    let meta = Meta { ident, name, header, plain, params, description: opt_str(doc_text(&input.attrs)) };
     let (body, schema) = match &input.data {
         Data::Struct(data) => {
             if container.tag.is_some() || container.content.is_some() || container.untagged {
@@ -80,7 +117,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     ),
                 ));
             }
-            (struct_body(&name, &data.fields, &container, &docs)?, struct_schema(&data.fields, &container)?)
+            (struct_body(&meta.header, &data.fields, &container, &docs)?, struct_schema(&data.fields, &container)?)
         }
         Data::Enum(data) => {
             let tagging = match (&container.tag, &container.content, container.untagged) {
@@ -97,7 +134,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             };
             let all_unit = data.variants.iter().all(|v| matches!(v.fields, Fields::Unit));
             if !(all_unit && matches!(tagging, Tagging::External)) {
-                return enum_with_data(ident, &name, data, &container, &tagging, &docs, &description, &plain);
+                return enum_with_data(&meta, data, &container, &tagging, &docs);
             }
             let mut variants = Vec::new();
             let mut values = Vec::new();
@@ -112,7 +149,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 values.push(rendered);
             }
             let union = if variants.is_empty() { "never".to_owned() } else { variants.join(" | ") };
-            let decl = format!("{docs}export type {name} = {union};");
+            let decl = format!("{docs}export type {} = {union};", meta.header);
             let schema = if values.is_empty() {
                 quote! { ::rors::__private::contract::serde_json::json!({ "not": {} }) }
             } else {
@@ -127,33 +164,76 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
     };
-    Ok(finish(ident, &name, &plain, &body, &schema, &description))
+    Ok(finish(&meta, &body, &schema))
 }
 
 /// Os `impl` de `TsType` e `Contract` e o registro no slice `CONTRACTS`.
-fn finish(
-    ident: &syn::Ident,
-    name: &str,
-    plain: &str,
-    body: &TokenStream,
-    schema: &TokenStream,
-    description: &TokenStream,
-) -> TokenStream {
+///
+/// Num tipo genérico (ADR 0272), `ts_type` leva os argumentos (`Page<Product>`) e o JSON Schema
+/// vem inline, com o esquema de cada argumento: os `components` do OpenAPI não têm genéricos.
+/// O registro usa um marcador por parâmetro, cujo TypeScript é o próprio nome (`T`), e a
+/// declaração sai como `export interface Page<T>`.
+fn finish(meta: &Meta<'_>, body: &TokenStream, schema: &TokenStream) -> TokenStream {
+    let Meta { ident, name, plain, params, description, .. } = meta;
     // Sem trocar a caixa: `Foo` e `FOO` no mesmo módulo geram statics diferentes.
     let static_name = format_ident!("__RORS_CONTRACT_{}", plain);
     let ident_str = plain;
+    let markers: Vec<syn::Ident> = params
+        .iter()
+        .map(|p| format_ident!("__RorsContractParam_{}_{}", plain, syn::ext::IdentExt::unraw(*p).to_string()))
+        .collect();
+    let marker_names: Vec<String> = params.iter().map(|p| syn::ext::IdentExt::unraw(*p).to_string()).collect();
+    let (impl_generics, ty_generics, registered, ts_type, json_schema) = if params.is_empty() {
+        (
+            quote! {},
+            quote! {},
+            quote! { #ident },
+            quote! { ::std::borrow::ToOwned::to_owned(#name) },
+            quote! { ::rors::__private::contract::schema::reference(#name) },
+        )
+    } else {
+        (
+            quote! { <#(#params: ::rors::__private::contract::TsType),*> },
+            quote! { <#(#params),*> },
+            quote! { #ident<#(#markers),*> },
+            quote! {
+                ::std::format!(
+                    "{}<{}>",
+                    #name,
+                    [#(<#params as ::rors::__private::contract::TsType>::ts_type()),*].join(", ")
+                )
+            },
+            quote! { <Self as ::rors::__private::contract::Contract>::schema() },
+        )
+    };
     quote! {
-        impl ::rors::__private::contract::TsType for #ident {
+        #(
+            #[doc(hidden)]
+            #[allow(non_camel_case_types, reason = "marcador gerado para o parâmetro do tipo genérico")]
+            struct #markers;
+
+            impl ::rors::__private::contract::TsType for #markers {
+                fn ts_type() -> ::std::string::String {
+                    ::std::borrow::ToOwned::to_owned(#marker_names)
+                }
+
+                fn json_schema() -> ::rors::__private::contract::serde_json::Value {
+                    ::rors::__private::contract::serde_json::json!({})
+                }
+            }
+        )*
+
+        impl #impl_generics ::rors::__private::contract::TsType for #ident #ty_generics {
             fn ts_type() -> ::std::string::String {
-                ::std::borrow::ToOwned::to_owned(#name)
+                #ts_type
             }
 
             fn json_schema() -> ::rors::__private::contract::serde_json::Value {
-                ::rors::__private::contract::schema::reference(#name)
+                #json_schema
             }
         }
 
-        impl ::rors::__private::contract::Contract for #ident {
+        impl #impl_generics ::rors::__private::contract::Contract for #ident #ty_generics {
             const NAME: &'static str = #name;
 
             fn declaration() -> ::std::string::String {
@@ -176,24 +256,20 @@ fn finish(
         static #static_name: ::rors::__private::contract::ContractDef = ::rors::__private::contract::ContractDef {
             name: #name,
             rust_path: ::core::concat!(::core::module_path!(), "::", #ident_str),
-            declaration: <#ident as ::rors::__private::contract::Contract>::declaration,
-            schema: <#ident as ::rors::__private::contract::Contract>::schema,
+            declaration: <#registered as ::rors::__private::contract::Contract>::declaration,
+            schema: <#registered as ::rors::__private::contract::Contract>::schema,
         };
     }
 }
 
 /// Um enum com dados (ou com etiqueta): uma união TypeScript com uma linha por variante e o
 /// `oneOf` (`anyOf` no `untagged`) do JSON Schema, como o serde escreve cada variante.
-#[expect(clippy::too_many_arguments, reason = "as partes já calculadas do contrato")]
 fn enum_with_data(
-    ident: &syn::Ident,
-    name: &str,
+    meta: &Meta<'_>,
     data: &syn::DataEnum,
     container: &Container,
     tagging: &Tagging<'_>,
     docs: &str,
-    description: &TokenStream,
-    plain: &str,
 ) -> syn::Result<TokenStream> {
     let ts_of = |ty: &syn::Type| quote! { <#ty as ::rors::__private::contract::TsType>::ts_type() };
     let schema_of = |ty: &syn::Type| quote! { <#ty as ::rors::__private::contract::TsType>::json_schema() };
@@ -378,7 +454,7 @@ fn enum_with_data(
         ts.push(variant_ts_expr);
         schemas.push(variant_schema);
     }
-    let prefix = format!("{docs}export type {name} =");
+    let prefix = format!("{docs}export type {} =", meta.header);
     let body = quote! {{
         let variants: ::std::vec::Vec<::std::string::String> = ::std::vec![#(#ts),*];
         if variants.is_empty() {
@@ -399,7 +475,7 @@ fn enum_with_data(
     } else {
         quote! { ::rors::__private::contract::schema::#combine(::std::vec![#(#schemas),*]) }
     };
-    Ok(finish(ident, name, plain, &body, &schema, description))
+    Ok(finish(meta, &body, &schema))
 }
 
 /// Objeto só com a etiqueta.
@@ -865,7 +941,6 @@ mod tests {
     #[test]
     fn unsupported_shapes_are_compile_errors_with_a_code() {
         for src in [
-            "struct Page<T> { items: Vec<T> }",
             "union U { a: u32 }",
             "#[serde(tag = \"type\")] struct A { a: u32 }",
             "#[serde(untagged)] struct A { a: u32 }",
@@ -895,6 +970,19 @@ mod tests {
         ] {
             let error = error_of(src);
             assert!(error.contains("RORS-CONTRACT-005") && error.contains(expected), "{src}: {error}");
+        }
+        // Genéricos (ADR 0272): só parâmetros de tipo sem limites na definição.
+        assert!(error_of("struct Page<T> { items: Vec<T>, total: u64 }").is_empty());
+        assert!(error_of("#[serde(tag = \"t\")] enum E<A, B> { X { a: A }, Y { b: B } }").is_empty());
+        for src in [
+            "struct A<T: Clone> { a: T }",
+            "struct A<T> where T: Clone { a: T }",
+            "struct A<'a> { a: &'a str }",
+            "struct A<const N: usize> { a: [u8; N] }",
+            "struct A<T = u32> { a: T }",
+        ] {
+            let error = error_of(src);
+            assert!(error.contains("RORS-CONTRACT-005") && error.contains("sem limites"), "{src}: {error}");
         }
         // Combinações que o serde também recusa.
         for (src, expected) in [

@@ -111,6 +111,28 @@ pub struct AuditOnly {
     pub audit: Audit,
 }
 
+/// Uma página de itens de qualquer tipo (ADR 0272).
+#[derive(Debug, Serialize, Contract)]
+pub struct Listing<T> {
+    pub items: Vec<T>,
+    pub next: Option<String>,
+}
+
+/// O resultado de uma operação, com o valor ou o erro.
+#[derive(Debug, Serialize, Contract)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Outcome<V, E> {
+    Ok { value: V },
+    Failed { error: E },
+}
+
+/// Props que usam os genéricos com tipos concretos.
+#[derive(Debug, Serialize, Contract)]
+pub struct CatalogProps {
+    pub products: Listing<Stock>,
+    pub last_import: Outcome<u32, String>,
+}
+
 #[derive(Debug, Serialize, Contract)]
 #[serde(untagged)]
 pub enum Loose {
@@ -246,6 +268,31 @@ async fn flattened_fields_join_the_outer_object() {
     assert_eq!(schema["allOf"][0]["required"], json!(["productName"]));
     assert_eq!(schema["allOf"][1], json!({ "$ref": "#/components/schemas/Audit" }));
     assert_eq!(schema["allOf"][2], json!({ "$ref": "#/components/schemas/Stock" }));
+}
+
+#[tokio::test]
+async fn generic_contracts_declare_their_parameters_and_are_used_with_arguments() {
+    use rors::contract::{Contract as _, TsType as _};
+    use serde_json::json;
+
+    let (contracts, _) = files();
+    for expected in [
+        "/**\n * Uma página de itens de qualquer tipo (ADR 0272).\n */\nexport interface Listing<T> {\n  items: T[];\n  next: string | null;\n}",
+        "export type Outcome<V, E> =\n  | { status: \"ok\"; value: V }\n  | { status: \"failed\"; error: E };",
+        "export interface CatalogProps {\n  products: Listing<Stock>;\n  last_import: Outcome<number, string>;\n}",
+    ] {
+        assert!(contracts.contains(expected), "falta {expected}\nem\n{contracts}");
+    }
+    assert_eq!(contracts.matches("export interface Listing").count(), 1, "um registro por tipo genérico");
+
+    // O JSON Schema de um genérico vem inline, com o esquema de cada argumento.
+    let props = CatalogProps::schema();
+    assert_eq!(
+        props["properties"]["products"]["properties"]["items"]["items"],
+        json!({ "$ref": "#/components/schemas/Stock" })
+    );
+    assert_eq!(props["properties"]["last_import"]["oneOf"][1]["properties"]["error"], json!({ "type": "string" }));
+    assert_eq!(<Listing<Stock>>::ts_type(), "Listing<Stock>");
 }
 
 #[tokio::test]
