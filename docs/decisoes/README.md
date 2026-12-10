@@ -250,4 +250,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0245](0245-reinicios-anotados-nos-dashboards.md) | Reinícios anotados nos dashboards e espera por conexão no Grafana | Proposta |
 | [0246](0246-versao-do-app-nas-metricas.md) | Versão do app no `/metrics` e deploys anotados | Proposta |
 | [0247](0247-commit-no-binario.md) | Commit do build no `/metrics` | Proposta |
+| [0248](0248-commit-na-imagem-docker.md) | Commit do build na imagem do `rors build --docker` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

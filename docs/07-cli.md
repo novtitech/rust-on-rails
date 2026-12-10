@@ -371,7 +371,7 @@ test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 > 2. `npm run build` em `web/`, se o projeto tem frontend (exige `node_modules`);
 > 3. `cargo build --release --bin <app>`, com `--locked` quando há `Cargo.lock`, com o commit em `RORS_BUILD_COMMIT`, que o `/metrics` publica no `rors_build_info` ([ADR 0247](decisoes/0247-commit-no-binario.md)), e, com `--target x86_64-unknown-linux-musl` (ou outra plataforma instalada pelo `rustup target add`), para essa plataforma: o binário vem de `target/<plataforma>/release/`, o SBOM e o CBOM são os dela e o manifest ganha `target` ([ADR 0238](decisoes/0238-rors-build-target.md)). `--target` com `--docker` é recusado, porque o `Dockerfile` compila dentro da imagem;
 > 4. o pacote em `<target>/rors/<app>/`: o binário, `rors.toml`, os `config/*.toml`, `public/build`, o SBOM `sbom.cdx.json`, o CBOM `cbom.cdx.json` e o `build-manifest.json` (app, versão, versão do RoRs, commit, `dirty`, data e o SHA-256 e o tamanho de cada arquivo). O pacote anterior é trocado inteiro, sem sobras;
-> 5. com `--docker`, `docker build -t <app>:<versão> .` a partir do `Dockerfile` (seção 7.5).
+> 5. com `--docker`, `docker build -t <app>:<versão> --build-arg RORS_BUILD_COMMIT=<sha> .` a partir do `Dockerfile` (seção 7.5); o `--build-arg` só vai num repositório git, e o `Dockerfile` gerado o declara como `ARG` do estágio `builder` ([ADR 0248](decisoes/0248-commit-na-imagem-docker.md)).
 >
 > Antes das etapas, o build avisa sobre cada proteção desligada em `[security.allow_insecure]` que vale fora de `development` e `test` (no `rors.toml` e nos `config/*.toml`, menos `development.toml` e `test.toml`), com o motivo escrito no arquivo; no `--json`, a lista vem em `insecure` (docs/17 §17.6). O aviso não impede o build: a aplicação já registra o mesmo aviso no boot.
 >
@@ -1015,7 +1015,7 @@ $ rors generate dockerfile
 | Estágio | Imagem | Faz |
 |---------|--------|-----|
 | `web` (só com `web/package.json`) | `node:22-bookworm-slim` | `npm ci` e `npm run build` para `public/build` |
-| `chef`, `planner`, `builder` | `rust:1.94-slim-bookworm` | `cargo-chef`: as dependências ficam numa camada própria; mudar só o código não as recompila |
+| `chef`, `planner`, `builder` | `rust:1.94-slim-bookworm` | `cargo-chef`: as dependências ficam numa camada própria; mudar só o código não as recompila. O `builder` declara `ARG RORS_BUILD_COMMIT` depois do `cargo chef cook`: o commit vai para o `rors_build_info` sem invalidar a camada das dependências ([ADR 0248](decisoes/0248-commit-na-imagem-docker.md)) |
 | final | `gcr.io/distroless/cc-debian12:nonroot` | binário, `rors.toml`, `config/` e `public/build`; usuário `65532`, `RORS_ENV=production`, `CMD ["serve"]` |
 
 A mesma imagem roda todos os papéis:
@@ -1027,7 +1027,7 @@ docker run -d --read-only -p 3000:3000 -v loja-data:/data -e RORS__DATABASE__URL
 docker run -d -e RORS__DATABASE__URL=… loja worker   # com .jobs() no App::builder()
 ```
 
-Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` roda o build e, em seguida, o `docker build` com esse `Dockerfile`.
+Sem `HEALTHCHECK` (a imagem não tem shell nem `curl`): a sonda do orquestrador usa `GET /ready`. Uma dependência com `path` fora do projeto e a falta do `Cargo.lock` geram avisos. O `rors build --docker` roda o build e, em seguida, o `docker build` com esse `Dockerfile`, passando o commit em `--build-arg RORS_BUILD_COMMIT`. Um `Dockerfile` gerado antes do ADR 0248 não declara o `ARG`: o Docker avisa que o argumento não foi usado, e a imagem sai sem o rótulo `commit` até que a linha `ARG RORS_BUILD_COMMIT` entre no estágio `builder`, antes do `cargo build`.
 
 ### `rors generate compose`
 

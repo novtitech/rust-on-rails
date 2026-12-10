@@ -75,7 +75,7 @@ Os segredos são referenciados, nunca copiados: `secret://aws-sm/…`, `secret:/
 > - **`.dockerignore`:** deixa de fora `.env*`, chaves, bancos locais, `target` e `node_modules`.
 > - **Avisos:** dependências com `path` fora do projeto, que o build não enxerga, e a falta do `Cargo.lock`.
 >
-> O `rors build --docker` roda o build e o `docker build` com esse `Dockerfile` ([ADR 0031](decisoes/0031-rors-build.md)). O `rors generate compose` cria o `deploy/docker-compose.yml` de desenvolvimento ([ADR 0147](decisoes/0147-docker-compose-de-desenvolvimento.md)):
+> O `rors build --docker` roda o build e o `docker build` com esse `Dockerfile` ([ADR 0031](decisoes/0031-rors-build.md)), com o commit em `--build-arg RORS_BUILD_COMMIT` para o `rors_build_info` ([ADR 0248](decisoes/0248-commit-na-imagem-docker.md)). O `rors generate compose` cria o `deploy/docker-compose.yml` de desenvolvimento ([ADR 0147](decisoes/0147-docker-compose-de-desenvolvimento.md)):
 > - **Mailpit:** sempre, no `127.0.0.1:1025` (SMTP) e `127.0.0.1:8025` (interface);
 > - **PostgreSQL 17:** quando `config/development.toml` aponta para um PostgreSQL local, com o banco da URL. Usuário e senha vêm de `PGUSER` e `PGPASSWORD` do shell, e sem elas o compose não sobe.
 >
