@@ -73,7 +73,16 @@ mod tests {
         let sleep = if cfg!(windows) { "Start-Sleep 30" } else { "sleep 30" };
         assert!(output_with_timeout(shell(sleep), Duration::from_millis(200)).unwrap().is_none());
         assert!(start.elapsed() < Duration::from_secs(10));
-        let out = output_with_timeout(shell("echo ola"), Duration::from_secs(10)).unwrap().unwrap();
+        // O prazo só precisa ser curto no comando que deve ser encerrado. Aqui ele é folgado e o
+        // Windows usa o `cmd`: o `powershell` chegou a levar mais de 10 s para iniciar no CI.
+        let echo = if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "echo ola"]);
+            cmd
+        } else {
+            shell("echo ola")
+        };
+        let out = output_with_timeout(echo, Duration::from_secs(60)).unwrap().unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ola"));
     }
 
