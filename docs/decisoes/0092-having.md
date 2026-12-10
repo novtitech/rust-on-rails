@@ -16,7 +16,7 @@ O `group_by` do [ADR 0091](0091-group-by.md) devolve todos os grupos. "Autores c
 3. **O `filter` continua no `WHERE`**, antes de agrupar; o `having` vale depois.
 4. **`having` sem `group_by` nem agregação na projeção** é `RORS-DB-031`, o mesmo código das consultas agrupadas inválidas.
 5. **Os valores vão como parâmetros;** as expressões (`COUNT(*)`, `SUM("coluna")`) são geradas pelo framework, nunca texto de quem chama.
-6. **Fora deste incremento:** `or` e `not` entre condições de `having`, e ordenar por uma agregação (chegou no ADR 0278).
+6. **Fora deste incremento:** `or` e `not` entre condições de `having` (chegaram no ADR 0279), e ordenar por uma agregação (chegou no ADR 0278).
 
 ## Alternativas consideradas
 

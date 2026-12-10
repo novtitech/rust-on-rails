@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `and`, `or` e `not` entre condições de `having`, cada combinação entre parênteses, com o limite de profundidade dos filtros (`RORS-DB-017`), também no join ([ADR 0279](docs/decisoes/0279-or-e-not-no-having.md)).
 - Ordem por agregação nas projeções, com `agregação.asc()`/`.desc()` no `order` depois do `select`, no join e fora dele; o `order` ali também aceita colunas, na sequência das chamadas ([ADR 0278](docs/decisoes/0278-ordem-por-agregacao.md)).
 - `having` no join tipado, com o `Having` de sempre sobre uma agregação de qualquer das duas tabelas, a coluna qualificada pelo lado e o `paginate` que conta só os grupos que passam ([ADR 0277](docs/decisoes/0277-having-no-join.md)).
 - `group_by` no join tipado, com agregações (`count_star`, `count`, `sum`, `max`…) sobre colunas das duas tabelas na projeção, a conferência das colunas soltas (`RORS-DB-031`) e o `paginate` que conta os grupos ([ADR 0276](docs/decisoes/0276-group-by-no-join.md)).

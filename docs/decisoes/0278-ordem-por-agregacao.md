@@ -49,7 +49,7 @@ O `group_by` (ADR 0091) e o `having` (ADR 0092) deixaram de fora a ordem por uma
 - **Positivas:** os relatórios agrupados ("os mais", "os menos") saem do query builder, no join e fora dele.
 - **Negativas:** a ordem pode ser pedida em dois lugares, antes e depois do `select`. A regra é única: a de antes vem primeiro.
 - **Fora deste incremento:**
-  - `or` e `not` entre condições de `having`;
+  - `or` e `not` entre condições de `having` (chegaram no ADR 0279);
   - join por `has_many`;
   - mais de um join por consulta.
 
