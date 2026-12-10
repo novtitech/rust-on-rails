@@ -471,6 +471,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn workspace_globs_may_have_a_star_at_any_level() {
+        let md5 = "fn t() { md5::compute(b\"\"); }\n";
+        let manifest = "[package]\nname = \"x\"\n";
+        let dir = project(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*/*\", \"plugins/*/impl/*\", \"./libs/*\", \"a/*/*/*/*/*\", \"z/**\", \"p/x-*\", \"q/*/../*\"]\n",
+            ),
+            ("crates/dominio/pedidos/Cargo.toml", manifest),
+            ("crates/dominio/pedidos/src/lib.rs", md5),
+            ("crates/infra/banco/Cargo.toml", manifest),
+            ("crates/infra/banco/src/lib.rs", md5),
+            ("crates/raso/Cargo.toml", manifest),
+            ("crates/raso/src/lib.rs", md5),
+            ("plugins/pix/impl/v1/Cargo.toml", manifest),
+            ("plugins/pix/impl/v1/src/lib.rs", md5),
+            ("plugins/pix/outro/v1/Cargo.toml", manifest),
+            ("plugins/pix/outro/v1/src/lib.rs", md5),
+            ("libs/util/Cargo.toml", manifest),
+            ("libs/util/src/lib.rs", md5),
+            ("a/b/c/d/e/f/Cargo.toml", manifest),
+            ("a/b/c/d/e/f/src/lib.rs", md5),
+            ("z/y/Cargo.toml", manifest),
+            ("z/y/src/lib.rs", md5),
+            ("p/x-1/Cargo.toml", manifest),
+            ("p/x-1/src/lib.rs", md5),
+            ("q/r/Cargo.toml", manifest),
+            ("q/r/src/lib.rs", md5),
+        ]);
+        let report = check(dir.path());
+        let files: Vec<&str> = report.findings.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(
+            files,
+            [
+                "crates/dominio/pedidos/src/lib.rs",
+                "crates/infra/banco/src/lib.rs",
+                "libs/util/src/lib.rs",
+                "plugins/pix/impl/v1/src/lib.rs",
+            ],
+            "um `*` por nível; mais de 4, `**`, glob parcial e `..` ficam de fora"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_matched_by_a_star_in_the_middle_is_not_followed() {
+        let dir = project(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*/*\"]\n"),
+            ("fora/core/Cargo.toml", "[package]\nname = \"x\"\n"),
+            ("fora/core/src/lib.rs", "fn t() { md5::compute(b\"\"); }\n"),
+        ]);
+        std::fs::create_dir_all(dir.path().join("crates")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("fora"), dir.path().join("crates/ponte")).unwrap();
+        assert!(check(dir.path()).findings.is_empty(), "{:?}", check(dir.path()).findings);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_workspace_member_behind_a_symlink_is_not_followed() {
