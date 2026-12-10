@@ -22,6 +22,47 @@ const PASSWORD_RESET_TXT: &str = include_str!("../templates/auth/templates/passw
 const PASSWORD_RESET_HTML: &str = include_str!("../templates/auth/templates/password_reset.html");
 const ACCOUNTS_TEST_RS: &str = include_str!("../templates/auth/accounts_test.rs");
 const PAGES_RS: &str = include_str!("../templates/auth/pages.rs");
+/// Flash das actions de conta num projeto com páginas (ADR 0268): o login, o logout e as
+/// trocas de senha respondem `204`, e a página que o formulário visita em seguida mostra a
+/// mensagem. Sem páginas (preset `api`), as actions ficam sem flash: ninguém leria a
+/// mensagem, e o logout continua sem abrir uma sessão nova.
+const ACTIONS_FLASH: &[(&str, &str)] = &[
+    (
+        "    session: Session,\n    Json(form): Json<Credentials>,\n) -> Result<StatusCode> {\n",
+        "    session: Session,\n    flash: Flash,\n    Json(form): Json<Credentials>,\n) -> Result<StatusCode> {\n",
+    ),
+    (
+        "        Verification::Valid => {}\n    }\n    sign_in_as(&session, &user)?;\n",
+        "        Verification::Valid => {}\n    }\n    sign_in_as(&session, &user)?;\n    flash.notice(\"Você entrou.\")?;\n",
+    ),
+    (
+        "pub async fn sign_out(session: Session) -> StatusCode {\n    session.logout();\n    StatusCode::NO_CONTENT\n}",
+        "pub async fn sign_out(session: Session, flash: Flash) -> Result<StatusCode> {\n    session.logout();\n    \
+         // Depois do logout, o flash abre uma sessão nova, sem login, só com a mensagem.\n    \
+         flash.notice(\"Você saiu.\")?;\n    Ok(StatusCode::NO_CONTENT)\n}",
+    ),
+    (
+        "    session: Session,\n    Json(form): Json<PasswordChange>,\n",
+        "    session: Session,\n    flash: Flash,\n    Json(form): Json<PasswordChange>,\n",
+    ),
+    (
+        "    session.revoke_subject(&user.id.to_string()).await?;\n    sign_in_as(&session, &user)?;\n",
+        "    session.revoke_subject(&user.id.to_string()).await?;\n    sign_in_as(&session, &user)?;\n    \
+         flash.notice(\"Senha trocada. As outras sessões foram encerradas.\")?;\n",
+    ),
+];
+/// Flash da redefinição de senha num projeto com páginas (ADR 0268).
+const PASSWORD_RESET_FLASH: &[(&str, &str)] = &[
+    (
+        "    session: Session,\n    Json(form): Json<ResetForm>,\n",
+        "    session: Session,\n    flash: Flash,\n    Json(form): Json<ResetForm>,\n",
+    ),
+    (
+        "    session.revoke_subject(&user.id.to_string()).await?;\n    Ok(StatusCode::NO_CONTENT)\n",
+        "    session.revoke_subject(&user.id.to_string()).await?;\n    \
+         flash.notice(\"Senha redefinida. Entre com a senha nova.\")?;\n    Ok(StatusCode::NO_CONTENT)\n",
+    ),
+];
 /// O `src/shared/layouts.rs` do preset `fullstack` com o usuário logado (ADR 0264).
 const SHARED_LAYOUTS_RS: &str = include_str!("../templates/auth/shared_layouts.rs");
 const SHARED_LAYOUTS: &str = "src/shared/layouts.rs";
@@ -196,6 +237,19 @@ pub struct AuthPlan {
     pub warnings: Vec<String>,
 }
 
+/// Aplica as trocas de `edits` ao template; cada trecho antigo precisa aparecer uma vez só,
+/// para uma mudança no template não deixar uma action sem o flash em silêncio.
+fn with_flash(template: &str, edits: &[(&str, &str)]) -> Result<String> {
+    let mut text = template.to_owned();
+    for (old, new) in edits {
+        if text.matches(old).count() != 1 {
+            bail!("template do `rors g auth` sem o trecho esperado para o flash: {old:?} (bug do rors)");
+        }
+        text = text.replacen(old, new, 1);
+    }
+    Ok(text)
+}
+
 /// Põe o usuário logado nas props compartilhadas (ADR 0264), só se `src/shared/layouts.rs` ainda é
 /// o que o `rors new` gerou: um arquivo editado fica como está, com um aviso.
 fn plan_shared_user(plan: &mut Plan, root: &Path, warnings: &mut Vec<String>) -> Result<()> {
@@ -263,14 +317,20 @@ pub fn auth(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
         }
     }
     plan.create(root, &format!("{SLICE}/records.rs"), RECORDS_RS.to_owned())?;
-    plan.create(root, &format!("{SLICE}/actions.rs"), ACTIONS_RS.to_owned())?;
-    plan.create(root, &format!("{SLICE}/password_reset.rs"), PASSWORD_RESET_RS.to_owned())?;
+    let pages = root.join(RORS_REACT).is_file();
+    let (actions, password_reset) = if pages {
+        (with_flash(ACTIONS_RS, ACTIONS_FLASH)?, with_flash(PASSWORD_RESET_RS, PASSWORD_RESET_FLASH)?)
+    } else {
+        (ACTIONS_RS.to_owned(), PASSWORD_RESET_RS.to_owned())
+    };
+    plan.create(root, &format!("{SLICE}/actions.rs"), actions)?;
+    plan.create(root, &format!("{SLICE}/password_reset.rs"), password_reset)?;
     plan.create(root, &format!("{SLICE}/templates/password_reset.txt"), PASSWORD_RESET_TXT.to_owned())?;
     plan.create(root, &format!("{SLICE}/templates/password_reset.html"), PASSWORD_RESET_HTML.to_owned())?;
     let features = plan.current(root, FEATURES_MOD)?.unwrap_or_default();
     plan.put(root, FEATURES_MOD, append_line(&features, "pub mod accounts;", "pub mod "));
     let mut test = ACCOUNTS_TEST_RS.replace("__CRATE__", crate_name);
-    if root.join(RORS_REACT).is_file() {
+    if pages {
         plan_pages(&mut plan, root)?;
         test.push_str(PAGES_TEST);
         warnings.push(

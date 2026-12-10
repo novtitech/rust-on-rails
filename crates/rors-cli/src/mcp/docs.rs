@@ -311,6 +311,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0265-partial-reload",
     "decisoes/0266-props-adiadas",
     "decisoes/0267-contexto-de-agentes-do-bridge",
+    "decisoes/0268-flash-nas-actions-de-conta",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

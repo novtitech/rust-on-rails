@@ -2084,3 +2084,40 @@ fn auth_adds_the_signed_in_user_to_the_shared_props_of_an_untouched_layout() {
     auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
     assert!(!root.join("src/shared").exists());
 }
+
+#[test]
+fn auth_flashes_after_sign_in_sign_out_and_password_changes_only_with_pages() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    for expected in [
+        "    session: Session,\n    flash: Flash,\n    Json(form): Json<Credentials>,\n) -> Result<StatusCode> {",
+        "    sign_in_as(&session, &user)?;\n    flash.notice(\"Você entrou.\")?;\n    Ok(StatusCode::NO_CONTENT)",
+        "pub async fn sign_out(session: Session, flash: Flash) -> Result<StatusCode> {\n    session.logout();",
+        "    flash.notice(\"Você saiu.\")?;\n    Ok(StatusCode::NO_CONTENT)\n}",
+        "    session: Session,\n    flash: Flash,\n    Json(form): Json<PasswordChange>,",
+        "    sign_in_as(&session, &user)?;\n    flash.notice(\"Senha trocada. As outras sessões foram encerradas.\")?;",
+    ] {
+        assert!(actions.contains(expected), "falta {expected:?} em\n{actions}");
+    }
+    // O cadastro responde com o usuário em JSON e não grava flash.
+    assert_eq!(actions.matches("flash.notice(").count(), 3, "{actions}");
+    let reset = read(root, "src/features/accounts/password_reset.rs");
+    assert!(reset.contains("    session: Session,\n    flash: Flash,\n    Json(form): Json<ResetForm>,"), "{reset}");
+    assert!(
+        reset.contains(
+            "    flash.notice(\"Senha redefinida. Entre com a senha nova.\")?;\n    Ok(StatusCode::NO_CONTENT)"
+        ),
+        "{reset}"
+    );
+
+    // Sem páginas (preset `api`): as actions ficam como no template, sem flash.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let actions = read(root, "src/features/accounts/actions.rs");
+    assert!(!actions.contains("Flash") && !actions.contains("flash"), "{actions}");
+    assert!(actions.contains("pub async fn sign_out(session: Session) -> StatusCode {"), "{actions}");
+    assert!(!read(root, "src/features/accounts/password_reset.rs").contains("flash"));
+}
