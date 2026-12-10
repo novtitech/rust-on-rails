@@ -20,7 +20,7 @@ O docs/10 §10.7 planeja painéis por fatia, e o ADR 0218 os deixou para depois 
 4. **Os demais dashboards não mudam.** O Banco, os Jobs e o Runtime não têm rótulo de fatia.
 5. **Fora deste incremento:**
    - uma variável `slice` no dashboard, para filtrar os painéis por rota;
-   - o N+1 por fatia no dashboard Banco;
+   - o N+1 por fatia no dashboard Banco (chegou no ADR 0255);
    - os links para traces e os dashboards de tempo real, segurança e IA, que dependem de métricas que ainda não existem.
 
 ## Alternativas consideradas

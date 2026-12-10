@@ -298,6 +298,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0252-action-e-fatia-nas-metricas-http",
     "decisoes/0253-slo-por-fatia-tipo-e-action",
     "decisoes/0254-paineis-por-fatia",
+    "decisoes/0255-n-mais-1-por-fatia",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
