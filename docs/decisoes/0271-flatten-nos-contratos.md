@@ -24,7 +24,7 @@ O `#[serde(flatten)]` junta os campos de um tipo aos do objeto de fora. É o jei
    - O `rename_all` da struct vale para os próprios campos. Os campos achatados saem como o tipo de dentro os escreve, igual ao serde.
 2. **O JSON Schema é um `allOf`:** o objeto com os próprios campos e o esquema (em geral `$ref`) de cada tipo achatado.
 3. **Ficam recusados, com `RORS-CONTRACT-005` e uma mensagem que diz o motivo:**
-   - `flatten` num `Option<T>`: os campos somem quando é `None`, e a interseção diria que sempre existem;
+   - `flatten` num `Option<T>`: os campos somem quando é `None`, e a interseção diria que sempre existem (aceito no ADR 0296, com uma união);
    - `flatten` num mapa (`HashMap`, `BTreeMap`, `IndexMap`): `{ id: number } & Record<string, string>` é um tipo que nenhum objeto satisfaz no TypeScript;
    - `flatten` com `skip_serializing_if`, pelo mesmo motivo do `Option`;
    - `flatten` numa tupla, num newtype ou num campo de variante de enum.
@@ -48,7 +48,7 @@ O `#[serde(flatten)]` junta os campos de um tipo aos do objeto de fora. É o jei
   - O detector de quebras do `openapi.json` (ADR 0181) não olha dentro de `allOf`.
 - **Fora deste incremento:**
   - genéricos (chegaram no ADR 0272);
-  - `flatten` num `Option` ou num mapa.
+  - `flatten` num `Option` (chegou no ADR 0296) ou num mapa.
 
 ## Verificação
 
