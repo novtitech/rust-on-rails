@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `having` no join tipado, com o `Having` de sempre sobre uma agregação de qualquer das duas tabelas, a coluna qualificada pelo lado e o `paginate` que conta só os grupos que passam ([ADR 0277](docs/decisoes/0277-having-no-join.md)).
 - `group_by` no join tipado, com agregações (`count_star`, `count`, `sum`, `max`…) sobre colunas das duas tabelas na projeção, a conferência das colunas soltas (`RORS-DB-031`) e o `paginate` que conta os grupos ([ADR 0276](docs/decisoes/0276-group-by-no-join.md)).
 - `paginate(page, per_page, &db)` no join tipado e na projeção dele, com o `Paginated` de sempre, o total dos pares filtrados e o tamanho limitado a `MAX_PAGE_SIZE` ([ADR 0275](docs/decisoes/0275-paginate-no-join.md)).
 - O join tipado ganha `sum`, `avg`, `min`, `max` e `count_distinct` com uma coluna de qualquer das duas tabelas (`Post::query().join(posts::author).sum(authors::age, &db)`), uma linha por par, com os filtros dos dois lados ([ADR 0274](docs/decisoes/0274-agregacoes-no-join.md)).

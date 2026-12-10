@@ -375,7 +375,8 @@ let rows = Post::query()
       .await
       .unwrap();
   ```
-- `having` sobre o join, joins por `has_many` e mais de um join por consulta ainda não existem.
+- `having(condição)` filtra os grupos por uma agregação de qualquer das duas tabelas, com o mesmo `Having` do `having` sem join (`sum(authors::age).ge(30)`), somando com `AND` às anteriores ([ADR 0277](decisoes/0277-having-no-join.md)). Sem `group_by` nem agregação na projeção, dá `RORS-DB-031`.
+- Joins por `has_many` e mais de um join por consulta ainda não existem.
 
 Ainda não disponível: `stream`. O plano de cada consulta de uma requisição está no painel `/_rors` ([ADR 0171](decisoes/0171-plano-no-painel.md)).
 

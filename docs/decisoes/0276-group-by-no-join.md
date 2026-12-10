@@ -47,7 +47,7 @@ O join tipado (ADR 0155) projeta colunas das duas tabelas, e o ADR 0274 trouxe a
   - o `Aggregate` passou a guardar a função e a coluna separadas, para qualificar a coluna no join, sem mudar o SQL gerado sem join;
   - a ordem por uma agregação ainda não existe, nem no join nem fora dele.
 - **Fora deste incremento:**
-  - `having` sobre o join;
+  - `having` sobre o join (chegou no ADR 0277);
   - join por `has_many`;
   - mais de um join por consulta.
 
