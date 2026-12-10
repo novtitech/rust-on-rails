@@ -97,8 +97,25 @@ const MAX_CANARY_STEPS: usize = 10;
 /// Mais CPU aceita em `--web-resources` e `--worker-resources`, em milicores (256 núcleos).
 const MAX_CPU_MILLI: u64 = 256_000;
 
-/// Mais memória aceita em `--web-resources` e `--worker-resources`, em MiB (1 TiB).
-const MAX_MEMORY_MIB: u64 = 1024 * 1024;
+/// Menos memória aceita em `--web-resources` e `--worker-resources`, em bytes (1 MiB).
+const MIN_MEMORY_BYTES: u64 = 1 << 20;
+
+/// Mais memória aceita em `--web-resources` e `--worker-resources`, em bytes (1 TiB).
+const MAX_MEMORY_BYTES: u64 = 1 << 40;
+
+/// Os sufixos de memória aceitos e quantos bytes cada um vale (ADR 0321): os binários do
+/// Kubernetes (`Ki` a `Ti`) e os decimais (`k` a `T`). O número sem sufixo, em bytes, fica de
+/// fora: `memory=128` é quase sempre um `128Mi` esquecido.
+const MEMORY_UNITS: [(&str, u64); 8] = [
+    ("Ki", 1 << 10),
+    ("Mi", 1 << 20),
+    ("Gi", 1 << 30),
+    ("Ti", 1 << 40),
+    ("k", 1_000),
+    ("M", 1_000_000),
+    ("G", 1_000_000_000),
+    ("T", 1_000_000_000_000),
+];
 
 /// Os recursos de um contêiner (ADR 0302): o pedido de CPU, o pedido e o limite de memória. Sem
 /// limite de CPU, de propósito: ele estrangula o processo mesmo com o nó ocioso.
@@ -797,14 +814,16 @@ fn by_group<T>(
 }
 
 /// `cpu=…,memory=…,memory-limit=…` (ADR 0302), cada chave uma vez e opcional (a ausente fica com o
-/// padrão). A CPU em milicores (`250m`) ou núcleos inteiros (`2`); a memória em `Mi` ou `Gi`. O
-/// limite de memória nunca fica abaixo do pedido, que o Kubernetes recusaria no `apply`.
+/// padrão). A CPU em milicores (`250m`) ou núcleos inteiros (`2`); a memória com um sufixo do
+/// Kubernetes, binário (`Mi`, `Gi`) ou decimal (`M`, `G`), ADR 0321. O limite de memória nunca
+/// fica abaixo do pedido, que o Kubernetes recusaria no `apply`.
 fn check_resources(flag: &str, value: &str) -> Result<Resources> {
     let usage = || {
         format!(
-            "{flag} `{value}` inválido: use cpu=<n>m|<n>,memory=<n>Mi|<n>Gi,memory-limit=<n>Mi|<n>Gi, como \
-             cpu=250m,memory=256Mi,memory-limit=1Gi, cada chave uma vez (a ausente fica com o padrão \
-             100m, 128Mi e 512Mi), a CPU até 256 núcleos e a memória até 1024Gi"
+            "{flag} `{value}` inválido: use cpu=<n>m|<n>,memory=<n><unidade>,memory-limit=<n><unidade>, \
+             como cpu=250m,memory=256Mi,memory-limit=1Gi, cada chave uma vez (a ausente fica com o \
+             padrão 100m, 128Mi e 512Mi), a CPU até 256 núcleos e a memória de 1Mi a 1024Gi, com a \
+             unidade Ki, Mi, Gi, Ti, k, M, G ou T"
         )
     };
     let mut out = Resources::default();
@@ -817,14 +836,14 @@ fn check_resources(flag: &str, value: &str) -> Result<Resources> {
             "memory-limit" => (2, &mut out.memory_limit),
             _ => bail!(usage()),
         };
-        let ok = if slot == 0 { cpu_milli(quantity).is_some() } else { memory_mib(quantity).is_some() };
+        let ok = if slot == 0 { cpu_milli(quantity).is_some() } else { memory_bytes(quantity).is_some() };
         let first = seen.get_mut(slot).is_some_and(|s| !std::mem::replace(s, true));
         if !(ok && first) {
             bail!(usage());
         }
         *field = quantity.to_owned();
     }
-    let (request, limit) = (memory_mib(&out.memory), memory_mib(&out.memory_limit));
+    let (request, limit) = (memory_bytes(&out.memory), memory_bytes(&out.memory_limit));
     if request > limit {
         bail!(
             "{flag} `{value}`: o pedido de memória ({}) passa do limite ({}); suba também o memory-limit",
@@ -850,14 +869,11 @@ fn cpu_milli(value: &str) -> Option<u64> {
     (milli <= MAX_CPU_MILLI).then_some(milli)
 }
 
-/// Memória em `Mi` ou `Gi`, até [`MAX_MEMORY_MIB`].
-fn memory_mib(value: &str) -> Option<u64> {
-    let mib = if let Some(n) = value.strip_suffix("Mi") {
-        quantity_number(n)?
-    } else {
-        quantity_number(value.strip_suffix("Gi")?)?.checked_mul(1024)?
-    };
-    (mib <= MAX_MEMORY_MIB).then_some(mib)
+/// Memória em bytes, com um dos [`MEMORY_UNITS`], de [`MIN_MEMORY_BYTES`] a [`MAX_MEMORY_BYTES`].
+fn memory_bytes(value: &str) -> Option<u64> {
+    let (number, unit) = MEMORY_UNITS.iter().find_map(|(suffix, unit)| Some((value.strip_suffix(suffix)?, *unit)))?;
+    let bytes = quantity_number(number)?.checked_mul(unit)?;
+    (MIN_MEMORY_BYTES..=MAX_MEMORY_BYTES).contains(&bytes).then_some(bytes)
 }
 
 /// O alvo entre 1 e [`MAX_RPS`] e o endereço do Prometheus: `http(s)://host[:porta][/caminho]`,
@@ -1674,8 +1690,12 @@ mod tests {
             "cpu=-1",
             "cpu=100m,cpu=200m",
             "memory=128",
-            "memory=1G",
-            "memory=1Ti",
+            "memory=1g",
+            "memory=1Mb",
+            "memory=2Ti",
+            "memory=1100G",
+            "memory=1023Ki",
+            "memory=999k",
             "memory=1025Gi",
             "memory=0Mi",
             "memory=1Gi ",
@@ -1693,6 +1713,25 @@ mod tests {
             kustomize(dir.path(), &Options { web_resources: Some("memory=512Mi"), ..NONE }).is_ok(),
             "pedido igual ao limite"
         );
+    }
+
+    #[test]
+    fn memory_takes_the_binary_and_decimal_units_of_kubernetes() {
+        let dir = postgres_project("", "");
+        let opts = Options { web_resources: Some("memory=500M,memory-limit=1G"), ..NONE };
+        let all = files(dir.path(), &opts);
+        let web = file(&all, "deployment-web.yaml");
+        assert!(web.contains("              memory: 500M\n            limits:\n              memory: 1G\n"), "{web}");
+        for ok in
+            ["memory=1024Ki", "memory=2000k", "memory=1G,memory-limit=1Gi", "memory-limit=1Ti", "memory-limit=1099G"]
+        {
+            let dir = postgres_project("", "");
+            assert!(kustomize(dir.path(), &Options { web_resources: Some(ok), ..NONE }).is_ok(), "{ok}");
+        }
+        let err = kustomize(dir.path(), &Options { web_resources: Some("memory=1Gi,memory-limit=1G"), ..NONE })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("o pedido de memória (1Gi) passa do limite (1G)"), "1Gi é mais que 1G: {err}");
     }
 
     #[test]

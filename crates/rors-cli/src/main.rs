@@ -603,7 +603,7 @@ struct K8sArgs {
     /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10; repetível, com <grupo>:… para um grupo do --worker
     #[arg(long, value_name = "MIN-MAX", requires = "keda")]
     worker_replicas: Vec<String>,
-    /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi; padrão 100m, 128Mi e 512Mi
+    /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi (a memória também em Ki, Ti, k, M, G e T); padrão 100m, 128Mi e 512Mi
     #[arg(long, value_name = "RECURSOS")]
     web_resources: Option<String>,
     /// Recursos do contêiner de cada worker, no mesmo formato do --web-resources; repetível, com <grupo>:… para um grupo do --worker
