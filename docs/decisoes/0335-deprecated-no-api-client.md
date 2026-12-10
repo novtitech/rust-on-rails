@@ -38,4 +38,4 @@ Quem chama a API pelo cliente tipado do `rors contracts` ([ADR 0196](0196-api-cl
 - **Migração e compatibilidade:**
   - o `api-client.ts` muda só nas rotas depreciadas; o `rors contracts --check` acusa o arquivo desatualizado até ser regravado.
 - **Fora deste incremento:**
-  - o `@deprecated` nos tipos do `contracts.ts` (campos depreciados de um contrato).
+  - o `@deprecated` nos tipos do `contracts.ts` (campos depreciados de um contrato; chegou no [ADR 0336](0336-campos-depreciados-nos-contratos.md)).
