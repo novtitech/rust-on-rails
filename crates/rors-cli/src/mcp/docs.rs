@@ -369,11 +369,11 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0323-listener-do-gateway",
     "decisoes/0324-glibc-no-preflight",
     "decisoes/0325-websocket-no-rors-proxy",
-    "decisoes/0326-tuneis-no-status-do-proxy",
-    "decisoes/0327-depreciacao-no-rors-routes",
-    "decisoes/0328-depreciacao-no-painel",
-    "decisoes/0329-last-modified",
-    "decisoes/0330-if-unmodified-since",
+    "decisoes/0327-tuneis-no-status-do-proxy",
+    "decisoes/0328-depreciacao-no-rors-routes",
+    "decisoes/0329-depreciacao-no-painel",
+    "decisoes/0330-last-modified",
+    "decisoes/0331-if-unmodified-since",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

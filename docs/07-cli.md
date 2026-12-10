@@ -922,7 +922,7 @@ O `--json` traz:
 
 No `routes --json`, cada rota ganha `authz` (`"authorized"`, `"skipped"` ou `"unchecked"`) e, com `skip_authz`, o motivo. O conjunto de valores de `authz` pode crescer: trate um valor desconhecido como `"unchecked"`.
 
-Uma rota num prefixo de `[[web.deprecations]]` ganha `deprecated` com as datas da regra que vale, a de prefixo mais longo, a mesma dos cabeçalhos ([ADR 0327](decisoes/0327-depreciacao-no-rors-routes.md)). Na tabela, a linha termina com o aviso. Saída real de um projeto do `rors new` com a regra `path = "/"`, `since = "2026-12-01"` e `sunset = "2027-06-30"`:
+Uma rota num prefixo de `[[web.deprecations]]` ganha `deprecated` com as datas da regra que vale, a de prefixo mais longo, a mesma dos cabeçalhos ([ADR 0328](decisoes/0328-depreciacao-no-rors-routes.md)). Na tabela, a linha termina com o aviso. Saída real de um projeto do `rors new` com a regra `path = "/"`, `since = "2026-12-01"` e `sunset = "2027-06-30"`:
 
 ```text
 NOME        MÉTODO   PATH  TIPO     ACTION

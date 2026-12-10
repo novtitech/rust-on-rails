@@ -63,7 +63,7 @@ pub struct AppStatusWire {
     pub upstream: SocketAddr,
     pub in_flight: u64,
     pub requests: u64,
-    /// Túneis WebSocket abertos (ADR 0326); ausente na resposta de um proxy anterior, vale `0`.
+    /// Túneis WebSocket abertos (ADR 0327); ausente na resposta de um proxy anterior, vale `0`.
     #[serde(default)]
     pub tunnels: u64,
 }

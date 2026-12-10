@@ -876,7 +876,7 @@ async fn a_websocket_is_tunneled_and_stays_on_its_upstream_after_the_switch() {
     proxy.stop().await;
 }
 
-/// Os túneis WebSocket abertos do app `loja`, pelo `status` (ADR 0326).
+/// Os túneis WebSocket abertos do app `loja`, pelo `status` (ADR 0327).
 async fn tunnels(socket: &Path) -> u64 {
     let status = control::request(socket, &ControlRequest::Status, Duration::from_secs(5)).await.unwrap();
     status.apps.first().expect("o app loja").tunnels

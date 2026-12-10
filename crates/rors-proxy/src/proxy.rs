@@ -79,7 +79,7 @@ pub(crate) struct AppRuntime {
     active: RwLock<SocketAddr>,
     in_flight: AtomicU64,
     requests: AtomicU64,
-    /// Túneis WebSocket abertos agora, em qualquer upstream (ADR 0326).
+    /// Túneis WebSocket abertos agora, em qualquer upstream (ADR 0327).
     tunnels: AtomicU64,
 }
 
@@ -99,7 +99,7 @@ pub struct AppStatus {
     pub in_flight: u64,
     /// Requisições atendidas desde o início do processo.
     pub requests: u64,
-    /// Túneis WebSocket abertos agora (ADR 0326). Depois de um `switch`, os do upstream antigo
+    /// Túneis WebSocket abertos agora (ADR 0327). Depois de um `switch`, os do upstream antigo
     /// continuam contando até fecharem.
     pub tunnels: u64,
 }

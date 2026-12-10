@@ -214,7 +214,7 @@ Deploy via SSH, inspirado no Kamal, sem exigir Kubernetes:
 > **Estado (M6.11, [ADR 0038](decisoes/0038-rors-proxy.md)):** existe o binário `rors-proxy`, um proxy reverso HTTP/1.1 por host com troca blue/green. O `rors deploy onprem` o usa com `[onprem.proxy]` (M6.12, abaixo). O HTTP/2 é planejado.
 > - **WebSocket ([ADR 0325](decisoes/0325-websocket-no-rors-proxy.md)):** um `GET` com `Connection: upgrade` e `Upgrade: websocket` vira um túnel com o upstream ativo depois do `101` dele. O túnel:
 >   - conta nos limites de conexões e fecha parado além do `server.idle_timeout` (o app manda pings);
->   - fica no upstream em que nasceu depois de um `switch`, contado na coluna `TÚNEIS` do `status` ([ADR 0326](decisoes/0326-tuneis-no-status-do-proxy.md));
+>   - fica no upstream em que nasceu depois de um `switch`, contado na coluna `TÚNEIS` do `status` ([ADR 0327](decisoes/0327-tuneis-no-status-do-proxy.md));
 >   - fecha na hora no desligamento.
 >
 >   Outros `Upgrade` (`h2c`) continuam saindo, e um `101` para outro protocolo vira `502`.
@@ -297,7 +297,7 @@ $ curl -s -o /dev/null -w "%{http_code}\n" -H "Host: hello.test" --request-targe
 400
 ```
 
-Essa saída é de antes dos túneis WebSocket. Desde o [ADR 0326](decisoes/0326-tuneis-no-status-do-proxy.md), o `status` tem a coluna `TÚNEIS` e o campo `tunnels` do `--json`: os WebSockets abertos do app, que continuam contando no upstream antigo depois de um `switch` até fecharem. Saída real, com um cliente WebSocket aberto:
+Essa saída é de antes dos túneis WebSocket. Desde o [ADR 0327](decisoes/0327-tuneis-no-status-do-proxy.md), o `status` tem a coluna `TÚNEIS` e o campo `tunnels` do `--json`: os WebSockets abertos do app, que continuam contando no upstream antigo depois de um `switch` até fecharem. Saída real, com um cliente WebSocket aberto:
 
 ```text
 APP                  UPSTREAM               ANDAMENTO  ATENDIDAS  TÚNEIS  HOSTS

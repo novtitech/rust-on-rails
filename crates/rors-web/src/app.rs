@@ -520,7 +520,7 @@ impl AppBuilder {
             crate::log_capture::enable();
             let recorder =
                 Arc::new(crate::panel::Recorder::new(panel_cfg.max_requests, &panel_cfg.path, header.clone()));
-            // As rotas como o `rors routes` as mostra, com a depreciação (ADR 0328).
+            // As rotas como o `rors routes` as mostra, com a depreciação (ADR 0329).
             let mut routes = table.infos();
             crate::deprecation::Deprecations::from_config(&web.deprecations).mark(&mut routes);
             let panel = Arc::new(crate::panel::Panel::new(
@@ -664,7 +664,7 @@ impl App {
     }
 
     /// As rotas como o `rors routes` as mostra: as de um prefixo de `[[web.deprecations]]`
-    /// trazem as datas da regra que vale (ADR 0327).
+    /// trazem as datas da regra que vale (ADR 0328).
     pub fn route_infos(&self) -> Vec<RouteInfo> {
         let mut infos = self.table.infos();
         crate::deprecation::Deprecations::from_config(&self.ctx.config().framework().web.deprecations).mark(&mut infos);

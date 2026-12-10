@@ -418,7 +418,7 @@ async fn the_feed_applies_the_filters_declared_in_the_query() {
     assert_eq!(feed_names(&page), Vec::<String>::new());
 }
 
-/// ADR 0329: o `categories.show` põe o `Last-Modified` do `updated_at`, e quem manda
+/// ADR 0330: o `categories.show` põe o `Last-Modified` do `updated_at`, e quem manda
 /// `If-Modified-Since` com essa data recebe `304` sem corpo, com ou sem o `ETag` automático.
 #[tokio::test]
 async fn a_category_not_modified_since_the_client_copy_answers_304() {
@@ -449,7 +449,7 @@ async fn a_category_not_modified_since_the_client_copy_answers_304() {
     }
 }
 
-/// ADR 0330: o `If-Unmodified-Since` do `PUT` recusa com `412` um recurso alterado depois da
+/// ADR 0331: o `If-Unmodified-Since` do `PUT` recusa com `412` um recurso alterado depois da
 /// data do cliente; com `If-Match`, vale só a etiqueta.
 #[tokio::test]
 async fn an_update_with_an_older_if_unmodified_since_is_refused_with_412() {

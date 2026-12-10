@@ -212,7 +212,7 @@ pub async fn list_children(
 }
 
 /// Uma categoria. O `Last-Modified` vem do `updated_at`: quem manda `If-Modified-Since` com essa data recebe
-/// `304` sem corpo (ADR 0329).
+/// `304` sem corpo (ADR 0330).
 #[action(GET "/categories/{id}", name = "categories.show")]
 pub async fn show_category(ctx: Ctx, Path(id): Path<CategoryId>) -> Result<(LastModified, Json<Category>)> {
     // Da réplica, quando há uma: logo depois de criar, o mesmo cliente lê do primário (ADR 0207).
@@ -250,7 +250,7 @@ pub async fn create_category(ctx: Ctx, Json(form): Json<CategoryForm>) -> Result
 
 /// Concorrência otimista (ADR 0166): com `If-Match`, só altera a versão que o cliente leu, e a
 /// resposta leva o `ETag` da nova versão. Quem guarda a data manda `If-Unmodified-Since`
-/// (ADR 0330).
+/// (ADR 0331).
 #[action(PUT "/categories/{id}", name = "categories.update")]
 pub async fn update_category(
     ctx: Ctx,

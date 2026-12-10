@@ -1,13 +1,13 @@
-# 0328. Depreciação no painel `/_rors`
+# 0329. Depreciação no painel `/_rors`
 
 - **Status:** Proposta
 - **Data:** 2026-12-10
 - **Autores:** @edinaldo-novti
-- **Relacionados:** [ADR 0327](0327-depreciacao-no-rors-routes.md), [ADR 0164](0164-deprecation-e-sunset.md), [ADR 0035](0035-painel-de-desenvolvimento.md), [docs/10](../10-observabilidade.md)
+- **Relacionados:** [ADR 0328](0328-depreciacao-no-rors-routes.md), [ADR 0164](0164-deprecation-e-sunset.md), [ADR 0035](0035-painel-de-desenvolvimento.md), [docs/10](../10-observabilidade.md)
 
 ## Contexto
 
-O [ADR 0327](0327-depreciacao-no-rors-routes.md) marcou no `rors routes` as rotas de um prefixo de `[[web.deprecations]]`, mas deixou de fora o painel de desenvolvimento. O painel mostra a mesma tabela de rotas, e o `/_rors/api/routes` promete o formato do `rors routes --json`. Sem a marca, as duas visões da mesma tabela discordam.
+O [ADR 0328](0328-depreciacao-no-rors-routes.md) marcou no `rors routes` as rotas de um prefixo de `[[web.deprecations]]`, mas deixou de fora o painel de desenvolvimento. O painel mostra a mesma tabela de rotas, e o `/_rors/api/routes` promete o formato do `rors routes --json`. Sem a marca, as duas visões da mesma tabela discordam.
 
 ## Decisão
 

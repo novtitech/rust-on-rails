@@ -288,7 +288,7 @@ mod tests {
         let tagged = shape_of("async fn f() -> Result<(ETag, Cookie, Created<Item>)> {}");
         assert!(tagged.contains("status : \"201\"") && tagged.contains("links : false"), "{tagged}");
         let dated = shape_of("async fn f() -> Result<(LastModified, Json<Item>)> {}");
-        assert!(dated.contains("status : \"200\"") && dated.contains("Probe :: < Item >"), "ADR 0329: {dated}");
+        assert!(dated.contains("status : \"200\"") && dated.contains("Probe :: < Item >"), "ADR 0330: {dated}");
         let plain = shape_of("async fn f(links: PageLinks) -> Result<Json<Vec<Item>>> {}");
         assert!(plain.contains("links : false"), "só o extrator não põe o cabeçalho: {plain}");
     }

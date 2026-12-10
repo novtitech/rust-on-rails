@@ -61,7 +61,7 @@ async fn an_invalid_deprecation_stops_the_boot() {
     assert!(err.contains("RORS-CFG-002") && err.contains("vem antes de `since`"), "{err}");
 }
 
-/// ADR 0327: o `rors routes` (e o `routes_list` do MCP, que lê o `--json`) avisa as rotas
+/// ADR 0328: o `rors routes` (e o `routes_list` do MCP, que lê o `--json`) avisa as rotas
 /// depreciadas com as datas da regra.
 #[tokio::test]
 async fn the_routes_of_a_deprecated_prefix_carry_its_dates() {

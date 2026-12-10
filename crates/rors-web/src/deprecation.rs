@@ -19,7 +19,7 @@ struct Rule {
     deprecation: HeaderValue,
     sunset: Option<HeaderValue>,
     link: Option<HeaderValue>,
-    /// As datas como na configuração, para o `rors routes` (ADR 0327).
+    /// As datas como na configuração, para o `rors routes` (ADR 0328).
     notice: RouteDeprecation,
 }
 

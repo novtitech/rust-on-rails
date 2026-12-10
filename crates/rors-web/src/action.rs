@@ -158,7 +158,7 @@ pub struct RouteInfo {
     /// Taxa por IP, quando a action declara `rate_limit`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<&'static str>,
-    /// A depreciação de `[[web.deprecations]]` que cobre o path (ADR 0327).
+    /// A depreciação de `[[web.deprecations]]` que cobre o path (ADR 0328).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<RouteDeprecation>,
 }

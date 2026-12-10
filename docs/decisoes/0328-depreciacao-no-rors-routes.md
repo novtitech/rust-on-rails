@@ -1,4 +1,4 @@
-# 0327. Depreciação no `rors routes`
+# 0328. Depreciação no `rors routes`
 
 - **Status:** Proposta
 - **Data:** 2026-12-10
@@ -29,9 +29,9 @@ O [ADR 0164](0164-deprecation-e-sunset.md) pôs os cabeçalhos `Deprecation` e `
 - **Positivas:**
   - a tabela de rotas e o `routes_list` do MCP mostram o que vai sair do ar e quando, com as mesmas regras dos cabeçalhos.
 - **Negativas e riscos:**
-  - o painel `/_rors` ainda lista as rotas sem a marca (chegou no [ADR 0328](0328-depreciacao-no-painel.md)).
+  - o painel `/_rors` ainda lista as rotas sem a marca (chegou no [ADR 0329](0329-depreciacao-no-painel.md)).
 - **Migração e compatibilidade:**
   - campo novo e opcional no `routes --json`; `RouteInfo` já era `#[non_exhaustive]`.
 - **Fora deste incremento:**
   - `deprecated` por action no `#[action]` (continua do [ADR 0164](0164-deprecation-e-sunset.md));
-  - a marca no painel `/_rors` (chegou no [ADR 0328](0328-depreciacao-no-painel.md)).
+  - a marca no painel `/_rors` (chegou no [ADR 0329](0329-depreciacao-no-painel.md)).

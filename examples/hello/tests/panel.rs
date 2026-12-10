@@ -382,7 +382,7 @@ async fn each_request_links_to_its_trace_by_request_id() {
     remote.assert_status(StatusCode::NOT_FOUND);
 }
 
-/// ADR 0328: as rotas de um prefixo de `[[web.deprecations]]` aparecem com as datas da regra,
+/// ADR 0329: as rotas de um prefixo de `[[web.deprecations]]` aparecem com as datas da regra,
 /// no HTML e no JSON do painel.
 #[tokio::test]
 async fn the_panel_marks_the_deprecated_routes() {

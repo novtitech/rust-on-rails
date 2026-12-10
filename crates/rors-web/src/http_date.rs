@@ -1,5 +1,5 @@
 //! Datas HTTP (RFC 9110 §5.6.7): a escrita no formato IMF-fixdate e a leitura dos três formatos
-//! que a RFC obriga quem lê a aceitar (ADR 0164, ADR 0329).
+//! que a RFC obriga quem lê a aceitar (ADR 0164, ADR 0330).
 
 /// Primeiro segundo do ano 10000: a última data aceita é 9999-12-31 23:59:59 UTC.
 pub(crate) const MAX_SECS: i64 = 253_402_300_800;

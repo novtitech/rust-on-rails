@@ -1,6 +1,6 @@
 //! `ETag` automático e `304 Not Modified` com `If-None-Match` (ADR 0163); `If-Match` com `412`
 //! e `428` para a concorrência otimista (ADR 0166); `Last-Modified` com `If-Modified-Since`
-//! (ADR 0329); `If-Unmodified-Since` com `412` (ADR 0330).
+//! (ADR 0330); `If-Unmodified-Since` com `412` (ADR 0331).
 //!
 //! Só em `GET` com resposta `200` e corpo de tamanho conhecido até [`MAX_BODY`]: o corpo já está
 //! em memória, e o hash não lê nada além dele. Respostas com `ETag` próprio ou
@@ -68,7 +68,7 @@ impl IntoResponseParts for ETag {
 }
 
 /// A data da última alteração do recurso, no cabeçalho `Last-Modified` (RFC 9110 §8.8.2,
-/// ADR 0329).
+/// ADR 0330).
 ///
 /// Com ela na resposta `200` de um `GET`, o cliente que manda `If-Modified-Since` com a mesma
 /// data ou uma mais nova recebe `304 Not Modified` sem corpo. A data HTTP tem resolução de
@@ -203,7 +203,7 @@ impl<S: Send + Sync> FromRequestParts<S> for IfMatch {
 }
 
 /// O `If-Unmodified-Since` da requisição: a concorrência otimista pela data, para clientes que
-/// guardam o `Last-Modified` em vez do `ETag` (RFC 9110 §13.1.4, ADR 0330).
+/// guardam o `Last-Modified` em vez do `ETag` (RFC 9110 §13.1.4, ADR 0331).
 ///
 /// Como o [`IfMatch`], nunca recusa sozinho: a action confere depois de carregar o recurso. É
 /// ignorado quando a requisição também traz `If-Match` (a etiqueta é mais precisa que a data)
@@ -526,7 +526,7 @@ mod tests {
         }
     }
 
-    /// Achado da auditoria do ADR 0329: a sessão marca `no-store` quando grava um cookie novo,
+    /// Achado da auditoria do ADR 0330: a sessão marca `no-store` quando grava um cookie novo,
     /// e essa resposta não vira `304` pela data, como já não virava pelo `ETag`.
     #[tokio::test]
     async fn a_no_store_response_is_not_revalidated_by_date() {

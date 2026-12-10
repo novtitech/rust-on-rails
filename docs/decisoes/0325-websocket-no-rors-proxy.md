@@ -38,7 +38,7 @@ O framework ainda não tem o WebSocket próprio (o `rors-cable` é planejado par
    - o HTTP/2;
    - o WebSocket sobre HTTP/2 (RFC 8441);
    - um limite de duração do túnel;
-   - o número de túneis abertos no `status` (chegou no [ADR 0326](0326-tuneis-no-status-do-proxy.md)).
+   - o número de túneis abertos no `status` (chegou no [ADR 0327](0327-tuneis-no-status-do-proxy.md)).
 
 ## Alternativas consideradas
 
@@ -55,7 +55,7 @@ O framework ainda não tem o WebSocket próprio (o `rors-cable` é planejado par
   - um app com WebSocket funciona atrás do `rors-proxy`, com os mesmos limites de conexões.
 - **Negativas:**
   - um WebSocket sem tráfego além do `idle_timeout` cai, e o app precisa de pings;
-  - o túnel não aparece no `in_flight` do `status`, que conta só as requisições esperando o upstream (o `status` ganhou o número de túneis no [ADR 0326](0326-tuneis-no-status-do-proxy.md)).
+  - o túnel não aparece no `in_flight` do `status`, que conta só as requisições esperando o upstream (o `status` ganhou o número de túneis no [ADR 0327](0327-tuneis-no-status-do-proxy.md)).
 - **Incompatibilidade:** um `Upgrade: websocket` que antes chegava ao app sem o cabeçalho agora chega como WebSocket.
 
 ## Verificação
