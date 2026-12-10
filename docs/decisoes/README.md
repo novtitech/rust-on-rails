@@ -248,4 +248,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0243](0243-check-crypto-fora-de-src.md) | `rors check crypto` fora de `src/` | Proposta |
 | [0244](0244-recarga-do-certificado-no-https-embutido.md) | Recarga do certificado no HTTPS embutido | Proposta |
 | [0245](0245-reinicios-anotados-nos-dashboards.md) | Reinícios anotados nos dashboards e espera por conexão no Grafana | Proposta |
+| [0246](0246-versao-do-app-nas-metricas.md) | Versão do app no `/metrics` e deploys anotados | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

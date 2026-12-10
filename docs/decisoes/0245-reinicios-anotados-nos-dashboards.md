@@ -24,7 +24,7 @@ O dashboard Banco também não mostrava a espera por conexão. A métrica `db_cl
    - A comparação com `time()` vê também uma instância nova (um pod novo no Kubernetes). A `changes()` de uma série não veria, porque a série nova começa sem mudança.
 3. **O nome é "Reinícios", não "Deploys".** Todo deploy reinicia o processo, e um reinício por queda ou pelo `systemd` também aparece. O painel não finge saber qual foi qual.
 4. **Painel "Espera por conexão, p95 e p99"** no dashboard Banco, sobre `db_client_connection_wait_time_seconds_bucket`.
-5. **Fora deste incremento:** distinguir deploy de queda (a versão do app no `rors_build_info`), anotações vindas do próprio `rors deploy` pela API do Grafana e os painéis por fatia.
+5. **Fora deste incremento:** distinguir deploy de queda (a versão do app no `rors_build_info`, que chegou no [ADR 0246](0246-versao-do-app-nas-metricas.md)), anotações vindas do próprio `rors deploy` pela API do Grafana e os painéis por fatia.
 
 ## Alternativas consideradas
 
