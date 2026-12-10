@@ -455,6 +455,9 @@ const OCI_LABEL: &str = "org.opencontainers.image";
 /// gerado declara como `ARG` do estágio de build (ADR 0248). Fora de um repositório git, o
 /// argumento não é passado e o binário da imagem sai sem o rótulo `commit`.
 ///
+/// Com mudanças não commitadas, passa também `--build-arg` [`DIRTY_ENV`]`=1` (ADR 0308): o
+/// contexto do `docker build` é a árvore como está, e a imagem não veio exatamente do commit.
+///
 /// A imagem recebe os rótulos OCI `title`, `version` e, num repositório git, `revision`
 /// (ADR 0249), postos pelo próprio `docker build`: valem também para um `Dockerfile` antigo.
 fn docker_build(root: &Path, image: &str, meta: &BundleMeta<'_>) -> Command {
@@ -465,6 +468,9 @@ fn docker_build(root: &Path, image: &str, meta: &BundleMeta<'_>) -> Command {
     if let Some(commit) = &meta.commit {
         cmd.arg("--label").arg(format!("{OCI_LABEL}.revision={commit}"));
         cmd.arg("--build-arg").arg(format!("{COMMIT_ENV}={commit}"));
+        if meta.dirty {
+            cmd.arg("--build-arg").arg(format!("{DIRTY_ENV}=1"));
+        }
     }
     cmd.arg(".");
     cmd
@@ -662,7 +668,7 @@ mod tests {
             app: "loja",
             version: "0.1.0",
             commit: commit.map(str::to_owned),
-            dirty: false,
+            dirty: commit == Some("feedc0de"),
             built_at: String::new(),
             sbom: None,
             target: None,
@@ -700,6 +706,14 @@ mod tests {
             ],
             "fora do git, sem revision nem build-arg"
         );
+        // Com mudanças não commitadas (ADR 0308), a marca vai junto do commit.
+        let dirty = args(&super::docker_build(dir.path(), "loja:0.1.0", &meta(Some("feedc0de"))));
+        let tail = &dirty[dirty.len() - 5..];
+        assert_eq!(tail, ["--build-arg", "RORS_BUILD_COMMIT=feedc0de", "--build-arg", "RORS_BUILD_DIRTY=1", "."]);
+        let mut orphan = meta(None);
+        orphan.dirty = true;
+        let orphan = args(&super::docker_build(dir.path(), "loja:0.1.0", &orphan));
+        assert!(!orphan.iter().any(|a| a.contains("RORS_BUILD")), "sem commit, sem marca: {orphan:?}");
     }
 
     use super::*;

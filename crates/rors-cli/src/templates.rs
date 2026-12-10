@@ -667,8 +667,10 @@ COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
 # Commit do build, publicado no rors_build_info do /metrics: `rors build --docker` passa
-# --build-arg RORS_BUILD_COMMIT=<sha>; sem ele, o binário sai sem o rótulo commit.
+# --build-arg RORS_BUILD_COMMIT=<sha>; sem ele, o binário sai sem o rótulo commit. Com mudanças
+# não commitadas, passa também RORS_BUILD_DIRTY=1, que vira o rótulo dirty="true".
 ARG RORS_BUILD_COMMIT
+ARG RORS_BUILD_DIRTY
 RUN cargo build --release --bin __BIN__ \
     && mkdir -p /out/data \
     && cp target/release/__BIN__ /out/__BIN__

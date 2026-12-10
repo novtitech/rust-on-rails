@@ -525,6 +525,11 @@ mod tests {
         let builder = docker.split("FROM chef AS builder").nth(1).unwrap();
         let arg = builder.find("\nARG RORS_BUILD_COMMIT\n").expect("ARG do commit no estágio de build");
         assert!(builder.find("cargo chef cook").unwrap() < arg && arg < builder.find("cargo build --release").unwrap());
+        // A marca de mudanças não commitadas (ADR 0308), no mesmo lugar.
+        let dirty = builder.find("\nARG RORS_BUILD_DIRTY\n").expect("ARG da marca no estágio de build");
+        assert!(
+            builder.find("cargo chef cook").unwrap() < dirty && dirty < builder.find("cargo build --release").unwrap()
+        );
         assert!(docker.contains("ENTRYPOINT [\"/app/loja-online\"]"));
         assert!(docker.contains("FROM gcr.io/distroless/cc-debian12:nonroot"));
         assert!(docker.contains("USER 65532:65532"));
