@@ -79,6 +79,8 @@ pub(crate) struct AppRuntime {
     active: RwLock<SocketAddr>,
     in_flight: AtomicU64,
     requests: AtomicU64,
+    /// Túneis WebSocket abertos agora, em qualquer upstream (ADR 0326).
+    tunnels: AtomicU64,
 }
 
 impl AppRuntime {
@@ -97,6 +99,9 @@ pub struct AppStatus {
     pub in_flight: u64,
     /// Requisições atendidas desde o início do processo.
     pub requests: u64,
+    /// Túneis WebSocket abertos agora (ADR 0326). Depois de um `switch`, os do upstream antigo
+    /// continuam contando até fecharem.
+    pub tunnels: u64,
 }
 
 /// Estado compartilhado entre as conexões e o controle.
@@ -170,6 +175,7 @@ impl Shared {
                     active: RwLock::new(active),
                     in_flight: AtomicU64::new(0),
                     requests: AtomicU64::new(0),
+                    tunnels: AtomicU64::new(0),
                 })
             })
             .collect();
@@ -193,6 +199,7 @@ impl Shared {
                 upstream: a.active(),
                 in_flight: a.in_flight.load(Ordering::Relaxed),
                 requests: a.requests.load(Ordering::Relaxed),
+                tunnels: a.tunnels.load(Ordering::Relaxed),
             })
             .collect()
     }
@@ -315,7 +322,9 @@ impl Shared {
         let _in_flight = InFlight(&app.in_flight);
         match tokio::time::timeout(self.upstream_timeout, self.client.request(req)).await {
             Ok(Ok(res)) if res.status() == StatusCode::SWITCHING_PROTOCOLS => match websocket {
-                Some(client) if upgrades_to_websocket(res.headers()) => open_tunnel(client, res, tunnel),
+                Some(client) if upgrades_to_websocket(res.headers()) => {
+                    open_tunnel(Arc::clone(app), client, res, tunnel)
+                }
                 _ => {
                     tracing::warn!(app = %app.name, %upstream, "upstream respondeu 101 sem um WebSocket pedido");
                     text(StatusCode::BAD_GATEWAY, "rors-proxy: a aplicação trocou de protocolo sem pedido\n")
@@ -381,7 +390,12 @@ fn single_websocket_upgrade(headers: &HeaderMap) -> bool {
 /// Responde o `101` ao cliente e deixa em `tunnel` a tarefa que, com as duas conexões trocadas,
 /// copia os bytes nos dois sentidos até uma ponta fechar. Os cabeçalhos do WebSocket
 /// (`Sec-WebSocket-Accept`, `-Protocol`, `-Extensions`) seguem; os de conexão são os do proxy.
-fn open_tunnel(client: hyper::upgrade::OnUpgrade, mut res: Response<Incoming>, tunnel: &Tunnel) -> Response<Body> {
+fn open_tunnel(
+    app: Arc<AppRuntime>,
+    client: hyper::upgrade::OnUpgrade,
+    mut res: Response<Incoming>,
+    tunnel: &Tunnel,
+) -> Response<Body> {
     let upstream = hyper::upgrade::on(&mut res);
     let task = tokio::spawn(async move {
         let (client, upstream) = match tokio::try_join!(client, upstream) {
@@ -391,6 +405,9 @@ fn open_tunnel(client: hyper::upgrade::OnUpgrade, mut res: Response<Incoming>, t
                 return;
             }
         };
+        // Conta no `status` enquanto o túnel vive; a guarda desconta também no `abort`.
+        app.tunnels.fetch_add(1, Ordering::Relaxed);
+        let _open = InFlight(&app.tunnels);
         let (mut client, mut upstream) = (TokioIo::new(client), TokioIo::new(upstream));
         if let Err(error) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
             tracing::debug!(%error, "túnel WebSocket encerrado com erro");
@@ -452,7 +469,7 @@ fn request_host<B>(req: &Request<B>) -> Result<(String, HeaderValue), &'static s
     Ok((host, value.clone()))
 }
 
-/// Desconta a requisição em andamento mesmo se o future for cancelado.
+/// Desconta a requisição em andamento (ou o túnel aberto) mesmo se o future for cancelado.
 struct InFlight<'a>(&'a AtomicU64);
 
 impl Drop for InFlight<'_> {

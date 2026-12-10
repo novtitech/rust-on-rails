@@ -856,11 +856,30 @@ async fn a_websocket_is_tunneled_and_stays_on_its_upstream_after_the_switch() {
     assert!(head.contains("sec-websocket-accept: aceito-dghlihnhbxbszsbub25jzq==\r\n"), "a chave chega ao app: {head}");
     assert_eq!(ws_say(&mut old, "ola").await, "blue:ola");
 
+    assert_eq!(tunnels(&proxy.socket).await, 1, "o status conta o túnel aberto");
     assert!(switch(&proxy.socket, green, 2_000).await.ok);
     assert_eq!(ws_say(&mut old, "de novo").await, "blue:de novo", "o túnel aberto fica no upstream antigo");
+    assert_eq!(tunnels(&proxy.socket).await, 1, "o do upstream antigo continua contando");
     let (mut new, _) = ws_open(proxy.http, "/ws").await;
     assert_eq!(ws_say(&mut new, "oi").await, "green:oi");
+    assert_eq!(tunnels(&proxy.socket).await, 2);
+    drop((old, new));
+    let mut open = 2;
+    for _ in 0..50 {
+        open = tunnels(&proxy.socket).await;
+        if open == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(open, 0, "fechados, os túneis saem do status");
     proxy.stop().await;
+}
+
+/// Os túneis WebSocket abertos do app `loja`, pelo `status` (ADR 0326).
+async fn tunnels(socket: &Path) -> u64 {
+    let status = control::request(socket, &ControlRequest::Status, Duration::from_secs(5)).await.unwrap();
+    status.apps.first().expect("o app loja").tunnels
 }
 
 #[tokio::test]

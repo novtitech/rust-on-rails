@@ -89,14 +89,18 @@ mod cli {
                 Cmd::Status { socket, json } => {
                     let reply = control::request(&socket, &ControlRequest::Status, Duration::from_secs(10)).await;
                     report(reply, json, |r| {
-                        println!("{:<20} {:<22} {:>9} {:>10}  HOSTS", "APP", "UPSTREAM", "ANDAMENTO", "ATENDIDAS");
+                        println!(
+                            "{:<20} {:<22} {:>9} {:>10} {:>7}  HOSTS",
+                            "APP", "UPSTREAM", "ANDAMENTO", "ATENDIDAS", "TÚNEIS"
+                        );
                         for a in &r.apps {
                             println!(
-                                "{:<20} {:<22} {:>9} {:>10}  {}",
+                                "{:<20} {:<22} {:>9} {:>10} {:>7}  {}",
                                 a.name,
                                 a.upstream.to_string(),
                                 a.in_flight,
                                 a.requests,
+                                a.tunnels,
                                 a.hosts.join(", ")
                             );
                         }

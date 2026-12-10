@@ -63,11 +63,21 @@ pub struct AppStatusWire {
     pub upstream: SocketAddr,
     pub in_flight: u64,
     pub requests: u64,
+    /// Túneis WebSocket abertos (ADR 0326); ausente na resposta de um proxy anterior, vale `0`.
+    #[serde(default)]
+    pub tunnels: u64,
 }
 
 impl From<AppStatus> for AppStatusWire {
     fn from(s: AppStatus) -> Self {
-        Self { name: s.name, hosts: s.hosts, upstream: s.upstream, in_flight: s.in_flight, requests: s.requests }
+        Self {
+            name: s.name,
+            hosts: s.hosts,
+            upstream: s.upstream,
+            in_flight: s.in_flight,
+            requests: s.requests,
+            tunnels: s.tunnels,
+        }
     }
 }
 
@@ -248,4 +258,18 @@ pub async fn request(
         serde_json::from_str(&reply).map_err(|e| fail(format!("resposta ilegível: {e}")))
     };
     tokio::time::timeout(timeout, exchange).await.map_err(|_| fail("o proxy não respondeu a tempo".into()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_status_of_an_older_proxy_reads_with_no_tunnels() {
+        let older = r#"{"name":"loja","hosts":["loja.test"],"upstream":"127.0.0.1:8080","in_flight":1,"requests":9}"#;
+        let app: AppStatusWire = serde_json::from_str(older).unwrap();
+        assert_eq!((app.in_flight, app.requests, app.tunnels), (1, 9, 0));
+        let newer = r#"{"name":"loja","hosts":[],"upstream":"127.0.0.1:8080","in_flight":0,"requests":0,"tunnels":3}"#;
+        assert_eq!(serde_json::from_str::<AppStatusWire>(newer).unwrap().tunnels, 3);
+    }
 }
