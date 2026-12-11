@@ -916,7 +916,7 @@ O `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps`, co
 
 ### `rors check authz`
 
-`rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. As leituras (`GET`) com um segmento `{id}` no caminho que não usam `Load<R, P>`, `authorize!` nem `skip_authz` aparecem num aviso, sem mudar o código de saída ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)): são as candidatas a IDOR. Uma action de comando com `Load` e sem `authorize!` continua falhando, porque ver não implica poder mudar. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
+`rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. As leituras (`GET`) com um segmento `{id}` no caminho que não usam `Load<R, P>`, `authorize!` nem `skip_authz` aparecem num aviso, sem mudar o código de saída ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)): são as candidatas a IDOR. As actions `#[action(.., sensitive)]`, cujo `authorize!` registra também o permitido ([ADR 0383](decisoes/0383-acoes-sensiveis.md)), aparecem no bloco "Sensíveis" e no campo `sensitive` do JSON, também sem mudar o código de saída; no `rors routes --json`, elas têm `"sensitive": true` ([ADR 0384](decisoes/0384-acoes-sensiveis-no-check-authz.md)). Uma action de comando com `Load` e sem `authorize!` continua falhando, porque ver não implica poder mudar. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
 
 ```text
 $ rors check authz
@@ -943,9 +943,10 @@ O `--json` traz:
 | `queries_not_checked` | quantas actions de leitura há (a falha não depende delas) |
 | `reads_scoped` | quantas leituras com `{id}` usam `Load<R, P>` |
 | `reads_unchecked` | lista das leituras com `{id}` sem `Load`, `authorize!` nem `skip_authz` (aviso) |
+| `sensitive` | lista das actions `#[action(.., sensitive)]`, comandos e leituras (informativo) |
 | `scope` | o que o check não confere (as demais leituras e as rotas de `.routes(..)`) |
 
-No `routes --json`, cada rota ganha `authz` (`"authorized"`, `"skipped"`, `"unchecked"` ou `"scoped"`, este para a action com `Load` e sem `authorize!`) e, com `skip_authz`, o motivo. O conjunto de valores de `authz` pode crescer: trate um valor desconhecido como `"unchecked"`.
+No `routes --json`, cada rota ganha `authz` (`"authorized"`, `"skipped"`, `"unchecked"` ou `"scoped"`, este para a action com `Load` e sem `authorize!`) e, com `skip_authz`, o motivo; a action `sensitive` ganha `"sensitive": true`. O conjunto de valores de `authz` pode crescer: trate um valor desconhecido como `"unchecked"`.
 
 Uma rota num prefixo de `[[web.deprecations]]` ganha `deprecated` com as datas da regra que vale, a de prefixo mais longo, a mesma dos cabeçalhos ([ADR 0328](decisoes/0328-depreciacao-no-rors-routes.md)). Na tabela, a linha termina com o aviso. Saída real de um projeto do `rors new` com a regra `path = "/"`, `since = "2026-12-01"` e `sunset = "2027-06-30"`:
 

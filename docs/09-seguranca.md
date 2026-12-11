@@ -302,7 +302,7 @@ impl Policy<Order> for OrderPolicy {
 ### Garantias
 
 - `rors check authz` lista as actions de comando sem `authorize!(..)?;` ou `skip_authz = "motivo"` explícito e falha (`RORS-SEC-020`); no `rors verify`, é aviso localmente e falha no CI. O `scope` da `Policy<R>` existe ([ADR 0373](decisoes/0373-escopo-de-policy.md)), e o extrator `Load<R, P>` o aplica ao `{id}` da rota ([ADR 0374](decisoes/0374-extrator-load.md)), e o `check authz` avisa das leituras por `{id}` que não usam `Load`, `authorize!` nem `skip_authz` ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)). Fazer desse aviso uma falha é planejado.
-- Toda negação gera evento de auditoria. Permissões concedidas a ações sensíveis também: `#[action(.., sensitive)]` faz cada `authorize!(..)?;` da action registrar o "permitido" no alvo `rors.policy`, com os campos `policy`, `action`, `decision` e `reason` ([ADR 0383](decisoes/0383-acoes-sensiveis.md)). Gravar essas decisões em banco é planejado.
+- Toda negação gera evento de auditoria. Permissões concedidas a ações sensíveis também: `#[action(.., sensitive)]` faz cada `authorize!(..)?;` da action registrar o "permitido" no alvo `rors.policy`, com os campos `policy`, `action`, `decision` e `reason` ([ADR 0383](decisoes/0383-acoes-sensiveis.md)); o `check authz` lista essas actions ([ADR 0384](decisoes/0384-acoes-sensiveis-no-check-authz.md)). Gravar essas decisões em banco é planejado.
 - Os testes gerados de policy cobrem a matriz papel × ação.
 
 ## 9.9 Criptografia pós-quântica (NIST)
