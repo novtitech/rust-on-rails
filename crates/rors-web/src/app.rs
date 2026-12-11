@@ -447,6 +447,10 @@ impl AppBuilder {
         if !exposed.is_empty() {
             return Err(BootError::Routes(exposed));
         }
+        let unconfigured = crate::webhook::unconfigured_sources(&config.framework().webhooks, table.actions());
+        if !unconfigured.is_empty() {
+            return Err(BootError::Routes(unconfigured));
+        }
         let openapi = if serve_openapi {
             let deprecations = crate::deprecation::Deprecations::from_config(&config.framework().web.deprecations);
             crate::contracts::openapi_document(table.actions(), &config.framework().app.name, &deprecations).map_err(

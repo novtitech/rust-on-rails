@@ -370,6 +370,10 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
     };
 
     let api = api::shape(&func);
+    let webhook = match api::webhook_source(&func) {
+        Some(source) => quote!(::core::option::Option::Some(<#source as ::rors::WebhookSource>::NAME)),
+        None => quote!(::core::option::Option::None),
+    };
     let body_limit = match args.body_limit {
         Some(bytes) => quote!(::core::option::Option::Some(#bytes)),
         None => quote!(::core::option::Option::None),
@@ -418,6 +422,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             timeout: #timeout,
             rate_limit: #rate_limit,
             deprecated: #deprecated,
+            webhook: #webhook,
             api: #api,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {

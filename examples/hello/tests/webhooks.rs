@@ -1,0 +1,97 @@
+//! Webhooks recebidos (ADR 0361): `Webhook<S>` confere a assinatura HMAC-SHA256 e o horário
+//! antes da action, e o boot recusa a action de uma fonte sem `[webhooks.<nome>]`.
+
+#![expect(clippy::expect_used, reason = "auxiliares de teste: falhar cedo é a asserção")]
+
+use rors::axum::body::Body;
+use rors::axum::http::{Request, StatusCode};
+use rors::prelude::*;
+use rors::testing::{TestApp, TestResponse};
+
+/// Segredo fictício, só destes testes.
+const SECRET: &str = "segredo-ficticio-dos-testes-de-webhook-0123";
+
+/// A fonte de pagamentos, ligada a `[webhooks.payments]`.
+#[derive(Debug)]
+pub struct Payments;
+
+impl rors::WebhookSource for Payments {
+    const NAME: &'static str = "payments";
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct PaymentEvent {
+    pub id: String,
+    pub amount: i64,
+}
+
+/// Responde com o evento lido, para o teste ver que a action recebeu o corpo assinado.
+#[action(POST "/webhooks/payments", name = "test.payment_webhook", skip_authz = "assinado por HMAC")]
+pub async fn payment_webhook(hook: rors::Webhook<Payments>) -> Result<Json<String>> {
+    let event: PaymentEvent = hook.json()?;
+    Ok(Json(format!("{}:{}", event.id, event.amount)))
+}
+
+fn now() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("relógio depois de 1970");
+    i64::try_from(since.as_secs()).expect("segundos cabem em i64")
+}
+
+fn app() -> TestApp {
+    TestApp::new(hello::app().set("webhooks.payments.secret", SECRET))
+}
+
+async fn deliver(app: &TestApp, header: Option<String>, body: &str) -> TestResponse {
+    let mut req = Request::post("/webhooks/payments").header("content-type", "application/json");
+    if let Some(header) = header {
+        req = req.header("webhook-signature", header);
+    }
+    app.request(req.body(Body::from(body.to_owned())).expect("requisição")).await
+}
+
+#[tokio::test]
+async fn a_delivery_signed_with_the_source_secret_reaches_the_action() {
+    let app = app();
+    let body = r#"{"id":"evt_1","amount":4990}"#;
+    let res = deliver(&app, Some(rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes())), body).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.text(), r#""evt_1:4990""#);
+
+    // O corpo assinado que não corresponde ao evento é `422`, depois da assinatura conferida.
+    let other = r#"{"id":"evt_2"}"#;
+    let res = deliver(&app, Some(rors::webhook::sign(SECRET.as_bytes(), now(), other.as_bytes())), other).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.text());
+}
+
+#[tokio::test]
+async fn an_unsigned_forged_tampered_or_old_delivery_is_refused_before_the_action() {
+    let app = app();
+    let body = r#"{"id":"evt_1","amount":4990}"#;
+    let refused = |res: TestResponse, case: &str| {
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{case}: {}", res.text());
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-010"), "{case}");
+        assert!(!res.text().contains(SECRET), "{case}: o segredo não vaza");
+    };
+    refused(deliver(&app, None, body).await, "sem assinatura");
+    let forged = rors::webhook::sign(b"outro-segredo-ficticio-com-mais-de-32-bytes", now(), body.as_bytes());
+    refused(deliver(&app, Some(forged), body).await, "outro segredo");
+    let signed = rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes());
+    refused(deliver(&app, Some(signed), r#"{"id":"evt_1","amount":1}"#).await, "corpo alterado");
+    let old = rors::webhook::sign(SECRET.as_bytes(), now() - 600, body.as_bytes());
+    refused(deliver(&app, Some(old), body).await, "fora da tolerância de 5m");
+    let future = rors::webhook::sign(SECRET.as_bytes(), now() + 600, body.as_bytes());
+    refused(deliver(&app, Some(future), body).await, "no futuro");
+
+    // A tolerância é da fonte: com 15m, a entrega de 10 minutos atrás passa.
+    let lenient =
+        TestApp::new(hello::app().set("webhooks.payments.secret", SECRET).set("webhooks.payments.tolerance", "15m"));
+    let old = rors::webhook::sign(SECRET.as_bytes(), now() - 600, body.as_bytes());
+    assert_eq!(deliver(&lenient, Some(old), body).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_boot_refuses_an_action_whose_webhook_source_is_not_configured() {
+    let err = hello::app().build().expect_err("sem `[webhooks.payments]`").to_string();
+    assert!(err.contains("RORS-WEB-011") && err.contains("test.payment_webhook"), "{err}");
+    assert!(err.contains("RORS__WEBHOOKS__PAYMENTS__SECRET"), "a mensagem diz como corrigir: {err}");
+}

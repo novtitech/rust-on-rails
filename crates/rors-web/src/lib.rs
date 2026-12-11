@@ -52,6 +52,7 @@ pub mod testing;
 mod tls;
 mod trace_context;
 mod vary;
+pub mod webhook;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteDeprecation, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
@@ -82,3 +83,4 @@ pub use sse::{
     MAX_LAST_EVENT_ID_BYTES, SseEvent, Stream,
 };
 pub use trace_context::TraceContext;
+pub use webhook::{Webhook, WebhookSource};

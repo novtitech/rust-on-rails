@@ -23,8 +23,10 @@ use toml::{Table, Value};
 use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
-pub const FRAMEWORK_SECTIONS: &[&str] =
-    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics", "panel"];
+pub const FRAMEWORK_SECTIONS: &[&str] = &[
+    "app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics", "panel",
+    "webhooks",
+];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -62,7 +64,44 @@ pub struct FrameworkConfig {
     pub i18n: I18nSection,
     pub metrics: MetricsSection,
     pub panel: PanelSection,
+    /// Fontes de webhooks recebidos (`[webhooks.<nome>]`, ADR 0361), pelo nome.
+    pub webhooks: BTreeMap<String, WebhookSection>,
 }
+
+/// Uma fonte de webhooks recebidos, `[webhooks.<nome>]` (ADR 0361): o segredo compartilhado
+/// com quem envia, o cabeçalho da assinatura e a tolerância do horário.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct WebhookSection {
+    /// Segredo do HMAC-SHA256; sensível, defina por `RORS__WEBHOOKS__<NOME>__SECRET`.
+    pub secret: String,
+    /// Cabeçalho com `t=<segundos>,v1=<hex>` (padrão `webhook-signature`).
+    pub header: String,
+    /// Diferença máxima entre o `t` assinado e o relógio do servidor (padrão `5m`).
+    pub tolerance: HumanDuration,
+}
+
+impl Default for WebhookSection {
+    fn default() -> Self {
+        Self { secret: String::new(), header: "webhook-signature".into(), tolerance: HumanDuration::from_secs(300) }
+    }
+}
+
+impl fmt::Debug for WebhookSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookSection")
+            .field("secret", &if self.secret.is_empty() { "" } else { "****" })
+            .field("header", &self.header)
+            .field("tolerance", &self.tolerance)
+            .finish()
+    }
+}
+
+/// Menor segredo aceito em `[webhooks.<nome>]`, em bytes: 32, o tamanho da saída do SHA-256.
+pub const MIN_WEBHOOK_SECRET_BYTES: usize = 32;
+/// Maior tolerância aceita em `webhooks.<nome>.tolerance`.
+pub const MAX_WEBHOOK_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// Painel de desenvolvimento em `/_rors` (ADR 0035).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1654,6 +1693,30 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "webhooks.<nome>.secret",
+        description: "Segredo compartilhado com quem envia os webhooks da fonte `<nome>` (ADR 0361), usado como chave do HMAC-SHA256. Obrigatório, com pelo menos 32 bytes; defina por `RORS__WEBHOOKS__<NOME>__SECRET`, nunca no `rors.toml` versionado. Sem a fonte configurada, o boot recusa a action que recebe `Webhook` dela (`RORS-WEB-011`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "webhooks.<nome>.header",
+        description: "Cabeçalho com a assinatura `t=<segundos unix>,v1=<hex>` (padrão `webhook-signature`); o HMAC é do texto `<t>.<corpo>`. Vários `v1=` são aceitos durante a troca do segredo.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "webhooks.<nome>.tolerance",
+        description: "Diferença máxima, para mais ou para menos, entre o `t` assinado e o relógio do servidor (padrão `5m`, de `1s` a `1h`). Fora dela, a entrega é recusada como repetição (`401 RORS-WEB-010`).",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "panel.enabled",
         description: "Liga o painel de desenvolvimento (padrão `true`). Mesmo ligado, ele só existe em `development` e `test`, e só responde a conexões diretas do loopback; nos demais casos o caminho responde `404`.",
         kind: "boolean",
@@ -2648,6 +2711,39 @@ impl ConfigLoader {
 }
 
 /// `[web.idempotency]` (ADR 0167): limites que mantêm a memória do armazenamento sob controle.
+/// `[webhooks.<nome>]` (ADR 0361): nome, segredo, cabeçalho e tolerância utilizáveis.
+fn validate_webhooks(sources: &BTreeMap<String, WebhookSection>) -> Result<(), ConfigError> {
+    for (name, source) in sources {
+        let invalid = |msg: String| ConfigError::Invalid(format!("`webhooks.{name}`: {msg}"));
+        let valid_name = !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !valid_name {
+            return Err(invalid("o nome da fonte usa só letras minúsculas, dígitos e `_` (até 64)".into()));
+        }
+        if source.secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+            return Err(invalid(format!(
+                "`secret` precisa de pelo menos {MIN_WEBHOOK_SECRET_BYTES} bytes; defina-o por `RORS__WEBHOOKS__{}__SECRET` com o segredo que quem envia usa",
+                name.to_ascii_uppercase()
+            )));
+        }
+        if header_token(&source.header).is_none() {
+            return Err(invalid(format!("`header = \"{}\"` não é um nome de cabeçalho HTTP válido", source.header)));
+        }
+        let tolerance = source.tolerance.as_duration();
+        if tolerance < std::time::Duration::from_secs(1) || tolerance > MAX_WEBHOOK_TOLERANCE {
+            return Err(invalid(format!("`tolerance = \"{}\"` precisa ficar entre 1s e 1h", source.tolerance)));
+        }
+    }
+    Ok(())
+}
+
+/// O nome do cabeçalho em minúsculas, se for um `token` do HTTP (RFC 9110 §5.6.2).
+fn header_token(name: &str) -> Option<String> {
+    let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    (!name.is_empty() && name.len() <= 64 && name.bytes().all(token)).then(|| name.to_ascii_lowercase())
+}
+
 fn validate_idempotency(section: &IdempotencySection) -> Result<(), ConfigError> {
     let ttl = section.ttl.as_duration();
     if ttl < std::time::Duration::from_secs(1) || ttl > std::time::Duration::from_secs(7 * 24 * 3600) {
@@ -2751,6 +2847,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
+    validate_webhooks(&framework.webhooks)?;
     framework.frontend.budget.page_js_bytes().map_err(ConfigError::Invalid)?;
     framework.frontend.budget.page_css_bytes().map_err(ConfigError::Invalid)?;
     if framework.database.sticky_reads.as_duration() > std::time::Duration::from_secs(300) {
@@ -3106,6 +3203,11 @@ fn validate_keys(merged: &Table, defaults: &Table, origins: &BTreeMap<String, Ve
         FRAMEWORK_SECTIONS.iter().chain(RESERVED_SECTIONS).copied().chain([SETTINGS_SECTION]).collect();
 
     for (key, value) in merged {
+        // `[webhooks.<nome>]` tem nomes livres: os campos de cada fonte são conferidos pelo
+        // `deny_unknown_fields` da `WebhookSection`.
+        if key == "webhooks" {
+            continue;
+        }
         if FRAMEWORK_SECTIONS.contains(&key.as_str()) {
             if let (Value::Table(user), Some(Value::Table(schema))) = (value, defaults.get(key)) {
                 validate_section(user, schema, key, origins)?;
@@ -3216,6 +3318,15 @@ impl Config {
 
     /// Documentação de uma chave do framework.
     pub fn explain(key: &str) -> Option<&'static KeyDoc> {
+        // `webhooks.payments.secret` é documentada como `webhooks.<nome>.secret`.
+        let generic;
+        let key = match key.strip_prefix("webhooks.").and_then(|rest| rest.split_once('.')) {
+            Some((_, field)) => {
+                generic = format!("webhooks.<nome>.{field}");
+                generic.as_str()
+            }
+            None => key,
+        };
         KEY_DOCS.iter().find(|d| d.key == key)
     }
 
@@ -3313,6 +3424,48 @@ mod tests {
         assert_eq!(loader(&dir).load().unwrap().framework().frontend.budget.measure, BudgetMeasure::Gzip);
         let dir = project(&[("rors.toml", "[frontend.budget]\nmeasure = \"brotli\"\n")]);
         assert!(loader(&dir).load().is_err(), "uma medida desconhecida é recusada");
+    }
+
+    #[test]
+    fn webhook_sources_take_their_secret_from_the_environment_and_refuse_weak_settings() {
+        let secret = "s".repeat(MIN_WEBHOOK_SECRET_BYTES);
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().webhooks.is_empty(), "nenhuma fonte por padrão");
+
+        let dir = project(&[("rors.toml", "[webhooks.payments]\ntolerance = \"2m\"\n")]);
+        let cfg = loader(&dir).env_vars([("RORS__WEBHOOKS__PAYMENTS__SECRET", secret.as_str())]).load().unwrap();
+        let source = &cfg.framework().webhooks["payments"];
+        assert_eq!(source.secret, secret);
+        assert_eq!(source.header, "webhook-signature");
+        assert_eq!(source.tolerance.as_duration(), std::time::Duration::from_secs(120));
+        assert!(!format!("{source:?}").contains(&secret), "o Debug não mostra o segredo");
+        assert!(Config::is_sensitive("webhooks.payments.secret"));
+        assert!(!Config::is_sensitive("webhooks.payments.header"));
+        assert_eq!(
+            Config::display_value("webhooks.payments.secret", &Value::String(secret.clone())),
+            Value::String("****".into())
+        );
+
+        let refused = |toml: &str, vars: Vec<(&str, &str)>| {
+            let dir = project(&[("rors.toml", toml)]);
+            loader(&dir).env_vars(vars).load().unwrap_err().to_string()
+        };
+        let err = refused("[webhooks.payments]\n", vec![]);
+        assert!(err.contains("webhooks.payments") && err.contains("RORS__WEBHOOKS__PAYMENTS__SECRET"), "{err}");
+        let short = "s".repeat(MIN_WEBHOOK_SECRET_BYTES - 1);
+        let err = refused("[webhooks.payments]\n", vec![("RORS__WEBHOOKS__PAYMENTS__SECRET", short.as_str())]);
+        assert!(err.contains("32 bytes"), "{err}");
+        let with_secret = vec![("RORS__WEBHOOKS__PAYMENTS__SECRET", secret.as_str())];
+        let err = refused("[webhooks.payments]\ntolerance = \"2h\"\n", with_secret.clone());
+        assert!(err.contains("tolerance"), "{err}");
+        let err = refused("[webhooks.payments]\ntolerance = \"0s\"\n", with_secret.clone());
+        assert!(err.contains("tolerance"), "{err}");
+        let err = refused("[webhooks.payments]\nheader = \"x assinatura\"\n", with_secret.clone());
+        assert!(err.contains("header"), "{err}");
+        let err = refused("[webhooks.payments]\nsecrets = \"x\"\n", with_secret);
+        assert!(err.contains("secrets"), "um campo desconhecido é recusado: {err}");
+        let err = refused("[webhooks.Pagamentos]\n", vec![("RORS__WEBHOOKS__PAGAMENTOS__SECRET", secret.as_str())]);
+        assert!(err.contains("minúsculas"), "{err}");
     }
 
     #[test]

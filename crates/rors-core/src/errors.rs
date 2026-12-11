@@ -355,6 +355,10 @@ catalog! {
         "Envie `Idempotency-Key` com um UUID novo por operação e repita a mesma chave só ao repetir a mesma requisição.";
     "RORS-WEB-009", "docs/08-sistema-web.md", "O armazenamento compartilhado da `Idempotency-Key` (`web.idempotency.store = \"database\"`) não respondeu (`503`); a action não executou.",
         "O cliente repete com a mesma chave. No servidor, confira o log (`rors.idempotency`), a conexão com o banco e se a migration com `rors::idempotency::create_idempotency_table` foi aplicada.";
+    "RORS-WEB-010", "docs/08-sistema-web.md", "A assinatura do webhook recebido está ausente, malformada, não confere com o segredo da fonte ou tem o horário fora de `webhooks.<nome>.tolerance` (`401`).",
+        "Quem envia assina `<t>.<corpo>` com HMAC-SHA256 e o segredo combinado, e manda `t=<segundos unix>,v1=<hex>` no cabeçalho de `webhooks.<nome>.header`. Confira o segredo dos dois lados e o relógio de quem envia; não reenvie uma entrega antiga.";
+    "RORS-WEB-011", "docs/08-sistema-web.md", "Uma action recebe `Webhook<S>` de uma fonte sem `[webhooks.<nome>]` na configuração; o boot recusa (fora de uma action, a requisição é `500`).",
+        "Declare a fonte com `[webhooks.<nome>]` no `rors.toml` e o segredo em `RORS__WEBHOOKS__<NOME>__SECRET`, com o mesmo `<nome>` do `WebhookSource::NAME`.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",

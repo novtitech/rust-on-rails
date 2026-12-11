@@ -27,7 +27,7 @@ pub use rors_web::{
     IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
     MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query,
     RequestId, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, SseEvent,
-    TraceContext, TypeScriptFile, Validation, run, testing,
+    TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing, webhook,
 };
 
 /// Server-Sent Events (ADRs 0293 e 0360): os limites e a trait [`Stream`](sse::Stream) aceita

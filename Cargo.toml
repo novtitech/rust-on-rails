@@ -79,6 +79,8 @@ quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+# HMAC-SHA256 dos webhooks (ADR 0361); já vinha pelo `hkdf`.
+hmac = "0.13"
 # Tamanho em gzip dos assets no orçamento do `rors build` (ADR 0358): só o backend em Rust puro.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # A trait `Stream` do `EventStream` (SSE tipado, ADR 0360); já vinha pelo axum.

@@ -11,6 +11,7 @@ rust-version.workspace = true
 axum.workspace = true
 futures-core.workspace = true
 getrandom.workspace = true
+hmac.workspace = true
 linkme.workspace = true
 rors-contract.workspace = true
 rors-core.workspace = true

@@ -123,6 +123,9 @@ pub struct ActionDef {
     /// Depreciação de `#[action(.., deprecated = "AAAA-MM-DD")]` (ADR 0334), com as datas já
     /// conferidas pela macro; vale sobre a de um prefixo de `[[web.deprecations]]`.
     pub deprecated: Option<ActionDeprecation>,
+    /// A fonte de `Webhook<S>` entre os argumentos (`WebhookSource::NAME`, ADR 0361): o boot
+    /// recusa a action se `[webhooks.<nome>]` não estiver configurada.
+    pub webhook: Option<&'static str>,
     /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
     pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
@@ -471,6 +474,7 @@ pub(crate) mod tests {
             timeout: None,
             rate_limit: None,
             deprecated,
+            webhook: None,
             api: rors_contract::openapi::Shape::EMPTY,
             route: noop,
         })

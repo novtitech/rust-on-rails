@@ -2089,6 +2089,7 @@ dependencies = [
  "axum",
  "futures-core",
  "getrandom 0.4.3",
+ "hmac",
  "linkme",
  "rcgen",
  "rors-contract",

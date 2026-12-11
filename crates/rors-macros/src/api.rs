@@ -81,6 +81,23 @@ pub(crate) fn shape(func: &ItemFn) -> TokenStream {
     }
 }
 
+/// O tipo `S` de um argumento `Webhook<S>` (ADR 0361), cuja fonte o boot confere.
+pub(crate) fn webhook_source(func: &ItemFn) -> Option<&Type> {
+    func.sig.inputs.iter().find_map(|input| {
+        let FnArg::Typed(arg) = input else { return None };
+        let Type::Path(p) = &*arg.ty else { return None };
+        let seg = p.path.segments.last()?;
+        if seg.ident != "Webhook" {
+            return None;
+        }
+        let PathArguments::AngleBracketed(args) = &seg.arguments else { return None };
+        args.args.iter().find_map(|a| match a {
+            GenericArgument::Type(t) => Some(t),
+            _ => None,
+        })
+    })
+}
+
 /// O status e o corpo da resposta: `Json<T>` é `200`; `(StatusCode, .., Json<T>)` e
 /// `StatusCode` são `2XX`, porque a action escolhe o status; o resto é `200` sem corpo descrito.
 fn response(output: &ReturnType) -> (&'static str, Option<&Type>) {
