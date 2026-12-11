@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors db lint` acusa como erro (`dual_write_column_missing`) um `dual_write` cuja coluna nova nenhuma migration cria, também no `rors verify` e no `rors build` ([ADR 0351](docs/decisoes/0351-lint-do-dual-write.md)).
 - `#[record(dual_write(campo = "coluna_nova"))]`: toda escrita do campo (`create`, `update`, `insert_all`, `update_all`, `upsert`) grava o mesmo valor na coluna nova, a fase "expand" de um expand/contract ([ADR 0350](docs/decisoes/0350-dual-write-no-expand-contract.md)).
 - Auditoria das operações em massa: num Record com `#[record(audited)]`, `insert_all`, `update_all`, `delete_all` e `hard_delete_all` gravam uma linha da trilha por linha tocada (as chaves vêm do `RETURNING`), e `create_nested` e `update_nested` gravam a linha do Record de fora ([ADR 0349](docs/decisoes/0349-auditoria-das-operacoes-em-massa.md)).
 - Auditoria de Records: `#[record(audited)]` grava em `rors_audits` (criada por `rors::record::create_audits_table(m)`), na mesma transação, a ação, as colunas gravadas e o ator de `audit::with_actor` em cada `create`, `update`, `delete`, `hard_delete` e `restore`; `audit::trail` lê a trilha. Novos códigos `RORS-DB-042` e `RORS-DB-043` ([ADR 0348](docs/decisoes/0348-auditoria-de-records.md)).

@@ -943,7 +943,7 @@ async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<
 | 3. Switch | N+1 | O código passa a ler `quantity`, e `stock` fica marcado como `#[deprecated_column]` |
 | 4. Contract | N+2 | Remove `stock`. O lint bloqueia se ainda houver referência no código |
 
-Com `dual_write`, `create`, `update`, `insert_all`, `update_all` e `upsert` gravam o valor do campo também na coluna nova; num `update_all` com `increment`, a coluna nova recebe `campo + n`, o que acerta também as linhas de antes do expand, em que ela ainda é nula. O `sql!` não passa pelo Record e não grava a coluna nova. A fase 2 é uma migration de dados (`rors g data_migration`), e a 4 é conferida pelo lint de Records ([ADR 0102](decisoes/0102-lint-de-records.md)); o `#[deprecated_column]` da fase 3 é planejado.
+Com `dual_write`, `create`, `update`, `insert_all`, `update_all` e `upsert` gravam o valor do campo também na coluna nova; num `update_all` com `increment`, a coluna nova recebe `campo + n`, o que acerta também as linhas de antes do expand, em que ela ainda é nula. O `sql!` não passa pelo Record e não grava a coluna nova. O `rors db lint` acusa como erro (`dual_write_column_missing`) um `dual_write` cuja coluna nova nenhuma migration cria, ou que uma migration seguinte renomeia ou apaga; tabelas que o DSL não criou e colunas citadas em `m.sql` ficam de fora ([ADR 0351](decisoes/0351-lint-do-dual-write.md)). A fase 2 é uma migration de dados (`rors g data_migration`), e a 4 é conferida pelo lint de Records ([ADR 0102](decisoes/0102-lint-de-records.md)); o `#[deprecated_column]` da fase 3 é planejado.
 
 ## 4.12 Matriz de suporte
 
