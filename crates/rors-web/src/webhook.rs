@@ -190,32 +190,51 @@ impl<S: WebhookSource> Webhook<S> {
     /// ```
     ///
     /// Guardar o id antes de processar faz uma entrega que falhou no meio não ser refeita
-    /// numa nova tentativa: quando o efeito precisa acontecer, enfileire um job na mesma
-    /// transação ou trate o erro antes de responder.
+    /// numa nova tentativa. Quando o efeito precisa acontecer, use `first_delivery_in(&mut tx, ..)`
+    /// (`rors::webhook::WebhookTxExt`, ADR 0366), que grava o id na mesma transação do efeito.
     ///
     /// # Errors
     ///
     /// `400` (`RORS-WEB-400`) para um id vazio, com mais de [`MAX_EVENT_ID_BYTES`] bytes ou
     /// com caracteres de controle; `503` (`RORS-WEB-012`) se o armazenamento não responder.
     pub async fn first_delivery(&self, id: &str) -> Result<bool, AppError> {
-        if id.is_empty() || id.len() > MAX_EVENT_ID_BYTES || id.chars().any(char::is_control) {
-            return Err(AppError::bad_request(format!(
-                "o id do evento precisa ter de 1 a {MAX_EVENT_ID_BYTES} bytes, sem caracteres de controle"
-            )));
-        }
-        let unavailable = || {
-            AppError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "RORS-WEB-012",
-                "O registro de entregas de webhook não respondeu; tente de novo.",
-            )
-        };
-        let deliveries = self.deliveries.as_ref().ok_or_else(unavailable)?;
+        check_event_id(id)?;
+        let deliveries = self.deliveries.as_ref().ok_or_else(deliveries_unavailable)?;
         deliveries.first(S::NAME, id, self.remember).await.map_err(|e| {
             tracing::error!(target: "rors.webhook", source = S::NAME, error = %e, "registro de entregas indisponível");
-            unavailable()
+            deliveries_unavailable()
         })
     }
+}
+
+impl<S> Webhook<S> {
+    /// Por quanto tempo o id de um evento é lembrado: `webhooks.<nome>.remember`.
+    pub fn remember(&self) -> Duration {
+        self.remember
+    }
+}
+
+/// Confere o id de um evento: de 1 a [`MAX_EVENT_ID_BYTES`] bytes, sem caracteres de controle.
+///
+/// # Errors
+///
+/// `400` (`RORS-WEB-400`) com o que o id precisa ter.
+pub fn check_event_id(id: &str) -> Result<(), AppError> {
+    if id.is_empty() || id.len() > MAX_EVENT_ID_BYTES || id.chars().any(char::is_control) {
+        return Err(AppError::bad_request(format!(
+            "o id do evento precisa ter de 1 a {MAX_EVENT_ID_BYTES} bytes, sem caracteres de controle"
+        )));
+    }
+    Ok(())
+}
+
+/// `503` (`RORS-WEB-012`): o registro de entregas não respondeu. O motivo fica no log.
+pub fn deliveries_unavailable() -> AppError {
+    AppError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "RORS-WEB-012",
+        "O registro de entregas de webhook não respondeu; tente de novo.",
+    )
 }
 
 impl<S, St> FromRequest<St> for Webhook<S>

@@ -1,6 +1,7 @@
 //! Webhooks recebidos (ADR 0361): `Webhook<S>` confere a assinatura HMAC-SHA256 e o horário
 //! antes da action, e o boot recusa a action de uma fonte sem `[webhooks.<nome>]`.
-//! `first_delivery` separa a primeira entrega de um evento das novas tentativas (ADR 0362).
+//! `first_delivery` separa a primeira entrega de um evento das novas tentativas (ADR 0362), e
+//! `first_delivery_in` grava o id na transação do efeito (ADR 0366).
 
 #![expect(clippy::expect_used, reason = "auxiliares de teste: falhar cedo é a asserção")]
 
@@ -35,6 +36,29 @@ pub async fn payment_webhook(hook: rors::Webhook<Payments>) -> Result<Json<Strin
         return Ok(Json("repetida".to_owned()));
     }
     Ok(Json(format!("{}:{}", event.id, event.amount)))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct TxEvent {
+    pub id: String,
+    /// O efeito falha depois de o id ser gravado, antes do commit.
+    pub fail: bool,
+}
+
+/// Grava o id na transação do efeito: com a falha antes do commit, nada fica gravado.
+#[action(POST "/webhooks/payments/tx", name = "test.payment_webhook_tx", skip_authz = "assinado por HMAC")]
+pub async fn payment_webhook_tx(ctx: Ctx, hook: rors::Webhook<Payments>) -> Result<Json<String>> {
+    let event: TxEvent = hook.json()?;
+    let mut tx = ctx.db().begin().await?;
+    if !hook.first_delivery_in(&mut tx, &event.id).await? {
+        return Ok(Json("repetida".to_owned()));
+    }
+    if event.fail {
+        // A transação é descartada sem commit: o id não fica lembrado.
+        return Err(AppError::internal("o efeito falhou"));
+    }
+    tx.commit().await?;
+    Ok(Json("processada".to_owned()))
 }
 
 fn now() -> i64 {
@@ -99,6 +123,41 @@ async fn database_deliveries_use_the_app_database_and_answer_503_when_it_fails()
     assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE, "{}", res.text());
     assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-012"));
     assert!(!res.text().contains("rors_webhook_deliveries"), "o detalhe do banco fica no log: {}", res.text());
+}
+
+#[tokio::test]
+async fn an_event_id_recorded_in_a_transaction_is_remembered_only_if_it_commits() {
+    let app = app();
+    let send = |body: &'static str| {
+        let header = rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes());
+        let req = Request::post("/webhooks/payments/tx")
+            .header("content-type", "application/json")
+            .header("webhook-signature", header)
+            .body(Body::from(body))
+            .expect("requisição");
+        app.request(req)
+    };
+    // Sem a tabela, `503`, e o detalhe do banco fica no log.
+    let res = send(r#"{"id":"evt_tx","fail":false}"#).await;
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-012"), "{}", res.text());
+
+    let db = app.ctx().db();
+    let pool = db.as_sqlite().expect("o hello testa em SQLite");
+    rors::record::sqlx::raw_sql(
+        "CREATE TABLE rors_webhook_deliveries (source VARCHAR(64) NOT NULL, event_id VARCHAR(255) NOT NULL, \
+         expires_at BIGINT NOT NULL); \
+         CREATE UNIQUE INDEX rors_webhook_deliveries_uniq ON rors_webhook_deliveries (source, event_id)",
+    )
+    .execute(pool)
+    .await
+    .expect("tabela das entregas");
+
+    let failed = send(r#"{"id":"evt_tx","fail":true}"#).await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", failed.text());
+    let retried = send(r#"{"id":"evt_tx","fail":false}"#).await;
+    assert_eq!(retried.text(), r#""processada""#, "a falha antes do commit não deixa o id gravado");
+    let again = send(r#"{"id":"evt_tx","fail":false}"#).await;
+    assert_eq!(again.text(), r#""repetida""#, "depois do commit, o id fica lembrado");
 }
 
 #[tokio::test]

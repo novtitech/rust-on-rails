@@ -63,10 +63,10 @@ pub mod idempotency {
 /// `web.webhook_deliveries = "database"`.
 pub mod webhook {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub use rors_auth::{DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, create_webhook_deliveries_table};
+    pub use rors_auth::{DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, WebhookTxExt, create_webhook_deliveries_table};
     pub use rors_web::webhook::{
         DeliveriesFuture, MAX_EVENT_ID_BYTES, MAX_REMEMBERED_DELIVERIES, MAX_SIGNATURE_HEADER_BYTES, MAX_SIGNATURES,
-        MemoryDeliveries, WebhookDeliveries, WebhookDeliveriesError, sign,
+        MemoryDeliveries, WebhookDeliveries, WebhookDeliveriesError, check_event_id, sign,
     };
 }
 
@@ -488,6 +488,8 @@ pub mod prelude {
     pub use crate::mailer::{CtxMailerExt as _, Mail, MailTemplate, MailerExt as _};
     pub use crate::policy::Decision;
     pub use crate::t;
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use crate::webhook::WebhookTxExt as _;
     pub use crate::{
         Accept, Accepted, App, AppError, Authenticated, BearerToken, Body, ClientIp, Contract, Cookie, Cookies,
         Created, Ctx, Current, Download, ETag, EventStream, Fields, Filter, FilterList, Flash, FlashMessages, Headers,

@@ -34,7 +34,9 @@ pub use password::{AuthError, MAX_PASSWORD_BYTES, Password, PasswordHash, Passwo
 pub use session_db::{DbSessionStore, SESSIONS_TABLE, create_sessions_table};
 pub use token::OneTimeToken;
 #[cfg(feature = "database")]
-pub use webhook_deliveries_db::{DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, create_webhook_deliveries_table};
+pub use webhook_deliveries_db::{
+    DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, WebhookTxExt, create_webhook_deliveries_table,
+};
 
 /// Gancho de boot: monta o [`Passwords`] de `[security.password]` e o registra como serviço.
 /// Na aplicação, use `.passwords()` em `App::builder()`.
