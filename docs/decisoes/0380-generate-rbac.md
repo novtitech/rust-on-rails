@@ -39,11 +39,11 @@ O [ADR 0379](0379-permissoes-do-rbac.md) trouxe o enum das permissões (`#[deriv
 
 - **Positivas:** um projeto com login passa a ter papéis com um comando, e a permissão exigida no código é a mesma que está gravada.
 - **Negativas e riscos:**
-  - `permissions_of` vai ao banco a cada chamada. O cache por sessão, invalidado por `RolesChanged`, é planejado;
+  - `permissions_of` vai ao banco a cada chamada (mantido sem cache pelo ADR 0381);
   - sem tela, criar o primeiro administrador fica a cargo da aplicação.
 - **Migração e compatibilidade:** aditiva; um gerador novo, que recusa rodar duas vezes e não sobrescreve arquivos.
 - **Fora deste incremento:**
-  - o cache das permissões por sessão;
+  - o cache das permissões por sessão (descartado no ADR 0381, que trouxe o `revoke_role`);
   - o escopo de tenant em `user_roles`;
   - as telas e actions de administração, no `rors-admin`;
   - os testes gerados com a matriz papel × ação.
