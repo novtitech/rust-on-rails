@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use hello::features::audit::{RecordAudit, RecordAuditOnce, RecordAuditUrgent};
+use hello::features::audit::{AuditRequested, RecordAudit, RecordAuditOnce, RecordAuditUrgent};
 use rors::axum::http::StatusCode;
 use rors::jobs::{Job as _, JobsAdmin};
 use rors::record::{CtxDbExt as _, DatabaseAdmin};
@@ -188,6 +188,58 @@ async fn a_job_enqueued_in_a_transaction_exists_only_after_commit() {
     tx.commit().await.unwrap();
     assert_eq!(app.perform_jobs().await.performed, 1);
     assert_eq!(audit_messages(&app).await, ["confirmado"]);
+}
+
+#[tokio::test]
+async fn an_event_emitted_in_a_transaction_reaches_each_subscriber_only_after_commit() {
+    let app = app().await;
+    let db = app.ctx().db();
+    {
+        let mut tx = db.begin().await.unwrap();
+        let sent = rors::jobs::emit(&AuditRequested { message: "desfeito".into() }, &mut tx).await.unwrap();
+        assert_eq!(sent, 2, "uma entrega por assinante");
+        tx.rollback().await.unwrap();
+    }
+    assert!(jobs(&app).status().await.unwrap().is_empty(), "rollback descarta as entregas");
+    assert_eq!(app.perform_jobs().await.performed, 0);
+
+    let mut tx = db.begin().await.unwrap();
+    rors::jobs::emit(&AuditRequested { message: "pago".into() }, &mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let default = queue(&app, "default").await;
+    assert_eq!(default.ready, 2, "as entregas vão para a fila `default`");
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (2, 0));
+    let mut messages = audit_messages(&app).await;
+    messages.sort();
+    assert_eq!(messages, ["avisado: pago", "registrado: pago"]);
+}
+
+#[tokio::test]
+async fn a_failing_subscriber_is_retried_alone() {
+    let app = app().await;
+    rors::jobs::emit(&AuditRequested { message: "falhar".into() }, &app.ctx().db()).await.unwrap();
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (1, 1));
+    assert_eq!(audit_messages(&app).await, ["registrado: falhar"], "o outro assinante recebeu o evento");
+    let default = queue(&app, "default").await;
+    assert_eq!(default.ready + default.scheduled, 1, "só a entrega que falhou volta à fila");
+    #[derive(rors::record::Row)]
+    struct Pending {
+        name: String,
+        payload: String,
+    }
+    let pending = rors::sql!("SELECT name, payload FROM rors_jobs")
+        .fetch_all::<Pending>(&app.ctx().db())
+        .await
+        .expect("consulta");
+    let [left] = pending.as_slice() else { panic!("uma entrega pendente: {}", pending.len()) };
+    assert_eq!(left.name, "rors.DeliverEvent");
+    let payload: Value = serde_json::from_str(&left.payload).expect("JSON");
+    assert_eq!(
+        payload,
+        json!({ "subscriber": "audit.notify_requested", "event": "audit.Requested", "data": { "message": "falhar" } })
+    );
 }
 
 #[tokio::test]

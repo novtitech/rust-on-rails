@@ -239,6 +239,8 @@ catalog! {
         "Crie a tabela numa migration com `rors::jobs::create_job_schedules_table(m)` e rode `db migrate`. O agendador tenta de novo no minuto seguinte.";
     "RORS-JOB-008", "docs/16-mensageria.md", "O worker (ou `jobs run`) não começou: um job registrado tem `#[job(priority = N)]`, mas a tabela `rors_jobs` não tem a coluna `priority`.",
         "Crie uma migration com `rors::jobs::add_job_priority(m)` e rode `db migrate`; ou tire o `priority` dos jobs.";
+    "RORS-JOB-009", "docs/16-mensageria.md", "Dois assinantes de eventos (`#[subscriber]`) têm o mesmo nome; a aplicação não sobe.",
+        "Dê um nome único a um deles com `#[subscriber(name = \"…\")]`. O nome fica gravado nas entregas pendentes: troque-o só com a fila vazia.";
     "RORS-MAIL-001", "docs/03-arquitetura-interna.md", "Configuração `[mailer]` inválida (sem `mailer.from`, entrega local ou SMTP sem TLS fora de `development`/`test`, SMTP sem servidor); a aplicação não sobe.",
         "Defina `mailer.from`. Em produção, use `mailer.delivery = \"smtp\"` com `mailer.smtp.host` e TLS (`starttls` ou `tls`), e a senha em `RORS__MAILER__SMTP__PASSWORD`. `rors config explain mailer.<chave>` detalha cada chave.";
     "RORS-MAIL-002", "docs/03-arquitetura-interna.md", "E-mail inválido: endereço malformado, quebra de linha em cabeçalho, assunto vazio ou longo, sem corpo em texto ou corpo acima do limite.",
