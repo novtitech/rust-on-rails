@@ -152,6 +152,28 @@ enum On<T> {
     Linked(Links),
 }
 
+impl<T: Record> On<T> {
+    /// A condição do `INNER JOIN` com a tabela ligada sob o apelido `alias`; o Record da
+    /// consulta é sempre `"p"`.
+    fn write(&self, out: &mut SqlBuf, alias: &str) {
+        match self {
+            On::Parent(fk) => out.push(&format!("{} = {}", qualified(alias, "id"), qualified(BASE, fk))),
+            On::Children(fk) => out.push(&format!("{} = {}", qualified(alias, fk), qualified(BASE, "id"))),
+            On::FirstChild(fk, first) => {
+                out.push(&format!("{} = ", qualified(alias, "id")));
+                first.write_first_child(out, fk);
+            }
+            On::Linked(links) => links.write(out, alias),
+        }
+    }
+
+    /// Se um Record pode ter várias linhas ligadas (`has_many`, `many_to_many` e `through`): o
+    /// `id` da ligada desempata a ordem.
+    fn many(&self) -> bool {
+        matches!(self, On::Children(_) | On::Linked(_))
+    }
+}
+
 impl<T> Clone for On<T> {
     fn clone(&self) -> Self {
         match self {
@@ -869,6 +891,12 @@ impl<R: Record, T: Record> Joined<R, T> {
     }
 
     fn write(&self, out: &mut SqlBuf, list: &str, shape: Shape<'_>) {
+        self.write_from(out, list);
+        self.write_tail(out, shape, &[]);
+    }
+
+    /// `SELECT <list> FROM (<R>) AS "p" INNER JOIN (<T>) AS "j" ON ..`, sem ordem nem limites.
+    fn write_from(&self, out: &mut SqlBuf, list: &str) {
         // Nomes de colunas e tabelas dos Records (do derive), não texto externo. Os parâmetros
         // da subconsulta de `R` vêm antes dos de `T`, na ordem do texto.
         out.push(&format!("SELECT {list} FROM ("));
@@ -876,15 +904,12 @@ impl<R: Record, T: Record> Joined<R, T> {
         out.push(&format!(") AS \"{BASE}\" INNER JOIN ("));
         self.joined.write_source(out);
         out.push(&format!(") AS \"{JOINED}\" ON "));
-        match &self.on {
-            On::Parent(fk) => out.push(&format!("{} = {}", qualified(JOINED, "id"), qualified(BASE, fk))),
-            On::Children(fk) => out.push(&format!("{} = {}", qualified(JOINED, fk), qualified(BASE, "id"))),
-            On::FirstChild(fk, first) => {
-                out.push(&format!("{} = ", qualified(JOINED, "id")));
-                first.write_first_child(out, fk);
-            }
-            On::Linked(links) => links.write(out, JOINED),
-        }
+        self.on.write(out, JOINED);
+    }
+
+    /// O `GROUP BY`, o `HAVING`, a ordem e os limites do formato `shape`; em `Rows`, as colunas
+    /// `tie` desempatam depois dos `id` das duas tabelas.
+    fn write_tail(&self, out: &mut SqlBuf, shape: Shape<'_>, tie: &[Key]) {
         let mut order: Vec<JoinTerm> = self.order.iter().map(|(key, d)| JoinTerm::Column(*key, *d)).collect();
         let limits = match shape {
             Shape::Unordered => return,
@@ -893,9 +918,10 @@ impl<R: Record, T: Record> Joined<R, T> {
                 order.push(JoinTerm::Column((BASE, "id"), Direction::Asc));
                 // No `has_many`, no `many_to_many` e no `through`, um Record tem vários pares: o
                 // `id` da ligada desempata (ADRs 0282, 0288 e 0289).
-                if matches!(self.on, On::Children(_) | On::Linked(_)) {
+                if self.on.many() {
                     order.push(JoinTerm::Column((JOINED, "id"), Direction::Asc));
                 }
+                order.extend(tie.iter().map(|key| JoinTerm::Column(*key, Direction::Asc)));
                 (limit, offset)
             }
             Shape::Groups(group, having, limits) => {
@@ -1123,4 +1149,226 @@ fn page_window(page: u32, per_page: u32) -> (u32, u32, u64) {
     let page = page.max(1);
     let per_page = per_page.clamp(1, MAX_PAGE_SIZE);
     (page, per_page, u64::from(page - 1) * u64::from(per_page))
+}
+
+/// Apelido da subconsulta da tabela do segundo join (ADR 0343).
+const SECOND: &str = "k";
+
+/// Marca de um item sobre a tabela do segundo join (o `U` de `Joined2<R, T, U>`, ADR 0343),
+/// deduzida pelo compilador.
+#[derive(Debug)]
+pub enum OnSecond {}
+
+/// Consulta com dois joins a partir da tabela da consulta, criada por [`Joined::join`] (ADR
+/// 0343): `Post::query().join(posts::author).join(posts::category)`. Termina em `all` (trios
+/// `(R, T, U)`), `first` ou `count`.
+pub struct Joined2<R, T, U> {
+    first: Joined<R, T>,
+    second: QueryOf<U>,
+    second_on: On<U>,
+}
+
+impl<R, T, U> Clone for Joined2<R, T, U> {
+    fn clone(&self) -> Self {
+        Self { first: self.first.clone(), second: self.second.clone(), second_on: self.second_on.clone() }
+    }
+}
+
+/// Mostra o SQL (dialeto SQLite) com `?` no lugar dos valores.
+impl<R: Record, T: Record, U: Record> fmt::Debug for Joined2<R, T, U> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sql =
+            self.sql(Dialect::Sqlite, &trio_list::<R, T, U>(), Shape::Rows(&[], self.first.limit, self.first.offset));
+        write!(f, "Joined2({})", sql.text)
+    }
+}
+
+impl<R: Record, T: Record> Joined<R, T> {
+    /// Junta também a tabela de outra associação do Record da consulta (ADR 0343):
+    /// `Post::query().join(posts::author).join(posts::category)` dá um trio `(Post, Author,
+    /// Category)` por linha. Vale qualquer associação do [`QueryOf::join`], com as mesmas regras:
+    /// Records sem alvo em qualquer dos dois joins ficam de fora.
+    ///
+    /// ```ignore
+    /// let rows = Post::query()
+    ///     .join(posts::author)
+    ///     .join(posts::category)
+    ///     .filter(categories::name.eq("Rust"))
+    ///     .order(authors::name.asc())
+    ///     .all(&db)   // Vec<(Post, Author, Category)>
+    ///     .await?;
+    /// ```
+    pub fn join<A: JoinVia<R>>(self, association: A) -> Joined2<R, T, A::Target> {
+        let second = association.__join(QueryOf::new());
+        Joined2 { first: self, second: second.joined, second_on: second.on }
+    }
+}
+
+/// Condição aceita pelo [`Joined2::filter`]: um `Expr` sobre qualquer uma das três tabelas.
+pub trait Join2Filter<R, T, U, M>: sealed::Sealed {
+    #[doc(hidden)]
+    fn __apply(self, query: Joined2<R, T, U>) -> Joined2<R, T, U>;
+}
+
+impl<R: Record, T: Record, U: Record> Join2Filter<R, T, U, OnBase> for Expr<R> {
+    fn __apply(self, mut query: Joined2<R, T, U>) -> Joined2<R, T, U> {
+        query.first.base = query.first.base.filter(self);
+        query
+    }
+}
+
+impl<R: Record, T: Record, U: Record> Join2Filter<R, T, U, OnJoined> for Expr<T> {
+    fn __apply(self, mut query: Joined2<R, T, U>) -> Joined2<R, T, U> {
+        query.first.joined = query.first.joined.filter(self);
+        query
+    }
+}
+
+impl<R: Record, T: Record, U: Record> Join2Filter<R, T, U, OnSecond> for Expr<U> {
+    fn __apply(self, mut query: Joined2<R, T, U>) -> Joined2<R, T, U> {
+        query.second = query.second.filter(self);
+        query
+    }
+}
+
+/// Critério aceito pelo [`Joined2::order`]: um `Order` sobre qualquer uma das três tabelas.
+pub trait Join2Order<R, T, U, M>: sealed::Sealed {
+    #[doc(hidden)]
+    fn __apply(&self, query: &mut Joined2<R, T, U>);
+}
+
+impl<R, T, U> Join2Order<R, T, U, OnBase> for Order<R> {
+    fn __apply(&self, query: &mut Joined2<R, T, U>) {
+        let (column, direction) = self.parts();
+        query.first.order.push(((BASE, column), direction));
+    }
+}
+
+impl<R, T, U> Join2Order<R, T, U, OnJoined> for Order<T> {
+    fn __apply(&self, query: &mut Joined2<R, T, U>) {
+        let (column, direction) = self.parts();
+        query.first.order.push(((JOINED, column), direction));
+    }
+}
+
+impl<R, T, U> Join2Order<R, T, U, OnSecond> for Order<U> {
+    fn __apply(&self, query: &mut Joined2<R, T, U>) {
+        let (column, direction) = self.parts();
+        query.first.order.push(((SECOND, column), direction));
+    }
+}
+
+/// As colunas dos três Records: as de `R` com o próprio nome, as de `T` apelidadas
+/// `"j.<coluna>"` e as de `U`, `"k.<coluna>"`.
+fn trio_list<R: Record, T: Record, U: Record>() -> String {
+    let second =
+        U::COLUMNS.iter().map(|c| format!("\"{SECOND}\".{} AS {}", sql::quote(c), sql::quote(&format!("k.{c}"))));
+    std::iter::once(pair_list::<R, T>()).chain(second).collect::<Vec<_>>().join(", ")
+}
+
+impl<R: Record, T: Record, U: Record> Joined2<R, T, U> {
+    /// Acrescenta uma condição sobre qualquer uma das três tabelas, somada com `AND` às
+    /// anteriores. Num join que repete uma tabela, o lado vem explícito:
+    /// `.filter::<OnSecond>(..)`.
+    #[must_use]
+    pub fn filter<M>(self, condition: impl Join2Filter<R, T, U, M>) -> Self {
+        condition.__apply(self)
+    }
+
+    /// Acrescenta um critério de ordenação sobre qualquer uma das três tabelas; os `id` da
+    /// tabela da consulta e, quando um Record tem várias linhas ligadas, os das ligadas
+    /// desempatam no fim.
+    #[must_use]
+    pub fn order<M>(mut self, order: impl Join2Order<R, T, U, M>) -> Self {
+        order.__apply(&mut self);
+        self
+    }
+
+    /// No máximo `n` linhas.
+    #[must_use]
+    pub fn limit(mut self, n: u32) -> Self {
+        self.first.limit = Some(n);
+        self
+    }
+
+    /// Pula as primeiras `n` linhas.
+    #[must_use]
+    pub fn offset(mut self, n: u64) -> Self {
+        self.first.offset = Some(n);
+        self
+    }
+
+    /// Os trios `(Record, alvo do primeiro join, alvo do segundo)`, na ordem pedida.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-015` se houver parâmetros demais; `RORS-DB-003` em falha do banco.
+    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<(R, T, U)>, DbError> {
+        let conn = exec.conn();
+        let shape = Shape::Rows(&[], self.first.limit, self.first.offset);
+        let out = self.sql(conn.dialect(), &trio_list::<R, T, U>(), shape);
+        let rows = self.run(conn, out).await?;
+        rows.into_iter()
+            .map(|mut row| {
+                let record = R::__decode(&row)?;
+                row.1 = Some("j.");
+                let joined = T::__decode(&row)?;
+                row.1 = Some("k.");
+                Ok((record, joined, U::__decode(&row)?))
+            })
+            .collect()
+    }
+
+    /// O primeiro trio, ou `None`. Respeita o `offset`; o `limit` é sempre 1.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined2::all`].
+    pub async fn first<'e>(mut self, exec: impl Executor<'e>) -> Result<Option<(R, T, U)>, DbError> {
+        self.first.limit = Some(1);
+        Ok(self.all(exec).await?.into_iter().next())
+    }
+
+    /// Quantos trios passam nos filtros (o `limit` e o `offset` não contam).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined2::all`].
+    pub async fn count<'e>(self, exec: impl Executor<'e>) -> Result<i64, DbError> {
+        let conn = exec.conn();
+        let out = self.sql(conn.dialect(), "COUNT(*) AS \"count\"", Shape::Unordered);
+        let context = || format!("contagem em `{}` com `{}` e `{}`", R::TABLE, T::TABLE, U::TABLE);
+        let row = self
+            .run(conn, out)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| DbError::driver(context(), "o banco não devolveu linhas"))?;
+        row.get(R::TABLE, "count")
+    }
+
+    /// O SQL do primeiro join, mais `INNER JOIN (<U>) AS "k" ON ..`, no formato `shape`.
+    fn sql(&self, dialect: Dialect, list: &str, shape: Shape<'_>) -> SqlBuf {
+        let mut out = SqlBuf::new(dialect);
+        self.first.write_from(&mut out, list);
+        // Nomes de colunas e tabelas dos Records (do derive), não texto externo. Os parâmetros
+        // da subconsulta de `U` vêm depois dos de `R` e `T`, na ordem do texto.
+        out.push(" INNER JOIN (");
+        self.second.write_source(&mut out);
+        out.push(&format!(") AS \"{SECOND}\" ON "));
+        self.second_on.write(&mut out, SECOND);
+        let tie: &[Key] = if self.second_on.many() { &[(SECOND, "id")] } else { &[] };
+        self.first.write_tail(&mut out, shape, tie);
+        out
+    }
+
+    async fn run(&self, conn: Conn<'_>, out: SqlBuf) -> Result<Vec<Row>, DbError> {
+        if self.first.base.locks() && conn.is_pool() {
+            return Err(DbError::LockOutsideTransaction { table: R::TABLE });
+        }
+        out.check::<R>()?;
+        conn.fetch_all(out.text, out.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}` com `{}` e `{}`", R::TABLE, T::TABLE, U::TABLE), e))
+    }
 }
