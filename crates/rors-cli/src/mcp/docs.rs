@@ -416,6 +416,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0370-sql-com-coluna-marcada",
     "decisoes/0371-chave-do-limitador-na-pilha",
     "decisoes/0372-nonce-da-csp-sem-alocacao",
+    "decisoes/0373-escopo-de-policy",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

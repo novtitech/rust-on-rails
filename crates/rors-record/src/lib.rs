@@ -34,6 +34,7 @@ mod error;
 mod lifecycle;
 pub mod migration;
 mod plan;
+pub mod policy;
 mod read_query;
 mod record;
 mod registry;

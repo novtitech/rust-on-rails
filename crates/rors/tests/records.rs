@@ -1725,6 +1725,102 @@ async fn belongs_to_poly_navigates_filters_and_keys_by_the_type_and_id_pair() {
     .await;
 }
 
+/// Quem lê os posts: um autor vê os próprios, e a moderação vê todos (ADR 0373).
+enum PostReader {
+    Author(AuthorId),
+    Moderation,
+}
+
+struct PostPolicy;
+
+impl Policy<Post> for PostPolicy {
+    type Subject = PostReader;
+
+    fn scope(reader: &PostReader, query: QueryOf<Post>) -> QueryOf<Post> {
+        match reader {
+            PostReader::Author(id) => query.filter(posts::author_id.eq(*id)),
+            PostReader::Moderation => query,
+        }
+    }
+}
+
+/// Composição: a moderação de um autor aplica a `PostPolicy` desse autor dentro do próprio
+/// `scope`, que não pode se perder (ADR 0373).
+struct AuthorModeration;
+
+impl Policy<Post> for AuthorModeration {
+    type Subject = AuthorId;
+
+    fn scope(author: &AuthorId, query: QueryOf<Post>) -> QueryOf<Post> {
+        query.scoped::<PostPolicy>(&PostReader::Author(*author))
+    }
+}
+
+/// Um escopo que só mostra as estantes apagadas: o `only_deleted()` também não pode se perder.
+struct Archive;
+
+impl Policy<Shelf> for Archive {
+    type Subject = ();
+
+    fn scope((): &(), query: QueryOf<Shelf>) -> QueryOf<Shelf> {
+        query.only_deleted()
+    }
+}
+
+#[tokio::test]
+async fn a_policy_scope_limits_reads_and_bulk_writes_to_what_the_subject_may_see() {
+    both("policy_scope", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        let mut ids = Vec::new();
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL")] {
+            ids.push(Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap().id);
+        }
+        let as_ana = PostReader::Author(ana.id);
+        let scoped = || Post::query().scoped::<PostPolicy>(&as_ana);
+
+        // Leituras: só os da Ana, também com filtro, contagem e join.
+        let titles: Vec<String> =
+            scoped().order(posts::id.asc()).all(&db).await.unwrap().into_iter().map(|p| p.title).collect();
+        assert_eq!(titles, ["Rust", "SQL"]);
+        assert_eq!(scoped().filter(posts::title.eq("Axum")).count(&db).await.unwrap(), 0, "o filtro soma ao escopo");
+        assert_eq!(scoped().join(posts::author).count(&db).await.unwrap(), 2);
+        assert_eq!(Post::query().scoped::<PostPolicy>(&PostReader::Moderation).count(&db).await.unwrap(), 3);
+        // Uma policy que aplica outra dentro do `scope` mantém o escopo dela.
+        assert_eq!(Post::query().scoped::<AuthorModeration>(&ana.id).count(&db).await.unwrap(), 2);
+        Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();
+        let gone = Shelf::create(NewShelf { name: "Poesia".into() }, &db).await.unwrap();
+        gone.delete(&db).await.unwrap();
+        let archived = Shelf::query().with_deleted().scoped::<Archive>(&()).all(&db).await.unwrap();
+        assert_eq!(archived.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Poesia"]);
+
+        // Numa subconsulta (`in_query`), o escopo vai junto: só a Ana tem posts visíveis a ela.
+        let authors = Author::query().filter(authors::id.in_query(scoped(), posts::author_id)).all(&db).await.unwrap();
+        assert_eq!(authors.iter().map(|a| a.id).collect::<Vec<_>>(), [ana.id]);
+
+        // O post da Bia some como um id que não existe: o mesmo 404, sem revelar que existe.
+        assert_eq!(scoped().find(ids[0], &db).await.unwrap().title, "Rust");
+        let hidden = scoped().find(ids[1], &db).await.unwrap_err();
+        let missing = scoped().find(Id::new(999_999), &db).await.unwrap_err();
+        assert!(matches!(hidden, DbError::NotFound { .. }) && matches!(missing, DbError::NotFound { .. }));
+        let (hidden, missing) = (AppError::from(hidden), AppError::from(missing));
+        assert_eq!((hidden.status(), hidden.code()), (StatusCode::NOT_FOUND, "RORS-DB-012"));
+        assert_eq!((hidden.status(), hidden.code()), (missing.status(), missing.code()));
+
+        // `*_rows` ignoram os filtros, mas não o escopo.
+        let changed = scoped()
+            .filter(posts::title.eq("nenhum"))
+            .update_all_rows([posts::author_id.set(ana.id)], &db)
+            .await
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert_eq!(Post::find(ids[1], &db).await.unwrap().author_id, bia.id, "o post da Bia não muda");
+        assert_eq!(scoped().delete_all_rows(&db).await.unwrap(), 2);
+        assert_eq!(Post::query().count(&db).await.unwrap(), 1, "só o post da Bia fica");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn join_filters_orders_and_projects_columns_of_both_tables() {
     both("join", |db| async move {

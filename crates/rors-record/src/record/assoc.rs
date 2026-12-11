@@ -1124,7 +1124,7 @@ pub enum JoinOn<T: Record> {
     /// `"j"."id" = "p".<fk>`.
     Key(&'static str),
     /// `"j"."id"` = a primeira linha de `T` com `<fk> = "p"."id"`, na ordem e no escopo da base.
-    FirstChild(&'static str, QueryOf<T>),
+    FirstChild(&'static str, Box<QueryOf<T>>),
 }
 
 /// Associação que o [`QueryOf::join_load`] traz no mesmo `SELECT`: `belongs_to` (ADR 0107) ou
@@ -1160,7 +1160,7 @@ impl<R: Record, T: Record> JoinLoad<R> for HasOne<R, T> {
     type Loaded = Option<T>;
 
     fn __on(&self) -> JoinOn<T> {
-        JoinOn::FirstChild(self.fk, base(self.refine))
+        JoinOn::FirstChild(self.fk, Box::new(base(self.refine)))
     }
 
     fn __resolve(&self, _record: &R, found: Option<T>) -> Result<Option<T>, DbError> {
