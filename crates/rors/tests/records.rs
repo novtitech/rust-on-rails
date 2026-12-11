@@ -1085,6 +1085,34 @@ async fn dual_write_keeps_the_new_column_equal_to_the_field_on_every_write() {
 }
 
 #[tokio::test]
+async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    let rules = |migrator: Migrator| -> Vec<(String, String)> {
+        migrator
+            .lint()
+            .into_iter()
+            .filter(|f| f.rule == "dual_write_column_missing")
+            .map(|f| (f.migration, f.message))
+            .collect()
+    };
+    assert!(rules(Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap()).is_empty(), "o schema cria `quantity`");
+    fn without_quantity(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("stock");
+        });
+    }
+    let def = MigrationDef { version: 20261205100000, name: "bins", file: file!(), define: without_quantity };
+    let found = rules(Migrator::with_migrations(db.clone(), [def]).unwrap());
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (migration, message) = &found[0];
+    assert_eq!(migration, "20261205100000_bins");
+    assert!(message.contains("`Bin`") && message.contains("`bins.quantity`"), "{message}");
+    db.close().await;
+}
+
+#[tokio::test]
 async fn a_missing_audits_table_fails_the_change_instead_of_skipping_the_trail() {
     let test_db = sqlite().await;
     let db = test_db.db.clone();

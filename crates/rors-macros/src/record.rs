@@ -817,8 +817,10 @@ fn registry_entry(
     timestamps: bool,
     assocs: &[Assoc],
     polys: &[Poly],
+    dual_pairs: &[(String, String)],
 ) -> TokenStream {
     let static_name = format_ident!("__RORS_RECORD_{}", name);
+    let dual_writes = dual_pairs.iter().map(|(s, t)| quote! { (#s, #t) });
     let name_text = name.to_string();
     let columns = fields.iter().map(|f| {
         let (column, ty) = (&f.column, type_text(f.ty));
@@ -851,6 +853,7 @@ fn registry_entry(
             columns: &[#(#columns),*],
             timestamps: #timestamps,
             associations: &[#(#associations),*],
+            dual_writes: &[#(#dual_writes),*],
             file: ::core::file!(),
             line: ::core::line!(),
         };
@@ -1108,7 +1111,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    let registry = registry_entry(name, &table, &fields, timestamps, &assocs, &polys);
+    let registry = registry_entry(name, &table, &fields, timestamps, &assocs, &polys, &dual_pairs);
 
     Ok(quote! {
         #registry

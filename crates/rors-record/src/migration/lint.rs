@@ -70,6 +70,9 @@ const ALLOW_WITHOUT_REASON: &str = "allow_without_reason";
 /// Regra do Record que lê uma tabela ou coluna que as migrations apagam (ADR 0102).
 const GONE_IN_RECORD: &str = "record_reads_removed_column";
 
+/// Regra do `dual_write` cuja coluna nova as migrations não criam (ADR 0351).
+const DUAL_WRITE_MISSING: &str = "dual_write_column_missing";
+
 /// Regra da consulta `sql!` que cita uma tabela ou coluna que as migrations apagam (ADR 0159).
 const GONE_IN_SQL: &str = "sql_reads_removed_column";
 
@@ -161,6 +164,91 @@ pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Ve
             if let Some(removal) = columns.get(&(record.table.to_owned(), (*column).to_owned())) {
                 findings.extend(found(removal, format!("`{}.{column}`", record.table)));
             }
+        }
+    }
+    findings
+}
+
+/// As colunas de cada tabela criada pelo DSL, depois de todas as migrations, e os identificadores
+/// citados em SQL escrito à mão (`m.sql`), que o lint não interpreta.
+fn final_columns(migrations: &[MigrationDef]) -> (HashMap<String, HashSet<String>>, HashSet<String>) {
+    let mut tables: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut by_hand = HashSet::new();
+    for migration in migrations.iter().map(MigrationDef::build) {
+        for op in &migration.ops {
+            match op {
+                Op::CreateTable { name, columns, with_id } => {
+                    let mut names: HashSet<String> = columns.iter().map(|c| c.name.clone()).collect();
+                    if *with_id {
+                        names.insert("id".to_owned());
+                    }
+                    tables.insert(name.clone(), names);
+                }
+                Op::DropTable { name } => {
+                    tables.remove(name);
+                }
+                Op::RenameTable { from, to } => {
+                    if let Some(columns) = tables.remove(from) {
+                        tables.insert(to.clone(), columns);
+                    }
+                }
+                Op::AddColumn { table, column } => {
+                    tables.entry(table.clone()).or_default().insert(column.name.clone());
+                }
+                Op::DropColumn { table, column } => {
+                    if let Some(columns) = tables.get_mut(table) {
+                        columns.remove(column);
+                    }
+                }
+                Op::RenameColumn { table, from, to } => {
+                    if let Some(columns) = tables.get_mut(table) {
+                        columns.remove(from);
+                        columns.insert(to.clone());
+                    }
+                }
+                Op::Sql { up, .. } => by_hand.extend(identifiers(up)),
+                Op::AddIndex(_) | Op::DropIndex(_) => {}
+            }
+        }
+    }
+    (tables, by_hand)
+}
+
+/// Os `dual_write` dos Records cruzados com as colunas que as migrations criam (ADR 0351): sem
+/// a coluna nova, toda escrita do campo falha no banco. Uma tabela que o DSL não criou, ou que
+/// o SQL à mão cita junto com a coluna, fica de fora: o lint não sabe o que esse SQL faz.
+pub(crate) fn dual_writes(migrations: &[MigrationDef], records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let Some(last) = migrations.last() else { return Vec::new() };
+    let (tables, by_hand) = final_columns(migrations);
+    let mut sorted: Vec<&&RecordDef> = records.iter().collect();
+    sorted.sort_by_key(|r| r.name);
+    let mut findings = Vec::new();
+    for record in sorted {
+        let Some(columns) = tables.get(record.table) else { continue };
+        for (field, target) in record.dual_writes {
+            let by_hand = by_hand.contains(record.table) && by_hand.contains(*target);
+            if columns.contains(*target) || by_hand {
+                continue;
+            }
+            findings.push(MigrationLint::new(
+                last.id(),
+                tidy_path(last.file),
+                DUAL_WRITE_MISSING,
+                LintSeverity::Error,
+                format!(
+                    "o Record `{}` ({}:{}) grava `{field}` também em `{}.{target}` (`dual_write`), mas as migrations \
+                     não criam essa coluna; toda escrita do campo vai falhar",
+                    record.name,
+                    tidy_path(record.file),
+                    record.line,
+                    record.table
+                ),
+                format!(
+                    "crie a coluna numa migration (`m.alter_table(\"{}\", |t| {{ t.<tipo>(\"{target}\").nullable(); }})`) \
+                     e rode `db migrate` antes do deploy com `dual_write`; ou tire o `dual_write` do Record",
+                    record.table
+                ),
+            ));
         }
     }
     findings
@@ -438,6 +526,7 @@ mod tests {
             columns,
             timestamps: false,
             associations: &[],
+            dual_writes: &[],
             file: "src/catalog/records.rs",
             line: 1,
         }
@@ -489,6 +578,46 @@ mod tests {
         // a tabela apagada vale para o Record inteiro, uma vez só
         let dropped = [migrations[0], def(5, "drop_products", drop_products)];
         assert_eq!(rules(&records(&dropped, &[&stale])), [("5_drop_products", GONE_IN_RECORD, false)]);
+    }
+
+    #[test]
+    fn a_dual_write_needs_its_new_column_in_the_migrations() {
+        fn add_quantity(m: &mut Migration) {
+            m.alter_table("products", |t| {
+                t.integer("amount").nullable();
+            });
+        }
+        fn rename_quantity(m: &mut Migration) {
+            m.rename_column("products", "amount", "qty");
+        }
+        fn by_hand(m: &mut Migration) {
+            m.sql("ALTER TABLE products ADD COLUMN amount INTEGER", "ALTER TABLE products DROP COLUMN amount");
+        }
+        fn others(m: &mut Migration) {
+            m.create_table("others", |t| {
+                t.string("label");
+            });
+        }
+        let mut record = product(&[("id", "ProductId"), ("name", "String")]);
+        record.dual_writes = &[("name", "amount")];
+        let created = [def(1, "create_products", create)];
+
+        let findings = dual_writes(&created, &[&record]);
+        assert_eq!(rules(&findings), [("1_create_products", DUAL_WRITE_MISSING, false)]);
+        let first = findings.first().unwrap();
+        assert_eq!(first.severity, LintSeverity::Error);
+        assert!(first.message.contains("`Product` (src/catalog/records.rs:1)"), "{}", first.message);
+        assert!(first.message.contains("`products.amount`"), "{}", first.message);
+        assert!(first.fix.contains("m.alter_table(\"products\""), "{}", first.fix);
+
+        let added = [created[0], def(2, "add_quantity", add_quantity)];
+        assert!(dual_writes(&added, &[&record]).is_empty(), "a coluna existe");
+        let renamed = [created[0], added[1], def(3, "rename_quantity", rename_quantity)];
+        assert_eq!(rules(&dual_writes(&renamed, &[&record])), [("3_rename_quantity", DUAL_WRITE_MISSING, false)]);
+        let sql = [created[0], def(4, "by_hand", by_hand)];
+        assert!(dual_writes(&sql, &[&record]).is_empty(), "SQL à mão que cita a tabela e a coluna fica de fora");
+        let unknown = [def(5, "others", others)];
+        assert!(dual_writes(&unknown, &[&record]).is_empty(), "tabela que o DSL não criou fica de fora");
     }
 
     #[test]
