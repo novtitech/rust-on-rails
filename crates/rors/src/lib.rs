@@ -29,6 +29,12 @@ pub use rors_web::{
     RequestId, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, SseEvent,
     TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing,
 };
+pub use rors_web::{ChunkReceiver, ChunkSender, StreamBody};
+
+/// Respostas com o corpo gerado aos poucos (ADR 0363): os tipos auxiliares de [`StreamBody`].
+pub mod stream {
+    pub use rors_web::{ClientGone, MAX_STREAM_CHANNEL_CAPACITY, Ndjson, StreamAborted};
+}
 
 /// Server-Sent Events (ADRs 0293 e 0360): os limites e a trait [`Stream`](sse::Stream) aceita
 /// por [`EventStream::new`]. Os tipos principais ([`SseEvent`], [`EventStream`]) ficam na raiz.
@@ -487,7 +493,7 @@ pub mod prelude {
         Created, Ctx, Current, Download, ETag, EventStream, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
         IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Negotiate,
         NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, Result, Session, Sorting,
-        Sparse, SseEvent, TraceContext, Validation, action, authorize,
+        Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
