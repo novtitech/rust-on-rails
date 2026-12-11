@@ -50,7 +50,7 @@ O `rors generate scaffold --owner` do [ADR 0071](0071-scaffold-com-dono.md) gera
   - vale para o código gerado daqui em diante. Um projeto já gerado continua com o `403` até ser atualizado à mão;
   - a `api` gerada sobre um `scaffold --owner` antigo acrescenta a `<Record>Policy` ao `policies.rs` (e o import da tabela), sem mexer na `manage_<record>`.
 - **Fora deste incremento:**
-  - a referência a um Record com dono também pelo escopo do alvo (`404` em vez de `403`);
+  - a referência a um Record com dono também pelo escopo do alvo (`404` em vez de `403`) (chegou no ADR 0378);
   - o `Load` nas actions geradas, quando o scaffold passar a usar o `Current<User>`.
 
 ## Verificação

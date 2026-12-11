@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- A referência a um Record com dono no código do `scaffold --owner` e da `api` com dono é lida pelo escopo do alvo: apontar para o registro de outro usuário responde `404`, e não mais `403`; os geradores acrescentam a `<Alvo>Policy` que faltar (ADR 0378).
 - O `rors g scaffold --owner` gera a `<Record>Policy` com o `scope` do dono, e as páginas e a API com dono leem por ela: o registro de outro usuário responde `404`, como um id que não existe, e não mais `403`; a `api` sobre um `scaffold --owner` anterior acrescenta a `<Record>Policy` que faltar (ADR 0377).
 - `rors check authz` avisa das leituras (`GET`) com `{id}` sem `Load`, `authorize!` nem `skip_authz` (`reads_unchecked` e `reads_scoped` no `--json`), sem mudar o resultado; `Authz::Scoped` (`"scoped"` no `routes --json`) marca a action com `Load` e sem `authorize!`, que numa action de comando continua sem autorização (ADR 0376).
 - O `#[action]` recusa na compilação um parâmetro `Load<R, P>` numa rota sem o segmento `{id}`, com a mensagem apontando o tipo (ADR 0375).
