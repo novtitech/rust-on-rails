@@ -506,6 +506,28 @@ fn jobs(s: &Sel<'_>) -> Vec<Panel> {
                 "{{exported_job}}",
             )],
         ),
+        // Eventos de domínio (ADR 0356): contadores de cada processo, somados nas instâncias.
+        ts(
+            "Eventos publicados por segundo",
+            "Publicações (`emit`) de cada evento de domínio, somadas nas instâncias.",
+            "ops",
+            vec![(format!("sum by (event) (rate({}{RATE}))", s.of("rors_events_emitted_total")), "{{event}}")],
+        ),
+        ts(
+            "Entregas de eventos por segundo, por assinante",
+            "Entregas concluídas e tentativas que falharam; a falha se repete até 5 vezes, depois fica em `<app> jobs failed`.",
+            "ops",
+            vec![
+                (
+                    format!("sum by (event, subscriber) (rate({}{RATE}))", s.of("rors_events_delivered_total")),
+                    "{{event}} → {{subscriber}}",
+                ),
+                (
+                    format!("sum by (event, subscriber) (rate({}{RATE}))", s.of("rors_events_failed_total")),
+                    "{{event}} → {{subscriber}} (falhas)",
+                ),
+            ],
+        ),
         Panel {
             title: "Coleta do /metrics",
             description: "1 quando o /metrics leu as filas no último scrape em todas as instâncias; 0 se alguma falhou.",
@@ -625,6 +647,9 @@ mod tests {
         "rors_jobs_enqueued_total",
         "rors_jobs_failed_total",
         "rors_jobs_duration_seconds_bucket",
+        "rors_events_emitted_total",
+        "rors_events_delivered_total",
+        "rors_events_failed_total",
         "rors_metrics_collector_success",
         "process_resident_memory_bytes",
         "process_cpu_seconds_total",
@@ -816,6 +841,27 @@ mod tests {
                 assert!(PUBLISHED.contains(&name.as_str()), "{path}: `{name}` não é publicada");
             }
         }
+    }
+
+    #[test]
+    fn the_jobs_dashboard_shows_the_domain_events_and_their_deliveries() {
+        let (_, jobs) = parsed("minha-loja").into_iter().find(|(p, _)| p.ends_with("jobs.json")).unwrap();
+        let exprs = |title: &str| -> Vec<String> {
+            let panel = jobs["panels"].as_array().unwrap().iter().find(|p| p["title"] == title).expect(title);
+            assert_eq!(panel["fieldConfig"]["defaults"]["unit"], "ops");
+            panel["targets"].as_array().unwrap().iter().map(|t| t["expr"].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(
+            exprs("Eventos publicados por segundo"),
+            ["sum by (event) (rate(rors_events_emitted_total{job=\"minha-loja\"}[$__rate_interval]))"]
+        );
+        assert_eq!(
+            exprs("Entregas de eventos por segundo, por assinante"),
+            [
+                "sum by (event, subscriber) (rate(rors_events_delivered_total{job=\"minha-loja\"}[$__rate_interval]))",
+                "sum by (event, subscriber) (rate(rors_events_failed_total{job=\"minha-loja\"}[$__rate_interval]))",
+            ]
+        );
     }
 
     #[test]
