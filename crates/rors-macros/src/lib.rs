@@ -9,6 +9,7 @@ mod db_enum;
 mod i18n;
 mod job;
 mod mail;
+mod permission;
 mod record;
 mod redacted;
 mod schema;
@@ -768,6 +769,29 @@ pub fn derive_redacted_debug(input: TokenStream) -> TokenStream {
 pub fn derive_db_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     db_enum::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Permissões do RBAC (ADR 0379): um enum sem dados com a chave estável de cada variante,
+/// gravada nos papéis, em `#[perm("recurso.acao")]`. A chave é obrigatória, em snake_case
+/// minúsculo com dois ou mais trechos separados por ponto, até 100 bytes e sem repetir; tudo
+/// conferido na compilação. Gera `rors::policy::Permission` (`ALL`, `key`, `from_key`).
+///
+/// ```ignore
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq, Permission)]
+/// pub enum Perm {
+///     #[perm("products.create")]
+///     ProductsCreate,
+///     #[perm("orders.refund")]
+///     OrdersRefund,
+/// }
+///
+/// let perms = Permissions::<Perm>::from_keys(chaves_dos_papeis);
+/// authorize!(perms.require(Perm::OrdersRefund))?;
+/// ```
+#[proc_macro_derive(Permission, attributes(perm))]
+pub fn derive_permission(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    permission::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Tipo com declaração TypeScript em `contracts.ts` (ADR 0016), como o serde o escreve em JSON.

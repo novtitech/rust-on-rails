@@ -94,6 +94,122 @@ pub fn authorize(decision: impl Into<Decision>, policy: &'static str) -> Result<
     Err(AppError::new(axum::http::StatusCode::FORBIDDEN, "RORS-SEC-021", "Você não tem permissão para esta ação."))
 }
 
+/// Uma permissão do RBAC (ADR 0379): um enum sem dados com `#[derive(Permission)]`, cada
+/// variante com a chave estável gravada no banco (`#[perm("orders.refund")]`).
+///
+/// A chave, e não o nome da variante, é o contrato com os dados: renomear a variante não muda
+/// o que está gravado. Implemente pela derive, que confere as chaves na compilação.
+pub trait Permission: Copy + Eq + std::fmt::Debug + Send + Sync + 'static {
+    /// Todas as permissões, na ordem das variantes.
+    const ALL: &'static [Self];
+
+    /// A chave estável (`"orders.refund"`).
+    fn key(self) -> &'static str;
+
+    /// A permissão da chave, se houver.
+    fn from_key(key: &str) -> Option<Self>;
+
+    /// A posição da variante em [`ALL`](Self::ALL); usada por [`Permissions`].
+    #[doc(hidden)]
+    fn index(self) -> usize;
+}
+
+/// O conjunto de permissões de quem pede, montado a partir das chaves concedidas (os papéis
+/// dele, lidos do banco ou da sessão).
+///
+/// ```
+/// use rors_web::policy::{Permission, Permissions};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// enum Perm { OrdersRefund, ProductsCreate }
+///
+/// impl Permission for Perm {
+///     const ALL: &'static [Self] = &[Self::OrdersRefund, Self::ProductsCreate];
+///     fn key(self) -> &'static str {
+///         match self { Self::OrdersRefund => "orders.refund", Self::ProductsCreate => "products.create" }
+///     }
+///     fn from_key(key: &str) -> Option<Self> {
+///         Self::ALL.iter().copied().find(|p| p.key() == key)
+///     }
+///     fn index(self) -> usize { self as usize }
+/// }
+///
+/// let perms = Permissions::<Perm>::from_keys(["products.create", "papel.removido"]);
+/// assert!(perms.can(Perm::ProductsCreate));
+/// assert!(perms.require(Perm::OrdersRefund).is_denied());
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct Permissions<P> {
+    granted: Box<[bool]>,
+    _permission: std::marker::PhantomData<fn() -> P>,
+}
+
+impl<P: Permission> Permissions<P> {
+    /// Nenhuma permissão: o ponto de partida de quem não tem papel.
+    pub fn none() -> Self {
+        Self { granted: vec![false; P::ALL.len()].into_boxed_slice(), _permission: std::marker::PhantomData }
+    }
+
+    /// As permissões das chaves dadas. Uma chave que o enum não tem (uma permissão que saiu do
+    /// código, um erro de digitação no banco) não concede nada e vira um aviso no log com alvo
+    /// `rors.policy`: na dúvida, nega.
+    pub fn from_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut perms = Self::none();
+        for key in keys {
+            match P::from_key(key) {
+                Some(permission) => perms.grant(permission),
+                None => tracing::warn!(target: "rors.policy", key, "permissão desconhecida ignorada"),
+            }
+        }
+        perms
+    }
+
+    /// Concede uma permissão.
+    pub fn grant(&mut self, permission: P) {
+        if let Some(slot) = self.granted.get_mut(permission.index()) {
+            *slot = true;
+        }
+    }
+
+    /// Se a permissão foi concedida.
+    pub fn can(&self, permission: P) -> bool {
+        self.granted.get(permission.index()).copied().unwrap_or(false)
+    }
+
+    /// A decisão de exigir a permissão, com a chave dela como motivo no log:
+    /// `authorize!(perms.require(Perm::OrdersRefund))?;`.
+    pub fn require(&self, permission: P) -> Decision {
+        Decision::from(self.can(permission)).with_reason(permission.key())
+    }
+
+    /// As permissões concedidas, na ordem das variantes.
+    pub fn iter(&self) -> impl Iterator<Item = P> + '_ {
+        P::ALL.iter().copied().filter(|p| self.can(*p))
+    }
+}
+
+impl<P: Permission> Default for Permissions<P> {
+    fn default() -> Self {
+        Self::none()
+    }
+}
+
+impl<P: Permission> FromIterator<P> for Permissions<P> {
+    fn from_iter<I: IntoIterator<Item = P>>(iter: I) -> Self {
+        let mut perms = Self::none();
+        for permission in iter {
+            perms.grant(permission);
+        }
+        perms
+    }
+}
+
+impl<P: Permission> std::fmt::Debug for Permissions<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.iter().map(Permission::key)).finish()
+    }
+}
+
 /// Como a action trata a autorização, segundo o `#[action]` (`rors check authz`).
 ///
 /// O conjunto pode crescer: trate um valor desconhecido como [`Authz::Unchecked`].
@@ -117,6 +233,53 @@ pub enum Authz {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Perm {
+        OrdersRefund,
+        ProductsCreate,
+        ProductsUpdate,
+    }
+
+    impl Permission for Perm {
+        const ALL: &'static [Self] = &[Self::OrdersRefund, Self::ProductsCreate, Self::ProductsUpdate];
+
+        fn key(self) -> &'static str {
+            match self {
+                Self::OrdersRefund => "orders.refund",
+                Self::ProductsCreate => "products.create",
+                Self::ProductsUpdate => "products.update",
+            }
+        }
+
+        fn from_key(key: &str) -> Option<Self> {
+            Self::ALL.iter().copied().find(|p| p.key() == key)
+        }
+
+        fn index(self) -> usize {
+            self as usize
+        }
+    }
+
+    #[test]
+    fn permissions_grant_only_the_known_keys_and_require_carries_the_key() {
+        let perms = Permissions::<Perm>::from_keys(["products.update", "orders.refund", "papel.que.saiu", ""]);
+        assert!(perms.can(Perm::OrdersRefund) && perms.can(Perm::ProductsUpdate));
+        assert!(!perms.can(Perm::ProductsCreate), "a chave desconhecida não concede nada");
+        assert_eq!(perms.iter().collect::<Vec<_>>(), [Perm::OrdersRefund, Perm::ProductsUpdate]);
+        assert_eq!(format!("{perms:?}"), r#"{"orders.refund", "products.update"}"#);
+
+        let denied = perms.require(Perm::ProductsCreate);
+        assert!(denied.is_denied());
+        assert_eq!(denied.reason(), Some("products.create"));
+        assert!(perms.require(Perm::OrdersRefund).is_allowed());
+        assert!(authorize(perms.require(Perm::ProductsCreate), "perms").is_err());
+
+        assert_eq!(Permissions::<Perm>::default(), Permissions::none());
+        assert!(Permissions::<Perm>::none().iter().next().is_none());
+        let all: Permissions<Perm> = Perm::ALL.iter().copied().collect();
+        assert_eq!(all.iter().count(), 3);
+    }
 
     #[test]
     fn allow_passes_and_deny_is_a_generic_403() {

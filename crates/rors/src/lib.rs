@@ -151,9 +151,10 @@ pub mod contract {
 /// }
 /// ```
 pub mod policy {
+    pub use rors_macros::Permission;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::policy::Policy;
-    pub use rors_web::policy::{Authz, Decision};
+    pub use rors_web::policy::{Authz, Decision, Permission, Permissions};
 
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::load::Load;
@@ -494,7 +495,7 @@ pub mod prelude {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform, subscriber};
     pub use crate::mailer::{CtxMailerExt as _, Mail, MailTemplate, MailerExt as _};
-    pub use crate::policy::Decision;
+    pub use crate::policy::{Decision, Permission, Permissions};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::policy::{Load, Policy};
     pub use crate::t;
