@@ -342,4 +342,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0337](0337-parametros-depreciados-no-openapi.md) | Parâmetros depreciados no OpenAPI | Proposta |
 | [0338](0338-prazo-do-job-da-migracao.md) | Prazo do Job da migração no Kubernetes | Proposta |
 | [0339](0339-lock-timeout-nas-migrations.md) | Espera máxima por lock nas migrations | Proposta |
+| [0340](0340-login-obrigatorio-no-idioma-da-requisicao.md) | Falta de login no idioma da requisição | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

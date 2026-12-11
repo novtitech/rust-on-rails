@@ -10,6 +10,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Authenticated::sign_in_required`: o tipo de identidade escolhe a resposta do `Current<T>` sem login (padrão: o `401` de sempre), e o `rors g auth`, num projeto com idiomas, responde no idioma da requisição com a chave `accounts-sign-in-required` do `accounts.ftl` ([ADR 0340](docs/decisoes/0340-login-obrigatorio-no-idioma-da-requisicao.md)).
 - `database.migration_lock_timeout` (padrão `10s`, até `10m`; `0s` desliga): no PostgreSQL, cada migration roda com `SET LOCAL lock_timeout` e, se outra transação segura a tabela além do prazo, é desfeita com `RORS-DB-040` em vez de parar o app na fila do lock; `Migrator::with_lock_timeout` troca o prazo ([ADR 0339](docs/decisoes/0339-lock-timeout-nas-migrations.md)).
 - `rors deploy k8s --eject kustomize`: o `Job` da migração sai com `activeDeadlineSeconds` (padrão 10 minutos), trocado por `--migrate-timeout 30m` (de 1m a 24h); uma migração travada num lock termina como falha em vez de segurar o deploy ([ADR 0338](docs/decisoes/0338-prazo-do-job-da-migracao.md)).
 - OpenAPI: um campo da query ou do filtro com `#[contract(deprecated)]` vira um parâmetro com `deprecated: true`, e a página `/api/docs` marca "depreciado" ao lado dos parâmetros e dos campos de esquema depreciados ([ADR 0337](docs/decisoes/0337-parametros-depreciados-no-openapi.md)).

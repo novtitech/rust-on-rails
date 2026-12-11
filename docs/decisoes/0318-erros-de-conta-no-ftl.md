@@ -26,7 +26,7 @@ O ADR 0310 levou para o `.ftl` as mensagens do flash das actions de conta, e só
 4. **Os auxiliares recebem a mensagem:** `invalid_credentials(&t!(..))` e `invalid_token(&t!(..))`. O idioma é resolvido na action, que recebe o `Locale`. O `valid_reset` recebe a mensagem pronta.
 5. **O teste gerado `the_errors_follow_the_language_of_the_request`** confere o `detail` do `401` do login em inglês e em português, pelo `Accept-Language`.
 6. **Fora deste incremento:**
-   - o "Faça login para continuar." do `current_user`, que o extrator `Current<User>` chama sem o `Locale`;
+   - o "Faça login para continuar." do `current_user`, que o extrator `Current<User>` chama sem o `Locale` (no `Current<User>`, chegou no [ADR 0340](0340-login-obrigatorio-no-idioma-da-requisicao.md));
    - um projeto que já rodou o `rors g auth` (o gerador não reescreve a fatia).
 
 ## Alternativas consideradas

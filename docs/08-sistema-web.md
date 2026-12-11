@@ -130,7 +130,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 | `Ctx` | Acesso a db, cache, config, serviços (ports) |
 | `Path<T>`, `Query<T>`, `Form<T>`, `Json<T>`, `Multipart<T>` | Entrada desserializada **e validada** |
 | `Body<T>` | Corpo JSON lido, mas só interpretado em `body.parse()?`, depois do `authorize!`: quem não tem permissão recebe `403`, e não `422` com os campos ([ADR 0070](decisoes/0070-body-depois-da-autorizacao.md)) |
-| `Current<User>`, `Current<Tenant>`, `MaybeCurrent<User>` | Identidade resolvida pelo `Authenticated` do tipo, uma vez por requisição ([ADR 0201](decisoes/0201-current-user.md)) |
+| `Current<User>`, `Current<Tenant>`, `MaybeCurrent<User>` | Identidade resolvida pelo `Authenticated` do tipo, uma vez por requisição ([ADR 0201](decisoes/0201-current-user.md)); sem login, `Current<T>` responde o `sign_in_required` do tipo, por padrão `401` com "Faça login para continuar." ([ADR 0340](decisoes/0340-login-obrigatorio-no-idioma-da-requisicao.md)) |
 | `Load<Product>` | Record carregado pelo path, já com o escopo da policy aplicado |
 | `Locale`, `Headers`, `Cookies`, `ClientIp`, `IdempotencyKey` | Contexto da requisição |
 
