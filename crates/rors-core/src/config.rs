@@ -285,6 +285,20 @@ pub struct FrontendBudget {
     pub page_js: String,
     /// Bytes de CSS de cada página, no mesmo formato (ADR 0355); vazio desliga.
     pub page_css: String,
+    /// Como os arquivos são medidos (ADR 0358): `raw` (padrão) ou `gzip`.
+    pub measure: BudgetMeasure,
+}
+
+/// Como o orçamento de `[frontend.budget]` mede cada arquivo (ADR 0358).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum BudgetMeasure {
+    /// O tamanho do arquivo no disco.
+    #[default]
+    Raw,
+    /// O tamanho do arquivo comprimido com gzip (nível 6), próximo do que a rede transfere.
+    Gzip,
 }
 
 /// Maior orçamento aceito: acima disso, o orçamento não conferiria nada.
@@ -1738,6 +1752,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "frontend.budget.page_js",
         description: "Orçamento de JavaScript de cada página (ex.: `\"150KB\"`; `KB`/`MB` em potências de 1000, `KiB`/`MiB` de 1024; de 1 byte a 1 GiB). O `rors build` soma, pelo manifest do Vite, os arquivos `.js` que a entrada `frontend.entry` e cada página (entrada dinâmica) carregam pelos `imports` estáticos, sem compressão, e falha com `RORS-VIEW-006` se uma passar. Vazio (padrão) desliga.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "frontend.budget.measure",
+        description: "Como o `rors build` mede cada arquivo nos orçamentos `page_js` e `page_css`: `raw` (padrão, o tamanho no disco) ou `gzip` (o tamanho comprimido com gzip no nível 6, perto do que a rede transfere). Outro valor é recusado ao carregar a configuração.",
         kind: "string",
         reloadable: false,
         sensitive: false,
@@ -3286,6 +3308,11 @@ mod tests {
         let dir = project(&[("rors.toml", "[frontend.budget]\npage_css = \"30kb\"\n")]);
         let err = loader(&dir).load().unwrap_err().to_string();
         assert!(err.contains("frontend.budget.page_css"), "{err}");
+        assert_eq!(FrontendBudget::default().measure, BudgetMeasure::Raw);
+        let dir = project(&[("rors.toml", "[frontend.budget]\nmeasure = \"gzip\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().frontend.budget.measure, BudgetMeasure::Gzip);
+        let dir = project(&[("rors.toml", "[frontend.budget]\nmeasure = \"brotli\"\n")]);
+        assert!(loader(&dir).load().is_err(), "uma medida desconhecida é recusada");
     }
 
     #[test]

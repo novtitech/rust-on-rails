@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+# Orçamento de bundle pelo tamanho em gzip (ADR 0358).
+flate2.workspace = true
 heck.workspace = true
 # Linhas dos caminhos no `check boundaries` (ADR 0055); o `syn` já é usado pelas macros.
 proc-macro2 = { workspace = true, features = ["span-locations"] }
