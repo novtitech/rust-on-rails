@@ -124,6 +124,13 @@ pub async fn download_file() -> Result<Download> {
     Download::file("rors.toml", concat!(env!("CARGO_MANIFEST_DIR"), "/rors.toml")).await
 }
 
+/// Um arquivo do disco que o navegador pode guardar e revalidar (ADR 0342): `Last-Modified` da
+/// data do arquivo e `304` quando ele não mudou.
+#[action(GET "/arquivos/Cargo.toml", name = "home.download_revalidated")]
+pub async fn download_revalidated() -> Result<Download> {
+    Ok(Download::file("Cargo.toml", concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).await?.revalidate())
+}
+
 /// Query de `GET /numeros`.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

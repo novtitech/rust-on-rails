@@ -23,7 +23,7 @@ const MAX_NAME: usize = 200;
 /// O padrão é `application/octet-stream` e `Cache-Control: no-store`: um arquivo costuma ter
 /// dados do usuário, que não devem ficar em caches compartilhados. Com [`Download::new`], o
 /// conteúdo vai inteiro na memória; [`Download::file`] lê um arquivo do disco em blocos, sem
-/// carregá-lo todo (ADR 0206).
+/// carregá-lo todo (ADR 0206) e com o `Last-Modified` da data do arquivo (ADR 0342).
 ///
 /// ```ignore
 /// #[action(GET "/relatorios/{id}.csv", name = "reports.download")]
@@ -37,6 +37,10 @@ pub struct Download {
     filename: String,
     content_type: String,
     content: Content,
+    /// O `Last-Modified` do arquivo em disco, que o `Download::file` lê da data dele.
+    last_modified: Option<HeaderValue>,
+    /// `Cache-Control: private, no-cache` em vez de `no-store` ([`Download::revalidate`]).
+    revalidate: bool,
 }
 
 /// O conteúdo: em memória ou lido do disco em blocos.
@@ -54,7 +58,8 @@ impl Download {
     }
 
     /// O arquivo em `path`, lido do disco em blocos enquanto a resposta é enviada, com o nome
-    /// `filename` para o navegador e `Content-Length`.
+    /// `filename` para o navegador, `Content-Length` e o `Last-Modified` da data de modificação
+    /// do arquivo.
     ///
     /// `path` é escolhido pela aplicação: um caminho com `..` é recusado, e um nome vindo do
     /// cliente deve ser conferido contra uma lista ou um registro no banco antes de virar
@@ -93,7 +98,10 @@ impl Download {
         match response.status() {
             StatusCode::OK => {
                 let length = response.headers().get(header::CONTENT_LENGTH).cloned();
-                Ok(Self::with(filename, Content::File(Body::new(response.into_body()), length)))
+                let last_modified = response.headers().get(header::LAST_MODIFIED).cloned();
+                let mut download = Self::with(filename, Content::File(Body::new(response.into_body()), length));
+                download.last_modified = last_modified;
+                Ok(download)
             }
             StatusCode::NOT_FOUND => Err(AppError::not_found("Arquivo não encontrado.")),
             status => {
@@ -104,7 +112,31 @@ impl Download {
     }
 
     fn with(filename: &str, content: Content) -> Self {
-        Self { filename: clean(filename), content_type: "application/octet-stream".to_owned(), content }
+        Self {
+            filename: clean(filename),
+            content_type: "application/octet-stream".to_owned(),
+            content,
+            last_modified: None,
+            revalidate: false,
+        }
+    }
+
+    /// Deixa o navegador guardar uma cópia e conferir com o servidor antes de reusá-la:
+    /// `Cache-Control: private, no-cache` em vez de `no-store`. Com o `Last-Modified` do
+    /// [`Download::file`] ou um `ETag`, a próxima requisição recebe `304` sem corpo se o arquivo
+    /// não mudou (ADR 0330 e ADR 0163).
+    ///
+    /// Use só para arquivos que o próprio usuário pode rever: `private` mantém a cópia fora de
+    /// caches compartilhados, mas ela fica no disco do navegador. O padrão, `no-store`, não deixa
+    /// cópia nenhuma.
+    ///
+    /// ```ignore
+    /// Ok(Download::file("manual.pdf", "public/manual.pdf").await?.revalidate())
+    /// ```
+    #[must_use]
+    pub fn revalidate(mut self) -> Self {
+        self.revalidate = true;
+        self
     }
 
     /// Troca o `Content-Type` (`text/csv; charset=utf-8`). Um valor que não cabe num cabeçalho
@@ -166,7 +198,11 @@ impl IntoResponse for Download {
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, content_type);
         headers.insert(header::CONTENT_DISPOSITION, disposition);
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Some(last_modified) = self.last_modified {
+            headers.insert(header::LAST_MODIFIED, last_modified);
+        }
+        let cache = if self.revalidate { "private, no-cache" } else { "no-store" };
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
         response
     }
 }
