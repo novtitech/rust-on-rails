@@ -412,6 +412,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0366-entrega-de-webhook-na-transacao",
     "decisoes/0367-login-por-link",
     "decisoes/0368-tipo-da-coluna-do-dual-write",
+    "decisoes/0369-deprecated-column",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

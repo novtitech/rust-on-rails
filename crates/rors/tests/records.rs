@@ -542,6 +542,23 @@ pub struct OldBin {
     pub stock: i32,
 }
 
+/// A mesma tabela vista pelo código da fase "switch" (ADR 0369): lê só `quantity` e marca `stock`,
+/// que ainda é NOT NULL no schema dos testes.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "bins", columns = "bins_switched", deprecated_column = "stock")]
+pub struct BinSwitched {
+    pub id: BinSwitchedId,
+    pub label: String,
+    pub quantity: Option<i32>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = BinSwitched)]
+pub struct SwitchedBin {
+    pub label: String,
+    pub quantity: Option<i32>,
+}
+
 fn schema(m: &mut Migration) {
     m.create_table("bins", |t| {
         t.string("label").unique();
@@ -1277,6 +1294,52 @@ async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
     let (rule, severity, message) = &typed[0];
     assert_eq!((rule.as_str(), *severity), ("dual_write_column_type", rors::record::LintSeverity::Error));
     assert!(message.contains("grava `stock` (`i32`)") && message.contains("que é `string`"), "{message}");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn db_lint_reports_a_deprecated_column_that_still_rejects_inserts_without_it() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    let deprecated = |migrator: Migrator| -> Vec<(String, rors::record::LintSeverity, String)> {
+        migrator
+            .lint()
+            .into_iter()
+            .filter(|f| f.rule.starts_with("deprecated_column_"))
+            .map(|f| (f.rule, f.severity, f.message))
+            .collect()
+    };
+    // No schema dos testes, `stock` é NOT NULL e sem padrão: o lint acusa, e o banco confirma.
+    let found = deprecated(Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap());
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (rule, severity, message) = &found[0];
+    assert_eq!((rule.as_str(), *severity), ("deprecated_column_required", rors::record::LintSeverity::Error));
+    assert!(message.contains("`BinSwitched`") && message.contains("`bins.stock`"), "{message}");
+    let insert = BinSwitched::create(SwitchedBin { label: "nova".into(), quantity: Some(3) }, &db).await;
+    assert!(insert.is_err(), "o banco recusa a linha sem `stock`: {insert:?}");
+
+    // Com `stock` anulável, a inserção passa e o lint fica quieto.
+    fn stock_nullable(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("stock").nullable();
+            t.integer("quantity").nullable();
+        });
+    }
+    let def = MigrationDef { version: 20261211150000, name: "bins_nullable", file: file!(), define: stock_nullable };
+    assert!(deprecated(Migrator::with_migrations(db.clone(), [def]).unwrap()).is_empty());
+
+    // Com `stock` nunca criada, a marca é erro de digitação.
+    fn without_stock(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("quantity").nullable();
+        });
+    }
+    let def =
+        MigrationDef { version: 20261211150001, name: "bins_without_stock", file: file!(), define: without_stock };
+    let found = deprecated(Migrator::with_migrations(db.clone(), [def]).unwrap());
+    assert_eq!(found.iter().map(|(r, ..)| r.as_str()).collect::<Vec<_>>(), ["deprecated_column_unknown"]);
     db.close().await;
 }
 

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use rors_core::admin::{LintSeverity, MigrationLint};
 
 use super::MigrationDef;
-use super::dsl::{ColumnType, Op};
+use super::dsl::{Column, ColumnType, Op};
 use super::sql;
 use crate::db::Dialect;
 use crate::registry::{RecordDef, SqlDef};
@@ -77,6 +77,12 @@ const DUAL_WRITE_MISSING: &str = "dual_write_column_missing";
 const DUAL_WRITE_TYPE: &str = "dual_write_column_type";
 
 /// Regra da consulta `sql!` que cita uma tabela ou coluna que as migrations apagam (ADR 0159).
+/// `deprecated_column` que é obrigatória (NOT NULL e sem padrão): o Record não a grava (ADR 0369).
+const DEPRECATED_REQUIRED: &str = "deprecated_column_required";
+
+/// `deprecated_column` que nenhuma migration criou: erro de digitação na marca (ADR 0369).
+const DEPRECATED_UNKNOWN: &str = "deprecated_column_unknown";
+
 const GONE_IN_SQL: &str = "sql_reads_removed_column";
 
 /// Onde uma tabela ou coluna deixou de existir: a migration e a operação.
@@ -172,8 +178,23 @@ pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Ve
     findings
 }
 
-/// As colunas de uma tabela e o tipo do DSL de cada uma (`None` quando o lint não sabe o tipo).
-type Columns = HashMap<String, Option<ColumnType>>;
+/// O que o lint sabe de uma coluna criada pelo DSL.
+#[derive(Debug, Clone, Copy)]
+struct ColumnInfo {
+    /// O tipo do DSL (`None` no `id`, que o lint não confere).
+    ty: Option<ColumnType>,
+    /// `NOT NULL` e sem padrão: toda inserção precisa dar um valor a ela.
+    required: bool,
+}
+
+impl ColumnInfo {
+    fn of(column: &Column) -> Self {
+        Self { ty: Some(column.ty), required: !column.nullable && column.default.is_none() }
+    }
+}
+
+/// As colunas de uma tabela pelo nome.
+type Columns = HashMap<String, ColumnInfo>;
 
 /// As colunas de cada tabela criada pelo DSL, depois de todas as migrations, e os identificadores
 /// citados em SQL escrito à mão (`m.sql`), que o lint não interpreta.
@@ -184,10 +205,9 @@ fn final_columns(migrations: &[MigrationDef]) -> (HashMap<String, Columns>, Hash
         for op in &migration.ops {
             match op {
                 Op::CreateTable { name, columns, with_id } => {
-                    let mut names: HashMap<String, Option<ColumnType>> =
-                        columns.iter().map(|c| (c.name.clone(), Some(c.ty))).collect();
+                    let mut names: Columns = columns.iter().map(|c| (c.name.clone(), ColumnInfo::of(c))).collect();
                     if *with_id {
-                        names.insert("id".to_owned(), None);
+                        names.insert("id".to_owned(), ColumnInfo { ty: None, required: false });
                     }
                     tables.insert(name.clone(), names);
                 }
@@ -200,7 +220,7 @@ fn final_columns(migrations: &[MigrationDef]) -> (HashMap<String, Columns>, Hash
                     }
                 }
                 Op::AddColumn { table, column } => {
-                    tables.entry(table.clone()).or_default().insert(column.name.clone(), Some(column.ty));
+                    tables.entry(table.clone()).or_default().insert(column.name.clone(), ColumnInfo::of(column));
                 }
                 Op::DropColumn { table, column } => {
                     if let Some(columns) = tables.get_mut(table) {
@@ -208,9 +228,10 @@ fn final_columns(migrations: &[MigrationDef]) -> (HashMap<String, Columns>, Hash
                     }
                 }
                 Op::RenameColumn { table, from, to } => {
-                    if let Some(columns) = tables.get_mut(table) {
-                        let ty = columns.remove(from).flatten();
-                        columns.insert(to.clone(), ty);
+                    if let Some(columns) = tables.get_mut(table)
+                        && let Some(info) = columns.remove(from)
+                    {
+                        columns.insert(to.clone(), info);
                     }
                 }
                 Op::Sql { up, .. } => by_hand.extend(identifiers(up)),
@@ -239,8 +260,8 @@ pub(crate) fn dual_writes(migrations: &[MigrationDef], records: &[&RecordDef]) -
             }
             if let Some(column) = columns.get(*target) {
                 let rust = record.columns.iter().find(|(name, _)| name == field).map(|(_, ty)| *ty);
-                if let (Some(rust), Some(column)) = (rust, column)
-                    && let Some(finding) = dual_write_type(last, record, field, target, rust, *column)
+                if let (Some(rust), Some(column)) = (rust, column.ty)
+                    && let Some(finding) = dual_write_type(last, record, field, target, rust, column)
                 {
                     findings.push(finding);
                 }
@@ -265,6 +286,55 @@ pub(crate) fn dual_writes(migrations: &[MigrationDef], records: &[&RecordDef]) -
                     record.table
                 ),
             ));
+        }
+    }
+    findings
+}
+
+/// As `deprecated_column` dos Records cruzadas com as colunas do fim das migrations (ADR 0369).
+/// A coluna obrigatória faz falhar toda inserção do Record, que não a grava mais; a que nenhuma
+/// migration criou é erro de digitação. A coluna já apagada ou renomeada é o contract feito, e
+/// tabelas que o DSL não criou ou colunas citadas em `m.sql` ficam de fora.
+pub(crate) fn deprecated_columns(migrations: &[MigrationDef], records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let Some(last) = migrations.last() else { return Vec::new() };
+    let (tables, by_hand) = final_columns(migrations);
+    let removed = removals(migrations).columns;
+    let mut sorted: Vec<&&RecordDef> = records.iter().collect();
+    sorted.sort_by_key(|r| r.name);
+    let mut findings = Vec::new();
+    for record in sorted {
+        let Some(columns) = tables.get(record.table) else { continue };
+        for column in record.deprecated_columns {
+            if by_hand.contains(record.table) && by_hand.contains(*column) {
+                continue;
+            }
+            let at = format!(
+                "o Record `{}` ({}:{}) marca `{}.{column}` como `deprecated_column`",
+                record.name,
+                tidy_path(record.file),
+                record.line,
+                record.table
+            );
+            let (rule, message, fix) = match columns.get(*column) {
+                Some(info) if info.required => (
+                    DEPRECATED_REQUIRED,
+                    format!("{at}, mas a coluna é NOT NULL e sem padrão; toda inserção do Record vai falhar"),
+                    format!(
+                        "antes deste deploy, torne a coluna anulável ou dê um padrão a ela (no PostgreSQL, \
+                         `m.sql(\"ALTER TABLE {table} ALTER COLUMN {column} DROP NOT NULL\", ..)`); ou mantenha o \
+                         campo no Record até apagar a coluna",
+                        table = record.table
+                    ),
+                ),
+                Some(_) => continue,
+                None if removed.contains_key(&(record.table.to_owned(), (*column).to_owned())) => continue,
+                None => (
+                    DEPRECATED_UNKNOWN,
+                    format!("{at}, mas nenhuma migration cria essa coluna"),
+                    "corrija o nome na marca, ou tire a marca se a coluna nunca existiu".to_owned(),
+                ),
+            };
+            findings.push(MigrationLint::new(last.id(), tidy_path(last.file), rule, LintSeverity::Error, message, fix));
         }
     }
     findings
@@ -684,6 +754,7 @@ mod tests {
             timestamps: false,
             associations: &[],
             dual_writes: &[],
+            deprecated_columns: &[],
             file: "src/catalog/records.rs",
             line: 1,
         }
@@ -849,6 +920,51 @@ mod tests {
             [("4_rename_small", DUAL_WRITE_TYPE, false)],
             "renomeada, a coluna mantém o tipo `integer`"
         );
+    }
+
+    #[test]
+    fn a_deprecated_column_must_accept_inserts_without_it_and_exist() {
+        fn add_level(m: &mut Migration) {
+            m.alter_table("products", |t| {
+                t.integer("level").default(0);
+            });
+        }
+        fn drop_sku(m: &mut Migration) {
+            m.drop_column("products", "sku");
+        }
+        fn by_hand(m: &mut Migration) {
+            m.sql("ALTER TABLE products ALTER COLUMN quantity DROP NOT NULL", "SELECT 1");
+        }
+        let created = [def(1, "create_products", create), def(2, "add_level", add_level)];
+        let check = |migrations: &[MigrationDef], columns: &'static [&'static str]| {
+            let mut record = product(&[("id", "ProductId"), ("name", "String")]);
+            record.deprecated_columns = columns;
+            rules(&deprecated_columns(migrations, &[&record]))
+                .into_iter()
+                .map(|(_, r, _)| r.to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert!(check(&created, &["sku", "level"]).is_empty(), "anulável ou com padrão");
+        assert!(check(&created, &["stock"]).is_empty(), "renomeada: o contract já foi feito");
+        assert_eq!(check(&created, &["quantity"]), [DEPRECATED_REQUIRED]);
+        assert_eq!(check(&created, &["skew"]), [DEPRECATED_UNKNOWN]);
+        let dropped = [created[0], created[1], def(3, "drop_sku", drop_sku)];
+        assert!(check(&dropped, &["sku"]).is_empty(), "apagada: o contract já foi feito");
+        let sql = [created[0], def(4, "by_hand", by_hand)];
+        assert!(check(&sql, &["quantity"]).is_empty(), "SQL à mão que cita a tabela e a coluna fica de fora");
+
+        let mut record = product(&[("id", "ProductId"), ("name", "String")]);
+        record.deprecated_columns = &["quantity"];
+        let findings = deprecated_columns(&created, &[&record]);
+        let first = findings.first().unwrap();
+        assert_eq!((first.migration.as_str(), first.severity), ("2_add_level", LintSeverity::Error));
+        assert!(
+            first.message.contains("`Product` (src/catalog/records.rs:1) marca `products.quantity`"),
+            "{}",
+            first.message
+        );
+        assert!(first.fix.contains("ALTER TABLE products ALTER COLUMN quantity DROP NOT NULL"), "{}", first.fix);
     }
 
     #[test]

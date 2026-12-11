@@ -809,6 +809,13 @@ fn type_text(ty: &Type) -> String {
     out
 }
 
+/// As marcas de expand/contract do Record: `dual_write` (ADR 0350) e `deprecated_column` (ADR 0369).
+#[derive(Clone, Copy)]
+struct ExpandContract<'a> {
+    dual_writes: &'a [(String, String)],
+    deprecated: &'a [String],
+}
+
 /// Entrada do Record no slice `RECORDS`, lida por `explain model` (ADR 0054).
 fn registry_entry(
     name: &Ident,
@@ -817,8 +824,9 @@ fn registry_entry(
     timestamps: bool,
     assocs: &[Assoc],
     polys: &[Poly],
-    dual_pairs: &[(String, String)],
+    phases: ExpandContract<'_>,
 ) -> TokenStream {
+    let ExpandContract { dual_writes: dual_pairs, deprecated } = phases;
     let static_name = format_ident!("__RORS_RECORD_{}", name);
     let dual_writes = dual_pairs.iter().map(|(s, t)| quote! { (#s, #t) });
     let name_text = name.to_string();
@@ -854,10 +862,39 @@ fn registry_entry(
             timestamps: #timestamps,
             associations: &[#(#associations),*],
             dual_writes: &[#(#dual_writes),*],
+            deprecated_columns: &[#(#deprecated),*],
             file: ::core::file!(),
             line: ::core::line!(),
         };
     }
+}
+
+/// `#[record(deprecated_column = "coluna")]` (ADR 0369): a coluna que o Record deixou de ler na
+/// fase "switch" do expand/contract. Ela não pode ser um campo nem destino de `dual_write`.
+fn deprecated_names(
+    columns: &[LitStr],
+    fields: &[NamedField<'_>],
+    dual_pairs: &[(String, String)],
+) -> syn::Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for lit in columns {
+        let name = lit.value();
+        check_sql_name(&name, lit.span(), "coluna de `deprecated_column`")?;
+        if fields.iter().any(|f| f.column == name) || dual_pairs.iter().any(|(_, t)| *t == name) {
+            return Err(syn::Error::new(
+                lit.span(),
+                format!(
+                    "`deprecated_column = \"{name}\"`: o Record ainda lê ou grava `{name}`; na fase \"switch\" tire o \
+                     campo (ou o `dual_write`) do Record e deixe só a marca"
+                ),
+            ));
+        }
+        if names.contains(&name) {
+            return Err(syn::Error::new(lit.span(), format!("`deprecated_column`: `{name}` aparece mais de uma vez")));
+        }
+        names.push(name);
+    }
+    Ok(names)
 }
 
 pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -867,6 +904,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut soft_delete = false;
     let mut audited = false;
     let mut dual_writes: Vec<(syn::Ident, LitStr)> = Vec::new();
+    let mut deprecated_columns: Vec<LitStr> = Vec::new();
     let mut assocs: Vec<Assoc> = Vec::new();
     let mut polys: Vec<Poly> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("record")) {
@@ -896,6 +934,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     dual_writes.push((field, pair.value()?.parse()?));
                     Ok(())
                 }),
+                "deprecated_column" => {
+                    deprecated_columns.push(meta.value()?.parse()?);
+                    Ok(())
+                }
                 "columns" => {
                     columns_name = Some(meta.value()?.parse()?);
                     Ok(())
@@ -918,7 +960,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
                         "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
-                         `soft_delete`, `audited`, `dual_write(...)`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
+                         `soft_delete`, `audited`, `dual_write(...)`, `deprecated_column = \"...\"`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
                          `many_to_many(...)` e `belongs_to_poly(...)`"
                     ))),
                 },
@@ -994,6 +1036,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         dual_pairs.push((source, to));
     }
     let dual_entries = dual_pairs.iter().map(|(s, t)| quote! { (#s, #t) });
+    let deprecated = deprecated_names(&deprecated_columns, &fields, &dual_pairs)?;
 
     let name = &input.ident;
     let vis = &input.vis;
@@ -1111,7 +1154,15 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    let registry = registry_entry(name, &table, &fields, timestamps, &assocs, &polys, &dual_pairs);
+    let registry = registry_entry(
+        name,
+        &table,
+        &fields,
+        timestamps,
+        &assocs,
+        &polys,
+        ExpandContract { dual_writes: &dual_pairs, deprecated: &deprecated },
+    );
 
     Ok(quote! {
         #registry
@@ -1811,13 +1862,39 @@ mod tests {
     }
 
     #[test]
+    fn a_deprecated_column_is_registered_and_cannot_be_a_field() {
+        let out = expand_record(
+            &syn::parse_str(
+                "#[record(table = \"p\", deprecated_column = \"stock\")] struct P { id: PId, quantity: i32 }",
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(out.contains(r#"deprecated_columns : & ["stock"]"#), "{out}");
+        let e = record_err("#[record(table = \"p\", deprecated_column = \"stock\")] struct P { id: PId, stock: i32 }");
+        assert!(e.contains("o Record ainda lê ou grava `stock`"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", dual_write(stock = \"quantity\"), deprecated_column = \"quantity\")] \
+             struct P { id: PId, stock: i32 }",
+        );
+        assert!(e.contains("o Record ainda lê ou grava `quantity`"), "{e}");
+        let e = record_err(
+            "#[record(table = \"p\", deprecated_column = \"old\", deprecated_column = \"old\")] struct P { id: PId }",
+        );
+        assert!(e.contains("aparece mais de uma vez"), "{e}");
+        let e = record_err("#[record(table = \"p\", deprecated_column = \"Old\")] struct P { id: PId }");
+        assert!(e.contains("coluna de `deprecated_column`"), "{e}");
+    }
+
+    #[test]
     fn planned_and_unknown_attributes_are_errors() {
         assert!(record_err("#[record(table = \"p\", database = \"x\")] struct P { id: PId }").contains("planejado"));
         let e = record_err("#[record(table = \"p\", soft_delete)] struct P { id: PId }");
         assert!(e.contains("exige o campo `deleted_at"), "{e}");
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
-            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `audited`, `dual_write(...)`, `columns = \"...\"`, \
-             `belongs_to(...)`, `has_many(...)`, `has_one(...)`, `many_to_many(...)` e `belongs_to_poly(...)`"
+            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `audited`, `dual_write(...)`, `deprecated_column = \"...\"`, \
+             `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, `many_to_many(...)` e `belongs_to_poly(...)`"
         ));
         let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");
         assert!(e.contains("não se aplica a campos"), "{e}");
