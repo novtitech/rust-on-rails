@@ -166,7 +166,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 >     &[8.0, 32.0, 128.0],
 > );
 > ```
-> O `#[metric]` em eventos de domínio é planejado.
+> Os eventos de domínio ([ADR 0346](decisoes/0346-eventos-de-dominio-pela-fila-de-jobs.md)) têm contadores do processo, com `.jobs()` ([ADR 0356](decisoes/0356-metricas-dos-eventos-de-dominio.md)): `rors_events_emitted_total{event}` (as publicações, também numa transação desfeita depois), `rors_events_delivered_total{event,subscriber}` e `rors_events_failed_total{event,subscriber}` (as entregas concluídas e as tentativas que falharam, no worker que as executou). Os rótulos são o `Event::NAME` e o nome do assinante, nunca os dados do evento. O `#[metric]` com rótulos tirados dos campos do evento é planejado; até lá, um `rors::metrics::Counter` chamado num assinante cobre esses rótulos.
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 

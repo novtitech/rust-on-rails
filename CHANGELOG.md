@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `/metrics` publica os eventos de domínio deste processo: `rors_events_emitted_total{event}`, `rors_events_delivered_total{event,subscriber}` e `rors_events_failed_total{event,subscriber}` ([ADR 0356](docs/decisoes/0356-metricas-dos-eventos-de-dominio.md)).
 - `[frontend.budget] page_css`: o mesmo orçamento por página para o CSS, conferido na etapa `budget` do `rors build` ([ADR 0355](docs/decisoes/0355-orcamento-de-css-por-pagina.md)).
 - `[frontend.budget] page_js = "150KB"`: o `rors build` soma, pelo manifest do Vite, o JavaScript que cada página carrega ao abrir e falha com `RORS-VIEW-006` se uma passar do orçamento ([ADR 0354](docs/decisoes/0354-orcamento-de-javascript-por-pagina.md)).
 - O `upsert` de um Record `audited` grava uma linha `create` ou `update` na trilha, conforme incluiu ou alterou a linha ([ADR 0353](docs/decisoes/0353-auditoria-do-upsert.md)).
