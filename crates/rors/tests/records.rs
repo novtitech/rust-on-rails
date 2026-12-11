@@ -1256,6 +1256,27 @@ async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
     let (migration, message) = &found[0];
     assert_eq!(migration, "20261205100000_bins");
     assert!(message.contains("`Bin`") && message.contains("`bins.quantity`"), "{message}");
+
+    // Com a coluna nova de outro tipo, o achado é o do tipo (ADR 0368).
+    fn quantity_as_text(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("stock");
+            t.string("quantity").nullable();
+        });
+    }
+    let def = MigrationDef { version: 20261211200000, name: "bins_text", file: file!(), define: quantity_as_text };
+    let typed: Vec<(String, rors::record::LintSeverity, String)> = Migrator::with_migrations(db.clone(), [def])
+        .unwrap()
+        .lint()
+        .into_iter()
+        .filter(|f| f.rule.starts_with("dual_write_"))
+        .map(|f| (f.rule, f.severity, f.message))
+        .collect();
+    assert_eq!(typed.len(), 1, "{typed:?}");
+    let (rule, severity, message) = &typed[0];
+    assert_eq!((rule.as_str(), *severity), ("dual_write_column_type", rors::record::LintSeverity::Error));
+    assert!(message.contains("grava `stock` (`i32`)") && message.contains("que é `string`"), "{message}");
     db.close().await;
 }
 
