@@ -46,7 +46,7 @@ O lint de Records ([ADR 0102](0102-lint-de-records.md)) já recusa apagar uma co
 - **Migração e compatibilidade:**
   - aditiva: `Record` ganha a constante oculta `DUAL_WRITES` (padrão vazio), preenchida pelo derive.
 - **Fora deste incremento:**
-  - `#[deprecated_column]` e a fase "switch" no `rors db lint`;
+  - `#[deprecated_column]` e a fase "switch" no `rors db lint` (chegou no ADR 0369);
   - a conferência, no `rors db lint`, de que a coluna nova existe nas migrations (chegou no ADR 0351);
   - o gerador das fases (`rors g migration --rename`).
 

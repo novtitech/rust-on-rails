@@ -48,7 +48,7 @@ O [ADR 0351](0351-lint-do-dual-write.md) faz o `rors db lint` acusar um `dual_wr
   - aditiva. Só aparece em Records com `dual_write` cuja coluna tem tipo incompatível.
 - **Fora deste incremento:**
   - conferir o tipo de colunas criadas por `m.sql`;
-  - o `#[deprecated_column]` da fase "switch".
+  - o `#[deprecated_column]` da fase "switch" (chegou no ADR 0369).
 
 ## Verificação
 
