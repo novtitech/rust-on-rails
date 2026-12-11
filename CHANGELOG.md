@@ -10,6 +10,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Download::file` leva o `Last-Modified` com a data de modificação do arquivo, e `Download::revalidate()` troca o `Cache-Control: no-store` por `private, no-cache`: o navegador guarda a cópia e recebe `304` sem corpo enquanto o arquivo não muda; o padrão continua `no-store` ([ADR 0342](docs/decisoes/0342-last-modified-no-download.md)).
 - No PostgreSQL, cada lote de `rors db data` espera por um lock no máximo `database.migration_lock_timeout` (padrão `10s`), contado depois da trava da linha de progresso; passado o prazo, só o lote é desfeito com `RORS-DB-041` e a próxima execução retoma do mesmo cursor; `DataMigrator::with_lock_timeout` troca o prazo ([ADR 0341](docs/decisoes/0341-lock-timeout-nas-migrations-de-dados.md)).
 - `Authenticated::sign_in_required`: o tipo de identidade escolhe a resposta do `Current<T>` sem login (padrão: o `401` de sempre), e o `rors g auth`, num projeto com idiomas, responde no idioma da requisição com a chave `accounts-sign-in-required` do `accounts.ftl` ([ADR 0340](docs/decisoes/0340-login-obrigatorio-no-idioma-da-requisicao.md)).
 - `database.migration_lock_timeout` (padrão `10s`, até `10m`; `0s` desliga): no PostgreSQL, cada migration roda com `SET LOCAL lock_timeout` e, se outra transação segura a tabela além do prazo, é desfeita com `RORS-DB-040` em vez de parar o app na fila do lock; `Migrator::with_lock_timeout` troca o prazo ([ADR 0339](docs/decisoes/0339-lock-timeout-nas-migrations.md)).
