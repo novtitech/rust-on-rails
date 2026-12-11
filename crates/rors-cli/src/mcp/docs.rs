@@ -402,6 +402,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0356-metricas-dos-eventos-de-dominio",
     "decisoes/0357-eventos-no-dashboard-de-jobs",
     "decisoes/0358-orcamento-medido-em-gzip",
+    "decisoes/0359-coluna-json-no-record",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

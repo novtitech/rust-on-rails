@@ -20,14 +20,15 @@ linkme.workspace = true
 rors-contract.workspace = true
 rors-core.workspace = true
 serde.workspace = true
-sqlx = { workspace = true, features = ["time"] }
+serde_json.workspace = true
+# `json`: colunas JSON como campo de Record (`Json<T>`, ADR 0359).
+sqlx = { workspace = true, features = ["time", "json"] }
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

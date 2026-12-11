@@ -203,12 +203,12 @@ pub mod record {
         Date, Db, DbEnum, DbError, DefaultValue, Dialect, Executor, Expr, FieldType, Filtered, FromRow, HasMany,
         HasManyThrough, HasOne, Having, Id, Item, Join2Column, Join2Filter, Join2Order, Join2Projection, JoinColumn,
         JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinSelectOrder,
-        JoinVia, JoinWithQuery, Joined, Joined2, Joined2Select, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE,
-        ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order, Over, Paginated,
-        ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema, SelectOrder,
-        Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn, Upsert,
-        Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star, create_audits_table,
-        dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx, sum,
+        JoinVia, JoinWithQuery, Joined, Joined2, Joined2Select, JoinedSelect, Json, LimitPer, Lint, Load,
+        MAX_PAGE_SIZE, ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order,
+        Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema,
+        SelectOrder, Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn,
+        Upsert, Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star,
+        create_audits_table, dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx, sum,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.

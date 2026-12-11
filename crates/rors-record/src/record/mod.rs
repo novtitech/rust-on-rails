@@ -76,7 +76,7 @@ pub use select::{
     count_distinct, count_star, dense_rank, max, min, order_by, partition_by, rank, row_number, sum,
 };
 pub use upsert::{Columns, Upsert};
-pub use value::{DbEnum, FieldType, Param, Row, enum_field};
+pub use value::{DbEnum, FieldType, Json, Param, Row, enum_field};
 
 use crate::error::DbError;
 

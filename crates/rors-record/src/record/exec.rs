@@ -188,6 +188,7 @@ impl Conn<'_> {
     }
 
     async fn fetch_optional_untraced(self, sql: String, params: Vec<Param>) -> Result<Option<Row>, sqlx::Error> {
+        Param::unencodable(&params)?;
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]
@@ -221,6 +222,7 @@ impl Conn<'_> {
     }
 
     async fn fetch_all_untraced(self, sql: String, params: Vec<Param>) -> Result<Vec<Row>, sqlx::Error> {
+        Param::unencodable(&params)?;
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]
@@ -255,6 +257,7 @@ impl Conn<'_> {
     }
 
     async fn execute_untraced(self, sql: String, params: Vec<Param>) -> Result<u64, sqlx::Error> {
+        Param::unencodable(&params)?;
         let sql = sqlx::AssertSqlSafe(sql);
         match self {
             #[cfg(feature = "sqlite")]

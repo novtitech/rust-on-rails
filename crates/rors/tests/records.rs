@@ -463,6 +463,45 @@ pub struct MemoWithItems {
     pub items: Vec<NewMemoItem>,
 }
 
+/// Coluna JSON (ADR 0359): um tipo próprio e um documento livre opcional.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Specs {
+    pub weight: u32,
+    pub tags: Vec<String>,
+    /// Chaves que não são texto: o JSON não as representa e a gravação é recusada.
+    pub layout: Option<std::collections::BTreeMap<(u8, u8), u8>>,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "gadgets")]
+pub struct Gadget {
+    pub id: GadgetId,
+    pub specs: rors::record::Json<Specs>,
+    pub extra: Option<rors::record::Json<serde_json::Value>>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Gadget)]
+pub struct NewGadget {
+    pub specs: rors::record::Json<Specs>,
+    pub extra: Option<rors::record::Json<serde_json::Value>>,
+}
+
+/// A mesma tabela lida como documento livre, para gravar um JSON fora do formato de `Specs`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "gadgets", columns = "loose_gadgets")]
+pub struct LooseGadget {
+    pub id: LooseGadgetId,
+    pub specs: rors::record::Json<serde_json::Value>,
+    pub extra: Option<rors::record::Json<serde_json::Value>>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = LooseGadget)]
+pub struct NewLooseGadget {
+    pub specs: rors::record::Json<serde_json::Value>,
+}
+
 /// Expand/contract (ADR 0350): o Record ainda lê `stock` e grava o mesmo valor em `quantity`.
 #[derive(Record, Debug, Clone, PartialEq)]
 #[record(table = "bins", dual_write(stock = "quantity"), audited)]
@@ -510,6 +549,10 @@ fn schema(m: &mut Migration) {
         t.integer("quantity").nullable();
     });
     rors::record::create_audits_table(m);
+    m.create_table("gadgets", |t| {
+        t.json("specs");
+        t.json("extra").nullable();
+    });
     m.create_table("memos", |t| {
         t.string("title");
         t.text("body");
@@ -1146,6 +1189,44 @@ async fn an_audited_upsert_leaves_a_create_or_an_update_line_depending_on_what_i
         .unwrap_err();
         assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
         assert_eq!(Bin::query().filter(bins::label.eq("w")).count(&db).await.unwrap(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_json_column_round_trips_a_typed_value_and_refuses_what_does_not_fit() {
+    both("json_column", |db| async move {
+        use rors::record::Json;
+        let specs = |weight| Specs { weight, tags: vec!["leve".into(), "azul".into()], layout: None };
+        let saved = Gadget::create(NewGadget { specs: Json(specs(3)), extra: None }, &db).await.unwrap();
+        assert_eq!(Gadget::find(saved.id, &db).await.unwrap(), saved, "o tipo próprio volta igual");
+        assert_eq!(saved.specs.weight, 3, "`Json<T>` dá acesso direto ao valor");
+        assert_eq!(saved.extra, None, "a coluna anulável guarda `NULL`");
+
+        let doc = serde_json::json!({"cor": "azul", "medidas": [1, 2.5, null], "ativo": true});
+        let other =
+            Gadget::create(NewGadget { specs: Json(specs(7)), extra: Some(Json(doc.clone())) }, &db).await.unwrap();
+        let read = Gadget::find(other.id, &db).await.unwrap();
+        assert_eq!(read.extra, Some(Json(doc)), "o documento livre volta com os mesmos valores");
+
+        // A comparação do query builder vale para o documento inteiro.
+        let found = Gadget::query().filter(gadgets::specs.eq(Json(specs(7)))).all(&db).await.unwrap();
+        assert_eq!(found.iter().map(|g| g.id).collect::<Vec<_>>(), [other.id]);
+
+        // Um `T` que o JSON não representa nem chega ao banco.
+        let mut broken = specs(1);
+        broken.layout = Some([((1, 2), 3)].into_iter().collect());
+        let err = Gadget::create(NewGadget { specs: Json(broken), extra: None }, &db).await.unwrap_err();
+        assert!(err.to_string().contains("JSON não serializável"), "{err}");
+        assert_eq!(Gadget::query().count(&db).await.unwrap(), 2, "nada gravado");
+
+        // Um JSON gravado fora do formato do campo é erro de leitura com a coluna no contexto.
+        let loose = LooseGadget::create(NewLooseGadget { specs: Json(serde_json::json!({"weight": "pesado"})) }, &db)
+            .await
+            .unwrap();
+        let err = Gadget::find(Id::new(loose.id.get()), &db).await.unwrap_err();
+        let message = err.to_string();
+        assert!(message.starts_with("[RORS-DB-003]") && message.contains("gadgets.specs"), "{message}");
     })
     .await;
 }
