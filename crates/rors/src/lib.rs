@@ -478,7 +478,9 @@ pub mod __private {
         pub use linkme;
         pub use rors_jobs::{__enqueue_default, __perform, JOBS, Job, JobDef, Recurring};
     }
-    pub use rors_web::action::{ACTIONS, ActionDef, ActionFuture, ActionRoute, HttpMethod, erased_route};
+    pub use rors_web::action::{
+        ACTIONS, ActionDef, ActionDeprecation, ActionFuture, ActionRoute, HttpMethod, erased_route,
+    };
     pub use rors_web::policy::{Authz, authorize};
     /// Itens usados por `#[mail_preview]`.
     pub mod mailer {

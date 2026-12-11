@@ -22,6 +22,8 @@ pub struct ClientOp<'a> {
     pub query: Option<String>,
     /// Tipo TypeScript da resposta; `None` é uma resposta sem corpo descrito.
     pub response: Option<String>,
+    /// Texto do `@deprecated` no JSDoc da função (ADR 0335); `None` é uma rota em uso.
+    pub deprecated: Option<String>,
 }
 
 enum Node<'a> {
@@ -100,10 +102,19 @@ fn write_group(out: &mut String, group: &BTreeMap<&str, Node<'_>>, depth: usize)
                 let _ = writeln!(out, "{pad}}},");
             }
             Node::Op(op) => {
+                if let Some(text) = &op.deprecated {
+                    let _ = writeln!(out, "{pad}/** @deprecated {} */", jsdoc_text(text));
+                }
                 let _ = writeln!(out, "{pad}{}: {},", ts_key(key), op_fn(op));
             }
         }
     }
+}
+
+/// O texto numa linha de comentário `/** … */`: sem quebras de linha nem um `*/` que fecharia
+/// o comentário antes da hora.
+fn jsdoc_text(text: &str) -> String {
+    text.split(char::is_control).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").replace("*/", "*\\/")
 }
 
 /// `(params: { "id": string | number }, body: T, query?: Q, options?: ApiOptions): Promise<R> => request(..)`.
@@ -255,7 +266,7 @@ mod tests {
     use super::*;
 
     fn op<'a>(name: &'a str, method: &'a str, path: &'a str) -> ClientOp<'a> {
-        ClientOp { name, method, path, body: None, query: None, response: None }
+        ClientOp { name, method, path, body: None, query: None, response: None, deprecated: None }
     }
 
     #[test]
@@ -311,5 +322,26 @@ mod tests {
         let rest = api_client_ts(&[op("api.files", "GET", "/files/{*path}")], &[]);
         assert!(rest.contains("const param =") && rest.contains("const rest ="), "{rest}");
         assert!(rest.contains("${rest(params[\"path\"])}"), "{rest}");
+    }
+
+    /// ADR 0335: a função de uma rota depreciada leva `@deprecated` no JSDoc, numa linha só e
+    /// sem um `*/` que fecharia o comentário; as outras, nada.
+    #[test]
+    fn a_deprecated_route_gets_a_jsdoc_deprecated_tag() {
+        let ops = [
+            ClientOp {
+                deprecated: Some("Depreciada desde 2026-11-01. Veja https://exemplo.com/a*/b\nx".into()),
+                ..op("api.v1.old", "GET", "/api/v1/old")
+            },
+            op("api.v1.new", "GET", "/api/v1/new"),
+        ];
+        let ts = api_client_ts(&ops, &[]);
+        assert!(
+            ts.contains(
+                "      /** @deprecated Depreciada desde 2026-11-01. Veja https://exemplo.com/a*\\/b x */\n      old: ("
+            ),
+            "{ts}"
+        );
+        assert_eq!(ts.matches("@deprecated").count(), 1, "{ts}");
     }
 }

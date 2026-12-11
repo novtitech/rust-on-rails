@@ -54,6 +54,19 @@ pub async fn greeting(ctx: Ctx, locale: Locale, Path(name): Path<String>) -> Res
     })))
 }
 
+/// O caminho antigo da saudação, depreciado só nesta rota (ADR 0334): responde como
+/// `/ola/{name}` e avisa a saída com `Deprecation`, `Sunset` e `Link`.
+#[action(
+    GET "/oi/{name}",
+    name = "home.greeting_legacy",
+    deprecated = "2026-11-01",
+    sunset = "2027-03-31",
+    deprecation_link = "https://exemplo.com/migracao-oi"
+)]
+pub async fn greeting_legacy(ctx: Ctx, locale: Locale, name: Path<String>) -> Result<Json<rors::serde_json::Value>> {
+    greeting(ctx, locale, name).await
+}
+
 /// O IP do cliente como o servidor o vê (ADR 0169): o da conexão ou, atrás de um proxy de
 /// `security.rate_limit.trusted_proxies`, o do `X-Forwarded-For`.
 #[action(GET "/meu-ip", name = "home.client_ip")]
@@ -109,6 +122,13 @@ pub async fn download(Path(nome): Path<String>) -> Download {
 #[action(GET "/arquivos/rors.toml", name = "home.download_file")]
 pub async fn download_file() -> Result<Download> {
     Download::file("rors.toml", concat!(env!("CARGO_MANIFEST_DIR"), "/rors.toml")).await
+}
+
+/// Um arquivo do disco que o navegador pode guardar e revalidar (ADR 0342): `Last-Modified` da
+/// data do arquivo e `304` quando ele não mudou.
+#[action(GET "/arquivos/Cargo.toml", name = "home.download_revalidated")]
+pub async fn download_revalidated() -> Result<Download> {
+    Ok(Download::file("Cargo.toml", concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).await?.revalidate())
 }
 
 /// Query de `GET /numeros`.

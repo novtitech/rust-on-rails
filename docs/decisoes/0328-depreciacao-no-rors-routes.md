@@ -33,5 +33,5 @@ O [ADR 0164](0164-deprecation-e-sunset.md) pôs os cabeçalhos `Deprecation` e `
 - **Migração e compatibilidade:**
   - campo novo e opcional no `routes --json`; `RouteInfo` já era `#[non_exhaustive]`.
 - **Fora deste incremento:**
-  - `deprecated` por action no `#[action]` (continua do [ADR 0164](0164-deprecation-e-sunset.md));
+  - `deprecated` por action no `#[action]` (chegou no [ADR 0334](0334-depreciacao-por-action.md));
   - a marca no painel `/_rors` (chegou no [ADR 0329](0329-depreciacao-no-painel.md)).

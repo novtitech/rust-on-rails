@@ -16,7 +16,7 @@ O `rors deploy k8s --eject kustomize` grava a migração num `Job` em `deploy/k8
 3. **Sem limite de CPU,** como no web (ADR 0302).
 4. **Fora deste incremento:**
    - uma opção própria para a migração (`--migrate-resources`), para uma migração com carga de dados maior que o web (chegou no [ADR 0311](0311-recursos-proprios-da-migracao.md));
-   - o `activeDeadlineSeconds` do `Job`.
+   - o `activeDeadlineSeconds` do `Job` (chegou no [ADR 0338](0338-prazo-do-job-da-migracao.md), com o `--migrate-timeout`).
 
 ## Alternativas consideradas
 

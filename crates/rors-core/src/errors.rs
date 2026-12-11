@@ -203,6 +203,10 @@ catalog! {
         "Rode com `--env development` (ou `test`); para consultar outro banco, use `db console`, que fora deles abre só para leitura.";
     "RORS-DB-039", "docs/10-observabilidade.md", "O plano de uma consulta do painel `/_rors` não saiu: o SQL não é um único comando de dados, passou do prazo ou o banco recusou o `EXPLAIN`.",
         "No PostgreSQL, o plano sem os valores exige a versão 16 ou mais nova (`EXPLAIN (GENERIC_PLAN)`); em versões antigas, rode `.explain(&db)` na consulta, que usa os valores.";
+    "RORS-DB-040", "docs/04-camada-de-dados.md", "Uma migration esperou mais que `database.migration_lock_timeout` por um lock de tabela no PostgreSQL e foi desfeita.",
+        "Outra transação segurava a tabela (uma consulta longa, uma transação esquecida aberta): rode a migration de novo, de preferência fora do pico, ou veja quem segura o lock em `pg_stat_activity`. Para esperar mais, aumente `database.migration_lock_timeout`.";
+    "RORS-DB-041", "docs/04-camada-de-dados.md", "Um lote de uma migration de dados esperou mais que `database.migration_lock_timeout` por um lock no PostgreSQL; só ele foi desfeito, e o cursor ficou onde estava.",
+        "Outra transação segurava as linhas ou a tabela do lote: rode `db data` de novo, que ela retoma do mesmo cursor, de preferência fora do pico (lotes menores também esperam menos). Para esperar mais, aumente `database.migration_lock_timeout`.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

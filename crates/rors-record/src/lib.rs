@@ -77,7 +77,8 @@ pub use sqlx;
 /// Os de [`Db::connect_lazy`] e de [`Migrator::new`].
 pub fn install(config: &Config, services: &mut Services) -> Result<(), DbError> {
     let db = Db::from_config(config)?;
-    let migrator = Migrator::new(db.clone())?;
+    let migrator =
+        Migrator::new(db.clone())?.with_lock_timeout(config.framework().database.migration_lock_timeout.as_duration());
     tracing::debug!(dialect = %db.dialect(), url = db.masked_url(), "banco configurado");
     services.insert(Arc::new(db));
     let admin = Admin { migrator, section: config.framework().database.clone(), root: config.root().to_path_buf() };
@@ -128,6 +129,15 @@ struct Admin {
     /// `[database]`, para `db create` e `db drop` (ADR 0053).
     section: rors_core::config::DatabaseSection,
     root: std::path::PathBuf,
+}
+
+impl Admin {
+    /// As migrations de dados do binário, com o mesmo prazo de lock das de schema (ADR 0341).
+    fn data_migrator(&self) -> Result<DataMigrator, rors_core::admin::AdminError> {
+        Ok(DataMigrator::new(self.migrator.db().clone())
+            .map_err(boxed)?
+            .with_lock_timeout(self.section.migration_lock_timeout.as_duration()))
+    }
 }
 
 fn boxed(e: DbError) -> rors_core::admin::AdminError {
@@ -201,15 +211,11 @@ impl DatabaseAdmin for Admin {
     }
 
     fn data_migrate(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
-        Box::pin(
-            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.run().await.map_err(boxed) },
-        )
+        Box::pin(async move { self.data_migrator()?.run().await.map_err(boxed) })
     }
 
     fn data_status(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
-        Box::pin(
-            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.status().await.map_err(boxed) },
-        )
+        Box::pin(async move { self.data_migrator()?.status().await.map_err(boxed) })
     }
 
     fn pool_stats(&self) -> Option<rors_core::PoolStats> {

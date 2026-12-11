@@ -45,6 +45,6 @@ O [ADR 0163](0163-etag.md) pôs o `ETag` automático e o `304` com `If-None-Matc
 - **Migração e compatibilidade:**
   - tipo novo; nenhuma resposta muda sem `Last-Modified`.
 - **Fora deste incremento:**
-  - o `Last-Modified` no `Download` de arquivos, a partir da data do arquivo;
+  - o `Last-Modified` no `Download` de arquivos, a partir da data do arquivo (chegou no [ADR 0342](0342-last-modified-no-download.md));
   - o `If-Unmodified-Since` (continua do [ADR 0166](0166-if-match.md); chegou no [ADR 0331](0331-if-unmodified-since.md));
   - o `ETag` fraco calculado pela action sem montar o corpo.

@@ -71,7 +71,7 @@ impl Authenticated for User {
             Err(e) => Err(e),
         }
     }
-}
+__SIGN_IN_REQUIRED__}
 
 /// Faz login de `user`, guardando a versão da senha conferida.
 fn sign_in_as(session: &Session, user: &User) -> Result<()> {

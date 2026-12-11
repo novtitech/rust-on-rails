@@ -120,9 +120,32 @@ pub struct ActionDef {
     /// Taxa de `#[action(.., rate_limit = "5/min")]` (ADR 0141): vira a regra `action.<nome>`,
     /// por IP, só nesta rota.
     pub rate_limit: Option<&'static str>,
+    /// Depreciação de `#[action(.., deprecated = "AAAA-MM-DD")]` (ADR 0334), com as datas já
+    /// conferidas pela macro; vale sobre a de um prefixo de `[[web.deprecations]]`.
+    pub deprecated: Option<ActionDeprecation>,
     /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
     pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
+}
+
+/// A depreciação declarada no `#[action]`: as datas `AAAA-MM-DD` (UTC) e a página de migração,
+/// como na regra de `[[web.deprecations]]` (ADR 0334).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionDeprecation {
+    /// Desde quando, no cabeçalho `Deprecation`.
+    pub since: &'static str,
+    /// Quando sai, no cabeçalho `Sunset`.
+    pub sunset: Option<&'static str>,
+    /// A página de migração, no `Link` com `rel="deprecation"`.
+    pub link: Option<&'static str>,
+}
+
+impl ActionDeprecation {
+    /// Os cabeçalhos, montados no boot. `None` só se a data não for válida, o que a macro já
+    /// recusa na compilação.
+    pub(crate) fn notice(&self) -> Option<crate::deprecation::Notice> {
+        crate::deprecation::Notice::new(self.since, self.sunset.unwrap_or_default(), self.link.unwrap_or_default())
+    }
 }
 
 impl ActionDef {
@@ -189,7 +212,7 @@ impl From<&ActionDef> for RouteInfo {
             body_limit: def.body_limit,
             timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
             rate_limit: def.rate_limit,
-            deprecated: None,
+            deprecated: def.deprecated.as_ref().and_then(ActionDeprecation::notice).map(|n| n.dates),
         }
     }
 }
@@ -311,6 +334,16 @@ impl RouteTable {
             if let Some(limit) = def.body_limit {
                 route = route.layer(axum::extract::DefaultBodyLimit::max(limit));
             }
+            // Também só neste método, e nas respostas de erro da action (ADR 0334).
+            if let Some(notice) = def.deprecated.as_ref().and_then(ActionDeprecation::notice) {
+                route = route.layer(axum::middleware::map_response(move |mut response: axum::response::Response| {
+                    let notice = notice.clone();
+                    async move {
+                        notice.apply(response.headers_mut());
+                        response
+                    }
+                }));
+            }
             let merged = match grouped.remove(def.path) {
                 Some(existing) => existing.merge(route),
                 None => route,
@@ -351,7 +384,7 @@ pub fn format_routes(infos: &[RouteInfo]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -415,6 +448,16 @@ mod tests {
     }
 
     fn def(name: &'static str, method: HttpMethod, path: &'static str) -> &'static ActionDef {
+        def_with(name, method, path, None)
+    }
+
+    /// Uma action de teste, com a depreciação do `#[action]` (ADR 0334).
+    pub(crate) fn def_with(
+        name: &'static str,
+        method: HttpMethod,
+        path: &'static str,
+        deprecated: Option<ActionDeprecation>,
+    ) -> &'static ActionDef {
         leak(ActionDef {
             name,
             method,
@@ -427,9 +470,32 @@ mod tests {
             body_limit: None,
             timeout: None,
             rate_limit: None,
+            deprecated,
             api: rors_contract::openapi::Shape::EMPTY,
             route: noop,
         })
+    }
+
+    #[test]
+    fn an_action_deprecation_reaches_the_route_info_and_wins_over_the_prefix() {
+        let deprecated = def_with(
+            "velha",
+            HttpMethod::Get,
+            "/api/v1/velha",
+            Some(ActionDeprecation { since: "2026-11-01", sunset: Some("2027-03-31"), link: None }),
+        );
+        let mut infos =
+            vec![RouteInfo::from(deprecated), RouteInfo::from(def("nova", HttpMethod::Get, "/api/v1/nova"))];
+        let rules = [rors_core::config::Deprecation {
+            path: "/api/v1".into(),
+            since: "2026-12-01".into(),
+            sunset: String::new(),
+            link: String::new(),
+        }];
+        crate::deprecation::Deprecations::from_config(&rules).mark(&mut infos);
+        let dates = |i: &RouteInfo| i.deprecated.as_ref().map(|d| (d.since.clone(), d.sunset.clone()));
+        assert_eq!(infos.first().and_then(dates), Some(("2026-11-01".to_owned(), Some("2027-03-31".to_owned()))));
+        assert_eq!(infos.get(1).and_then(dates), Some(("2026-12-01".to_owned(), None)), "a outra fica com o prefixo");
     }
 
     #[test]

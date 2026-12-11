@@ -3542,6 +3542,73 @@ async fn data_migrations_run_in_resumable_batches_exactly_once() {
     .await;
 }
 
+/// Marca a bio de todos os autores num lote só.
+fn mark_all_step(tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__private::StepFuture<'_> {
+    Box::pin(async move {
+        if after.is_some() {
+            return Ok(rors::record::DataStep::Done);
+        }
+        let bio = Some("migrada".to_owned());
+        Author::query().update_all_rows([authors::bio.set(bio)], &mut *tx).await?;
+        Ok(rors::record::DataStep::Next(1))
+    })
+}
+
+/// ADR 0341: no PostgreSQL, um lote que espera um lock além de `with_lock_timeout` desiste com
+/// `RORS-DB-041`, só ele é desfeito, e a próxima execução retoma do mesmo cursor. Sem o prazo,
+/// o lote esperaria a transação da aplicação para sempre.
+#[tokio::test]
+async fn a_data_migration_batch_waiting_for_a_lock_gives_up_after_the_lock_timeout() {
+    use rors::record::DataMigrator;
+    let Some(pg) = postgres("data_lock_timeout").await else {
+        eprintln!("PostgreSQL pulado em `data_lock_timeout`: defina RORS_TEST_POSTGRES_URL para rodar");
+        return;
+    };
+    let db = pg.db.clone();
+    Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap().migrate().await.unwrap();
+    people(&db).await;
+    let def = rors::__private::DataMigrationDef {
+        version: 20261211100000,
+        name: "mark_all",
+        file: file!(),
+        step: mark_all_step,
+    };
+    let migrator = DataMigrator::with_data_migrations(db.clone(), [def])
+        .unwrap()
+        .with_lock_timeout(std::time::Duration::from_millis(300));
+
+    // Uma transação da aplicação segura a linha de um autor que o lote quer alterar.
+    let mut holder = db.as_postgres().unwrap().begin().await.unwrap();
+    rors::record::sqlx::query("SELECT id FROM authors ORDER BY id LIMIT 1 FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let result = migrator.run().await;
+    let elapsed = started.elapsed();
+    // Solta a linha antes de conferir: uma asserção que falhe não deixa o lock preso.
+    holder.rollback().await.unwrap();
+    let err = result.unwrap_err().to_string();
+    assert!(
+        err.starts_with("[RORS-DB-041]")
+            && err.contains("mark_all")
+            && err.contains("cursor inicial")
+            && err.contains("300ms"),
+        "{err}"
+    );
+    assert!(elapsed < std::time::Duration::from_secs(5), "desistiu no prazo: {elapsed:?}");
+    let bios = || async { Author::query().filter(authors::bio.eq("migrada")).count(&db).await.unwrap() };
+    assert_eq!(bios().await, 0, "o lote foi desfeito");
+    let status = migrator.status().await.unwrap();
+    assert_eq!(status.first().map(|m| (m.cursor, m.done)), Some((None, false)));
+
+    // Livre a linha, a mesma migration retoma e termina.
+    let ran = migrator.run().await.unwrap();
+    assert_eq!(ran.first().map(|m| (m.batches, m.done)), Some((2, true)));
+    assert_eq!(bios().await, 4);
+    db.close().await;
+}
+
 #[tokio::test]
 async fn optional_and_typed_columns_accept_their_inner_values() {
     both("typed", |db| async move {

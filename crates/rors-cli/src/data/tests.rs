@@ -1494,6 +1494,13 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
         ") -> Result<Created<ProductResource>> {",
         "    let location = format!(\"/api/v1/products/{}\", product.id);\n    Ok(Created::new(ProductResource::from(product)).at(location))",
         "-> Result<NoContent> {",
+        // `If-Match` no `update`, com o `ETag` do `show` (ADR 0332)
+        "    if_match: IfMatch,\n",
+        ") -> Result<(ETag, Json<ProductResource>)> {",
+        "    if_match.check(&ETag::of_json(&ProductResource::from(product.clone()))?)?;\n    product.update(form, &db).await?;",
+        "    Ok((ETag::of_json(&updated)?, Json(updated)))",
+        // e no `delete` (ADR 0333)
+        "    if_match.check(&ETag::of_json(&ProductResource::from(product.clone()))?)?;\n    product.delete(&db).await?;",
     ] {
         assert!(code.contains(expected), "falta {expected}:\n{code}");
     }
@@ -1518,6 +1525,12 @@ fn api_wraps_an_existing_record_in_a_versioned_resource() {
     assert!(test.contains("async fn products_are_created_read_updated_and_deleted_through_the_v1_api()"), "{test}");
     assert!(test.contains("json!({ \"name\": \"Exemplo\", \"price\": 1, \"born_on\": \"2026-01-15\" })"), "{test}");
     assert!(test.contains("async fn blank_name_is_a_422_with_the_field_error()"), "{test}");
+    assert!(test.contains(".header(\"if-match\", if_match)"), "o teste gerado confere o If-Match:\n{test}");
+    assert!(test.contains("Some(\"RORS-WEB-412\")"), "{test}");
+    assert!(
+        test.contains("rors::axum::http::Request::delete("),
+        "o teste gerado confere o If-Match no delete:\n{test}"
+    );
 }
 
 #[test]
@@ -2002,6 +2015,17 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert_eq!(module.matches("authorize!(manage_note(&user, &note))?;").count(), 3, "{module}");
     assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
     assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");
+    // `If-Match` depois da policy: quem não é dono recebe 403, não 412 (ADR 0332)
+    // no `update` e no `delete` (ADR 0333)
+    assert_eq!(
+        module
+            .matches(
+                "authorize!(manage_note(&user, &note))?;\n    if_match.check(&ETag::of_json(&NoteResource::from(note.clone()))?)?;"
+            )
+            .count(),
+        2,
+        "{module}"
+    );
     assert!(module.contains("Note::create(input.into_form(user.id), &db)"), "{module}");
     let test = read(root, "tests/api_v1_notes.rs");
     assert!(test.contains("async fn only_the_owner_reads_updates_and_deletes_a_note_through_the_v1_api()"), "{test}");
@@ -2250,6 +2274,16 @@ fn auth_errors_come_from_the_ftl_in_both_presets() {
         let test = read(root, "tests/accounts.rs");
         assert!(test.contains("async fn the_errors_follow_the_language_of_the_request()"), "{preset}: {test}");
         assert!(test.contains(r#"[("en", "Wrong e-mail or password."), ("pt-BR", "E-mail ou senha incorretos.")]"#));
+        // ADR 0340: o `Current<User>` sem login responde no idioma da requisição.
+        assert!(
+            actions.contains(
+                "    async fn sign_in_required(ctx: &Ctx, parts: &mut Parts) -> AppError {\n        match Locale::from_request_parts(parts, ctx).await {\n            Ok(locale) => AppError::unauthorized(t!(locale, \"accounts-sign-in-required\")),"
+            ),
+            "{preset}: {actions}"
+        );
+        assert!(pt.contains("accounts-sign-in-required = Faça login para continuar.\n"), "{preset}: {pt}");
+        assert!(en.contains("accounts-sign-in-required = Sign in to continue.\n"), "{preset}: {en}");
+        assert!(test.contains(r#"[("en", "Sign in to continue."), ("pt-BR", "Faça login para continuar.")]"#));
     }
     // Sem idiomas, as mensagens ficam em português no código, sem `Locale` nem o teste.
     let tmp = project(Database::Sqlite);

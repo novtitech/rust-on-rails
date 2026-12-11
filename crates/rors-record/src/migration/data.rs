@@ -71,7 +71,12 @@ pub use rors_core::admin::DataMigrationInfo;
 pub struct DataMigrator {
     db: Db,
     migrations: Vec<DataMigrationDef>,
+    /// O `lock_timeout` de cada lote no PostgreSQL (ADR 0341); zero desliga.
+    lock_timeout: std::time::Duration,
 }
+
+/// A espera por lock padrão de um lote, a mesma de `database.migration_lock_timeout`.
+const DEFAULT_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl DataMigrator {
     /// Com as migrations de dados registradas por `#[data_migration]`.
@@ -103,7 +108,16 @@ impl DataMigrator {
                 });
             }
         }
-        Ok(Self { db, migrations: by_version.into_values().collect() })
+        Ok(Self { db, migrations: by_version.into_values().collect(), lock_timeout: DEFAULT_LOCK_TIMEOUT })
+    }
+
+    /// Quanto um lote espera por um lock no PostgreSQL antes de desistir com `RORS-DB-041`
+    /// (`database.migration_lock_timeout`, padrão 10s); `Duration::ZERO` espera para sempre. No
+    /// SQLite não tem efeito.
+    #[must_use]
+    pub fn with_lock_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
     }
 
     /// Estado de cada migration de dados, na ordem das versões.
@@ -147,9 +161,15 @@ impl DataMigrator {
                     tx.rollback().await?;
                     break (cursor, true);
                 }
+                // Depois do `FOR UPDATE` do progresso: um `db data` concorrente continua esperando
+                // a vez; o prazo vale só para os locks que o lote pede.
+                self.limit_lock_wait(&mut tx).await.map_err(|e| read_failed(def, e))?;
                 let step = (def.step)(&mut tx, cursor).await.map_err(|e| match e {
                     // já diz o que fazer; embrulhado, repetiria a mensagem
                     DbError::UnimplementedDataMigration { .. } => e,
+                    other if !self.lock_timeout.is_zero() && waited_for_lock(&other) => {
+                        DbError::DataMigrationLockTimeout { id: def.id(), cursor, timeout: self.timeout_text() }
+                    }
                     other => DbError::DataMigrationFailed { id: def.id(), cursor, source: Box::new(other) },
                 })?;
                 let next = match step {
@@ -175,6 +195,22 @@ impl DataMigrator {
         Ok(out)
     }
 
+    /// `SET LOCAL lock_timeout` na transação do lote, no PostgreSQL: vale só até o commit ou
+    /// rollback, e não muda a conexão devolvida ao pool.
+    async fn limit_lock_wait(&self, tx: &mut Tx) -> Result<(), sqlx::Error> {
+        let millis = self.lock_timeout.as_millis();
+        if millis == 0 || self.db.dialect() != Dialect::Postgres {
+            return Ok(());
+        }
+        // Um número formatado por nós, não entrada externa: o `SET` não aceita parâmetro.
+        tx.execute_script(&format!("SET LOCAL lock_timeout = '{millis}ms'")).await
+    }
+
+    fn timeout_text(&self) -> String {
+        rors_core::HumanDuration::from_millis(u64::try_from(self.lock_timeout.as_millis()).unwrap_or(u64::MAX))
+            .to_string()
+    }
+
     async fn ensure_table(&self) -> Result<(), DbError> {
         let ddl = match self.db.dialect() {
             Dialect::Postgres => {
@@ -194,6 +230,20 @@ impl DataMigrator {
 
 fn info(def: &DataMigrationDef, cursor: Option<i64>, done: bool, batches: u64) -> DataMigrationInfo {
     DataMigrationInfo::new(def.version, def.name, cursor, done, batches)
+}
+
+/// Se o erro (ou um de seus motivos) é o PostgreSQL desistindo de esperar um lock (`55P03`,
+/// `lock_not_available`): o lote devolve um `DbError` que embrulha o erro do driver.
+fn waited_for_lock(error: &DbError) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(e) = current {
+        let code = e.downcast_ref::<sqlx::Error>().and_then(|e| e.as_database_error()).and_then(|e| e.code());
+        if code.is_some_and(|code| code == "55P03") {
+            return true;
+        }
+        current = e.source();
+    }
+    false
 }
 
 fn read_failed(def: &DataMigrationDef, source: sqlx::Error) -> DbError {

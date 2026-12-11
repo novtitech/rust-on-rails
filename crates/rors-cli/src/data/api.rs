@@ -652,27 +652,38 @@ pub async fn create_{var}_{version}(
     Ok(Created::new({resource}::from({var})).at(location))
 }}
 
-/// Altera um `{record}`.
+/// Altera um `{record}`. Com `If-Match` (o `ETag` do `show` sem `?fields=`), só altera a
+/// versão que o cliente leu; a resposta leva o `ETag` da nova versão (ADR 0332).
 #[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
 pub async fn update_{var}_{version}(
     ctx: Ctx,
     {session}Path(id): Path<{record}Id>,
+    if_match: IfMatch,
     body: Body<{record}Form>,
-) -> Result<Json<{resource}>> {{
+) -> Result<(ETag, Json<{resource}>)> {{
     {guard}
     let form = body.parse()?;
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
+    if_match.check(&ETag::of_json(&{resource}::from({var}.clone()))?)?;
     {var}.update(form, &db).await?;
-    Ok(Json({var}.into()))
+    let updated = {resource}::from({var});
+    Ok((ETag::of_json(&updated)?, Json(updated)))
 }}
 
-/// Apaga um `{record}`.
+/// Apaga um `{record}`. Com `If-Match` (o `ETag` do `show` sem `?fields=`), só apaga a
+/// versão que o cliente leu (ADR 0333).
 #[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
-pub async fn delete_{var}_{version}(ctx: Ctx, {session}Path(id): Path<{record}Id>) -> Result<NoContent> {{
+pub async fn delete_{var}_{version}(
+    ctx: Ctx,
+    {session}Path(id): Path<{record}Id>,
+    if_match: IfMatch,
+) -> Result<NoContent> {{
     {guard}
     let db = ctx.db();
-    {record}::find(id, &db).await?.delete(&db).await?;
+    let {var} = {record}::find(id, &db).await?;
+    if_match.check(&ETag::of_json(&{resource}::from({var}.clone()))?)?;
+    {var}.delete(&db).await?;
     Ok(NoContent)
 }}
 "#
@@ -776,7 +787,30 @@ async fn {table}_are_created_read_updated_and_deleted_through_the_{version}_api(
     assert_eq!(page["next_cursor"], Value::Null, "não há uma segunda linha");
 
     {writer}.patch_json(&format!("{base}/{{id}}"), &valid()).await.assert_status(StatusCode::OK);
-    {writer}.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    // `If-Match` com o `ETag` do `show`: outra versão é 412, e a mesma altera (ADR 0332)
+    let etag = app.get(&format!("{base}/{{id}}")).await.header("etag").expect("ETag no show").to_owned();
+    let patch = |if_match: &str| {{
+        rors::axum::http::Request::patch(format!("{base}/{{id}}"))
+            .header("content-type", "application/json")
+            .header("if-match", if_match)
+            .body(rors::axum::body::Body::from(valid().to_string()))
+            .expect("requisição válida")
+    }};
+    let stale = {writer}.request(patch("\"outra\"")).await.assert_status(StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.problem_code().as_deref(), Some("RORS-WEB-412"));
+    let res = {writer}.request(patch(&etag)).await.assert_status(StatusCode::OK);
+    assert!(res.header("etag").is_some(), "a resposta leva o ETag da nova versão");
+    // `If-Match` também no `delete`: com outra versão é 412 e o registro fica (ADR 0333)
+    let delete = |if_match: &str| {{
+        rors::axum::http::Request::delete(format!("{base}/{{id}}"))
+            .header("if-match", if_match)
+            .body(rors::axum::body::Body::empty())
+            .expect("requisição válida")
+    }};
+    let stale = {writer}.request(delete("\"outra\"")).await.assert_status(StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.problem_code().as_deref(), Some("RORS-WEB-412"));
+    let etag = app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).header("etag").expect("ETag no show").to_owned();
+    {writer}.request(delete(&etag)).await.assert_status(StatusCode::NO_CONTENT);
     app.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
 }}
 "#

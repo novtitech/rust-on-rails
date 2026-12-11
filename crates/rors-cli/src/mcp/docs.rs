@@ -375,6 +375,17 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0329-depreciacao-no-painel",
     "decisoes/0330-last-modified",
     "decisoes/0331-if-unmodified-since",
+    "decisoes/0332-if-match-no-generate-api",
+    "decisoes/0333-if-match-no-delete-do-generate-api",
+    "decisoes/0334-depreciacao-por-action",
+    "decisoes/0335-deprecated-no-api-client",
+    "decisoes/0336-campos-depreciados-nos-contratos",
+    "decisoes/0337-parametros-depreciados-no-openapi",
+    "decisoes/0338-prazo-do-job-da-migracao",
+    "decisoes/0339-lock-timeout-nas-migrations",
+    "decisoes/0340-login-obrigatorio-no-idioma-da-requisicao",
+    "decisoes/0341-lock-timeout-nas-migrations-de-dados",
+    "decisoes/0342-last-modified-no-download",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -126,6 +126,15 @@ pub fn describe(mut schema: Value, text: &str) -> Value {
     schema
 }
 
+/// O esquema com `deprecated: true` (JSON Schema 2020-12, vocabulário de metadados): o campo
+/// ainda existe, mas não deve ser usado (ADR 0336).
+pub fn deprecated(mut schema: Value) -> Value {
+    if let Some(object) = schema.as_object_mut() {
+        object.insert("deprecated".to_owned(), Value::Bool(true));
+    }
+    schema
+}
+
 /// `components.schemas`: o esquema de cada contrato, pelo nome, em ordem alfabética.
 ///
 /// # Errors
