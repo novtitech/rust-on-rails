@@ -364,4 +364,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0359](0359-coluna-json-no-record.md) | Coluna JSON como campo de Record | Proposta |
 | [0360](0360-eventos-sse-tipados.md) | Eventos SSE tipados | Proposta |
 | [0361](0361-webhooks-recebidos-assinados.md) | Webhooks recebidos com assinatura HMAC conferida | Proposta |
+| [0362](0362-entregas-de-webhook-repetidas.md) | Entregas de webhook repetidas pelo id do evento | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

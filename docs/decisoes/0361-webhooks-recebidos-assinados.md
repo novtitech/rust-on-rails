@@ -77,6 +77,6 @@ O docs/08 §8.5 prevê webhooks de entrada com a assinatura, o horário (contra 
 
 ## Fora deste incremento
 
-- A idempotência pelo id do evento e o processamento num job, com o `200` imediato.
+- A idempotência pelo id do evento (chegou no [ADR 0362](0362-entregas-de-webhook-repetidas.md)) e o processamento num job, com o `200` imediato.
 - Os presets por provedor e o atributo `#[webhook]`.
 - Os webhooks de saída (endpoints, envio, retries e painel), que dependem de um cliente HTTP ainda não aprovado.
