@@ -426,6 +426,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0380-generate-rbac",
     "decisoes/0381-revogacao-de-papel-sem-cache",
     "decisoes/0382-permissoes-de-um-papel",
+    "decisoes/0383-acoes-sensiveis",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

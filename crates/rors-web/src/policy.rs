@@ -91,7 +91,40 @@ pub fn authorize(decision: impl Into<Decision>, policy: &'static str) -> Result<
         reason = decision.reason.unwrap_or(""),
         "acesso negado pela policy"
     );
-    Err(AppError::new(axum::http::StatusCode::FORBIDDEN, "RORS-SEC-021", "Você não tem permissão para esta ação."))
+    Err(forbidden())
+}
+
+/// O `authorize!` de uma action `#[action(.., sensitive)]` (ADR 0383): registra também a
+/// decisão que permite, com o nome da rota no campo `action`, para a trilha de auditoria de
+/// quem fez o quê nas ações sensíveis. A negação é a de [`authorize`], com o campo `action`.
+///
+/// # Errors
+///
+/// `RORS-SEC-021` (`403`) quando a decisão nega.
+pub fn authorize_sensitive(
+    decision: impl Into<Decision>,
+    policy: &'static str,
+    action: &'static str,
+) -> Result<(), AppError> {
+    let decision = decision.into();
+    let reason = decision.reason.unwrap_or("");
+    if decision.allowed {
+        tracing::info!(
+            target: "rors.policy",
+            policy,
+            action,
+            decision = "allow",
+            reason,
+            "acesso permitido a uma ação sensível"
+        );
+        return Ok(());
+    }
+    tracing::info!(target: "rors.policy", policy, action, decision = "deny", reason, "acesso negado pela policy");
+    Err(forbidden())
+}
+
+fn forbidden() -> AppError {
+    AppError::new(axum::http::StatusCode::FORBIDDEN, "RORS-SEC-021", "Você não tem permissão para esta ação.")
 }
 
 /// Uma permissão do RBAC (ADR 0379): um enum sem dados com `#[derive(Permission)]`, cada
@@ -290,6 +323,62 @@ mod tests {
         assert_eq!(err.code(), "RORS-SEC-021");
         assert!(!err.detail().contains("owner_only"), "o motivo não vai para a resposta");
         assert!(authorize(false, "p").is_err());
+    }
+
+    /// Os campos dos eventos que `emit` registra, como `nome=valor`.
+    fn event_fields(emit: impl FnOnce()) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        #[derive(Clone, Default)]
+        struct Fields(Arc<Mutex<Vec<String>>>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.lock().unwrap().push(format!("{}={value:?}", field.name()));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.lock().unwrap().push(format!("{}={value}", field.name()));
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Fields {
+            fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+                event.record(&mut self.clone());
+            }
+        }
+        let fields = Fields::default();
+        let subscriber = tracing_subscriber::registry().with(fields.clone());
+        tracing::subscriber::with_default(subscriber, emit);
+        fields.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_sensitive_action_logs_the_allow_too_and_a_plain_one_only_the_deny() {
+        let plain = event_fields(|| assert!(authorize(Decision::allow().with_reason("dono"), "p::ok").is_ok()));
+        assert!(plain.is_empty(), "{plain:?}");
+
+        let allowed = event_fields(|| {
+            assert!(authorize_sensitive(Decision::allow().with_reason("dono"), "p::ok", "orders.refund").is_ok());
+        });
+        assert_eq!(
+            allowed,
+            [
+                "message=acesso permitido a uma ação sensível",
+                "policy=p::ok",
+                "action=orders.refund",
+                "decision=allow",
+                "reason=dono"
+            ]
+        );
+
+        let mut err = None;
+        let denied = event_fields(|| err = authorize_sensitive(false, "p::no", "orders.refund").err());
+        assert_eq!(
+            denied,
+            ["message=acesso negado pela policy", "policy=p::no", "action=orders.refund", "decision=deny", "reason="]
+        );
+        let err = err.expect("negado");
+        assert_eq!((err.status(), err.code()), (axum::http::StatusCode::FORBIDDEN, "RORS-SEC-021"));
     }
 
     #[test]

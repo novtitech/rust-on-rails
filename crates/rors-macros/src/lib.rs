@@ -42,6 +42,8 @@ struct ActionArgs {
     deprecated: Option<LitStr>,
     sunset: Option<LitStr>,
     deprecation_link: Option<LitStr>,
+    /// `sensitive`: o `authorize!` registra também a decisão que permite (ADR 0383).
+    sensitive: Option<Ident>,
 }
 
 /// Uma data `AAAA-MM-DD` que existe no calendário (anos 1970 a 9999), como as de
@@ -184,6 +186,7 @@ impl Parse for ActionArgs {
         let mut deprecated: Option<LitStr> = None;
         let mut sunset: Option<LitStr> = None;
         let mut deprecation_link: Option<LitStr> = None;
+        let mut sensitive: Option<Ident> = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
@@ -196,6 +199,18 @@ impl Parse for ActionArgs {
                     "`public` não existe; para uma action que não decide acesso a dados de terceiros, \
                      use `skip_authz = \"motivo\"` (ex.: `skip_authz = \"login\"`)",
                 ));
+            }
+            if key == "sensitive" {
+                if input.peek(Token![=]) {
+                    return Err(syn::Error::new(
+                        key.span(),
+                        "`sensitive` não recebe valor: `#[action(POST \"/..\", sensitive)]`",
+                    ));
+                }
+                if sensitive.replace(key.clone()).is_some() {
+                    return Err(syn::Error::new(key.span(), "`sensitive` repetido"));
+                }
+                continue;
             }
             input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
@@ -267,7 +282,7 @@ impl Parse for ActionArgs {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", body_limit = \"10MB\", timeout = \"60s\", rate_limit = \"5/min\", deprecated = \"AAAA-MM-DD\", sunset = \"AAAA-MM-DD\" e deprecation_link = \"https://…\""
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", sensitive, body_limit = \"10MB\", timeout = \"60s\", rate_limit = \"5/min\", deprecated = \"AAAA-MM-DD\", sunset = \"AAAA-MM-DD\" e deprecation_link = \"https://…\""
                         ),
                     ));
                 }
@@ -297,6 +312,7 @@ impl Parse for ActionArgs {
             deprecated,
             sunset,
             deprecation_link,
+            sensitive,
         })
     }
 }
@@ -328,7 +344,7 @@ pub fn action(args: TokenStream, item: TokenStream) -> TokenStream {
     expand_action(args, func).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
-fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
+fn expand_action(args: ActionArgs, mut func: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
     let sig = &func.sig;
     if sig.asyncness.is_none() {
         return Err(syn::Error::new_spanned(sig.fn_token, "uma action deve ser `async fn`"));
@@ -360,6 +376,13 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
              internas): o `rors check authz` só considera autorizada a decisão que é aplicada com `?`",
         ));
     }
+    if let (Some(sensitive), Some(_)) = (&args.sensitive, &args.skip_authz) {
+        return Err(syn::Error::new(
+            sensitive.span(),
+            "`sensitive` audita a decisão do `authorize!`, e `skip_authz` declara que a action não decide \
+             acesso: escolha um",
+        ));
+    }
     let (authz, skip_reason) = match (&args.skip_authz, statements) {
         (Some(reason), 0) => (quote!(Skipped), quote!(::core::option::Option::Some(#reason))),
         (Some(reason), _) => {
@@ -368,10 +391,21 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
                 "a action tem `skip_authz` e também chama `authorize!`: escolha um (tire `skip_authz` se ela decide acesso)",
             ));
         }
+        (None, 0) if args.sensitive.is_some() => {
+            return Err(syn::Error::new(
+                fn_name.span(),
+                "uma action `sensitive` decide o acesso com `authorize!(..)?;`, cuja decisão vai para a \
+                 auditoria; esta não tem nenhum",
+            ));
+        }
         (None, 0) if load_param(sig).is_some() => (quote!(Scoped), quote!(::core::option::Option::None)),
         (None, 0) => (quote!(Unchecked), quote!(::core::option::Option::None)),
         (None, _) => (quote!(Authorized), quote!(::core::option::Option::None)),
     };
+
+    if args.sensitive.is_some() {
+        rewrite_sensitive_block(&mut func.block, &route_name);
+    }
 
     let api = api::shape(&func);
     let webhook = match api::webhook_source(&func) {
@@ -528,6 +562,41 @@ fn count_in_expr(expr: &syn::Expr) -> usize {
         }
         syn::Expr::Match(m) => m.arms.iter().map(|arm| count_in_expr(&arm.body)).sum(),
         _ => 0,
+    }
+}
+
+/// Numa action `sensitive`, troca cada instrução `authorize!(decisão)?;` contada por
+/// [`count_authorize_statements`] por `::rors::__authorize_sensitive!("rota", decisão)?;`, que
+/// registra também a decisão que permite. Os tokens da decisão passam como vieram, para o nome
+/// da policy no log ser o mesmo do `authorize!`; argumentos fora do formato dão o erro de
+/// compilação do próprio `authorize!`.
+fn rewrite_sensitive_block(block: &mut syn::Block, route: &LitStr) {
+    for stmt in &mut block.stmts {
+        match stmt {
+            syn::Stmt::Expr(syn::Expr::Try(t), Some(_)) if is_authorize_call(&t.expr) => {
+                if let syn::Expr::Macro(m) = &mut *t.expr {
+                    let decision = std::mem::take(&mut m.mac.tokens);
+                    m.mac.path = syn::parse_quote!(::rors::__authorize_sensitive);
+                    m.mac.tokens = quote!(#route, #decision);
+                }
+            }
+            syn::Stmt::Expr(expr, _) => rewrite_sensitive_expr(expr, route),
+            _ => {}
+        }
+    }
+}
+
+fn rewrite_sensitive_expr(expr: &mut syn::Expr, route: &LitStr) {
+    match expr {
+        syn::Expr::Block(b) => rewrite_sensitive_block(&mut b.block, route),
+        syn::Expr::If(i) => {
+            rewrite_sensitive_block(&mut i.then_branch, route);
+            if let Some((_, e)) = &mut i.else_branch {
+                rewrite_sensitive_expr(e, route);
+            }
+        }
+        syn::Expr::Match(m) => m.arms.iter_mut().for_each(|arm| rewrite_sensitive_expr(&mut arm.body, route)),
+        _ => {}
     }
 }
 
@@ -1152,6 +1221,50 @@ mod action_tests {
             "Authorized"
         );
         assert_eq!(authz(quote!(GET), quote!(id: Path<Id<Post>>), quote!({ Ok(1) })), "Unchecked");
+    }
+
+    #[test]
+    fn a_sensitive_action_audits_every_authorize_statement() {
+        let out = expand(
+            quote!(POST "/orders/{id}/refund", name = "orders.refund", sensitive),
+            quote!({
+                authorize!(perms.require(Perm::OrdersRefund))?;
+                if big {
+                    rors::authorize!(p::large(&order),)?;
+                } else {
+                    match x {
+                        _ => {
+                            authorize!(p::other(&order))?;
+                        }
+                    }
+                }
+                Ok(1)
+            }),
+        )
+        .expect("expande");
+        assert_eq!(out.matches(":: rors :: __authorize_sensitive !").count(), 3, "{out}");
+        assert!(!out.contains(" authorize !"), "nenhum `authorize!` fica sem auditoria: {out}");
+        assert!(out.contains(r#"__authorize_sensitive ! ("orders.refund" , perms . require"#), "{out}");
+        assert!(out.contains("Authz :: Authorized"), "{out}");
+
+        let plain = expand(
+            quote!(POST "/x"),
+            quote!({
+                authorize!(ok)?;
+                Ok(1)
+            }),
+        )
+        .expect("expande");
+        assert!(plain.contains("authorize ! (ok)") && !plain.contains("authorize_sensitive"), "{plain}");
+
+        let none = expand(quote!(POST "/x", sensitive), quote!({ Ok(1) })).expect_err("sem decisão");
+        assert!(none.contains("`sensitive` decide o acesso com `authorize!(..)?;`"), "{none}");
+        let skip = expand(quote!(POST "/x", sensitive, skip_authz = "login"), quote!({ Ok(1) }));
+        assert!(skip.is_err(), "`skip_authz` não decide nada para auditar");
+        let twice = expand(quote!(POST "/x", sensitive, sensitive), quote!({ Ok(1) })).expect_err("repetido");
+        assert!(twice.contains("`sensitive` repetido"), "{twice}");
+        let valued = expand(quote!(POST "/x", sensitive = "sim"), quote!({ Ok(1) })).expect_err("com valor");
+        assert!(valued.contains("não recebe valor"), "{valued}");
     }
 
     #[test]

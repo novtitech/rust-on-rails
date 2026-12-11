@@ -199,6 +199,21 @@ macro_rules! authorize {
     };
 }
 
+/// O `authorize!` de uma action `#[action(.., sensitive)]`, posto pela macro no lugar dele
+/// (ADR 0383): registra também a decisão que permite. Detalhe de implementação.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __authorize_sensitive {
+    ($action:literal, $decision:expr $(,)?) => {
+        $crate::__private::authorize_sensitive($decision, ::core::stringify!($decision), $action)
+    };
+    ($action:literal, $($other:tt)*) => {
+        ::core::compile_error!(
+            "`authorize!` recebe uma expressão que devolve `Decision` ou `bool`: authorize!(policy::acao(&usuario, &recurso))?;"
+        )
+    };
+}
+
 /// Raiz do crate que chama a macro (onde fica o `rors.toml` em desenvolvimento).
 #[macro_export]
 macro_rules! project_root {
@@ -550,7 +565,7 @@ pub mod __private {
     pub use rors_web::action::{
         ACTIONS, ActionDef, ActionDeprecation, ActionFuture, ActionRoute, HttpMethod, erased_route,
     };
-    pub use rors_web::policy::{Authz, authorize};
+    pub use rors_web::policy::{Authz, authorize, authorize_sensitive};
     /// Itens usados por `#[mail_preview]`.
     pub mod mailer {
         pub use linkme;
