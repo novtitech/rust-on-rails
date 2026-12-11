@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate rbac` (e `kind: "rbac"` no MCP), depois do `auth`: o enum `Perm`, as tabelas `roles`, `role_permissions` e `user_roles`, `create_role`, `assign_role`, `permissions_of(conta, &db)` (numa consulta só) e `GET /permissions` com as chaves da conta logada, mais o teste (ADR 0380).
 - `#[derive(Permission)]` e `rors::policy::{Permission, Permissions}` (no prelude): o enum das permissões do RBAC com a chave estável em `#[perm("recurso.acao")]`, conferida na compilação (obrigatória, formato e sem repetir), e o conjunto `Permissions::from_keys(..)`, que ignora com aviso as chaves desconhecidas; `authorize!(perms.require(Perm::OrdersRefund))?;` nega com a chave como motivo no log (ADR 0379).
 - A referência a um Record com dono no código do `scaffold --owner` e da `api` com dono é lida pelo escopo do alvo: apontar para o registro de outro usuário responde `404`, e não mais `403`; os geradores acrescentam a `<Alvo>Policy` que faltar (ADR 0378).
 - O `rors g scaffold --owner` gera a `<Record>Policy` com o `scope` do dono, e as páginas e a API com dono leem por ela: o registro de outro usuário responde `404`, como um id que não existe, e não mais `403`; a `api` sobre um `scaffold --owner` anterior acrescenta a `<Record>Policy` que faltar (ADR 0377).

@@ -284,6 +284,16 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 >
 > O link só vale enquanto o e-mail e a senha da conta forem os do pedido. O gerador avisa que a conta passa a ser tão segura quanto a caixa de e-mail. Também pela ferramenta MCP `generate` (`kind: "magic_link"`).
 
+### `rors generate rbac`
+
+> **Estado ([ADR 0380](decisoes/0380-generate-rbac.md)):** `rors g rbac [--dry-run] [--json]`, num projeto com `rors g auth`, gera na fatia `accounts` os papéis e as permissões:
+> - a migration `create_rbac`, com `roles` (nome único), `role_permissions` (a chave da permissão de cada papel, única por papel) e `user_roles` (os papéis de cada conta, sem repetir), com `ON DELETE CASCADE` a partir da conta e do papel;
+> - `accounts/rbac.rs` com o enum `Perm` (`#[derive(Permission)]`, [ADR 0379](decisoes/0379-permissoes-do-rbac.md)), começando por `#[perm("roles.manage")] RolesManage`, os Records `Role`, `RolePermission` e `UserRole`, `create_role(nome, &[Perm], &mut tx)`, `assign_role(conta, papel, exec)` e `permissions_of(conta, &db)`, que lê o conjunto `Permissions<Perm>` numa consulta só;
+> - `GET /permissions`, com login, que lista as chaves das permissões da conta logada, para a interface esconder o que ela não pode fazer;
+> - `tests/rbac.rs`.
+>
+> Na action: `authorize!(permissions_of(user.id, &ctx.db()).await?.require(Perm::OrdersRefund))?;`. Não há tela para os papéis: o gerador avisa para criá-los num seed ou numa action protegida por `Perm::RolesManage`. Também pela ferramenta MCP `generate` (`kind: "rbac"`).
+
 ### `rors generate mailer accounts boas_vindas`
 
 > **Estado (M5.12, [ADR 0049](decisoes/0049-generate-mailer.md)):** `rors g mailer <fatia> <email>… [--dry-run] [--json]` gera, numa fatia que já existe, para cada e-mail (snake_case, até 20 por chamada):

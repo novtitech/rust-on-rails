@@ -47,7 +47,7 @@ O docs/09 §9.8 planeja o RBAC como uma das fontes de atributos das policies. O 
   - uma chave gravada com um erro de digitação só aparece como aviso no log.
 - **Migração e compatibilidade:** aditiva (trait, derive e tipo novos em `rors::policy` e no `prelude`).
 - **Fora deste incremento:**
-  - o `rors g rbac` (as tabelas `roles`, `permissions`, `role_permissions` e `user_roles`, com escopo de tenant);
+  - o `rors g rbac` (as tabelas `roles`, `permissions`, `role_permissions` e `user_roles`, com escopo de tenant) (chegou no ADR 0380, sem a tabela `permissions` e sem o tenant);
   - o carregamento das permissões por sessão, com o cache invalidado por `RolesChanged`;
   - os testes gerados com a matriz papel × ação.
 
