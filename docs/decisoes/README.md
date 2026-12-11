@@ -384,4 +384,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0379](0379-permissoes-do-rbac.md) | `#[derive(Permission)]` e `Permissions<P>`: as permissões do RBAC como tipo | Proposta |
 | [0380](0380-generate-rbac.md) | `rors generate rbac`: papéis e permissões no banco | Proposta |
 | [0381](0381-revogacao-de-papel-sem-cache.md) | `revoke_role` e permissões lidas sem cache: revogar vale na próxima requisição | Proposta |
+| [0382](0382-permissoes-de-um-papel.md) | `set_role_permissions`: trocar as permissões de um papel sem recriá-lo | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

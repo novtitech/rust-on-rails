@@ -34,7 +34,7 @@ O docs/09 planejava carregar as permissões uma vez por sessão, com o cache inv
 - **Migração e compatibilidade:** aditiva, só no template. Projetos que já rodaram o `rors g rbac` não recebem a função, porque o gerador não sobrescreve arquivos. A função pode ser copiada de um projeto novo.
 - **Fora deste incremento:**
   - o escopo de tenant em `user_roles`;
-  - tirar e acrescentar permissões de um papel existente;
+  - tirar e acrescentar permissões de um papel existente (chegou no ADR 0382);
   - as telas de administração, no `rors-admin`;
   - os testes gerados com a matriz papel × ação.
 
