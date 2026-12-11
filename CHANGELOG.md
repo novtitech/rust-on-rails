@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Tokens de API restritos a actions (`rors g api-tokens`): `"actions": ["api.v1.products.index"]` em `POST /api_tokens` (até 50 nomes de rota) e `ApiAccess::action("..")`, que o `rors g api` passa a gerar em toda action com token; um token restrito é `403` numa action fora da lista ou que não declara o nome (ADR 0386). Projetos que já rodaram o `api-tokens` precisam do `api_scopes.rs` novo e da coluna `actions` antes de gerar novas APIs.
 - Os eventos de autorização (alvo `rors.policy`: a negação do `authorize!` e o permitido e o negado das actions `sensitive`) ganham o campo `actor`, o `subject` da sessão (vazio sem login), o mesmo ator da auditoria de Records (ADR 0385).
 - O `check authz` lista as actions `sensitive` (bloco "Sensíveis" e campo `sensitive` do JSON, sem mudar o código de saída), e o `rors routes --json` traz `"sensitive": true` nelas (ADR 0384).
 - `#[action(.., sensitive)]`: cada `authorize!(..)?;` da action registra também a decisão que permite (alvo `rors.policy`, "acesso permitido a uma ação sensível", com `policy`, `action`, `decision` e `reason`), e a negação ganha o campo `action`. A action sensível sem `authorize!` ou com `skip_authz` é erro de compilação (ADR 0383).

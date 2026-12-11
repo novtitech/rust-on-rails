@@ -21,7 +21,7 @@ O [ADR 0073](0073-tokens-de-api.md) criou os tokens de API pessoais do `rors g a
 4. **Só o código gerado muda.** Os tokens são código do projeto, gerado uma vez:
    - projetos que já rodaram o `rors g api-tokens` continuam com o código antigo, sem escopo;
    - para adotá-lo, aplique a coluna e a mudança à mão, seguindo o template.
-5. **Fora deste incremento:** escopos por recurso ou por action (`products:write`) e a troca do escopo de um token existente. Para trocar o escopo, apague o token e crie outro.
+5. **Fora deste incremento:** escopos por recurso ou por action (`products:write`; chegaram nos ADRs 0208 e 0386) e a troca do escopo de um token existente. Para trocar o escopo, apague o token e crie outro.
 
 ## Alternativas consideradas
 
