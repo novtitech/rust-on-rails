@@ -369,14 +369,15 @@ fn step(report: &mut Report, progress: bool, name: &'static str, cmd: Command, f
     bail!("{failure}")
 }
 
-/// Etapa `budget`: o JavaScript de cada página contra `[frontend.budget] page_js` (ADR 0354).
+/// Etapa `budget`: o JavaScript e o CSS de cada página contra `[frontend.budget]` (ADRs 0354
+/// e 0355).
 /// Sem orçamento, não aparece no relatório.
 fn budget_step(root: &Path, report: &mut Report, progress: bool) -> Result<()> {
     let start = Instant::now();
     let outcome = crate::frontend_budget::configured(root).and_then(|configured| match configured {
         None => Ok(None),
-        Some((frontend, limit)) => crate::frontend_budget::check(root, &frontend, limit)
-            .map(|over| (!over.is_empty()).then(|| crate::frontend_budget::message(&over, limit)))
+        Some((frontend, limits)) => crate::frontend_budget::check(root, &frontend, limits)
+            .map(|over| (!over.is_empty()).then(|| crate::frontend_budget::message(&over, limits)))
             .map(Some),
     });
     let failure = match outcome {
