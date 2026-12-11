@@ -35,7 +35,7 @@ O [ADR 0343](0343-segundo-join.md) criou o `Joined2`, com `all`, `first` e `coun
 - **Migração e compatibilidade:**
   - aditiva.
 - **Fora deste incremento:**
-  - `select`, agregações, `group_by` e `having` no `Joined2`;
+  - `select`, agregações, `group_by` e `having` no `Joined2` (o `select` de colunas chegou no [ADR 0345](0345-select-no-segundo-join.md));
   - o segundo join a partir da tabela ligada e um terceiro join.
 
 ## Verificação

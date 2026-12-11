@@ -39,7 +39,7 @@ O join tipado ([ADR 0155](0155-join-tipado.md)) junta a tabela da consulta a uma
 - **Migração e compatibilidade:**
   - aditiva: `Joined2`, `OnSecond`, `Join2Filter` e `Join2Order` são novos, e o join simples não muda.
 - **Fora deste incremento:**
-  - `select`, agregações, `group_by`, `having` e `paginate` no `Joined2` (o `paginate` chegou no [ADR 0344](0344-paginate-no-segundo-join.md));
+  - `select`, agregações, `group_by`, `having` e `paginate` no `Joined2` (o `paginate` chegou no [ADR 0344](0344-paginate-no-segundo-join.md), e o `select` de colunas no [ADR 0345](0345-select-no-segundo-join.md));
   - o segundo join a partir da tabela ligada;
   - um terceiro join.
 

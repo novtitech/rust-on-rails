@@ -347,4 +347,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0342](0342-last-modified-no-download.md) | `Last-Modified` no `Download` de arquivos e `Download::revalidate` | Proposta |
 | [0343](0343-segundo-join.md) | Segundo join na mesma consulta (`Joined2`) | Proposta |
 | [0344](0344-paginate-no-segundo-join.md) | `paginate` no segundo join | Proposta |
+| [0345](0345-select-no-segundo-join.md) | `select` no segundo join | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
