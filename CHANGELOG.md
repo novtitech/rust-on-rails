@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors db lint` confere o tipo da coluna nova de um `dual_write`: família diferente do campo é erro (`dual_write_column_type`), um `i64` numa coluna `integer` é aviso (ADR 0368).
 - `rors generate magic-link` (e `kind: "magic_link"` no MCP): login por link enviado ao e-mail na fatia `accounts`, com o token de uso único de 15 minutos no fragmento, só o hash no banco, a mesma resposta exista ou não a conta, limites por IP, testes e, com as páginas do `auth`, a página `accounts/MagicLink` (ADR 0367).
 - `hook.first_delivery_in(&mut tx, &id)` (`rors::webhook::WebhookTxExt`, no prelude): o id da entrega de webhook gravado na transação do efeito, que só fica lembrado com o commit (ADR 0366).
 - Tipo `json` nos geradores (`rors g model/resource/migration … specs:json`): campo `rors::record::Json<serde_json::Value>`; o `rors g api` aceita o campo de um Record existente, e o `Json<T>` do Record ganha o contrato TypeScript e o JSON Schema do valor de dentro (ADR 0365).
