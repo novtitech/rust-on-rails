@@ -423,6 +423,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0377-scaffold-com-dono-le-pelo-escopo",
     "decisoes/0378-referencia-com-dono-pelo-escopo",
     "decisoes/0379-permissoes-do-rbac",
+    "decisoes/0380-generate-rbac",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

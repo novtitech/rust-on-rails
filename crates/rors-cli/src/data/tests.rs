@@ -1083,6 +1083,41 @@ fn magic_link_needs_the_accounts_slice_and_adds_the_module_the_migration_the_lim
 }
 
 #[test]
+fn rbac_needs_the_accounts_slice_and_adds_the_module_the_tables_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(rbac(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = rbac(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(module.contains("mod rbac;"), "{module}");
+    assert!(
+        module.contains("pub use rbac::{Perm, Role, RoleId, assign_role, create_role, permissions_of};"),
+        "{module}"
+    );
+    let code = read(root, "src/features/accounts/rbac.rs");
+    assert!(code.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, Permission)]\npub enum Perm {"), "{code}");
+    assert!(code.contains("#[perm(\"roles.manage\")]"), "{code}");
+    assert!(code.contains("role_permissions::role_id.in_query(roles, user_roles::role_id)"), "uma consulta só");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_rbac.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_rbac");
+    assert!(migration.contains("m.add_unique_index(\"user_roles\", &[\"user_id\", \"role_id\"]);"), "{migration}");
+    assert!(migration.contains("m.add_unique_index(\"role_permissions\", &[\"role_id\", \"permission\"]);"));
+    assert!(migration.contains("t.references(\"user_id\", \"users\").on_delete(OnDelete::Cascade);"));
+    let test = read(root, "tests/rbac.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("Perm::RolesManage")), "{warnings:?}");
+
+    assert!(err(rbac(root, "loja", NOW + 2)).contains("já tem `mod rbac;`"));
+}
+
+#[test]
 fn magic_link_adds_the_global_rule_only_when_there_are_no_rules_and_a_page_in_a_fullstack_project() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
