@@ -1,5 +1,6 @@
 //! O apoio ao SSE (ADR 0293): o extrator `LastEventId` lê o cabeçalho com que o navegador
 //! retoma o fluxo, e a resposta `text/event-stream` sai com `X-Accel-Buffering: no`.
+//! Os eventos tipados (ADR 0360): uma action devolve `EventStream` com `SseEvent<T>`.
 
 #![expect(clippy::expect_used, reason = "auxiliares de teste: falhar cedo é a asserção")]
 
@@ -7,6 +8,33 @@ use rors::LastEventId;
 use rors::axum::body::Body;
 use rors::axum::http::{Request, StatusCode, header};
 use rors::testing::{TestApp, TestResponse};
+
+#[derive(serde::Serialize, Debug)]
+pub struct Step {
+    pub n: u32,
+}
+
+/// Envia os passos depois do último que o cliente recebeu, com uma pausa entre eles maior que
+/// o `web.timeout` do teste: o prazo vale até a resposta começar, não para o fluxo.
+#[rors::action(GET "/passos", name = "test.steps")]
+pub async fn steps(last: LastEventId) -> rors::Result<rors::EventStream<rors::EventReceiver<Step>>> {
+    let from = match last.as_str() {
+        Some(id) => id.parse::<u32>().map_err(|_| rors::AppError::bad_request("`Last-Event-ID` inválido"))? + 1,
+        None => 1,
+    };
+    let (sender, stream) = rors::EventStream::channel(2);
+    tokio::spawn(async move {
+        for n in from..=3 {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            let event = rors::SseEvent::new(Step { n }).with_id(n.to_string()).with_event("passo");
+            // `Err`: o cliente desconectou; não há a quem enviar.
+            if sender.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(stream)
+}
 
 fn app() -> TestApp {
     TestApp::new(hello::app().routes(|r| {
@@ -42,6 +70,24 @@ async fn an_event_stream_is_marked_unbuffered_and_resumes_from_the_last_event_id
 
     // Outra resposta não ganha o cabeçalho.
     assert_eq!(get(&app, "/json", None).await.header("x-accel-buffering"), None);
+}
+
+#[tokio::test]
+async fn an_action_streams_typed_events_past_the_request_timeout_and_resumes_after_the_last_id() {
+    let app = TestApp::new(hello::app().set("web.timeout", "100ms"));
+    let first = get(&app, "/passos", None).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(first.header("content-type"), Some("text/event-stream"));
+    assert_eq!(first.header("cache-control"), Some("no-cache"));
+    assert_eq!(first.header("x-accel-buffering"), Some("no"));
+    let event = |n: u32| format!("id: {n}\nevent: passo\ndata: {{\"n\":{n}}}\n\n");
+    assert_eq!(first.text(), [event(1), event(2), event(3)].concat(), "três passos, 240 ms depois do prazo");
+
+    let resumed = get(&app, "/passos", Some("2")).await;
+    assert_eq!(resumed.text(), event(3), "retoma depois do último recebido");
+
+    let bad = get(&app, "/passos", Some("x")).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

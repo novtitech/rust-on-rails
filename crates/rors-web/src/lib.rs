@@ -77,5 +77,8 @@ pub use security::CspNonce;
 pub use seeds::SeedError;
 pub use session::{CsrfField, MemoryStore, Session, SessionData, SessionStore, SessionStoreError, StoreFuture};
 pub use sorting::Sorting;
-pub use sse::{LastEventId, MAX_LAST_EVENT_ID_BYTES};
+pub use sse::{
+    DEFAULT_KEEP_ALIVE, Disconnected, EventReceiver, EventSender, EventStream, LastEventId, MAX_CHANNEL_CAPACITY,
+    MAX_LAST_EVENT_ID_BYTES, SseEvent, Stream,
+};
 pub use trace_context::TraceContext;

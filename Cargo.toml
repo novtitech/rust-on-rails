@@ -81,6 +81,8 @@ serde_json = "1"
 sha2 = "0.11"
 # Tamanho em gzip dos assets no orçamento do `rors build` (ADR 0358): só o backend em Rust puro.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# A trait `Stream` do `EventStream` (SSE tipado, ADR 0360); já vinha pelo axum.
+futures-core = { version = "0.3", default-features = false }
 # Parser de SQL do `sql!` (ADR 0008): só na compilação (rors-macros), não entra no binário.
 # Sem `recursive-protection` (traz `stacker`, com código C e `unsafe`): o parser já limita a recursão.
 sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
