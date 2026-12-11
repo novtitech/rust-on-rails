@@ -37,6 +37,10 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `paginate` no segundo join: `Post::query().join(posts::author).join(posts::tags).paginate(page, per_page, &db)` devolve os trios da página e o total, com as regras do `paginate` do join simples ([ADR 0344](docs/decisoes/0344-paginate-no-segundo-join.md)).
 - Segundo join na mesma consulta: `Post::query().join(posts::author).join(posts::tags)` devolve trios `(Post, Author, Tag)` (`Joined2`), com `filter` e `order` nas três tabelas (`OnSecond` marca o lado do segundo join), `limit`, `offset`, `all`, `first` e `count` ([ADR 0343](docs/decisoes/0343-segundo-join.md)).
 
+### Alterado
+
+- O limitador de taxa monta a chave da regra na pilha, sem alocar em toda requisição; o teto de alocações do teste de fumaça do `rors-bench` cai de 35 para 34, agora com o limitador ligado ([ADR 0371](docs/decisoes/0371-chave-do-limitador-na-pilha.md)).
+
 ## [0.6.0] - 2026-12-11
 
 ### Adicionado
