@@ -1161,7 +1161,7 @@ pub enum OnSecond {}
 
 /// Consulta com dois joins a partir da tabela da consulta, criada por [`Joined::join`] (ADR
 /// 0343): `Post::query().join(posts::author).join(posts::category)`. Termina em `all` (trios
-/// `(R, T, U)`), `first` ou `count`.
+/// `(R, T, U)`), `first`, `count` ou `paginate` (ADR 0344).
 pub struct Joined2<R, T, U> {
     first: Joined<R, T>,
     second: QueryOf<U>,
@@ -1304,9 +1304,34 @@ impl<R: Record, T: Record, U: Record> Joined2<R, T, U> {
     ///
     /// `RORS-DB-015` se houver parâmetros demais; `RORS-DB-003` em falha do banco.
     pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<(R, T, U)>, DbError> {
-        let conn = exec.conn();
-        let shape = Shape::Rows(&[], self.first.limit, self.first.offset);
-        let out = self.sql(conn.dialect(), &trio_list::<R, T, U>(), shape);
+        self.trios(exec.conn(), self.first.limit, self.first.offset).await
+    }
+
+    /// Uma página (a partir de 1) dos trios e o total de trios que passam nos filtros (ADR
+    /// 0344), no mesmo formato do [`Joined::paginate`]. O tamanho fica entre 1 e
+    /// [`MAX_PAGE_SIZE`]; o `limit` e o `offset` pedidos antes são ignorados, e a ordem termina
+    /// nos `id`, então as páginas não se sobrepõem.
+    ///
+    /// São duas consultas no mesmo executor: numa transação, total e página são consistentes.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined2::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<(R, T, U)>, DbError> {
+        let (page, per_page, offset) = page_window(page, per_page);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.count_trios(conn.reborrow()).await?).unwrap_or(0);
+        let items = self.trios(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+
+    async fn trios(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<(R, T, U)>, DbError> {
+        let out = self.sql(conn.dialect(), &trio_list::<R, T, U>(), Shape::Rows(&[], limit, offset));
         let rows = self.run(conn, out).await?;
         rows.into_iter()
             .map(|mut row| {
@@ -1335,7 +1360,10 @@ impl<R: Record, T: Record, U: Record> Joined2<R, T, U> {
     ///
     /// Os mesmos de [`Joined2::all`].
     pub async fn count<'e>(self, exec: impl Executor<'e>) -> Result<i64, DbError> {
-        let conn = exec.conn();
+        self.count_trios(exec.conn()).await
+    }
+
+    async fn count_trios(&self, conn: Conn<'_>) -> Result<i64, DbError> {
         let out = self.sql(conn.dialect(), "COUNT(*) AS \"count\"", Shape::Unordered);
         let context = || format!("contagem em `{}` com `{}` e `{}`", R::TABLE, T::TABLE, U::TABLE);
         let row = self
@@ -1370,5 +1398,175 @@ impl<R: Record, T: Record, U: Record> Joined2<R, T, U> {
         conn.fetch_all(out.text, out.params)
             .await
             .map_err(|e| DbError::driver(format!("consulta em `{}` com `{}` e `{}`", R::TABLE, T::TABLE, U::TABLE), e))
+    }
+}
+
+/// Coluna aceita na projeção do [`Joined2::select`] (ADR 0345): uma coluna tipada de qualquer
+/// uma das três tabelas.
+pub trait Join2Column<R, T, U, M>: sealed::Sealed + Send {
+    /// O valor lido.
+    type Output: Send;
+    /// A coluna qualificada pelo apelido do lado e a tabela (para a mensagem de erro).
+    #[doc(hidden)]
+    fn __source(&self) -> (String, &'static str);
+    #[doc(hidden)]
+    fn __decode(row: &Row, table: &str, alias: &str) -> Result<Self::Output, DbError>;
+}
+
+impl<R: Record, T, U, X: FieldType> Join2Column<R, T, U, OnBase> for TypedColumn<R, X> {
+    type Output = X;
+
+    fn __source(&self) -> (String, &'static str) {
+        (qualified(BASE, self.name()), R::TABLE)
+    }
+
+    fn __decode(row: &Row, table: &str, alias: &str) -> Result<X, DbError> {
+        row.get(table, alias)
+    }
+}
+
+impl<R, T: Record, U, X: FieldType> Join2Column<R, T, U, OnJoined> for TypedColumn<T, X> {
+    type Output = X;
+
+    fn __source(&self) -> (String, &'static str) {
+        (qualified(JOINED, self.name()), T::TABLE)
+    }
+
+    fn __decode(row: &Row, table: &str, alias: &str) -> Result<X, DbError> {
+        row.get(table, alias)
+    }
+}
+
+impl<R, T, U: Record, X: FieldType> Join2Column<R, T, U, OnSecond> for TypedColumn<U, X> {
+    type Output = X;
+
+    fn __source(&self) -> (String, &'static str) {
+        (qualified(SECOND, self.name()), U::TABLE)
+    }
+
+    fn __decode(row: &Row, table: &str, alias: &str) -> Result<X, DbError> {
+        row.get(table, alias)
+    }
+}
+
+/// O que [`Joined2::select`] aceita: uma coluna ([`Join2Column`]) de qualquer das três tabelas
+/// ou uma tupla de até 4, e o tipo que cada linha vira (ADR 0345).
+pub trait Join2Projection<R, T, U, M>: Send {
+    /// O valor de cada linha: o tipo da coluna, ou a tupla dos tipos.
+    type Output: Send;
+    /// A coluna qualificada e a tabela de cada item.
+    #[doc(hidden)]
+    fn __items(&self) -> Vec<(String, &'static str)>;
+    #[doc(hidden)]
+    fn __decode(row: &Row, tables: &[&'static str]) -> Result<Self::Output, DbError>;
+}
+
+impl<R, T, U, M, C: Join2Column<R, T, U, M>> Join2Projection<R, T, U, (M,)> for C {
+    type Output = C::Output;
+
+    fn __items(&self) -> Vec<(String, &'static str)> {
+        vec![self.__source()]
+    }
+
+    fn __decode(row: &Row, tables: &[&'static str]) -> Result<Self::Output, DbError> {
+        C::__decode(row, table_of(tables, 0), "p0")
+    }
+}
+
+macro_rules! join2_tuples {
+    ($(($($item:ident $marker:ident $idx:tt),+)),* $(,)?) => {$(
+        impl<R, T, U, $($marker,)+ $($item: Join2Column<R, T, U, $marker>),+>
+            Join2Projection<R, T, U, ($($marker,)+)> for ($($item,)+)
+        {
+            type Output = ($($item::Output,)+);
+
+            fn __items(&self) -> Vec<(String, &'static str)> {
+                vec![$(self.$idx.__source()),+]
+            }
+
+            fn __decode(row: &Row, tables: &[&'static str]) -> Result<Self::Output, DbError> {
+                Ok(($($item::__decode(row, table_of(tables, $idx), concat!("p", stringify!($idx)))?,)+))
+            }
+        }
+    )*};
+}
+
+join2_tuples!(
+    (A MA 0, B MB 1),
+    (A MA 0, B MB 1, C MC 2),
+    (A MA 0, B MB 1, C MC 2, D MD 3),
+);
+
+/// Projeção do segundo join, criada por [`Joined2::select`] (ADR 0345): os filtros, a ordem e os
+/// limites do `Joined2`, com só as colunas pedidas em cada linha.
+pub struct Joined2Select<R, T, U, P, M> {
+    query: Joined2<R, T, U>,
+    projection: P,
+    _marker: std::marker::PhantomData<fn() -> M>,
+}
+
+impl<R: Record, T: Record, U: Record, P, M> fmt::Debug for Joined2Select<R, T, U, P, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Joined2Select").field("query", &self.query).finish_non_exhaustive()
+    }
+}
+
+impl<R: Record, T: Record, U: Record> Joined2<R, T, U> {
+    /// Lê só as colunas pedidas, das três tabelas (ADR 0345):
+    /// `select((posts::title, authors::name, tags::name))` devolve `(String, String, String)` por
+    /// linha. Os filtros, a ordem e os limites pedidos antes continuam valendo.
+    pub fn select<M, P: Join2Projection<R, T, U, M>>(self, projection: P) -> Joined2Select<R, T, U, P, M> {
+        Joined2Select { query: self, projection, _marker: std::marker::PhantomData }
+    }
+}
+
+impl<R: Record, T: Record, U: Record, M, P: Join2Projection<R, T, U, M>> Joined2Select<R, T, U, P, M> {
+    /// As linhas, na ordem pedida.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined2::all`].
+    pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<P::Output>, DbError> {
+        let (limit, offset) = (self.query.first.limit, self.query.first.offset);
+        self.rows(exec.conn(), limit, offset).await
+    }
+
+    /// A primeira linha, ou `None`. Respeita o `offset`; o `limit` é sempre 1.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined2::all`].
+    pub async fn first<'e>(self, exec: impl Executor<'e>) -> Result<Option<P::Output>, DbError> {
+        let offset = self.query.first.offset;
+        Ok(self.rows(exec.conn(), Some(1), offset).await?.into_iter().next())
+    }
+
+    /// Uma página (a partir de 1) das linhas e o total, com as regras do [`Joined2::paginate`].
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined2::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<P::Output>, DbError> {
+        let (page, per_page, offset) = page_window(page, per_page);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.query.count_trios(conn.reborrow()).await?).unwrap_or(0);
+        let items = self.rows(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+
+    async fn rows(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<P::Output>, DbError> {
+        let items = self.projection.__items();
+        // As colunas vêm dos Records (do derive), qualificadas pelo apelido; não texto externo.
+        let list: Vec<String> =
+            items.iter().enumerate().map(|(i, (column, _))| format!("{column} AS \"p{i}\"")).collect();
+        let tables: Vec<&'static str> = items.iter().map(|(_, table)| *table).collect();
+        let out = self.query.sql(conn.dialect(), &list.join(", "), Shape::Rows(&[], limit, offset));
+        let rows = self.query.run(conn, out).await?;
+        rows.iter().map(|row| P::__decode(row, &tables)).collect()
     }
 }

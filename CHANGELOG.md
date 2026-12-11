@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `select` no segundo join: `Post::query().join(posts::author).join(posts::tags).select((posts::title, authors::name, tags::name))` lê só as colunas pedidas das três tabelas, com `all`, `first` e `paginate` ([ADR 0345](docs/decisoes/0345-select-no-segundo-join.md)).
+- `paginate` no segundo join: `Post::query().join(posts::author).join(posts::tags).paginate(page, per_page, &db)` devolve os trios da página e o total, com as regras do `paginate` do join simples ([ADR 0344](docs/decisoes/0344-paginate-no-segundo-join.md)).
 - Segundo join na mesma consulta: `Post::query().join(posts::author).join(posts::tags)` devolve trios `(Post, Author, Tag)` (`Joined2`), com `filter` e `order` nas três tabelas (`OnSecond` marca o lado do segundo join), `limit`, `offset`, `all`, `first` e `count` ([ADR 0343](docs/decisoes/0343-segundo-join.md)).
 
 ## [0.6.0] - 2026-12-11
