@@ -1,6 +1,6 @@
 //! Papéis e permissões (gerado por `rors generate rbac`).
 
-use __CRATE__::features::accounts::{Perm, User, assign_role, create_role, permissions_of, revoke_role};
+use __CRATE__::features::accounts::{Perm, User, assign_role, create_role, permissions_of, revoke_role, set_role_permissions};
 use rors::axum::http::StatusCode;
 use rors::prelude::*;
 use rors::record::DatabaseAdmin;
@@ -52,6 +52,18 @@ async fn an_account_has_the_permissions_of_its_roles() {
 
     // a mesma conta não recebe o mesmo papel duas vezes
     assert!(assign_role(ana_user.id, admin.id, &db).await.is_err());
+
+    // trocar as permissões do papel vale para quem o tem, na próxima requisição
+    let mut tx = db.begin().await.expect("transação");
+    set_role_permissions(admin.id, &[], &mut tx).await.expect("papel sem permissões");
+    tx.commit().await.expect("commit");
+    let listed: Value = ana.get("/permissions").await.assert_status(StatusCode::OK).json();
+    assert_eq!(listed, json!([]));
+    let mut tx = db.begin().await.expect("transação");
+    set_role_permissions(admin.id, &[Perm::RolesManage, Perm::RolesManage], &mut tx).await.expect("repetida conta uma vez");
+    tx.commit().await.expect("commit");
+    let listed: Value = ana.get("/permissions").await.assert_status(StatusCode::OK).json();
+    assert_eq!(listed, json!(["roles.manage"]));
 
     // tirar o papel vale na próxima requisição: as permissões não ficam em cache na sessão
     assert!(revoke_role(ana_user.id, admin.id, &db).await.expect("revogação"));

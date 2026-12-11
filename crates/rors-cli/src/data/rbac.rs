@@ -55,7 +55,8 @@ pub fn rbac(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     let module = append_line(&module, "mod rbac;", "mod ");
     let module = append_line(
         &module,
-        "pub use rbac::{Perm, Role, RoleId, assign_role, create_role, permissions_of, revoke_role};",
+        // já no formato do rustfmt, que quebra a linha longa (o `rors verify` confere o fmt)
+        "pub use rbac::{\n    Perm, Role, RoleId, assign_role, create_role, permissions_of, revoke_role, set_role_permissions,\n};",
         "pub use ",
     );
     plan.put(root, &mod_rel, module);

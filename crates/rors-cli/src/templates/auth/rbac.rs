@@ -3,7 +3,7 @@
 //! - [`Perm`] lista as permissões do código. A chave de cada uma (`#[perm("roles.manage")]`) é o
 //!   que fica gravado nos papéis: renomeie a variante à vontade, mas não mude a chave.
 //! - Um papel (`roles`) tem permissões (`role_permissions`, pela chave), e uma conta tem papéis
-//!   (`user_roles`). [`create_role`] e [`assign_role`] gravam, [`revoke_role`] tira o papel;
+//!   (`user_roles`). [`create_role`], [`set_role_permissions`] e [`assign_role`] gravam, [`revoke_role`] tira o papel;
 //!   [`permissions_of`] lê o conjunto de uma conta numa consulta só.
 //! - Sem cache: cada chamada de [`permissions_of`] vai ao banco, então um papel tirado deixa de
 //!   valer na próxima requisição, em todas as instâncias. Leia uma vez por requisição.
@@ -102,6 +102,23 @@ pub async fn create_role(name: &str, permissions: &[Perm], tx: &mut Tx) -> Resul
         RolePermission::create(granted, &mut *tx).await?;
     }
     Ok(role)
+}
+
+/// Troca as permissões de um papel pelas dadas, na transação: as que não estão na lista saem,
+/// para todas as contas com o papel, a partir da próxima requisição. Uma permissão repetida na
+/// lista conta uma vez.
+///
+/// # Errors
+///
+/// Os do banco.
+pub async fn set_role_permissions(role_id: RoleId, permissions: &[Perm], tx: &mut Tx) -> Result<(), DbError> {
+    RolePermission::query().filter(role_permissions::role_id.eq(role_id)).delete_all(&mut *tx).await?;
+    let unique: Permissions<Perm> = permissions.iter().copied().collect();
+    for permission in unique.iter() {
+        let granted = NewRolePermission { role_id, permission: permission.key().to_owned() };
+        RolePermission::create(granted, &mut *tx).await?;
+    }
+    Ok(())
 }
 
 /// Dá um papel a uma conta.

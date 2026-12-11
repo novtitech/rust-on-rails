@@ -1094,7 +1094,10 @@ fn rbac_needs_the_accounts_slice_and_adds_the_module_the_tables_and_the_test() {
     let module = read(root, "src/features/accounts/mod.rs");
     assert!(module.contains("mod rbac;"), "{module}");
     assert!(
-        module.contains("pub use rbac::{Perm, Role, RoleId, assign_role, create_role, permissions_of, revoke_role};"),
+        module.contains(
+            "pub use rbac::{\n    Perm, Role, RoleId, assign_role, create_role, permissions_of, revoke_role, \
+             set_role_permissions,\n};"
+        ),
         "{module}"
     );
     let code = read(root, "src/features/accounts/rbac.rs");
