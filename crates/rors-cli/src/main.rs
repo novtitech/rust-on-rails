@@ -13,6 +13,7 @@ mod deploy;
 mod devserver;
 mod firewall;
 mod fix;
+mod frontend_budget;
 mod generate;
 mod i18n_check;
 mod impact;

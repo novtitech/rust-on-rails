@@ -271,6 +271,7 @@ fn pipeline(root: &Path, opts: &BuildOpts, report: &mut Report) -> Result<()> {
         let mut cmd = Command::new(npm);
         cmd.current_dir(&web).args(["run", "build"]);
         step(report, progress, "frontend", cmd, "o build do frontend falhou (`npm run build` em web/)")?;
+        budget_step(root, report, progress)?;
     }
 
     let (commit, dirty) = git_state(root);
@@ -366,6 +367,39 @@ fn step(report: &mut Report, progress: bool, name: &'static str, cmd: Command, f
     }
     report.steps.push(Step { name, status: "failed", seconds, reason: Some(failure.to_owned()), output: Some(output) });
     bail!("{failure}")
+}
+
+/// Etapa `budget`: o JavaScript de cada página contra `[frontend.budget] page_js` (ADR 0354).
+/// Sem orçamento, não aparece no relatório.
+fn budget_step(root: &Path, report: &mut Report, progress: bool) -> Result<()> {
+    let start = Instant::now();
+    let outcome = crate::frontend_budget::configured(root).and_then(|configured| match configured {
+        None => Ok(None),
+        Some((frontend, limit)) => crate::frontend_budget::check(root, &frontend, limit)
+            .map(|over| (!over.is_empty()).then(|| crate::frontend_budget::message(&over, limit)))
+            .map(Some),
+    });
+    let failure = match outcome {
+        Ok(None) => return Ok(()),
+        Ok(Some(None)) => None,
+        Ok(Some(Some(message))) | Err(message) => Some(message),
+    };
+    let seconds = rounded(start);
+    if progress {
+        print!("  ▸ {:<10}", "budget");
+    }
+    let Some(message) = failure else {
+        if progress {
+            println!("✔ {seconds}s");
+        }
+        report.steps.push(Step { name: "budget", status: "passed", seconds, reason: None, output: None });
+        return Ok(());
+    };
+    if progress {
+        println!("✗ {seconds}s\n{message}\n");
+    }
+    report.steps.push(Step { name: "budget", status: "failed", seconds, reason: Some(message.clone()), output: None });
+    bail!("{message}")
 }
 
 fn tail(text: &str, lines: usize) -> String {
@@ -828,6 +862,54 @@ mod tests {
             release_binary(&pkg, None),
             PathBuf::from(format!("/t/release/loja{}", std::env::consts::EXE_SUFFIX))
         );
+    }
+
+    #[test]
+    fn the_budget_step_fails_the_build_only_when_a_page_passes_the_limit() {
+        let report = || Report {
+            tool: "build",
+            status: "failed",
+            steps: Vec::new(),
+            verify: None,
+            bundle: None,
+            bundle_dir: None,
+            manifest: None,
+            image: None,
+            insecure: Vec::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("public/build/.vite")).unwrap();
+        fs::create_dir_all(root.join("public/build/assets")).unwrap();
+        fs::write(
+            root.join("public/build/.vite/manifest.json"),
+            r#"{ "src/main.tsx": { "file": "assets/main.js", "isEntry": true } }"#,
+        )
+        .unwrap();
+        fs::write(root.join("public/build/assets/main.js"), "x".repeat(2_000)).unwrap();
+        let toml = |budget: &str| {
+            fs::write(root.join("rors.toml"), format!("[frontend]\nkind = \"react\"\n{budget}")).unwrap();
+        };
+
+        toml("");
+        let mut off = report();
+        budget_step(root, &mut off, false).unwrap();
+        assert!(off.steps.is_empty(), "sem orçamento, a etapa não aparece");
+
+        toml("[frontend.budget]\npage_js = \"2KB\"\n");
+        let mut fits = report();
+        budget_step(root, &mut fits, false).unwrap();
+        assert_eq!(fits.steps.iter().map(|s| (s.name, s.status)).collect::<Vec<_>>(), [("budget", "passed")]);
+
+        toml("[frontend.budget]\npage_js = \"1999\"\n");
+        let mut over = report();
+        let err = budget_step(root, &mut over, false).unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-VIEW-006]") && err.contains("src/main.tsx: 2.0 KB"), "{err}");
+        assert_eq!(over.steps.iter().map(|s| (s.name, s.status)).collect::<Vec<_>>(), [("budget", "failed")]);
+
+        toml("[frontend.budget]\npage_js = \"muito\"\n");
+        let err = budget_step(root, &mut report(), false).unwrap_err().to_string();
+        assert!(err.contains("frontend.budget.page_js"), "um orçamento ilegível falha, não desliga: {err}");
     }
 
     #[test]

@@ -271,6 +271,60 @@ pub struct FrontendSection {
     pub root_id: String,
     /// Atributo `lang` do `<html>`.
     pub lang: String,
+    /// Orçamento de tamanho das páginas, conferido pelo `rors build` (ADR 0354).
+    pub budget: FrontendBudget,
+}
+
+/// `[frontend.budget]`: o `rors build` falha se o JavaScript de uma página passar do limite
+/// (docs/05 §5.10, ADR 0354).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct FrontendBudget {
+    /// Bytes de JavaScript de cada página (`"150KB"`, `"200KiB"`); vazio desliga.
+    pub page_js: String,
+}
+
+/// Maior orçamento aceito: acima disso, o orçamento não conferiria nada.
+const MAX_BUDGET_BYTES: u64 = 1 << 30;
+
+impl FrontendBudget {
+    /// O orçamento de `page_js` em bytes, ou `None` desligado (vazio).
+    ///
+    /// # Errors
+    ///
+    /// O texto da correção, se o valor não for um tamanho de 1 byte a 1 GiB.
+    pub fn page_js_bytes(&self) -> Result<Option<u64>, String> {
+        let text = self.page_js.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        parse_bytes(text)
+            .map(Some)
+            .map_err(|problem| format!("`frontend.budget.page_js = \"{}\"`: {problem}", self.page_js))
+    }
+}
+
+/// `"150KB"`, `"200KiB"`, `"1024"`: bytes. `KB`, `MB` e `GB` são potências de 1000; `KiB`,
+/// `MiB` e `GiB`, de 1024.
+fn parse_bytes(text: &str) -> Result<u64, String> {
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let multiplier: u64 = match unit.trim() {
+        "" | "B" => 1,
+        "KB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        other => return Err(format!("unidade desconhecida `{other}`; use B, KB, MB, GB, KiB, MiB ou GiB")),
+    };
+    let number: u64 = digits.parse().map_err(|_| "esperado um número inteiro antes da unidade".to_owned())?;
+    number
+        .checked_mul(multiplier)
+        .filter(|b| (1..=MAX_BUDGET_BYTES).contains(b))
+        .ok_or_else(|| "o orçamento precisa ficar entre 1 byte e 1 GiB".to_owned())
 }
 
 impl Default for FrontendSection {
@@ -283,6 +337,7 @@ impl Default for FrontendSection {
             generated_dir: "web/src/generated".into(),
             root_id: "app".into(),
             lang: "pt-BR".into(),
+            budget: FrontendBudget::default(),
         }
     }
 }
@@ -1668,6 +1723,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "frontend.budget.page_js",
+        description: "Orçamento de JavaScript de cada página (ex.: `\"150KB\"`; `KB`/`MB` em potências de 1000, `KiB`/`MiB` de 1024; de 1 byte a 1 GiB). O `rors build` soma, pelo manifest do Vite, os arquivos `.js` que a entrada `frontend.entry` e cada página (entrada dinâmica) carregam pelos `imports` estáticos, sem compressão, e falha com `RORS-VIEW-006` se uma passar. Vazio (padrão) desliga.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "web.health_path",
         description: "Caminho do health check de liveness.",
         kind: "string",
@@ -2645,6 +2708,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
+    framework.frontend.budget.page_js_bytes().map_err(ConfigError::Invalid)?;
     if framework.database.sticky_reads.as_duration() > std::time::Duration::from_secs(300) {
         return Err(ConfigError::Invalid(format!(
             "`database.sticky_reads = \"{}\"` passa de 5m; use um prazo próximo do atraso da réplica, ou `0s` para desligar",
@@ -3177,6 +3241,23 @@ mod tests {
 
     fn loader(dir: &tempfile::TempDir) -> ConfigLoader {
         ConfigLoader::new(dir.path()).env_vars(Vec::<(String, String)>::new())
+    }
+
+    #[test]
+    fn the_page_budget_is_off_by_default_and_rejects_sizes_it_cannot_read() {
+        let budget = |text: &str| FrontendBudget { page_js: text.into() }.page_js_bytes();
+        assert_eq!(budget(""), Ok(None));
+        assert_eq!(budget("150KB"), Ok(Some(150_000)));
+        assert_eq!(budget(" 200 KiB "), Ok(Some(204_800)));
+        assert_eq!(budget("1GiB"), Ok(Some(1 << 30)));
+        for bad in ["0", "2GiB", "150kb", "KB", "-1KB", "99999999999999999999"] {
+            assert!(budget(bad).is_err(), "`{bad}` deveria ser recusado");
+        }
+        let dir = project(&[("rors.toml", "[frontend.budget]\npage_js = \"150KB\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().frontend.budget.page_js_bytes(), Ok(Some(150_000)));
+        let dir = project(&[("rors.toml", "[frontend.budget]\npage_js = \"muito\"\n")]);
+        let err = loader(&dir).load().unwrap_err().to_string();
+        assert!(err.contains("frontend.budget.page_js") && err.contains("unidade"), "{err}");
     }
 
     #[test]

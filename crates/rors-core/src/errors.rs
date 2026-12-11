@@ -335,6 +335,8 @@ catalog! {
         "Use uma struct com `#[derive(Serialize)]` (ou um mapa) como props: números, listas e textos soltos não são aceitos, e mapas precisam de chaves de texto.";
     "RORS-VIEW-005", "docs/05-frontend.md", "Uma `Page` tem a prop `shared`, reservada às props compartilhadas de `shared_props`.",
         "Renomeie a prop da página: com `App::builder().shared_props::<T>()`, `props.shared` é onde o `useShared` lê as props compartilhadas.";
+    "RORS-VIEW-006", "docs/05-frontend.md", "O JavaScript de uma página passa do orçamento `frontend.budget.page_js`; o `rors build` falha.",
+        "Reduza o que a página carrega (importe sob demanda com `import()`, troque bibliotecas grandes, tire código morto) ou, se o tamanho for intencional, aumente `[frontend.budget] page_js` no `rors.toml`. A mensagem lista cada página com o total e os maiores arquivos.";
     "RORS-WEB-001", "docs/08-sistema-web.md", "Path de action que não começa com `/`.",
         "Escreva o path a partir da raiz: `#[action(GET \"/products\")]`.";
     "RORS-WEB-002", "docs/08-sistema-web.md", "Path de action com a sintaxe antiga `:param` ou `*resto`.",
