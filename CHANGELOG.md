@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors::record::Json<T>`: campo de Record para colunas `json` (`JSONB` no PostgreSQL, `TEXT` no SQLite), convertido com `serde`; um valor que o JSON não representa recusa a consulta antes do banco. Ativa a feature `json` do `sqlx` no `rors-record`, sem crate nova ([ADR 0359](docs/decisoes/0359-coluna-json-no-record.md)).
 - `[frontend.budget] measure = "gzip"`: os orçamentos por página medem o tamanho em gzip, perto do que a rede transfere; o padrão continua `raw`. Dependência nova `flate2` (backend em Rust puro), só no binário `rors` ([ADR 0358](docs/decisoes/0358-orcamento-medido-em-gzip.md)).
 - O `jobs.json` do `rors g monitoring --grafana` mostra os eventos publicados por segundo e as entregas e falhas por assinante ([ADR 0357](docs/decisoes/0357-eventos-no-dashboard-de-jobs.md)).
 - O `/metrics` publica os eventos de domínio deste processo: `rors_events_emitted_total{event}`, `rors_events_delivered_total{event,subscriber}` e `rors_events_failed_total{event,subscriber}` ([ADR 0356](docs/decisoes/0356-metricas-dos-eventos-de-dominio.md)).

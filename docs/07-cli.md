@@ -140,7 +140,7 @@ Saída:
 
 ### `rors generate model Product`
 
-> O `enum{a,b}` existe ([ADR 0076](decisoes/0076-enums-gravados-como-texto.md)), gravado como texto, sem tipo no banco. Os tipos `decimal`, `money`, `uuid`, `json` e `attachment` e a pergunta sobre `rors db migrate` são planejados. As factories existem como funções geradas, não como `factory!` ([ADR 0067](decisoes/0067-factories-geradas.md)). O que existe hoje está na seção 7.5.
+> O `enum{a,b}` existe ([ADR 0076](decisoes/0076-enums-gravados-como-texto.md)), gravado como texto, sem tipo no banco. Os tipos `decimal`, `money`, `uuid`, `json` e `attachment` (o campo `Json<T>` do Record já existe, [ADR 0359](decisoes/0359-coluna-json-no-record.md)) e a pergunta sobre `rors db migrate` são planejados. As factories existem como funções geradas, não como `factory!` ([ADR 0067](decisoes/0067-factories-geradas.md)). O que existe hoje está na seção 7.5.
 
 ```bash
 rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
