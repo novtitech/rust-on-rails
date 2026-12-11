@@ -4,9 +4,10 @@
 use std::fmt;
 
 use crate::error::DbError;
+use crate::record::exec::Conn;
 use crate::record::exec::Executor;
 use crate::record::query::TypedColumn;
-use crate::record::value::Param;
+use crate::record::value::{Param, Row};
 use crate::record::{Changeset, Record, Timestamp, Write, sql, write_error};
 
 mod sealed {
@@ -98,6 +99,9 @@ impl<C: Changeset> Upsert<C> {
         changeset.__prepare();
         changeset.validate()?;
         let mut params = changeset.__into_params();
+        // Os campos do changeset, para a trilha da auditoria (ADR 0353): sem as colunas novas do
+        // `dual_write` e sem os timestamps, como no `create` e no `update`.
+        let fields: Vec<&'static str> = params.iter().map(|(c, _)| *c).collect();
         crate::record::ops::dual_params::<C::Record>(&mut params);
         for column in &conflict {
             if !params.iter().any(|(c, _)| c == column) {
@@ -140,23 +144,88 @@ impl<C: Changeset> Upsert<C> {
         if set.is_empty() {
             set = conflict.clone();
         }
+        // Na alteração, a trilha lista os campos do changeset que o `SET` grava.
+        let updated: Vec<&'static str> =
+            set.iter().copied().filter(|c| fields.contains(c) && !conflict.contains(c)).collect();
+        let key: Vec<Param> =
+            conflict.iter().filter_map(|k| params.iter().find(|(c, _)| c == k).map(|(_, v)| v.clone())).collect();
         let (columns, values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
         let conn = exec.conn();
-        let insert = sql::insert_values(conn.dialect(), table, &columns);
+        let dialect = conn.dialect();
+        let insert = sql::insert_values(dialect, table, &columns);
         let quoted = |list: &[&str]| list.iter().map(|c| sql::quote(c)).collect::<Vec<_>>().join(", ");
         let assignments: Vec<String> =
             set.iter().map(|c| format!("{} = excluded.{}", sql::quote(c), sql::quote(c))).collect();
+        let mut returning = quoted(C::Record::COLUMNS);
+        let audited = C::Record::AUDITED;
+        // No PostgreSQL, a versão da linha que o `INSERT` acabou de criar tem `xmax = 0`; a que
+        // o `DO UPDATE` criou tem o `xmax` da trava. Diz qual dos dois aconteceu no mesmo comando.
+        if audited && dialect == crate::Dialect::Postgres {
+            returning.push_str(&format!(", (\"xmax\" = 0) AS {}", sql::quote(INSERTED)));
+        }
         let text = format!(
-            "{insert} ON CONFLICT ({}) DO UPDATE SET {} RETURNING {}",
+            "{insert} ON CONFLICT ({}) DO UPDATE SET {} RETURNING {returning}",
             quoted(&conflict),
             assignments.join(", "),
-            quoted(C::Record::COLUMNS)
         );
-        let row = conn
-            .fetch_optional(text, values)
-            .await
-            .map_err(|e| write_error(Write::Insert, table, C::__FIELDS, C::__ERRORS_ON, e))?;
-        let row = row.ok_or_else(|| DbError::driver(format!("upsert em `{table}`"), "o banco não devolveu a linha"))?;
-        C::Record::__decode(&row)
+        if !audited {
+            return run::<C>(conn, text, values).await;
+        }
+        let mut scope = crate::record::audit::Scoped::begin(conn).await?;
+        // No SQLite, a chave é procurada antes, na transação da auditoria: o SQLite serializa as
+        // escritas, e um escritor que mudasse a linha no meio faz esta transação falhar
+        // (`SQLITE_BUSY`) em vez de deixar a trilha errada.
+        let existed = match dialect {
+            crate::Dialect::Postgres => None,
+            _ => Some(key_exists(scope.conn(), table, &conflict, key).await?),
+        };
+        let row = fetch::<C>(scope.conn(), text, values).await?;
+        let record = C::Record::__decode(&row)?;
+        let inserted = match existed {
+            Some(existed) => !existed,
+            None => row.get::<bool>(table, INSERTED)?,
+        };
+        let (action, columns) = if inserted {
+            (crate::record::audit::AuditAction::Create, fields)
+        } else {
+            (crate::record::audit::AuditAction::Update, updated)
+        };
+        // Uma alteração que não grava nenhum campo não gera linha, como no `update`.
+        if inserted || !columns.is_empty() {
+            crate::record::audit::write(scope.conn(), table, record.id().get(), action, &columns).await?;
+        }
+        scope.commit().await?;
+        Ok(record)
     }
+}
+
+/// Coluna extra do `RETURNING` no PostgreSQL com `#[record(audited)]`: `true` se o `upsert`
+/// incluiu a linha.
+const INSERTED: &str = "__rors_inserted";
+
+async fn fetch<C: Changeset>(conn: Conn<'_>, text: String, values: Vec<Param>) -> Result<Row, DbError> {
+    let table = C::Record::TABLE;
+    let row = conn
+        .fetch_optional(text, values)
+        .await
+        .map_err(|e| write_error(Write::Insert, table, C::__FIELDS, C::__ERRORS_ON, e))?;
+    row.ok_or_else(|| DbError::driver(format!("upsert em `{table}`"), "o banco não devolveu a linha"))
+}
+
+async fn run<C: Changeset>(conn: Conn<'_>, text: String, values: Vec<Param>) -> Result<C::Record, DbError> {
+    C::Record::__decode(&fetch::<C>(conn, text, values).await?)
+}
+
+/// Se já existe a linha com a chave `key` nas colunas `conflict`. Uma chave com `NULL` nunca
+/// conflita no `ON CONFLICT`, e `= NULL` nunca é verdadeiro: as duas respostas coincidem.
+async fn key_exists(
+    conn: Conn<'_>,
+    table: &'static str,
+    conflict: &[&'static str],
+    key: Vec<Param>,
+) -> Result<bool, DbError> {
+    let filter: Vec<String> = conflict.iter().map(|c| format!("{} = ?", sql::quote(c))).collect();
+    let text = format!("SELECT 1 FROM {} WHERE {} LIMIT 1", sql::quote(table), filter.join(" AND "));
+    let found = conn.fetch_optional(text, key).await.map_err(|e| DbError::driver(format!("upsert em `{table}`"), e))?;
+    Ok(found.is_some())
 }

@@ -1095,6 +1095,62 @@ async fn dual_write_keeps_the_new_column_equal_to_the_field_on_every_write() {
 }
 
 #[tokio::test]
+async fn an_audited_upsert_leaves_a_create_or_an_update_line_depending_on_what_it_did() {
+    both("upsert_audit", |db| async move {
+        use rors::record::audit::{self, AuditAction};
+        let lines = |id: BinId| {
+            let db = db.clone();
+            async move {
+                audit::trail::<Bin>(id, &db)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|e| (e.action, e.columns, e.actor))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let upsert = |stock: i32| Bin::upsert(NewBin { label: "u".into(), stock }).on_conflict(bins::label);
+
+        let created = audit::with_actor("ana", upsert(1).save(&db)).await.unwrap();
+        let updated = audit::with_actor("bia", upsert(2).save(&db)).await.unwrap();
+        assert_eq!(updated.id, created.id, "a mesma linha");
+        assert_eq!(
+            lines(created.id).await,
+            [
+                (AuditAction::Create, vec!["label".to_owned(), "stock".to_owned()], Some("ana".to_owned())),
+                (AuditAction::Update, vec!["stock".to_owned()], Some("bia".to_owned())),
+            ],
+            "a inclusão lista os campos do changeset; a alteração, só os do `SET` (sem a chave e sem `quantity`)"
+        );
+
+        // Na transação do chamador, o rollback leva o upsert e a trilha juntos.
+        let mut tx = db.begin().await.unwrap();
+        let undone =
+            Bin::upsert(NewBin { label: "v".into(), stock: 3 }).on_conflict(bins::label).save(&mut tx).await.unwrap();
+        Bin::upsert(NewBin { label: "v".into(), stock: 6 }).on_conflict(bins::label).save(&mut tx).await.unwrap();
+        let inside: Vec<AuditAction> =
+            audit::trail::<Bin>(undone.id, &mut tx).await.unwrap().into_iter().map(|e| e.action).collect();
+        assert_eq!(inside, [AuditAction::Create, AuditAction::Update], "incluída e alterada na mesma transação");
+        upsert(4).save(&mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        assert!(lines(undone.id).await.is_empty());
+        assert_eq!(lines(created.id).await.len(), 2, "a alteração desfeita não deixa linha");
+
+        // Sem a auditoria, nada vale: o ator inválido desfaz a inclusão do upsert.
+        let long = "u".repeat(audit::MAX_ACTOR_BYTES + 1);
+        let err = audit::with_actor(
+            long,
+            Bin::upsert(NewBin { label: "w".into(), stock: 5 }).on_conflict(bins::label).save(&db),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
+        assert_eq!(Bin::query().filter(bins::label.eq("w")).count(&db).await.unwrap(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
     let test_db = sqlite().await;
     let db = test_db.db.clone();
