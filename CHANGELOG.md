@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `[frontend.budget] page_css`: o mesmo orçamento por página para o CSS, conferido na etapa `budget` do `rors build` ([ADR 0355](docs/decisoes/0355-orcamento-de-css-por-pagina.md)).
 - `[frontend.budget] page_js = "150KB"`: o `rors build` soma, pelo manifest do Vite, o JavaScript que cada página carrega ao abrir e falha com `RORS-VIEW-006` se uma passar do orçamento ([ADR 0354](docs/decisoes/0354-orcamento-de-javascript-por-pagina.md)).
 - O `upsert` de um Record `audited` grava uma linha `create` ou `update` na trilha, conforme incluiu ou alterou a linha ([ADR 0353](docs/decisoes/0353-auditoria-do-upsert.md)).
 - O ator da auditoria de Records vem da sessão: sem `audit::with_actor`, quem está logado (`Session::login`) assina a mudança; o ator e a coluna `actor` passam a aceitar 256 bytes, o limite do `subject` ([ADR 0352](docs/decisoes/0352-ator-da-auditoria-pela-sessao.md)).

@@ -38,7 +38,7 @@ O docs/05 §5.10 planeja `[frontend.budget] page_js = "150KB"` no `rors.toml`, c
   - aditiva: só vale com `[frontend.budget] page_js` no `rors.toml`;
   - a seção `[frontend]` ganha a subseção `budget`; uma chave desconhecida dentro dela é recusada, como no resto da configuração.
 - **Fora deste incremento:**
-  - o orçamento de CSS e o tamanho comprimido;
+  - o orçamento de CSS (chegou no ADR 0355) e o tamanho comprimido;
   - o orçamento por página com valores diferentes;
   - a chave no `rors.toml` do `rors new`.
 
