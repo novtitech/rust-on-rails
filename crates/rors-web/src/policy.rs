@@ -96,8 +96,7 @@ pub fn authorize(decision: impl Into<Decision>, policy: &'static str) -> Result<
 
 /// Como a action trata a autorização, segundo o `#[action]` (`rors check authz`).
 ///
-/// O conjunto pode crescer (ex.: `Load<T>`, planejado): trate um valor desconhecido como
-/// [`Authz::Unchecked`].
+/// O conjunto pode crescer: trate um valor desconhecido como [`Authz::Unchecked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -109,6 +108,10 @@ pub enum Authz {
     Skipped,
     /// Nenhum dos dois.
     Unchecked,
+    /// Recebe um `Load<R, P>` e não chama `authorize!`: lê o registro do `{id}` pelo escopo da
+    /// policy (ADR 0374). Vale para leituras; numa action de comando, conta como sem
+    /// autorização, porque ver não implica poder mudar (ADR 0376).
+    Scoped,
 }
 
 #[cfg(test)]

@@ -367,6 +367,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
                 "a action tem `skip_authz` e também chama `authorize!`: escolha um (tire `skip_authz` se ela decide acesso)",
             ));
         }
+        (None, 0) if load_param(sig).is_some() => (quote!(Scoped), quote!(::core::option::Option::None)),
         (None, 0) => (quote!(Unchecked), quote!(::core::option::Option::None)),
         (None, _) => (quote!(Authorized), quote!(::core::option::Option::None)),
     };
@@ -450,24 +451,30 @@ fn check_load_has_id(sig: &syn::Signature, path: &LitStr) -> syn::Result<()> {
     if path.value().split('/').any(|segment| segment == "{id}") {
         return Ok(());
     }
-    for input in &sig.inputs {
-        let syn::FnArg::Typed(arg) = input else { continue };
-        let syn::Type::Path(ty) = &*arg.ty else { continue };
-        let Some(last) = ty.path.segments.last() else { continue };
-        let syn::PathArguments::AngleBracketed(generics) = &last.arguments else { continue };
-        if last.ident == "Load" && generics.args.len() == 2 {
-            return Err(syn::Error::new_spanned(
-                &arg.ty,
-                format!(
-                    "`Load` lê o parâmetro `{{id}}` da rota, e o caminho \"{}\" não tem um segmento `{{id}}`: \
-                     acrescente-o (ex.: \"/posts/{{id}}\") ou leia o registro na action com \
-                     `R::query().scoped::<P>(&quem).find(id, &db)`",
-                    path.value()
-                ),
-            ));
-        }
+    match load_param(sig) {
+        Some(ty) => Err(syn::Error::new_spanned(
+            ty,
+            format!(
+                "`Load` lê o parâmetro `{{id}}` da rota, e o caminho \"{}\" não tem um segmento `{{id}}`: \
+                 acrescente-o (ex.: \"/posts/{{id}}\") ou leia o registro na action com \
+                 `R::query().scoped::<P>(&quem).find(id, &db)`",
+                path.value()
+            ),
+        )),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// O tipo do parâmetro `Load<R, P>` da action, se houver: o último segmento do caminho do tipo
+/// se chama `Load` e tem dois argumentos genéricos (o `rors::record::Load<R>` tem um só).
+fn load_param(sig: &syn::Signature) -> Option<&syn::Type> {
+    sig.inputs.iter().find_map(|input| {
+        let syn::FnArg::Typed(arg) = input else { return None };
+        let syn::Type::Path(ty) = &*arg.ty else { return None };
+        let last = ty.path.segments.last()?;
+        let syn::PathArguments::AngleBracketed(generics) = &last.arguments else { return None };
+        (last.ident == "Load" && generics.args.len() == 2).then_some(&*arg.ty)
+    })
 }
 
 /// Quantas vezes os tokens chamam uma macro de nome `authorize` (`authorize!`,
@@ -1092,6 +1099,35 @@ mod action_tests {
                 .unwrap_or("?")
                 .to_owned()
         })
+    }
+
+    #[test]
+    fn a_load_without_authorize_is_scoped_and_authorize_still_wins() {
+        let authz =
+            |method: proc_macro2::TokenStream, param: proc_macro2::TokenStream, body: proc_macro2::TokenStream| {
+                let args: ActionArgs = syn::parse2(quote!(#method "/posts/{id}")).expect("argumentos");
+                let func: syn::ItemFn = syn::parse2(quote!(async fn act(#param) -> Result<u8> #body)).expect("função");
+                let out = expand_action(args, func).expect("expande").to_string();
+                ["Authorized", "Skipped", "Unchecked", "Scoped"]
+                    .into_iter()
+                    .find(|v| out.contains(&format!("Authz :: {v}")))
+                    .unwrap_or("?")
+            };
+        let load = quote!(post: Load<Post, PostPolicy>);
+        assert_eq!(authz(quote!(GET), load.clone(), quote!({ Ok(1) })), "Scoped");
+        assert_eq!(authz(quote!(PUT), load.clone(), quote!({ Ok(1) })), "Scoped", "o `check authz` recusa na escrita");
+        assert_eq!(
+            authz(
+                quote!(PUT),
+                load,
+                quote!({
+                    authorize!(p::update(&post))?;
+                    Ok(1)
+                })
+            ),
+            "Authorized"
+        );
+        assert_eq!(authz(quote!(GET), quote!(id: Path<Id<Post>>), quote!({ Ok(1) })), "Unchecked");
     }
 
     #[test]

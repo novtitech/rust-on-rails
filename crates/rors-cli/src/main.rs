@@ -670,7 +670,7 @@ enum CheckCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Lista as actions de comando sem `authorize!(..)?;` nem `skip_authz` e falha se houver (RORS-SEC-020)
+    /// Lista as actions de comando sem `authorize!(..)?;` nem `skip_authz` e falha se houver (RORS-SEC-020); avisa das leituras por `{id}` sem `Load`
     Authz {
         #[arg(long)]
         json: bool,
