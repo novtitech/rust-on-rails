@@ -37,7 +37,7 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 
 ## Estado do projeto
 
-**Versão 0.5.0: os marcos M2.6 a M6 (o `rors mcp` e as skills para agentes de IA, segurança e frontend, jobs, e-mail e I18n, observabilidade e deploy) sobre o MVP da 0.4.** Ainda não publicado no crates.io; use a partir do código-fonte.
+**Versão 0.6.0: os marcos M2.6 a M6 (o `rors mcp` e as skills para agentes de IA, segurança e frontend, jobs, e-mail e I18n, observabilidade e deploy) sobre o MVP da 0.4; a 0.6.0 traz o `If-Match` no `rors g api`, a depreciação de rotas e campos até o OpenAPI e o TypeScript e a espera limitada por lock nas migrations.** Ainda não publicado no crates.io; use a partir do código-fonte.
 
 | Marco | Escopo | Situação |
 |-------|--------|----------|
