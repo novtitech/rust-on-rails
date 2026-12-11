@@ -55,7 +55,7 @@ pub fn rbac(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     let module = append_line(&module, "mod rbac;", "mod ");
     let module = append_line(
         &module,
-        "pub use rbac::{Perm, Role, RoleId, assign_role, create_role, permissions_of};",
+        "pub use rbac::{Perm, Role, RoleId, assign_role, create_role, permissions_of, revoke_role};",
         "pub use ",
     );
     plan.put(root, &mod_rel, module);

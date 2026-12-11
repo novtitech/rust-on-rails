@@ -1,6 +1,6 @@
 //! Papéis e permissões (gerado por `rors generate rbac`).
 
-use __CRATE__::features::accounts::{Perm, User, assign_role, create_role, permissions_of};
+use __CRATE__::features::accounts::{Perm, User, assign_role, create_role, permissions_of, revoke_role};
 use rors::axum::http::StatusCode;
 use rors::prelude::*;
 use rors::record::DatabaseAdmin;
@@ -52,4 +52,11 @@ async fn an_account_has_the_permissions_of_its_roles() {
 
     // a mesma conta não recebe o mesmo papel duas vezes
     assert!(assign_role(ana_user.id, admin.id, &db).await.is_err());
+
+    // tirar o papel vale na próxima requisição: as permissões não ficam em cache na sessão
+    assert!(revoke_role(ana_user.id, admin.id, &db).await.expect("revogação"));
+    let listed: Value = ana.get("/permissions").await.assert_status(StatusCode::OK).json();
+    assert_eq!(listed, json!([]));
+    assert!(!permissions_of(ana_user.id, &db).await.expect("permissões").can(Perm::RolesManage));
+    assert!(!revoke_role(ana_user.id, admin.id, &db).await.expect("revogação"), "a conta não tem mais o papel");
 }

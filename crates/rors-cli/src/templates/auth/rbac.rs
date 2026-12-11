@@ -3,8 +3,10 @@
 //! - [`Perm`] lista as permissões do código. A chave de cada uma (`#[perm("roles.manage")]`) é o
 //!   que fica gravado nos papéis: renomeie a variante à vontade, mas não mude a chave.
 //! - Um papel (`roles`) tem permissões (`role_permissions`, pela chave), e uma conta tem papéis
-//!   (`user_roles`). [`create_role`] e [`assign_role`] gravam; [`permissions_of`] lê o conjunto de
-//!   uma conta numa consulta só.
+//!   (`user_roles`). [`create_role`] e [`assign_role`] gravam, [`revoke_role`] tira o papel;
+//!   [`permissions_of`] lê o conjunto de uma conta numa consulta só.
+//! - Sem cache: cada chamada de [`permissions_of`] vai ao banco, então um papel tirado deixa de
+//!   valer na próxima requisição, em todas as instâncias. Leia uma vez por requisição.
 //! - Numa action: `authorize!(permissions_of(user.id, &db).await?.require(Perm::RolesManage))?;`
 //!   responde `403` sem dizer qual permissão faltou; o log diz.
 //! - `GET /permissions` lista as permissões da conta logada, para a interface esconder o que ela
@@ -110,6 +112,21 @@ pub async fn create_role(name: &str, permissions: &[Perm], tx: &mut Tx) -> Resul
 pub async fn assign_role<'e>(user_id: UserId, role_id: RoleId, exec: impl Executor<'e>) -> Result<(), DbError> {
     UserRole::create(NewUserRole { user_id, role_id }, exec).await?;
     Ok(())
+}
+
+/// Tira um papel de uma conta. Vale na próxima requisição: as permissões não ficam em cache.
+/// Devolve `false` se a conta não tinha o papel.
+///
+/// # Errors
+///
+/// Os do banco.
+pub async fn revoke_role<'e>(user_id: UserId, role_id: RoleId, exec: impl Executor<'e>) -> Result<bool, DbError> {
+    let removed = UserRole::query()
+        .filter(user_roles::user_id.eq(user_id))
+        .filter(user_roles::role_id.eq(role_id))
+        .delete_all(exec)
+        .await?;
+    Ok(removed > 0)
 }
 
 /// As chaves das permissões da conta logada.
