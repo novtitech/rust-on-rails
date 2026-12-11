@@ -38,8 +38,10 @@ const ID_PARAM: &str = "id";
 /// Não confunda com [`rors::record::Load`](crate::record::Load), o trait dos preloads: só este
 /// extrator entra no `prelude`.
 ///
-/// O id inválido (`abc`) responde `404`, como o [`Path`](crate::Path). Uma rota sem `{id}` é
-/// erro do programa e responde `500` (`RORS-WEB-500`), sem detalhes no corpo em produção.
+/// O id inválido (`abc`) responde `404`, como o [`Path`](crate::Path). O `#[action]` recusa na
+/// compilação um `Load` numa rota sem o segmento `{id}`; fora dele (uma rota montada à mão),
+/// a falta do `{id}` é erro do programa e responde `500` (`RORS-WEB-500`), sem detalhes no corpo
+/// em produção.
 pub struct Load<R, P> {
     record: R,
     // `fn() -> P`: a policy é só um marcador de tipo; não é guardada.

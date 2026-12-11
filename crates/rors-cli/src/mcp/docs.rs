@@ -418,6 +418,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0372-nonce-da-csp-sem-alocacao",
     "decisoes/0373-escopo-de-policy",
     "decisoes/0374-extrator-load",
+    "decisoes/0375-load-exige-id-na-compilacao",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

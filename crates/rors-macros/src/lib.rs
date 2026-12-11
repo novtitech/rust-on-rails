@@ -339,6 +339,8 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
         return Err(syn::Error::new_spanned(sig, "actions são funções livres, sem `self`"));
     }
 
+    check_load_has_id(sig, &args.path)?;
+
     let fn_name = &sig.ident;
     let route_name = args.name.unwrap_or_else(|| LitStr::new(&fn_name.to_string(), fn_name.span()));
     let path = &args.path;
@@ -440,6 +442,32 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             },
         };
     })
+}
+
+/// Um parâmetro `Load<R, P>` (ADR 0374) lê o `{id}` da rota: sem ele no caminho, a action só
+/// falharia na primeira requisição logada, com `500`. Recusa já na compilação (ADR 0375).
+fn check_load_has_id(sig: &syn::Signature, path: &LitStr) -> syn::Result<()> {
+    if path.value().split('/').any(|segment| segment == "{id}") {
+        return Ok(());
+    }
+    for input in &sig.inputs {
+        let syn::FnArg::Typed(arg) = input else { continue };
+        let syn::Type::Path(ty) = &*arg.ty else { continue };
+        let Some(last) = ty.path.segments.last() else { continue };
+        let syn::PathArguments::AngleBracketed(generics) = &last.arguments else { continue };
+        if last.ident == "Load" && generics.args.len() == 2 {
+            return Err(syn::Error::new_spanned(
+                &arg.ty,
+                format!(
+                    "`Load` lê o parâmetro `{{id}}` da rota, e o caminho \"{}\" não tem um segmento `{{id}}`: \
+                     acrescente-o (ex.: \"/posts/{{id}}\") ou leia o registro na action com \
+                     `R::query().scoped::<P>(&quem).find(id, &db)`",
+                    path.value()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Quantas vezes os tokens chamam uma macro de nome `authorize` (`authorize!`,
@@ -1064,6 +1092,23 @@ mod action_tests {
                 .unwrap_or("?")
                 .to_owned()
         })
+    }
+
+    #[test]
+    fn load_requires_an_id_segment_in_the_path() {
+        let with = |path: &str, param: proc_macro2::TokenStream| {
+            let args: ActionArgs = syn::parse2(quote!(GET #path)).expect("argumentos");
+            let func: syn::ItemFn = syn::parse2(quote!(async fn act(#param) -> u8 { 1 })).expect("função");
+            expand_action(args, func).map(|_| ()).map_err(|e| e.to_string())
+        };
+        assert_eq!(with("/posts/{id}", quote!(post: Load<Post, PostPolicy>)), Ok(()));
+        assert_eq!(with("/posts/{id}/edit", quote!(post: rors::policy::Load<Post, PostPolicy>)), Ok(()));
+        let err = with("/posts/{post_id}", quote!(post: Load<Post, PostPolicy>)).expect_err("sem `{id}`");
+        assert!(err.contains("`Load` lê o parâmetro `{id}`") && err.contains("/posts/{post_id}"), "{err}");
+        assert!(with("/posts", quote!(post: rors::policy::Load<Post, PostPolicy>)).is_err());
+        // outros tipos de nome `Load` (um parâmetro só) e `{id}` como parte de outro segmento
+        assert_eq!(with("/posts", quote!(x: Load<Post>)), Ok(()));
+        assert!(with("/posts/x{id}", quote!(post: Load<Post, PostPolicy>)).is_err());
     }
 
     #[test]

@@ -50,12 +50,6 @@ pub async fn show(category: Load<Category, CategoryReading>) -> Json<Value> {
     Json(json!({ "name": category.name, "parent_id": category.into_inner().parent_id }))
 }
 
-/// Erro do programa: `Load` numa rota sem `{id}`.
-#[action(GET "/load/sem-id/{slug}", name = "load.without_id")]
-pub async fn without_id(category: Load<Category, CategoryReading>) -> Json<Value> {
-    Json(json!({ "name": category.name }))
-}
-
 fn get(uri: &str, reader: Option<&str>) -> rors::axum::http::Request<rors::axum::body::Body> {
     let mut req = rors::axum::http::Request::builder().uri(uri);
     if let Some(reader) = reader {
@@ -110,9 +104,4 @@ async fn load_reads_the_route_id_through_the_policy_scope() {
     // nem UTF-8 válido: vem do cliente, então também é `404`, e não `500`
     let res = app.request(get("/load/categories/%FF", Some("tudo"))).await.assert_status(StatusCode::NOT_FOUND);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-404"));
-
-    // rota sem `{id}`: erro do programa
-    let res = app.request(get("/load/sem-id/esportes", Some("tudo"))).await;
-    let res = res.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-500"));
 }
