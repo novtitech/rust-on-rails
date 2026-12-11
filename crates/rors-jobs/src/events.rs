@@ -40,6 +40,8 @@ pub struct SubscriberDef {
     pub name: &'static str,
     /// [`Event::NAME`] do evento assinado.
     pub event: &'static str,
+    /// Fila das entregas (`#[subscriber(queue = "…")]`, ADR 0347; padrão `default`).
+    pub queue: &'static str,
     /// Lê os dados do evento e chama a função do assinante.
     pub handle: fn(Ctx, serde_json::Value) -> DeliverFuture,
 }
@@ -48,7 +50,8 @@ pub struct SubscriberDef {
 #[linkme::distributed_slice]
 pub static SUBSCRIBERS: [SubscriberDef];
 
-/// Job embutido que entrega um evento a um assinante, na fila `default`, com até 5 tentativas.
+/// Job embutido que entrega um evento a um assinante, na fila do assinante (padrão `default`),
+/// com até 5 tentativas.
 /// Cada assinante tem a sua entrega: a falha de um não repete os outros.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,7 +94,8 @@ pub const __DELIVER_EVENT: JobDef = JobDef {
     recurring: None,
 };
 
-/// Publica o evento: grava uma entrega (`rors.DeliverEvent`) para cada assinante dele.
+/// Publica o evento: grava uma entrega (`rors.DeliverEvent`) para cada assinante dele, na fila
+/// do assinante.
 /// Com `&mut tx`, as entregas só existem se a transação fizer commit (outbox): o evento sai
 /// junto com a mudança que o causou, ou não sai. Com `&db`, cada entrega é gravada por conta
 /// própria. Devolve quantas entregas gravou (0 se o evento não tem assinantes).
@@ -115,7 +119,16 @@ pub fn emit<'e, E: Event>(
         for subscriber in SUBSCRIBERS.iter().filter(|s| s.event == E::NAME) {
             let delivery =
                 DeliverEvent { subscriber: subscriber.name.to_owned(), event: E::NAME.to_owned(), data: data.clone() };
-            delivery.enqueue(conn.__reborrow()).await?;
+            let payload = crate::encode(&delivery)?;
+            let job = crate::store::NewJob {
+                queue: subscriber.queue,
+                name: DeliverEvent::NAME,
+                payload: &payload,
+                max_attempts: DeliverEvent::MAX_ATTEMPTS,
+                delay: std::time::Duration::ZERO,
+                priority: DeliverEvent::PRIORITY,
+            };
+            crate::store::insert(conn.__reborrow(), &job).await?;
             sent += 1;
         }
         Ok(sent)
@@ -169,9 +182,9 @@ mod tests {
     #[test]
     fn subscribers_with_the_same_name_fail_the_boot() {
         let defs = [
-            SubscriberDef { name: "a::on_paid", event: "orders.Paid", handle: noop },
-            SubscriberDef { name: "b::on_paid", event: "orders.Paid", handle: noop },
-            SubscriberDef { name: "a::on_paid", event: "orders.Shipped", handle: noop },
+            SubscriberDef { name: "a::on_paid", event: "orders.Paid", queue: "default", handle: noop },
+            SubscriberDef { name: "b::on_paid", event: "orders.Paid", queue: "default", handle: noop },
+            SubscriberDef { name: "a::on_paid", event: "orders.Shipped", queue: "default", handle: noop },
         ];
         let err = check_subscribers(&defs).expect_err("nome repetido");
         assert!(err.to_string().starts_with("[RORS-JOB-009] dois assinantes se chamam `a::on_paid`"), "{err}");

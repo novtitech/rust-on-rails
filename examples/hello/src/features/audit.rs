@@ -99,7 +99,7 @@ pub async fn create(ctx: Ctx, Json(form): Json<AuditForm>) -> Result<(StatusCode
 }
 
 /// Evento de domínio (ADR 0346): alguém pediu um registro de auditoria. Cada assinante abaixo
-/// recebe a sua entrega pela fila `default`.
+/// recebe a sua entrega, na fila dele.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(crate = "rors::serde", deny_unknown_fields)]
 pub struct AuditRequested {
@@ -116,9 +116,10 @@ async fn record_requested(ctx: Ctx, event: AuditRequested) -> Result<(), JobErro
     RecordAudit { message: format!("registrado: {}", event.message) }.perform(ctx).await
 }
 
-/// Assinante com nome fixo, que sobrevive a mudanças de módulo. Falha com a mensagem
-/// `falhar`, para mostrar que a falha de um assinante não repete os outros.
-#[subscriber(name = "audit.notify_requested")]
+/// Assinante com nome fixo, que sobrevive a mudanças de módulo, e entregas na fila `audit`
+/// (ADR 0347). Falha com a mensagem `falhar`, para mostrar que a falha de um assinante não
+/// repete os outros.
+#[subscriber(name = "audit.notify_requested", queue = "audit")]
 async fn notify_requested(ctx: Ctx, event: AuditRequested) -> Result<(), JobError> {
     if event.message == "falhar" {
         return Err(JobError::new("aviso simulado falhou"));

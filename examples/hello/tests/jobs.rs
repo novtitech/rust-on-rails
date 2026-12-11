@@ -206,8 +206,8 @@ async fn an_event_emitted_in_a_transaction_reaches_each_subscriber_only_after_co
     let mut tx = db.begin().await.unwrap();
     rors::jobs::emit(&AuditRequested { message: "pago".into() }, &mut tx).await.unwrap();
     tx.commit().await.unwrap();
-    let default = queue(&app, "default").await;
-    assert_eq!(default.ready, 2, "as entregas vão para a fila `default`");
+    assert_eq!(queue(&app, "default").await.ready, 1, "a entrega do assinante sem `queue` vai para `default`");
+    assert_eq!(queue(&app, "audit").await.ready, 1, "a do `#[subscriber(queue = \"audit\")]`, para `audit`");
     let run = app.perform_jobs().await;
     assert_eq!((run.performed, run.failed), (2, 0));
     let mut messages = audit_messages(&app).await;
@@ -222,19 +222,20 @@ async fn a_failing_subscriber_is_retried_alone() {
     let run = app.perform_jobs().await;
     assert_eq!((run.performed, run.failed), (1, 1));
     assert_eq!(audit_messages(&app).await, ["registrado: falhar"], "o outro assinante recebeu o evento");
-    let default = queue(&app, "default").await;
-    assert_eq!(default.ready + default.scheduled, 1, "só a entrega que falhou volta à fila");
+    let audit = queue(&app, "audit").await;
+    assert_eq!(audit.ready + audit.scheduled, 1, "só a entrega que falhou volta à fila, a do assinante");
     #[derive(rors::record::Row)]
     struct Pending {
+        queue: String,
         name: String,
         payload: String,
     }
-    let pending = rors::sql!("SELECT name, payload FROM rors_jobs")
+    let pending = rors::sql!("SELECT queue, name, payload FROM rors_jobs")
         .fetch_all::<Pending>(&app.ctx().db())
         .await
         .expect("consulta");
     let [left] = pending.as_slice() else { panic!("uma entrega pendente: {}", pending.len()) };
-    assert_eq!(left.name, "rors.DeliverEvent");
+    assert_eq!((left.queue.as_str(), left.name.as_str()), ("audit", "rors.DeliverEvent"));
     let payload: Value = serde_json::from_str(&left.payload).expect("JSON");
     assert_eq!(
         payload,
