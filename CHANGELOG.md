@@ -6,6 +6,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.5.0] - 2026-12-11
+
 ### Adicionado
 
 - Extrator `rors::IfUnmodifiedSince`: `if_unmodified_since.check(&last_modified)?` dá `412` com `RORS-WEB-412` se o recurso mudou depois da data do cliente; com `If-Match` ou data inválida, o cabeçalho é ignorado (RFC 9110 §13.1.4). O `categories.update` do `hello` confere os dois ([ADR 0331](docs/decisoes/0331-if-unmodified-since.md)).
@@ -838,7 +840,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `examples/hello`: aplicação de referência com CRUD e 17 testes de integração.
 - Documentação de arquitetura em `docs/` (17 documentos).
 
-[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.4.1...develop
+[Não lançado]: https://github.com/novtitech/rust-on-rails/compare/v0.5.0...develop
+[0.5.0]: https://github.com/novtitech/rust-on-rails/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/novtitech/rust-on-rails/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/novtitech/rust-on-rails/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/novtitech/rust-on-rails/compare/v0.2.0...v0.3.0
