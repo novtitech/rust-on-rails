@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/novtitech/rust-on-rails"
@@ -29,17 +29,17 @@ rust-version = "1.94"
 
 [workspace.dependencies]
 # internos
-rors = { path = "crates/rors", version = "0.4.0" }
-rors-core = { path = "crates/rors-core", version = "0.4.0" }
-rors-cron = { path = "crates/rors-cron", version = "0.4.0" }
-rors-web = { path = "crates/rors-web", version = "0.4.0" }
-rors-auth = { path = "crates/rors-auth", version = "0.4.0" }
-rors-contract = { path = "crates/rors-contract", version = "0.4.0" }
-rors-jobs = { path = "crates/rors-jobs", version = "0.4.0" }
-rors-mailer = { path = "crates/rors-mailer", version = "0.4.0" }
-rors-i18n = { path = "crates/rors-i18n", version = "0.4.0" }
-rors-macros = { path = "crates/rors-macros", version = "0.4.0" }
-rors-record = { path = "crates/rors-record", version = "0.4.0", default-features = false }
+rors = { path = "crates/rors", version = "0.4.1" }
+rors-core = { path = "crates/rors-core", version = "0.4.1" }
+rors-cron = { path = "crates/rors-cron", version = "0.4.1" }
+rors-web = { path = "crates/rors-web", version = "0.4.1" }
+rors-auth = { path = "crates/rors-auth", version = "0.4.1" }
+rors-contract = { path = "crates/rors-contract", version = "0.4.1" }
+rors-jobs = { path = "crates/rors-jobs", version = "0.4.1" }
+rors-mailer = { path = "crates/rors-mailer", version = "0.4.1" }
+rors-i18n = { path = "crates/rors-i18n", version = "0.4.1" }
+rors-macros = { path = "crates/rors-macros", version = "0.4.1" }
+rors-record = { path = "crates/rors-record", version = "0.4.1", default-features = false }
 
 # externos
 anyhow = "1"
