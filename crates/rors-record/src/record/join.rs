@@ -1161,7 +1161,7 @@ pub enum OnSecond {}
 
 /// Consulta com dois joins a partir da tabela da consulta, criada por [`Joined::join`] (ADR
 /// 0343): `Post::query().join(posts::author).join(posts::category)`. Termina em `all` (trios
-/// `(R, T, U)`), `first` ou `count`.
+/// `(R, T, U)`), `first`, `count` ou `paginate` (ADR 0344).
 pub struct Joined2<R, T, U> {
     first: Joined<R, T>,
     second: QueryOf<U>,
@@ -1304,9 +1304,34 @@ impl<R: Record, T: Record, U: Record> Joined2<R, T, U> {
     ///
     /// `RORS-DB-015` se houver parâmetros demais; `RORS-DB-003` em falha do banco.
     pub async fn all<'e>(self, exec: impl Executor<'e>) -> Result<Vec<(R, T, U)>, DbError> {
-        let conn = exec.conn();
-        let shape = Shape::Rows(&[], self.first.limit, self.first.offset);
-        let out = self.sql(conn.dialect(), &trio_list::<R, T, U>(), shape);
+        self.trios(exec.conn(), self.first.limit, self.first.offset).await
+    }
+
+    /// Uma página (a partir de 1) dos trios e o total de trios que passam nos filtros (ADR
+    /// 0344), no mesmo formato do [`Joined::paginate`]. O tamanho fica entre 1 e
+    /// [`MAX_PAGE_SIZE`]; o `limit` e o `offset` pedidos antes são ignorados, e a ordem termina
+    /// nos `id`, então as páginas não se sobrepõem.
+    ///
+    /// São duas consultas no mesmo executor: numa transação, total e página são consistentes.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`Joined2::all`].
+    pub async fn paginate<'e>(
+        self,
+        page: u32,
+        per_page: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<Paginated<(R, T, U)>, DbError> {
+        let (page, per_page, offset) = page_window(page, per_page);
+        let mut conn = exec.conn();
+        let total = u64::try_from(self.count_trios(conn.reborrow()).await?).unwrap_or(0);
+        let items = self.trios(conn, Some(per_page), Some(offset)).await?;
+        Ok(Paginated::new(items, page, per_page, total))
+    }
+
+    async fn trios(&self, conn: Conn<'_>, limit: Option<u32>, offset: Option<u64>) -> Result<Vec<(R, T, U)>, DbError> {
+        let out = self.sql(conn.dialect(), &trio_list::<R, T, U>(), Shape::Rows(&[], limit, offset));
         let rows = self.run(conn, out).await?;
         rows.into_iter()
             .map(|mut row| {
@@ -1335,7 +1360,10 @@ impl<R: Record, T: Record, U: Record> Joined2<R, T, U> {
     ///
     /// Os mesmos de [`Joined2::all`].
     pub async fn count<'e>(self, exec: impl Executor<'e>) -> Result<i64, DbError> {
-        let conn = exec.conn();
+        self.count_trios(exec.conn()).await
+    }
+
+    async fn count_trios(&self, conn: Conn<'_>) -> Result<i64, DbError> {
         let out = self.sql(conn.dialect(), "COUNT(*) AS \"count\"", Shape::Unordered);
         let context = || format!("contagem em `{}` com `{}` e `{}`", R::TABLE, T::TABLE, U::TABLE);
         let row = self

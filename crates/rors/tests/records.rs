@@ -999,6 +999,18 @@ async fn a_second_join_gives_trios_filtered_and_ordered_by_the_three_tables() {
         assert_eq!(trios(window), ["SQL/Ana/web", "SQL/Ana/dados"]);
         assert_eq!(query().filter(tags::name.eq("nenhuma")).count(&db).await.unwrap(), 0);
 
+        // ADR 0344: páginas dos trios com o total; o `limit` pedido antes não conta, e o tamanho
+        // fica entre 1 e o máximo.
+        let page = query().limit(1).paginate(1, 3, &db).await.unwrap();
+        let first_three = ["Rust/Ana/web", "SQL/Ana/web", "SQL/Ana/dados"].map(str::to_owned).to_vec();
+        assert_eq!((trios(page.items), page.page, page.per_page, page.total), (first_three, 1, 3, 4));
+        let page = query().paginate(2, 3, &db).await.unwrap();
+        assert_eq!((trios(page.items), page.page, page.total), (vec!["Go/Bia/dados".to_owned()], 2, 4));
+        let page = query().paginate(0, 0, &db).await.unwrap();
+        assert_eq!((trios(page.items), page.page, page.per_page), (vec!["Rust/Ana/web".to_owned()], 1, 1));
+        let page = query().filter(tags::name.eq("web")).paginate(1, 10, &db).await.unwrap();
+        assert_eq!((trios(page.items), page.total), (vec!["Rust/Ana/web".to_owned(), "SQL/Ana/web".to_owned()], 2));
+
         // A mesma tabela nos dois joins: o lado vem explícito.
         let shelf = Shelf::create(NewShelf { name: "Geral".into() }, &db).await.unwrap();
         let book = |title: &str| NewBook { shelf_id: shelf.id, title: title.into() };
