@@ -45,7 +45,7 @@ O join tipado (ADR 0155) junta cada Record ao alvo do `belongs_to` e aceita filt
 - **Fora deste incremento:**
   - `group_by` e `having` sobre o join (o `group_by`, com a agregação na projeção, chegou no ADR 0276, e o `having` no ADR 0277);
   - join por `has_many`;
-  - mais de um join por consulta.
+  - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Verificação
 

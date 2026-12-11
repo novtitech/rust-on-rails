@@ -956,6 +956,72 @@ async fn join_by_has_many_through_pairs_each_record_with_each_target_once() {
     .await;
 }
 
+/// ADR 0343: dois joins a partir da tabela da consulta dão trios, com filtros e ordem nas três
+/// tabelas; um Record sem alvo em qualquer dos joins fica de fora.
+#[tokio::test]
+async fn a_second_join_gives_trios_filtered_and_ordered_by_the_three_tables() {
+    use rors::record::{OnJoined, OnSecond};
+    both("join_two", |db| async move {
+        let crew = people(&db).await;
+        let (ana, bia) = (&crew[0], &crew[1]);
+        let post = |author: &Author, title: &str| NewPost { author_id: author.id, title: title.into() };
+        let rust = Post::create(post(ana, "Rust"), &db).await.unwrap();
+        let sql = Post::create(post(ana, "SQL"), &db).await.unwrap();
+        let go = Post::create(post(bia, "Go"), &db).await.unwrap();
+        Post::create(post(bia, "Sem tag"), &db).await.unwrap();
+        let web = Tag::create(NewTag { name: "web".into() }, &db).await.unwrap();
+        let data = Tag::create(NewTag { name: "dados".into() }, &db).await.unwrap();
+        for (p, t) in [(&rust, &web), (&sql, &web), (&sql, &data), (&go, &data)] {
+            Tagging::create(NewTagging { post_id: p.id, tag_id: t.id }, &db).await.unwrap();
+        }
+        let trios = |rows: Vec<(Post, Author, Tag)>| {
+            rows.into_iter().map(|(p, a, t)| format!("{}/{}/{}", p.title, &a.name[..3], t.name)).collect::<Vec<_>>()
+        };
+        let query = || Post::query().join(posts::author).join(posts::tags);
+
+        // Um trio por tag de cada post, na ordem do post e, no empate, da tag; o post sem tag sai.
+        assert_eq!(
+            trios(query().all(&db).await.unwrap()),
+            ["Rust/Ana/web", "SQL/Ana/web", "SQL/Ana/dados", "Go/Bia/dados"]
+        );
+        assert_eq!(query().count(&db).await.unwrap(), 4);
+
+        // Filtros e ordem em cada uma das três tabelas.
+        let tagged = query().filter(tags::name.eq("dados")).all(&db).await.unwrap();
+        assert_eq!(trios(tagged), ["SQL/Ana/dados", "Go/Bia/dados"]);
+        let by_bia = query().filter(authors::name.eq("Bia Lima")).all(&db).await.unwrap();
+        assert_eq!(trios(by_bia), ["Go/Bia/dados"]);
+        let titled = query().filter(posts::title.eq("SQL")).order(tags::name.asc()).all(&db).await.unwrap();
+        assert_eq!(trios(titled), ["SQL/Ana/dados", "SQL/Ana/web"]);
+        let newest_author = query().order(authors::name.desc()).first(&db).await.unwrap().map(|(p, ..)| p.title);
+        assert_eq!(newest_author.as_deref(), Some("Go"));
+        let window = query().limit(2).offset(1).all(&db).await.unwrap();
+        assert_eq!(trios(window), ["SQL/Ana/web", "SQL/Ana/dados"]);
+        assert_eq!(query().filter(tags::name.eq("nenhuma")).count(&db).await.unwrap(), 0);
+
+        // A mesma tabela nos dois joins: o lado vem explícito.
+        let shelf = Shelf::create(NewShelf { name: "Geral".into() }, &db).await.unwrap();
+        let book = |title: &str| NewBook { shelf_id: shelf.id, title: title.into() };
+        let (a, b) = (Book::create(book("A"), &db).await.unwrap(), Book::create(book("B"), &db).await.unwrap());
+        let rui = Reader::create(NewReader { name: "Rui".into() }, &db).await.unwrap();
+        Loan::create(NewLoan { reader_id: rui.id, book_id: a.id }, &db).await.unwrap();
+        for wished in [&a, &b] {
+            readers::wishlist.link(rui.id, wished.id, &db).await.unwrap();
+        }
+        let rows = Reader::query()
+            .join(readers::books)
+            .join(readers::wishlist)
+            .filter::<OnSecond>(books::title.ne("A"))
+            .filter::<OnJoined>(books::title.eq("A"))
+            .all(&db)
+            .await
+            .unwrap();
+        let rows: Vec<_> = rows.into_iter().map(|(r, lent, wished)| (r.name, lent.title, wished.title)).collect();
+        assert_eq!(rows, [("Rui".to_owned(), "A".to_owned(), "B".to_owned())]);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn join_by_many_to_many_pairs_each_record_with_each_linked_target() {
     use rors::record::count_star;

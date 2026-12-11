@@ -49,7 +49,7 @@ O ADR 0276 trouxe o `group_by` e as agregações na projeção do join tipado, m
 - **Fora deste incremento:**
   - a ordem por uma agregação, no join e fora dele (chegou no ADR 0278);
   - join por `has_many` (chegou no ADR 0282);
-  - mais de um join por consulta.
+  - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Verificação
 

@@ -20,7 +20,7 @@ O join tipado aceita `belongs_to`, `has_many` (ADR 0282) e `has_one` (ADR 0287).
 7. **Fora deste incremento:**
    - join por `has_many(.., through = ..)` (chegou no ADR 0289);
    - colunas da tabela de junção no `select` ou no `filter`;
-   - mais de um join por consulta.
+   - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Alternativas consideradas
 

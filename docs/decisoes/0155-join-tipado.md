@@ -42,5 +42,5 @@ Faltava ordenar pela tabela ligada (posts pelo nome do autor) e ler colunas das 
 - Fora deste incremento:
   - agregações e `group_by` sobre o join (as agregações chegaram no ADR 0274, e o `group_by` no ADR 0276);
   - join por `has_many` (chegou no ADR 0282) e por `has_one` (chegou no ADR 0287) e `many_to_many` (chegou no ADR 0288) e `through` (chegou no ADR 0289);
-  - mais de um join por consulta;
+  - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md));
   - `paginate` no join (chegou no ADR 0275).

@@ -43,7 +43,7 @@ Os ADRs 0155 a 0279 deixaram o join por `has_many` de fora.
 - **Negativas:** o par se repete por linha associada, como no SQL. Para contar Records, e não pares, use `count_distinct(authors::id)` ou o `group_by`.
 - **Fora deste incremento:**
   - join por `has_one` (chegou no ADR 0287), `through` (chegou no ADR 0289) e `many_to_many` (chegou no ADR 0288);
-  - mais de um join por consulta.
+  - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Verificação
 

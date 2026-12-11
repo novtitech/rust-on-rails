@@ -45,7 +45,7 @@ O `having` (ADR 0092) recebe uma comparação sobre uma agregação (`count_star
 - **Fora deste incremento:**
   - `or` entre agregações das duas tabelas no join;
   - join por `has_many` (chegou no ADR 0282);
-  - mais de um join por consulta.
+  - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Verificação
 
