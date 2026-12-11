@@ -392,4 +392,4 @@ Resumo abaixo. O detalhamento completo, incluindo JWT, OAuth2/OIDC, RBAC/ABAC e 
 | Segredos | `config/credentials/*.age` criptografados, chave fora do repositório |
 | Vazamento em logs | Filtro de parâmetros (`password`, `token`, `cpf`...) configurável |
 | Código inseguro | Código gerado com `#![forbid(unsafe_code)]` |
-| Auditoria | `#[record(audited)]` grava quem alterou o quê e quando (tabela de auditoria) |
+| Auditoria | `#[record(audited)]` grava quem alterou o quê e quando (tabela `rors_audits`; existe desde o [ADR 0348](decisoes/0348-auditoria-de-records.md), sem as operações em massa) |
