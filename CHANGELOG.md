@@ -6,8 +6,6 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
-## [0.5.0] - 2026-12-11
-
 ### Adicionado
 
 - `Download::file` leva o `Last-Modified` com a data de modificação do arquivo, e `Download::revalidate()` troca o `Cache-Control: no-store` por `private, no-cache`: o navegador guarda a cópia e recebe `304` sem corpo enquanto o arquivo não muda; o padrão continua `no-store` ([ADR 0342](docs/decisoes/0342-last-modified-no-download.md)).
@@ -21,6 +19,18 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - `#[action(.., deprecated = "AAAA-MM-DD", sunset = "AAAA-MM-DD", deprecation_link = "https://…")]`: a rota da action responde com `Deprecation`, `Sunset` e `Link: rel="deprecation"`, inclusive nos erros, e sai depreciada no OpenAPI, no `rors routes` e no painel; as datas e o link são conferidos na compilação, e a action vence a regra de prefixo de `[[web.deprecations]]` ([ADR 0334](docs/decisoes/0334-depreciacao-por-action.md)).
 - `rors g api`: o `delete` gerado também confere o `If-Match`: com a etiqueta de outra versão é `412` (`RORS-WEB-412`) e o registro fica; sem o cabeçalho, apaga como antes ([ADR 0333](docs/decisoes/0333-if-match-no-delete-do-generate-api.md)).
 - `rors g api`: o `update` gerado aceita `If-Match` com o `ETag` do `show` e responde `412` (`RORS-WEB-412`) a uma etiqueta de outra versão; a resposta leva o `ETag` novo. Sem o cabeçalho, grava como antes; com dono, a policy vem antes da conferência. O teste gerado cobre o `412` e o sucesso ([ADR 0332](docs/decisoes/0332-if-match-no-generate-api.md)).
+
+### Incompatível
+
+- No PostgreSQL, um lote de migration de dados que espera mais de 10 segundos por um lock agora é desfeito com `RORS-DB-041`; para o comportamento anterior, `database.migration_lock_timeout = "0s"` ([ADR 0341](docs/decisoes/0341-lock-timeout-nas-migrations-de-dados.md)).
+- No PostgreSQL, uma migration que espera mais de 10 segundos por um lock de tabela agora é desfeita com `RORS-DB-040`; para o comportamento anterior, `database.migration_lock_timeout = "0s"` ([ADR 0339](docs/decisoes/0339-lock-timeout-nas-migrations.md)).
+- Um `#[contract(...)]` num campo de `#[derive(Contract)]`, antes ignorado, agora só aceita `deprecated`; outra opção é erro de compilação ([ADR 0336](docs/decisoes/0336-campos-depreciados-nos-contratos.md)).
+- `ActionDef` ganhou o campo `deprecated` ([ADR 0334](docs/decisoes/0334-depreciacao-por-action.md)), preenchido pelo `#[action]`, e `rors_contract::client::ClientOp` o campo `deprecated` ([ADR 0335](docs/decisoes/0335-deprecated-no-api-client.md)); quem monta um deles campo a campo precisa acrescentar `deprecated: None`.
+
+## [0.5.0] - 2026-12-11
+
+### Adicionado
+
 - Extrator `rors::IfUnmodifiedSince`: `if_unmodified_since.check(&last_modified)?` dá `412` com `RORS-WEB-412` se o recurso mudou depois da data do cliente; com `If-Match` ou data inválida, o cabeçalho é ignorado (RFC 9110 §13.1.4). O `categories.update` do `hello` confere os dois ([ADR 0331](docs/decisoes/0331-if-unmodified-since.md)).
 - `rors::LastModified` põe o `Last-Modified` na resposta (`from_unix_secs`, `from_unix_micros`, `from_system_time`), e o `GET` com `If-Modified-Since` igual ou mais novo recebe `304` sem corpo, mesmo com `web.etag = false`; com `If-None-Match`, vale só a etiqueta. As três formas de data HTTP da RFC 9110 são aceitas ([ADR 0330](docs/decisoes/0330-last-modified.md)).
 - O painel `/_rors` marca as rotas de um prefixo de `[[web.deprecations]]` com as datas da regra, no HTML e no campo `deprecated` do `/_rors/api/routes` ([ADR 0329](docs/decisoes/0329-depreciacao-no-painel.md)).
@@ -716,10 +726,6 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
-- No PostgreSQL, um lote de migration de dados que espera mais de 10 segundos por um lock agora é desfeito com `RORS-DB-041`; para o comportamento anterior, `database.migration_lock_timeout = "0s"` ([ADR 0341](docs/decisoes/0341-lock-timeout-nas-migrations-de-dados.md)).
-- No PostgreSQL, uma migration que espera mais de 10 segundos por um lock de tabela agora é desfeita com `RORS-DB-040`; para o comportamento anterior, `database.migration_lock_timeout = "0s"` ([ADR 0339](docs/decisoes/0339-lock-timeout-nas-migrations.md)).
-- Um `#[contract(...)]` num campo de `#[derive(Contract)]`, antes ignorado, agora só aceita `deprecated`; outra opção é erro de compilação ([ADR 0336](docs/decisoes/0336-campos-depreciados-nos-contratos.md)).
-- `ActionDef` ganhou o campo `deprecated` ([ADR 0334](docs/decisoes/0334-depreciacao-por-action.md)), preenchido pelo `#[action]`, e `rors_contract::client::ClientOp` o campo `deprecated` ([ADR 0335](docs/decisoes/0335-deprecated-no-api-client.md)); quem monta um deles campo a campo precisa acrescentar `deprecated: None`.
 - O `rors deploy onprem` recusa um build com mudanças não commitadas (o projeto, antes de compilar, ou o pacote do `--skip-build`); `--allow-dirty` aceita, com a marca `dirty` no `/metrics` e nos logs ([ADR 0313](docs/decisoes/0313-deploy-recusa-build-com-mudancas.md)).
 - O `next_cursor` do `cursor_page_by` leva a coluna e a direção (`<coluna>.<a|d>.<valor>_<id>`): um cursor de outra ordem é `422` (`RORS-DB-026`) em vez de uma página errada, e um cursor emitido antes desta versão é recusado uma vez; o cliente recomeça da primeira página ([ADR 0193](docs/decisoes/0193-ordenacao-e-paginacao-na-query-tipada.md)).
 - `SecuritySection` ganhou o campo `cors` ([ADR 0143](docs/decisoes/0143-cors.md)); quem monta a seção campo a campo precisa acrescentá-lo (o `Default` já o preenche).
