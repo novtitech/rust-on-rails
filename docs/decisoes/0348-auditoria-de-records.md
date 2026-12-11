@@ -40,7 +40,7 @@ A docs/09 e a docs/03 planejam `#[record(audited)]`: saber quem alterou o quê e
 - **Migração e compatibilidade:**
   - aditiva: o atributo era recusado na compilação, e os Records sem ele não mudam.
 - **Fora deste incremento:**
-  - as operações em massa e a escrita aninhada (chegaram no ADR 0349, menos o `upsert`);
+  - as operações em massa e a escrita aninhada (chegaram no ADR 0349; o `upsert`, no ADR 0353);
   - valores antigos e novos de colunas escolhidas;
   - o ator preenchido pelo usuário logado sem `with_actor` (chegou no ADR 0352, pelo `subject` da sessão);
   - hash encadeado e exportação para SIEM ([docs/09](../09-seguranca.md)).

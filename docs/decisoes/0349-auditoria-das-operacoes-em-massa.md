@@ -40,7 +40,7 @@ O [ADR 0348](0348-auditoria-de-records.md) audita as operações por linha. As o
 - **Migração e compatibilidade:**
   - aditiva para quem não usa `audited`. Quem já usava ganha linhas novas na trilha.
 - **Fora deste incremento:**
-  - o `upsert` (a ação seria `create` ou `update` conforme a linha existisse, o que o comando não informa nos dois bancos do mesmo jeito);
+  - o `upsert` (a ação seria `create` ou `update` conforme a linha existisse, o que o comando não informa nos dois bancos do mesmo jeito; chegou no ADR 0353);
   - o `sql!`, que não passa pelo Record.
 
 ## Verificação
