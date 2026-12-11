@@ -35,7 +35,7 @@ O extrator `Load<R, P>` do [ADR 0374](0374-extrator-load.md) lê o parâmetro `{
   - uma action que já usava `Load` numa rota sem `{id}` deixa de compilar. Ela falharia em toda requisição com login, então não havia uso correto a preservar.
 - **Fora deste incremento:**
   - o nome do parâmetro configurável, para rotas aninhadas;
-  - a checagem de leituras no `rors check authz`.
+  - a checagem de leituras no `rors check authz` (chegou no ADR 0376).
 
 ## Verificação
 

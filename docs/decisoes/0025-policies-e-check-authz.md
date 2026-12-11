@@ -51,7 +51,7 @@ Controle de acesso quebrado é o primeiro item do OWASP Top 10:2025 (A01). O err
 7. **Fora deste incremento:**
    - `Current<User>` e `require_login()`;
    - trait `Policy<R>` com `scope` (filtro no SQL) (chegou no ADR 0373) e `Load<T>` (chegou no ADR 0374);
-   - a checagem de leituras: o IDOR em `GET /orders/{id}` é resolvido pelo `scope`/`Load<T>`, e até lá depende de revisão. Um `check authz --queries`, ou um aviso para `GET` com `{id}` no caminho, fica para quando houver esse caminho;
+   - a checagem de leituras (chegou no ADR 0376, como aviso): o IDOR em `GET /orders/{id}` é resolvido pelo `scope`/`Load<T>`, e até lá depende de revisão. Um `check authz --queries`, ou um aviso para `GET` com `{id}` no caminho, fica para quando houver esse caminho;
    - RBAC (`rors g rbac`, `#[derive(Permission)]`), ABAC com `Subject`/`Env`, Cedar, `#[sensitive]`, auditoria das decisões em banco e o `can(..)` do frontend.
 
 ## Alternativas consideradas

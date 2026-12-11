@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors check authz` avisa das leituras (`GET`) com `{id}` sem `Load`, `authorize!` nem `skip_authz` (`reads_unchecked` e `reads_scoped` no `--json`), sem mudar o resultado; `Authz::Scoped` (`"scoped"` no `routes --json`) marca a action com `Load` e sem `authorize!`, que numa action de comando continua sem autorização (ADR 0376).
 - O `#[action]` recusa na compilação um parâmetro `Load<R, P>` numa rota sem o segmento `{id}`, com a mensagem apontando o tipo (ADR 0375).
 - Extrator `rors::policy::Load<R, P>` (no prelude dos apps com banco): `pub async fn show(post: Load<Post, PostPolicy>)` exige o login do `Subject` da policy, lê o `{id}` da rota e busca pelo `scope`, com `404` (`RORS-DB-012`) igual para o registro fora do escopo e o inexistente (ADR 0374).
 - `rors::policy::Policy<R>` (no prelude), com `type Subject` e `scope`: `Post::query().scoped::<PostPolicy>(&user)` soma o filtro do que o usuário pode ver a todo `WHERE` da consulta, inclusive `update_all_rows` e `delete_all_rows`, e `QueryOf::find(id, &db)` devolve o registro fora do escopo como o `404` de um id que não existe (ADR 0373).
