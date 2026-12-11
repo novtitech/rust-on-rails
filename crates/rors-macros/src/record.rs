@@ -11,8 +11,7 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Type};
 
 /// Atributos de `#[record(...)]` previstos para marcos seguintes: erro claro em vez de
 /// serem ignorados (a macro não mente sobre o que faz).
-const PLANNED: &[(&str, &str)] =
-    &[("audited", "auditoria ainda não está disponível"), ("database", "múltiplos bancos ainda não estão disponíveis")];
+const PLANNED: &[(&str, &str)] = &[("database", "múltiplos bancos ainda não estão disponíveis")];
 
 /// Nome SQL válido: `[a-z_][a-z0-9_]*`, até 63 caracteres (as mesmas regras das migrations).
 fn check_sql_name(name: &str, span: Span, what: &str) -> syn::Result<()> {
@@ -863,6 +862,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut columns_name: Option<LitStr> = None;
     let mut timestamps = false;
     let mut soft_delete = false;
+    let mut audited = false;
     let mut assocs: Vec<Assoc> = Vec::new();
     let mut polys: Vec<Poly> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("record")) {
@@ -879,6 +879,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
                 "soft_delete" => {
                     soft_delete = true;
+                    Ok(())
+                }
+                "audited" => {
+                    audited = true;
                     Ok(())
                 }
                 "columns" => {
@@ -903,7 +907,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
                         "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
-                         `soft_delete`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
+                         `soft_delete`, `audited`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
                          `many_to_many(...)` e `belongs_to_poly(...)`"
                     ))),
                 },
@@ -1102,6 +1106,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
             const TIMESTAMPS: bool = #timestamps;
             const SOFT_DELETE: bool = #soft_delete;
+            const AUDITED: bool = #audited;
 
             fn id(&self) -> ::rors::record::Id<Self> {
                 #id_check
@@ -1745,11 +1750,11 @@ mod tests {
 
     #[test]
     fn planned_and_unknown_attributes_are_errors() {
-        assert!(record_err("#[record(table = \"p\", audited)] struct P { id: PId }").contains("planejado"));
+        assert!(record_err("#[record(table = \"p\", database = \"x\")] struct P { id: PId }").contains("planejado"));
         let e = record_err("#[record(table = \"p\", soft_delete)] struct P { id: PId }");
         assert!(e.contains("exige o campo `deleted_at"), "{e}");
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
-            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `columns = \"...\"`, \
+            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `audited`, `columns = \"...\"`, \
              `belongs_to(...)`, `has_many(...)`, `has_one(...)`, `many_to_many(...)` e `belongs_to_poly(...)`"
         ));
         let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");

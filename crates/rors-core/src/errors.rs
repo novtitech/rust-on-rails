@@ -207,6 +207,10 @@ catalog! {
         "Outra transação segurava a tabela (uma consulta longa, uma transação esquecida aberta): rode a migration de novo, de preferência fora do pico, ou veja quem segura o lock em `pg_stat_activity`. Para esperar mais, aumente `database.migration_lock_timeout`.";
     "RORS-DB-041", "docs/04-camada-de-dados.md", "Um lote de uma migration de dados esperou mais que `database.migration_lock_timeout` por um lock no PostgreSQL; só ele foi desfeito, e o cursor ficou onde estava.",
         "Outra transação segurava as linhas ou a tabela do lote: rode `db data` de novo, que ela retoma do mesmo cursor, de preferência fora do pico (lotes menores também esperam menos). Para esperar mais, aumente `database.migration_lock_timeout`.";
+    "RORS-DB-042", "docs/04-camada-de-dados.md", "Uma mudança num Record com `#[record(audited)]` rodou dentro de `audit::with_actor` com um ator acima de 255 bytes; a mudança não foi gravada.",
+        "Use um identificador curto e estável como ator (ex.: `user:42`), sem dados pessoais.";
+    "RORS-DB-043", "docs/04-camada-de-dados.md", "A linha da trilha de auditoria de um Record com `#[record(audited)]` não foi gravada; a mudança não vale sem ela.",
+        "Crie a tabela `rors_audits` numa migration com `rors::record::create_audits_table(m)` e rode `db migrate`. Com `&mut tx`, não faça commit da transação depois do erro.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

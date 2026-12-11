@@ -33,6 +33,7 @@
 //! ```
 
 mod assoc;
+pub mod audit;
 mod datetime;
 mod exec;
 mod id;
@@ -97,6 +98,10 @@ pub trait Record: Sized + Send + Sync + 'static {
     /// as escondem (ADR 0148).
     #[doc(hidden)]
     const SOFT_DELETE: bool = false;
+    /// `#[record(audited)]`: `create`, `update`, `delete`, `hard_delete` e `restore` gravam
+    /// uma linha em `rors_audits` na mesma transação (ADR 0348).
+    #[doc(hidden)]
+    const AUDITED: bool = false;
 
     /// A chave primária.
     fn id(&self) -> Id<Self>;
@@ -245,7 +250,16 @@ pub mod ops {
     pub async fn create<'e, C: Changeset>(mut changeset: C, exec: impl Executor<'e>) -> Result<C::Record, DbError> {
         changeset.__prepare();
         changeset.validate()?;
-        insert_params::<C>(changeset.__into_params(), exec.conn()).await
+        let params = changeset.__into_params();
+        if !C::Record::AUDITED {
+            return insert_params::<C>(params, exec.conn()).await;
+        }
+        let columns: Vec<&'static str> = params.iter().map(|(c, _)| *c).collect();
+        let mut scope = audit::Scoped::begin(exec.conn()).await?;
+        let record = insert_params::<C>(params, scope.conn()).await?;
+        audit::write(scope.conn(), C::Record::TABLE, record.id().get(), audit::AuditAction::Create, &columns).await?;
+        scope.commit().await?;
+        Ok(record)
     }
 
     /// O de fora e os changesets de dentro num passo só (ADR 0162).
@@ -399,7 +413,16 @@ pub mod ops {
     ) -> Result<C::Record, DbError> {
         changeset.__prepare();
         changeset.validate()?;
-        update_params::<C>(id, changeset.__into_params(), exec.conn()).await
+        let params = changeset.__into_params();
+        if !C::Record::AUDITED || params.is_empty() {
+            return update_params::<C>(id, params, exec.conn()).await;
+        }
+        let columns: Vec<&'static str> = params.iter().map(|(c, _)| *c).collect();
+        let mut scope = audit::Scoped::begin(exec.conn()).await?;
+        let record = update_params::<C>(id, params, scope.conn()).await?;
+        audit::write(scope.conn(), C::Record::TABLE, id.get(), audit::AuditAction::Update, &columns).await?;
+        scope.commit().await?;
+        Ok(record)
     }
 
     /// O de fora e os changesets de dentro, que trocam os que a linha tinha (ADR 0210).
@@ -440,16 +463,26 @@ pub mod ops {
     }
 
     pub async fn delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
+        let mut scope = audited_scope::<R>(exec.conn()).await?;
         if R::SOFT_DELETE {
-            let affected = query::<R>().filter(by_id(id)).delete_all(exec).await?;
-            return if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) };
+            let affected = query::<R>().filter(by_id(id)).delete_all(scope.conn()).await?;
+            if affected == 0 {
+                return Err(not_found::<R>(Some(id.get())));
+            }
+        } else {
+            remove(id, scope.conn()).await?;
         }
-        hard_delete(id, exec).await
+        finish_audit::<R>(scope, id, audit::AuditAction::Delete).await
     }
 
     /// Apaga a linha de vez, mesmo com soft delete (ADR 0148).
     pub async fn hard_delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
-        let conn = exec.conn();
+        let mut scope = audited_scope::<R>(exec.conn()).await?;
+        remove(id, scope.conn()).await?;
+        finish_audit::<R>(scope, id, audit::AuditAction::HardDelete).await
+    }
+
+    async fn remove<R: Record>(id: Id<R>, conn: Conn<'_>) -> Result<(), DbError> {
         let sql = sql::delete(conn.dialect(), R::TABLE);
         let affected = conn
             .execute(sql, vec![Param::I64(id.get())])
@@ -460,13 +493,33 @@ pub mod ops {
 
     /// Desfaz o soft delete da linha e a devolve (ADR 0148).
     pub async fn restore<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
-        let conn = exec.conn();
+        let mut scope = audited_scope::<R>(exec.conn()).await?;
+        let conn = scope.conn();
         let sql = sql::restore(conn.dialect(), R::TABLE, R::COLUMNS);
         let row = conn
             .fetch_optional(sql, vec![Param::I64(id.get())])
             .await
             .map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))?;
-        decode_one(row, id.get())
+        let record = decode_one(row, id.get())?;
+        finish_audit::<R>(scope, id, audit::AuditAction::Restore).await?;
+        Ok(record)
+    }
+
+    /// Sem `#[record(audited)]`, a própria conexão; com, a transação da auditoria.
+    async fn audited_scope<R: Record>(conn: Conn<'_>) -> Result<audit::Scoped<'_>, DbError> {
+        if R::AUDITED { audit::Scoped::begin(conn).await } else { Ok(audit::Scoped::Borrowed(conn)) }
+    }
+
+    /// Grava a linha da auditoria (com `#[record(audited)]`) e confirma a transação dela.
+    async fn finish_audit<R: Record>(
+        mut scope: audit::Scoped<'_>,
+        id: Id<R>,
+        action: audit::AuditAction,
+    ) -> Result<(), DbError> {
+        if R::AUDITED {
+            audit::write(scope.conn(), R::TABLE, id.get(), action, &[]).await?;
+        }
+        scope.commit().await
     }
 
     fn now() -> Timestamp {

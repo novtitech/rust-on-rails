@@ -240,6 +240,22 @@ pub enum DbError {
         cursor.map_or_else(|| "inicial".to_owned(), |c| c.to_string())
     )]
     DataMigrationLockTimeout { id: String, cursor: Option<i64>, timeout: String },
+
+    /// O ator de `audit::with_actor` passou do limite (ADR 0348).
+    #[error(
+        "[RORS-DB-042] o ator da auditoria tem mais de {max} bytes, e a mudança não foi gravada; use um identificador curto, como `user:42`"
+    )]
+    AuditActor { max: usize },
+
+    /// A linha da auditoria de um Record com `#[record(audited)]` não foi gravada (ADR 0348).
+    #[error(
+        "[RORS-DB-043] a auditoria de `{table}` não foi gravada, e a mudança não vale sem ela: {source}. Se a tabela `rors_audits` ainda não existe, crie-a numa migration com `rors::record::create_audits_table(m)` e rode `db migrate`"
+    )]
+    AuditWrite {
+        table: &'static str,
+        #[source]
+        source: Source,
+    },
 }
 
 impl DbError {

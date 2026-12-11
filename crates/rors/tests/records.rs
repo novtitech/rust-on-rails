@@ -415,7 +415,36 @@ pub struct NewLoan {
     pub book_id: BookId,
 }
 
+/// Auditoria (ADR 0348): cada mudança grava uma linha em `rors_audits`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "memos", soft_delete, audited)]
+pub struct Memo {
+    pub id: MemoId,
+    pub title: String,
+    pub body: String,
+    pub deleted_at: Option<Timestamp>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Memo)]
+pub struct NewMemo {
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Memo)]
+pub struct RenameMemo {
+    pub title: String,
+}
+
 fn schema(m: &mut Migration) {
+    rors::record::create_audits_table(m);
+    m.create_table("memos", |t| {
+        t.string("title");
+        t.text("body");
+        t.timestamp("deleted_at").nullable();
+    });
     m.create_table("authors", |t| {
         t.string("name");
         t.string("email").unique();
@@ -784,6 +813,84 @@ async fn soft_delete_hides_the_row_until_it_is_restored_or_hard_deleted() {
         assert_eq!(Shelf::query().with_deleted().count(&db).await.unwrap(), 1);
     })
     .await;
+}
+
+#[tokio::test]
+async fn an_audited_record_leaves_a_trail_of_who_changed_which_columns_and_when() {
+    use rors::record::audit::{self, AuditAction};
+    both("audited", |db| async move {
+        let before = Timestamp::now();
+        let memo =
+            audit::with_actor("user:7", Memo::create(NewMemo { title: "Ata".into(), body: "texto".into() }, &db))
+                .await
+                .unwrap();
+        let id = memo.id;
+        let mut memo = memo;
+        memo.update(RenameMemo { title: "Ata final".into() }, &db).await.unwrap();
+        memo.clone().delete(&db).await.unwrap();
+        let memo =
+            audit::with_actor("admin:1", Memo::query().only_deleted().all(&db)).await.unwrap().remove(0).restore(&db);
+        let memo = audit::with_actor("admin:1", memo).await.unwrap();
+        audit::with_actor("admin:1", memo.hard_delete(&db)).await.unwrap();
+
+        let trail = audit::trail::<Memo>(id, &db).await.unwrap();
+        let summary: Vec<(AuditAction, Vec<String>, Option<&str>)> =
+            trail.iter().map(|e| (e.action, e.columns.clone(), e.actor.as_deref())).collect();
+        assert_eq!(
+            summary,
+            [
+                (AuditAction::Create, vec!["title".to_owned(), "body".to_owned()], Some("user:7")),
+                (AuditAction::Update, vec!["title".to_owned()], None),
+                (AuditAction::Delete, vec![], None),
+                (AuditAction::Restore, vec![], Some("admin:1")),
+                (AuditAction::HardDelete, vec![], Some("admin:1")),
+            ]
+        );
+        assert!(trail.iter().all(|e| e.at >= before), "cada linha tem a hora da mudança");
+
+        // Na transação do chamador: o rollback leva a mudança e a auditoria juntas.
+        let mut tx = db.begin().await.unwrap();
+        let undone = Memo::create(NewMemo { title: "Rascunho".into(), body: "x".into() }, &mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        assert!(audit::trail::<Memo>(undone.id, &db).await.unwrap().is_empty());
+
+        // Sem a auditoria, nada vale: o ator inválido desfaz a inclusão (no pool, a transação é
+        // aberta pela própria operação).
+        let long = "u".repeat(audit::MAX_ACTOR_BYTES + 1);
+        let err = audit::with_actor(long, Memo::create(NewMemo { title: "Longo".into(), body: "x".into() }, &db))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DbError::AuditActor { .. }), "{err}");
+        assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
+        assert_eq!(Memo::query().with_deleted().count(&db).await.unwrap(), 0, "a inclusão foi desfeita");
+
+        // Um Record sem `audited` não grava nada.
+        let shelf = Shelf::create(NewShelf { name: "Sem trilha".into() }, &db).await.unwrap();
+        let shelf_id = shelf.id;
+        shelf.delete(&db).await.unwrap();
+        assert!(audit::trail::<Shelf>(shelf_id, &db).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_missing_audits_table_fails_the_change_instead_of_skipping_the_trail() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    fn only_memos(m: &mut Migration) {
+        m.create_table("memos", |t| {
+            t.string("title");
+            t.text("body");
+            t.timestamp("deleted_at").nullable();
+        });
+    }
+    let def = MigrationDef { version: 20261205100000, name: "only_memos", file: file!(), define: only_memos };
+    Migrator::with_migrations(db.clone(), [def]).unwrap().migrate().await.unwrap();
+    let err = Memo::create(NewMemo { title: "Ata".into(), body: "x".into() }, &db).await.unwrap_err();
+    assert!(err.to_string().starts_with("[RORS-DB-043] a auditoria de `memos` não foi gravada"), "{err}");
+    assert!(err.to_string().contains("rors::record::create_audits_table(m)"), "{err}");
+    assert_eq!(Memo::count(&db).await.unwrap(), 0, "sem a trilha, a inclusão foi desfeita");
+    db.close().await;
 }
 
 #[tokio::test]
