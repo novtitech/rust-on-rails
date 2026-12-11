@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `hook.first_delivery_in(&mut tx, &id)` (`rors::webhook::WebhookTxExt`, no prelude): o id da entrega de webhook gravado na transação do efeito, que só fica lembrado com o commit (ADR 0366).
 - Tipo `json` nos geradores (`rors g model/resource/migration … specs:json`): campo `rors::record::Json<serde_json::Value>`; o `rors g api` aceita o campo de um Record existente, e o `Json<T>` do Record ganha o contrato TypeScript e o JSON Schema do valor de dentro (ADR 0365).
 - `StreamBody::attachment(nome)`: o corpo em fluxo baixa como arquivo, com o `Content-Disposition` e a limpeza do nome do `Download` (ADR 0364).
 - `StreamBody`: resposta com o corpo gerado aos poucos, de um `Stream`, de um canal (`StreamBody::channel`, que só termina bem com `finish()`) ou em NDJSON (`StreamBody::ndjson`); um erro no meio corta a conexão sem o fim do corpo, e o cliente percebe a resposta incompleta ([ADR 0363](docs/decisoes/0363-corpo-em-fluxo.md)).

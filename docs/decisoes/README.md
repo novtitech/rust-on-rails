@@ -368,4 +368,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0363](0363-corpo-em-fluxo.md) | Resposta com o corpo gerado aos poucos | Proposta |
 | [0364](0364-anexo-no-corpo-em-fluxo.md) | Nome de arquivo no corpo em fluxo | Proposta |
 | [0365](0365-tipo-json-nos-geradores.md) | Tipo `json` nos geradores | Proposta |
+| [0366](0366-entrega-de-webhook-na-transacao.md) | Id da entrega de webhook na transação do efeito | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
