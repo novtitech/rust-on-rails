@@ -245,6 +245,10 @@ fn check_authz_lists_command_actions_without_authorization() {
     reads.sort_unstable();
     assert_eq!(reads, ["categories.children", "categories.show", "products.show"], "{report}");
     assert_eq!(report["reads_scoped"], 0);
+    // as actions `sensitive`, para a revisão do que vai para a auditoria (ADR 0384)
+    let sensitive: Vec<&str> =
+        report["sensitive"].as_array().expect("lista").iter().filter_map(|r| r["name"].as_str()).collect();
+    assert_eq!(sensitive, ["products.delete"], "{report}");
 
     let text = hello(&url, &["check", "authz"]);
     assert!(!text.status.success());
@@ -253,6 +257,7 @@ fn check_authz_lists_command_actions_without_authorization() {
     let out = stdout(&text);
     assert!(out.contains("formulário de contato") && out.contains("leitura"), "{out}");
     assert!(out.contains("⚠ 3 leitura(s) por `{id}`") && out.contains("GET /products/{id}  products.show"), "{out}");
+    assert!(out.contains("Sensíveis") && out.contains("DELETE /products/{id}  products.delete"), "{out}");
 }
 
 #[test]

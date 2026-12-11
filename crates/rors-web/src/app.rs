@@ -1007,6 +1007,8 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
     let queries = infos.len().saturating_sub(commands.len());
     let (reads_scoped, reads_unchecked) = reads_by_id(infos);
     let reads_unchecked: Vec<AuthzItem<'_>> = reads_unchecked.iter().map(item).collect();
+    // Todas as rotas (comandos e leituras): o "permitido" delas vai para a auditoria (ADR 0383).
+    let sensitive: Vec<AuthzItem<'_>> = infos.iter().filter(|r| r.sensitive).map(|r| item(&r)).collect();
     let ok = unchecked.is_empty();
     if json {
         let mut report = serde_json::json!({
@@ -1019,6 +1021,7 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
             "queries_not_checked": queries,
             "reads_scoped": reads_scoped,
             "reads_unchecked": reads_unchecked,
+            "sensitive": sensitive,
             "scope": AUTHZ_SCOPE,
         });
         if !ok && let Some(map) = report.as_object_mut() {
@@ -1060,6 +1063,12 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
                 "    Leia pelo escopo da policy com `Load<Record, Policy>` ou, se o registro é público, declare \
                  `#[action(.., skip_authz = \"motivo\")]`."
             );
+        }
+        if !sensitive.is_empty() {
+            println!("  Sensíveis (o `authorize!` registra também o permitido, alvo `rors.policy`):");
+            for r in &sensitive {
+                println!("    {} {}  {}", r.method, r.path, r.name);
+            }
         }
         println!("  Nota: {AUTHZ_SCOPE} ({queries} leitura(s), {reads_scoped} pelo escopo de uma policy).");
     }

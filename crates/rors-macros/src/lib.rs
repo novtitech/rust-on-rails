@@ -403,7 +403,8 @@ fn expand_action(args: ActionArgs, mut func: ItemFn) -> syn::Result<proc_macro2:
         (None, _) => (quote!(Authorized), quote!(::core::option::Option::None)),
     };
 
-    if args.sensitive.is_some() {
+    let sensitive = args.sensitive.is_some();
+    if sensitive {
         rewrite_sensitive_block(&mut func.block, &route_name);
     }
 
@@ -456,6 +457,7 @@ fn expand_action(args: ActionArgs, mut func: ItemFn) -> syn::Result<proc_macro2:
             line: ::core::line!(),
             authz: ::rors::__private::Authz::#authz,
             skip_authz: #skip_reason,
+            sensitive: #sensitive,
             body_limit: #body_limit,
             timeout: #timeout,
             rate_limit: #rate_limit,

@@ -183,6 +183,7 @@ pub(crate) mod tests {
             line: 1,
             authz: crate::policy::Authz::Skipped,
             skip_authz: None,
+            sensitive: false,
             body_limit: None,
             timeout_ms: None,
             rate_limit: None,
