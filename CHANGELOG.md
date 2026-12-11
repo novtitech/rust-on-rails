@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Tipo `json` nos geradores (`rors g model/resource/migration … specs:json`): campo `rors::record::Json<serde_json::Value>`; o `rors g api` aceita o campo de um Record existente, e o `Json<T>` do Record ganha o contrato TypeScript e o JSON Schema do valor de dentro (ADR 0365).
 - `StreamBody::attachment(nome)`: o corpo em fluxo baixa como arquivo, com o `Content-Disposition` e a limpeza do nome do `Download` (ADR 0364).
 - `StreamBody`: resposta com o corpo gerado aos poucos, de um `Stream`, de um canal (`StreamBody::channel`, que só termina bem com `finish()`) ou em NDJSON (`StreamBody::ndjson`); um erro no meio corta a conexão sem o fim do corpo, e o cliente percebe a resposta incompleta ([ADR 0363](docs/decisoes/0363-corpo-em-fluxo.md)).
 - `Webhook::first_delivery(&id)`: reconhece a nova tentativa de quem envia pelo id do evento, lembrado por `webhooks.<nome>.remember` (padrão `72h`), em memória (`web.webhook_deliveries = "memory"`, padrão) ou na tabela `rors_webhook_deliveries` (`"database"`, com `rors::webhook::create_webhook_deliveries_table`); a falha do armazenamento é `503 RORS-WEB-012` ([ADR 0362](docs/decisoes/0362-entregas-de-webhook-repetidas.md)).

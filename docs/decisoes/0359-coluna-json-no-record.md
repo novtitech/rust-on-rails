@@ -65,5 +65,5 @@ A DSL de migrations já cria colunas `json` (`t.json("specs")`, `JSONB` no Postg
 
 ## Fora deste incremento
 
-- O tipo `json` nos geradores (`rors g model`, `rors g resource`).
+- O tipo `json` nos geradores (`rors g model`, `rors g resource`) (chegou no [ADR 0365](0365-tipo-json-nos-geradores.md)).
 - Operadores de caminho e de contenção no query builder.
