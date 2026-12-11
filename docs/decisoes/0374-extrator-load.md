@@ -54,7 +54,7 @@ O [ADR 0373](0373-escopo-de-policy.md) trouxe a `Policy<R>` com `scope` e o `Que
   - a checagem de leituras no `rors check authz` (aceitar o `Load` como autorização de um `GET` com `{id}`);
   - o `scaffold` e a `api` gerarem a policy com `scope` e usarem o `Load` no `show`;
   - um nome de parâmetro diferente de `{id}` (rotas aninhadas, como `/posts/{post_id}/comments/{id}`);
-  - o `#[action]` recusar na compilação um `Load` numa rota sem `{id}`. Hoje o erro só aparece na primeira requisição logada.
+  - o `#[action]` recusar na compilação um `Load` numa rota sem `{id}`. Hoje o erro só aparece na primeira requisição logada (chegou no ADR 0375).
 
 ## Revisão de segurança
 
@@ -71,7 +71,7 @@ Os demais achados ficaram no rustdoc e nos riscos acima: o `Load` não autoriza 
   - a leitura dentro do escopo;
   - o `404` com `RORS-DB-012` e o mesmo corpo de problem+json para o registro fora do escopo e para o inexistente;
   - o `404` com `RORS-WEB-404` para o id que não é número e para o que nem é UTF-8 válido;
-  - o `500` com `RORS-WEB-500` numa rota sem `{id}`.
+  - o `500` com `RORS-WEB-500` numa rota sem `{id}`. Esse caso saiu do teste no ADR 0375: a rota não compila mais.
 - **Provas de falha:** o teste quebra com cada defeito injetado:
   - a busca sem o escopo;
   - o id inválido respondido com `400`;

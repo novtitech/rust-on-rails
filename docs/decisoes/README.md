@@ -377,4 +377,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0372](0372-nonce-da-csp-sem-alocacao.md) | Nonce da CSP no próprio valor, sem alocação | Proposta |
 | [0373](0373-escopo-de-policy.md) | Trait `Policy<R>` com `scope`: o que cada um pode ler, filtrado no SQL | Proposta |
 | [0374](0374-extrator-load.md) | Extrator `Load<R, P>`: o registro do `{id}` da rota lido pelo escopo da policy | Proposta |
+| [0375](0375-load-exige-id-na-compilacao.md) | O `#[action]` recusa um `Load` numa rota sem `{id}` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
