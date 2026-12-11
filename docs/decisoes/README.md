@@ -375,4 +375,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0370](0370-sql-com-coluna-marcada.md) | `rors db lint` avisa sobre `sql!` que cita uma `deprecated_column` | Proposta |
 | [0371](0371-chave-do-limitador-na-pilha.md) | Chave do limitador na pilha, e camadas encadeadas sem caixa descartadas | Proposta |
 | [0372](0372-nonce-da-csp-sem-alocacao.md) | Nonce da CSP no próprio valor, sem alocação | Proposta |
+| [0373](0373-escopo-de-policy.md) | Trait `Policy<R>` com `scope`: o que cada um pode ler, filtrado no SQL | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
