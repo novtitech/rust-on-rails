@@ -90,7 +90,13 @@ fn signature<'a>(source: &'a str, head: &str) -> Option<&'a str> {
     source.get(at + head.len()..)?.split(')').next()
 }
 
-/// As linhas que conferem, antes de gravar, que cada alvo com dono é do usuário logado.
+/// Os Records alvo com dono (na mesma fatia), que precisam da `<Alvo>Policy` (ADR 0378).
+pub(super) fn owned_targets(refs: &[Reference]) -> impl Iterator<Item = &str> {
+    refs.iter().filter(|r| r.owned).map(|r| r.target.as_str())
+}
+
+/// As linhas que conferem, antes de gravar, que cada alvo com dono é do usuário logado: lido
+/// pelo escopo dele, o de outro usuário responde `404`, como um que não existe (ADR 0378).
 fn reference_checks(refs: &[Reference]) -> String {
     let mut out = String::new();
     for r in refs.iter().filter(|r| r.owned) {
@@ -98,12 +104,14 @@ fn reference_checks(refs: &[Reference]) -> String {
         let policy = format!("manage_{target_var}");
         if r.nullable {
             out.push_str(&format!(
-                "    if let Some(id) = input.{column} {{\n        let {target_var} = {target}::find(id, &db).await?;\n        \
+                "    if let Some(id) = input.{column} {{\n        let {target_var} = \
+                 {target}::query().scoped::<{target}Policy>(&user).find(id, &db).await?;\n        \
                  authorize!({policy}(&user, &{target_var}))?;\n    }}\n"
             ));
         } else {
             out.push_str(&format!(
-                "    let {target_var} = {target}::find(input.{column}, &db).await?;\n    authorize!({policy}(&user, &{target_var}))?;\n"
+                "    let {target_var} = {target}::query().scoped::<{target}Policy>(&user).find(input.{column}, &db).await?;\n    \
+                 authorize!({policy}(&user, &{target_var}))?;\n"
             ));
         }
     }
@@ -136,7 +144,7 @@ pub(super) fn action_imports(
         "use crate::features::accounts::{UserId, current_user};".to_owned(),
     ];
     for r in refs.iter().filter(|r| r.owned) {
-        imports.push(format!("use super::policies::manage_{};", r.target_var));
+        imports.push(format!("use super::policies::{{manage_{}, {}Policy}};", r.target_var, r.target));
         imports.push(format!("use super::records::{};", r.target));
     }
     if fields.iter().any(|f| f.kind == Kind::Date) {
@@ -511,7 +519,8 @@ async fn a_{var}_cannot_point_to_a_{target_var}_of_another_user() {{
     let ({ana_id}_owner, ana_id) = signed_in(&app, "ana@example.com").await;{setup}
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let res = bia.post_json("/{path}", &body).await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN, "o `{target}` é da Ana: {{}}", res.text());
+    // o de outro usuário responde como um que não existe (ADR 0378)
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "o `{target}` é da Ana: {{}}", res.text());
 }}
 "#,
                 ana_id = "_ana",
@@ -660,7 +669,8 @@ pub(super) fn api_imports(names: &Names, refs: &[Reference]) -> Vec<String> {
         "use crate::features::accounts::current_user;".to_owned(),
     ];
     for r in refs.iter().filter(|r| r.owned) {
-        imports.push(format!("use crate::features::{slice}::policies::manage_{};", r.target_var));
+        imports
+            .push(format!("use crate::features::{slice}::policies::{{manage_{}, {}Policy}};", r.target_var, r.target));
         imports.push(format!("use crate::features::{slice}::records::{};", r.target));
     }
     imports
@@ -772,7 +782,8 @@ async fn the_{version}_api_refuses_a_{target_var}_of_another_user() {{
     let (_ana, ana_id) = signed_in(&app, "ana@example.com").await;{setup}
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let res = bia.post_json("{base}", &body).await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN, "o `{target}` é da Ana: {{}}", res.text());
+    // o de outro usuário responde como um que não existe (ADR 0378)
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "o `{target}` é da Ana: {{}}", res.text());
 }}
 "#
             ));

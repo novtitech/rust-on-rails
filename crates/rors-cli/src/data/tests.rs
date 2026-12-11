@@ -2134,7 +2134,11 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert!(test.contains("async fn the_v1_api_takes_the_owner_of_notes_from_the_session()"), "{test}");
 
     // Uma referência a um Record com dono só aceita um registro do próprio usuário (achado da
-    // revisão de segurança): a action o carrega e aplica a policy dele antes de gravar.
+    // revisão de segurança): a action o lê pelo escopo dele e aplica a policy antes de gravar; o
+    // de outro usuário é 404 (ADR 0378). Um `policies.rs` antigo, sem a `NotePolicy`, a recebe.
+    let policies = read(root, "src/features/notes/policies.rs");
+    let old = policies.get(..policies.find("/// O que cada usuário vê").expect("escopo")).unwrap_or_default();
+    std::fs::write(root.join("src/features/notes/policies.rs"), old.trim_end()).unwrap();
     let comment = args(&["note:references", "text:string"]);
     let message = err(scaffold_with(root, &opts("Comment", &comment, None), NOW + 1, Owner::SignedInUser));
     assert!(message.contains("Gere `Comment` com `--in notes`"), "{message}");
@@ -2143,14 +2147,26 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
         .apply(root, false)
         .unwrap();
     let actions = read(root, "src/features/notes/actions.rs");
-    let check = "let note = Note::find(input.note_id, &db).await?;\n    authorize!(manage_note(&user, &note))?;";
+    let check = "let note = Note::query().scoped::<NotePolicy>(&user).find(input.note_id, &db).await?;\n    authorize!(manage_note(&user, &note))?;";
     assert_eq!(actions.matches(check).count(), 2, "no cadastro e na alteração:\n{actions}");
+    assert!(actions.contains("use super::policies::{manage_note, NotePolicy};"), "{actions}");
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "o alvo ganha o escopo:\n{policies}");
+    assert_eq!(policies.matches("pub struct CommentPolicy;").count(), 1, "{policies}");
     assert!(!actions.contains("name = \"comments.create\", skip_authz"), "o cadastro decide acesso:\n{actions}");
     let test = read(root, "tests/comments.rs");
     assert!(test.contains("async fn a_comment_cannot_point_to_a_note_of_another_user()"), "{test}");
     assert!(test.contains("loja::seeds::factories::create_note(1, rors::record::Id::new(ana_id), &db)"), "{test}");
 
+    // a API do `Comment` também devolve a `NotePolicy` a um `policies.rs` que a perdeu
+    let policies = read(root, "src/features/notes/policies.rs");
+    let at = policies.find("/// O que cada usuário vê de `Note`").expect("escopo da nota");
+    let end = policies.get(at..).and_then(|rest| rest.find("\n}\n")).expect("fim do impl") + at + 3;
+    let without = format!("{}{}", policies.get(..at).unwrap_or_default(), policies.get(end..).unwrap_or_default());
+    std::fs::write(root.join("src/features/notes/policies.rs"), without).unwrap();
     api(root, &api_opts("Comment", "v1")).unwrap().apply(root, false).unwrap();
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "{policies}");
     let module = read(root, "src/features/notes/api/v1/comments.rs");
     assert_eq!(module.matches(check).count(), 2, "a API também confere a nota:\n{module}");
     assert!(!module.contains("skip_authz"), "{module}");

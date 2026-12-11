@@ -122,6 +122,9 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
     plan.create(root, &format!("{dir}/{}/{}.rs", opts.version, names.table), code)?;
     declare_modules(&mut plan, root, &slice, &["mod api;"])?;
     plan_policy(&mut plan, root, &names, ExistingPolicy::Reuse, access)?;
+    if let Some(o) = &owned {
+        super::scaffold::plan_target_scopes(&mut plan, root, &names, &o.refs)?;
+    }
 
     let test_rel = format!("tests/api_{}_{}.rs", opts.version, names.table);
     let mut test_code = match &owned {

@@ -119,6 +119,7 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     plan.put(root, &actions_rel, content);
 
     plan_policy(&mut plan, root, &names, ExistingPolicy::Refuse, access)?;
+    plan_target_scopes(&mut plan, root, &names, &refs)?;
     declare_modules(&mut plan, root, &names.slice, &["mod actions;"])?;
 
     let dir = format!("web/src/pages/{}", names.table);
@@ -291,9 +292,23 @@ pub(super) fn plan_policy(
     declare_modules(plan, root, &names.slice, &["mod policies;"])
 }
 
+/// A `<Alvo>Policy` de cada referência a um Record com dono (ADR 0378): a action lê o alvo pelo
+/// escopo dele, e um alvo de um `scaffold --owner` anterior ao ADR 0377 ainda não a tem.
+pub(super) fn plan_target_scopes(
+    plan: &mut Plan,
+    root: &Path,
+    names: &Names,
+    refs: &[super::owned::Reference],
+) -> Result<()> {
+    for target in super::owned::owned_targets(refs) {
+        plan_owner_scope(plan, root, &Names::new(target, Some(&names.slice))?)?;
+    }
+    Ok(())
+}
+
 /// Acrescenta a `<Record>Policy` com o `scope` do dono (ADR 0377), se o `policies.rs` ainda não
 /// a tem: também num `policies.rs` de um `scaffold --owner` anterior, que a API reaproveita.
-fn plan_owner_scope(plan: &mut Plan, root: &Path, names: &Names) -> Result<()> {
+pub(super) fn plan_owner_scope(plan: &mut Plan, root: &Path, names: &Names) -> Result<()> {
     let policies_rel = format!("src/features/{}/policies.rs", names.slice);
     let current = plan.current(root, &policies_rel)?.unwrap_or_default();
     if current.contains(&format!("pub struct {}Policy", names.record)) {
