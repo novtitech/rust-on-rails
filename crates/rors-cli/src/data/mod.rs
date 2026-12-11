@@ -12,6 +12,7 @@ mod email_confirmation;
 mod factory;
 mod fields;
 mod job;
+mod magic_link;
 mod mailer;
 mod owned;
 mod page;
@@ -40,6 +41,7 @@ pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,
 };
 pub use job::{JobOpts, JobPlan, job};
+pub use magic_link::magic_link;
 pub use mailer::{MailerPlan, mailer};
 pub use page::{PageOpts, WARNING as PAGE_WARNING, page};
 pub use port::{PortOpts, PortPlan, port};

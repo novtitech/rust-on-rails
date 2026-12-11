@@ -1043,6 +1043,75 @@ fn in_a_fullstack_project_email_confirmation_also_adds_its_page() {
 }
 
 #[test]
+fn magic_link_needs_the_accounts_slice_and_adds_the_module_the_migration_the_limits_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(magic_link(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = magic_link(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(module.contains("mod magic_link;") && !module.contains("mod magic_link_page;"), "sem `web/`: {module}");
+    let code = read(root, "src/features/accounts/magic_link.rs");
+    assert!(code.contains("const LINK_TTL_SECS: i64 = 15 * 60;"), "link curto: {code}");
+    assert!(code.contains("u.email == pending.email"), "o link de um endereço antigo não abre a conta");
+    assert!(code.contains("session.login(user.id.to_string())?;"), "troca o token da sessão");
+    assert!(read(root, "src/features/accounts/templates/magic_link.html").contains("{{ link }}"));
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_magic_links.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_magic_links");
+    assert!(migration.contains("t.string(\"token_hash\").unique();"), "{migration}");
+    assert!(migration.contains("m.create_table(\"magic_link_emails\""), "a prova de cada endereço: {migration}");
+    assert!(code.contains("session.revoke_subject("), "o primeiro login por link encerra as outras sessões");
+    let config = read(root, "config/default.toml");
+    assert_eq!(config.matches("name = \"global\"").count(), 1, "{config}");
+    assert!(config.contains("path = \"/magic_link/preview\""), "{config}");
+    assert!(
+        config
+            .contains("name = \"request_magic_link\"\npath = \"/magic_link\"\nmethods = [\"POST\"]\nlimit = \"5/min\""),
+        "{config}"
+    );
+    let test = read(root, "tests/magic_link.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("caixa de e-mail")), "{warnings:?}");
+
+    assert!(err(magic_link(root, "loja", NOW + 2)).contains("já tem `mod magic_link;`"));
+}
+
+#[test]
+fn magic_link_adds_the_global_rule_only_when_there_are_no_rules_and_a_page_in_a_fullstack_project() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let declared = "[security.rate_limit]\nenabled = false\n";
+    fs::write(root.join("config/default.toml"), declared).unwrap();
+    let AuthPlan { plan, warnings } = magic_link(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "config/default.toml"), declared, "declarado de outro jeito, não é mexido");
+    assert!(warnings.iter().any(|w| w.contains("`POST /magic_link`")), "{warnings:?}");
+
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let AuthPlan { plan, warnings } = magic_link(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert!(read(root, "src/features/accounts/mod.rs").contains("mod magic_link_page;"));
+    let page = read(root, "src/features/accounts/magic_link_page.rs");
+    assert!(page.contains("#[action(GET \"/magic_link/edit\", name = \"accounts.magic_link_page\")]"), "{page}");
+    let tsx = read(root, "web/src/pages/accounts/MagicLink.tsx");
+    assert!(
+        tsx.contains("routes.accounts.request_magic_link()")
+            && tsx.contains("routes.accounts.sign_in_with_magic_link()"),
+        "{tsx}"
+    );
+    assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
+}
+
+#[test]
 fn auth_never_overwrites_and_keeps_existing_config() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();

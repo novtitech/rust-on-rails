@@ -377,6 +377,16 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Login por link enviado ao e-mail na fatia `accounts` (exige `generate auth`): link de uso
+    /// único e curto (15 minutos), só o hash no banco, sem revelar quais e-mails têm conta
+    MagicLink {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Job em segundo plano numa fatia: `#[derive(Job)]` e `Perform` em jobs.rs, teste e a fila, se faltar
     Job {
         /// Fatia existente, como `orders`
@@ -1730,6 +1740,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         GenerateCmd::EmailConfirmation { dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let data::AuthPlan { plan, warnings } = data::email_confirmation(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::MagicLink { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::magic_link(&root, &krate, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }

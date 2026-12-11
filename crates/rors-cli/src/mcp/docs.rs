@@ -410,6 +410,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0364-anexo-no-corpo-em-fluxo",
     "decisoes/0365-tipo-json-nos-geradores",
     "decisoes/0366-entrega-de-webhook-na-transacao",
+    "decisoes/0367-login-por-link",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
