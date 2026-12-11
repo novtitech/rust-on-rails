@@ -34,4 +34,4 @@ Uma migração presa num lock do banco, como um `ALTER TABLE` esperando uma tran
 - **Migração e compatibilidade:**
   - o gerador não reescreve arquivos: um `deploy/k8s/` já gerado continua sem o prazo até ser gerado de novo ou editado.
 - **Fora deste incremento:**
-  - o prazo de cada comando SQL da migração (`statement_timeout`, `lock_timeout`).
+  - o prazo de cada comando SQL da migração (`statement_timeout`, `lock_timeout`; a espera por lock chegou no [ADR 0339](0339-lock-timeout-nas-migrations.md)).
