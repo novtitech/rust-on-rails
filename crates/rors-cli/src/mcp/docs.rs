@@ -413,6 +413,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0367-login-por-link",
     "decisoes/0368-tipo-da-coluna-do-dual-write",
     "decisoes/0369-deprecated-column",
+    "decisoes/0370-sql-com-coluna-marcada",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

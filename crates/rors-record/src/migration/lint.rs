@@ -83,6 +83,9 @@ const DEPRECATED_REQUIRED: &str = "deprecated_column_required";
 /// `deprecated_column` que nenhuma migration criou: erro de digitação na marca (ADR 0369).
 const DEPRECATED_UNKNOWN: &str = "deprecated_column_unknown";
 
+/// `sql!` que cita uma `deprecated_column` ainda existente: vai falhar no contract (ADR 0370).
+const DEPRECATED_IN_SQL: &str = "sql_reads_deprecated_column";
+
 const GONE_IN_SQL: &str = "sql_reads_removed_column";
 
 /// Onde uma tabela ou coluna deixou de existir: a migration e a operação.
@@ -520,6 +523,54 @@ pub(crate) fn queries(migrations: &[MigrationDef], queries: &[&SqlDef]) -> Vec<M
                 ),
                 "tire a tabela ou a coluna do SQL num deploy e só então apague-a (expand/contract, docs/04 §4.11); \
                  o `rors check sql` confere a consulta contra o banco migrado"
+                    .to_owned(),
+            ));
+        }
+    }
+    findings
+}
+
+/// As consultas `sql!` cruzadas com as `deprecated_column` dos Records (ADR 0370): a consulta
+/// que cita a tabela e a coluna marcada vai falhar quando o contract apagar a coluna. Como no
+/// [`queries`], o SQL não é interpretado, e o achado é aviso. A coluna que as migrations já
+/// apagaram fica com o `sql_reads_removed_column`; a tabela que o DSL não criou fica de fora.
+pub(crate) fn deprecated_in_queries(
+    migrations: &[MigrationDef],
+    records: &[&RecordDef],
+    queries: &[&SqlDef],
+) -> Vec<MigrationLint> {
+    let Some(last) = migrations.last() else { return Vec::new() };
+    let (tables, _) = final_columns(migrations);
+    let mut marked: Vec<(&str, &str, &str)> = Vec::new();
+    for record in records {
+        let Some(columns) = tables.get(record.table) else { continue };
+        for column in record.deprecated_columns {
+            if columns.contains_key(*column) && !marked.iter().any(|(t, c, _)| (*t, *c) == (record.table, *column)) {
+                marked.push((record.table, column, record.name));
+            }
+        }
+    }
+    marked.sort_unstable();
+    let mut findings = Vec::new();
+    for query in queries {
+        let names = identifiers(query.sqlite);
+        for (table, column, record) in &marked {
+            if !(names.contains(*table) && names.contains(*column)) {
+                continue;
+            }
+            findings.push(MigrationLint::new(
+                last.id(),
+                tidy_path(last.file),
+                DEPRECATED_IN_SQL,
+                LintSeverity::Warning,
+                format!(
+                    "o `sql!` de {}:{} cita `{table}.{column}`, que o Record `{record}` marca como \
+                     `deprecated_column`; se a consulta a lê, vai falhar quando a coluna for apagada",
+                    tidy_path(query.file),
+                    query.line
+                ),
+                "troque a coluna na consulta (pela nova, se houver) antes da migration que a apaga; o \
+                 `rors check sql` confere a consulta contra o banco migrado"
                     .to_owned(),
             ));
         }
@@ -1054,6 +1105,45 @@ mod tests {
         let migrations = [def(1, "create_products", create), def(2, "cleanup", cleanup), def(3, "recreate", recreate)];
         let refs: Vec<&SqlDef> = queries.iter().take(1).collect();
         assert!(super::queries(&migrations, &refs).is_empty());
+    }
+
+    #[test]
+    fn sql_queries_that_cite_a_deprecated_column_are_warned_about() {
+        fn drop_sku(m: &mut Migration) {
+            m.drop_column("products", "sku");
+        }
+        let query =
+            |line: u32, sql: &'static str| SqlDef { file: "src/../src/report.rs", line, sqlite: sql, postgres: sql };
+        let queries = [
+            query(1, "SELECT \"sku\" FROM \"products\""),
+            query(2, "SELECT name FROM products WHERE name = 'sku'"),
+            query(3, "SELECT sku FROM others"),
+        ];
+        let refs: Vec<&SqlDef> = queries.iter().collect();
+        let mut record = product(&[("id", "ProductId"), ("name", "String")]);
+        record.deprecated_columns = &["sku"];
+        let mut twin = product(&[("id", "ProductId")]);
+        twin.name = "ProductTwin";
+        twin.deprecated_columns = &["sku"];
+        let created = [def(1, "create_products", create)];
+
+        let findings = deprecated_in_queries(&created, &[&record, &twin], &refs);
+        assert_eq!(rules(&findings), [("1_create_products", DEPRECATED_IN_SQL, false)], "uma vez por consulta");
+        let first = findings.first().unwrap();
+        assert_eq!(first.severity, LintSeverity::Warning);
+        assert!(
+            first.message.contains("src/report.rs:1") && first.message.contains("`products.sku`"),
+            "{}",
+            first.message
+        );
+        assert!(first.message.contains("o Record `Product`"), "{}", first.message);
+
+        let dropped = [created[0], def(2, "drop_sku", drop_sku)];
+        assert!(
+            deprecated_in_queries(&dropped, &[&record], &refs).is_empty(),
+            "apagada: é o `sql_reads_removed_column`"
+        );
+        assert!(deprecated_in_queries(&created, &[&product(&[])], &refs).is_empty(), "sem marca, sem achado");
     }
 
     #[test]

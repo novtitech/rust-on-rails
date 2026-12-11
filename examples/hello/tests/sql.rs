@@ -10,6 +10,15 @@ use rors::record::{DatabaseAdmin, Db, DbError};
 use rors::testing::TestApp;
 use serde_json::{Value, json};
 
+/// `categories` vista pelo código de uma fase "switch" que deixou de ler `parent_id` (ADR 0370):
+/// as consultas deste arquivo que ainda citam a coluna ganham aviso no `rors db lint`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "categories", columns = "categories_switched", deprecated_column = "parent_id")]
+pub struct CategorySwitched {
+    pub id: CategorySwitchedId,
+    pub name: String,
+}
+
 async fn app() -> TestApp {
     let app = TestApp::new(hello::app());
     let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a porta de administração");
@@ -171,4 +180,33 @@ async fn db_lint_warns_about_sql_queries_that_read_a_removed_column() {
         sql.iter().all(|f| f.migration == "20261209110000_drop_parent" && f.message.contains("`categories.parent_id`")),
         "{sql:#?}"
     );
+    // Apagada, a coluna marcada deixa de ter o aviso da marca: o de cima já cobre.
+    assert!(!findings.iter().any(|f| f.rule == "sql_reads_deprecated_column"), "{findings:#?}");
+}
+
+#[tokio::test]
+async fn db_lint_warns_about_sql_queries_that_read_a_deprecated_column() {
+    use rors::__private::MigrationDef;
+    use rors::record::{LintSeverity, Migration, Migrator};
+    fn categories(m: &mut Migration) {
+        m.create_table("categories", |t| {
+            t.string("name");
+            t.references("parent_id", "categories").nullable();
+        });
+    }
+    let app = TestApp::new(hello::app());
+    let migrations = [MigrationDef { version: 20261209100000, name: "categories", file: file!(), define: categories }];
+    let findings = Migrator::with_migrations((*db(&app)).clone(), migrations).expect("migrations válidas").lint();
+    let sql: Vec<_> = findings.iter().filter(|f| f.rule == "sql_reads_deprecated_column").collect();
+    // As consultas deste arquivo que citam `parent_id`, marcada por `CategorySwitched`.
+    assert!(sql.iter().any(|f| f.message.contains("tests/sql.rs:")), "{findings:#?}");
+    assert!(
+        sql.iter().all(|f| f.severity == LintSeverity::Warning
+            && f.migration == "20261209100000_categories"
+            && f.message.contains("`categories.parent_id`")
+            && f.message.contains("`CategorySwitched`")),
+        "{sql:#?}"
+    );
+    // `parent_id` é anulável: a marca não quebra inserções.
+    assert!(!findings.iter().any(|f| f.rule.starts_with("deprecated_column_")), "{findings:#?}");
 }

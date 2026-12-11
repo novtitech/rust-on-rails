@@ -85,7 +85,9 @@ impl Migrator {
         findings.extend(super::lint::records(&self.migrations, &records));
         findings.extend(super::lint::dual_writes(&self.migrations, &records));
         findings.extend(super::lint::deprecated_columns(&self.migrations, &records));
-        findings.extend(super::lint::queries(&self.migrations, &crate::registry::sql_queries()));
+        let queries = crate::registry::sql_queries();
+        findings.extend(super::lint::queries(&self.migrations, &queries));
+        findings.extend(super::lint::deprecated_in_queries(&self.migrations, &records, &queries));
         findings
     }
 
