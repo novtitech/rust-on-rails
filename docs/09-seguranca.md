@@ -239,8 +239,9 @@ Passkeys (WebAuthn) como método preferencial, MFA TOTP com códigos de recupera
 > - `rors check authz [--json]` (e `check authz` no binário da aplicação) lista as actions de comando sem a instrução `authorize!(..)?;` nem `skip_authz`, e falha com `RORS-SEC-020`; também lista as `skip_authz` com o motivo, para revisão. Outro uso de `authorize!` no corpo da action (sem `?`, em closure, descartado) é erro de compilação. No `rors verify` isso é aviso, e falha no CI (`CI` definida). Leituras (`GET`) e rotas de `.routes(..)` não são conferidas.
 >
 > - a trait `Policy<R>` com `type Subject` e `scope` ([ADR 0373](decisoes/0373-escopo-de-policy.md)): `Post::query().scoped::<PostPolicy>(&user)` soma o filtro do que o usuário pode ver a todo `WHERE` da consulta (listas, contagens, o lado de `Post` nos joins, subconsultas e escritas em massa, inclusive `*_rows`), e `.find(id, &db)` devolve o registro de outro dono como o `404` (`RORS-DB-012`) de um id que não existe. Uma policy pode aplicar outra dentro do `scope` (tenant e papel). O escopo vale só para o Record da consulta: o lado ligado de um `join`, o `with` e a navegação (`post.comments()`) não passam pela policy do outro Record, e as escritas em massa não conferem os valores novos (um `set` na coluna do escopo tira a linha dele).
+> - o extrator `Load<R, P>` ([ADR 0374](decisoes/0374-extrator-load.md)): `pub async fn show(post: Load<Post, PostPolicy>)` exige o login do `Subject` da policy (`401` antes de olhar o id), lê o `{id}` da rota e busca pelo escopo, com o mesmo `404` (`RORS-DB-012`) para o registro fora do escopo e o inexistente. Ele decide só a leitura: escritas continuam com `authorize!`.
 >
-> RBAC, ABAC com `Subject`/`Env`, `Load<T>`, Cedar, a marcação de ações sensíveis e a auditoria de decisões em banco, descritos abaixo, são planejados. O `#[sensitive]` de campos, que os tira do `Debug`, já existe com o `#[derive(RedactedDebug)]` ([ADR 0191](decisoes/0191-redacted-debug.md)).
+> RBAC, ABAC com `Subject`/`Env`, Cedar, a marcação de ações sensíveis e a auditoria de decisões em banco, descritos abaixo, são planejados. O `#[sensitive]` de campos, que os tira do `Debug`, já existe com o `#[derive(RedactedDebug)]` ([ADR 0191](decisoes/0191-redacted-debug.md)).
 
 Os dois modelos coexistem. A **policy** é o ponto único de decisão, e o RBAC é só uma das fontes de atributos dela.
 
@@ -300,7 +301,7 @@ impl Policy<Order> for OrderPolicy {
 
 ### Garantias
 
-- `rors check authz` lista as actions de comando sem `authorize!(..)?;` ou `skip_authz = "motivo"` explícito e falha (`RORS-SEC-020`); no `rors verify`, é aviso localmente e falha no CI. O `scope` da `Policy<R>` existe ([ADR 0373](decisoes/0373-escopo-de-policy.md)); `Load<T>` (que o aplica ao id da rota) e a checagem de leituras são planejados.
+- `rors check authz` lista as actions de comando sem `authorize!(..)?;` ou `skip_authz = "motivo"` explícito e falha (`RORS-SEC-020`); no `rors verify`, é aviso localmente e falha no CI. O `scope` da `Policy<R>` existe ([ADR 0373](decisoes/0373-escopo-de-policy.md)), e o extrator `Load<R, P>` o aplica ao `{id}` da rota ([ADR 0374](decisoes/0374-extrator-load.md)); a checagem de leituras é planejada.
 - Toda negação gera evento de auditoria. Permissões concedidas a ações sensíveis (`#[sensitive]`) também.
 - Os testes gerados de policy cobrem a matriz papel × ação.
 

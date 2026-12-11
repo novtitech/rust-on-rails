@@ -345,7 +345,7 @@ Para apps que têm assistentes ou agentes próprios, o `rors-ai` oferece um **st
 
 ```rust
 #[action(POST "/orders/{id}/refund", name = "orders.refund", tool(description = "Reembolsa um pedido pago"), confirm)]
-pub async fn refund_order(ctx: Ctx, user: Current<User>, order: Load<Order>, Json(input): Json<RefundForm>) -> Result<Json<RefundResult>> {
+pub async fn refund_order(ctx: Ctx, user: Current<User>, order: Load<Order, OrderPolicy>, Json(input): Json<RefundForm>) -> Result<Json<RefundResult>> {
     authorize!(OrderPolicy::refund(&user, &order))?;   // a mesma regra vale para humano, UI e agente
     // …
 }

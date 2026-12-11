@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Extrator `rors::policy::Load<R, P>` (no prelude dos apps com banco): `pub async fn show(post: Load<Post, PostPolicy>)` exige o login do `Subject` da policy, lê o `{id}` da rota e busca pelo `scope`, com `404` (`RORS-DB-012`) igual para o registro fora do escopo e o inexistente (ADR 0374).
 - `rors::policy::Policy<R>` (no prelude), com `type Subject` e `scope`: `Post::query().scoped::<PostPolicy>(&user)` soma o filtro do que o usuário pode ver a todo `WHERE` da consulta, inclusive `update_all_rows` e `delete_all_rows`, e `QueryOf::find(id, &db)` devolve o registro fora do escopo como o `404` de um id que não existe (ADR 0373).
 - `rors db lint` avisa sobre consultas `sql!` que ainda citam uma coluna marcada com `deprecated_column` (`sql_reads_deprecated_column`), antes da migration que a apaga (ADR 0370).
 - `#[record(deprecated_column = "coluna")]` para a fase "switch" do expand/contract: a macro recusa marcar um campo do Record, e o `rors db lint` acusa a coluna marcada que é NOT NULL sem padrão (`deprecated_column_required`) ou que nenhuma migration criou (`deprecated_column_unknown`) (ADR 0369).
