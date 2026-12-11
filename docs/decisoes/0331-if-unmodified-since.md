@@ -38,4 +38,4 @@ O [ADR 0166](0166-if-match.md) trouxe a concorrência otimista pela etiqueta (`I
 - **Migração e compatibilidade:**
   - extrator novo, no prelude; o `categories.update` do exemplo passa a aceitar o cabeçalho.
 - **Fora deste incremento:**
-  - o `If-Match` e o `If-Unmodified-Since` gerados pelo `rors g api` (continua do [ADR 0166](0166-if-match.md)).
+  - o `If-Match` e o `If-Unmodified-Since` gerados pelo `rors g api` (continua do [ADR 0166](0166-if-match.md); o `If-Match` chegou no [ADR 0332](0332-if-match-no-generate-api.md)).

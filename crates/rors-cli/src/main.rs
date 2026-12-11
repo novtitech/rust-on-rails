@@ -612,6 +612,9 @@ struct K8sArgs {
     /// Recursos do contêiner do Job da migração, no mesmo formato do --web-resources; padrão, os do web
     #[arg(long, value_name = "RECURSOS")]
     migrate_resources: Option<String>,
+    /// Prazo do Job da migração (activeDeadlineSeconds), de 1m a 24h, em s, m ou h; padrão 10m
+    #[arg(long, value_name = "PRAZO")]
+    migrate_timeout: Option<String>,
     /// Passos do canary do --rollouts, <peso>:<pausa>,… (ex.: 10:5m,25:10m,50:manual); padrão 20:5m,50:5m
     #[arg(long, value_name = "PASSOS", requires = "rollouts")]
     canary_steps: Option<String>,
@@ -1127,6 +1130,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 worker_resources,
                 migrate_resources,
                 canary_steps,
+                migrate_timeout,
                 dry_run,
                 json,
             } = *args;
@@ -1154,6 +1158,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 worker_resources: &worker_resources,
                 migrate_resources: migrate_resources.as_deref(),
                 canary_steps: canary_steps.as_deref(),
+                migrate_timeout: migrate_timeout.as_deref(),
             };
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };

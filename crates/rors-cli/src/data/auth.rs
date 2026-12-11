@@ -274,6 +274,7 @@ accounts-short-password = use ao menos 15 caracteres
 accounts-wrong-current-password = a senha atual não confere
 accounts-invalid-credentials = E-mail ou senha incorretos.
 accounts-invalid-token = o link é inválido ou venceu; peça um novo
+accounts-sign-in-required = Faça login para continuar.
 ",
 ];
 
@@ -291,8 +292,20 @@ accounts-short-password = use at least 15 characters
 accounts-wrong-current-password = the current password does not match
 accounts-invalid-credentials = Wrong e-mail or password.
 accounts-invalid-token = the link is invalid or expired; request a new one
+accounts-sign-in-required = Sign in to continue.
 ",
 ];
+
+/// A resposta do `Current<User>` sem login no idioma da requisição (ADR 0340).
+const SIGN_IN_REQUIRED_I18N: &str = "
+    /// O `401` sem login, no idioma da requisição (ADR 0340).
+    async fn sign_in_required(ctx: &Ctx, parts: &mut Parts) -> AppError {
+        match Locale::from_request_parts(parts, ctx).await {
+            Ok(locale) => AppError::unauthorized(t!(locale, \"accounts-sign-in-required\")),
+            Err(e) => e,
+        }
+    }
+";
 
 /// Pasta dos idiomas e o arquivo das mensagens de conta em cada um.
 const LOCALES_DIR: &str = "config/locales";
@@ -379,6 +392,11 @@ fn errors_language_test(locales: &[String]) -> String {
         .filter(|(locale, _)| locales.iter().any(|l| l == locale))
         .map(|(locale, message)| format!("(\"{locale}\", \"{message}\")"))
         .collect();
+    let sign_in: Vec<String> = [("en", "Sign in to continue."), ("pt-BR", "Faça login para continuar.")]
+        .iter()
+        .filter(|(locale, _)| locales.iter().any(|l| l == locale))
+        .map(|(locale, message)| format!("(\"{locale}\", \"{message}\")"))
+        .collect();
     if cases.is_empty() {
         return String::new();
     }
@@ -399,9 +417,20 @@ async fn the_errors_follow_the_language_of_the_request() {{
         let problem: Value = app.client().request(req).await.assert_status(StatusCode::UNAUTHORIZED).json();
         assert_eq!(problem["detail"], Value::from(message), "{{language}}");
     }}
+    // `Current<User>` sem login (ADR 0340).
+    for (language, message) in [{sign_in}] {{
+        let req = rors::axum::http::Request::builder()
+            .uri("/me")
+            .header("accept-language", language)
+            .body(rors::axum::body::Body::empty())
+            .expect("requisição");
+        let problem: Value = app.client().request(req).await.assert_status(StatusCode::UNAUTHORIZED).json();
+        assert_eq!(problem["detail"], Value::from(message), "{{language}}");
+    }}
 }}
 "#,
         cases = cases.join(", "),
+        sign_in = sign_in.join(", "),
     )
 }
 
@@ -423,6 +452,9 @@ fn with_flash(template: &str, edits: &[(&str, &str)], i18n: bool) -> Result<Stri
         let value = if i18n { format!("t!(locale, \"{key}\")") } else { format!("\"{message}\"") };
         text = text.replace(marker, &value);
     }
+    // Com idiomas, o `Current<User>` sem login responde no idioma da requisição (ADR 0340); sem
+    // eles, vale a mensagem padrão do framework, a mesma em português.
+    text = text.replace("__SIGN_IN_REQUIRED__", if i18n { SIGN_IN_REQUIRED_I18N } else { "" });
     // As mensagens de erro vão onde se espera um `&str` (ADR 0318).
     for (marker, key, message) in ERROR_MESSAGES {
         let value = if i18n { format!("&t!(locale, \"{key}\")") } else { format!("\"{message}\"") };

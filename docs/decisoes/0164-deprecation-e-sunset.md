@@ -27,7 +27,7 @@ A docs/08 §8.4 prevê que versões depreciadas da API emitam os cabeçalhos `De
 5. **Validação no carregamento** (`RORS-CFG-002`): path que começa com `/` (sem `?`, `#`, espaços nem parâmetros `{..}`, que nunca casariam com o path real), datas que existem no calendário, `sunset` a partir de `since` e link sem espaços nem `<>"`. Uma regra inválida impede o boot, e nenhum valor da configuração gera um cabeçalho malformado.
 6. **A rota continua respondendo** depois do `sunset`. O cabeçalho avisa, e tirar a versão do ar é remover as actions. Recusar sozinho (`410 Gone`) numa data seria uma indisponibilidade agendada sem deploy.
 7. **Fora deste incremento:**
-   - `deprecated` por action no `#[action]`;
+   - `deprecated` por action no `#[action]` (chegou no [ADR 0334](0334-depreciacao-por-action.md));
    - o aviso no `rors routes` (chegou no [ADR 0328](0328-depreciacao-no-rors-routes.md)).
 
 ## Alternativas consideradas

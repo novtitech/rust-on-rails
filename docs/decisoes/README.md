@@ -334,4 +334,15 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0329](0329-depreciacao-no-painel.md) | Depreciação no painel `/_rors` | Proposta |
 | [0330](0330-last-modified.md) | `Last-Modified` e `If-Modified-Since` | Proposta |
 | [0331](0331-if-unmodified-since.md) | `If-Unmodified-Since` | Proposta |
+| [0332](0332-if-match-no-generate-api.md) | `If-Match` no `update` do `rors g api` | Proposta |
+| [0333](0333-if-match-no-delete-do-generate-api.md) | `If-Match` no `delete` do `rors g api` | Proposta |
+| [0334](0334-depreciacao-por-action.md) | Depreciação por action no `#[action]` | Proposta |
+| [0335](0335-deprecated-no-api-client.md) | `@deprecated` no `api-client.ts` | Proposta |
+| [0336](0336-campos-depreciados-nos-contratos.md) | Campos depreciados nos contratos | Proposta |
+| [0337](0337-parametros-depreciados-no-openapi.md) | Parâmetros depreciados no OpenAPI | Proposta |
+| [0338](0338-prazo-do-job-da-migracao.md) | Prazo do Job da migração no Kubernetes | Proposta |
+| [0339](0339-lock-timeout-nas-migrations.md) | Espera máxima por lock nas migrations | Proposta |
+| [0340](0340-login-obrigatorio-no-idioma-da-requisicao.md) | Falta de login no idioma da requisição | Proposta |
+| [0341](0341-lock-timeout-nas-migrations-de-dados.md) | Espera máxima por lock nas migrations de dados | Proposta |
+| [0342](0342-last-modified-no-download.md) | `Last-Modified` no `Download` de arquivos e `Download::revalidate` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

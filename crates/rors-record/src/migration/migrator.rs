@@ -24,7 +24,12 @@ const PG_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 pub struct Migrator {
     db: Db,
     migrations: Vec<MigrationDef>,
+    /// O `lock_timeout` de cada migration no PostgreSQL (ADR 0339); zero desliga.
+    lock_timeout: std::time::Duration,
 }
+
+/// A espera por lock padrão das migrations, a mesma de `database.migration_lock_timeout`.
+const DEFAULT_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Linha da tabela de controle.
 struct AppliedRow {
@@ -60,7 +65,16 @@ impl Migrator {
                 });
             }
         }
-        Ok(Self { db, migrations: by_version.into_values().collect() })
+        Ok(Self { db, migrations: by_version.into_values().collect(), lock_timeout: DEFAULT_LOCK_TIMEOUT })
+    }
+
+    /// Troca quanto cada migration espera por um lock de tabela no PostgreSQL antes de ser
+    /// desfeita com `RORS-DB-040` (ADR 0339; padrão de 10 segundos). `Duration::ZERO` desliga a
+    /// espera máxima. No SQLite, não se aplica: o `BEGIN IMMEDIATE` já pega a trava do banco.
+    #[must_use]
+    pub fn with_lock_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
     }
 
     /// Riscos das migrations declaradas, na ordem das versões, sem consultar o banco (ADR 0043).
@@ -145,8 +159,9 @@ impl Migrator {
             if is_applied(&mut tx, def.version).await.map_err(|e| failed(def, e))? {
                 continue; // outro processo aplicou enquanto esperávamos o lock
             }
+            self.limit_lock_wait(&mut tx).await.map_err(|e| failed(def, e))?;
             for statement in &statements {
-                tx.execute_script(statement).await.map_err(|e| failed(def, e))?;
+                tx.execute_script(statement).await.map_err(|e| self.statement_failed(def, e))?;
             }
             record(&mut tx, def).await.map_err(|e| failed(def, e))?;
             tx.commit().await.map_err(|e| failed(def, e))?;
@@ -206,8 +221,9 @@ impl Migrator {
             if !is_applied(&mut tx, def.version).await.map_err(|e| failed(def, e))? {
                 continue; // outro processo já desfez
             }
+            self.limit_lock_wait(&mut tx).await.map_err(|e| failed(def, e))?;
             for statement in &statements {
-                tx.execute_script(statement).await.map_err(|e| failed(def, e))?;
+                tx.execute_script(statement).await.map_err(|e| self.statement_failed(def, e))?;
             }
             unrecord(&mut tx, def.version).await.map_err(|e| failed(def, e))?;
             tx.commit().await.map_err(|e| failed(def, e))?;
@@ -236,6 +252,34 @@ impl Migrator {
                 Ok(None)
             }
         }
+    }
+
+    /// `SET LOCAL lock_timeout` na transação da migration, no PostgreSQL (ADR 0339): vale só até
+    /// o commit ou rollback, e não muda a conexão devolvida ao pool.
+    async fn limit_lock_wait(&self, tx: &mut Tx) -> Result<(), sqlx::Error> {
+        let millis = self.lock_timeout.as_millis();
+        if millis == 0 || self.db.dialect() != Dialect::Postgres {
+            return Ok(());
+        }
+        // Um número formatado por nós, não entrada externa: o `SET` não aceita parâmetro.
+        tx.execute_script(&format!("SET LOCAL lock_timeout = '{millis}ms'")).await
+    }
+
+    /// O erro de um comando da migration: `RORS-DB-040` se o PostgreSQL desistiu de esperar um
+    /// lock (`55P03`, `lock_not_available`), senão `RORS-DB-007`.
+    fn statement_failed(&self, def: &MigrationDef, error: sqlx::Error) -> DbError {
+        let lock = error.as_database_error().and_then(|e| e.code()).is_some_and(|code| code == "55P03");
+        if lock && !self.lock_timeout.is_zero() {
+            return DbError::MigrationLockTimeout {
+                version: def.version,
+                name: def.name.to_owned(),
+                timeout: rors_core::HumanDuration::from_millis(
+                    u64::try_from(self.lock_timeout.as_millis()).unwrap_or(u64::MAX),
+                )
+                .to_string(),
+            };
+        }
+        failed(def, error)
     }
 
     /// Cria a tabela de controle se ainda não existir.

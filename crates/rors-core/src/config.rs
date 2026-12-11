@@ -1023,6 +1023,9 @@ pub struct DatabaseSection {
     pub n_plus_one: NPlusOneMode,
     /// Execuções do mesmo `SELECT` numa requisição que marcam um provável N+1.
     pub n_plus_one_threshold: u64,
+    /// Quanto uma migration espera por um lock de tabela no PostgreSQL antes de desistir
+    /// (`lock_timeout`, ADR 0339). `0s` desliga.
+    pub migration_lock_timeout: HumanDuration,
 }
 
 /// O que fazer com um provável N+1 numa requisição (ADR 0036).
@@ -1066,6 +1069,7 @@ impl Default for DatabaseSection {
             pool: PoolSection::default(),
             n_plus_one: NPlusOneMode::Auto,
             n_plus_one_threshold: 5,
+            migration_lock_timeout: HumanDuration::from_secs(10),
         }
     }
 }
@@ -1094,6 +1098,7 @@ impl fmt::Debug for DatabaseSection {
             .field("pool", &self.pool)
             .field("n_plus_one", &self.n_plus_one)
             .field("n_plus_one_threshold", &self.n_plus_one_threshold)
+            .field("migration_lock_timeout", &self.migration_lock_timeout)
             .finish()
     }
 }
@@ -1819,6 +1824,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "database.n_plus_one",
         description: "Detector de N+1: o mesmo `SELECT` repetido `database.n_plus_one_threshold` vezes numa requisição. `auto` (padrão) avisa em `development`, falha em `test` e desliga nos demais; `warn` avisa no log (`rors.n_plus_one`, `RORS-DB-020`) e marca no painel; `raise` responde `500` com `RORS-DB-020`; `off` não mede.",
         kind: "string (`auto`, `warn`, `raise`, `off`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.migration_lock_timeout",
+        description: "Quanto cada migration espera por um lock de tabela no PostgreSQL antes de desistir (`lock_timeout`, ADR 0339; padrão `10s`, até `10m`). Enquanto um `ALTER TABLE` espera o lock, as consultas que chegam depois dele na mesma tabela também esperam: o prazo curto evita que uma transação longa da aplicação pare o app. Passado o prazo, a migration é desfeita (`RORS-DB-040`) e pode ser rodada de novo. Vale também para cada lote de `db data` (ADR 0341): o lote é desfeito (`RORS-DB-041`) e a próxima execução retoma do mesmo cursor. `0s` desliga. No SQLite, não se aplica.",
+        kind: "duração (`\"10s\"`)",
         reloadable: false,
         sensitive: false,
         since: "0.5",
@@ -2636,6 +2649,12 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
         return Err(ConfigError::Invalid(format!(
             "`database.sticky_reads = \"{}\"` passa de 5m; use um prazo próximo do atraso da réplica, ou `0s` para desligar",
             framework.database.sticky_reads
+        )));
+    }
+    if framework.database.migration_lock_timeout.as_duration() > std::time::Duration::from_secs(600) {
+        return Err(ConfigError::Invalid(format!(
+            "`database.migration_lock_timeout = \"{}\"` passa de 10m; use alguns segundos, ou `0s` para desligar",
+            framework.database.migration_lock_timeout
         )));
     }
     validate_filter_fields(&framework.log.filter_fields)?;
@@ -3456,6 +3475,20 @@ mod tests {
         assert_eq!(off.framework().database.sticky_reads.as_duration(), std::time::Duration::ZERO);
         let err = loader(&dir).set("database.sticky_reads", "6m").load().unwrap_err().to_string();
         assert!(err.contains("database.sticky_reads"), "{err}");
+    }
+
+    /// ADR 0339: a espera por lock das migrations vale 10s por padrão, `0s` desliga e passa de
+    /// 10m é recusado.
+    #[test]
+    fn migration_lock_timeout_defaults_to_ten_seconds_and_is_bounded() {
+        assert_eq!(DatabaseSection::default().migration_lock_timeout.as_duration(), std::time::Duration::from_secs(10));
+        let dir = project(&[("rors.toml", "[database]\nmigration_lock_timeout = \"3s\"\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().database.migration_lock_timeout.as_duration(), std::time::Duration::from_secs(3));
+        let off = loader(&dir).set("database.migration_lock_timeout", "0s").load().unwrap();
+        assert_eq!(off.framework().database.migration_lock_timeout.as_duration(), std::time::Duration::ZERO);
+        let err = loader(&dir).set("database.migration_lock_timeout", "11m").load().unwrap_err().to_string();
+        assert!(err.contains("database.migration_lock_timeout"), "{err}");
     }
 
     #[test]

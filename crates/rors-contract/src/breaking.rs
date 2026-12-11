@@ -254,6 +254,9 @@ mod tests {
             .push(json!({ "name": "q", "in": "query", "required": false }));
         new["components"]["schemas"]["Note"]["properties"]["color"] = json!({ "type": "string" });
         new["components"]["schemas"]["Note"]["required"] = json!(["id", "text", "color"]);
+        // Um campo e uma operação que passam a depreciados (ADRs 0164 e 0336): ainda existem.
+        new["components"]["schemas"]["Note"]["properties"]["text"] = json!({ "type": "string", "deprecated": true });
+        new["paths"]["/api/v1/notes"]["get"]["deprecated"] = json!(true);
         // `2XX` que passa a `201`: o cliente já aceitava qualquer `2XX` (ADR 0187).
         new["paths"]["/api/v1/notes"]["post"]["responses"] = json!({ "201": {} });
         assert_eq!(breaking_changes(&doc(), &new), Vec::<String>::new());

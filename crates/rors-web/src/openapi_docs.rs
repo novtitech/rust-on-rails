@@ -132,8 +132,9 @@ fn operation(out: &mut String, path: &str, method: &str, op: &Map<String, Value>
             let required = if p.get("required").and_then(Value::as_bool) == Some(true) { "sim" } else { "não" };
             let _ = write!(
                 out,
-                "<tr><td><code>{}</code></td><td>{}</td><td>{required}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td><code>{}</code>{}</td><td>{}</td><td>{required}</td><td>{}</td><td>{}</td></tr>",
                 escape(text("name")),
+                deprecated_mark(p),
                 escape(text("in")),
                 type_of(p.get("schema"), 0),
                 escape(text("description"))
@@ -174,6 +175,15 @@ fn operation(out: &mut String, path: &str, method: &str, op: &Map<String, Value>
     out.push_str("</article>");
 }
 
+/// A marca de um parâmetro ou campo com `deprecated: true` (ADR 0337), ou nada.
+fn deprecated_mark(item: &Value) -> &'static str {
+    if item.get("deprecated").and_then(Value::as_bool) == Some(true) {
+        " <span class=\"dep\">depreciado</span>"
+    } else {
+        ""
+    }
+}
+
 fn schema_section(out: &mut String, name: &str, schema: &Value) {
     let _ = write!(out, "<h3 id=\"schema-{0}\"><code>{0}</code></h3>", escape(name));
     if let Some(text) = schema.get("description").and_then(Value::as_str) {
@@ -194,8 +204,9 @@ fn schema_section(out: &mut String, name: &str, schema: &Value) {
         let text = prop.get("description").and_then(Value::as_str).unwrap_or_default();
         let _ = write!(
             out,
-            "<tr><td><code>{}</code></td><td>{}</td><td>{mark}</td><td>{}</td></tr>",
+            "<tr><td><code>{}</code>{}</td><td>{}</td><td>{mark}</td><td>{}</td></tr>",
             escape(field),
+            deprecated_mark(prop),
             type_of(Some(prop), 0),
             escape(text)
         );
@@ -259,7 +270,9 @@ mod tests {
                     "summary": "Lista as <script>notas</script>.",
                     "deprecated": true,
                     "parameters": [{ "name": "sort", "in": "query", "required": false,
-                        "schema": { "type": ["string", "null"] }, "description": "A ordem." }],
+                        "schema": { "type": ["string", "null"] }, "description": "A ordem." },
+                        { "name": "page", "in": "query", "required": false, "deprecated": true,
+                        "schema": { "type": ["integer", "null"], "deprecated": true } }],
                     "responses": { "200": {
                         "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Note" } } } },
                         "headers": { "Link": { "schema": { "type": "string" } } }
@@ -269,7 +282,8 @@ mod tests {
             } },
             "components": { "schemas": { "Note": {
                 "type": "object", "description": "Uma nota.", "required": ["id"],
-                "properties": { "id": { "type": "integer", "format": "int64" }, "color": { "enum": ["yellow", "blue"] } }
+                "properties": { "id": { "type": "integer", "format": "int64" }, "color": { "enum": ["yellow", "blue"] },
+                    "title": { "type": "string", "deprecated": true } }
             } } }
         });
         let body = render_body(&doc.to_string(), "/api/openapi.json").unwrap();
@@ -289,6 +303,16 @@ mod tests {
         assert!(body.contains("<h3>Corpo</h3>"), "{body}");
         assert!(body.contains("<h3 id=\"schema-Note\"><code>Note</code></h3><p>Uma nota.</p>"), "{body}");
         assert!(body.contains("<td><code>id</code></td><td>integer (int64)</td><td>sim</td>"), "{body}");
+        // ADR 0337: o parâmetro e o campo depreciados levam a marca; os outros, não.
+        assert!(
+            body.contains("<td><code>page</code> <span class=\"dep\">depreciado</span></td><td>query</td>"),
+            "{body}"
+        );
+        assert!(
+            body.contains("<td><code>title</code> <span class=\"dep\">depreciado</span></td><td>string</td>"),
+            "{body}"
+        );
+        assert_eq!(body.matches("depreciado</span>").count(), 2, "{body}");
         assert!(body.contains("<code>&quot;yellow&quot;</code> | <code>&quot;blue&quot;</code>"), "{body}");
         assert!(body.contains("<a href=\"/api/openapi.json\">"), "{body}");
     }

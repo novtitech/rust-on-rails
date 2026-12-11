@@ -195,6 +195,29 @@ pub enum Delivery {
     },
 }
 
+/// Preço de um item, com campos que saem da API (ADR 0336).
+#[derive(Debug, Serialize, Contract)]
+pub struct PriceTag {
+    pub cents: i64,
+    /// Preço em reais, como texto.
+    #[contract(deprecated = "Use `cents`; sai em 2027-06.")]
+    pub price: String,
+    #[contract(deprecated)]
+    pub legacy_code: Option<String>,
+}
+
+/// Desconto aplicado, com um campo de variante depreciado (ADR 0336).
+#[derive(Debug, Serialize, Contract)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Discount {
+    Percent {
+        value: i64,
+        /// Texto pronto para mostrar.
+        #[contract(deprecated = "Formate */ no cliente")]
+        label: String,
+    },
+}
+
 #[derive(Debug, Serialize, Contract)]
 #[serde(untagged)]
 pub enum Loose {
@@ -323,6 +346,32 @@ async fn variant_docs_become_jsdoc_and_schema_descriptions() {
     assert_eq!(delivery["oneOf"][1]["properties"]["zip"]["type"], json!("string"));
     assert!(delivery["oneOf"][2].get("description").is_none(), "variante sem `///`, sem description");
     assert!(delivery["oneOf"][2]["properties"]["name"].get("description").is_none());
+}
+
+/// ADR 0336: `#[contract(deprecated)]` põe `@deprecated` no JSDoc do campo (depois dos `///`) e
+/// `deprecated: true` no esquema dele; os outros campos ficam como estavam.
+#[tokio::test]
+async fn deprecated_fields_get_a_jsdoc_tag_and_a_deprecated_schema() {
+    use rors::contract::Contract as _;
+    use serde_json::json;
+
+    let (contracts, _) = files();
+    for expected in [
+        "export interface PriceTag {\n  cents: number;\n  /**\n   * Preço em reais, como texto.\n   * @deprecated Use `cents`; sai em 2027-06.\n   */\n  price: string;\n  /**\n   * @deprecated\n   */\n  legacy_code: string | null;\n}",
+        "| { kind: \"percent\"; value: number; /** Texto pronto para mostrar. @deprecated Formate *\\/ no cliente */ label: string }",
+    ] {
+        assert!(contracts.contains(expected), "falta {expected}\nem\n{contracts}");
+    }
+
+    let tag = PriceTag::schema();
+    assert!(tag["properties"]["cents"].get("deprecated").is_none(), "{tag}");
+    assert_eq!(tag["properties"]["price"]["deprecated"], json!(true), "{tag}");
+    assert_eq!(tag["properties"]["price"]["description"], "Preço em reais, como texto.");
+    assert_eq!(tag["properties"]["legacy_code"]["deprecated"], json!(true), "{tag}");
+    assert_eq!(tag["required"], json!(["cents", "price", "legacy_code"]), "depreciado continua obrigatório");
+    let discount = Discount::schema();
+    assert_eq!(discount["oneOf"][0]["properties"]["label"]["deprecated"], json!(true), "{discount}");
+    assert!(discount["oneOf"][0]["properties"]["value"].get("deprecated").is_none(), "{discount}");
 }
 
 #[tokio::test]

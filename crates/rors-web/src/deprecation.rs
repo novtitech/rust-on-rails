@@ -1,4 +1,5 @@
-//! Cabeçalhos `Deprecation`, `Sunset` e `Link` nos prefixos de `[[web.deprecations]]` (ADR 0164).
+//! Cabeçalhos `Deprecation`, `Sunset` e `Link` nos prefixos de `[[web.deprecations]]` (ADR 0164)
+//! e nas actions de `#[action(.., deprecated = "…")]` (ADR 0334).
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use rors_core::config::Deprecation;
@@ -16,11 +17,61 @@ pub(crate) struct Deprecations {
 struct Rule {
     /// Sem a `/` final (vazio para `/`).
     prefix: String,
+    notice: Notice,
+}
+
+/// Os cabeçalhos de uma depreciação, montados uma vez, e as datas como foram escritas.
+#[derive(Debug, Clone)]
+pub(crate) struct Notice {
     deprecation: HeaderValue,
     sunset: Option<HeaderValue>,
     link: Option<HeaderValue>,
-    /// As datas como na configuração, para o `rors routes` (ADR 0328).
-    notice: RouteDeprecation,
+    /// As datas como na configuração ou no `#[action]`, para o `rors routes` (ADR 0328).
+    pub(crate) dates: RouteDeprecation,
+    /// O link como foi escrito, para o JSDoc do `api-client.ts` (ADR 0335).
+    href: Option<String>,
+}
+
+impl Notice {
+    /// Os cabeçalhos de `since` (obrigatória), `sunset` e `link` (vazios omitem). `None` se
+    /// `since` não for uma data `AAAA-MM-DD`; um `sunset` ou `link` inválido fica de fora.
+    pub(crate) fn new(since: &str, sunset: &str, link_text: &str) -> Option<Self> {
+        let since_days = rors_core::config::civil_days(since)?;
+        let deprecation = HeaderValue::from_str(&format!("@{}", since_days.checked_mul(86_400)?)).ok()?;
+        let sunset_days = rors_core::config::civil_days(sunset);
+        let sunset_header = sunset_days.and_then(|days| HeaderValue::from_str(&http_date(days)).ok());
+        let link = (!link_text.is_empty())
+            .then(|| HeaderValue::from_str(&format!("<{link_text}>; rel=\"deprecation\"")).ok())
+            .flatten();
+        let dates = RouteDeprecation { since: since.to_owned(), sunset: sunset_days.map(|_| sunset.to_owned()) };
+        let href = link.as_ref().map(|_| link_text.to_owned());
+        Some(Self { deprecation, sunset: sunset_header, link, dates, href })
+    }
+
+    /// O texto do `@deprecated` no `api-client.ts` (ADR 0335): as datas e o link.
+    pub(crate) fn jsdoc(&self) -> String {
+        let mut text = format!("Depreciada desde {}", self.dates.since);
+        if let Some(sunset) = &self.dates.sunset {
+            text.push_str(&format!("; sai em {sunset}"));
+        }
+        text.push('.');
+        if let Some(href) = &self.href {
+            text.push_str(&format!(" Veja {href}"));
+        }
+        text
+    }
+
+    /// Acrescenta os cabeçalhos a `headers`.
+    pub(crate) fn apply(&self, headers: &mut HeaderMap) {
+        headers.insert("deprecation", self.deprecation.clone());
+        if let Some(sunset) = &self.sunset {
+            headers.insert("sunset", sunset.clone());
+        }
+        if let Some(link) = &self.link {
+            // `append`: a action pode ter posto outro `Link` (paginação, por exemplo).
+            headers.append(header::LINK, link.clone());
+        }
+    }
 }
 
 impl Deprecations {
@@ -30,17 +81,8 @@ impl Deprecations {
         let mut rules: Vec<Rule> = rules
             .iter()
             .filter_map(|rule| {
-                let since = rule.since_days()?;
-                let deprecation = HeaderValue::from_str(&format!("@{}", since.checked_mul(86_400)?)).ok()?;
-                let sunset = rule.sunset_days().and_then(|days| HeaderValue::from_str(&http_date(days)).ok());
-                let link = (!rule.link.is_empty())
-                    .then(|| HeaderValue::from_str(&format!("<{}>; rel=\"deprecation\"", rule.link)).ok())
-                    .flatten();
-                let notice = RouteDeprecation {
-                    since: rule.since.clone(),
-                    sunset: rule.sunset_days().map(|_| rule.sunset.clone()),
-                };
-                Some(Rule { prefix: rule.path.trim_end_matches('/').to_owned(), deprecation, sunset, link, notice })
+                let notice = Notice::new(&rule.since, &rule.sunset, &rule.link)?;
+                Some(Rule { prefix: rule.path.trim_end_matches('/').to_owned(), notice })
             })
             .collect();
         rules.sort_by_key(|r| std::cmp::Reverse(r.prefix.len()));
@@ -56,25 +98,29 @@ impl Deprecations {
         self.rules.iter().any(|r| covers(&r.prefix, path))
     }
 
+    /// A depreciação da regra que vale para `path`: a de prefixo mais longo.
+    pub(crate) fn notice(&self, path: &str) -> Option<&Notice> {
+        self.rules.iter().find(|r| covers(&r.prefix, path)).map(|r| &r.notice)
+    }
+
     /// Marca as rotas que alguma regra cobre, com as datas da regra que vale (a de prefixo
-    /// mais longo, a mesma dos cabeçalhos).
+    /// mais longo, a mesma dos cabeçalhos). Uma action com a própria depreciação no
+    /// `#[action]` fica com ela (ADR 0334).
     pub(crate) fn mark(&self, infos: &mut [RouteInfo]) {
-        for info in infos {
-            info.deprecated = self.rules.iter().find(|r| covers(&r.prefix, info.path)).map(|r| r.notice.clone());
+        for info in infos.iter_mut().filter(|i| i.deprecated.is_none()) {
+            info.deprecated = self.rules.iter().find(|r| covers(&r.prefix, info.path)).map(|r| r.notice.dates.clone());
         }
     }
 
-    /// Acrescenta os cabeçalhos da regra que cobre `path`, se houver.
+    /// Acrescenta os cabeçalhos da regra que cobre `path`, se houver. Uma resposta que já tem
+    /// `Deprecation` veio de uma action com a própria depreciação, mais específica que o
+    /// prefixo, e fica como está (ADR 0334).
     pub(crate) fn apply(&self, path: &str, headers: &mut HeaderMap) {
+        if headers.contains_key("deprecation") {
+            return;
+        }
         let Some(rule) = self.rules.iter().find(|r| covers(&r.prefix, path)) else { return };
-        headers.insert("deprecation", rule.deprecation.clone());
-        if let Some(sunset) = &rule.sunset {
-            headers.insert("sunset", sunset.clone());
-        }
-        if let Some(link) = &rule.link {
-            // `append`: a action pode ter posto outro `Link` (paginação, por exemplo).
-            headers.append(header::LINK, link.clone());
-        }
+        rule.notice.apply(headers);
     }
 }
 

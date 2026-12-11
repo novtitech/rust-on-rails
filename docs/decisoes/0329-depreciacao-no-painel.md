@@ -31,4 +31,4 @@ O [ADR 0328](0328-depreciacao-no-rors-routes.md) marcou no `rors routes` as rota
 - **Migração e compatibilidade:**
   - campo novo e opcional no JSON do painel.
 - **Fora deste incremento:**
-  - `deprecated` por action no `#[action]` (continua do [ADR 0164](0164-deprecation-e-sunset.md)).
+  - `deprecated` por action no `#[action]` (chegou no [ADR 0334](0334-depreciacao-por-action.md)).

@@ -53,6 +53,11 @@ struct FieldOpts {
     optional: bool,
     /// `#[serde(flatten)]`: os campos do tipo entram no objeto de fora (ADR 0271).
     flatten: bool,
+    /// `#[contract(deprecated)]` ou `#[contract(deprecated = "texto")]` (ADR 0336): o texto,
+    /// vazio sem nota.
+    deprecated: Option<String>,
+    /// Onde está o `#[contract(deprecated)]`, para apontar o erro de um lugar que não o aceita.
+    deprecated_span: Option<proc_macro2::Span>,
 }
 
 /// O que identifica o contrato: o tipo Rust, o nome TypeScript e os parâmetros genéricos.
@@ -112,7 +117,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let list: Vec<String> = params.iter().map(|p| syn::ext::IdentExt::unraw(*p).to_string()).collect();
         format!("{name}<{}>", list.join(", "))
     };
-    let docs = doc_comment(&input.attrs, "");
+    let docs = doc_comment(&input.attrs, "", None);
     let meta = Meta { ident, name, header, plain, params, lifetimes, description: opt_str(doc_text(&input.attrs)) };
     let (body, schema) = match &input.data {
         Data::Struct(data) => {
@@ -154,7 +159,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 let variant = syn::ext::IdentExt::unraw(&v.ident).to_string();
                 let rendered = opts.rename.unwrap_or_else(|| rename_variant(&variant, container.rename_all.as_deref()));
                 variants.push(ts_string(&rendered));
-                variant_docs.push(doc_comment(&v.attrs, "  "));
+                variant_docs.push(doc_comment(&v.attrs, "  ", None));
                 values.push(rendered);
             }
             let decl = if variant_docs.iter().all(String::is_empty) {
@@ -336,6 +341,7 @@ fn enum_with_data(
                 for field in &f.named {
                     let fopts = field_opts(&field.attrs, Place::Field)?;
                     check_flatten(field, &fopts, false)?;
+                    check_deprecated(&fopts, true)?;
                     if fopts.skip {
                         continue;
                     }
@@ -343,12 +349,12 @@ fn enum_with_data(
                     let key = fopts.rename.unwrap_or_else(|| syn::ext::IdentExt::unraw(fident).to_string());
                     let head = format!(
                         "{}{}{}: ",
-                        inline_doc(&field.attrs),
+                        inline_doc(&field.attrs, fopts.deprecated.as_deref()),
                         ts_key(&key),
                         if fopts.optional { "?" } else { "" }
                     );
                     let ty_ts = ts_of(&field.ty);
-                    let ty_schema = schema_of(&field.ty);
+                    let ty_schema = deprecate(schema_of(&field.ty), fopts.deprecated.is_some());
                     let required = !fopts.optional;
                     let description = opt_str(doc_text(&field.attrs));
                     members.push((
@@ -483,7 +489,7 @@ fn enum_with_data(
             },
         };
         ts.push(variant_ts_expr);
-        docs_of_variants.push(doc_comment(&v.attrs, "  "));
+        docs_of_variants.push(doc_comment(&v.attrs, "  ", None));
         schemas.push(match doc_text(&v.attrs) {
             Some(text) => quote! { ::rors::__private::contract::schema::describe(#variant_schema, #text) },
             None => variant_schema,
@@ -557,7 +563,7 @@ fn struct_schema(fields: &Fields, container: &Container) -> syn::Result<TokenStr
                 let Some(ident) = &field.ident else { continue };
                 let raw = syn::ext::IdentExt::unraw(ident).to_string();
                 let key = opts.rename.clone().unwrap_or_else(|| rename_field(&raw, container.rename_all.as_deref()));
-                let schema = schema_of(&field.ty);
+                let schema = deprecate(schema_of(&field.ty), opts.deprecated.is_some());
                 let required = !opts.optional;
                 let description = opt_str(doc_text(&field.attrs));
                 props.push(quote! {
@@ -590,6 +596,7 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
         for field in fields {
             let opts = field_opts(&field.attrs, Place::Field)?;
             check_flatten(field, &opts, false)?;
+            check_deprecated(&opts, false)?;
             if !opts.skip {
                 kept.push(&field.ty);
             }
@@ -615,6 +622,7 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
             for f in &unnamed.unnamed {
                 let opts = field_opts(&f.attrs, Place::Field)?;
                 check_flatten(f, &opts, false)?;
+                check_deprecated(&opts, false)?;
                 if !opts.skip {
                     types.push(&f.ty);
                 }
@@ -639,6 +647,7 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
             for field in &named.named {
                 let opts = field_opts(&field.attrs, Place::Field)?;
                 check_flatten(field, &opts, true)?;
+                check_deprecated(&opts, true)?;
                 if opts.skip {
                     continue;
                 }
@@ -649,7 +658,7 @@ fn struct_body(name: &str, fields: &Fields, container: &Container, docs: &str) -
                 let Some(ident) = &field.ident else { continue };
                 let raw = syn::ext::IdentExt::unraw(ident).to_string();
                 let key = opts.rename.unwrap_or_else(|| rename_field(&raw, container.rename_all.as_deref()));
-                let doc = doc_comment(&field.attrs, "  ");
+                let doc = doc_comment(&field.attrs, "  ", opts.deprecated.as_deref());
                 let head = format!("{doc}  {}{}: ", ts_key(&key), if opts.optional { "?" } else { "" });
                 let ty = &field.ty;
                 lines.push(quote! {
@@ -767,7 +776,52 @@ fn field_opts(attrs: &[Attribute], place: Place) -> syn::Result<FieldOpts> {
             Ok(())
         })?;
     }
+    for attr in attrs.iter().filter(|a| a.path().is_ident("contract")) {
+        if place == Place::Variant {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "`#[contract(...)]` numa variante não tem efeito; `deprecated` vai num campo (ADR 0336) e `rename` no tipo",
+            ));
+        }
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("deprecated") {
+                return Err(meta.error(
+                    "opção desconhecida em `#[contract(...)]` de um campo; use `deprecated` ou `deprecated = \"o que usar no lugar\"`",
+                ));
+            }
+            if f.deprecated.is_some() {
+                return Err(meta.error("`deprecated` repetido"));
+            }
+            let text = if meta.input.peek(syn::Token![=]) {
+                meta.value()?.parse::<LitStr>()?.value()
+            } else {
+                String::new()
+            };
+            f.deprecated = Some(text);
+            f.deprecated_span = Some(syn::spanned::Spanned::span(&meta.path));
+            Ok(())
+        })?;
+    }
     Ok(f)
+}
+
+/// `#[contract(deprecated)]` só num campo nomeado que aparece no JSON: numa tupla, num
+/// newtype, num `transparent`, num campo pulado ou achatado não há chave para marcar.
+fn check_deprecated(opts: &FieldOpts, named: bool) -> syn::Result<()> {
+    let Some(span) = opts.deprecated_span else { return Ok(()) };
+    let reason = if !named {
+        Some("numa tupla, num newtype ou num `#[serde(transparent)]`")
+    } else if opts.skip {
+        Some("num campo com `#[serde(skip)]`, que não aparece no JSON")
+    } else if opts.flatten {
+        Some("num campo com `#[serde(flatten)]`; marque os campos do tipo achatado")
+    } else {
+        None
+    };
+    match reason {
+        Some(text) => Err(syn::Error::new(span, format!("`#[contract(deprecated)]` não se aplica {text}"))),
+        None => Ok(()),
+    }
 }
 
 /// Confere um campo com `#[serde(flatten)]` (ADR 0271). Só numa struct com campos nomeados, sem
@@ -872,9 +926,10 @@ fn skip_value(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
     Ok(())
 }
 
-/// Os `///` do item como JSDoc.
-fn doc_comment(attrs: &[Attribute], indent: &str) -> String {
-    let lines: Vec<String> = attrs
+/// Os `///` do item como JSDoc, com `@deprecated` no fim quando `deprecated` é `Some`
+/// (ADR 0336).
+fn doc_comment(attrs: &[Attribute], indent: &str, deprecated: Option<&str>) -> String {
+    let mut lines: Vec<String> = attrs
         .iter()
         .filter(|a| a.path().is_ident("doc"))
         .filter_map(|a| match &a.meta {
@@ -887,6 +942,9 @@ fn doc_comment(attrs: &[Attribute], indent: &str) -> String {
             _ => None,
         })
         .collect();
+    if let Some(text) = deprecated {
+        lines.push(deprecated_tag(text));
+    }
     if lines.iter().all(String::is_empty) {
         return String::new();
     }
@@ -899,13 +957,26 @@ fn doc_comment(attrs: &[Attribute], indent: &str) -> String {
 }
 
 /// Os `///` de um campo dentro de um objeto inline, numa linha só (`/** texto */ `), ou nada.
-fn inline_doc(attrs: &[Attribute]) -> String {
-    match doc_text(attrs) {
-        Some(text) => {
-            let line: Vec<&str> = text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
-            format!("/** {} */ ", line.join(" ").replace("*/", "*\\/"))
-        }
-        None => String::new(),
+fn inline_doc(attrs: &[Attribute], deprecated: Option<&str>) -> String {
+    let text = doc_text(attrs).unwrap_or_default();
+    let mut line: Vec<String> =
+        text.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(|l| l.replace("*/", "*\\/")).collect();
+    if let Some(note) = deprecated {
+        line.push(deprecated_tag(note));
+    }
+    if line.is_empty() {
+        return String::new();
+    }
+    format!("/** {} */ ", line.join(" "))
+}
+
+/// `@deprecated` com a nota numa linha só, sem um `*/` que fecharia o comentário.
+fn deprecated_tag(note: &str) -> String {
+    let note: Vec<&str> = note.split(char::is_control).map(str::trim).filter(|s| !s.is_empty()).collect();
+    if note.is_empty() {
+        "@deprecated".to_owned()
+    } else {
+        format!("@deprecated {}", note.join(" ").replace("*/", "*\\/"))
     }
 }
 
@@ -924,6 +995,15 @@ pub(crate) fn doc_text(attrs: &[Attribute]) -> Option<String> {
         .collect();
     let text = lines.join("\n").trim().to_owned();
     (!text.is_empty()).then_some(text)
+}
+
+/// O esquema com `deprecated: true` quando o campo é depreciado (ADR 0336).
+fn deprecate(schema: TokenStream, deprecated: bool) -> TokenStream {
+    if deprecated {
+        quote! { ::rors::__private::contract::schema::deprecated(#schema) }
+    } else {
+        schema
+    }
 }
 
 /// `Some("texto")` ou `None`, como expressão.
@@ -1022,6 +1102,36 @@ mod tests {
         expand(&input).err().map(|e| e.to_string()).unwrap_or_default()
     }
 
+    /// ADR 0336: `#[contract(deprecated)]` só num campo nomeado que aparece no JSON, uma vez, sem
+    /// outras opções; numa variante, nada.
+    #[test]
+    fn contract_deprecated_is_accepted_only_on_named_fields_in_the_json() {
+        assert_eq!(error_of("struct A { #[contract(deprecated)] a: u32, #[contract(deprecated = \"x\")] b: u32 }"), "");
+        assert_eq!(error_of("enum E { V { #[contract(deprecated)] a: u32 } }"), "");
+        for (src, expected) in [
+            ("struct A(#[contract(deprecated)] u32);", "numa tupla"),
+            ("struct A(u32, #[contract(deprecated)] u32);", "numa tupla"),
+            ("#[serde(transparent)] struct A { #[contract(deprecated)] a: u32 }", "transparent"),
+            ("struct A { #[serde(skip)] #[contract(deprecated)] a: u32 }", "skip"),
+            ("struct A { #[serde(flatten)] #[contract(deprecated)] a: B }", "flatten"),
+            ("struct A { #[contract(deprecated, deprecated)] a: u32 }", "repetido"),
+            ("struct A { #[contract(rename = \"b\")] a: u32 }", "opção desconhecida"),
+            ("enum E { #[contract(deprecated)] V }", "numa variante"),
+        ] {
+            assert!(error_of(src).contains(expected), "{src}: {}", error_of(src));
+        }
+    }
+
+    #[test]
+    fn deprecated_tags_stay_on_one_line_without_closing_the_comment() {
+        assert_eq!(deprecated_tag(""), "@deprecated");
+        assert_eq!(deprecated_tag("Use `b`.\nSai */ logo"), "@deprecated Use `b`. Sai *\\/ logo");
+        let attrs: Vec<Attribute> = vec![syn::parse_quote!(#[doc = " Valor."])];
+        assert_eq!(inline_doc(&attrs, Some("x")), "/** Valor. @deprecated x */ ");
+        assert_eq!(inline_doc(&[], Some("")), "/** @deprecated */ ");
+        assert_eq!(doc_comment(&[], "  ", Some("")), "  /**\n   * @deprecated\n   */\n");
+    }
+
     #[test]
     fn unsupported_shapes_are_compile_errors_with_a_code() {
         for src in [
@@ -1110,8 +1220,8 @@ mod tests {
             syn::parse_quote!(#[doc = ""]),
             syn::parse_quote!(#[doc = " fecha */ cedo"]),
         ];
-        assert_eq!(inline_doc(&attrs), "/** Primeira linha fecha *\\/ cedo */ ");
-        assert_eq!(inline_doc(&[]), "");
+        assert_eq!(inline_doc(&attrs, None), "/** Primeira linha fecha *\\/ cedo */ ");
+        assert_eq!(inline_doc(&[], None), "");
     }
 
     #[test]
