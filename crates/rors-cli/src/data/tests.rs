@@ -104,6 +104,7 @@ fn fields_map_to_columns_and_rust_types() {
         "born_on:date",
         "seen_at:datetime:null",
         "avatar:binary:null",
+        "settings:json",
         "category:references",
         "main_brand:references:null",
     ]))
@@ -120,6 +121,7 @@ fn fields_map_to_columns_and_rust_types() {
         ("born_on", "Date", "t.date(\"born_on\")"),
         ("seen_at", "Option<Timestamp>", "t.timestamp(\"seen_at\").nullable()"),
         ("avatar", "Option<Vec<u8>>", "t.binary(\"avatar\").nullable()"),
+        ("settings", "rors::record::Json<rors::serde_json::Value>", "t.json(\"settings\")"),
         ("category_id", "CategoryId", "t.references(\"category_id\", \"categories\")"),
         (
             "main_brand_id",
@@ -141,7 +143,7 @@ fn field_mistakes_say_how_to_fix_them() {
         ("name:strng", "use um de: string, text"),
         ("price:decimal", "ainda não está disponível; por ora, use `integer` com centavos"),
         ("price:decimal{12,2}", "ainda não está disponível"),
-        ("data:json", "use `text`"),
+        ("data:json:default={}", "`default=` (em `data:json:default={}`) vale para"),
         ("stock:integer:10", "vale só para `string`"),
         ("name:string:0", "vai de 1 a 10485760"),
         ("status:enumdraft", "ponha o campo entre aspas"),
@@ -655,6 +657,7 @@ fn sample_json_covers_every_kind() {
         "g:date",
         "h:datetime",
         "i:binary",
+        "j:json",
         "category:references",
         "brand:references:null",
     ]))
@@ -672,6 +675,7 @@ fn sample_json_covers_every_kind() {
             "\"2026-01-15\"",
             "\"2026-01-15T10:00:00Z\"",
             "[1, 2, 3]",
+            "{\"chave\": \"valor\"}",
             "999",
             "null"
         ]
@@ -1362,6 +1366,8 @@ fn scaffold_needs_a_frontend_and_form_friendly_fields() {
     let root = tmp.path();
     let message = err(scaffold(root, &opts("Product", &args(&["name:string", "photo:binary:null"]), None), NOW));
     assert!(message.contains("`photo:binary:null` é `binary`"), "{message}");
+    let message = err(scaffold(root, &opts("Product", &args(&["name:string", "specs:json"]), None), NOW));
+    assert!(message.contains("`specs:json` é `json`") && message.contains("rors generate resource"), "{message}");
     for name in ["Route", "Props", "Errors"] {
         let message = err(scaffold(root, &opts(name, &args(&["name:string"]), None), NOW));
         assert!(message.contains("já usa em TypeScript"), "{name}: {message}");
@@ -1579,6 +1585,19 @@ fn api_mistakes_are_explained_before_writing() {
     let message = err(api(root, &api_opts("Product", "v1")));
     assert!(message.contains("`tags: Vec<String>`"), "{message}");
     assert!(!root.join("src/features/products/api").exists(), "nada foi escrito");
+}
+
+#[test]
+fn api_fills_a_json_field_of_a_generated_record_with_an_object() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "specs:json", "notes:json:null"]);
+    model(root, &opts("Gadget", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    api(root, &api_opts("Gadget", "v1")).unwrap().apply(root, false).unwrap();
+    let code = read(root, "src/features/gadgets/api/v1/gadgets.rs");
+    assert!(code.contains("    pub specs: rors::record::Json<rors::serde_json::Value>,\n"), "{code}");
+    let test = read(root, "tests/api_v1_gadgets.rs");
+    assert!(test.contains("\"specs\": {\"chave\": \"valor\"}"), "{test}");
 }
 
 #[test]

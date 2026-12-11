@@ -63,6 +63,12 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
              caminho do arquivo em `string`"
         );
     }
+    if let Some(field) = opts.fields.iter().find(|f| f.split(':').nth(1) == Some("json")) {
+        bail!(
+            "o campo `{field}` é `json`, que não tem campo de formulário; use `rors generate resource`, ou gere sem \
+             ele e acrescente o campo e o formulário à mão"
+        );
+    }
     if TS_NAMES.contains(&opts.record) {
         bail!(
             "`{}` é um nome que o formulário gerado já usa em TypeScript (`{}`); escolha outro nome para o Record",
@@ -833,7 +839,8 @@ fn input(field: &Field) -> String {
             format!("({value} ?? \"\").slice(0, 16)"),
             "`${e.target.value}:00Z`".to_owned(),
         ),
-        Kind::String | Kind::Binary => {
+        // O scaffold recusa `binary` e `json` antes de chegar aqui.
+        Kind::String | Kind::Binary | Kind::Json => {
             let max = field.limit.map(|n| format!("\n            maxLength={{{n}}}")).unwrap_or_default();
             (
                 "input",

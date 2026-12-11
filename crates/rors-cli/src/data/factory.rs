@@ -139,6 +139,7 @@ fn value(field: &Field) -> String {
         Kind::Date => "rors::record::Date::today()".to_owned(),
         Kind::DateTime => "rors::record::Timestamp::now()".to_owned(),
         Kind::Binary => "vec![1, 2, 3]".to_owned(),
+        Kind::Json => "rors::record::Json(rors::serde_json::json!({ \"chave\": \"valor\" }))".to_owned(),
         Kind::References { .. } => field.column(),
         Kind::Enum { type_name, values } => {
             format!("{type_name}::{}", values.first().map(|v| v.to_upper_camel_case()).unwrap_or_default())

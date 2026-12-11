@@ -371,6 +371,12 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
         "Date" => Kind::Date,
         "Timestamp" => Kind::DateTime,
         "Vec<u8>" => Kind::Binary,
+        // O teste gerado manda um objeto qualquer: só cabe num `Json` de `serde_json::Value`.
+        "Json<Value>"
+        | "Json<serde_json::Value>"
+        | "Json<rors::serde_json::Value>"
+        | "rors::record::Json<serde_json::Value>"
+        | "rors::record::Json<rors::serde_json::Value>" => Kind::Json,
         other if enum_values(records, other).is_some_and(|v| !v.is_empty()) => {
             Kind::Enum { type_name: other.to_owned(), values: enum_values(records, other).unwrap_or_default() }
         }
@@ -380,7 +386,7 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
             }
             _ => bail!(
                 "o campo `{}: {}` do changeset não tem um tipo que o teste gerado saiba preencher; use os tipos \
-                 dos geradores (String, i32, i64, f64, bool, Date, Timestamp, <Record>Id)",
+                 dos geradores (String, i32, i64, f64, bool, Date, Timestamp, Json<serde_json::Value>, <Record>Id)",
                 field.name,
                 field.ty
             ),
