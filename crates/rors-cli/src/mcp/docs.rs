@@ -383,6 +383,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0337-parametros-depreciados-no-openapi",
     "decisoes/0338-prazo-do-job-da-migracao",
     "decisoes/0339-lock-timeout-nas-migrations",
+    "decisoes/0340-login-obrigatorio-no-idioma-da-requisicao",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

@@ -2274,6 +2274,16 @@ fn auth_errors_come_from_the_ftl_in_both_presets() {
         let test = read(root, "tests/accounts.rs");
         assert!(test.contains("async fn the_errors_follow_the_language_of_the_request()"), "{preset}: {test}");
         assert!(test.contains(r#"[("en", "Wrong e-mail or password."), ("pt-BR", "E-mail ou senha incorretos.")]"#));
+        // ADR 0340: o `Current<User>` sem login responde no idioma da requisição.
+        assert!(
+            actions.contains(
+                "    async fn sign_in_required(ctx: &Ctx, parts: &mut Parts) -> AppError {\n        match Locale::from_request_parts(parts, ctx).await {\n            Ok(locale) => AppError::unauthorized(t!(locale, \"accounts-sign-in-required\")),"
+            ),
+            "{preset}: {actions}"
+        );
+        assert!(pt.contains("accounts-sign-in-required = Faça login para continuar.\n"), "{preset}: {pt}");
+        assert!(en.contains("accounts-sign-in-required = Sign in to continue.\n"), "{preset}: {en}");
+        assert!(test.contains(r#"[("en", "Sign in to continue."), ("pt-BR", "Faça login para continuar.")]"#));
     }
     // Sem idiomas, as mensagens ficam em português no código, sem `Locale` nem o teste.
     let tmp = project(Database::Sqlite);

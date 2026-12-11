@@ -36,7 +36,19 @@ pub trait Authenticated: Clone + Send + Sync + 'static {
     ///
     /// O erro que a resolução quiser devolver ao cliente.
     fn authenticate(ctx: &Ctx, parts: &mut Parts) -> impl Future<Output = Result<Option<Self>, AppError>> + Send;
+
+    /// A resposta de [`Current`] sem login. O padrão é `401` com "Faça login para continuar.";
+    /// sobrescreva para responder no idioma da requisição, com o `Locale` lido de `parts`
+    /// (ADR 0340). O `rors generate auth` gera essa sobrescrita num projeto com idiomas.
+    fn sign_in_required(ctx: &Ctx, parts: &mut Parts) -> impl Future<Output = AppError> + Send {
+        // O padrão não depende da requisição; quem sobrescreve usa os dois.
+        let _ = (ctx, parts);
+        async { AppError::unauthorized(SIGN_IN_REQUIRED) }
+    }
 }
+
+/// A mensagem padrão de [`Authenticated::sign_in_required`].
+const SIGN_IN_REQUIRED: &str = "Faça login para continuar.";
 
 /// A identidade já resolvida nesta requisição, `None` incluído.
 #[derive(Clone)]
@@ -68,10 +80,10 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let ctx = Ctx::from_ref(state);
-        resolve::<T>(&ctx, parts)
-            .await?
-            .map(Current)
-            .ok_or_else(|| AppError::unauthorized("Faça login para continuar."))
+        match resolve::<T>(&ctx, parts).await? {
+            Some(found) => Ok(Current(found)),
+            None => Err(T::sign_in_required(&ctx, parts).await),
+        }
     }
 }
 
