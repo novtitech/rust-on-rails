@@ -438,12 +438,41 @@ pub struct RenameMemo {
     pub title: String,
 }
 
+/// Escrita aninhada num Record auditado (ADR 0349): a ata e os itens dela.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "memo_items", audited)]
+pub struct MemoItem {
+    pub id: MemoItemId,
+    pub memo_id: MemoId,
+    pub text: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = MemoItem)]
+pub struct NewMemoItem {
+    pub memo_id: MemoId,
+    pub text: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Memo)]
+pub struct MemoWithItems {
+    pub title: String,
+    pub body: String,
+    #[changeset(nested(foreign_key = memo_id))]
+    pub items: Vec<NewMemoItem>,
+}
+
 fn schema(m: &mut Migration) {
     rors::record::create_audits_table(m);
     m.create_table("memos", |t| {
         t.string("title");
         t.text("body");
         t.timestamp("deleted_at").nullable();
+    });
+    m.create_table("memo_items", |t| {
+        t.references("memo_id", "memos");
+        t.string("text");
     });
     m.create_table("authors", |t| {
         t.string("name");
@@ -869,6 +898,94 @@ async fn an_audited_record_leaves_a_trail_of_who_changed_which_columns_and_when(
         let shelf_id = shelf.id;
         shelf.delete(&db).await.unwrap();
         assert!(audit::trail::<Shelf>(shelf_id, &db).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bulk_writes_on_an_audited_record_leave_one_trail_line_per_row() {
+    use rors::record::audit::{self, AuditAction};
+    both("audited_bulk", |db| async move {
+        let created = audit::with_actor(
+            "import:1",
+            Memo::insert_all((0..3).map(|i| NewMemo { title: format!("Memo {i}"), body: "x".into() }), &db),
+        )
+        .await
+        .unwrap();
+        let ids: Vec<MemoId> = created.iter().map(|m| m.id).collect();
+        let first = ids[0];
+        let (renamed, gone, rest) = (ids[1], ids[2], &ids[..2]);
+
+        let changed = Memo::query()
+            .filter(memos::id.ne(first))
+            .update_all([memos::title.set("Revisado"), memos::body.set("y")], &db)
+            .await
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert_eq!(Memo::query().filter(memos::id.eq(gone)).delete_all(&db).await.unwrap(), 1);
+        assert_eq!(Memo::query().only_deleted().filter(memos::id.eq(gone)).hard_delete_all(&db).await.unwrap(), 1);
+
+        let actions = |trail: Vec<audit::AuditEntry>| -> Vec<(AuditAction, Vec<String>, Option<String>)> {
+            trail.into_iter().map(|e| (e.action, e.columns, e.actor)).collect()
+        };
+        let created_line =
+            (AuditAction::Create, vec!["title".to_owned(), "body".to_owned()], Some("import:1".to_owned()));
+        let updated_line = (AuditAction::Update, vec!["title".to_owned(), "body".to_owned()], None);
+        assert_eq!(actions(audit::trail::<Memo>(first, &db).await.unwrap()), std::slice::from_ref(&created_line));
+        assert_eq!(
+            actions(audit::trail::<Memo>(renamed, &db).await.unwrap()),
+            [created_line.clone(), updated_line.clone()]
+        );
+        assert_eq!(
+            actions(audit::trail::<Memo>(gone, &db).await.unwrap()),
+            [created_line, updated_line, (AuditAction::Delete, vec![], None), (AuditAction::HardDelete, vec![], None),]
+        );
+        assert_eq!(Memo::count(&db).await.unwrap(), rest.len() as i64);
+
+        // Mais linhas que um comando da trilha comporta (100): todas ficam registradas.
+        let many = Memo::insert_all((0..150).map(|i| NewMemo { title: format!("M{i}"), body: "z".into() }), &db)
+            .await
+            .unwrap();
+        let wiped = Memo::query().filter(memos::body.eq("z")).delete_all(&db).await.unwrap();
+        assert_eq!(wiped, 150);
+        for memo in [&many[0], &many[99], &many[100], &many[149]] {
+            let trail = actions(audit::trail::<Memo>(memo.id, &db).await.unwrap());
+            assert_eq!(trail.iter().map(|t| t.0).collect::<Vec<_>>(), [AuditAction::Create, AuditAction::Delete]);
+        }
+
+        // Escrita aninhada: o de fora e cada item de dentro deixam a sua linha.
+        let item = |text: &str| NewMemoItem { memo_id: MemoId::new(0), text: text.into() };
+        let form = |items| MemoWithItems { title: "Com itens".into(), body: "b".into(), items };
+        let mut nested = Memo::create_nested(form(vec![item("a"), item("b")]), &db).await.unwrap();
+        let items = MemoItem::query().filter(memo_items::memo_id.eq(nested.id)).all(&db).await.unwrap();
+        assert_eq!(items.len(), 2);
+        let create = |columns: &[&str]| (AuditAction::Create, columns.iter().map(|c| (*c).to_owned()).collect(), None);
+        assert_eq!(actions(audit::trail::<Memo>(nested.id, &db).await.unwrap()), [create(&["title", "body"])]);
+        for item in &items {
+            assert_eq!(actions(audit::trail::<MemoItem>(item.id, &db).await.unwrap()), [create(&["memo_id", "text"])]);
+        }
+        nested.update_nested(form(vec![item("c")]), &db).await.unwrap();
+        let updated = (AuditAction::Update, vec!["title".to_owned(), "body".to_owned()], None);
+        assert_eq!(actions(audit::trail::<Memo>(nested.id, &db).await.unwrap()), [create(&["title", "body"]), updated]);
+        for item in &items {
+            let trail = actions(audit::trail::<MemoItem>(item.id, &db).await.unwrap());
+            assert_eq!(
+                trail.last().map(|t| t.0),
+                Some(AuditAction::Delete),
+                "o item trocado sai da trilha como apagado"
+            );
+        }
+
+        // Sem a trilha, nada vale: o ator inválido desfaz a alteração em massa.
+        let long = "u".repeat(audit::MAX_ACTOR_BYTES + 1);
+        let err = audit::with_actor(
+            long,
+            Memo::query().filter(memos::id.eq(first)).update_all([memos::title.set("Nunca")], &db),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
+        assert_eq!(Memo::find(first, &db).await.unwrap().title, "Memo 0");
     })
     .await;
 }

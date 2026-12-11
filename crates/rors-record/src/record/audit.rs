@@ -168,6 +168,59 @@ pub(crate) async fn write(
     Ok(())
 }
 
+/// Linhas da auditoria por comando nas operações em massa (6 parâmetros cada, abaixo do limite
+/// de parâmetros dos dois bancos).
+const ROWS_PER_INSERT: usize = 100;
+
+/// Grava uma linha da auditoria para cada chave em `ids`, em comandos de até
+/// [`ROWS_PER_INSERT`] linhas, na conexão ou transação da mudança (ADR 0349).
+pub(crate) async fn write_many(
+    mut conn: Conn<'_>,
+    table: &'static str,
+    ids: &[i64],
+    action: AuditAction,
+    columns: &[&str],
+) -> Result<(), DbError> {
+    let actor = current_actor();
+    if actor.as_ref().is_some_and(|a| a.len() > MAX_ACTOR_BYTES) {
+        return Err(DbError::AuditActor { max: MAX_ACTOR_BYTES });
+    }
+    let columns = columns.join(",");
+    let at = Timestamp::now();
+    for chunk in ids.chunks(ROWS_PER_INSERT) {
+        let dialect = conn.dialect();
+        let mut sql =
+            String::from("INSERT INTO rors_audits (table_name, record_id, action, columns, actor, created_at) VALUES ");
+        let mut params = Vec::with_capacity(chunk.len() * 6);
+        for (row, id) in chunk.iter().enumerate() {
+            if row > 0 {
+                sql.push_str(", ");
+            }
+            sql.push('(');
+            for column in 0..6 {
+                if column > 0 {
+                    sql.push_str(", ");
+                }
+                match dialect {
+                    crate::Dialect::Sqlite => sql.push('?'),
+                    crate::Dialect::Postgres => sql.push_str(&format!("${}", row * 6 + column + 1)),
+                }
+            }
+            sql.push(')');
+            params.extend([
+                Param::Text(table.to_owned()),
+                Param::I64(*id),
+                Param::Text(action.as_str().to_owned()),
+                Param::Text(columns.clone()),
+                actor.clone().map_or(Param::Null(crate::record::value::Kind::Text), Param::Text),
+                Param::Timestamp(at),
+            ]);
+        }
+        conn.reborrow().execute(sql, params).await.map_err(|e| DbError::AuditWrite { table, source: e.into() })?;
+    }
+    Ok(())
+}
+
 /// A conexão de uma mudança auditada: com o pool, uma transação própria, para que a mudança e
 /// a linha da auditoria saiam juntas; com uma conexão ou transação emprestada, ela mesma.
 pub(crate) enum Scoped<'c> {

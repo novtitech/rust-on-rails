@@ -366,6 +366,7 @@ pub mod ops {
             Conn::SqlitePool(pool) => {
                 let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
                 let out = insert_chunks::<C>(Conn::Sqlite(&mut tx), &columns, rows).await?;
+                audit_created::<C>(Conn::Sqlite(&mut tx), &out, &columns).await?;
                 tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
                 Ok(out)
             }
@@ -373,11 +374,29 @@ pub mod ops {
             Conn::PgPool(pool) => {
                 let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
                 let out = insert_chunks::<C>(Conn::Postgres(&mut tx), &columns, rows).await?;
+                audit_created::<C>(Conn::Postgres(&mut tx), &out, &columns).await?;
                 tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
                 Ok(out)
             }
-            conn => insert_chunks::<C>(conn, &columns, rows).await,
+            mut conn => {
+                let out = insert_chunks::<C>(conn.reborrow(), &columns, rows).await?;
+                audit_created::<C>(conn, &out, &columns).await?;
+                Ok(out)
+            }
         }
+    }
+
+    /// Com `#[record(audited)]`, uma linha `create` da auditoria por Record incluído (ADR 0349).
+    async fn audit_created<C: Changeset>(
+        conn: Conn<'_>,
+        records: &[C::Record],
+        columns: &[&'static str],
+    ) -> Result<(), DbError> {
+        if !C::Record::AUDITED {
+            return Ok(());
+        }
+        let ids: Vec<i64> = records.iter().map(|r| r.id().get()).collect();
+        audit::write_many(conn, C::Record::TABLE, &ids, audit::AuditAction::Create, columns).await
     }
 
     async fn insert_chunks<C: Changeset>(
@@ -465,7 +484,7 @@ pub mod ops {
     pub async fn delete<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<(), DbError> {
         let mut scope = audited_scope::<R>(exec.conn()).await?;
         if R::SOFT_DELETE {
-            let affected = query::<R>().filter(by_id(id)).delete_all(scope.conn()).await?;
+            let affected = query::<R>().filter(by_id(id)).mark_deleted(scope.conn()).await?;
             if affected == 0 {
                 return Err(not_found::<R>(Some(id.get())));
             }
