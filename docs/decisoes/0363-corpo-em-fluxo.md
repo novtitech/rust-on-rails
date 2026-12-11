@@ -62,5 +62,5 @@ A tabela de respostas do docs/08 prevê o `Stream<S>`, "um corpo gerado aos pouc
 
 ## Fora deste incremento
 
-- O nome de arquivo (`Content-Disposition`) num corpo em fluxo.
+- O nome de arquivo (`Content-Disposition`) num corpo em fluxo (chegou no [ADR 0364](0364-anexo-no-corpo-em-fluxo.md)).
 - A compressão do corpo em fluxo.

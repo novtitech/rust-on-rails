@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `StreamBody::attachment(nome)`: o corpo em fluxo baixa como arquivo, com o `Content-Disposition` e a limpeza do nome do `Download` (ADR 0364).
 - `StreamBody`: resposta com o corpo gerado aos poucos, de um `Stream`, de um canal (`StreamBody::channel`, que só termina bem com `finish()`) ou em NDJSON (`StreamBody::ndjson`); um erro no meio corta a conexão sem o fim do corpo, e o cliente percebe a resposta incompleta ([ADR 0363](docs/decisoes/0363-corpo-em-fluxo.md)).
 - `Webhook::first_delivery(&id)`: reconhece a nova tentativa de quem envia pelo id do evento, lembrado por `webhooks.<nome>.remember` (padrão `72h`), em memória (`web.webhook_deliveries = "memory"`, padrão) ou na tabela `rors_webhook_deliveries` (`"database"`, com `rors::webhook::create_webhook_deliveries_table`); a falha do armazenamento é `503 RORS-WEB-012` ([ADR 0362](docs/decisoes/0362-entregas-de-webhook-repetidas.md)).
 - Webhooks recebidos: o extrator `Webhook<S>` confere a assinatura HMAC-SHA256 (`t=<segundos>,v1=<hex>`, comparação em tempo constante) e o horário (`tolerance`) antes da action, com `401 RORS-WEB-010`; cada fonte é `[webhooks.<nome>]`, com o segredo por `RORS__WEBHOOKS__<NOME>__SECRET`, e o boot recusa a fonte sem configuração (`RORS-WEB-011`). `rors::webhook::sign` monta o cabeçalho para testes. Dependência `hmac`, que já vinha pelo `hkdf` ([ADR 0361](docs/decisoes/0361-webhooks-recebidos-assinados.md)).
