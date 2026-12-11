@@ -131,6 +131,15 @@ struct Admin {
     root: std::path::PathBuf,
 }
 
+impl Admin {
+    /// As migrations de dados do binário, com o mesmo prazo de lock das de schema (ADR 0341).
+    fn data_migrator(&self) -> Result<DataMigrator, rors_core::admin::AdminError> {
+        Ok(DataMigrator::new(self.migrator.db().clone())
+            .map_err(boxed)?
+            .with_lock_timeout(self.section.migration_lock_timeout.as_duration()))
+    }
+}
+
 fn boxed(e: DbError) -> rors_core::admin::AdminError {
     Box::new(e)
 }
@@ -202,15 +211,11 @@ impl DatabaseAdmin for Admin {
     }
 
     fn data_migrate(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
-        Box::pin(
-            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.run().await.map_err(boxed) },
-        )
+        Box::pin(async move { self.data_migrator()?.run().await.map_err(boxed) })
     }
 
     fn data_status(&self) -> AdminFuture<'_, Vec<rors_core::admin::DataMigrationInfo>> {
-        Box::pin(
-            async move { DataMigrator::new(self.migrator.db().clone()).map_err(boxed)?.status().await.map_err(boxed) },
-        )
+        Box::pin(async move { self.data_migrator()?.status().await.map_err(boxed) })
     }
 
     fn pool_stats(&self) -> Option<rors_core::PoolStats> {

@@ -1830,7 +1830,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "database.migration_lock_timeout",
-        description: "Quanto cada migration espera por um lock de tabela no PostgreSQL antes de desistir (`lock_timeout`, ADR 0339; padrão `10s`, até `10m`). Enquanto um `ALTER TABLE` espera o lock, as consultas que chegam depois dele na mesma tabela também esperam: o prazo curto evita que uma transação longa da aplicação pare o app. Passado o prazo, a migration é desfeita (`RORS-DB-040`) e pode ser rodada de novo. `0s` desliga. No SQLite, não se aplica.",
+        description: "Quanto cada migration espera por um lock de tabela no PostgreSQL antes de desistir (`lock_timeout`, ADR 0339; padrão `10s`, até `10m`). Enquanto um `ALTER TABLE` espera o lock, as consultas que chegam depois dele na mesma tabela também esperam: o prazo curto evita que uma transação longa da aplicação pare o app. Passado o prazo, a migration é desfeita (`RORS-DB-040`) e pode ser rodada de novo. Vale também para cada lote de `db data` (ADR 0341): o lote é desfeito (`RORS-DB-041`) e a próxima execução retoma do mesmo cursor. `0s` desliga. No SQLite, não se aplica.",
         kind: "duração (`\"10s\"`)",
         reloadable: false,
         sensitive: false,
