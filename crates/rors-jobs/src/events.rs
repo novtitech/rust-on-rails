@@ -79,7 +79,14 @@ impl Perform for DeliverEvent {
                 self.subscriber, self.event
             )));
         };
-        (subscriber.handle)(ctx, self.data).await
+        let result = (subscriber.handle)(ctx, self.data).await;
+        let outcome = if result.is_ok() {
+            rors_core::event_metrics::Outcome::Done
+        } else {
+            rors_core::event_metrics::Outcome::Failed
+        };
+        rors_core::event_metrics::delivered(subscriber.event, subscriber.name, outcome);
+        result
     }
 }
 
@@ -131,6 +138,9 @@ pub fn emit<'e, E: Event>(
             crate::store::insert(conn.__reborrow(), &job).await?;
             sent += 1;
         }
+        // Como o `rors_jobs_enqueued_total`, conta a publicação mesmo que a transação seja
+        // desfeita depois (ADR 0356).
+        rors_core::event_metrics::emitted(E::NAME);
         Ok(sent)
     }
 }

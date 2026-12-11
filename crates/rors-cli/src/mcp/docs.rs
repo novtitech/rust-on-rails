@@ -399,6 +399,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0353-auditoria-do-upsert",
     "decisoes/0354-orcamento-de-javascript-por-pagina",
     "decisoes/0355-orcamento-de-css-por-pagina",
+    "decisoes/0356-metricas-dos-eventos-de-dominio",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
