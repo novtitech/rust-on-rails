@@ -356,4 +356,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0351](0351-lint-do-dual-write.md) | `rors db lint` confere a coluna nova do `dual_write` | Proposta |
 | [0352](0352-ator-da-auditoria-pela-sessao.md) | O ator da auditoria vem da sessão | Proposta |
 | [0353](0353-auditoria-do-upsert.md) | Auditoria do `upsert` | Proposta |
+| [0354](0354-orcamento-de-javascript-por-pagina.md) | Orçamento de JavaScript por página no `rors build` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
