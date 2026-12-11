@@ -186,6 +186,13 @@ pub async fn index(ctx: Ctx, Query(q): Query<ApiQuery<ProductFilter>>) -> Result
 - **Entrada:** `#[webhook(provider = "stripe")]` verifica assinatura, timestamp (proteção contra replay) e idempotência pelo ID do evento, e enfileira o processamento como job. A resposta 200 é imediata.
 - **Saída:** `rors-webhooks` com endpoints registrados por cliente, assinatura HMAC-SHA256 (com opção pós-quântica, ver [Segurança](09-seguranca.md#99-criptografia-pós-quântica-nist)), retries exponenciais pelo outbox e painel de entregas.
 
+> **Estado ([ADR 0361](decisoes/0361-webhooks-recebidos-assinados.md)):** a entrada existe com o extrator `rors::Webhook<S>`, em que `S` implementa `WebhookSource` (`const NAME: &str = "payments"`). Cada fonte é uma seção `[webhooks.<nome>]`:
+> - `secret`, obrigatório, com pelo menos 32 bytes e definido por `RORS__WEBHOOKS__<NOME>__SECRET`;
+> - `header`, com padrão `webhook-signature`;
+> - `tolerance`, com padrão `5m` e faixa de `1s` a `1h`.
+>
+> Quem envia manda `t=<segundos unix>,v1=<hex>`, o HMAC-SHA256 de `<t>.<corpo>`; vários `v1=` valem durante a troca do segredo. Antes da action, a entrega sem assinatura, malformada, com o `t` fora da tolerância ou com o MAC errado é `401` (`RORS-WEB-010`). A comparação é em tempo constante. A action lê `hook.json::<T>()?`, `hook.body()` e `hook.signed_at()`. O boot recusa a action de uma fonte sem a seção (`RORS-WEB-011`). `rors::webhook::sign(segredo, t, corpo)` monta o cabeçalho para os testes. O CSRF não pede isenção, porque quem envia não manda `Origin` nem cookie. Ainda são planejados a idempotência pelo id do evento, o job com `200` imediato, o `#[webhook(provider = ..)]` e a saída inteira.
+
 ## 8.6 GraphQL (`rors-graphql`, opcional)
 
 **Base:** `async-graphql`, que é madura, usa macros e suporta subscriptions e federation. O RoRs adiciona a integração com Records, Policies e eager loading.

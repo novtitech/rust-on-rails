@@ -357,6 +357,7 @@ flowchart TB
 | **Sessões, CSRF, cookies** | HMAC-SHA-256 / AEAD com chaves de 256 bits | Já resistentes. Sem mudança necessária |
 | **Senhas** | Argon2id | Já resistente |
 | **JWT entre serviços** | Perfil `hybrid`: assinatura dupla (EdDSA + ML-DSA-65). Perfil `pq`: só ML-DSA-65 | ML-DSA para JOSE/COSE ainda está em padronização na IETF. Use entre serviços RoRs ou parceiros compatíveis |
+| **Webhooks recebidos** | HMAC-SHA-256 com o horário assinado, comparado em tempo constante | Existe: `Webhook<S>` ([ADR 0361](decisoes/0361-webhooks-recebidos-assinados.md)); o segredo de 32 bytes ou mais já resiste ao Grover |
 | **Webhooks de saída** | HMAC-SHA-256 (simétrico) | ML-DSA opcional quando o receptor precisa de verificação pública |
 | **Assinatura de releases e SBOM** | ML-DSA-65 + Ed25519. Chave raiz em SLH-DSA | Verificada pelo `rors deploy` antes de trocar o tráfego |
 | **Passkeys** | Algoritmos atuais do autenticador | Pronto para algoritmos ML-DSA no COSE quando os autenticadores suportarem |
