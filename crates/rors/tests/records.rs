@@ -1011,6 +1011,22 @@ async fn a_second_join_gives_trios_filtered_and_ordered_by_the_three_tables() {
         let page = query().filter(tags::name.eq("web")).paginate(1, 10, &db).await.unwrap();
         assert_eq!((trios(page.items), page.total), (vec!["Rust/Ana/web".to_owned(), "SQL/Ana/web".to_owned()], 2));
 
+        // ADR 0345: só as colunas pedidas, de qualquer das três tabelas.
+        let rows = query()
+            .filter(tags::name.eq("dados"))
+            .select((posts::title, authors::name, tags::name))
+            .all(&db)
+            .await
+            .unwrap();
+        let expected = [("SQL", "Ana Souza", "dados"), ("Go", "Bia Lima", "dados")]
+            .map(|(p, a, t)| (p.to_owned(), a.to_owned(), t.to_owned()));
+        assert_eq!(rows, expected);
+        assert_eq!(query().select(tags::name).all(&db).await.unwrap(), ["web", "web", "dados", "dados"]);
+        let title = query().order(authors::name.desc()).select(posts::title).first(&db).await.unwrap();
+        assert_eq!(title.as_deref(), Some("Go"));
+        let page = query().select(posts::title).paginate(2, 3, &db).await.unwrap();
+        assert_eq!((page.items, page.total), (vec!["Go".to_owned()], 4));
+
         // A mesma tabela nos dois joins: o lado vem explícito.
         let shelf = Shelf::create(NewShelf { name: "Geral".into() }, &db).await.unwrap();
         let book = |title: &str| NewBook { shelf_id: shelf.id, title: title.into() };
@@ -1030,6 +1046,14 @@ async fn a_second_join_gives_trios_filtered_and_ordered_by_the_three_tables() {
             .unwrap();
         let rows: Vec<_> = rows.into_iter().map(|(r, lent, wished)| (r.name, lent.title, wished.title)).collect();
         assert_eq!(rows, [("Rui".to_owned(), "A".to_owned(), "B".to_owned())]);
+        let titles = Reader::query()
+            .join(readers::books)
+            .join(readers::wishlist)
+            .select::<(OnJoined, OnSecond), _>((books::title, books::title))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(titles, [("A".to_owned(), "A".to_owned()), ("A".to_owned(), "B".to_owned())]);
     })
     .await;
 }

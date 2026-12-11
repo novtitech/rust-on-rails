@@ -56,8 +56,9 @@ pub use datetime::{Date, ParseError, Timestamp};
 pub use exec::{Conn, Executor};
 pub use id::Id;
 pub use join::{
-    Join2Filter, Join2Order, JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinOrder, JoinProjection,
-    JoinSelectOrder, JoinVia, Joined, Joined2, JoinedSelect, OnBase, OnJoined, OnSecond,
+    Join2Column, Join2Filter, Join2Order, Join2Projection, JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem,
+    JoinOrder, JoinProjection, JoinSelectOrder, JoinVia, Joined, Joined2, Joined2Select, JoinedSelect, OnBase,
+    OnJoined, OnSecond,
 };
 pub use nested::WritesNested;
 #[doc(hidden)]
