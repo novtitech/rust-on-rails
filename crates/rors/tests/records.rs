@@ -463,7 +463,52 @@ pub struct MemoWithItems {
     pub items: Vec<NewMemoItem>,
 }
 
+/// Expand/contract (ADR 0350): o Record ainda lê `stock` e grava o mesmo valor em `quantity`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "bins", dual_write(stock = "quantity"), audited)]
+pub struct Bin {
+    pub id: BinId,
+    pub label: String,
+    pub stock: i32,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Bin)]
+pub struct NewBin {
+    pub label: String,
+    pub stock: i32,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Bin)]
+pub struct Restock {
+    pub stock: i32,
+}
+
+/// A mesma tabela vista pelo código do deploy seguinte, que já lê a coluna nova.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "bins", columns = "bins_next")]
+pub struct BinNext {
+    pub id: BinNextId,
+    pub label: String,
+    pub stock: i32,
+    pub quantity: Option<i32>,
+}
+
+/// Uma linha gravada antes do expand: `quantity` ainda nula.
+#[derive(Changeset, Debug)]
+#[changeset(for = BinNext)]
+pub struct OldBin {
+    pub label: String,
+    pub stock: i32,
+}
+
 fn schema(m: &mut Migration) {
+    m.create_table("bins", |t| {
+        t.string("label").unique();
+        t.integer("stock");
+        t.integer("quantity").nullable();
+    });
     rors::record::create_audits_table(m);
     m.create_table("memos", |t| {
         t.string("title");
@@ -986,6 +1031,55 @@ async fn bulk_writes_on_an_audited_record_leave_one_trail_line_per_row() {
         .unwrap_err();
         assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
         assert_eq!(Memo::find(first, &db).await.unwrap().title, "Memo 0");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dual_write_keeps_the_new_column_equal_to_the_field_on_every_write() {
+    both("dual_write", |db| async move {
+        let quantity = |id: BinId| {
+            let db = db.clone();
+            async move { BinNext::find(Id::new(id.get()), &db).await.unwrap().quantity }
+        };
+        let mut a = Bin::create(NewBin { label: "a".into(), stock: 5 }, &db).await.unwrap();
+        assert_eq!(quantity(a.id).await, Some(5), "create");
+        a.update(Restock { stock: 7 }, &db).await.unwrap();
+        assert_eq!(quantity(a.id).await, Some(7), "update");
+
+        let many =
+            Bin::insert_all([NewBin { label: "b".into(), stock: 1 }, NewBin { label: "c".into(), stock: 2 }], &db)
+                .await
+                .unwrap();
+        assert_eq!((quantity(many[0].id).await, quantity(many[1].id).await), (Some(1), Some(2)), "insert_all");
+
+        Bin::query().filter(bins::label.eq("b")).update_all([bins::stock.set(10)], &db).await.unwrap();
+        assert_eq!(quantity(many[0].id).await, Some(10), "update_all com set");
+        let old = BinNext::create(OldBin { label: "antiga".into(), stock: 20 }, &db).await.unwrap();
+        assert_eq!(old.quantity, None, "linha de antes do expand");
+        Bin::query().filter(bins::label.ne("b")).update_all([bins::stock.increment(3)], &db).await.unwrap();
+        assert_eq!((quantity(a.id).await, quantity(many[1].id).await), (Some(10), Some(5)), "update_all com increment");
+        let old = BinNext::find(old.id, &db).await.unwrap();
+        assert_eq!((old.stock, old.quantity), (23, Some(23)), "o incremento parte do campo, não da coluna nova nula");
+
+        let up = Bin::upsert(NewBin { label: "c".into(), stock: 40 }).on_conflict(bins::label).save(&db).await.unwrap();
+        assert_eq!(quantity(up.id).await, Some(40), "upsert que altera");
+        let up = Bin::upsert(NewBin { label: "c".into(), stock: 41 })
+            .on_conflict(bins::label)
+            .update(bins::stock)
+            .save(&db)
+            .await
+            .unwrap();
+        assert_eq!(quantity(up.id).await, Some(41), "upsert com `update(stock)`");
+        let new = Bin::upsert(NewBin { label: "d".into(), stock: 9 }).on_conflict(bins::label).save(&db).await.unwrap();
+        assert_eq!(quantity(new.id).await, Some(9), "upsert que inclui");
+
+        // A trilha lista os campos do Record, não a coluna nova.
+        let trail = rors::record::audit::trail::<Bin>(many[0].id, &db).await.unwrap();
+        assert_eq!(
+            trail.iter().map(|e| e.columns.clone()).collect::<Vec<_>>(),
+            [vec!["label", "stock"], vec!["stock"]]
+        );
     })
     .await;
 }

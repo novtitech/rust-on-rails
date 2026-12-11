@@ -98,6 +98,7 @@ impl<C: Changeset> Upsert<C> {
         changeset.__prepare();
         changeset.validate()?;
         let mut params = changeset.__into_params();
+        crate::record::ops::dual_params::<C::Record>(&mut params);
         for column in &conflict {
             if !params.iter().any(|(c, _)| c == column) {
                 return Err(invalid(format!("a chave `{column}` não é um campo do changeset")));
@@ -118,6 +119,12 @@ impl<C: Changeset> Upsert<C> {
             None => params.iter().map(|(c, _)| *c).filter(|c| !conflict.contains(c) && *c != "created_at").collect(),
         };
         let mut set = set;
+        // A coluna nova de um `dual_write` (ADR 0350) acompanha o campo no `update`.
+        for (source, target) in C::Record::DUAL_WRITES {
+            if set.contains(source) && !set.contains(target) {
+                set.push(target);
+            }
+        }
         if C::Record::TIMESTAMPS {
             let now = Timestamp::now();
             for column in ["created_at", "updated_at"] {

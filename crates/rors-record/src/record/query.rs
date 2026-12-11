@@ -1756,23 +1756,36 @@ impl<R: Record> QueryOf<R> {
             }
         }
         let columns: Vec<&'static str> = assignments.iter().map(|a| a.column).collect();
+        // `(coluna gravada, coluna de origem, operação, valor)`. A coluna nova de um `dual_write`
+        // (ADR 0350) recebe o mesmo valor; num incremento, `nova = antiga + n`: o lado direito do
+        // `SET` lê os valores de antes, e as duas terminam iguais.
+        let mut sets: Vec<(&'static str, &'static str, AssignOp, Param)> =
+            assignments.into_iter().map(|a| (a.column, a.column, a.op, a.value)).collect();
+        for (source, target) in R::DUAL_WRITES {
+            if sets.iter().any(|(c, ..)| c == target) {
+                continue;
+            }
+            if let Some((_, _, op, value)) = sets.iter().find(|(c, ..)| c == source).cloned() {
+                sets.push((target, source, op, value));
+            }
+        }
         let mut scope = Trail::Bulk.scope::<R>(exec.conn()).await?;
         let mut query = SqlBuf::new(scope.conn().dialect());
         query.push(&format!("UPDATE {} SET ", sql::quote(R::TABLE)));
-        for (i, a) in assignments.into_iter().enumerate() {
+        for (i, (column, source, op, value)) in sets.into_iter().enumerate() {
             if i > 0 {
                 query.push(", ");
             }
-            query.column(a.column);
+            query.column(column);
             query.push(" = ");
-            match a.op {
+            match op {
                 AssignOp::Set => {}
                 AssignOp::Add | AssignOp::Sub => {
-                    query.column(a.column);
-                    query.push(if a.op == AssignOp::Add { " + " } else { " - " });
+                    query.column(source);
+                    query.push(if op == AssignOp::Add { " + " } else { " - " });
                 }
             }
-            query.param(a.value);
+            query.param(value);
         }
         let scoped = self.scoped();
         query.filter(scoped.as_deref().map(|e| &e.node));

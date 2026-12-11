@@ -102,6 +102,10 @@ pub trait Record: Sized + Send + Sync + 'static {
     /// uma linha em `rors_audits` na mesma transação (ADR 0348).
     #[doc(hidden)]
     const AUDITED: bool = false;
+    /// `#[record(dual_write(campo = "coluna"))]`: pares `(campo, coluna nova)`; toda escrita do
+    /// campo grava o mesmo valor na coluna nova, na fase "expand" de um expand/contract (ADR 0350).
+    #[doc(hidden)]
+    const DUAL_WRITES: &'static [(&'static str, &'static str)] = &[];
 
     /// A chave primária.
     fn id(&self) -> Id<Self>;
@@ -171,6 +175,18 @@ pub mod ops {
     };
     pub use super::query::{column, find_by, query};
     pub use super::upsert::upsert;
+
+    /// Acrescenta a coluna nova de cada `dual_write` cujo campo a escrita grava (ADR 0350).
+    pub(crate) fn dual_params<R: Record>(params: &mut Vec<(&'static str, Param)>) {
+        for (source, target) in R::DUAL_WRITES {
+            if params.iter().any(|(c, _)| c == target) {
+                continue;
+            }
+            if let Some(value) = params.iter().find(|(c, _)| c == source).map(|(_, v)| v.clone()) {
+                params.push((target, value));
+            }
+        }
+    }
 
     pub(crate) fn not_found<R: Record>(id: Option<i64>) -> DbError {
         DbError::NotFound {
@@ -275,6 +291,7 @@ pub mod ops {
         mut params: Vec<(&'static str, Param)>,
         conn: Conn<'_>,
     ) -> Result<C::Record, DbError> {
+        dual_params::<C::Record>(&mut params);
         if C::Record::TIMESTAMPS {
             let now = now();
             for column in ["created_at", "updated_at"] {
@@ -341,6 +358,7 @@ pub mod ops {
                 Err(other) => return Err(other),
             }
             let mut params = changeset.__into_params();
+            dual_params::<C::Record>(&mut params);
             if C::Record::TIMESTAMPS {
                 for column in ["created_at", "updated_at"] {
                     if !params.iter().any(|(c, _)| *c == column) {
@@ -396,7 +414,10 @@ pub mod ops {
             return Ok(());
         }
         let ids: Vec<i64> = records.iter().map(|r| r.id().get()).collect();
-        audit::write_many(conn, C::Record::TABLE, &ids, audit::AuditAction::Create, columns).await
+        // A trilha lista os campos do Record, não as colunas novas de `dual_write` (ADR 0350).
+        let fields: Vec<&str> =
+            columns.iter().copied().filter(|c| !C::Record::DUAL_WRITES.iter().any(|(_, t)| t == c)).collect();
+        audit::write_many(conn, C::Record::TABLE, &ids, audit::AuditAction::Create, &fields).await
     }
 
     async fn insert_chunks<C: Changeset>(
@@ -459,6 +480,7 @@ pub mod ops {
         mut params: Vec<(&'static str, Param)>,
         conn: Conn<'_>,
     ) -> Result<C::Record, DbError> {
+        dual_params::<C::Record>(&mut params);
         if C::Record::TIMESTAMPS && !params.iter().any(|(c, _)| *c == "updated_at") {
             params.push(("updated_at", Param::Timestamp(now())));
         }
