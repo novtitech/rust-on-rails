@@ -8,17 +8,19 @@
 # Builds reproduzíveis: versione o Cargo.lock e fixe as imagens pelo digest (`imagem@sha256:…`).
 
 ARG RUST_VERSION=1.94
+# As imagens estão fixadas pelo digest (Scorecard Pinned-Dependencies): o digest de `rust` é o
+# de 1.94; ao trocar a `RUST_VERSION`, troque também o digest. O Dependabot atualiza os digests.
 
 # Frontend (web/): `npm run build` grava os assets e o manifest em public/build.
-FROM node:22-bookworm-slim AS web
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS web
 WORKDIR /app/web
-COPY web/package.json web/package-lock.json* ./
-RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 COPY web/ ./
 RUN npm run build
 
 # Dependências numa camada própria (cargo-chef): mudar só o código não recompila as crates.
-FROM rust:${RUST_VERSION}-slim-bookworm AS chef
+FROM rust:${RUST_VERSION}-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2 AS chef
 RUN cargo install cargo-chef --locked --version 0.1.78
 WORKDIR /app
 
@@ -35,7 +37,7 @@ RUN cargo build --release --bin ecommerce \
     && cp target/release/ecommerce /out/ecommerce
 
 # Imagem final: sem shell nem gerenciador de pacotes, usuário sem privilégios (65532).
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 WORKDIR /app
 COPY --from=builder /out/ecommerce /app/ecommerce
 COPY rors.toml /app/rors.toml
