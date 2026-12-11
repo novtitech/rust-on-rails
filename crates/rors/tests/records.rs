@@ -4324,6 +4324,19 @@ async fn raw(db: &Db, sql: &'static str) {
     panic!("dialeto sem suporte neste teste");
 }
 
+/// Conta linhas com SQL à mão, no dialeto do banco de teste.
+async fn count_rows(db: &Db, sql: &'static str) -> i64 {
+    use rors::record::sqlx::query_scalar;
+    if let Some(pool) = db.as_sqlite() {
+        return query_scalar(sql).fetch_one(pool).await.unwrap();
+    }
+    #[cfg(feature = "postgres")]
+    if let Some(pool) = db.as_postgres() {
+        return query_scalar(sql).fetch_one(pool).await.unwrap();
+    }
+    panic!("dialeto sem suporte neste teste");
+}
+
 #[tokio::test]
 async fn rows_filled_by_the_column_default_compare_like_framework_rows() {
     both("ts_default", |db| async move {
@@ -4872,7 +4885,10 @@ async fn webhook_deliveries_are_first_once_per_source_until_they_expire_in_both_
         assert!(a.unwrap() ^ b.unwrap(), "exatamente uma é a primeira");
 
         assert!(store.first("payments", "evt_gone", Duration::ZERO).await.unwrap());
-        assert_eq!(store.purge_expired().await.unwrap(), 1, "só o vencido sai");
+        // A purga que a primeira chamada disparou em segundo plano pode já ter levado o vencido:
+        // por isso a conta é das linhas que ficam, não do número que esta purga devolve.
+        assert!(store.purge_expired().await.unwrap() <= 1, "só o vencido sai");
+        assert_eq!(count_rows(&db, "SELECT COUNT(*) FROM rors_webhook_deliveries").await, 5, "os vigentes ficam");
     })
     .await;
 }
