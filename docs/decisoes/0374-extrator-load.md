@@ -52,7 +52,7 @@ O [ADR 0373](0373-escopo-de-policy.md) trouxe a `Policy<R>` com `scope` e o `Que
   - aditiva: um tipo novo em `rors::policy` e no `prelude`. Um app que já tinha um tipo `Load` seu continua compilando, porque o item local tem prioridade sobre o importado do `prelude` por `*`.
 - **Fora deste incremento:**
   - a checagem de leituras no `rors check authz` (aceitar o `Load` como autorização de um `GET` com `{id}`) (chegou no ADR 0376);
-  - o `scaffold` e a `api` gerarem a policy com `scope` e usarem o `Load` no `show`;
+  - o `scaffold` e a `api` gerarem a policy com `scope` (chegou no ADR 0377, para o `--owner`, ainda sem o `Load`) e usarem o `Load` no `show`;
   - um nome de parâmetro diferente de `{id}` (rotas aninhadas, como `/posts/{post_id}/comments/{id}`);
   - o `#[action]` recusar na compilação um `Load` numa rota sem `{id}`. Hoje o erro só aparece na primeira requisição logada (chegou no ADR 0375).
 

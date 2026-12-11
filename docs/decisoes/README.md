@@ -379,4 +379,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0374](0374-extrator-load.md) | Extrator `Load<R, P>`: o registro do `{id}` da rota lido pelo escopo da policy | Proposta |
 | [0375](0375-load-exige-id-na-compilacao.md) | O `#[action]` recusa um `Load` numa rota sem `{id}` | Proposta |
 | [0376](0376-check-authz-confere-leituras.md) | O `check authz` avisa das leituras por `{id}` sem `Load` | Proposta |
+| [0377](0377-scaffold-com-dono-le-pelo-escopo.md) | O `scaffold --owner` e a `api` com dono leem pelo escopo da policy | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

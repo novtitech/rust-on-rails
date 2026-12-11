@@ -50,7 +50,7 @@ O [ADR 0025](0025-policies-e-check-authz.md) entregou as policies como funções
 - **Fora deste incremento:**
   - o extrator `Load<T>`, que lê o registro do id da rota já pelo escopo (chegou no ADR 0374);
   - a checagem de leituras no `rors check authz` (chegou no ADR 0376);
-  - o `scaffold` e a `api` gerarem uma policy com `scope`;
+  - o `scaffold` e a `api` gerarem uma policy com `scope` (chegou no ADR 0377, para o `--owner`);
   - o escopo no lado ligado de joins e preloads;
   - recusar, sob `scoped`, um `set` nas colunas do escopo.
 

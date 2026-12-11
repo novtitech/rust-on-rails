@@ -40,7 +40,7 @@ O `rors check authz` do [ADR 0025](0025-policies-e-check-authz.md) só confere a
   - o texto do `scope` no `--json` mudou para dizer o que o aviso cobre.
 - **Fora deste incremento:**
   - transformar o aviso em falha (talvez com uma opção, ou no CI);
-  - o `scaffold` e a `api` gerarem a policy com `scope` e o `show` com `Load`;
+  - o `scaffold` e a `api` gerarem a policy com `scope` (chegou no ADR 0377, para o `--owner`) e o `show` com `Load`;
   - outros nomes de parâmetro além de `{id}`.
 
 ## Verificação
