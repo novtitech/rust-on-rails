@@ -51,7 +51,7 @@ O `group_by` (ADR 0091) e o `having` (ADR 0092) deixaram de fora a ordem por uma
 - **Fora deste incremento:**
   - `or` e `not` entre condições de `having` (chegaram no ADR 0279);
   - join por `has_many` (chegou no ADR 0282);
-  - mais de um join por consulta.
+  - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Verificação
 

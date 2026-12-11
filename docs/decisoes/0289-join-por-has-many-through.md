@@ -18,7 +18,7 @@ Depois do ADR 0288, o join tipado aceitava todas as associações de tabela úni
 5. **A API não muda:** o `HasManyThrough` passa a implementar o `JoinVia`, que é selado.
 6. **Fora deste incremento:**
    - colunas do Record de junção no `select` ou no `filter` (por exemplo, a data do empréstimo);
-   - mais de um join por consulta.
+   - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Alternativas consideradas
 

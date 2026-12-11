@@ -21,7 +21,7 @@ Um `has_one` não é um `has_many` com uma linha. A associação escolhe uma lin
 6. **A API não muda:** o `HasOne` passa a implementar o `JoinVia`, que é selado.
 7. **Fora deste incremento:**
    - join por `through` (chegou no ADR 0289) e `many_to_many` (chegou no ADR 0288);
-   - mais de um join por consulta.
+   - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Alternativas consideradas
 

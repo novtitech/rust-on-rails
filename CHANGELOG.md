@@ -6,6 +6,10 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+### Adicionado
+
+- Segundo join na mesma consulta: `Post::query().join(posts::author).join(posts::tags)` devolve trios `(Post, Author, Tag)` (`Joined2`), com `filter` e `order` nas três tabelas (`OnSecond` marca o lado do segundo join), `limit`, `offset`, `all`, `first` e `count` ([ADR 0343](docs/decisoes/0343-segundo-join.md)).
+
 ## [0.6.0] - 2026-12-11
 
 ### Adicionado

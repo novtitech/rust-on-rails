@@ -46,7 +46,7 @@ O join tipado (ADR 0155) devolve os pares `(Record, alvo)` ou uma projeção com
   - paginação por cursor no join;
   - `group_by` sobre o join (chegou no ADR 0276);
   - join por `has_many` (chegou no ADR 0282);
-  - mais de um join por consulta.
+  - mais de um join por consulta (o segundo join, a partir da tabela da consulta, chegou no [ADR 0343](0343-segundo-join.md)).
 
 ## Verificação
 
