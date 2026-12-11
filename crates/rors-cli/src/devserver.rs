@@ -622,9 +622,17 @@ mod tests {
         let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
         let state: Shared = Arc::new(Mutex::new(Upstream::Ready(port)));
         let addr = proxy(&state);
+        let later = Arc::clone(&state);
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
-            let app = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            // Solta, a porta volta para o sistema: no Windows, outra conexão da suíte (que roda
+            // em paralelo) pode tê-la pegado nesse meio tempo (`AddrInUse`). Aí a aplicação
+            // escuta numa porta nova; as tentativas na primeira, que não responde, são as mesmas.
+            let app = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|_| {
+                let app = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                set(&later, Upstream::Ready(app.local_addr().unwrap().port()));
+                app
+            });
             let (mut stream, _) = app.accept().unwrap();
             let mut buf = [0u8; 8];
             let n = stream.read(&mut buf).unwrap();
