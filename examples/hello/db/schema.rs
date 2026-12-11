@@ -27,6 +27,16 @@ rors::schema! {
         updated_at -> Timestamp,
     }
 
+    rors_audits {
+        id -> BigInt [primary_key],
+        table_name -> Text,
+        record_id -> BigInt,
+        action -> Text,
+        columns -> Text,
+        actor -> Text [null],
+        created_at -> Timestamp,
+    }
+
     rors_idempotency {
         id -> BigInt [primary_key],
         scope -> Text [unique],

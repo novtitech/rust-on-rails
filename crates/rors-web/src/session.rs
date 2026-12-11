@@ -350,10 +350,11 @@ impl Session {
         let mut state = self.state();
         let now = now_secs();
         let data = state.data.get_or_insert_with(|| SessionData::new(now));
-        data.subject = Some(subject);
+        data.subject = Some(subject.clone());
         data.created_at = now;
         state.dirty = true;
         state.rotate = true;
+        rors_core::actor::set(Some(subject));
         Ok(())
     }
 
@@ -369,6 +370,7 @@ impl Session {
         state.dirty = false;
         state.rotate = false;
         state.logged_out = true;
+        rors_core::actor::set(None);
     }
 
     /// Encerra todas as sessões de `subject` (ex.: depois de trocar a senha) e devolve quantas
@@ -594,9 +596,11 @@ impl Sessions {
             }
         }
         let had_session = state.token.is_some();
+        let subject = state.data.as_ref().and_then(|d| d.subject.clone());
         let session = Session { inner: Arc::new(Handle { store: self.store.clone(), state: Mutex::new(state) }) };
         req.extensions_mut().insert(session.clone());
-        let mut response = next.run(req).await;
+        // Quem faz a requisição, para a auditoria de Records (ADR 0352).
+        let mut response = rors_core::actor::in_request(subject, next.run(req)).await;
         let cookies_before = response.headers().get_all(header::SET_COOKIE).iter().count();
 
         let mut state = std::mem::take(&mut *session.state());
@@ -1049,6 +1053,21 @@ mod tests {
         assert_eq!(anonymous_left, 1);
         assert!(store.load("u0").await.unwrap().is_some(), "autenticadas ficam enquanto há anônimas");
         assert_eq!(store.delete_subject("ana").await.unwrap(), 8);
+    }
+
+    #[tokio::test]
+    async fn login_and_logout_change_the_request_actor() {
+        let session = Session {
+            inner: Arc::new(Handle { store: Arc::new(MemoryStore::new(10)), state: Mutex::new(State::default()) }),
+        };
+        let seen = rors_core::actor::in_request(None, async {
+            session.login("ana").unwrap();
+            let logged_in = rors_core::actor::current();
+            session.logout();
+            (logged_in, rors_core::actor::current())
+        })
+        .await;
+        assert_eq!(seen, (Some("ana".to_owned()), None), "a auditoria vê o login na mesma requisição (ADR 0352)");
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 //! Núcleo do Rust on Rails: configuração em camadas com origem rastreável, contexto da
 //! aplicação e registro de serviços.
 
+pub mod actor;
 pub mod admin;
 pub mod app_metrics;
 pub mod config;

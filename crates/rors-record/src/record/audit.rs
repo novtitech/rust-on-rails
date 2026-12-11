@@ -16,7 +16,7 @@ use crate::record::{Param, Record, Timestamp};
 pub const AUDITS_TABLE: &str = "rors_audits";
 
 /// Maior ator aceito, em bytes.
-pub const MAX_ACTOR_BYTES: usize = 255;
+pub const MAX_ACTOR_BYTES: usize = 256;
 
 tokio::task_local! {
     static ACTOR: String;
@@ -37,7 +37,7 @@ pub fn create_audits_table(m: &mut Migration) {
         t.string("action");
         // Nomes das colunas gravadas, separados por vírgula; nunca os valores.
         t.text("columns");
-        t.string("actor").nullable();
+        t.string("actor").limit(256).nullable();
         t.timestamp("created_at");
     });
     m.add_index(AUDITS_TABLE, &["table_name", "record_id"]);
@@ -49,9 +49,10 @@ pub async fn with_actor<F: Future>(actor: impl Into<String>, work: F) -> F::Outp
     ACTOR.scope(actor.into(), work).await
 }
 
-/// O ator do `with_actor` em volta, se houver.
+/// O ator do `with_actor` em volta; sem ele, quem está logado na sessão da requisição
+/// (ADR 0352); fora dos dois, nenhum.
 pub fn current_actor() -> Option<String> {
-    ACTOR.try_with(Clone::clone).ok()
+    ACTOR.try_with(Clone::clone).ok().or_else(rors_core::actor::current)
 }
 
 /// O que aconteceu com a linha.

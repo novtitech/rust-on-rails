@@ -928,6 +928,16 @@ async fn an_audited_record_leaves_a_trail_of_who_changed_which_columns_and_when(
         tx.rollback().await.unwrap();
         assert!(audit::trail::<Memo>(undone.id, &db).await.unwrap().is_empty());
 
+        // Um ator do tamanho do maior `subject` de sessão cabe na coluna (ADR 0352).
+        let widest = "u".repeat(audit::MAX_ACTOR_BYTES);
+        let fits =
+            audit::with_actor(widest.clone(), Memo::create(NewMemo { title: "Largo".into(), body: "x".into() }, &db))
+                .await
+                .unwrap();
+        let fits_trail = audit::trail::<Memo>(fits.id, &db).await.unwrap();
+        assert_eq!(fits_trail.first().and_then(|e| e.actor.as_deref()), Some(widest.as_str()));
+        fits.hard_delete(&db).await.unwrap();
+
         // Sem a auditoria, nada vale: o ator inválido desfaz a inclusão (no pool, a transação é
         // aberta pela própria operação).
         let long = "u".repeat(audit::MAX_ACTOR_BYTES + 1);
