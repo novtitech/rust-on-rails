@@ -420,6 +420,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0374-extrator-load",
     "decisoes/0375-load-exige-id-na-compilacao",
     "decisoes/0376-check-authz-confere-leituras",
+    "decisoes/0377-scaffold-com-dono-le-pelo-escopo",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

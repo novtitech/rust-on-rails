@@ -2073,7 +2073,10 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
         actions.contains("let owner = note.user_id;\n    note.update(input.into_form(owner), &db)"),
         "a alteração mantém o dono"
     );
-    assert!(actions.contains(".filter(notes::user_id.eq(user.id))"), "a lista é só do usuário:\n{actions}");
+    assert!(actions.contains(".scoped::<NotePolicy>(&user)\n        .order"), "a lista é só do usuário:\n{actions}");
+    // detalhe, edição, alteração e remoção leem pelo escopo: o de outro usuário é 404 (ADR 0377)
+    assert_eq!(actions.matches("Note::query().scoped::<NotePolicy>(&user).find(id, ").count(), 4, "{actions}");
+    assert!(!actions.contains("Note::find("), "{actions}");
     assert_write_actions_flash(&actions, "notes");
     assert!(actions.contains("skip_authz = \"o dono é o usuário logado\""), "{actions}");
     assert_eq!(actions.matches("authorize!(manage_note(&user, &note))?;").count(), 4, "{actions}");
@@ -2081,6 +2084,12 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert!(policies.contains("pub fn manage_note(user: &User, note: &Note) -> Decision {"), "{policies}");
     assert!(policies.contains("Decision::from(note.user_id == user.id).with_reason(\"owner_only\")"), "{policies}");
     assert!(!policies.contains("local_development"), "a regra já está escrita:\n{policies}");
+    assert!(policies.contains("pub struct NotePolicy;\n\nimpl Policy<Note> for NotePolicy {"), "{policies}");
+    assert!(policies.contains("query.filter(notes::user_id.eq(user.id))"), "{policies}");
+    assert!(policies.contains("use super::records::{Note, notes};"), "{policies}");
+    // um `policies.rs` de um `scaffold --owner` anterior, sem o escopo, o recebe pela API
+    let old = policies.get(..policies.find("/// O que cada usuário vê").expect("escopo")).unwrap_or_default();
+    std::fs::write(root.join("src/features/notes/policies.rs"), old.trim_end()).unwrap();
     let form = read(root, "web/src/components/notes/NoteForm.tsx");
     assert!(form.contains("NoteInput as NoteFormData") && !form.contains("user_id"), "{form}");
     let test = read(root, "tests/notes.rs");
@@ -2096,11 +2105,16 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     let module = read(root, "src/features/notes/api/v1/notes.rs");
     assert!(module.contains("use crate::features::notes::actions::NoteInput;"), "{module}");
     assert!(!module.contains("NoteForm"), "o Form não é usado:\n{module}");
-    assert!(
-        module.contains("page_of(Note::query().filter(notes::user_id.eq(user.id)), params, &ctx.db())"),
-        "{module}"
-    );
+    assert!(module.contains("page_of(Note::query().scoped::<NotePolicy>(&user), params, &ctx.db())"), "{module}");
     assert_eq!(module.matches("authorize!(manage_note(&user, &note))?;").count(), 3, "{module}");
+    assert_eq!(module.matches("Note::query().scoped::<NotePolicy>(&user).find(id, ").count(), 3, "{module}");
+    assert!(module.contains("use crate::features::notes::policies::NotePolicy;"), "{module}");
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "a API devolve o escopo:\n{policies}");
+    // outra versão da API não repete o escopo
+    api_with_warning(root, &api_opts("Note", "v2")).unwrap().0.apply(root, false).unwrap();
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "{policies}");
     assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
     assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");
     // `If-Match` depois da policy: quem não é dono recebe 403, não 412 (ADR 0332)

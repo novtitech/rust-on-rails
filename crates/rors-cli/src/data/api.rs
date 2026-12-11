@@ -44,8 +44,8 @@ pub const SORT_WARNING: &str = "a lista aceita `?sort=` por um dos campos de `SO
      já tem) ou tire-o da lista";
 
 /// Aviso da CLI a cada `generate api` de um Record com dono (ADR 0071).
-pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e ver, \
-     alterar ou apagar o de outro usuário dá `403`; a lista é paginada por cursor; o OpenAPI sai em `/api/openapi.json` (development e test) e no `rors contracts`";
+pub const OWNER_WARNING: &str = "cada registro é do usuário logado: toda rota exige login, a lista mostra só os dele, e o de \
+     outro usuário responde `404`, como um que não existe (o escopo `<Record>Policy` de policies.rs); a lista é paginada por cursor; o OpenAPI sai em `/api/openapi.json` (development e test) e no `rors contracts`";
 
 /// Complemento do aviso quando as actions têm login: se aceitam o token de API (ADR 0073).
 const WITH_TOKENS: &str =

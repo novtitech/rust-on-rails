@@ -21,8 +21,8 @@ pub const WARNING: &str = "as páginas e leituras (`GET`) geradas são públicas
      test (build de depuração) até você escrever a policy em policies.rs; o `rors verify` avisa enquanto ela estiver pendente";
 
 /// Aviso da CLI a cada `scaffold --owner`.
-pub const OWNER_WARNING: &str = "cada registro é do usuário logado: a lista mostra só os dele, e ver, alterar ou apagar o \
-     de outro usuário dá `403`. Uma referência a um Record com dono só aceita um registro do próprio usuário. A \
+pub const OWNER_WARNING: &str = "cada registro é do usuário logado: a lista mostra só os dele, e o de outro usuário \
+     responde `404`, como um que não existe (o escopo `<Record>Policy` de policies.rs). Uma referência a um Record com dono só aceita um registro do próprio usuário. A \
      página `new` continua pública; confira em policies.rs se o dono é mesmo a regra certa. Uma referência impede \
      apagar o registro apontado (`RESTRICT`): decida o que fazer com ele antes de oferecer a remoção";
 
@@ -285,7 +285,44 @@ pub(super) fn plan_policy(
         };
         plan.put(root, &policies_rel, add_policy(current.as_deref(), &text, names, access));
     }
+    if access == Access::Owned {
+        plan_owner_scope(plan, root, names)?;
+    }
     declare_modules(plan, root, &names.slice, &["mod policies;"])
+}
+
+/// Acrescenta a `<Record>Policy` com o `scope` do dono (ADR 0377), se o `policies.rs` ainda não
+/// a tem: também num `policies.rs` de um `scaffold --owner` anterior, que a API reaproveita.
+fn plan_owner_scope(plan: &mut Plan, root: &Path, names: &Names) -> Result<()> {
+    let policies_rel = format!("src/features/{}/policies.rs", names.slice);
+    let current = plan.current(root, &policies_rel)?.unwrap_or_default();
+    if current.contains(&format!("pub struct {}Policy", names.record)) {
+        return Ok(());
+    }
+    let imports = [format!("use super::records::{{{}, {}}};", names.record, names.table)];
+    let with_imports = merge(Some(&current), &imports, "");
+    let with_imports = with_imports.trim_end();
+    let scope = super::owned::scope(names);
+    let text = match with_imports.find("#[cfg(test)]") {
+        Some(at) => {
+            let (before, after) = with_imports.split_at(at);
+            format!(
+                "{}
+
+{scope}
+{after}
+",
+                before.trim_end()
+            )
+        }
+        None => format!(
+            "{with_imports}
+
+{scope}"
+        ),
+    };
+    plan.put(root, &policies_rel, text);
+    Ok(())
 }
 
 /// Função usada pelas policies geradas, com o teste dela, uma vez por `policies.rs`.
@@ -319,7 +356,8 @@ fn add_policy(current: Option<&str>, policy: &str, names: &Names, access: Access
         imports.push(ACCOUNTS_USER.to_owned());
     }
     if access == Access::Owned {
-        imports.push(format!("use super::records::{};", names.record));
+        // `Record` para a policy do dono e a tabela para o escopo dele (ADR 0377).
+        imports.push(format!("use super::records::{{{}, {}}};", names.record, names.table));
     }
     let Some(current) = current else {
         if access == Access::Owned {
