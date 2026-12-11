@@ -39,6 +39,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O `CspNonce` guarda o nonce no próprio valor, sem `Arc`, e passa a ser `Copy`: uma alocação a menos por requisição; o teto do teste de fumaça do `rors-bench` cai para 33 ([ADR 0372](docs/decisoes/0372-nonce-da-csp-sem-alocacao.md)).
 - O limitador de taxa monta a chave da regra na pilha, sem alocar em toda requisição; o teto de alocações do teste de fumaça do `rors-bench` cai de 35 para 34, agora com o limitador ligado ([ADR 0371](docs/decisoes/0371-chave-do-limitador-na-pilha.md)).
 
 ## [0.6.0] - 2026-12-11
