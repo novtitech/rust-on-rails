@@ -156,3 +156,24 @@ async fn a_token_can_be_limited_to_some_resources() {
         assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"), "{body}");
     }
 }
+
+#[tokio::test]
+async fn a_token_can_be_limited_to_some_actions() {
+    let app = app().await;
+    let ana = signed_in(&app, "ana@example.com").await;
+    let body = json!({ "name": "consulta", "actions": ["api.v1.orders.show", "api.v1.orders.index", "api.v1.orders.show"] });
+    let created: Value = ana.post_json("/api_tokens", &body).await.assert_status(StatusCode::CREATED).json();
+    assert_eq!(created["actions"], json!(["api.v1.orders.index", "api.v1.orders.show"]), "sem repetição, em ordem");
+    assert_eq!(create_token(&ana, "todas").await["actions"], Value::Null, "sem o campo, todas as actions");
+    // O próprio token se vê, mesmo restrito.
+    let token = created["token"].as_str().expect("token");
+    let current: Value =
+        with_token(&app, "GET", "/api_tokens/current", token).await.assert_status(StatusCode::OK).json();
+    assert_eq!(current["actions"], json!(["api.v1.orders.index", "api.v1.orders.show"]));
+
+    for actions in [json!([]), json!(["orders"]), json!(["Api.v1"]), json!(["a.b,c.d"]), json!((0..51).map(|i| format!("a.r{i}")).collect::<Vec<_>>())] {
+        let body = json!({ "name": "x", "actions": actions });
+        let res = ana.post_json("/api_tokens", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"), "{body}");
+    }
+}

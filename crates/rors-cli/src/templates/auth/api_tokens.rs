@@ -10,6 +10,8 @@
 //!   que pedem `ApiScope::Read`; `write` passa nas duas. A sessão não tem escopo.
 //! - Um token pode ficar restrito a alguns recursos (`"resources": ["products"]`, ADR 0208): ele
 //!   só passa nas actions que declaram um deles, com `ApiScope::Read.on("products")`.
+//! - E a algumas actions (`"actions": ["api.v1.products.index"]`, ADR 0386): ele só passa nas
+//!   que declaram o nome da rota, com `.action("api.v1.products.index")`.
 //! - Um pedido só com o token, sem cookie, não passa pela proteção contra CSRF: o navegador não
 //!   envia o token sozinho.
 
@@ -21,7 +23,7 @@ use rors::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::actions::current_user;
-use super::api_scopes::{ApiAccess, ApiScope, reaches, resources, resources_list};
+use super::api_scopes::{ApiAccess, ApiScope, actions, performs, reaches, resources, resources_list};
 use super::records::{User, UserId, users};
 
 /// Prefixo dos tokens: ajuda a reconhecê-los num vazamento (varredura de segredos).
@@ -54,6 +56,10 @@ pub struct ApiToken {
     /// Os recursos que o token alcança, separados por vírgula; `None` alcança todos (ADR 0208).
     #[serde(serialize_with = "resources_list")]
     pub resources: Option<String>,
+    /// Os nomes de rota das actions que o token alcança, separados por vírgula; `None` alcança
+    /// todas (ADR 0386).
+    #[serde(serialize_with = "resources_list")]
+    pub actions: Option<String>,
     /// Segundos desde 1970-01-01 (UTC).
     pub expires_at: i64,
     /// Segundos desde 1970-01-01 (UTC), com resolução de alguns minutos.
@@ -74,6 +80,7 @@ pub struct NewApiToken {
     pub password_version: i64,
     pub scope: ApiScope,
     pub resources: Option<String>,
+    pub actions: Option<String>,
     pub expires_at: i64,
 }
 
@@ -87,6 +94,9 @@ pub struct ApiTokenRequest {
     pub scope: Option<ApiScope>,
     /// Os recursos que o token alcança (nomes de tabela, como `products`); sem o campo, todos.
     pub resources: Option<Vec<String>>,
+    /// Os nomes de rota das actions que o token alcança (`api.v1.products.index`); sem o campo,
+    /// todas.
+    pub actions: Option<Vec<String>>,
 }
 
 /// Resposta da criação: o único momento em que o token aparece.
@@ -104,7 +114,8 @@ pub struct CreatedApiToken {
 /// inexistente, vencido, apagado ou anterior à última troca de senha é `401`, sem tentar a
 /// sessão. Um token `read` numa action que pede `ApiScope::Write` é `403`, e um token restrito
 /// a recursos é `403` numa action de outro recurso ou que não declara o recurso
-/// (`ApiScope::Read.on("products")`).
+/// (`ApiScope::Read.on("products")`). O mesmo vale para o token restrito a actions, com o nome
+/// da rota (`.action("api.v1.products.index")`).
 ///
 /// # Errors
 ///
@@ -126,6 +137,7 @@ pub async fn current_api_user(
         ));
     }
     reaches(api_token.resources.as_deref(), needs.resource)?;
+    performs(api_token.actions.as_deref(), needs.action)?;
     Ok(user)
 }
 
@@ -168,6 +180,7 @@ pub async fn create_api_token(
     let form = body.parse()?;
     let days = form.expires_in_days.unwrap_or(DEFAULT_DAYS);
     let resources = resources(form.resources)?;
+    let actions = actions(form.actions)?;
     let db = ctx.db();
     drop_stale_tokens(&db, &user).await?;
     // Contagem e inclusão não são atômicas: pedidos simultâneos da mesma sessão podem passar
@@ -186,6 +199,7 @@ pub async fn create_api_token(
             password_version: user.password_version,
             scope: form.scope.unwrap_or(ApiScope::Read),
             resources,
+            actions,
             expires_at: now_secs() + days * 86_400,
         },
         &db,

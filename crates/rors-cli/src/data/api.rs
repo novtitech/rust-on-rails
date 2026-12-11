@@ -145,7 +145,8 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
 /// As actions com login aceitam também o token de API: `current_api_user` no lugar do
 /// `current_user`, com o `Option<BearerToken>` ao lado da sessão. As actions `GET` pedem o
 /// escopo `ApiScope::Read`; as demais, `ApiScope::Write` (ADR 0189), sempre sobre o recurso da
-/// tabela (`.on("products")`, ADR 0208).
+/// tabela (`.on("products")`, ADR 0208) e com o nome da rota (`.action("api.v1.products.index")`,
+/// ADR 0386), para os tokens restritos a actions.
 fn with_api_tokens(code: &str, table: &str) -> String {
     let code = code
         .replace(
@@ -160,13 +161,23 @@ fn with_api_tokens(code: &str, table: &str) -> String {
             out.push_str("#[action(");
         }
         let scope = if part.starts_with("GET ") { "ApiScope::Read" } else { "ApiScope::Write" };
-        let scope = format!("{scope}.on(\"{table}\")");
+        let mut scope = format!("{scope}.on(\"{table}\")");
+        if let Some(name) = route_name(part) {
+            scope.push_str(&format!(".action(\"{name}\")"));
+        }
         out.push_str(&part.replace(
             "current_user(&ctx, &session)",
             &format!("current_api_user(&ctx, &session, token.as_ref(), {scope})"),
         ));
     }
     out
+}
+
+/// O `name = ".."` dos argumentos de um `#[action(..)]` (o texto logo depois de `#[action(`).
+fn route_name(args: &str) -> Option<&str> {
+    let args = args.split(")]").next()?;
+    let rest = args.split_once("name = \"")?.1;
+    rest.split_once('"').map(|(name, _)| name)
 }
 
 /// O teste do token de API: sem login é `401`; com um token `write` criado pela sessão, a action
@@ -210,6 +221,15 @@ async fn the_{version}_api_of_{table}_accepts_an_api_token() {{
     let own: Value = client.post_json("/api_tokens", &own).await.json();
     let own = own["token"].as_str().expect("token criado");
     assert_eq!(delete_with_token(&app, "{base}/999", own).await, StatusCode::NOT_FOUND);
+    // Restrito a outra action, não passa; restrito a esta, passa (ADR 0386).
+    let show = json!({{ "name": "consulta", "scope": "write", "actions": ["api.{version}.{table}.show"] }});
+    let show: Value = client.post_json("/api_tokens", &show).await.json();
+    let show = show["token"].as_str().expect("token criado");
+    assert_eq!(delete_with_token(&app, "{base}/999", show).await, StatusCode::FORBIDDEN);
+    let delete = json!({{ "name": "remoção", "scope": "write", "actions": ["api.{version}.{table}.delete"] }});
+    let delete: Value = client.post_json("/api_tokens", &delete).await.json();
+    let delete = delete["token"].as_str().expect("token criado");
+    assert_eq!(delete_with_token(&app, "{base}/999", delete).await, StatusCode::NOT_FOUND);
 }}
 "#,
         table = names.table,

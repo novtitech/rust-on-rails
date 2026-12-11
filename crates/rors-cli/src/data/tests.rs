@@ -1980,9 +1980,15 @@ fn with_api_tokens_the_generated_api_also_accepts_a_bearer_token() {
         v1.contains("use crate::features::accounts::{ApiScope, current_api_user};") && !v1.contains("current_user;"),
         "{v1}"
     );
-    // As três actions de escrita pedem o escopo `write` (ADR 0189) sobre o recurso (ADR 0208).
-    let guard = "let user = current_api_user(&ctx, &session, token.as_ref(), ApiScope::Write.on(\"products\")).await?;";
-    assert_eq!(v1.matches(guard).count(), 3, "{v1}");
+    // As três actions de escrita pedem o escopo `write` (ADR 0189) sobre o recurso (ADR 0208), com
+    // o nome da rota (ADR 0386).
+    for action in ["create", "update", "delete"] {
+        let guard = format!(
+            "let user = current_api_user(&ctx, &session, token.as_ref(), \
+             ApiScope::Write.on(\"products\").action(\"api.v1.products.{action}\")).await?;"
+        );
+        assert_eq!(v1.matches(&guard).count(), 1, "{action}:\n{v1}");
+    }
     assert_eq!(v1.matches("token: Option<BearerToken>").count(), 3, "{v1}");
     // As páginas continuam só com a sessão.
     let actions = read(root, "src/features/products/actions.rs");
