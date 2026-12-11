@@ -5,6 +5,10 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+    # Espera 7 dias depois de uma versão sair antes de propor a atualização: dá tempo de um
+    # pacote comprometido ser descoberto e retirado (zizmor dependabot-cooldown).
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: build
       include: scope
@@ -16,5 +20,22 @@ updates:
     target-branch: develop
     schedule:
       interval: monthly
+    # Espera 7 dias depois de uma versão sair antes de propor a atualização: dá tempo de um
+    # pacote comprometido ser descoberto e retirado (zizmor dependabot-cooldown).
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: ci
+  # Digests das imagens base dos Dockerfiles do e-commerce de referência.
+  - package-ecosystem: docker
+    directory: /examples/ecommerce
+    target-branch: develop
+    schedule:
+      interval: monthly
+    # Espera 7 dias depois de uma versão sair antes de propor a atualização: dá tempo de um
+    # pacote comprometido ser descoberto e retirado (zizmor dependabot-cooldown).
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
