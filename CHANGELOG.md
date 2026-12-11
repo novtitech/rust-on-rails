@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors db lint` avisa sobre consultas `sql!` que ainda citam uma coluna marcada com `deprecated_column` (`sql_reads_deprecated_column`), antes da migration que a apaga (ADR 0370).
 - `#[record(deprecated_column = "coluna")]` para a fase "switch" do expand/contract: a macro recusa marcar um campo do Record, e o `rors db lint` acusa a coluna marcada que é NOT NULL sem padrão (`deprecated_column_required`) ou que nenhuma migration criou (`deprecated_column_unknown`) (ADR 0369).
 - `rors db lint` confere o tipo da coluna nova de um `dual_write`: família diferente do campo é erro (`dual_write_column_type`), um `i64` numa coluna `integer` é aviso (ADR 0368).
 - `rors generate magic-link` (e `kind: "magic_link"` no MCP): login por link enviado ao e-mail na fatia `accounts`, com o token de uso único de 15 minutos no fragmento, só o hash no banco, a mesma resposta exista ou não a conta, limites por IP, testes e, com as páginas do `auth`, a página `accounts/MagicLink` (ADR 0367).

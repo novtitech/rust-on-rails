@@ -48,7 +48,7 @@ Tirar o campo tem uma armadilha. Se `stock` é `NOT NULL` e não tem padrão, to
   - aditiva. Só aparece em Records com a marca.
 - **Fora deste incremento:**
   - silenciar o aviso de `drop_column` ([ADR 0043](0043-lint-de-migrations.md)) quando a coluna apagada está marcada;
-  - avisar sobre consultas `sql!` que ainda citam a coluna marcada;
+  - avisar sobre consultas `sql!` que ainda citam a coluna marcada (chegou no ADR 0370);
   - o gerador das fases (`rors g migration --rename`).
 
 ## Verificação

@@ -372,4 +372,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0367](0367-login-por-link.md) | Login por link enviado ao e-mail com `rors generate magic-link` | Proposta |
 | [0368](0368-tipo-da-coluna-do-dual-write.md) | `rors db lint` confere o tipo da coluna nova do `dual_write` | Proposta |
 | [0369](0369-deprecated-column.md) | `#[record(deprecated_column = "…")]` na fase "switch" do expand/contract | Proposta |
+| [0370](0370-sql-com-coluna-marcada.md) | `rors db lint` avisa sobre `sql!` que cita uma `deprecated_column` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
