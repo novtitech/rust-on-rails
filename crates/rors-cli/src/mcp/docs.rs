@@ -384,6 +384,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0338-prazo-do-job-da-migracao",
     "decisoes/0339-lock-timeout-nas-migrations",
     "decisoes/0340-login-obrigatorio-no-idioma-da-requisicao",
+    "decisoes/0341-lock-timeout-nas-migrations-de-dados",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

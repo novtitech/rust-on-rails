@@ -884,6 +884,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-034` | migration de dados que devolveu `DataStep::Next` com um cursor que não cresce |
 | `RORS-DB-035` | migration de dados gerada e ainda não escrita |
 | `RORS-DB-036` | `cursor_page_by` numa consulta com `order` (a ordem é a da coluna do cursor e do `id`) |
+| `RORS-DB-041` | lote de uma migration de dados que esperou um lock além de `database.migration_lock_timeout`; só ele foi desfeito, e o `db data` seguinte retoma do mesmo cursor |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:
@@ -913,6 +914,7 @@ async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<
 
 - O cursor (`DataStep::Next(n)`) precisa crescer a cada lote; um cursor que não avança é erro (`RORS-DB-034`), não um laço infinito.
 - No PostgreSQL, a linha de progresso fica travada durante o lote, então dois processos não rodam o mesmo lote.
+- No PostgreSQL, cada lote espera por um lock no máximo `database.migration_lock_timeout` (padrão `10s`; `0s` desliga), contado depois da trava da linha de progresso ([ADR 0341](decisoes/0341-lock-timeout-nas-migrations-de-dados.md)). Se uma transação da aplicação segura uma linha do lote além do prazo, só o lote é desfeito (`RORS-DB-041`) e o próximo `db data` retoma do mesmo cursor. `DataMigrator::with_lock_timeout(Duration)` troca o prazo fora do app.
 - `rors db data status [--json]` mostra o cursor de cada uma.
 - `rors g data_migration BackfillProductSlugs` cria o arquivo em `db/data_migrations/` e liga o módulo ([ADR 0104](decisoes/0104-generate-data-migration.md)); até ser escrita, a função devolve `RORS-DB-035`, e o `db data` para nela sem marcá-la como concluída.
 

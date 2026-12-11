@@ -39,4 +39,4 @@ O [ADR 0338](0338-prazo-do-job-da-migracao.md) deu prazo ao `Job` da migração 
   - `DbError` ganha a variante `MigrationLockTimeout` (o enum é `#[non_exhaustive]`).
 - **Fora deste incremento:**
   - o mesmo prazo nas migrations com índice concorrente, que rodam fora de transação ([ADR 0101](0101-indice-concorrente.md)) e já não bloqueiam as escritas;
-  - o prazo nas migrations de dados (`rors g data_migration`).
+  - o prazo nas migrations de dados (`rors g data_migration`) (chegou no [ADR 0341](0341-lock-timeout-nas-migrations-de-dados.md)).
