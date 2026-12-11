@@ -382,6 +382,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0336-campos-depreciados-nos-contratos",
     "decisoes/0337-parametros-depreciados-no-openapi",
     "decisoes/0338-prazo-do-job-da-migracao",
+    "decisoes/0339-lock-timeout-nas-migrations",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

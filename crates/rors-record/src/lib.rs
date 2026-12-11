@@ -77,7 +77,8 @@ pub use sqlx;
 /// Os de [`Db::connect_lazy`] e de [`Migrator::new`].
 pub fn install(config: &Config, services: &mut Services) -> Result<(), DbError> {
     let db = Db::from_config(config)?;
-    let migrator = Migrator::new(db.clone())?;
+    let migrator =
+        Migrator::new(db.clone())?.with_lock_timeout(config.framework().database.migration_lock_timeout.as_duration());
     tracing::debug!(dialect = %db.dialect(), url = db.masked_url(), "banco configurado");
     services.insert(Arc::new(db));
     let admin = Admin { migrator, section: config.framework().database.clone(), root: config.root().to_path_buf() };

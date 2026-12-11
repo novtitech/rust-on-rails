@@ -225,6 +225,13 @@ pub enum DbError {
     /// O plano de uma consulta gravada pelo painel não saiu (ADR 0171).
     #[error("[RORS-DB-039] {0}")]
     Plan(String),
+
+    /// Uma migration esperou mais que `database.migration_lock_timeout` por um lock no
+    /// PostgreSQL; a transação dela foi desfeita (ADR 0339).
+    #[error(
+        "[RORS-DB-040] a migration {version}_{name} esperou mais de {timeout} por um lock de tabela e foi desfeita: outra transação segurava a tabela; rode de novo, de preferência fora do pico, ou aumente `database.migration_lock_timeout`"
+    )]
+    MigrationLockTimeout { version: i64, name: String, timeout: String },
 }
 
 impl DbError {

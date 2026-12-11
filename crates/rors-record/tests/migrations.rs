@@ -331,6 +331,41 @@ async fn a_concurrent_index_cleans_up_after_failure_and_rolls_back() {
     .await;
 }
 
+/// ADR 0339: no PostgreSQL, uma migration que espera um lock além de `with_lock_timeout`
+/// desiste com `RORS-DB-040`, é desfeita e roda de novo quando a tabela fica livre. Sem o
+/// prazo, o `ALTER TABLE` esperaria a transação da aplicação para sempre.
+#[tokio::test]
+async fn a_migration_waiting_for_a_lock_gives_up_after_the_lock_timeout() {
+    let Some(pg) = postgres("lock_timeout").await else {
+        eprintln!("PostgreSQL pulado em `lock_timeout`: defina RORS_TEST_POSTGRES_URL para rodar");
+        return;
+    };
+    let db = pg.db.clone();
+    Migrator::with_migrations(db.clone(), [BASE[0], BASE[1]]).unwrap().migrate().await.unwrap();
+    let migrator =
+        Migrator::with_migrations(db.clone(), BASE).unwrap().with_lock_timeout(std::time::Duration::from_millis(300));
+
+    // Uma transação da aplicação lendo `products` segura o lock que o `ALTER TABLE` precisa.
+    let mut holder = db.as_postgres().unwrap().begin().await.unwrap();
+    sqlx::query("SELECT COUNT(*) FROM products").execute(&mut *holder).await.unwrap();
+    let started = std::time::Instant::now();
+    let result = migrator.migrate().await;
+    let elapsed = started.elapsed();
+    // Solta a tabela antes de conferir: uma asserção que falhe não deixa o lock preso, e o
+    // schema de teste ainda é apagado.
+    holder.rollback().await.unwrap();
+    let err = result.unwrap_err().to_string();
+    assert!(err.starts_with("[RORS-DB-040]") && err.contains("add_sku") && err.contains("300ms"), "{err}");
+    assert!(elapsed < std::time::Duration::from_secs(5), "desistiu no prazo: {elapsed:?}");
+    assert_eq!(states(&migrator.status().await.unwrap()).last(), Some(&(20261205120000, MigrationState::Pending)));
+    assert!(!columns(&db, "products").await.contains(&"sku".to_owned()), "desfeita");
+
+    // Livre a tabela, a mesma migration passa.
+    assert_eq!(migrator.migrate().await.unwrap().len(), 1);
+    assert!(columns(&db, "products").await.contains(&"sku".to_owned()));
+    db.close().await;
+}
+
 fn create_reviews(m: &mut Migration) {
     m.create_table("reviews", |t| {
         t.references("product_id", "products").index();
