@@ -37,7 +37,7 @@ O docs/10 lista as métricas de negócio como "`#[metric]` em eventos de domíni
   - aditiva: séries novas no `/metrics`, que só aparecem depois da primeira publicação ou entrega.
 - **Fora deste incremento:**
   - o `#[metric]` com rótulos dos campos do evento;
-  - os painéis dos eventos nos dashboards gerados.
+  - os painéis dos eventos nos dashboards gerados (chegaram no ADR 0357).
 
 ## Verificação
 
