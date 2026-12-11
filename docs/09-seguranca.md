@@ -186,6 +186,7 @@ O token da sessão é opaco, aleatório (256 bits) e guardado em cookie `__Host-
 > - **Cookie:** guarda o token em texto, sem criptografia, porque o token não carrega dados. O armazenamento guarda só o SHA-256 dele.
 > - **Armazenamento:** o padrão é em memória (`MemoryStore`, até `security.session.max_memory_sessions`). Com `security.session.store = "database"` (M4.8, [ADR 0019](decisoes/0019-sessoes-no-banco.md)), `.database()` registra o `rors::auth::DbSessionStore`, na tabela `rors_sessions` criada por `rors::auth::create_sessions_table` numa migration da aplicação. Outro entra com `.provide::<dyn rors::session::SessionStore>(..)`.
 > - **Ciclo de vida:** a sessão nasce quando a action grava algo. `login` troca o token (fixação de sessão), e `revoke_subject` encerra todas as sessões de alguém. Expira por `security.session.idle_timeout` (padrão `12h`) e `max_age` (padrão `7d`).
+> - **Ator da auditoria:** o `subject` da sessão é o ator das mudanças em Records `audited` feitas na requisição, também logo depois do `login`; o `logout` o zera ([ADR 0352](decisoes/0352-ator-da-auditoria-pela-sessao.md)). Use um id (`user:42`), não um e-mail, para a trilha não guardar dado pessoal.
 > - **Falhas:** um armazenamento com erro responde `503` (`RORS-AUTH-005`). Valores acima de 4 KiB são recusados (`RORS-AUTH-007`). Respostas que gravam a sessão ou o segredo do CSRF levam `Cache-Control: no-store`.
 >
 > ```rust

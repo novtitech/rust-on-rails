@@ -14,7 +14,7 @@ A docs/09 e a docs/03 planejam `#[record(audited)]`: saber quem alterou o quê e
 1. **`#[record(audited)]` grava uma linha em `rors_audits` a cada `create`, `update`, `delete`, `hard_delete` e `restore` do Record.** A linha tem a tabela, a chave, a ação (`create`, `update`, `delete`, `hard_delete`, `restore`), os nomes das colunas gravadas, o ator e a hora. Um `update` sem colunas não muda nada e não gera linha.
 2. **Só os nomes das colunas, nunca os valores.** Valores levariam senhas, tokens e dados pessoais para uma tabela feita para não ser apagada. O "o quê" de uma auditoria de segurança é a coluna alterada; o valor antigo e o novo ficam para um incremento opcional, com a lista de colunas permitidas.
 3. **Mesma transação, falha fechada.** Com `&mut tx`, a linha entra na transação do chamador. Com o pool, a operação abre a sua própria transação. Se a linha não for gravada, a mudança também não vale (`RORS-DB-043`, com a migration que falta). Uma trilha que pula mudanças quando falha não serve de evidência.
-4. **O ator vem de `rors::record::audit::with_actor("user:42", futuro)`,** um valor de tarefa (`tokio::task_local!`) que vale para tudo o que o futuro fizer. Sem ele, o ator é nulo. Até 255 bytes: um ator maior recusa a mudança (`RORS-DB-042`) em vez de ser cortado, porque um ator cortado pode parecer outro.
+4. **O ator vem de `rors::record::audit::with_actor("user:42", futuro)`,** um valor de tarefa (`tokio::task_local!`) que vale para tudo o que o futuro fizer. Sem ele, o ator é nulo (o [ADR 0352](0352-ator-da-auditoria-pela-sessao.md) passou a usar quem está logado na sessão). Até 256 bytes (era 255 até o [ADR 0352](0352-ator-da-auditoria-pela-sessao.md)): um ator maior recusa a mudança (`RORS-DB-042`) em vez de ser cortado, porque um ator cortado pode parecer outro.
 5. **`rors::record::create_audits_table(m)` cria a tabela numa migration da aplicação,** com índice em `(table_name, record_id)`, como os jobs fazem com `create_jobs_table`.
 6. **`audit::trail::<R>(id, &db)` lê a trilha de uma linha,** da mais antiga à mais recente.
 
@@ -42,7 +42,7 @@ A docs/09 e a docs/03 planejam `#[record(audited)]`: saber quem alterou o quê e
 - **Fora deste incremento:**
   - as operações em massa e a escrita aninhada (chegaram no ADR 0349, menos o `upsert`);
   - valores antigos e novos de colunas escolhidas;
-  - o ator preenchido pelo usuário logado (`Current<T>`) sem `with_actor`;
+  - o ator preenchido pelo usuário logado sem `with_actor` (chegou no ADR 0352, pelo `subject` da sessão);
   - hash encadeado e exportação para SIEM ([docs/09](../09-seguranca.md)).
 
 ## Verificação
