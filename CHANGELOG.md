@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Auditoria das operações em massa: num Record com `#[record(audited)]`, `insert_all`, `update_all`, `delete_all` e `hard_delete_all` gravam uma linha da trilha por linha tocada (as chaves vêm do `RETURNING`), e `create_nested` e `update_nested` gravam a linha do Record de fora ([ADR 0349](docs/decisoes/0349-auditoria-das-operacoes-em-massa.md)).
 - Auditoria de Records: `#[record(audited)]` grava em `rors_audits` (criada por `rors::record::create_audits_table(m)`), na mesma transação, a ação, as colunas gravadas e o ator de `audit::with_actor` em cada `create`, `update`, `delete`, `hard_delete` e `restore`; `audit::trail` lê a trilha. Novos códigos `RORS-DB-042` e `RORS-DB-043` ([ADR 0348](docs/decisoes/0348-auditoria-de-records.md)).
 - `#[subscriber(queue = "…")]` escolhe a fila das entregas de um assinante de eventos (padrão `default`), e o aviso do worker sobre filas fora de `jobs.queues` lista os assinantes ([ADR 0347](docs/decisoes/0347-fila-por-assinante.md)).
 - Eventos de domínio com outbox: um tipo com `impl rors::jobs::Event`, assinantes com `#[subscriber]` e `rors::jobs::emit(&evento, &mut tx)`, que grava uma entrega `rors.DeliverEvent` por assinante na mesma transação; o boot recusa dois assinantes com o mesmo nome (`RORS-JOB-009`) ([ADR 0346](docs/decisoes/0346-eventos-de-dominio-pela-fila-de-jobs.md)).

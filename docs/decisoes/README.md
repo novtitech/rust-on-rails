@@ -351,4 +351,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0346](0346-eventos-de-dominio-pela-fila-de-jobs.md) | Eventos de domínio pela fila de jobs (outbox) | Proposta |
 | [0347](0347-fila-por-assinante.md) | Fila por assinante de eventos | Proposta |
 | [0348](0348-auditoria-de-records.md) | Auditoria de Records | Proposta |
+| [0349](0349-auditoria-das-operacoes-em-massa.md) | Auditoria das operações em massa e da escrita aninhada | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
