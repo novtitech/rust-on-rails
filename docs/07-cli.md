@@ -274,6 +274,16 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 >
 > A confirmação é do endereço: se o e-mail da conta mudar, ela deixa de valer, e um link do endereço antigo não confirma o novo. O gerador avisa como enviar o link no cadastro e como exigir a confirmação numa action. Também pela ferramenta MCP `generate` (`kind: "email_confirmation"`).
 
+### `rors generate magic-link`
+
+> **Estado ([ADR 0367](decisoes/0367-login-por-link.md)):** `rors g magic-link [--dry-run] [--json]`, num projeto com `rors g auth`, gera na fatia `accounts` o login por link enviado ao e-mail:
+> - a migration `create_magic_links`, com os links (`magic_links`: dono com `ON DELETE CASCADE`, o endereço do pedido, SHA-256 do token, a versão da senha no pedido e vencimento) e o endereço já provado de cada conta (`magic_link_emails`);
+> - `accounts/magic_link.rs` com `POST /magic_link` (`{"email"}`, sem login: `202` para qualquer e-mail válido, sem revelar quais têm conta, e o job `accounts.SendMagicLink`, que envia `{app.url}/magic_link/edit#token=…`, válido por 15 minutos, até 3 por conta) `POST /magic_link/preview` (`{"token"}`: o e-mail mascarado da conta, sem consumir o token) e `PUT /magic_link` (`{"token"}`: consome o token, invalida os outros links da conta e faz login, trocando o token da sessão). O primeiro login por link de um endereço troca a senha por uma que ninguém conhece e encerra as outras sessões da conta, contra quem a criou antes com o e-mail de outra pessoa; trocar a senha invalida os links pendentes;
+> - os templates do e-mail em `accounts/templates/magic_link.txt` e `.html`, os limites `5/min` (`POST`) e `10/min` (`PUT` e prévia) por IP em `config/default.toml` e `tests/magic_link.rs`;
+> - com as páginas do `auth`, a página `accounts/MagicLink` (`GET /magic_link/edit`), que pede o link e, com o token no fragmento, mostra a conta mascarada e entra com um clique.
+>
+> O link só vale enquanto o e-mail e a senha da conta forem os do pedido. O gerador avisa que a conta passa a ser tão segura quanto a caixa de e-mail. Também pela ferramenta MCP `generate` (`kind: "magic_link"`).
+
 ### `rors generate mailer accounts boas_vindas`
 
 > **Estado (M5.12, [ADR 0049](decisoes/0049-generate-mailer.md)):** `rors g mailer <fatia> <email>… [--dry-run] [--json]` gera, numa fatia que já existe, para cada e-mail (snake_case, até 20 por chamada):

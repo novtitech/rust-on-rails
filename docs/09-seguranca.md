@@ -225,7 +225,7 @@ Quando o JWT é usado, as regras são obrigatórias e não configuráveis para b
 
 ### Outros fatores
 
-> **Estado ([ADR 0209](decisoes/0209-confirmacao-de-email.md)):** a confirmação de e-mail existe pelo `rors g email-confirmation`: link de uso único (256 bits, só o SHA-256 no banco, 24 horas) no fragmento da URL, enviado por job, preso ao endereço do pedido, e `confirmed_user`, que é `403` enquanto o e-mail atual da conta não estiver confirmado. O restante deste parágrafo é planejado.
+> **Estado ([ADR 0209](decisoes/0209-confirmacao-de-email.md)):** a confirmação de e-mail existe pelo `rors g email-confirmation`: link de uso único (256 bits, só o SHA-256 no banco, 24 horas) no fragmento da URL, enviado por job, preso ao endereço do pedido, e `confirmed_user`, que é `403` enquanto o e-mail atual da conta não estiver confirmado. O login por link existe pelo `rors g magic-link` ([ADR 0367](decisoes/0367-login-por-link.md)): link de uso único de 15 minutos, só o SHA-256 no banco, a mesma resposta exista ou não a conta, o token no fragmento, a conta mascarada antes do clique e o login que troca o token da sessão; o primeiro login por link de um endereço troca a senha e encerra as outras sessões, contra a conta pré-criada por outra pessoa. O restante deste parágrafo é planejado.
 
 Passkeys (WebAuthn) como método preferencial, MFA TOTP com códigos de recuperação, magic links de uso único e expiração curta, e autenticação mTLS para serviços internos.
 
