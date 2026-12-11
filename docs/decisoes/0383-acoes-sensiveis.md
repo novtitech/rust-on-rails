@@ -43,7 +43,7 @@ O `authorize!` registra toda negação no alvo `rors.policy` ([ADR 0025](0025-po
 - **Fora deste incremento:**
   - a auditoria das decisões em banco;
   - a marca de ações sensíveis no `rors routes` e no `check authz` (chegou no ADR 0384);
-  - o id do sujeito no evento.
+  - o id do sujeito no evento (chegou no ADR 0385).
 
 ## Verificação
 

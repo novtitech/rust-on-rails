@@ -34,7 +34,7 @@ O [ADR 0383](0383-acoes-sensiveis.md) trouxe `#[action(.., sensitive)]`: o `auth
 - **Migração e compatibilidade:** aditiva no JSON. O campo novo só aparece quando verdadeiro.
 - **Fora deste incremento:**
   - a auditoria das decisões em banco;
-  - o id do sujeito no evento.
+  - o id do sujeito no evento (chegou no ADR 0385).
 
 ## Verificação
 

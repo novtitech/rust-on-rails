@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Os eventos de autorização (alvo `rors.policy`: a negação do `authorize!` e o permitido e o negado das actions `sensitive`) ganham o campo `actor`, o `subject` da sessão (vazio sem login), o mesmo ator da auditoria de Records (ADR 0385).
 - O `check authz` lista as actions `sensitive` (bloco "Sensíveis" e campo `sensitive` do JSON, sem mudar o código de saída), e o `rors routes --json` traz `"sensitive": true` nelas (ADR 0384).
 - `#[action(.., sensitive)]`: cada `authorize!(..)?;` da action registra também a decisão que permite (alvo `rors.policy`, "acesso permitido a uma ação sensível", com `policy`, `action`, `decision` e `reason`), e a negação ganha o campo `action`. A action sensível sem `authorize!` ou com `skip_authz` é erro de compilação (ADR 0383).
 - `set_role_permissions(papel, &[Perm], &mut tx)` no `accounts/rbac.rs` gerado pelo `rors g rbac`: troca as permissões de um papel sem recriá-lo, valendo na próxima requisição para todas as contas com o papel (ADR 0382). A reexportação da fatia sai no formato do rustfmt.
