@@ -130,7 +130,7 @@ category.delete(&db).await?;           // consome o valor
 - **Erros automáticos com `?`:** `RORS-DB-012` vira `404`, sem o nome da tabela na resposta. Validação e violação de unicidade viram `422` (`RORS-VAL-001`) com os erros por campo ("já está em uso"). Referência a um registro inexistente vira `422` com "não existe" no PostgreSQL, que informa a coluna. Só colunas gravadas pelo changeset (ou apontadas por `errors_on`) viram erro de campo; nos demais casos, a unicidade vira `409` (`RORS-DB-013`) e a chave estrangeira (inclusive excluir um registro ainda referenciado) vira `409` (`RORS-DB-014`). A leitura da coluna não depende do idioma do servidor.
 - **Enumeração:** "já está em uso" revela que o valor existe. Em cadastro e recuperação de senha, trate o erro na action (`match` em `DbError`) e responda igual nos dois casos; o módulo de autenticação fará isso por padrão.
 
-As associações (`belongs_to`, `has_one`, `has_many`) estão disponíveis desde o M2.4 (§4.7). Ainda não disponível: `Money`, auditoria e múltiplos bancos. Esses atributos dão erro de compilação que diz que ainda não estão disponíveis.
+As associações (`belongs_to`, `has_one`, `has_many`) estão disponíveis desde o M2.4 (§4.7). Ainda não disponível: `Money` e múltiplos bancos. Esses atributos dão erro de compilação que diz que ainda não estão disponíveis.
 
 - **Soft delete** ([ADR 0148](decisoes/0148-soft-delete.md)): `#[record(soft_delete)]` exige o campo `deleted_at: Option<Timestamp>` (na migration, `t.timestamp("deleted_at").nullable()`). `delete` e `delete_all` marcam `deleted_at` em vez de apagar, e as linhas marcadas somem de `find`, `all`, `page`, `count`, do query builder e das associações (navegação, `with`, `join_load`, `has`, `exists`, e no `through` a junção e o alvo). `Book::query().with_deleted()` inclui as apagadas e `.only_deleted()` traz só elas; `book.restore(&db)` desfaz, `book.hard_delete(&db)` e `query.hard_delete_all(&db)` apagam de verdade. Índices únicos continuam valendo para as linhas apagadas, e um `belongs_to` cujo alvo foi apagado se comporta como alvo ausente (`RORS-DB-012`). SQL escrito com `sql!` não recebe o filtro.
 
@@ -147,6 +147,22 @@ As associações (`belongs_to`, `has_one`, `has_many`) estão disponíveis desde
   book.clone().delete(&db).await?;                                // UPDATE … SET deleted_at
   let lixeira = Book::query().only_deleted().all(&db).await?;
   let book = lixeira[0].clone().restore(&db).await?;
+  ```
+
+- **Auditoria** ([ADR 0348](decisoes/0348-auditoria-de-records.md)): com `#[record(audited)]`, `create`, `update`, `delete`, `hard_delete` e `restore` gravam uma linha em `rors_audits` na mesma transação da mudança, com a tabela, a chave, a ação, os nomes das colunas gravadas e o ator. Os valores não são gravados: a trilha não guarda senhas nem dados pessoais. A tabela vem de `rors::record::create_audits_table(m)` numa migration. O ator é o de `audit::with_actor("user:42", futuro)` em volta da mudança; sem ele, o `subject` de quem está logado na sessão da requisição ([ADR 0352](decisoes/0352-ator-da-auditoria-pela-sessao.md)), também depois de um `login` na mesma action; fora dos dois, nulo. Até 256 bytes, o limite do `subject` (`RORS-DB-042`). Com o pool, a operação abre a sua própria transação; com `&mut tx`, usa a do chamador. Se a linha da auditoria não for gravada, a mudança também não vale (`RORS-DB-043`). `audit::trail::<Memo>(id, &db)` devolve a trilha da linha. As operações em massa (`insert_all`, `update_all`, `delete_all`, `hard_delete_all`) gravam uma linha por linha tocada, com as chaves do `RETURNING`, e a escrita aninhada grava a linha do Record de fora e as de dentro ([ADR 0349](decisoes/0349-auditoria-das-operacoes-em-massa.md)). O `upsert` grava `create` ou `update`, conforme incluiu ou alterou a linha ([ADR 0353](decisoes/0353-auditoria-do-upsert.md)). O `sql!` não é auditado.
+
+  ```rust
+  #[derive(Record, Debug, Clone, PartialEq)]
+  #[record(table = "memos", soft_delete, audited)]
+  pub struct Memo {
+      pub id: MemoId,
+      pub title: String,
+      pub body: String,
+      pub deleted_at: Option<Timestamp>,
+  }
+
+  let memo = audit::with_actor("user:7", Memo::create(NewMemo { title: "Ata".into(), body: "texto".into() }, &db)).await?;
+  let trail = audit::trail::<Memo>(memo.id, &db).await?;  // [Create, colunas ["title", "body"], ator "user:7"]
   ```
 
 ### Design completo (planejado)
@@ -922,10 +938,12 @@ async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<
 
 | Fase | Deploy | Exemplo: renomear `stock` → `quantity` |
 |------|--------|----------------------------------------|
-| 1. Expand | N | Cria `quantity`. O Record escreve nas duas colunas (`#[record(dual_write(stock))]`) |
+| 1. Expand | N | Cria `quantity`. O Record escreve nas duas colunas (`#[record(dual_write(stock = "quantity"))]`, existe: [ADR 0350](decisoes/0350-dual-write-no-expand-contract.md)) |
 | 2. Migrate | N | Data migration copia `stock` → `quantity` em lotes |
 | 3. Switch | N+1 | O código passa a ler `quantity`, e `stock` fica marcado como `#[deprecated_column]` |
 | 4. Contract | N+2 | Remove `stock`. O lint bloqueia se ainda houver referência no código |
+
+Com `dual_write`, `create`, `update`, `insert_all`, `update_all` e `upsert` gravam o valor do campo também na coluna nova; num `update_all` com `increment`, a coluna nova recebe `campo + n`, o que acerta também as linhas de antes do expand, em que ela ainda é nula. O `sql!` não passa pelo Record e não grava a coluna nova. O `rors db lint` acusa como erro (`dual_write_column_missing`) um `dual_write` cuja coluna nova nenhuma migration cria, ou que uma migration seguinte renomeia ou apaga; tabelas que o DSL não criou e colunas citadas em `m.sql` ficam de fora ([ADR 0351](decisoes/0351-lint-do-dual-write.md)). A fase 2 é uma migration de dados (`rors g data_migration`), e a 4 é conferida pelo lint de Records ([ADR 0102](decisoes/0102-lint-de-records.md)); o `#[deprecated_column]` da fase 3 é planejado.
 
 ## 4.12 Matriz de suporte
 

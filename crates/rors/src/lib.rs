@@ -198,17 +198,17 @@ pub mod record {
     };
     pub use rors_macros::{Changeset, DbEnum, Record, Row, scopes};
     pub use rors_record::{
-        Aggregate, AggregateOrder, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Column, ColumnDef, ColumnType,
-        Columns, CtxDbExt, CursorKey, CursorPage, DataMigrationInfo, DataMigrator, DataStep, Date, Db, DbEnum, DbError,
-        DefaultValue, Dialect, Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having,
-        Id, Item, Join2Column, Join2Filter, Join2Order, Join2Projection, JoinColumn, JoinFilter, JoinGroup, JoinHaving,
-        JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinSelectOrder, JoinVia, JoinWithQuery, Joined,
-        Joined2, Joined2Select, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE, ManyToMany, Migration, Migrator,
-        Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order, Over, Paginated, ParseError, PolyTarget,
-        Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema, SelectOrder, Selected, Sort, Sql,
-        SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn, Upsert, Window, With, WithQuery,
-        WritesNested, avg, count, count_distinct, count_star, dense_rank, max, min, order_by, partition_by, preload,
-        rank, row_number, sqlx, sum,
+        AUDITS_TABLE, Aggregate, AggregateOrder, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Column,
+        ColumnDef, ColumnType, Columns, CtxDbExt, CursorKey, CursorPage, DataMigrationInfo, DataMigrator, DataStep,
+        Date, Db, DbEnum, DbError, DefaultValue, Dialect, Executor, Expr, FieldType, Filtered, FromRow, HasMany,
+        HasManyThrough, HasOne, Having, Id, Item, Join2Column, Join2Filter, Join2Order, Join2Projection, JoinColumn,
+        JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinSelectOrder,
+        JoinVia, JoinWithQuery, Joined, Joined2, Joined2Select, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE,
+        ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order, Over, Paginated,
+        ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema, SelectOrder,
+        Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn, Upsert,
+        Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star, create_audits_table,
+        dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx, sum,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -296,10 +296,15 @@ pub mod record {
 pub mod jobs {
     pub use rors_core::admin::{FailedJob, JobSchedule, JobsAdmin, JobsRun, QueueStatus};
     pub use rors_jobs::{
-        EnqueueError, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform, SCHEDULES_TABLE,
-        add_job_priority, add_job_uniqueness, create_job_schedules_table, create_jobs_table,
+        DeliverEvent, EnqueueError, Event, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform,
+        SCHEDULES_TABLE, add_job_priority, add_job_uniqueness, create_job_schedules_table, create_jobs_table, emit,
     };
-    pub use rors_macros::Job;
+    pub use rors_macros::{Job, subscriber};
+
+    /// O job embutido `rors.DeliverEvent` (ADR 0346), registrado aqui e não no `rors-jobs`:
+    /// lá o `linkme` exigiria `unsafe_code`, que o workspace proíbe.
+    #[linkme::distributed_slice(rors_jobs::JOBS)]
+    static DELIVER_EVENT: rors_jobs::JobDef = rors_jobs::__DELIVER_EVENT;
 
     /// `.jobs()` em [`AppBuilder`](crate::AppBuilder): habilita os jobs.
     pub trait JobsExt: Sized {
@@ -432,7 +437,7 @@ pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
     pub use crate::i18n::{CtxI18nExt as _, I18nExt as _, Locale};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub use crate::jobs::{Job, JobError, JobsExt as _, Perform};
+    pub use crate::jobs::{Job, JobError, JobsExt as _, Perform, subscriber};
     pub use crate::mailer::{CtxMailerExt as _, Mail, MailTemplate, MailerExt as _};
     pub use crate::policy::Decision;
     pub use crate::t;
@@ -477,7 +482,10 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub mod jobs {
         pub use linkme;
-        pub use rors_jobs::{__enqueue_default, __perform, JOBS, Job, JobDef, Recurring};
+        pub use rors_jobs::{
+            __deliver, __enqueue_default, __perform, DeliverFuture, Event, JOBS, Job, JobDef, Recurring, SUBSCRIBERS,
+            SubscriberDef,
+        };
     }
     pub use rors_web::action::{
         ACTIONS, ActionDef, ActionDeprecation, ActionFuture, ActionRoute, HttpMethod, erased_route,

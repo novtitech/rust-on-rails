@@ -97,3 +97,32 @@ pub async fn create(ctx: Ctx, Json(form): Json<AuditForm>) -> Result<(StatusCode
         .map_err(|e| AppError::internal(e.to_string()))?;
     Ok((StatusCode::ACCEPTED, Json(rors::serde_json::json!({ "job_id": id }))))
 }
+
+/// Evento de domínio (ADR 0346): alguém pediu um registro de auditoria. Cada assinante abaixo
+/// recebe a sua entrega, na fila dele.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(crate = "rors::serde", deny_unknown_fields)]
+pub struct AuditRequested {
+    pub message: String,
+}
+
+impl rors::jobs::Event for AuditRequested {
+    const NAME: &'static str = "audit.Requested";
+}
+
+/// Assinante com o nome padrão (caminho da função): grava o registro.
+#[subscriber]
+async fn record_requested(ctx: Ctx, event: AuditRequested) -> Result<(), JobError> {
+    RecordAudit { message: format!("registrado: {}", event.message) }.perform(ctx).await
+}
+
+/// Assinante com nome fixo, que sobrevive a mudanças de módulo, e entregas na fila `audit`
+/// (ADR 0347). Falha com a mensagem `falhar`, para mostrar que a falha de um assinante não
+/// repete os outros.
+#[subscriber(name = "audit.notify_requested", queue = "audit")]
+async fn notify_requested(ctx: Ctx, event: AuditRequested) -> Result<(), JobError> {
+    if event.message == "falhar" {
+        return Err(JobError::new("aviso simulado falhou"));
+    }
+    RecordAudit { message: format!("avisado: {}", event.message) }.perform(ctx).await
+}

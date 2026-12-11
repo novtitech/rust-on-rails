@@ -348,4 +348,16 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0343](0343-segundo-join.md) | Segundo join na mesma consulta (`Joined2`) | Proposta |
 | [0344](0344-paginate-no-segundo-join.md) | `paginate` no segundo join | Proposta |
 | [0345](0345-select-no-segundo-join.md) | `select` no segundo join | Proposta |
+| [0346](0346-eventos-de-dominio-pela-fila-de-jobs.md) | Eventos de domínio pela fila de jobs (outbox) | Proposta |
+| [0347](0347-fila-por-assinante.md) | Fila por assinante de eventos | Proposta |
+| [0348](0348-auditoria-de-records.md) | Auditoria de Records | Proposta |
+| [0349](0349-auditoria-das-operacoes-em-massa.md) | Auditoria das operações em massa e da escrita aninhada | Proposta |
+| [0350](0350-dual-write-no-expand-contract.md) | `dual_write`: a fase "expand" do expand/contract | Proposta |
+| [0351](0351-lint-do-dual-write.md) | `rors db lint` confere a coluna nova do `dual_write` | Proposta |
+| [0352](0352-ator-da-auditoria-pela-sessao.md) | O ator da auditoria vem da sessão | Proposta |
+| [0353](0353-auditoria-do-upsert.md) | Auditoria do `upsert` | Proposta |
+| [0354](0354-orcamento-de-javascript-por-pagina.md) | Orçamento de JavaScript por página no `rors build` | Proposta |
+| [0355](0355-orcamento-de-css-por-pagina.md) | Orçamento de CSS por página | Proposta |
+| [0356](0356-metricas-dos-eventos-de-dominio.md) | Métricas dos eventos de domínio | Proposta |
+| [0357](0357-eventos-no-dashboard-de-jobs.md) | Eventos de domínio no dashboard de jobs | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

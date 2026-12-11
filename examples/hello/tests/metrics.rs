@@ -222,3 +222,37 @@ async fn application_metrics_are_published_with_the_framework_metrics() {
     assert!(!hidden.contains("hello_categories_created_total"), "{hidden}");
     assert!(!hidden.contains("hello_category_name_bytes"), "{hidden}");
 }
+
+/// Eventos de domínio (ADR 0356): publicações por evento e entregas por assinante, sem os dados.
+#[tokio::test]
+async fn emitted_events_and_their_deliveries_are_counted_by_event_and_subscriber() {
+    use hello::features::audit::AuditRequested;
+    use rors::jobs::{Event as _, JobsAdmin};
+    use rors::record::{CtxDbExt as _, DatabaseAdmin};
+
+    let app = TestApp::new(hello::app().set("metrics.token", TOKEN));
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("hello tem banco");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    let auth = format!("Bearer {TOKEN}");
+    let event = AuditRequested::NAME;
+    let emitted = format!(r#"rors_events_emitted_total{{event="{event}"}}"#);
+    let of = |metric: &str, subscriber: &str| format!(r#"{metric}{{event="{event}",subscriber="{subscriber}"}}"#);
+    let notify = "audit.notify_requested";
+    let record = "hello::features::audit::record_requested";
+    let before = scrape(&app, Some(&auth)).await.assert_status(StatusCode::OK).text();
+
+    for message in ["dado-sigiloso-1234", "falhar"] {
+        rors::jobs::emit(&AuditRequested { message: message.into() }, &app.ctx().db()).await.expect("publica");
+    }
+    let jobs = app.ctx().try_get::<dyn JobsAdmin>().expect("hello tem jobs");
+    jobs.run_due(app.ctx().clone(), 10).await.expect("executa as entregas prontas");
+
+    let after = scrape(&app, Some(&auth)).await.assert_status(StatusCode::OK).text();
+    let delta = |series: &str| value(&after, series) - value(&before, series);
+    assert!(after.contains("# TYPE rors_events_emitted_total counter"), "{after}");
+    assert!(delta(&emitted) >= 2.0, "{after}");
+    assert!(delta(&of("rors_events_delivered_total", record)) >= 2.0, "{after}");
+    assert!(delta(&of("rors_events_delivered_total", notify)) >= 1.0, "{after}");
+    assert!(delta(&of("rors_events_failed_total", notify)) >= 1.0, "o aviso de `falhar` falha: {after}");
+    assert!(!after.contains("dado-sigiloso-1234"), "os dados do evento não viram rótulo: {after}");
+}

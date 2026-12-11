@@ -4,11 +4,13 @@ use serde::{Deserialize, Serialize};
 use crate::shared::slugify;
 
 /// Categoria do catálogo. Uma categoria pode ter uma mãe (`parent`) e filhas (`children`):
-/// autorreferência com nome e chave explícitos.
+/// autorreferência com nome e chave explícitos. Cada mudança deixa trilha em `rors_audits`,
+/// com quem estava logado na sessão como ator (ADR 0352).
 #[derive(Record, Debug, Clone, PartialEq, Serialize)]
 #[record(
     table = "categories",
     timestamps,
+    audited,
     belongs_to(Category, name = "parent", fk = "parent_id"),
     has_many(Category, name = "children", fk = "parent_id")
 )]

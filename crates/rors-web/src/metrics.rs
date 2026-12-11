@@ -411,6 +411,8 @@ pub(crate) async fn collect(ctx: &Ctx, timeout: Duration) -> String {
     );
     if jobs.is_some() {
         render_job_counters(&mut out, &rors_core::job_metrics::snapshot());
+        let (events, subscribers) = rors_core::event_metrics::snapshot();
+        render_event_counters(&mut out, &events, &subscribers);
     }
     out
 }
@@ -443,6 +445,42 @@ fn render_job_counters(out: &mut String, jobs: &[rors_core::job_metrics::JobStat
         let _ = writeln!(out, "{name}_bucket{{{labels},le=\"+Inf\"}} {}", s.performed);
         let _ = writeln!(out, "{name}_sum{{{labels}}} {}", s.sum_seconds);
         let _ = writeln!(out, "{name}_count{{{labels}}} {}", s.performed);
+    }
+}
+
+/// Os contadores dos eventos de domínio deste processo (ADR 0356): publicações por evento e
+/// entregas por evento e assinante. Um evento só aparece depois da primeira publicação.
+fn render_event_counters(
+    out: &mut String,
+    events: &[rors_core::event_metrics::EventStats],
+    subscribers: &[rors_core::event_metrics::SubscriberStats],
+) {
+    if !events.is_empty() {
+        let _ = writeln!(out, "# HELP rors_events_emitted_total Eventos de domínio publicados por este processo.");
+        let _ = writeln!(out, "# TYPE rors_events_emitted_total counter");
+        for s in events {
+            let _ = writeln!(out, "rors_events_emitted_total{{event=\"{}\"}} {}", escape(s.event), s.emitted);
+        }
+    }
+    if subscribers.is_empty() {
+        return;
+    }
+    let label = |s: &rors_core::event_metrics::SubscriberStats| {
+        format!("event=\"{}\",subscriber=\"{}\"", escape(s.event), escape(s.subscriber))
+    };
+    let _ = writeln!(
+        out,
+        "# HELP rors_events_delivered_total Entregas de eventos concluídas pelos assinantes neste processo."
+    );
+    let _ = writeln!(out, "# TYPE rors_events_delivered_total counter");
+    for s in subscribers {
+        let _ = writeln!(out, "rors_events_delivered_total{{{}}} {}", label(s), s.delivered);
+    }
+    let _ =
+        writeln!(out, "# HELP rors_events_failed_total Tentativas de entrega de eventos que falharam neste processo.");
+    let _ = writeln!(out, "# TYPE rors_events_failed_total counter");
+    for s in subscribers {
+        let _ = writeln!(out, "rors_events_failed_total{{{}}} {}", label(s), s.failed);
     }
 }
 

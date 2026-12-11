@@ -12,7 +12,7 @@ O RoRs separa três coisas que outros frameworks costumam misturar:
 
 Os três compartilham o **Transactional Outbox**: nada é publicado se a transação fizer rollback.
 
-> **Estado:** os jobs existem desde o M5.1 ([ADR 0022](decisoes/0022-jobs-no-banco.md)): `#[derive(Job)]`, a fila na tabela `rors_jobs`, `enqueue(&mut tx)` na transação da action, tentativas com espera exponencial, `worker` e `jobs …` no binário da aplicação; `#[job(unique_for = "…")]` evita cópias de um job igual na fila desde o M5.8 ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)), e `#[job(cron = "…")]` enfileira jobs recorrentes pelo agendador desde o M5.9 ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). `#[job(priority = N)]` (de -100 a 100) põe um job à frente dos de menor prioridade na mesma fila, com a coluna de `rors::jobs::add_job_priority(m)` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)). A entrega é "pelo menos uma vez": jobs precisam ser idempotentes. Eventos de domínio, o outbox e a mensageria com brokers são planejados para a 1.0.
+> **Estado:** os jobs existem desde o M5.1 ([ADR 0022](decisoes/0022-jobs-no-banco.md)): `#[derive(Job)]`, a fila na tabela `rors_jobs`, `enqueue(&mut tx)` na transação da action, tentativas com espera exponencial, `worker` e `jobs …` no binário da aplicação; `#[job(unique_for = "…")]` evita cópias de um job igual na fila desde o M5.8 ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)), e `#[job(cron = "…")]` enfileira jobs recorrentes pelo agendador desde o M5.9 ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). `#[job(priority = N)]` (de -100 a 100) põe um job à frente dos de menor prioridade na mesma fila, com a coluna de `rors::jobs::add_job_priority(m)` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)). A entrega é "pelo menos uma vez": jobs precisam ser idempotentes. Os eventos de domínio com outbox existem dentro do processo, pela fila de jobs ([ADR 0346](decisoes/0346-eventos-de-dominio-pela-fila-de-jobs.md), seção [16.4](#164-modelo-de-programação)); o crate `rors-events`, a publicação em brokers e o inbox são planejados para a 1.0.
 
 ```mermaid
 flowchart LR
@@ -71,6 +71,34 @@ Uma API única que finge que RabbitMQ e Kafka são iguais esconde diferenças im
 Onde aparece "emulado", o RoRs implementa o recurso no cliente (ex.: atraso via tabela de agendamento) e **documenta o custo**. O `rors explain broker kafka` lista o que é nativo e o que é emulado.
 
 ## 16.4 Modelo de programação
+
+### Eventos de domínio (existe, ADR 0346)
+
+Um evento é um tipo com `impl rors::jobs::Event`; cada assinante é uma função com `#[subscriber]`. O `emit` grava uma entrega `rors.DeliverEvent` por assinante, na fila dele (padrão `default`), na mesma transação da mudança: com rollback, ninguém recebe o evento. A falha de um assinante repete só a entrega dele. Copiado de `examples/hello/src/features/audit.rs`:
+
+```rust
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(crate = "rors::serde", deny_unknown_fields)]
+pub struct AuditRequested {
+    pub message: String,
+}
+
+impl rors::jobs::Event for AuditRequested {
+    const NAME: &'static str = "audit.Requested";
+}
+
+#[subscriber(name = "audit.notify_requested", queue = "audit")]
+async fn notify_requested(ctx: Ctx, event: AuditRequested) -> Result<(), JobError> {
+    RecordAudit { message: format!("avisado: {}", event.message) }.perform(ctx).await
+}
+
+// Na action: as entregas só existem se a transação fizer commit.
+let mut tx = db.begin().await?;
+rors::jobs::emit(&AuditRequested { message: "pago".into() }, &mut tx).await?;
+tx.commit().await?;
+```
+
+O nome do assinante fica gravado em cada entrega: sem `name = "…"`, é o caminho da função. Dois assinantes com o mesmo nome impedem o boot (`RORS-JOB-009`). `queue = "…"` põe as entregas do assinante noutra fila ([ADR 0347](decisoes/0347-fila-por-assinante.md)), para que um assinante lento não atrase os outros; o worker avisa quando a fila de um assinante não está em `jobs.queues`.
 
 ### Mensagens tipadas com envelope padrão
 

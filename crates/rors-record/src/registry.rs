@@ -16,6 +16,8 @@ pub struct RecordDef {
     pub timestamps: bool,
     /// `(tipo, nome, Record alvo, chave estrangeira)`.
     pub associations: &'static [(&'static str, &'static str, &'static str, &'static str)],
+    /// `#[record(dual_write(campo = "coluna"))]`: `(campo, coluna nova)` (ADR 0350).
+    pub dual_writes: &'static [(&'static str, &'static str)],
     pub file: &'static str,
     pub line: u32,
 }

@@ -11,8 +11,7 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Type};
 
 /// Atributos de `#[record(...)]` previstos para marcos seguintes: erro claro em vez de
 /// serem ignorados (a macro não mente sobre o que faz).
-const PLANNED: &[(&str, &str)] =
-    &[("audited", "auditoria ainda não está disponível"), ("database", "múltiplos bancos ainda não estão disponíveis")];
+const PLANNED: &[(&str, &str)] = &[("database", "múltiplos bancos ainda não estão disponíveis")];
 
 /// Nome SQL válido: `[a-z_][a-z0-9_]*`, até 63 caracteres (as mesmas regras das migrations).
 fn check_sql_name(name: &str, span: Span, what: &str) -> syn::Result<()> {
@@ -818,8 +817,10 @@ fn registry_entry(
     timestamps: bool,
     assocs: &[Assoc],
     polys: &[Poly],
+    dual_pairs: &[(String, String)],
 ) -> TokenStream {
     let static_name = format_ident!("__RORS_RECORD_{}", name);
+    let dual_writes = dual_pairs.iter().map(|(s, t)| quote! { (#s, #t) });
     let name_text = name.to_string();
     let columns = fields.iter().map(|f| {
         let (column, ty) = (&f.column, type_text(f.ty));
@@ -852,6 +853,7 @@ fn registry_entry(
             columns: &[#(#columns),*],
             timestamps: #timestamps,
             associations: &[#(#associations),*],
+            dual_writes: &[#(#dual_writes),*],
             file: ::core::file!(),
             line: ::core::line!(),
         };
@@ -863,6 +865,8 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut columns_name: Option<LitStr> = None;
     let mut timestamps = false;
     let mut soft_delete = false;
+    let mut audited = false;
+    let mut dual_writes: Vec<(syn::Ident, LitStr)> = Vec::new();
     let mut assocs: Vec<Assoc> = Vec::new();
     let mut polys: Vec<Poly> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("record")) {
@@ -881,6 +885,17 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     soft_delete = true;
                     Ok(())
                 }
+                "audited" => {
+                    audited = true;
+                    Ok(())
+                }
+                "dual_write" => meta.parse_nested_meta(|pair| {
+                    let Some(field) = pair.path.get_ident().cloned() else {
+                        return Err(pair.error("use `dual_write(campo = \"coluna_nova\")`"));
+                    };
+                    dual_writes.push((field, pair.value()?.parse()?));
+                    Ok(())
+                }),
                 "columns" => {
                     columns_name = Some(meta.value()?.parse()?);
                     Ok(())
@@ -903,7 +918,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
                         "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
-                         `soft_delete`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
+                         `soft_delete`, `audited`, `dual_write(...)`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
                          `many_to_many(...)` e `belongs_to_poly(...)`"
                     ))),
                 },
@@ -952,6 +967,33 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
              `t.timestamp(\"deleted_at\").nullable()` na migration)",
         ));
     }
+
+    let mut dual_pairs: Vec<(String, String)> = Vec::new();
+    for (field, target) in &dual_writes {
+        let source = field.to_string();
+        let to = target.value();
+        if source == "id" || !fields.iter().any(|f| f.column == source) {
+            return Err(syn::Error::new_spanned(
+                field,
+                format!("`dual_write({source} = ..)`: `{source}` precisa ser um campo do Record, fora o `id`"),
+            ));
+        }
+        check_sql_name(&to, target.span(), "coluna de `dual_write`")?;
+        if fields.iter().any(|f| f.column == to) || dual_pairs.iter().any(|(_, t)| *t == to) {
+            return Err(syn::Error::new(
+                target.span(),
+                format!(
+                    "`dual_write`: a coluna `{to}` já é um campo do Record ou outro destino; o destino é a \
+                     coluna nova, que o Record ainda não lê (expand/contract)"
+                ),
+            ));
+        }
+        if dual_pairs.iter().any(|(s, _)| *s == source) {
+            return Err(syn::Error::new_spanned(field, format!("`dual_write`: `{source}` aparece mais de uma vez")));
+        }
+        dual_pairs.push((source, to));
+    }
+    let dual_entries = dual_pairs.iter().map(|(s, t)| quote! { (#s, #t) });
 
     let name = &input.ident;
     let vis = &input.vis;
@@ -1069,7 +1111,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    let registry = registry_entry(name, &table, &fields, timestamps, &assocs, &polys);
+    let registry = registry_entry(name, &table, &fields, timestamps, &assocs, &polys, &dual_pairs);
 
     Ok(quote! {
         #registry
@@ -1102,6 +1144,8 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
             const TIMESTAMPS: bool = #timestamps;
             const SOFT_DELETE: bool = #soft_delete;
+            const AUDITED: bool = #audited;
+            const DUAL_WRITES: &'static [(&'static str, &'static str)] = &[#(#dual_entries),*];
 
             fn id(&self) -> ::rors::record::Id<Self> {
                 #id_check
@@ -1744,12 +1788,35 @@ mod tests {
     }
 
     #[test]
+    fn dual_write_copies_a_field_to_a_new_column_and_rejects_the_rest() {
+        let out = expand_record(
+            &syn::parse_str(
+                "#[record(table = \"p\", dual_write(stock = \"quantity\"))] struct P { id: PId, stock: i32 }",
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(
+            out.contains(r#"DUAL_WRITES : & 'static [(& 'static str , & 'static str)] = & [("stock" , "quantity")]"#),
+            "{out}"
+        );
+        let e =
+            record_err("#[record(table = \"p\", dual_write(estoque = \"quantity\"))] struct P { id: PId, stock: i32 }");
+        assert!(e.contains("`estoque` precisa ser um campo do Record"), "{e}");
+        let e = record_err("#[record(table = \"p\", dual_write(stock = \"id\"))] struct P { id: PId, stock: i32 }");
+        assert!(e.contains("já é um campo do Record"), "{e}");
+        let e = record_err("#[record(table = \"p\", dual_write(stock = \"Qtd\"))] struct P { id: PId, stock: i32 }");
+        assert!(e.contains("coluna de `dual_write`"), "{e}");
+    }
+
+    #[test]
     fn planned_and_unknown_attributes_are_errors() {
-        assert!(record_err("#[record(table = \"p\", audited)] struct P { id: PId }").contains("planejado"));
+        assert!(record_err("#[record(table = \"p\", database = \"x\")] struct P { id: PId }").contains("planejado"));
         let e = record_err("#[record(table = \"p\", soft_delete)] struct P { id: PId }");
         assert!(e.contains("exige o campo `deleted_at"), "{e}");
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
-            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `columns = \"...\"`, \
+            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `audited`, `dual_write(...)`, `columns = \"...\"`, \
              `belongs_to(...)`, `has_many(...)`, `has_one(...)`, `many_to_many(...)` e `belongs_to_poly(...)`"
         ));
         let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");

@@ -14,6 +14,7 @@ mod redacted;
 mod schema;
 mod scopes;
 mod sql;
+mod subscriber;
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
@@ -825,6 +826,28 @@ pub fn derive_mail_template(input: TokenStream) -> TokenStream {
 pub fn mail_preview(args: TokenStream, item: TokenStream) -> TokenStream {
     let func = parse_macro_input!(item as ItemFn);
     mail::expand_preview(args.into(), func).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Registra a função como assinante de um evento de domínio (ADR 0346).
+///
+/// A função é `async fn(ctx: Ctx, event: E) -> Result<(), JobError>`, com `E` que implementa
+/// `rors::jobs::Event`. Cada `rors::jobs::emit(&evento, &mut tx)` grava uma entrega por assinante
+/// do evento, e o worker chama a função com os dados. O nome do assinante, gravado nas entregas,
+/// é o caminho da função (`module_path!()` e o nome); `#[subscriber(name = "…")]` fixa outro.
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// #[subscriber]
+/// async fn send_receipt(ctx: Ctx, event: OrderPaid) -> Result<(), JobError> {
+///     // …
+///     Ok(())
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn subscriber(args: TokenStream, item: TokenStream) -> TokenStream {
+    let func = parse_macro_input!(item as ItemFn);
+    subscriber::expand(args.into(), func).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// A pasta do arquivo que chamou a macro, absoluta (o `rustc` recebe caminhos relativos à raiz do

@@ -209,11 +209,23 @@ fn humantime(d: Duration) -> String {
     }
 }
 
-/// Jobs registrados cuja fila não está em `jobs.queues`: este worker nunca os executa.
-fn unserved<'a>(defs: impl Iterator<Item = &'a JobDef>, queues: &[String]) -> Vec<String> {
+/// Jobs e assinantes de eventos registrados cuja fila não está em `jobs.queues`: este worker
+/// nunca os executa. O `rors.DeliverEvent` não entra: a fila de cada entrega é a do assinante.
+fn unserved<'a>(
+    defs: impl Iterator<Item = &'a JobDef>,
+    subscribers: &[crate::SubscriberDef],
+    queues: &[String],
+) -> Vec<String> {
+    let served = |queue: &str| queues.iter().any(|q| q == queue);
     let mut out: Vec<String> = defs
-        .filter(|d| !queues.iter().any(|q| q == d.queue))
+        .filter(|d| d.name != <crate::DeliverEvent as crate::Job>::NAME && !served(d.queue))
         .map(|d| format!("{} (fila `{}`)", d.name, d.queue))
+        .chain(
+            subscribers
+                .iter()
+                .filter(|s| !served(s.queue))
+                .map(|s| format!("assinante {} (fila `{}`)", s.name, s.queue)),
+        )
         .collect();
     out.sort();
     out
@@ -244,7 +256,7 @@ impl JobsAdmin for Admin {
                     tokio::spawn(scheduler::run(self.db.clone(), self.plans.clone(), Box::pin(std::future::pending())));
                 AbortOnDrop(task.abort_handle())
             });
-            let unserved = unserved(self.defs.values().copied(), &self.section.queues);
+            let unserved = unserved(self.defs.values().copied(), &crate::SUBSCRIBERS, &self.section.queues);
             if usize::try_from(self.pool_size).is_ok_and(|pool| concurrency >= pool) {
                 tracing::warn!(
                     concurrency,
@@ -430,8 +442,32 @@ mod tests {
             JobDef { name: "A", queue: "default", perform: noop, priority: 0, recurring: None },
             JobDef { name: "B", queue: "mailers", perform: noop, priority: 0, recurring: None },
         ];
-        assert_eq!(unserved(defs.iter(), &["default".into()]), ["B (fila `mailers`)"]);
-        assert!(unserved(defs.iter(), &["mailers".into(), "default".into()]).is_empty());
+        assert_eq!(unserved(defs.iter(), &[], &["default".into()]), ["B (fila `mailers`)"]);
+        assert!(unserved(defs.iter(), &[], &["mailers".into(), "default".into()]).is_empty());
+    }
+
+    #[test]
+    fn subscribers_on_queues_outside_the_config_are_reported_instead_of_the_delivery_job() {
+        fn noop(_: Ctx, _: String) -> crate::PerformFuture {
+            Box::pin(async { Ok(()) })
+        }
+        fn handle(_: Ctx, _: serde_json::Value) -> crate::DeliverFuture {
+            Box::pin(async { Ok(()) })
+        }
+        let defs = [
+            crate::__DELIVER_EVENT,
+            JobDef { name: "A", queue: "default", perform: noop, priority: 0, recurring: None },
+        ];
+        let subscribers = [
+            crate::SubscriberDef { name: "billing::on_paid", event: "orders.Paid", queue: "billing", handle },
+            crate::SubscriberDef { name: "audit::on_paid", event: "orders.Paid", queue: "default", handle },
+        ];
+        assert_eq!(
+            unserved(defs.iter(), &subscribers, &["billing".into()]),
+            ["A (fila `default`)", "assinante audit::on_paid (fila `default`)"],
+            "a entrega embutida não aparece; o assinante, sim"
+        );
+        assert!(unserved(defs.iter(), &subscribers, &["billing".into(), "default".into()]).is_empty());
     }
 
     #[test]

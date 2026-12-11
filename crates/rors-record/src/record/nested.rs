@@ -198,7 +198,12 @@ async fn replace_all<C: Changeset>(
     mut conn: Conn<'_>,
 ) -> Result<C::Record, DbError> {
     // O de fora primeiro: se a linha não existe mais (`RORS-DB-012`), para aqui.
+    let columns: Vec<&'static str> = params.iter().map(|(c, _)| *c).collect();
     let record = ops::update_params::<C>(id, params, conn.reborrow()).await?;
+    if <C::Record as super::Record>::AUDITED && !columns.is_empty() {
+        let table = <C::Record as super::Record>::TABLE;
+        super::audit::write(conn.reborrow(), table, id.get(), super::audit::AuditAction::Update, &columns).await?;
+    }
     // Primeiro apaga, depois inclui: dois campos sobre a mesma tabela e chave (como `posts` e
     // `pinned`) não apagam o que o outro acabou de incluir. Cada par é apagado uma vez só.
     let mut cleared = Vec::new();
@@ -221,8 +226,13 @@ async fn write_all<C: Changeset>(
     mut conn: Conn<'_>,
 ) -> Result<C::Record, DbError> {
     use super::Record as _;
+    let columns: Vec<&'static str> = params.iter().map(|(c, _)| *c).collect();
     let record = ops::insert_params::<C>(params, conn.reborrow()).await?;
     let parent = record.id().get();
+    if C::Record::AUDITED {
+        let action = super::audit::AuditAction::Create;
+        super::audit::write(conn.reborrow(), C::Record::TABLE, parent, action, &columns).await?;
+    }
     for field in nested {
         field.write(parent, conn.reborrow()).await?;
     }

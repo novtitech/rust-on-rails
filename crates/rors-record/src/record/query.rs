@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::Dialect;
 use crate::error::DbError;
+use crate::record::audit::{self, AuditAction, Scoped};
 use crate::record::exec::{Conn, Executor};
 use crate::record::select::AggregateSql;
 use crate::record::value::{FieldType, Param};
@@ -1680,7 +1681,7 @@ impl<R: Record> QueryOf<R> {
         if self.filter.is_none() {
             return Err(DbError::UnfilteredDelete { table: R::TABLE });
         }
-        self.delete(exec).await
+        self.delete(exec, Trail::Bulk).await
     }
 
     /// Apaga todas as linhas da tabela (os filtros são ignorados) e devolve quantas foram
@@ -1692,7 +1693,7 @@ impl<R: Record> QueryOf<R> {
     /// `RORS-DB-003` em falha do banco.
     pub async fn delete_all_rows<'e>(mut self, exec: impl Executor<'e>) -> Result<u64, DbError> {
         self.filter = None;
-        self.delete(exec).await
+        self.delete(exec, Trail::Bulk).await
     }
 
     /// Altera, num só `UPDATE`, as linhas que passam nos filtros (ordem, limite e deslocamento
@@ -1754,28 +1755,42 @@ impl<R: Record> QueryOf<R> {
                 return Err(invalid(format!("a coluna `{}` aparece mais de uma vez", a.column)));
             }
         }
-        let conn = exec.conn();
-        let mut query = SqlBuf::new(conn.dialect());
+        let columns: Vec<&'static str> = assignments.iter().map(|a| a.column).collect();
+        // `(coluna gravada, coluna de origem, operação, valor)`. A coluna nova de um `dual_write`
+        // (ADR 0350) recebe o mesmo valor; num incremento, `nova = antiga + n`: o lado direito do
+        // `SET` lê os valores de antes, e as duas terminam iguais.
+        let mut sets: Vec<(&'static str, &'static str, AssignOp, Param)> =
+            assignments.into_iter().map(|a| (a.column, a.column, a.op, a.value)).collect();
+        for (source, target) in R::DUAL_WRITES {
+            if sets.iter().any(|(c, ..)| c == target) {
+                continue;
+            }
+            if let Some((_, _, op, value)) = sets.iter().find(|(c, ..)| c == source).cloned() {
+                sets.push((target, source, op, value));
+            }
+        }
+        let mut scope = Trail::Bulk.scope::<R>(exec.conn()).await?;
+        let mut query = SqlBuf::new(scope.conn().dialect());
         query.push(&format!("UPDATE {} SET ", sql::quote(R::TABLE)));
-        for (i, a) in assignments.into_iter().enumerate() {
+        for (i, (column, source, op, value)) in sets.into_iter().enumerate() {
             if i > 0 {
                 query.push(", ");
             }
-            query.column(a.column);
+            query.column(column);
             query.push(" = ");
-            match a.op {
+            match op {
                 AssignOp::Set => {}
                 AssignOp::Add | AssignOp::Sub => {
-                    query.column(a.column);
-                    query.push(if a.op == AssignOp::Add { " + " } else { " - " });
+                    query.column(source);
+                    query.push(if op == AssignOp::Add { " + " } else { " - " });
                 }
             }
-            query.param(a.value);
+            query.param(value);
         }
         let scoped = self.scoped();
         query.filter(scoped.as_deref().map(|e| &e.node));
         query.check::<R>()?;
-        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))
+        Trail::Bulk.run::<R>(scope, query, Write::Update, AuditAction::Update, &columns).await
     }
 
     /// Apaga de vez as linhas que passam nos filtros, mesmo num Record com
@@ -1789,18 +1804,23 @@ impl<R: Record> QueryOf<R> {
         if self.filter.is_none() {
             return Err(DbError::UnfilteredDelete { table: R::TABLE });
         }
-        self.remove(exec).await
+        self.remove(exec, Trail::Bulk, AuditAction::HardDelete).await
+    }
+
+    /// O `delete` por chave de `ops::delete`, que grava a sua própria linha de auditoria.
+    pub(crate) async fn mark_deleted(self, conn: Conn<'_>) -> Result<u64, DbError> {
+        self.delete(conn, Trail::Skip).await
     }
 
     /// Num Record com `#[record(soft_delete)]`, marca as linhas em `deleted_at` (só as que ainda
     /// não estavam apagadas); nos demais, apaga.
-    async fn delete<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+    async fn delete<'e>(self, exec: impl Executor<'e>, trail: Trail) -> Result<u64, DbError> {
         if !R::SOFT_DELETE {
-            return self.remove(exec).await;
+            return self.remove(exec, trail, AuditAction::Delete).await;
         }
         let now = Param::Timestamp(crate::record::Timestamp::now());
-        let conn = exec.conn();
-        let mut query = SqlBuf::new(conn.dialect());
+        let mut scope = trail.scope::<R>(exec.conn()).await?;
+        let mut query = SqlBuf::new(scope.conn().dialect());
         query.push(&format!("UPDATE {} SET ", sql::quote(R::TABLE)));
         query.column("deleted_at");
         query.push(" = ");
@@ -1812,18 +1832,67 @@ impl<R: Record> QueryOf<R> {
         };
         query.filter(Some(&condition.node));
         query.check::<R>()?;
-        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))
+        trail.run::<R>(scope, query, Write::Update, AuditAction::Delete, &[]).await
     }
 
     /// `DELETE` das linhas que passam nos filtros (com a condição de soft delete do modo).
-    async fn remove<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
-        let conn = exec.conn();
-        let mut query = SqlBuf::new(conn.dialect());
+    async fn remove<'e>(self, exec: impl Executor<'e>, trail: Trail, action: AuditAction) -> Result<u64, DbError> {
+        let mut scope = trail.scope::<R>(exec.conn()).await?;
+        let mut query = SqlBuf::new(scope.conn().dialect());
         query.push(&format!("DELETE FROM {}", sql::quote(R::TABLE)));
         let scoped = self.scoped();
         query.filter(scoped.as_deref().map(|e| &e.node));
         query.check::<R>()?;
-        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))
+        trail.run::<R>(scope, query, Write::Delete, action, &[]).await
+    }
+}
+
+/// Se uma operação em massa grava a auditoria das linhas que tocou (ADR 0349).
+#[derive(Clone, Copy)]
+enum Trail {
+    /// Com `#[record(audited)]`, uma linha em `rors_audits` por linha tocada.
+    Bulk,
+    /// Quem chamou grava a sua própria linha (o `delete` por chave).
+    Skip,
+}
+
+impl Trail {
+    fn audits<R: Record>(self) -> bool {
+        R::AUDITED && matches!(self, Trail::Bulk)
+    }
+
+    /// Com auditoria e o pool, uma transação própria: o comando e a trilha saem juntos.
+    async fn scope<R: Record>(self, conn: Conn<'_>) -> Result<Scoped<'_>, DbError> {
+        if self.audits::<R>() { Scoped::begin(conn).await } else { Ok(Scoped::Borrowed(conn)) }
+    }
+
+    /// Executa o comando. Com auditoria, pede as chaves com `RETURNING` e grava a trilha delas.
+    async fn run<R: Record>(
+        self,
+        mut scope: Scoped<'_>,
+        mut query: SqlBuf,
+        write: Write,
+        action: AuditAction,
+        columns: &[&str],
+    ) -> Result<u64, DbError> {
+        if !self.audits::<R>() {
+            return scope
+                .conn()
+                .execute(query.text, query.params)
+                .await
+                .map_err(|e| write_error(write, R::TABLE, &[], &[], e));
+        }
+        query.push(" RETURNING ");
+        query.column("id");
+        let rows = scope
+            .conn()
+            .fetch_all(query.text, query.params)
+            .await
+            .map_err(|e| write_error(write, R::TABLE, &[], &[], e))?;
+        let ids = rows.iter().map(|row| row.get::<i64>(R::TABLE, "id")).collect::<Result<Vec<_>, _>>()?;
+        audit::write_many(scope.conn(), R::TABLE, &ids, action, columns).await?;
+        scope.commit().await?;
+        Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
     }
 }
 

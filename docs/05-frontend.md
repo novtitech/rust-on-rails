@@ -230,5 +230,5 @@ Mesmo no CSR, o Bridge evita o "waterfall" típico de SPA: as props chegam **no 
 | Integridade | Hashes SRI (`integrity=`) gerados | Proteção contra CDN comprometida |
 | Embutir no binário | `rust-embed` em release | Deploy de um arquivo só. Opcional: `--assets cdn` envia para S3/R2/Blob/GCS e reescreve URLs |
 | Source maps | Gerados, mas **não** servidos publicamente | Enviados ao Sentry ou outro rastreador de erros no `rors deploy` |
-| Orçamento de tamanho | `[frontend.budget] page_js = "150KB"` em `rors.toml` | O `rors build` falha se uma página exceder o orçamento |
+| Orçamento de tamanho | `[frontend.budget] page_js = "150KB"` em `rors.toml` | O `rors build` falha se uma página exceder o orçamento (`RORS-VIEW-006`). Existe ([ADR 0354](decisoes/0354-orcamento-de-javascript-por-pagina.md)): cada página é uma entrada dinâmica do manifest, e o peso é a soma dos `.js` da entrada, da página e dos `imports` estáticos das duas, sem compressão; vazio desliga. O CSS tem o próprio orçamento, `page_css`, com o `css` dos mesmos chunks ([ADR 0355](decisoes/0355-orcamento-de-css-por-pagina.md)) |
 | Versionamento | Hash do manifest no protocolo Bridge | Se o cliente estiver desatualizado após um deploy, ele recarrega automaticamente na próxima navegação |

@@ -389,6 +389,18 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0343-segundo-join",
     "decisoes/0344-paginate-no-segundo-join",
     "decisoes/0345-select-no-segundo-join",
+    "decisoes/0346-eventos-de-dominio-pela-fila-de-jobs",
+    "decisoes/0347-fila-por-assinante",
+    "decisoes/0348-auditoria-de-records",
+    "decisoes/0349-auditoria-das-operacoes-em-massa",
+    "decisoes/0350-dual-write-no-expand-contract",
+    "decisoes/0351-lint-do-dual-write",
+    "decisoes/0352-ator-da-auditoria-pela-sessao",
+    "decisoes/0353-auditoria-do-upsert",
+    "decisoes/0354-orcamento-de-javascript-por-pagina",
+    "decisoes/0355-orcamento-de-css-por-pagina",
+    "decisoes/0356-metricas-dos-eventos-de-dominio",
+    "decisoes/0357-eventos-no-dashboard-de-jobs",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

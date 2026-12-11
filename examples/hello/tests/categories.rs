@@ -481,3 +481,49 @@ async fn an_update_with_an_older_if_unmodified_since_is_refused_with_412() {
     let both = [("if-match", "*"), ("if-unmodified-since", "Thu, 01 Jan 1970 00:00:00 GMT")];
     app.request(put("Luvas grossas", &both)).await.assert_status(StatusCode::OK);
 }
+
+/// O ator da auditoria vem da sessão (ADR 0352): quem está logado assina a mudança, sem
+/// `audit::with_actor` na action; sem sessão, a linha fica sem ator.
+#[tokio::test]
+async fn an_audited_change_is_signed_by_whoever_is_logged_in() {
+    use rors::axum::body::Body;
+    use rors::axum::http::{Request, header};
+    use rors::record::CtxDbExt as _;
+    use rors::record::audit::{AuditAction, trail};
+
+    let app = app().await;
+    let login = app
+        .request(
+            Request::post("/conta/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "user": "ana" }).to_string()))
+                .expect("requisição"),
+        )
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let cookie = |name: &str| format!("{name}={}", login.cookie(name).expect("cookie do login"));
+    let cookies = [cookie("__Host-rors_session"), cookie("__Host-rors_csrf")].join("; ");
+    let token = login.cookie("XSRF-TOKEN").expect("token do CSRF");
+    let signed: Value = app
+        .request(
+            Request::post("/categories")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, cookies)
+                .header("x-xsrf-token", token)
+                .body(Body::from(json!({ "name": "Assinada" }).to_string()))
+                .expect("requisição"),
+        )
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    let anonymous: Value =
+        app.post_json("/categories", &json!({ "name": "Anônima" })).await.assert_status(StatusCode::CREATED).json();
+
+    let db = app.ctx().db();
+    let id = |v: &Value| rors::record::Id::new(v["id"].as_i64().expect("id"));
+    let lines = trail::<hello::features::categories::Category>(id(&signed), &db).await.expect("trilha");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines.first().map(|l| (l.action, l.actor.as_deref())), Some((AuditAction::Create, Some("ana"))));
+    let lines = trail::<hello::features::categories::Category>(id(&anonymous), &db).await.expect("trilha");
+    assert_eq!(lines.first().map(|l| l.actor.clone()), Some(None), "sem sessão não há ator");
+}

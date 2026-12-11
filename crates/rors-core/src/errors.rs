@@ -207,6 +207,10 @@ catalog! {
         "Outra transação segurava a tabela (uma consulta longa, uma transação esquecida aberta): rode a migration de novo, de preferência fora do pico, ou veja quem segura o lock em `pg_stat_activity`. Para esperar mais, aumente `database.migration_lock_timeout`.";
     "RORS-DB-041", "docs/04-camada-de-dados.md", "Um lote de uma migration de dados esperou mais que `database.migration_lock_timeout` por um lock no PostgreSQL; só ele foi desfeito, e o cursor ficou onde estava.",
         "Outra transação segurava as linhas ou a tabela do lote: rode `db data` de novo, que ela retoma do mesmo cursor, de preferência fora do pico (lotes menores também esperam menos). Para esperar mais, aumente `database.migration_lock_timeout`.";
+    "RORS-DB-042", "docs/04-camada-de-dados.md", "Uma mudança num Record com `#[record(audited)]` rodou dentro de `audit::with_actor` com um ator acima de 255 bytes; a mudança não foi gravada.",
+        "Use um identificador curto e estável como ator (ex.: `user:42`), sem dados pessoais.";
+    "RORS-DB-043", "docs/04-camada-de-dados.md", "A linha da trilha de auditoria de um Record com `#[record(audited)]` não foi gravada; a mudança não vale sem ela.",
+        "Crie a tabela `rors_audits` numa migration com `rors::record::create_audits_table(m)` e rode `db migrate`. Com `&mut tx`, não faça commit da transação depois do erro.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",
@@ -239,6 +243,8 @@ catalog! {
         "Crie a tabela numa migration com `rors::jobs::create_job_schedules_table(m)` e rode `db migrate`. O agendador tenta de novo no minuto seguinte.";
     "RORS-JOB-008", "docs/16-mensageria.md", "O worker (ou `jobs run`) não começou: um job registrado tem `#[job(priority = N)]`, mas a tabela `rors_jobs` não tem a coluna `priority`.",
         "Crie uma migration com `rors::jobs::add_job_priority(m)` e rode `db migrate`; ou tire o `priority` dos jobs.";
+    "RORS-JOB-009", "docs/16-mensageria.md", "Dois assinantes de eventos (`#[subscriber]`) têm o mesmo nome; a aplicação não sobe.",
+        "Dê um nome único a um deles com `#[subscriber(name = \"…\")]`. O nome fica gravado nas entregas pendentes: troque-o só com a fila vazia.";
     "RORS-MAIL-001", "docs/03-arquitetura-interna.md", "Configuração `[mailer]` inválida (sem `mailer.from`, entrega local ou SMTP sem TLS fora de `development`/`test`, SMTP sem servidor); a aplicação não sobe.",
         "Defina `mailer.from`. Em produção, use `mailer.delivery = \"smtp\"` com `mailer.smtp.host` e TLS (`starttls` ou `tls`), e a senha em `RORS__MAILER__SMTP__PASSWORD`. `rors config explain mailer.<chave>` detalha cada chave.";
     "RORS-MAIL-002", "docs/03-arquitetura-interna.md", "E-mail inválido: endereço malformado, quebra de linha em cabeçalho, assunto vazio ou longo, sem corpo em texto ou corpo acima do limite.",
@@ -329,6 +335,8 @@ catalog! {
         "Use uma struct com `#[derive(Serialize)]` (ou um mapa) como props: números, listas e textos soltos não são aceitos, e mapas precisam de chaves de texto.";
     "RORS-VIEW-005", "docs/05-frontend.md", "Uma `Page` tem a prop `shared`, reservada às props compartilhadas de `shared_props`.",
         "Renomeie a prop da página: com `App::builder().shared_props::<T>()`, `props.shared` é onde o `useShared` lê as props compartilhadas.";
+    "RORS-VIEW-006", "docs/05-frontend.md", "O JavaScript de uma página passa do orçamento `frontend.budget.page_js`; o `rors build` falha.",
+        "Reduza o que a página carrega (importe sob demanda com `import()`, troque bibliotecas grandes, tire código morto) ou, se o tamanho for intencional, aumente `[frontend.budget] page_js` no `rors.toml`. A mensagem lista cada página com o total e os maiores arquivos.";
     "RORS-WEB-001", "docs/08-sistema-web.md", "Path de action que não começa com `/`.",
         "Escreva o path a partir da raiz: `#[action(GET \"/products\")]`.";
     "RORS-WEB-002", "docs/08-sistema-web.md", "Path de action com a sintaxe antiga `:param` ou `*resto`.",

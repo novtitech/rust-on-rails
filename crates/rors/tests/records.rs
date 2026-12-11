@@ -415,7 +415,110 @@ pub struct NewLoan {
     pub book_id: BookId,
 }
 
+/// Auditoria (ADR 0348): cada mudança grava uma linha em `rors_audits`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "memos", soft_delete, audited)]
+pub struct Memo {
+    pub id: MemoId,
+    pub title: String,
+    pub body: String,
+    pub deleted_at: Option<Timestamp>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Memo)]
+pub struct NewMemo {
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Memo)]
+pub struct RenameMemo {
+    pub title: String,
+}
+
+/// Escrita aninhada num Record auditado (ADR 0349): a ata e os itens dela.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "memo_items", audited)]
+pub struct MemoItem {
+    pub id: MemoItemId,
+    pub memo_id: MemoId,
+    pub text: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = MemoItem)]
+pub struct NewMemoItem {
+    pub memo_id: MemoId,
+    pub text: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Memo)]
+pub struct MemoWithItems {
+    pub title: String,
+    pub body: String,
+    #[changeset(nested(foreign_key = memo_id))]
+    pub items: Vec<NewMemoItem>,
+}
+
+/// Expand/contract (ADR 0350): o Record ainda lê `stock` e grava o mesmo valor em `quantity`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "bins", dual_write(stock = "quantity"), audited)]
+pub struct Bin {
+    pub id: BinId,
+    pub label: String,
+    pub stock: i32,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Bin)]
+pub struct NewBin {
+    pub label: String,
+    pub stock: i32,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Bin)]
+pub struct Restock {
+    pub stock: i32,
+}
+
+/// A mesma tabela vista pelo código do deploy seguinte, que já lê a coluna nova.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "bins", columns = "bins_next")]
+pub struct BinNext {
+    pub id: BinNextId,
+    pub label: String,
+    pub stock: i32,
+    pub quantity: Option<i32>,
+}
+
+/// Uma linha gravada antes do expand: `quantity` ainda nula.
+#[derive(Changeset, Debug)]
+#[changeset(for = BinNext)]
+pub struct OldBin {
+    pub label: String,
+    pub stock: i32,
+}
+
 fn schema(m: &mut Migration) {
+    m.create_table("bins", |t| {
+        t.string("label").unique();
+        t.integer("stock");
+        t.integer("quantity").nullable();
+    });
+    rors::record::create_audits_table(m);
+    m.create_table("memos", |t| {
+        t.string("title");
+        t.text("body");
+        t.timestamp("deleted_at").nullable();
+    });
+    m.create_table("memo_items", |t| {
+        t.references("memo_id", "memos");
+        t.string("text");
+    });
     m.create_table("authors", |t| {
         t.string("name");
         t.string("email").unique();
@@ -784,6 +887,315 @@ async fn soft_delete_hides_the_row_until_it_is_restored_or_hard_deleted() {
         assert_eq!(Shelf::query().with_deleted().count(&db).await.unwrap(), 1);
     })
     .await;
+}
+
+#[tokio::test]
+async fn an_audited_record_leaves_a_trail_of_who_changed_which_columns_and_when() {
+    use rors::record::audit::{self, AuditAction};
+    both("audited", |db| async move {
+        let before = Timestamp::now();
+        let memo =
+            audit::with_actor("user:7", Memo::create(NewMemo { title: "Ata".into(), body: "texto".into() }, &db))
+                .await
+                .unwrap();
+        let id = memo.id;
+        let mut memo = memo;
+        memo.update(RenameMemo { title: "Ata final".into() }, &db).await.unwrap();
+        memo.clone().delete(&db).await.unwrap();
+        let memo =
+            audit::with_actor("admin:1", Memo::query().only_deleted().all(&db)).await.unwrap().remove(0).restore(&db);
+        let memo = audit::with_actor("admin:1", memo).await.unwrap();
+        audit::with_actor("admin:1", memo.hard_delete(&db)).await.unwrap();
+
+        let trail = audit::trail::<Memo>(id, &db).await.unwrap();
+        let summary: Vec<(AuditAction, Vec<String>, Option<&str>)> =
+            trail.iter().map(|e| (e.action, e.columns.clone(), e.actor.as_deref())).collect();
+        assert_eq!(
+            summary,
+            [
+                (AuditAction::Create, vec!["title".to_owned(), "body".to_owned()], Some("user:7")),
+                (AuditAction::Update, vec!["title".to_owned()], None),
+                (AuditAction::Delete, vec![], None),
+                (AuditAction::Restore, vec![], Some("admin:1")),
+                (AuditAction::HardDelete, vec![], Some("admin:1")),
+            ]
+        );
+        assert!(trail.iter().all(|e| e.at >= before), "cada linha tem a hora da mudança");
+
+        // Na transação do chamador: o rollback leva a mudança e a auditoria juntas.
+        let mut tx = db.begin().await.unwrap();
+        let undone = Memo::create(NewMemo { title: "Rascunho".into(), body: "x".into() }, &mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        assert!(audit::trail::<Memo>(undone.id, &db).await.unwrap().is_empty());
+
+        // Um ator do tamanho do maior `subject` de sessão cabe na coluna (ADR 0352).
+        let widest = "u".repeat(audit::MAX_ACTOR_BYTES);
+        let fits =
+            audit::with_actor(widest.clone(), Memo::create(NewMemo { title: "Largo".into(), body: "x".into() }, &db))
+                .await
+                .unwrap();
+        let fits_trail = audit::trail::<Memo>(fits.id, &db).await.unwrap();
+        assert_eq!(fits_trail.first().and_then(|e| e.actor.as_deref()), Some(widest.as_str()));
+        fits.hard_delete(&db).await.unwrap();
+
+        // Sem a auditoria, nada vale: o ator inválido desfaz a inclusão (no pool, a transação é
+        // aberta pela própria operação).
+        let long = "u".repeat(audit::MAX_ACTOR_BYTES + 1);
+        let err = audit::with_actor(long, Memo::create(NewMemo { title: "Longo".into(), body: "x".into() }, &db))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DbError::AuditActor { .. }), "{err}");
+        assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
+        assert_eq!(Memo::query().with_deleted().count(&db).await.unwrap(), 0, "a inclusão foi desfeita");
+
+        // Um Record sem `audited` não grava nada.
+        let shelf = Shelf::create(NewShelf { name: "Sem trilha".into() }, &db).await.unwrap();
+        let shelf_id = shelf.id;
+        shelf.delete(&db).await.unwrap();
+        assert!(audit::trail::<Shelf>(shelf_id, &db).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bulk_writes_on_an_audited_record_leave_one_trail_line_per_row() {
+    use rors::record::audit::{self, AuditAction};
+    both("audited_bulk", |db| async move {
+        let created = audit::with_actor(
+            "import:1",
+            Memo::insert_all((0..3).map(|i| NewMemo { title: format!("Memo {i}"), body: "x".into() }), &db),
+        )
+        .await
+        .unwrap();
+        let ids: Vec<MemoId> = created.iter().map(|m| m.id).collect();
+        let first = ids[0];
+        let (renamed, gone, rest) = (ids[1], ids[2], &ids[..2]);
+
+        let changed = Memo::query()
+            .filter(memos::id.ne(first))
+            .update_all([memos::title.set("Revisado"), memos::body.set("y")], &db)
+            .await
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert_eq!(Memo::query().filter(memos::id.eq(gone)).delete_all(&db).await.unwrap(), 1);
+        assert_eq!(Memo::query().only_deleted().filter(memos::id.eq(gone)).hard_delete_all(&db).await.unwrap(), 1);
+
+        let actions = |trail: Vec<audit::AuditEntry>| -> Vec<(AuditAction, Vec<String>, Option<String>)> {
+            trail.into_iter().map(|e| (e.action, e.columns, e.actor)).collect()
+        };
+        let created_line =
+            (AuditAction::Create, vec!["title".to_owned(), "body".to_owned()], Some("import:1".to_owned()));
+        let updated_line = (AuditAction::Update, vec!["title".to_owned(), "body".to_owned()], None);
+        assert_eq!(actions(audit::trail::<Memo>(first, &db).await.unwrap()), std::slice::from_ref(&created_line));
+        assert_eq!(
+            actions(audit::trail::<Memo>(renamed, &db).await.unwrap()),
+            [created_line.clone(), updated_line.clone()]
+        );
+        assert_eq!(
+            actions(audit::trail::<Memo>(gone, &db).await.unwrap()),
+            [created_line, updated_line, (AuditAction::Delete, vec![], None), (AuditAction::HardDelete, vec![], None),]
+        );
+        assert_eq!(Memo::count(&db).await.unwrap(), rest.len() as i64);
+
+        // Mais linhas que um comando da trilha comporta (100): todas ficam registradas.
+        let many = Memo::insert_all((0..150).map(|i| NewMemo { title: format!("M{i}"), body: "z".into() }), &db)
+            .await
+            .unwrap();
+        let wiped = Memo::query().filter(memos::body.eq("z")).delete_all(&db).await.unwrap();
+        assert_eq!(wiped, 150);
+        for memo in [&many[0], &many[99], &many[100], &many[149]] {
+            let trail = actions(audit::trail::<Memo>(memo.id, &db).await.unwrap());
+            assert_eq!(trail.iter().map(|t| t.0).collect::<Vec<_>>(), [AuditAction::Create, AuditAction::Delete]);
+        }
+
+        // Escrita aninhada: o de fora e cada item de dentro deixam a sua linha.
+        let item = |text: &str| NewMemoItem { memo_id: MemoId::new(0), text: text.into() };
+        let form = |items| MemoWithItems { title: "Com itens".into(), body: "b".into(), items };
+        let mut nested = Memo::create_nested(form(vec![item("a"), item("b")]), &db).await.unwrap();
+        let items = MemoItem::query().filter(memo_items::memo_id.eq(nested.id)).all(&db).await.unwrap();
+        assert_eq!(items.len(), 2);
+        let create = |columns: &[&str]| (AuditAction::Create, columns.iter().map(|c| (*c).to_owned()).collect(), None);
+        assert_eq!(actions(audit::trail::<Memo>(nested.id, &db).await.unwrap()), [create(&["title", "body"])]);
+        for item in &items {
+            assert_eq!(actions(audit::trail::<MemoItem>(item.id, &db).await.unwrap()), [create(&["memo_id", "text"])]);
+        }
+        nested.update_nested(form(vec![item("c")]), &db).await.unwrap();
+        let updated = (AuditAction::Update, vec!["title".to_owned(), "body".to_owned()], None);
+        assert_eq!(actions(audit::trail::<Memo>(nested.id, &db).await.unwrap()), [create(&["title", "body"]), updated]);
+        for item in &items {
+            let trail = actions(audit::trail::<MemoItem>(item.id, &db).await.unwrap());
+            assert_eq!(
+                trail.last().map(|t| t.0),
+                Some(AuditAction::Delete),
+                "o item trocado sai da trilha como apagado"
+            );
+        }
+
+        // Sem a trilha, nada vale: o ator inválido desfaz a alteração em massa.
+        let long = "u".repeat(audit::MAX_ACTOR_BYTES + 1);
+        let err = audit::with_actor(
+            long,
+            Memo::query().filter(memos::id.eq(first)).update_all([memos::title.set("Nunca")], &db),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
+        assert_eq!(Memo::find(first, &db).await.unwrap().title, "Memo 0");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dual_write_keeps_the_new_column_equal_to_the_field_on_every_write() {
+    both("dual_write", |db| async move {
+        let quantity = |id: BinId| {
+            let db = db.clone();
+            async move { BinNext::find(Id::new(id.get()), &db).await.unwrap().quantity }
+        };
+        let mut a = Bin::create(NewBin { label: "a".into(), stock: 5 }, &db).await.unwrap();
+        assert_eq!(quantity(a.id).await, Some(5), "create");
+        a.update(Restock { stock: 7 }, &db).await.unwrap();
+        assert_eq!(quantity(a.id).await, Some(7), "update");
+
+        let many =
+            Bin::insert_all([NewBin { label: "b".into(), stock: 1 }, NewBin { label: "c".into(), stock: 2 }], &db)
+                .await
+                .unwrap();
+        assert_eq!((quantity(many[0].id).await, quantity(many[1].id).await), (Some(1), Some(2)), "insert_all");
+
+        Bin::query().filter(bins::label.eq("b")).update_all([bins::stock.set(10)], &db).await.unwrap();
+        assert_eq!(quantity(many[0].id).await, Some(10), "update_all com set");
+        let old = BinNext::create(OldBin { label: "antiga".into(), stock: 20 }, &db).await.unwrap();
+        assert_eq!(old.quantity, None, "linha de antes do expand");
+        Bin::query().filter(bins::label.ne("b")).update_all([bins::stock.increment(3)], &db).await.unwrap();
+        assert_eq!((quantity(a.id).await, quantity(many[1].id).await), (Some(10), Some(5)), "update_all com increment");
+        let old = BinNext::find(old.id, &db).await.unwrap();
+        assert_eq!((old.stock, old.quantity), (23, Some(23)), "o incremento parte do campo, não da coluna nova nula");
+
+        let up = Bin::upsert(NewBin { label: "c".into(), stock: 40 }).on_conflict(bins::label).save(&db).await.unwrap();
+        assert_eq!(quantity(up.id).await, Some(40), "upsert que altera");
+        let up = Bin::upsert(NewBin { label: "c".into(), stock: 41 })
+            .on_conflict(bins::label)
+            .update(bins::stock)
+            .save(&db)
+            .await
+            .unwrap();
+        assert_eq!(quantity(up.id).await, Some(41), "upsert com `update(stock)`");
+        let new = Bin::upsert(NewBin { label: "d".into(), stock: 9 }).on_conflict(bins::label).save(&db).await.unwrap();
+        assert_eq!(quantity(new.id).await, Some(9), "upsert que inclui");
+
+        // A trilha lista os campos do Record, não a coluna nova.
+        let trail = rors::record::audit::trail::<Bin>(many[0].id, &db).await.unwrap();
+        assert_eq!(
+            trail.iter().map(|e| e.columns.clone()).collect::<Vec<_>>(),
+            [vec!["label", "stock"], vec!["stock"]]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_audited_upsert_leaves_a_create_or_an_update_line_depending_on_what_it_did() {
+    both("upsert_audit", |db| async move {
+        use rors::record::audit::{self, AuditAction};
+        let lines = |id: BinId| {
+            let db = db.clone();
+            async move {
+                audit::trail::<Bin>(id, &db)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|e| (e.action, e.columns, e.actor))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let upsert = |stock: i32| Bin::upsert(NewBin { label: "u".into(), stock }).on_conflict(bins::label);
+
+        let created = audit::with_actor("ana", upsert(1).save(&db)).await.unwrap();
+        let updated = audit::with_actor("bia", upsert(2).save(&db)).await.unwrap();
+        assert_eq!(updated.id, created.id, "a mesma linha");
+        assert_eq!(
+            lines(created.id).await,
+            [
+                (AuditAction::Create, vec!["label".to_owned(), "stock".to_owned()], Some("ana".to_owned())),
+                (AuditAction::Update, vec!["stock".to_owned()], Some("bia".to_owned())),
+            ],
+            "a inclusão lista os campos do changeset; a alteração, só os do `SET` (sem a chave e sem `quantity`)"
+        );
+
+        // Na transação do chamador, o rollback leva o upsert e a trilha juntos.
+        let mut tx = db.begin().await.unwrap();
+        let undone =
+            Bin::upsert(NewBin { label: "v".into(), stock: 3 }).on_conflict(bins::label).save(&mut tx).await.unwrap();
+        Bin::upsert(NewBin { label: "v".into(), stock: 6 }).on_conflict(bins::label).save(&mut tx).await.unwrap();
+        let inside: Vec<AuditAction> =
+            audit::trail::<Bin>(undone.id, &mut tx).await.unwrap().into_iter().map(|e| e.action).collect();
+        assert_eq!(inside, [AuditAction::Create, AuditAction::Update], "incluída e alterada na mesma transação");
+        upsert(4).save(&mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        assert!(lines(undone.id).await.is_empty());
+        assert_eq!(lines(created.id).await.len(), 2, "a alteração desfeita não deixa linha");
+
+        // Sem a auditoria, nada vale: o ator inválido desfaz a inclusão do upsert.
+        let long = "u".repeat(audit::MAX_ACTOR_BYTES + 1);
+        let err = audit::with_actor(
+            long,
+            Bin::upsert(NewBin { label: "w".into(), stock: 5 }).on_conflict(bins::label).save(&db),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().starts_with("[RORS-DB-042]"), "{err}");
+        assert_eq!(Bin::query().filter(bins::label.eq("w")).count(&db).await.unwrap(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    let rules = |migrator: Migrator| -> Vec<(String, String)> {
+        migrator
+            .lint()
+            .into_iter()
+            .filter(|f| f.rule == "dual_write_column_missing")
+            .map(|f| (f.migration, f.message))
+            .collect()
+    };
+    assert!(rules(Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap()).is_empty(), "o schema cria `quantity`");
+    fn without_quantity(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("stock");
+        });
+    }
+    let def = MigrationDef { version: 20261205100000, name: "bins", file: file!(), define: without_quantity };
+    let found = rules(Migrator::with_migrations(db.clone(), [def]).unwrap());
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (migration, message) = &found[0];
+    assert_eq!(migration, "20261205100000_bins");
+    assert!(message.contains("`Bin`") && message.contains("`bins.quantity`"), "{message}");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn a_missing_audits_table_fails_the_change_instead_of_skipping_the_trail() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    fn only_memos(m: &mut Migration) {
+        m.create_table("memos", |t| {
+            t.string("title");
+            t.text("body");
+            t.timestamp("deleted_at").nullable();
+        });
+    }
+    let def = MigrationDef { version: 20261205100000, name: "only_memos", file: file!(), define: only_memos };
+    Migrator::with_migrations(db.clone(), [def]).unwrap().migrate().await.unwrap();
+    let err = Memo::create(NewMemo { title: "Ata".into(), body: "x".into() }, &db).await.unwrap_err();
+    assert!(err.to_string().starts_with("[RORS-DB-043] a auditoria de `memos` não foi gravada"), "{err}");
+    assert!(err.to_string().contains("rors::record::create_audits_table(m)"), "{err}");
+    assert_eq!(Memo::count(&db).await.unwrap(), 0, "sem a trilha, a inclusão foi desfeita");
+    db.close().await;
 }
 
 #[tokio::test]

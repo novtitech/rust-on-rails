@@ -19,6 +19,7 @@
 //! SendWelcome { user_id: 1 }.enqueue(&ctx.db()).await?;
 //! ```
 
+mod events;
 mod scheduler;
 mod store;
 mod worker;
@@ -36,6 +37,7 @@ use rors_record::{Db, DbError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use events::{__DELIVER_EVENT, __deliver, DeliverEvent, DeliverFuture, Event, SUBSCRIBERS, SubscriberDef, emit};
 pub use store::{
     JOBS_TABLE, SCHEDULES_TABLE, add_job_priority, add_job_uniqueness, create_job_schedules_table, create_jobs_table,
 };
@@ -265,6 +267,9 @@ pub enum JobsConfigError {
     /// `.jobs()` sem `.database()` (`RORS-JOB-003`).
     #[error("[RORS-JOB-003] {0}")]
     MissingDatabase(String),
+    /// Dois assinantes de eventos com o mesmo nome (`RORS-JOB-009`, ADR 0346).
+    #[error("[RORS-JOB-009] {0}")]
+    DuplicateSubscriber(String),
 }
 
 fn validate(section: &JobsSection) -> Result<(), JobsConfigError> {
@@ -321,11 +326,12 @@ fn check_names(defs: &[JobDef]) -> Result<(), JobsConfigError> {
 ///
 /// # Errors
 ///
-/// `RORS-JOB-001` a `RORS-JOB-003`; o boot falha.
+/// `RORS-JOB-001` a `RORS-JOB-003` e `RORS-JOB-009`; o boot falha.
 pub fn install(config: &Config, services: &mut Services) -> Result<(), JobsConfigError> {
     let section = config.framework().jobs.clone();
     validate(&section)?;
     check_names(&JOBS)?;
+    events::check_subscribers(&SUBSCRIBERS)?;
     let Some(db) = services.get::<Db>() else {
         return Err(JobsConfigError::MissingDatabase(
             "`.jobs()` precisa do banco: chame `.database()` antes, em `App::builder()`".into(),
