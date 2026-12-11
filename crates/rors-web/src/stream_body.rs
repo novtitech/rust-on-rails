@@ -65,12 +65,13 @@ impl std::error::Error for StreamAborted {}
 pub struct StreamBody<S> {
     stream: S,
     content_type: String,
+    filename: Option<String>,
 }
 
 impl<S> StreamBody<S> {
     /// O corpo com os pedaços de `stream`.
     pub fn new(stream: S) -> Self {
-        Self { stream, content_type: "application/octet-stream".into() }
+        Self { stream, content_type: "application/octet-stream".into(), filename: None }
     }
 
     /// Troca o `Content-Type` (um valor que não cabe no cabeçalho vira `500`).
@@ -78,6 +79,21 @@ impl<S> StreamBody<S> {
     pub fn content_type(mut self, value: impl Into<String>) -> Self {
         self.content_type = value.into();
         self
+    }
+
+    /// Baixa o corpo como o arquivo `filename`, com `Content-Disposition: attachment`.
+    ///
+    /// O nome é limpo como no [`Download`](crate::Download): sem diretórios nem controles, com
+    /// até 255 caracteres, em ASCII no `filename` e, com acentos, também no `filename*`.
+    #[must_use]
+    pub fn attachment(mut self, filename: &str) -> Self {
+        self.filename = Some(crate::download::clean(filename));
+        self
+    }
+
+    /// O nome do arquivo, já limpo, se a resposta for um anexo.
+    pub fn filename(&self) -> Option<&str> {
+        self.filename.as_deref()
     }
 }
 
@@ -108,7 +124,7 @@ impl<S> StreamBody<Ndjson<S>> {
     /// Um corpo NDJSON: cada valor de `stream` em JSON, seguido de `\n`. Um valor que não
     /// serializa corta a resposta ali.
     pub fn ndjson(stream: S) -> Self {
-        Self { stream: Ndjson(Box::pin(stream)), content_type: "application/x-ndjson".into() }
+        Self { stream: Ndjson(Box::pin(stream)), content_type: "application/x-ndjson".into(), filename: None }
     }
 }
 
@@ -215,10 +231,21 @@ where
             return AppError::internal("`StreamBody::content_type` recebeu um valor que não cabe no cabeçalho")
                 .into_response();
         };
+        // Só ASCII visível, espaço e `%XX`: sempre um cabeçalho válido.
+        let disposition = match self.filename.as_deref().map(crate::download::attachment_disposition) {
+            None => None,
+            Some(value) => match HeaderValue::try_from(value) {
+                Ok(value) => Some(value),
+                Err(_) => return AppError::internal("`Content-Disposition` inválido").into_response(),
+            },
+        };
         let logged = Logged { inner: Box::pin(self.stream) };
         let mut response = Response::new(Body::from_stream(logged));
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, content_type);
+        if let Some(disposition) = disposition {
+            headers.insert(header::CONTENT_DISPOSITION, disposition);
+        }
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         response
     }
@@ -279,7 +306,28 @@ mod tests {
         assert_eq!(response.headers().get(header::CONTENT_TYPE).unwrap(), "text/csv");
         assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
         assert!(response.headers().get(header::CONTENT_LENGTH).is_none());
+        assert!(response.headers().get(header::CONTENT_DISPOSITION).is_none(), "sem anexo, o navegador mostra");
         assert_eq!(frames(response).await, [Ok("a,b\n".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn an_attachment_carries_the_cleaned_filename_like_a_download() {
+        let (sender, body) = StreamBody::channel(1);
+        sender.finish();
+        let body = body.attachment("../../relatório de vendas.csv").content_type("text/csv");
+        assert_eq!(body.filename(), Some("relatório de vendas.csv"));
+        let response = body.into_response();
+        assert_eq!(
+            response.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "attachment; filename=\"relat_rio de vendas.csv\"; filename*=UTF-8''relat%C3%B3rio%20de%20vendas.csv"
+        );
+        assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+        let (_sender, body) = StreamBody::channel(1);
+        let hostile = body.attachment("x\";\r\nSet-Cookie: a=b.csv").into_response();
+        let value = hostile.headers().get(header::CONTENT_DISPOSITION).unwrap().to_str().unwrap();
+        assert!(value.starts_with("attachment; filename=\"x_;Set-Cookie: a=b.csv\""), "{value}");
+        assert!(hostile.headers().get(header::SET_COOKIE).is_none());
     }
 
     #[tokio::test]
