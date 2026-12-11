@@ -249,9 +249,10 @@ O SSE é preferível a WebSocket quando o fluxo é **só do servidor para o clie
 
 > **Estado ([ADR 0293](decisoes/0293-last-event-id-e-sse-sem-buffer.md)):** o fluxo é o `Sse` do axum, em `rors::axum::response::sse`, que pede uma crate de `Stream` no app. O framework traz:
 > - o extrator `rors::LastEventId`, com o `Last-Event-ID` da reconexão em `as_str()` (`None` sem ele ou vazio); um valor com mais de 256 bytes ou fora do ASCII visível é `400` (`RORS-WEB-400`);
-> - o `X-Accel-Buffering: no` em toda resposta `text/event-stream`, sem trocar o valor que a action puser.
+> - o `X-Accel-Buffering: no` em toda resposta `text/event-stream`, sem trocar o valor que a action puser;
+> - os eventos tipados ([ADR 0360](decisoes/0360-eventos-sse-tipados.md)): `SseEvent::new(valor)` leva o `data` em JSON, com `with_id`, `with_event` e `with_retry`; `EventStream::new(stream)` é a resposta, para qualquer `rors::sse::Stream`, com keep-alive a cada 15 s (`with_keep_alive(..)`, `without_keep_alive()`); `EventStream::channel(capacidade)` devolve um `EventSender` e a resposta, sem crate de stream no app, e o `send` devolve `Err(Disconnected)` quando o cliente foi embora. Um `id` ou nome com quebra de linha, ou um valor que não serializa, encerra o fluxo ali, sem pânico. O `web.timeout` vale até a resposta começar, não para o fluxo.
 >
-> O `SseEvent<T>` tipado, o `useEventSource`, o `ctx.events()` com retomada durável e o `#[bridge(live)]` do exemplo abaixo são planejados.
+> O `useEventSource`, o `ctx.events()` com retomada durável e o `#[bridge(live)]` do exemplo abaixo são planejados. Hoje, a action do exemplo usa `EventStream::channel` e lê o `LastEventId`.
 
 ```rust
 #[action(GET "/imports/{id}/progress")]

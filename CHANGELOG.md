@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- SSE tipado: `SseEvent<T>` (o `data` em JSON, com `id`, nome e `retry`) e a resposta `EventStream`, com keep-alive de 15 s e `EventStream::channel` para enviar de outra tarefa sem crate de stream no app; um evento que o protocolo não carrega encerra o fluxo sem pânico. Dependência `futures-core`, que já vinha pelo axum ([ADR 0360](docs/decisoes/0360-eventos-sse-tipados.md)).
 - `rors::record::Json<T>`: campo de Record para colunas `json` (`JSONB` no PostgreSQL, `TEXT` no SQLite), convertido com `serde`; um valor que o JSON não representa recusa a consulta antes do banco. Ativa a feature `json` do `sqlx` no `rors-record`, sem crate nova ([ADR 0359](docs/decisoes/0359-coluna-json-no-record.md)).
 - `[frontend.budget] measure = "gzip"`: os orçamentos por página medem o tamanho em gzip, perto do que a rede transfere; o padrão continua `raw`. Dependência nova `flate2` (backend em Rust puro), só no binário `rors` ([ADR 0358](docs/decisoes/0358-orcamento-medido-em-gzip.md)).
 - O `jobs.json` do `rors g monitoring --grafana` mostra os eventos publicados por segundo e as entregas e falhas por assinante ([ADR 0357](docs/decisoes/0357-eventos-no-dashboard-de-jobs.md)).

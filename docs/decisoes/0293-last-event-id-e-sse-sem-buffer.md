@@ -24,7 +24,7 @@ O resto do §8.8 (o tipo do fluxo, a fonte durável, o `useEventSource` no TypeS
 3. **Sem chave de configuração.** O cabeçalho só aparece no SSE e não muda nada para quem não tem proxy; a action desliga pondo o próprio valor.
 4. **A documentação do extrator lembra que o valor vem do cliente:** a action confere que o evento pertence a quem pede antes de usá-lo.
 5. **Fora deste incremento** (dependem de um tipo `Stream` na API, decisão humana):
-   - `SseEvent<T>` tipado e o `useEventSource` gerado;
+   - `SseEvent<T>` tipado (chegou no [ADR 0360](0360-eventos-sse-tipados.md)) e o `useEventSource` gerado;
    - a fonte de eventos `ctx.events()` com retomada durável;
    - o `#[bridge(live)]`.
 
