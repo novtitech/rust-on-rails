@@ -74,7 +74,7 @@ Onde aparece "emulado", o RoRs implementa o recurso no cliente (ex.: atraso via 
 
 ### Eventos de domínio (existe, ADR 0346)
 
-Um evento é um tipo com `impl rors::jobs::Event`; cada assinante é uma função com `#[subscriber]`. O `emit` grava uma entrega `rors.DeliverEvent` por assinante, na fila `default`, na mesma transação da mudança: com rollback, ninguém recebe o evento. A falha de um assinante repete só a entrega dele. Copiado de `examples/hello/src/features/audit.rs`:
+Um evento é um tipo com `impl rors::jobs::Event`; cada assinante é uma função com `#[subscriber]`. O `emit` grava uma entrega `rors.DeliverEvent` por assinante, na fila dele (padrão `default`), na mesma transação da mudança: com rollback, ninguém recebe o evento. A falha de um assinante repete só a entrega dele. Copiado de `examples/hello/src/features/audit.rs`:
 
 ```rust
 #[derive(Debug, Serialize, Deserialize)]
@@ -87,7 +87,7 @@ impl rors::jobs::Event for AuditRequested {
     const NAME: &'static str = "audit.Requested";
 }
 
-#[subscriber(name = "audit.notify_requested")]
+#[subscriber(name = "audit.notify_requested", queue = "audit")]
 async fn notify_requested(ctx: Ctx, event: AuditRequested) -> Result<(), JobError> {
     RecordAudit { message: format!("avisado: {}", event.message) }.perform(ctx).await
 }
@@ -98,7 +98,7 @@ rors::jobs::emit(&AuditRequested { message: "pago".into() }, &mut tx).await?;
 tx.commit().await?;
 ```
 
-O nome do assinante fica gravado em cada entrega: sem `name = "…"`, é o caminho da função. Dois assinantes com o mesmo nome impedem o boot (`RORS-JOB-009`).
+O nome do assinante fica gravado em cada entrega: sem `name = "…"`, é o caminho da função. Dois assinantes com o mesmo nome impedem o boot (`RORS-JOB-009`). `queue = "…"` põe as entregas do assinante noutra fila ([ADR 0347](decisoes/0347-fila-por-assinante.md)), para que um assinante lento não atrase os outros; o worker avisa quando a fila de um assinante não está em `jobs.queues`.
 
 ### Mensagens tipadas com envelope padrão
 

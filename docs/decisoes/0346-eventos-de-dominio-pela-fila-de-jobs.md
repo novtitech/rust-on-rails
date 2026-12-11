@@ -50,7 +50,7 @@ O `deliver_later` do mailer ([ADR 0023](0023-mailer.md)) já usa a fila desse je
 - **Migração e compatibilidade:**
   - aditiva: o código novo `RORS-JOB-009` só aparece com dois assinantes de mesmo nome.
 - **Fora deste incremento:**
-  - a fila e as tentativas escolhidas por assinante (`#[subscriber(queue = "…")]`);
+  - a fila e as tentativas escolhidas por assinante (`#[subscriber(queue = "…")]`; a fila chegou no ADR 0347);
   - a publicação em brokers externos e o inbox de deduplicação ([docs/16](../16-mensageria.md));
   - assinantes chamados na mesma transação, antes do commit.
 

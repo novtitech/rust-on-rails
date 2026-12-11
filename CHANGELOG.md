@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `#[subscriber(queue = "…")]` escolhe a fila das entregas de um assinante de eventos (padrão `default`), e o aviso do worker sobre filas fora de `jobs.queues` lista os assinantes ([ADR 0347](docs/decisoes/0347-fila-por-assinante.md)).
 - Eventos de domínio com outbox: um tipo com `impl rors::jobs::Event`, assinantes com `#[subscriber]` e `rors::jobs::emit(&evento, &mut tx)`, que grava uma entrega `rors.DeliverEvent` por assinante na mesma transação; o boot recusa dois assinantes com o mesmo nome (`RORS-JOB-009`) ([ADR 0346](docs/decisoes/0346-eventos-de-dominio-pela-fila-de-jobs.md)).
 - `select` no segundo join: `Post::query().join(posts::author).join(posts::tags).select((posts::title, authors::name, tags::name))` lê só as colunas pedidas das três tabelas, com `all`, `first` e `paginate` ([ADR 0345](docs/decisoes/0345-select-no-segundo-join.md)).
 - `paginate` no segundo join: `Post::query().join(posts::author).join(posts::tags).paginate(page, per_page, &db)` devolve os trios da página e o total, com as regras do `paginate` do join simples ([ADR 0344](docs/decisoes/0344-paginate-no-segundo-join.md)).
