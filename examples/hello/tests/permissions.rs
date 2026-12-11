@@ -93,7 +93,8 @@ async fn a_sensitive_action_audits_the_allow_and_a_plain_one_only_the_deny() {
 
     app.request(post_to("/permissions/audited_refund", "orders.refund")).await.assert_status(StatusCode::NO_CONTENT);
     app.request(post_to("/permissions/audited_refund", "products.create")).await.assert_status(StatusCode::FORBIDDEN);
-    let policy = "policy=staff.perms.require(Perm::OrdersRefund) action=permissions.audited_refund";
+    // o `Staff` vem de um cabeçalho, sem sessão: o ator fica vazio (ADR 0385)
+    let policy = "policy=staff.perms.require(Perm::OrdersRefund) action=permissions.audited_refund actor=";
     assert_eq!(
         *events.0.lock().expect("eventos"),
         [
