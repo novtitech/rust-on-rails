@@ -154,7 +154,13 @@ pub mod policy {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_record::policy::Policy;
     pub use rors_web::policy::{Authz, Decision};
+
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use crate::load::Load;
 }
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+mod load;
 
 /// Aplica a decisão de uma policy: `authorize!(policy::update(&user, &post))?;`.
 ///
@@ -490,7 +496,7 @@ pub mod prelude {
     pub use crate::mailer::{CtxMailerExt as _, Mail, MailTemplate, MailerExt as _};
     pub use crate::policy::Decision;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub use crate::policy::Policy;
+    pub use crate::policy::{Load, Policy};
     pub use crate::t;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::webhook::WebhookTxExt as _;
