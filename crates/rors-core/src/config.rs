@@ -23,7 +23,8 @@ use toml::{Table, Value};
 use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
-pub const FRAMEWORK_SECTIONS: &[&str] = &["app", "server", "web", "log", "database"];
+pub const FRAMEWORK_SECTIONS: &[&str] =
+    &["app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics", "panel"];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
 pub const SETTINGS_SECTION: &str = "settings";
@@ -31,18 +32,8 @@ pub const SETTINGS_SECTION: &str = "settings";
 /// Seções previstas na arquitetura e aceitas em `rors.toml`, mas ainda não interpretadas
 /// por esta versão do framework. São aceitas para que projetos possam declará-las já,
 /// e [`Config::reserved_sections`] permite avisar o usuário.
-pub const RESERVED_SECTIONS: &[&str] = &[
-    "features",
-    "conventions",
-    "frontend",
-    "architecture",
-    "security",
-    "ai",
-    "jobs",
-    "messaging",
-    "telemetry",
-    "verify",
-];
+pub const RESERVED_SECTIONS: &[&str] =
+    &["features", "conventions", "architecture", "ai", "messaging", "telemetry", "verify"];
 
 /// Variável de ambiente que escolhe o ambiente (`development`, `test`, `production`…).
 pub const ENV_VAR: &str = "RORS_ENV";
@@ -64,6 +55,641 @@ pub struct FrameworkConfig {
     pub web: WebSection,
     pub log: LogSection,
     pub database: DatabaseSection,
+    pub security: SecuritySection,
+    pub frontend: FrontendSection,
+    pub jobs: JobsSection,
+    pub mailer: MailerSection,
+    pub i18n: I18nSection,
+    pub metrics: MetricsSection,
+    pub panel: PanelSection,
+}
+
+/// Painel de desenvolvimento em `/_rors` (ADR 0035).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PanelSection {
+    /// Liga o painel; mesmo ligado, ele só existe em `development` e `test`.
+    pub enabled: bool,
+    pub path: String,
+    /// Requisições recentes guardadas em memória.
+    pub max_requests: usize,
+}
+
+impl Default for PanelSection {
+    fn default() -> Self {
+        Self { enabled: true, path: "/_rors".into(), max_requests: 200 }
+    }
+}
+
+impl PanelSection {
+    /// Ambientes em que o painel pode existir.
+    pub const ENVS: [&'static str; 2] = ["development", "test"];
+
+    /// Se o painel fica ativo em `env`: ligado e num ambiente local.
+    #[must_use]
+    pub fn active_in(&self, env: &str) -> bool {
+        self.enabled && Self::ENVS.contains(&env)
+    }
+}
+
+/// Endpoint de métricas Prometheus (ADR 0028).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MetricsSection {
+    pub enabled: bool,
+    pub path: String,
+    /// Token exigido em `Authorization: Bearer`; sensível, defina por `RORS__METRICS__TOKEN`.
+    pub token: String,
+    /// Redes que leem sem token, em conexões diretas (sem cabeçalho de proxy).
+    pub allow_networks: Vec<String>,
+}
+
+impl Default for MetricsSection {
+    fn default() -> Self {
+        Self { enabled: true, path: "/metrics".into(), token: String::new(), allow_networks: Vec::new() }
+    }
+}
+
+impl fmt::Debug for MetricsSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MetricsSection")
+            .field("enabled", &self.enabled)
+            .field("path", &self.path)
+            .field("token", &if self.token.is_empty() { "" } else { "****" })
+            .field("allow_networks", &self.allow_networks)
+            .finish()
+    }
+}
+
+/// Idiomas das mensagens (ADR 0026).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct I18nSection {
+    /// Idioma usado quando a requisição não pede nenhum disponível; precisa existir em
+    /// `config/locales/`.
+    pub default_locale: String,
+    /// Parâmetro de query que escolhe o idioma da requisição (`?locale=en`); vazio desliga.
+    pub query_param: String,
+    /// Chave da sessão com o idioma preferido do usuário (gravado por `Locale::remember`);
+    /// vazio desliga.
+    pub session_key: String,
+}
+
+impl Default for I18nSection {
+    fn default() -> Self {
+        Self { default_locale: "pt-BR".into(), query_param: "locale".into(), session_key: "locale".into() }
+    }
+}
+
+/// Envio de e-mail (ADR 0023).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MailerSection {
+    /// `auto` (arquivo em `development`, memória em `test`, recusado nos demais), `file`,
+    /// `memory` ou `smtp`.
+    pub delivery: String,
+    /// Remetente padrão (`"Loja <nao-responda@loja.com>"`).
+    pub from: String,
+    /// Pasta dos `.eml` gravados com `delivery = "file"`, relativa à raiz do projeto.
+    pub file_dir: String,
+    pub smtp: SmtpSection,
+}
+
+impl Default for MailerSection {
+    fn default() -> Self {
+        Self {
+            delivery: "auto".into(),
+            from: String::new(),
+            file_dir: "tmp/mails".into(),
+            smtp: SmtpSection::default(),
+        }
+    }
+}
+
+/// Servidor SMTP de `[mailer.smtp]`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SmtpSection {
+    pub host: String,
+    pub port: u16,
+    /// `starttls` (padrão), `tls` (TLS desde a conexão, porta 465) ou `none` (só em
+    /// `development` e `test`).
+    pub tls: String,
+    pub username: String,
+    /// Senha do SMTP; sensível, defina por `RORS__MAILER__SMTP__PASSWORD`.
+    pub password: String,
+    /// Prazo de conexão e de cada comando.
+    pub timeout: HumanDuration,
+}
+
+impl Default for SmtpSection {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 587,
+            tls: "starttls".into(),
+            username: String::new(),
+            password: String::new(),
+            timeout: HumanDuration::from_secs(10),
+        }
+    }
+}
+
+impl fmt::Debug for SmtpSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmtpSection")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .field("username", &self.username)
+            .field("password", &if self.password.is_empty() { "" } else { "****" })
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+/// Jobs em segundo plano na tabela `rors_jobs` (ADR 0022).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct JobsSection {
+    /// Filas que o worker processa, em ordem de prioridade.
+    pub queues: Vec<String>,
+    /// Jobs executados ao mesmo tempo por processo.
+    pub concurrency: u32,
+    /// Intervalo entre consultas quando as filas estão vazias.
+    pub poll_interval: HumanDuration,
+    /// Prazo de uma execução; acima dele, a tentativa falha.
+    pub timeout: HumanDuration,
+    /// Depois deste tempo sem terminar, um job travado (worker que caiu) volta à fila.
+    pub lock_timeout: HumanDuration,
+    /// O `serve` também roda um worker no mesmo processo.
+    pub worker_in_server: bool,
+    /// O worker também roda o agendador dos jobs com `cron` (ADR 0046).
+    pub scheduler_in_worker: bool,
+    /// No desligamento, quanto esperar os jobs em execução antes de interrompê-los e
+    /// devolvê-los à fila.
+    pub shutdown_timeout: HumanDuration,
+}
+
+impl Default for JobsSection {
+    fn default() -> Self {
+        Self {
+            queues: vec!["default".into(), "mailers".into()],
+            concurrency: 5,
+            poll_interval: HumanDuration::from_secs(1),
+            timeout: HumanDuration::from_secs(300),
+            lock_timeout: HumanDuration::from_secs(1800),
+            worker_in_server: false,
+            scheduler_in_worker: true,
+            shutdown_timeout: HumanDuration::from_secs(20),
+        }
+    }
+}
+
+/// Frontend da aplicação (docs/05, ADR 0015): páginas `Page` com o Bridge e os assets do Vite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct FrontendSection {
+    /// `none` (sem frontend) ou `react` (Bridge + React + Vite).
+    pub kind: String,
+    /// Chave da entrada no manifest do Vite (relativa a `web/`).
+    pub entry: String,
+    /// Saída do `vite build`, relativa à raiz do projeto; `assets/` é servida em `/build/assets/`.
+    pub build_dir: String,
+    /// Servidor de desenvolvimento do Vite (`http://localhost:5173`); só em `development` e `test`.
+    pub dev_server: String,
+    /// Pasta dos tipos TypeScript gerados por `contracts` (`contracts.ts`, `routes.ts`).
+    pub generated_dir: String,
+    /// `id` do elemento onde o React monta a página.
+    pub root_id: String,
+    /// Atributo `lang` do `<html>`.
+    pub lang: String,
+}
+
+impl Default for FrontendSection {
+    fn default() -> Self {
+        Self {
+            kind: "none".into(),
+            entry: "src/main.tsx".into(),
+            build_dir: "public/build".into(),
+            dev_server: String::new(),
+            generated_dir: "web/src/generated".into(),
+            root_id: "app".into(),
+            lang: "pt-BR".into(),
+        }
+    }
+}
+
+impl FrontendSection {
+    /// O Bridge com React está ligado?
+    pub fn is_react(&self) -> bool {
+        self.kind == "react"
+    }
+}
+
+/// Proteções HTTP padrão (docs/09, ADR 0012).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SecuritySection {
+    pub csrf: CsrfSection,
+    pub headers: HeadersSection,
+    pub rate_limit: RateLimitSection,
+    pub password: PasswordSection,
+    pub session: SessionSection,
+    /// CORS (ADR 0143): outras origens que o navegador deixa ler as respostas. Sem `origins`,
+    /// nenhum cabeçalho CORS é enviado.
+    pub cors: CorsSection,
+    /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
+    pub allow_insecure: AllowInsecureSection,
+}
+
+/// Uma regra de `[security]` que o ambiente viola: o código estável e a mensagem de correção.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SecurityIssue {
+    /// `RORS-SEC-003` ou `RORS-SEC-006`.
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl SecuritySection {
+    /// A regra que vale só fora de `development` e `test` violada em `env`, se houver
+    /// (ADR 0188): uma proteção desligada sem motivo em `allow_insecure` (`RORS-SEC-003`) ou
+    /// senhas abaixo do mínimo da OWASP (`RORS-SEC-006`). O boot e o `rors check security`
+    /// conferem a mesma regra.
+    pub fn strict_issue(&self, env: &str) -> Option<SecurityIssue> {
+        if matches!(env, "development" | "test") {
+            return None;
+        }
+        let allow = &self.allow_insecure;
+        let refuse = |what: &str, key: &str| SecurityIssue {
+            code: "RORS-SEC-003",
+            message: format!(
+                "{what} está desligado no ambiente `{env}` sem motivo registrado; religue-o ou escreva o motivo em `security.allow_insecure.{key}` num arquivo de configuração versionado (decisão revisada). Só `development` e `test` dispensam o motivo"
+            ),
+        };
+        if !self.csrf.enabled && allow.csrf.trim().is_empty() {
+            return Some(refuse("`security.csrf`", "csrf"));
+        }
+        if !self.headers.enabled && allow.headers.trim().is_empty() {
+            return Some(refuse("`security.headers`", "headers"));
+        }
+        if self.headers.enabled && self.headers.csp.trim().is_empty() && allow.csp.trim().is_empty() {
+            return Some(refuse("a CSP (`security.headers.csp` vazio)", "csp"));
+        }
+        // Sem regras, o limite está ligado só no nome.
+        let rate_limit_off = !self.rate_limit.enabled || self.rate_limit.rules.is_empty();
+        if rate_limit_off && allow.rate_limit.trim().is_empty() {
+            return Some(refuse("`security.rate_limit`", "rate_limit"));
+        }
+        if self.password.check_range().is_ok() && !self.password.meets_owasp_minimum() {
+            return Some(SecurityIssue {
+                code: "RORS-SEC-006",
+                message: format!(
+                    "`[security.password]` (memory_kib = {}, iterations = {}) está abaixo do mínimo da OWASP no ambiente `{env}`; use o padrão (19456 KiB × 2) ou outra combinação recomendada. Parâmetros baixos só em `development` e `test`",
+                    self.password.memory_kib, self.password.iterations
+                ),
+            });
+        }
+        None
+    }
+}
+
+/// CORS por path (ADR 0143). Desligado enquanto `origins` estiver vazio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CorsSection {
+    /// Origens aceitas (`https://app.exemplo.com`), ou `["*"]` para qualquer uma sem credenciais.
+    pub origins: Vec<String>,
+    /// Prefixos de path cobertos, por segmento (`/api` cobre `/api/x`).
+    pub paths: Vec<String>,
+    /// Métodos que outra origem pode usar.
+    pub methods: Vec<String>,
+    /// Cabeçalhos de requisição que outra origem pode enviar.
+    pub headers: Vec<String>,
+    /// Cabeçalhos de resposta que o JavaScript da outra origem pode ler
+    /// (`Access-Control-Expose-Headers`), além dos simples (`Content-Type` e afins).
+    pub expose_headers: Vec<String>,
+    /// Envia `Access-Control-Allow-Credentials: true` (cookies de outra origem). Exige as
+    /// origens também em `security.csrf.trusted_origins` e proíbe `*`.
+    pub credentials: bool,
+    /// Quanto o navegador guarda a resposta do preflight (até 24h).
+    pub max_age: HumanDuration,
+}
+
+impl Default for CorsSection {
+    fn default() -> Self {
+        Self {
+            origins: Vec::new(),
+            paths: vec!["/".into()],
+            methods: ["GET", "POST", "PUT", "PATCH", "DELETE"].map(String::from).to_vec(),
+            headers: ["authorization", "content-type"].map(String::from).to_vec(),
+            expose_headers: Vec::new(),
+            credentials: false,
+            max_age: HumanDuration::from_secs(600),
+        }
+    }
+}
+
+/// Proteção contra CSRF por Fetch Metadata e `Origin`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CsrfSection {
+    pub enabled: bool,
+    /// Origens de outro site aceitas em requisições que mudam estado (`https://admin.exemplo.com`).
+    pub trusted_origins: Vec<String>,
+    /// Paths isentos, cada um com o motivo (ex.: webhook assinado por HMAC).
+    pub skip: Vec<CsrfSkip>,
+    /// Token sincronizado (camada 3): exigido em requisições que mudam estado e trazem os
+    /// cookies da aplicação.
+    pub token: bool,
+    /// Cookie legível pelo JavaScript com o token mascarado (o axios do Inertia o devolve em
+    /// `X-XSRF-TOKEN`).
+    pub cookie_name: String,
+    /// Cookie `HttpOnly` com o segredo do token.
+    pub secret_cookie_name: String,
+}
+
+impl Default for CsrfSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trusted_origins: Vec::new(),
+            skip: Vec::new(),
+            token: true,
+            cookie_name: "XSRF-TOKEN".into(),
+            secret_cookie_name: "__Host-rors_csrf".into(),
+        }
+    }
+}
+
+/// Path isento da proteção contra CSRF.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CsrfSkip {
+    /// Path exato ou prefixo (`/webhooks` cobre `/webhooks/stripe`).
+    pub path: String,
+    /// Por que a isenção é segura; obrigatório.
+    pub reason: String,
+}
+
+impl CsrfSkip {
+    /// Isenta `path` (e o que está abaixo dele) pelo motivo `reason`.
+    pub fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self { path: path.into(), reason: reason.into() }
+    }
+}
+
+/// Cabeçalhos de segurança aplicados a toda resposta.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct HeadersSection {
+    pub enabled: bool,
+    /// `Content-Security-Policy`; `{nonce}` vira o nonce da requisição. Vazio desliga a CSP.
+    pub csp: String,
+    /// `Strict-Transport-Security`, enviado só no ambiente `production`. Vazio desliga.
+    pub hsts: String,
+    pub referrer_policy: String,
+    /// `Permissions-Policy` (ADR 0117): os recursos do navegador que a página pode pedir.
+    /// Vazio desliga.
+    pub permissions_policy: String,
+    /// Trusted Types (ADR 0118): acrescenta `require-trusted-types-for 'script'` à CSP.
+    pub trusted_types: bool,
+    /// `Cross-Origin-Embedder-Policy` (ADR 0138): `require-corp` ou `credentialless`. Vazio
+    /// (padrão) desliga.
+    pub coep: String,
+    /// Caminho que recebe os relatórios de violação da CSP (ADR 0119), posto no `report-uri`
+    /// da política. Vazio desliga.
+    pub csp_report_path: String,
+}
+
+/// `Permissions-Policy` padrão: nega câmera, microfone, localização, sensores de movimento,
+/// pagamento e USB, que uma aplicação web comum não usa. Quem usa libera o recurso na chave.
+pub const DEFAULT_PERMISSIONS_POLICY: &str =
+    "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
+
+/// CSP estrita padrão: scripts só com nonce (`strict-dynamic`), sem `unsafe-inline`.
+pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'nonce-{nonce}' 'strict-dynamic'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
+impl Default for HeadersSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            csp: DEFAULT_CSP.into(),
+            hsts: "max-age=63072000; includeSubDomains".into(),
+            referrer_policy: "strict-origin-when-cross-origin".into(),
+            permissions_policy: DEFAULT_PERMISSIONS_POLICY.into(),
+            trusted_types: false,
+            coep: String::new(),
+            csp_report_path: "/_rors/csp-report".into(),
+        }
+    }
+}
+
+/// Limite de requisições por GCRA, em memória local (docs/09 §9.6, ADR 0013).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RateLimitSection {
+    pub enabled: bool,
+    /// Proxies (IP ou CIDR) cujo `X-Forwarded-For` é aceito para descobrir o IP do cliente.
+    pub trusted_proxies: Vec<String>,
+    /// O cabeçalho que os proxies confiáveis preenchem (ADR 0176).
+    pub forwarded_header: ForwardedHeader,
+    /// Mais chaves acompanhadas por regra (memória limitada).
+    pub max_keys: usize,
+    /// Prefixo que agrupa endereços IPv6 numa mesma chave (padrão `/64`).
+    pub ipv6_prefix: u8,
+    /// Regras; definir a lista substitui a padrão.
+    pub rules: Vec<RateLimitRule>,
+}
+
+impl Default for RateLimitSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trusted_proxies: Vec::new(),
+            forwarded_header: ForwardedHeader::XForwardedFor,
+            max_keys: 100_000,
+            ipv6_prefix: 64,
+            rules: vec![RateLimitRule::new("global", "300/min")],
+        }
+    }
+}
+
+/// O cabeçalho em que os proxies de `trusted_proxies` registram o cliente (ADR 0176).
+///
+/// Só um vale: um proxy que acrescenta a um deles repassa o outro como o cliente o escreveu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForwardedHeader {
+    /// `X-Forwarded-For: 203.0.113.7, 10.0.0.2` (padrão).
+    #[default]
+    XForwardedFor,
+    /// `Forwarded: for=203.0.113.7, for=10.0.0.2` (RFC 7239).
+    Forwarded,
+}
+
+/// Regra de limite: quais requisições (`path`, `methods`), por qual chave e com qual taxa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RateLimitRule {
+    pub name: String,
+    /// Prefixo de path, por segmento (`/api` cobre `/api/x`). `/` cobre tudo.
+    pub path: String,
+    /// Métodos cobertos; vazio = todos.
+    pub methods: Vec<String>,
+    /// Partes da chave: `ip`, `path`, `token` (o Bearer, como hash), `header:<nome>` ou
+    /// `query:<nome>` (o parâmetro da query string, decodificado e só como hash).
+    pub key: Vec<String>,
+    /// Taxa: `N/s`, `N/min`, `N/h` ou `N/d`.
+    pub limit: String,
+    /// Requisições seguidas aceitas com a cota cheia; `0` = o próprio `N` do limite.
+    pub burst: u32,
+    /// `none` (padrão) ou `exponential` (ADR 0120): quem estoura o limite fica bloqueado por
+    /// uma janela, e cada novo estouro dobra o bloqueio, até 24 h.
+    pub penalty: String,
+    /// Nome de uma action (`account.login`, ADR 0121): a regra vale só para a rota dela, no
+    /// lugar de `path` e `methods`.
+    pub action: String,
+}
+
+impl RateLimitRule {
+    /// Regra por IP para todas as requisições, com a taxa `limit` (ex.: `"300/min"`).
+    pub fn new(name: impl Into<String>, limit: impl Into<String>) -> Self {
+        Self { name: name.into(), limit: limit.into(), ..Self::default() }
+    }
+}
+
+impl Default for RateLimitRule {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            path: "/".into(),
+            methods: Vec::new(),
+            key: vec!["ip".into()],
+            limit: String::new(),
+            burst: 0,
+            penalty: "none".into(),
+            action: String::new(),
+        }
+    }
+}
+
+/// Parâmetros do Argon2id para senhas (`rors::auth::Passwords`, ADR 0014).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PasswordSection {
+    /// Memória por hash, em KiB.
+    pub memory_kib: u32,
+    pub iterations: u32,
+    pub parallelism: u32,
+    /// Hashes calculados ao mesmo tempo pelas versões `*_async`; `0` = número de CPUs.
+    pub max_concurrent: u32,
+}
+
+impl Default for PasswordSection {
+    /// Recomendação da OWASP: 19 MiB, 2 iterações, 1 via.
+    fn default() -> Self {
+        Self { memory_kib: 19_456, iterations: 2, parallelism: 1, max_concurrent: 0 }
+    }
+}
+
+impl PasswordSection {
+    /// Os parâmetros cabem no Argon2id e num servidor (memória até 4 GiB, até 64 iterações e
+    /// 16 vias)?
+    ///
+    /// # Errors
+    ///
+    /// O que está fora da faixa.
+    pub fn check_range(&self) -> Result<(), String> {
+        if !(1..=16).contains(&self.parallelism) {
+            return Err(format!("`security.password.parallelism = {}` precisa estar entre 1 e 16", self.parallelism));
+        }
+        if !(1..=64).contains(&self.iterations) {
+            return Err(format!("`security.password.iterations = {}` precisa estar entre 1 e 64", self.iterations));
+        }
+        let min_memory = 8 * self.parallelism;
+        if self.memory_kib < min_memory || self.memory_kib > 4 * 1024 * 1024 {
+            return Err(format!(
+                "`security.password.memory_kib = {}` precisa estar entre {min_memory} (8 × parallelism) e 4194304 (4 GiB)",
+                self.memory_kib
+            ));
+        }
+        if self.max_concurrent > 1024 {
+            return Err(format!(
+                "`security.password.max_concurrent = {}` precisa estar entre 0 (número de CPUs) e 1024",
+                self.max_concurrent
+            ));
+        }
+        Ok(())
+    }
+
+    /// Atende ao mínimo da OWASP (de 47 MiB × 1 a 7 MiB × 5: memória ≥ 7 MiB e memória ×
+    /// iterações ≥ 35840 KiB)?
+    pub fn meets_owasp_minimum(&self) -> bool {
+        self.memory_kib >= 7_168 && u64::from(self.memory_kib) * u64::from(self.iterations) >= 35_840
+    }
+}
+
+/// Sessões de navegador com token opaco (`rors::Session`, ADR 0018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SessionSection {
+    /// Onde as sessões ficam: `memory` ou `database` (tabela `rors_sessions`, com `.database()`).
+    pub store: String,
+    /// Nome do cookie da sessão; o prefixo `__Host-` impede que um subdomínio o defina.
+    pub cookie_name: String,
+    /// Cookies com `Secure`; `false` só em `development` e `test`.
+    pub secure: bool,
+    /// `lax` ou `strict`.
+    pub same_site: String,
+    /// Sessão sem uso por mais que isto expira.
+    pub idle_timeout: HumanDuration,
+    /// Duração máxima de uma sessão, desde o login ou a criação.
+    pub max_age: HumanDuration,
+    /// Sessões guardadas pelo armazenamento em memória (o padrão sem outro registrado).
+    pub max_memory_sessions: u32,
+}
+
+impl Default for SessionSection {
+    fn default() -> Self {
+        Self {
+            store: "memory".into(),
+            cookie_name: "__Host-rors_session".into(),
+            secure: true,
+            same_site: "lax".into(),
+            idle_timeout: HumanDuration::from_secs(12 * 3600),
+            max_age: HumanDuration::from_secs(7 * 86_400),
+            max_memory_sessions: 50_000,
+        }
+    }
+}
+
+/// Motivos para desligar proteções em produção. Vazio = a proteção não pode ser desligada lá.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct AllowInsecureSection {
+    pub csrf: String,
+    pub headers: String,
+    pub csp: String,
+    pub rate_limit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +703,31 @@ pub struct AppSection {
     pub defaults_version: String,
     /// Preset usado na criação do projeto.
     pub preset: String,
+    /// Endereço público da aplicação (`https://loja.com`), base dos links enviados por e-mail.
+    /// Vazio por padrão: quem monta links pede o valor com [`AppSection::public_url`].
+    pub url: String,
+}
+
+impl AppSection {
+    /// `app.url` sem a barra final, pronto para montar links (`{url}/password/reset`).
+    ///
+    /// Links enviados por e-mail nunca saem do cabeçalho `Host` da requisição, que o cliente
+    /// controla; por isso o endereço vem da configuração.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-CFG-002` quando `app.url` está vazia.
+    pub fn public_url(&self) -> Result<&str, ConfigError> {
+        let url = self.url.trim_end_matches('/');
+        if url.is_empty() {
+            return Err(ConfigError::Invalid(
+                "`app.url` está vazia, e os links enviados por e-mail precisam dela; \
+                 defina o endereço público da aplicação (ex.: `RORS__APP__URL=https://loja.com`)"
+                    .into(),
+            ));
+        }
+        Ok(url)
+    }
 }
 
 impl Default for AppSection {
@@ -86,6 +737,7 @@ impl Default for AppSection {
             rors: crate::DEFAULTS_VERSION.into(),
             defaults_version: crate::DEFAULTS_VERSION.into(),
             preset: "fullstack".into(),
+            url: String::new(),
         }
     }
 }
@@ -96,11 +748,60 @@ pub struct ServerSection {
     pub host: String,
     pub port: u16,
     pub shutdown_timeout: HumanDuration,
+    pub tls: TlsSection,
 }
 
 impl Default for ServerSection {
     fn default() -> Self {
-        Self { host: "127.0.0.1".into(), port: 3000, shutdown_timeout: HumanDuration::from_secs(10) }
+        Self {
+            host: "127.0.0.1".into(),
+            port: 3000,
+            shutdown_timeout: HumanDuration::from_secs(10),
+            tls: TlsSection::default(),
+        }
+    }
+}
+
+/// HTTPS no servidor embutido (ADR 0027); ligado quando `cert` e `key` estão definidos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TlsSection {
+    /// Cadeia de certificados em PEM, relativa à raiz do projeto ou absoluta.
+    pub cert: String,
+    /// Chave privada em PEM (PKCS#8, PKCS#1 ou SEC1), relativa à raiz do projeto ou absoluta.
+    pub key: String,
+    /// `"1.2"` (padrão) ou `"1.3"`.
+    pub min_version: String,
+    /// `hybrid` (padrão: X25519MLKEM768 preferido, clássico para clientes antigos) ou
+    /// `hybrid_only` (só X25519MLKEM768; exige `min_version = "1.3"`).
+    pub key_exchange: String,
+    /// Prazo para o cliente concluir o handshake.
+    pub handshake_timeout: HumanDuration,
+    /// Handshakes em andamento ao mesmo tempo; acima disso, a conexão nova é fechada.
+    pub max_handshakes: u32,
+    /// Handshakes em andamento ao mesmo tempo vindos de um mesmo IP.
+    pub max_handshakes_per_ip: u32,
+}
+
+impl Default for TlsSection {
+    fn default() -> Self {
+        Self {
+            cert: String::new(),
+            key: String::new(),
+            min_version: "1.2".into(),
+            key_exchange: "hybrid".into(),
+            handshake_timeout: HumanDuration::from_secs(10),
+            max_handshakes: 1024,
+            max_handshakes_per_ip: 16,
+        }
+    }
+}
+
+impl TlsSection {
+    /// `true` com `cert` ou `key` definidos.
+    pub fn enabled(&self) -> bool {
+        !self.cert.is_empty() || !self.key.is_empty()
     }
 }
 
@@ -109,7 +810,120 @@ impl Default for ServerSection {
 pub struct WebSection {
     pub timeout: HumanDuration,
     pub health_path: String,
+    /// Readiness (ADR 0029): banco acessível, migrations aplicadas e fora do desligamento.
+    pub ready_path: String,
+    /// Prazo de cada verificação do readiness.
+    pub ready_timeout: HumanDuration,
     pub request_id_header: String,
+    /// Lê o `traceparent` (W3C Trace Context) da requisição (ADR 0183).
+    pub traceparent: bool,
+    /// Onde o documento OpenAPI 3.1 das actions em `/api` é servido (ADR 0075); vazio desliga.
+    pub openapi_path: String,
+    /// Serve o OpenAPI também fora de `development` e `test`. Desligado por padrão: o `///` das
+    /// actions e dos contratos vira texto público.
+    pub openapi_public: bool,
+    /// Página HTML que mostra o documento OpenAPI (ADR 0195), servida quando ele é; vazio desliga.
+    pub openapi_docs_path: String,
+    /// Requisições atendidas ao mesmo tempo (ADR 0142); acima disso, `503` na hora. `0` desliga.
+    pub max_concurrent_requests: usize,
+    /// `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (ADR 0163).
+    pub etag: bool,
+    /// Prefixos depreciados (`[[web.deprecations]]`), com `Deprecation`, `Sunset` e `Link`
+    /// nas respostas (ADR 0164).
+    pub deprecations: Vec<Deprecation>,
+    /// `Idempotency-Key` em `POST` e `PATCH` (ADR 0167).
+    pub idempotency: IdempotencySection,
+}
+
+/// `[web.idempotency]`: a repetição de um `POST` ou `PATCH` com o mesmo `Idempotency-Key`
+/// devolve a resposta guardada em vez de executar de novo (ADR 0167).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdempotencySection {
+    pub enabled: bool,
+    /// Quanto tempo a resposta fica guardada.
+    pub ttl: HumanDuration,
+    /// Chaves guardadas ao mesmo tempo, por processo.
+    pub max_keys: usize,
+    /// Onde as chaves ficam: `memory` (por processo) ou `database` (tabela `rors_idempotency`,
+    /// compartilhada entre instâncias, com `.database()`; ADR 0202).
+    pub store: String,
+}
+
+impl Default for IdempotencySection {
+    fn default() -> Self {
+        Self { enabled: true, ttl: HumanDuration::from_secs(24 * 3600), max_keys: 10_000, store: "memory".into() }
+    }
+}
+
+/// Um prefixo de rotas depreciado, como uma versão antiga da API (ADR 0164).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deprecation {
+    /// Prefixo das rotas (`/api/v1`), comparado por segmento.
+    pub path: String,
+    /// Desde quando está depreciado (`AAAA-MM-DD`, UTC): o cabeçalho `Deprecation`.
+    pub since: String,
+    /// Quando deixa de responder (`AAAA-MM-DD`, UTC), no cabeçalho `Sunset`; vazio omite.
+    #[serde(default)]
+    pub sunset: String,
+    /// Página que explica a migração, no `Link` com `rel="deprecation"`; vazio omite.
+    #[serde(default)]
+    pub link: String,
+}
+
+impl Deprecation {
+    /// Dias desde 1970-01-01 de `since`, se for uma data válida.
+    pub fn since_days(&self) -> Option<i64> {
+        civil_days(&self.since)
+    }
+
+    /// Dias desde 1970-01-01 de `sunset`; `None` vazio ou inválido.
+    pub fn sunset_days(&self) -> Option<i64> {
+        civil_days(&self.sunset)
+    }
+}
+
+/// Dias desde 1970-01-01 de uma data `AAAA-MM-DD` (calendário gregoriano, anos 1970 a 9999).
+pub fn civil_days(date: &str) -> Option<i64> {
+    let mut parts = date.split('-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some()
+        || year.len() != 4
+        || month.len() != 2
+        || day.len() != 2
+        || !date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    let (y, m, d): (i64, i64, i64) = (year.parse().ok()?, month.parse().ok()?, day.parse().ok()?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if y < 1970 || !(1..=month_days).contains(&d) {
+        return None;
+    }
+    // Algoritmo de Howard Hinnant (`days_from_civil`), com o ano começando em março.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+impl WebSection {
+    /// Se o documento OpenAPI é servido em `env`: com caminho, em `development` e `test`, e nos
+    /// demais só com `openapi_public`.
+    pub fn openapi_served_in(&self, env: &str) -> bool {
+        !self.openapi_path.is_empty() && (self.openapi_public || matches!(env, "development" | "test"))
+    }
 }
 
 impl Default for WebSection {
@@ -117,7 +931,17 @@ impl Default for WebSection {
         Self {
             timeout: HumanDuration::from_secs(30),
             health_path: "/up".into(),
+            ready_path: "/ready".into(),
+            ready_timeout: HumanDuration::from_secs(3),
             request_id_header: "x-request-id".into(),
+            traceparent: true,
+            openapi_path: "/api/openapi.json".into(),
+            openapi_public: false,
+            openapi_docs_path: "/api/docs".into(),
+            max_concurrent_requests: 1024,
+            etag: true,
+            deprecations: Vec::new(),
+            idempotency: IdempotencySection::default(),
         }
     }
 }
@@ -128,11 +952,36 @@ pub struct LogSection {
     /// Filtro no formato do `tracing` (`info`, `debug`, `rors_web=debug,info`…).
     pub level: String,
     pub format: LogFormat,
+    /// Campos dos logs com o valor trocado por `[FILTERED]`: os cujo nome contém um destes
+    /// textos, sem diferenciar maiúsculas (ADR 0197). Vazio desliga.
+    pub filter_fields: Vec<String>,
+    /// Mais eventos por segundo de cada callsite (cada `info!(..)` do código); o excedente é
+    /// descartado e resumido (ADR 0198). `0` desliga.
+    pub callsite_limit: u32,
+    /// Só 1 de cada N eventos `debug` e `trace` de cada callsite é gravado (ADR 0200); `1`
+    /// grava todos.
+    pub debug_sample: u32,
 }
+
+/// Os nomes filtrados por padrão nos logs, os mesmos do `#[derive(RedactedDebug)]` (ADR 0191).
+pub const DEFAULT_FILTER_FIELDS: [&str; 7] =
+    ["password", "token", "secret", "authorization", "api_key", "cpf", "card_number"];
+
+/// O padrão de `log.callsite_limit`: eventos por segundo de cada callsite.
+pub const DEFAULT_CALLSITE_LIMIT: u32 = 200;
+
+/// Mais nomes em `log.filter_fields`: cada campo de cada evento é comparado com todos.
+pub const MAX_FILTER_FIELDS: usize = 64;
 
 impl Default for LogSection {
     fn default() -> Self {
-        Self { level: "info".into(), format: LogFormat::Pretty }
+        Self {
+            level: "info".into(),
+            format: LogFormat::Pretty,
+            filter_fields: DEFAULT_FILTER_FIELDS.iter().map(|&name| name.to_owned()).collect(),
+            callsite_limit: DEFAULT_CALLSITE_LIMIT,
+            debug_sample: 1,
+        }
     }
 }
 
@@ -149,15 +998,76 @@ pub enum LogFormat {
 /// Seção `[database]`: conexão com o banco de dados (ADR 0003).
 ///
 /// Sem `url`, a aplicação não tem banco. O `Debug` mascara a senha da URL.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DatabaseSection {
     /// URL de conexão (`postgres://usuario:senha@host/banco`, `sqlite://db/dev.sqlite3`).
     /// Sensível: prefira `RORS__DATABASE__URL` a gravá-la em arquivo versionado.
     pub url: String,
+    /// URL de uma réplica de leitura, usada por `db.reader()` (ADR 0157). Vazia: as leituras
+    /// vão para o primário. Sensível, como a `url`.
+    pub reader_url: String,
+    /// Por quanto tempo, depois de uma requisição de escrita, as leituras de `db.reader()` do
+    /// mesmo cliente vão para o primário (*sticky reads*, ADR 0207). `0s` desliga.
+    pub sticky_reads: HumanDuration,
     /// Permite PostgreSQL remoto sem TLS verificado fora de `development`/`test`. **Inseguro.**
     pub allow_insecure_tls: bool,
+    /// Regenera `db/schema.rs` depois de `db migrate` e `db rollback` em `development`, quando
+    /// o projeto tem `db/migrations/` (ADR 0008).
+    pub dump_schema: bool,
+    /// Permite `db drop` e `db reset` em qualquer ambiente (ADR 0053). **Destrutivo:** só vale
+    /// por variável de ambiente.
+    pub allow_drop: bool,
     pub pool: PoolSection,
+    /// Detector de N+1 nas requisições (ADR 0036).
+    pub n_plus_one: NPlusOneMode,
+    /// Execuções do mesmo `SELECT` numa requisição que marcam um provável N+1.
+    pub n_plus_one_threshold: u64,
+}
+
+/// O que fazer com um provável N+1 numa requisição (ADR 0036).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum NPlusOneMode {
+    /// `warn` em `development`, `raise` em `test`, `off` nos demais.
+    #[default]
+    Auto,
+    /// Aviso no log (`rors.n_plus_one`) e marca no painel.
+    Warn,
+    /// A requisição responde `500` com `RORS-DB-020`.
+    Raise,
+    /// Não mede.
+    Off,
+}
+
+impl NPlusOneMode {
+    /// O modo efetivo em `env` (`Auto` resolvido).
+    #[must_use]
+    pub fn resolve(self, env: &str) -> Self {
+        match (self, env) {
+            (Self::Auto, "development") => Self::Warn,
+            (Self::Auto, "test") => Self::Raise,
+            (Self::Auto, _) => Self::Off,
+            (mode, _) => mode,
+        }
+    }
+}
+
+impl Default for DatabaseSection {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            reader_url: String::new(),
+            sticky_reads: HumanDuration::from_secs(5),
+            allow_insecure_tls: false,
+            dump_schema: true,
+            allow_drop: false,
+            pool: PoolSection::default(),
+            n_plus_one: NPlusOneMode::Auto,
+            n_plus_one_threshold: 5,
+        }
+    }
 }
 
 impl DatabaseSection {
@@ -176,8 +1086,14 @@ impl fmt::Debug for DatabaseSection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatabaseSection")
             .field("url", &self.masked_url())
+            .field("reader_url", &mask_url(&self.reader_url))
+            .field("sticky_reads", &self.sticky_reads)
             .field("allow_insecure_tls", &self.allow_insecure_tls)
+            .field("allow_drop", &self.allow_drop)
+            .field("dump_schema", &self.dump_schema)
             .field("pool", &self.pool)
+            .field("n_plus_one", &self.n_plus_one)
+            .field("n_plus_one_threshold", &self.n_plus_one_threshold)
             .finish()
     }
 }
@@ -322,6 +1238,15 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.1",
     },
     KeyDoc {
+        key: "app.url",
+        description: "Endereço público da aplicação (`https://loja.com`), base dos links enviados por e-mail (reset de senha). \
+                      Precisa ser `http(s)://host[:porta][/caminho]`, sem consulta nem fragmento; fora de `development` e `test`, só `https`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "server.host",
         description: "Endereço em que o servidor HTTP escuta.",
         kind: "string",
@@ -346,12 +1271,396 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.1",
     },
     KeyDoc {
+        key: "server.tls.cert",
+        description: "Cadeia de certificados do HTTPS embutido, em PEM (o certificado do servidor primeiro), relativa à raiz do projeto ou absoluta. Com `server.tls.key`, o servidor passa a aceitar só HTTPS; vazia (padrão), serve HTTP, para ficar atrás de um proxy com TLS. Exige a feature `tls` do `rors` (`RORS-TLS-002`). Em Unix, o `SIGHUP` relê o certificado e a chave dos mesmos caminhos sem reiniciar (ADR 0244); trocar o caminho exige reiniciar.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.key",
+        description: "Chave privada do certificado, em PEM (PKCS#8, PKCS#1 ou SEC1), relativa à raiz do projeto ou absoluta. Deixe o arquivo fora do git e legível só pelo usuário do processo; a configuração guarda só o caminho.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.min_version",
+        description: "Versão mínima do TLS: `1.2` (padrão; o TLS 1.3 é preferido sempre que o cliente o oferece) ou `1.3`. O X25519MLKEM768 só existe no TLS 1.3: um cliente que negocia o 1.2 fica sem proteção pós-quântica. Sem clientes antigos, use `1.3`.",
+        kind: "string (`1.2` | `1.3`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.key_exchange",
+        description: "Troca de chaves: `hybrid` (padrão: X25519MLKEM768, resistente a computadores quânticos, preferido, com X25519 e curvas NIST para clientes que não o oferecem) ou `hybrid_only` (recusa quem não oferece X25519MLKEM768; exige `min_version = \"1.3\"`).",
+        kind: "string (`hybrid` | `hybrid_only`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.handshake_timeout",
+        description: "Prazo para o cliente concluir o handshake TLS (padrão `10s`, de `1s` a `60s`); conexões lentas são fechadas sem ocupar o servidor.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.max_handshakes",
+        description: "Handshakes TLS em andamento ao mesmo tempo (padrão `1024`, até `100000`). Acima disso, a conexão nova é fechada na hora, sem travar as que já estão sendo atendidas.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "server.tls.max_handshakes_per_ip",
+        description: "Handshakes TLS em andamento ao mesmo tempo vindos de um mesmo IP (padrão `16`, até `server.tls.max_handshakes`): um host sozinho não ocupa todas as vagas. Atrás de um balanceador TCP (camada 4), todas as conexões chegam do IP dele; aumente o valor nesse caso.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "web.timeout",
         description: "Tempo máximo de processamento de uma requisição antes de responder 503.",
         kind: "duration",
         reloadable: true,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "web.max_concurrent_requests",
+        description: "Requisições atendidas ao mesmo tempo por processo (padrão 1024). Acima disso, a requisição recebe `503` (`RORS-WEB-503`) com `Retry-After: 1` na hora, sem esperar vaga: sob sobrecarga, o app recusa o excesso em vez de ficar lento para todos. O health check (`web.health_path`) não conta. `0` desliga o limite.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.deprecations",
+        description: "Prefixos depreciados `[[web.deprecations]]`, como uma versão antiga da API: `path` (prefixo literal, sem parâmetros `{id}`, comparado por segmento: `/api/v1` cobre `/api/v1/products`, não `/api/v10`), `since` (`AAAA-MM-DD`, UTC; obrigatório), `sunset` (`AAAA-MM-DD`, a partir de `since`; opcional) e `link` (URL `https://` ou `http://` da página de migração; opcional). Toda resposta no prefixo, inclusive as de erro, leva `Deprecation: @<segundos>` (RFC 9745), `Sunset` com a data HTTP (RFC 8594) e `Link: <url>; rel=\"deprecation\"`. Com prefixos aninhados, vale o mais longo. As operações do prefixo saem com `deprecated: true` no OpenAPI. A rota continua respondendo: desligá-la é tirar as actions. Lista vazia por padrão.",
+        kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.enabled",
+        description: "`Idempotency-Key` em `POST` e `PATCH` (padrão `true`): a primeira requisição com a chave executa e a resposta (até 1 MiB, status abaixo de 500) fica guardada; uma repetição com a mesma chave e o mesmo corpo, do mesmo cliente (o mesmo `Authorization` e o mesmo cookie de sessão), recebe a resposta guardada com `Idempotent-Replayed: true`, sem executar a action de novo. A mesma chave com outro corpo é `422` (`RORS-WEB-007`); uma repetição enquanto a primeira ainda roda é `409` (`RORS-WEB-006`). A chave tem de 16 a 255 caracteres ASCII visíveis (`400` fora disso), e o corpo da requisição, até 1 MiB (`413`). Requisições sem o cabeçalho não mudam. O armazenamento é em memória, por processo. `false` desliga.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.ttl",
+        description: "Quanto tempo a resposta de uma `Idempotency-Key` fica guardada (padrão `24h`, de 1 s a 7 dias).",
+        kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.store",
+        description: "Onde ficam as chaves e as respostas da `Idempotency-Key`: `memory` (padrão, por processo) ou `database` (tabela `rors_idempotency`, compartilhada entre instâncias; exige `.database()` e uma migration com `rors::idempotency::create_idempotency_table`). No banco, uma execução em andamento reserva a chave pelo maior prazo das rotas mais 30s, e uma falha do banco é `503` (`RORS-WEB-009`).",
+        kind: "\"memory\" | \"database\"",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.idempotency.max_keys",
+        description: "Chaves de idempotência guardadas ao mesmo tempo, por processo (padrão 10000, de 1 a 1000000). Cheio, as vencidas saem primeiro; sem nenhuma vencida, a requisição executa sem guardar a resposta, e um aviso vai para o log.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.etag",
+        description: "`ETag` forte (hash SHA-256 do corpo) nas respostas `200` de `GET` com corpo de até 1 MiB, e `304 Not Modified` sem corpo quando o `If-None-Match` da requisição traz a mesma etiqueta: o cliente não baixa de novo o que já tem (padrão `true`). Respostas com `ETag` próprio, com `Cache-Control: no-store` ou com corpo em stream passam sem ele. `false` desliga.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.queues",
+        description: "Filas que o worker (`worker`, ou o `serve` com `jobs.worker_in_server`) processa, em ordem de prioridade: a primeira com jobs prontos é atendida antes (padrão `[\"default\", \"mailers\"]`; `mailers` é a fila de `deliver_later`). Nomes com letras ASCII minúsculas, dígitos, `_` e `-`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.concurrency",
+        description: "Jobs executados ao mesmo tempo por processo (padrão `5`, de 1 a 256). Cada job que usa o banco ocupa uma conexão: mantenha abaixo de `database.pool.max_connections`, ainda mais com `jobs.worker_in_server`, em que o HTTP divide o mesmo pool (o worker avisa no log ao iniciar).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.poll_interval",
+        description: "Intervalo entre consultas à tabela `rors_jobs` quando não há jobs prontos (padrão `1s`, de `10ms` a `1m`).",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.timeout",
+        description: "Prazo de uma execução de job (padrão `5m`); acima dele, a tentativa falha (`RORS-JOB-004`) e o job volta à fila com espera crescente.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.lock_timeout",
+        description: "Depois deste tempo sem terminar, um job em execução é considerado de um worker que caiu e volta à fila (padrão `30m`). Precisa ser maior que `jobs.timeout`.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.worker_in_server",
+        description: "O `serve` também roda um worker no mesmo processo (padrão `false`; use o comando `worker` em produção para escalar à parte). Exige `.jobs()`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.scheduler_in_worker",
+        description: "O worker (e o `serve` com `jobs.worker_in_server`) também roda o agendador, que enfileira os jobs com `#[job(cron = \"…\")]` no horário (padrão `true`). Vários processos podem rodá-lo juntos: cada horário é enfileirado uma vez só. Com `false`, rode o comando `scheduler` à parte.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "jobs.shutdown_timeout",
+        description: "No desligamento (Ctrl+C, SIGTERM), quanto o worker espera os jobs em execução (padrão `20s`, até `1h`; use menos que o prazo do orquestrador antes do SIGKILL). Depois disso, interrompe os jobs e os devolve à fila sem gastar a tentativa.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "i18n.default_locale",
+        description: "Idioma padrão das mensagens (padrão `pt-BR`): usado quando nem `?locale`, nem a sessão, nem o `Accept-Language` pedem um idioma disponível, e quando falta uma chave. Com `.i18n(..)`, precisa existir em `config/locales/<idioma>/`, ou o boot falha (`RORS-I18N-001`).",
+        kind: "string (idioma)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "i18n.query_param",
+        description: "Parâmetro de query que escolhe o idioma da requisição (padrão `locale`: `?locale=en`), antes da sessão e do `Accept-Language`. Um valor que não é um idioma carregado é ignorado. Vazio desliga.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "i18n.session_key",
+        description: "Chave da sessão com o idioma preferido do usuário (padrão `locale`), gravado por `locale.remember(&session)`; vale depois de `?locale` e antes do `Accept-Language`. Vazio desliga, e `remember` responde `RORS-I18N-005`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.delivery",
+        description: "Como os e-mails saem: `auto` (padrão: arquivos `.eml` em `development`, cada um com uma cópia `.json` lida pelo painel `/_rors/mail`; memória em `test`; recusa nos demais ambientes), `file`, `memory` ou `smtp`. Fora de `development` e `test`, só `smtp` é aceito.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.from",
+        description: "Remetente padrão dos e-mails, como `\"Loja <nao-responda@loja.com>\"`. Obrigatório com `.mailer()`.",
+        kind: "string (endereço)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.file_dir",
+        description: "Pasta, relativa à raiz do projeto, onde `delivery = \"file\"` grava cada e-mail como `.eml` (padrão `tmp/mails`). Os arquivos podem conter links com token: não os versione.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.host",
+        description: "Servidor SMTP (obrigatório com `delivery = \"smtp\"`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.port",
+        description: "Porta do SMTP (padrão `587`; use `465` com `tls = \"tls\"`).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.tls",
+        description: "TLS do SMTP: `starttls` (padrão, obrigatório; a conexão falha se o servidor não oferecer), `tls` (TLS desde a conexão) ou `none` (texto puro, só em `development` e `test`, para um servidor local como o Mailpit). O certificado é sempre verificado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.username",
+        description: "Usuário do SMTP; vazio: sem autenticação.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "metrics.enabled",
+        description: "Liga o endpoint de métricas Prometheus (padrão `true`): duração e quantidade de requisições por rota e requisições em andamento.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "metrics.path",
+        description: "Caminho do endpoint de métricas (padrão `/metrics`). Fora do acesso permitido, responde `404`.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "metrics.token",
+        description: "Token que libera as métricas em `Authorization: Bearer <token>`, de qualquer origem (pelo menos 32 caracteres). Sensível: defina por `RORS__METRICS__TOKEN`. É o jeito de ler atrás de um proxy.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "metrics.allow_networks",
+        description: "Redes (IP ou CIDR) que leem as métricas sem token (padrão: nenhuma, só o token libera). Só vale para conexões diretas: com um cabeçalho de proxy (`X-Forwarded-For`, `Forwarded`, `Via`…) ou vinda de `security.rate_limit.trusted_proxies`, só o token libera. Não use a própria máquina (`127.0.0.1`) se um proxy local repassa tráfego externo. Redes que cobrem tudo (`0.0.0.0/0`) são recusadas.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "panel.enabled",
+        description: "Liga o painel de desenvolvimento (padrão `true`). Mesmo ligado, ele só existe em `development` e `test`, e só responde a conexões diretas do loopback; nos demais casos o caminho responde `404`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "panel.path",
+        description: "Caminho do painel (padrão `/_rors`). Os e-mails capturados ficam em `<path>/mail`. A API em JSON fica em `<path>/api/requests`, `<path>/api/routes`, `<path>/api/jobs`, `<path>/api/migrations` e `<path>/api/mail`.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "panel.max_requests",
+        description: "Requisições recentes que o painel guarda em memória (padrão `200`, de 1 a 10000). As mais antigas saem primeiro.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.password",
+        description: "Senha do SMTP. Sensível: defina por `RORS__MAILER__SMTP__PASSWORD`, não em arquivo versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.timeout",
+        description: "Prazo para conectar e para cada comando SMTP (padrão `10s`).",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.kind",
+        description: "Frontend da aplicação: `none` (padrão, sem páginas) ou `react` (Bridge + React + Vite, `rors::Page`). `leptos` e `htmx` são planejados.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.entry",
+        description: "Entrada do Vite, como aparece no manifest (padrão `src/main.tsx`, relativa a `web/`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.build_dir",
+        description: "Pasta da saída do `vite build`, relativa à raiz do projeto e dentro dela (padrão `public/build`, sem `.` nem `..`, `RORS-VIEW-001`). Só a subpasta `assets/` é servida, em `/build/assets/`. Fora de `development` e `test`, o manifest `.vite/manifest.json` precisa existir no boot (`RORS-VIEW-002`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.dev_server",
+        description: "URL do servidor de desenvolvimento do Vite (ex.: `http://localhost:5173`); vazio = usa o manifest. Só é aceito em `development` e `test` (`RORS-VIEW-001`), e a CSP passa a permitir essa origem.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.generated_dir",
+        description: "Pasta, relativa à raiz do projeto, em que `rors contracts` grava `contracts.ts` (tipos de `#[derive(Contract)]`) e `routes.ts` (rotas tipadas). Padrão `web/src/generated`; sem `.` nem `..`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.root_id",
+        description: "`id` do elemento em que o React monta a página (padrão `app`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "frontend.lang",
+        description: "Atributo `lang` do `<html>` do shell das páginas (padrão `pt-BR`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "web.health_path",
@@ -362,12 +1671,60 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.1",
     },
     KeyDoc {
+        key: "web.ready_path",
+        description: "Caminho do readiness (padrão `/ready`): `200` com o banco acessível e as migrations aplicadas, `503` com uma verificação falhando ou durante o desligamento. Responde só o nome e o estado de cada verificação, sem detalhes do erro (que vão para o log).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.ready_timeout",
+        description: "Prazo de cada verificação do readiness (padrão `3s`, de `100ms` a `30s`); estourado, a verificação conta como falha.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.openapi_path",
+        description: "Caminho do documento OpenAPI 3.1 das actions em `/api` (padrão `/api/openapi.json`), servido só quando há alguma, em `development` e `test` (nos demais ambientes, com `web.openapi_public`); vazio desliga. O documento lista as rotas de `/api`, os parâmetros e os tipos, e publica a primeira linha do `///` de cada action e o `///` dos contratos e dos seus campos.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.openapi_docs_path",
+        description: "Caminho da página HTML que mostra o documento OpenAPI (padrão `/api/docs`): operações, parâmetros, respostas e esquemas, montada no servidor, sem JavaScript, com link para o `web.openapi_path`. É servida quando o documento é (em `development` e `test`, ou com `web.openapi_public`); vazio desliga.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "web.openapi_public",
+        description: "Serve o OpenAPI (`web.openapi_path`) também fora de `development` e `test`, como em produção (padrão `false`). Ligue só depois de conferir que o `///` das actions em `/api` e dos contratos que elas usam pode ser lido por qualquer pessoa.",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "web.request_id_header",
         description: "Header usado para propagar o identificador da requisição.",
         kind: "string",
         reloadable: false,
         sensitive: false,
         since: "0.1",
+    },
+    KeyDoc {
+        key: "web.traceparent",
+        description: "Lê o `traceparent` (W3C Trace Context) da requisição (padrão `true`): um cabeçalho válido da versão `00` põe o `trace_id` no span `request` dos logs, e o extrator `TraceContext` continua aquele trace nas chamadas de saída, com o `tracestate` recebido (validado; inválido ou acima de 32 membros ou 512 bytes, é descartado), e dá o `baggage` (W3C Baggage; inválido ou acima de 64 membros ou 8192 bytes, é descartado). Um cabeçalho inválido é ignorado. `false` ignora todos, e cada `TraceContext` abre um trace novo.",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "log.level",
@@ -386,6 +1743,30 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.1",
     },
     KeyDoc {
+        key: "log.filter_fields",
+        description: "Campos dos logs cujo valor sai como `[FILTERED]`: os que têm no nome um destes textos, sem diferenciar maiúsculas (padrão: `password`, `token`, `secret`, `authorization`, `api_key`, `cpf` e `card_number`). Vale para os eventos e spans no terminal, em `pretty` e `json`, e para as linhas do painel e do `logs_tail`. Cada item tem letras ASCII, dígitos ou `_`, até 64 itens; a lista substitui o padrão, e vazia desliga.",
+        kind: "string[]",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "log.callsite_limit",
+        description: "Mais eventos de log por segundo de cada callsite (cada `tracing::info!(..)` do código, padrão 200). O excedente é descartado antes de ser formatado, no terminal e no painel, e um aviso no alvo `rors.log` resume a cada segundo quantos foram descartados e de onde. Cada callsite tem o próprio contador, e o alvo `rors.audit` nunca é descartado. `0` desliga; no máximo 1000000.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "log.debug_sample",
+        description: "Amostra dos eventos `debug` e `trace`: só 1 de cada N de cada callsite é gravado (o 1º, o N+1º…), antes do `log.callsite_limit`; `info` e acima e o alvo `rors.audit` passam todos. Padrão `1` (grava todos); o `config/production.toml` gerado usa `10`. De 1 a 1000000.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "database.url",
         description: "URL de conexão com o banco (`postgres://…` ou `sqlite://…`). Vazia: aplicação sem banco. \
                       Sensível: defina por `RORS__DATABASE__URL`, não em arquivo versionado.",
@@ -395,12 +1776,60 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.3",
     },
     KeyDoc {
+        key: "database.reader_url",
+        description: "URL de uma réplica de leitura, do mesmo banco que `database.url`, usada por `db.reader()` e `ctx.db().reader()` (ADR 0157). Vazia (padrão): as leituras vão para o primário. Usa o mesmo `[database.pool]` e as mesmas exigências de TLS. Sensível: defina por `RORS__DATABASE__READER_URL`.",
+        kind: "string (URL)",
+        reloadable: false,
+        sensitive: true,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.sticky_reads",
+        description: "Leituras no primário depois de uma escrita (*sticky reads*, ADR 0207), só com `database.reader_url`: numa requisição que não é `GET`, `HEAD` ou `OPTIONS`, `db.reader()` usa o primário, e a resposta leva o cookie `__Host-rors_primary`, que mantém as leituras do mesmo cliente no primário por este prazo, enquanto a réplica alcança (padrão `5s`, até `5m`). `0s` desliga: `db.reader()` sempre usa a réplica.",
+        kind: "duração (`\"5s\"`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
         key: "database.allow_insecure_tls",
         description: "Fora de `development` e `test`, o PostgreSQL remoto exige `sslmode=verify-full` ou `verify-ca` na URL. `true` desliga essa exigência (tráfego e senha podem ser lidos ou alterados na rede).",
         kind: "boolean",
         reloadable: false,
         sensitive: false,
         since: "0.3",
+    },
+    KeyDoc {
+        key: "database.dump_schema",
+        description: "Regenera `db/schema.rs` a partir do banco depois de `db migrate` e `db rollback` no ambiente `development`, quando o projeto tem `db/migrations/` (código-fonte presente). O arquivo é lido por `sql!` na compilação. `false` desliga; `db schema` continua disponível.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.allow_drop",
+        description: "Permite `db drop` e `db reset`, que apagam o banco inteiro, em qualquer ambiente. Desligado (padrão), esses comandos só rodam em `development` e `test`, num build de depuração e com o banco nesta máquina (SQLite, ou PostgreSQL por socket ou loopback); nos demais casos falham com `RORS-DB-022`. **Destrutivo:** só vale por variável de ambiente, numa execução pontual (`RORS__DATABASE__ALLOW_DROP=true`); gravada em arquivo, é recusada.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.n_plus_one",
+        description: "Detector de N+1: o mesmo `SELECT` repetido `database.n_plus_one_threshold` vezes numa requisição. `auto` (padrão) avisa em `development`, falha em `test` e desliga nos demais; `warn` avisa no log (`rors.n_plus_one`, `RORS-DB-020`) e marca no painel; `raise` responde `500` com `RORS-DB-020`; `off` não mede.",
+        kind: "string (`auto`, `warn`, `raise`, `off`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "database.n_plus_one_threshold",
+        description: "Execuções do mesmo `SELECT` (mesmo SQL, valores diferentes) numa requisição que marcam um provável N+1 (padrão `5`, de 2 a 1000).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
     KeyDoc {
         key: "database.pool.max_connections",
@@ -433,6 +1862,486 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.3",
+    },
+    KeyDoc {
+        key: "security.csrf.enabled",
+        description: "Recusa requisições que mudam estado (POST, PUT, PATCH, DELETE) vindas de outra origem, por `Sec-Fetch-Site` e `Origin` (`403 RORS-SEC-002`). Requisições sem esses cabeçalhos (clientes que não são navegadores) e com `Authorization: Bearer` sem `Cookie` passam. Desligar fora de `development` e `test` exige `security.allow_insecure.csrf`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.origins",
+        description: "Origens de outro site que o navegador deixa ler as respostas (CORS), no formato `https://host[:porta]`, ou `[\"*\"]` para qualquer origem sem credenciais. Vazio (padrão) desliga o CORS: nenhum cabeçalho `Access-Control-*` é enviado. Escritas de outra origem continuam passando pelo CSRF (`Authorization: Bearer` ou `security.csrf.trusted_origins`). Origem inválida impede o boot (`RORS-SEC-004`).",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.paths",
+        description: "Prefixos de path em que o CORS vale, por segmento (`/api` cobre `/api/x`, não `/apix`). Padrão `[\"/\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.methods",
+        description: "Métodos que outra origem pode usar, respondidos no preflight. Padrão `[\"GET\", \"POST\", \"PUT\", \"PATCH\", \"DELETE\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.headers",
+        description: "Cabeçalhos que outra origem pode enviar, respondidos no preflight. Padrão `[\"authorization\", \"content-type\"]`; um preflight que pede outro cabeçalho fica sem permissão.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.expose_headers",
+        description: "Cabeçalhos de resposta que o JavaScript da outra origem pode ler (`Access-Control-Expose-Headers`), como `x-total-count` ou `etag`. Padrão `[]`: só os cabeçalhos simples (`Content-Type`, `Cache-Control` e afins). `*` e `set-cookie` não são aceitos (`RORS-SEC-004`): liste os nomes.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.credentials",
+        description: "Envia `Access-Control-Allow-Credentials: true`, e o navegador manda os cookies da aplicação nas requisições de outra origem (padrão `false`). Com `true`, `*` em `origins` impede o boot, e cada origem precisa estar também em `security.csrf.trusted_origins` (`RORS-SEC-004`).",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.cors.max_age",
+        description: "Quanto o navegador guarda a resposta do preflight (`Access-Control-Max-Age`). Padrão `10m`; no máximo `24h`.",
+        kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.trusted_origins",
+        description: "Origens de outro site aceitas em requisições que mudam estado, no formato `https://host[:porta]` (sem path).",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.skip",
+        description: "Paths isentos da proteção contra CSRF, cada um com motivo obrigatório: `[[security.csrf.skip]] path = \"/webhooks\"`, `reason = \"assinado por HMAC\"`. Um path cobre os que estão abaixo dele; `/` é recusado (use `security.csrf.enabled`).",
+        kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.token",
+        description: "Token sincronizado contra CSRF (padrão `true`): requisições `POST`, `PUT`, `PATCH` e `DELETE` que trazem o cookie da sessão ou o do segredo precisam enviar o token em `X-XSRF-TOKEN` ou `X-CSRF-Token` (`403 RORS-SEC-007`). O token vai mascarado no cookie `security.csrf.cookie_name`, que o axios do Inertia devolve sozinho. Isenções de `security.csrf.skip` e `Authorization: Bearer` sem cookie também valem aqui.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.cookie_name",
+        description: "Cookie legível pelo JavaScript com o token mascarado (padrão `XSRF-TOKEN`, o nome que o axios lê).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.csrf.secret_cookie_name",
+        description: "Cookie `HttpOnly` com o segredo do token (padrão `__Host-rors_csrf`). Com `security.session.secure = false`, use um nome sem `__Host-`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.store",
+        description: "Onde as sessões ficam: `memory` (padrão; somem ao reiniciar e não são compartilhadas entre instâncias) ou `database` (tabela `rors_sessions`, criada por uma migration com `rors::auth::create_sessions_table`; exige `.database()`). Um `dyn SessionStore` registrado com `.provide(..)` tem precedência sobre os dois.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.cookie_name",
+        description: "Cookie da sessão (padrão `__Host-rors_session`), com `HttpOnly`, `Path=/` e sem `Domain`. Guarda um token aleatório de 256 bits; o armazenamento só conhece o SHA-256 dele.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.secure",
+        description: "`Secure` nos cookies de sessão e de CSRF (padrão `true`; navegadores aceitam em `http://localhost`). `false` só em `development` e `test`, e então os nomes não podem usar `__Host-` (`RORS-SEC-004`).",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.same_site",
+        description: "`SameSite` dos cookies: `lax` (padrão) ou `strict`. `none` é recusado (`RORS-SEC-004`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.idle_timeout",
+        description: "Sessão sem requisições por mais que isto expira (padrão `12h`).",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.max_age",
+        description: "Duração máxima de uma sessão, contada da criação ou do último `login` (padrão `7d`); também é o `Max-Age` do cookie.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.session.max_memory_sessions",
+        description: "Sessões no armazenamento em memória, usado quando nenhum `dyn SessionStore` foi registrado (padrão `50000`; até ~4 KiB de valores cada). Cheio, descarta as expiradas, depois as anônimas e as usadas há mais tempo, um décimo de cada vez. Em memória, as sessões somem ao reiniciar e não são compartilhadas entre instâncias.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.enabled",
+        description: "Aplica os cabeçalhos de segurança a toda resposta: CSP, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Cross-Origin-Opener-Policy` e, fora de `development` e `test`, HSTS. Desligar fora desses ambientes exige `security.allow_insecure.headers`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.csp",
+        description: "Valor de `Content-Security-Policy`. `{nonce}` vira o nonce da requisição (extrator `CspNonce`). O padrão é estrito: scripts só com nonce e `strict-dynamic`. Vazio desliga a CSP, o que fora de `development` e `test` exige `security.allow_insecure.csp`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.hsts",
+        description: "Valor de `Strict-Transport-Security`, enviado fora de `development` e `test` e validado em todos os ambientes. Vazio desliga.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.referrer_policy",
+        description: "Valor de `Referrer-Policy`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.csp_report_path",
+        description: "Caminho que recebe os relatórios de violação da CSP (padrão `/_rors/csp-report`), acrescentado à política como `report-uri`. O endpoint aceita `POST` com até 16 KiB, responde sempre `204`, registra no log `rors.csp` só a diretiva, a origem bloqueada e o path da página (no máximo 10 linhas por segundo) e conta `rors_csp_violations_total{directive}` no `/metrics`. Fica isento de CSRF, porque o navegador envia o relatório com os cookies. Vazio desliga; sem CSP, não é montado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.trusted_types",
+        description: "Trusted Types (padrão `false`): acrescenta `require-trusted-types-for 'script'` à CSP, e o navegador recusa atribuir texto a `innerHTML`, `eval` e afins sem passar por uma política. Exige a CSP ligada (`RORS-SEC-004`). Confira antes as bibliotecas do frontend: as que escrevem HTML direto param de funcionar.",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.coep",
+        description: "Valor de `Cross-Origin-Embedder-Policy`: `require-corp` (todo recurso de outra origem precisa de CORP ou CORS) ou `credentialless` (recursos de outra origem sem CORS são pedidos sem cookies). Junto do `Cross-Origin-Opener-Policy: same-origin`, que já é enviado, isola a página (`crossOriginIsolated`). Vazio (padrão) desliga: com ele ligado, imagens, fontes e scripts de outra origem sem esses cabeçalhos param de carregar. Outro valor impede o boot (`RORS-SEC-004`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.headers.permissions_policy",
+        description: "Valor de `Permissions-Policy` (padrão: nega `accelerometer`, `camera`, `geolocation`, `gyroscope`, `magnetometer`, `microphone`, `payment` e `usb`). Para usar um recurso, troque o `()` dele, ex.: `geolocation=(self)`. Vazio desliga o cabeçalho. Validado em todos os ambientes.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.csrf",
+        description: "Motivo para desligar `security.csrf` fora de `development` e `test`. Vazio (padrão) impede o boot com a proteção desligada (`RORS-SEC-003`); preenchido, o boot registra um aviso. Lido só de arquivos e do código: vindo de variável de ambiente, é ignorado com aviso.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.headers",
+        description: "Motivo para desligar `security.headers` fora de `development` e `test`. Vazio (padrão) impede o boot com os cabeçalhos desligados (`RORS-SEC-003`). Lido só de arquivos e do código.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.csp",
+        description: "Motivo para deixar `security.headers.csp` vazio fora de `development` e `test`. Vazio (padrão) impede o boot sem CSP (`RORS-SEC-003`). Lido só de arquivos e do código.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.enabled",
+        description: "Limita requisições por GCRA em memória local; acima do limite, `429 RORS-SEC-005` com `Retry-After`, `RateLimit-Policy` e `RateLimit`. Desligar fora de `development` e `test` exige `security.allow_insecure.rate_limit`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.trusted_proxies",
+        description: "Proxies (IP ou CIDR, ex.: `10.0.0.0/8`) cujo `X-Forwarded-For` (ou `Forwarded`, conforme `security.rate_limit.forwarded_header`) é aceito para descobrir o IP do cliente, no limite de requisições e no extrator `ClientIp`. Vazio (padrão): vale o IP da conexão, e o cabeçalho é ignorado.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.forwarded_header",
+        description: "O cabeçalho em que os proxies de `trusted_proxies` registram o cliente: `x-forwarded-for` (padrão) ou `forwarded` (RFC 7239, o parâmetro `for=` de cada elemento). Só o escolhido é lido, da direita para a esquerda, no limite de requisições e no extrator `ClientIp`; o outro é ignorado, porque um proxy que só acrescenta a um deles repassa o outro como o cliente o escreveu. Um `for=` oculto (`_nome`) ou `unknown` encerra a leitura no último proxy confiável.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.max_keys",
+        description: "Mais chaves (IPs, tokens…) acompanhadas por regra. Cheia, a tabela descarta as chaves já liberadas (no máximo uma varredura por segundo) e, se ainda faltar espaço, uma chave qualquer, que recomeça com a cota cheia; toda chave nova é contada.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.ipv6_prefix",
+        description: "Endereços IPv6 contam pela rede deste tamanho (padrão `64`, de 32 a 128): quem tem um `/64` não escapa do limite trocando de endereço. IPv4 conta por endereço.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.rate_limit.rules",
+        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `token` (o Bearer, só como hash), `header:<nome>` (`authorization`, `proxy-authorization`, `cookie` e `x-api-key` só como hash), `query:<nome>` (os valores do parâmetro da query string, decodificados e só como hash); padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`), `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`) `action` (nome de uma action, ex.: `account.login`: a regra vale só para o método e a rota dela, no lugar de `path` e `methods`, e uma action que não existe impede o boot) e `penalty` (`none`, o padrão, ou `exponential`: o estouro bloqueia a chave por uma janela do `limit`, cada novo estouro dobra o bloqueio até 24 h, e um período sem estouros do tamanho do último bloqueio zera a contagem). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:` (ou o parâmetro de uma `query:`), a parte vale `-`; esses valores vêm do cliente, então combine `header:` e `query:` com `ip`.",
+        kind: "array de tabelas",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.memory_kib",
+        description: "Memória do Argon2id por hash de senha, em KiB (padrão OWASP: 19456 = 19 MiB). Fora de `development` e `test`, os parâmetros precisam atender ao mínimo da OWASP (memória ≥ 7168 e memória × iterações ≥ 35840), senão o boot falha (`RORS-SEC-006`).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.iterations",
+        description: "Iterações do Argon2id (padrão OWASP: 2), de 1 a 64. Hashes antigos com parâmetros diferentes são marcados para refazer (`Verification::ValidNeedsRehash`).",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.parallelism",
+        description: "Vias do Argon2id (padrão: 1), de 1 a 16.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.password.max_concurrent",
+        description: "Quantos hashes de senha `hash_async` e `verify_async` calculam ao mesmo tempo (`0`, o padrão, = número de CPUs; até 1024). Os demais esperam a vez: limita o pico de memória (cada hash usa `memory_kib`) e de CPU sob muitos logins simultâneos.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "security.allow_insecure.rate_limit",
+        description: "Motivo para desligar `security.rate_limit` fora de `development` e `test` (ex.: limite aplicado no gateway). Vazio (padrão) impede o boot com o limite desligado (`RORS-SEC-003`). Lido só de arquivos e do código.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "architecture.enforce_boundaries",
+        description: "Quando uma violação das fronteiras entre fatias (`rors check boundaries`, `RORS-ARCH-*`) falha o `rors verify`: `true` sempre, `false` nunca (só aviso, inclusive no CI). Sem a chave, aviso localmente e falha no CI. O `rors new` grava `true`. Lida só do `rors.toml`; valor inválido conta como `true` com aviso `RORS-ARCH-007`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "architecture.default_slice_level",
+        description: "`level` (1 a 5) do `slice.toml` criado pelos geradores de fatia (`rors new`, `generate slice`, `model`, `resource`, `scaffold`, `auth`). Padrão 1. Lida só do `rors.toml`; valor inválido usa 1 com aviso `RORS-ARCH-007`.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.permissions.default",
+        description: "Perfil do `rors mcp`: `read` (padrão: consulta, verificação e geradores em simulação) ou `develop` (grava com geradores e migra o banco de desenvolvimento). Lida só do `rors.toml` (outras camadas são ignoradas com aviso). Valor inválido cai para `read` com aviso `RORS-AI-003`; `rors mcp --profile` só restringe.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.mcp.audit",
+        description: "Registra cada chamada de ferramenta do `rors mcp` em `.rors/ai/audit.jsonl` (ferramenta, argumentos sem segredos, resultado, cliente e horário). Lida só do `rors.toml`. Padrão `true`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.mcp.tools.disable",
+        description: "Ferramentas do `rors mcp` desligadas neste projeto (ex.: `[\"db_migrate\", \"generate\"]`): somem do `tools/list` e a chamada é negada com `RORS-AI-014` e registrada como `denied`. Lida só do `rors.toml`; nome desconhecido gera aviso `RORS-AI-003`. Padrão: lista vazia.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.skills.disable",
+        description: "Skills (oficiais ou do projeto) desligadas neste projeto (ex.: `[\"rors-page\"]`): saem de `rors ai skills`, dos prompts do `rors mcp` e do `rors ai sync`, que apaga a cópia instalada em `.claude/skills/` se não foi editada à mão. Lida só do `rors.toml`; nome desconhecido gera aviso `RORS-AI-003`. Padrão: lista vazia.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.budgets.max_file_lines",
+        description: "Orçamento de linhas por arquivo `.rs` de `src/`: acima dele, a etapa `budgets` do `rors verify` avisa com `RORS-AI-015` (nunca falha). Lida só do `rors.toml`; `0` desliga; valor inválido usa o padrão com aviso `RORS-AI-003`. Padrão `400`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.budgets.max_fn_lines",
+        description: "Orçamento de linhas por função em `src/` (da assinatura ao fim do corpo; `#[test]` e `#[cfg(test)]` não contam): acima dele, a etapa `budgets` do `rors verify` avisa com `RORS-AI-016` (nunca falha). Lida só do `rors.toml`; `0` desliga; valor inválido usa o padrão com aviso `RORS-AI-003`. Padrão `60`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.budgets.max_complexity",
+        description: "Orçamento de complexidade ciclomática por função em `src/` (1 + cada `if`, laço, braço de `match` além do primeiro, `&&` e `||`; testes não contam): acima dele, a etapa `budgets` do `rors verify` avisa com `RORS-AI-018` (nunca falha). Lida só do `rors.toml`; `0` desliga; valor inválido usa o padrão com aviso `RORS-AI-003`. Padrão `15`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.budgets.context_default_tokens",
+        description: "Orçamento padrão, em tokens, do pacote de contexto (`rors ai context` sem `--budget` e `context_pack` sem `budget`). Lida só do `rors.toml`; valor fora de 1000 a 400000 usa o padrão com aviso `RORS-AI-003`. Padrão `30000`.",
+        kind: "inteiro",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "verify.skip",
+        description: "Etapas do `rors verify` desligadas: saem como `skipped` com o motivo no relatório, e o `rors ai report` lista quais são (docs/17 §17.6). Nomes: `fmt`, `clippy`, `test`, `config`, `authz`, `security`, `boundaries`, `migrations`, `i18n`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`. A `protected` não pode ser pulada. Nome desconhecido é ignorado com aviso `RORS-CFG-002`. Lida só do `rors.toml`. Padrão `[]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.quality.require_tests_for",
+        description: "Tipos de mudança que pedem teste da fatia no mesmo diff, conferidos na etapa `quality` do `rors verify` desde a base (`--impact`, `RORS_VERIFY_BASE` ou `HEAD`): `command` (arquivo com action que não é `GET`), `policy` (`policies.rs`, `policy.rs`) e `domain` (`domain.rs`, `domain/`). Sem teste, aviso `RORS-AI-020`; nunca falha. `[]` desliga; item desconhecido é ignorado com aviso `RORS-AI-003`. Lida só do `rors.toml`. Padrão `[\"command\", \"policy\", \"domain\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.memory.dirs",
+        description: "Pastas lidas pela busca de memórias (`memory_search` e `rors ai context`). A pasta `.rors/ai/memory` é lida sempre; as demais trazem ADRs (`.md`, fora o `README.md`) como resultados do tipo `decision`, que também só entram por padrão depois de revisados. `[\".rors/ai/memory\"]` desliga os ADRs. Caminhos relativos à raiz, sem `..`, `\\` nem glob, até 8; entrada inválida é ignorada com aviso `RORS-AI-003`. Lida só do `rors.toml`. Padrão `[\".rors/ai/memory\", \"docs/decisions\"]`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.memory.stale_check",
+        description: "Confere, na etapa `memory` do `rors verify`, se as `refs` das memórias ainda existem (`RORS-AI-012`). `false` deixa na etapa só as memórias inválidas; o `rors ai memory check` e a busca continuam marcando e escondendo as obsoletas. Lida só do `rors.toml`; valor que não é booleano usa o padrão com aviso `RORS-AI-003`. Padrão `true`.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.adapters",
+        description: "Ferramentas de IA para as quais o `rors ai sync` instala adaptadores: `agents-md` e `claude` estão sempre ativos; `copilot` grava `.github/copilot-instructions.md` e `cursor` grava `.cursor/rules/rors.mdc`, ambos apontando para o `AGENTS.md`; os demais nomes são os adaptadores do projeto, em `.rors/ai/adapters/<nome>.toml` (`path` e `text`; `rors ai adapters add`). Lida só do `rors.toml`; nome desconhecido ou definição inválida geram aviso `RORS-AI-003`. Padrão: nenhum adaptador extra.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.protected.paths",
+        description: "Zonas protegidas por caminho (globs: `**` atravessa pastas, `*` e `?` ficam num segmento), como `[\"**/policies.rs\", \"src/features/accounts/**\"]`. Com a seção `[ai.protected]` presente, a etapa `protected` do `rors verify` falha com `RORS-AI-001` para alteração desde a base (`--impact <ref>`, `RORS_VERIFY_BASE` ou `HEAD`) sem `Approved-By:` em todos os commits que a trazem; o `rors.toml` é sempre protegido. Lida só do `rors.toml`. Padrão: sem a seção, nada é protegido.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.protected.patterns",
+        description: "Trechos que tornam protegida uma alteração em qualquer arquivo quando aparecem numa linha acrescentada (ex.: `[\"skip_authz =\", \"#[csrf(skip\", \"drop_table\"]`). Mesmas regras de aprovação de `ai.protected.paths`. Lida só do `rors.toml`.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
+    },
+    KeyDoc {
+        key: "ai.protected.owners",
+        description: "Revisores obrigatórios das zonas protegidas (`@pessoa`, `@org/time` ou e-mail). Com a lista, o `rors ai sync` mantém em `.github/CODEOWNERS` um bloco com o `rors.toml` e cada `ai.protected.paths` para esses revisores, ao fim do arquivo (vale a última regra), e a etapa `context` do `rors verify` avisa com `RORS-AI-017` quando o bloco fica para trás. Lida só do `rors.toml`. Padrão: sem revisores, sem bloco.",
+        kind: "array de string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.5",
     },
 ];
 
@@ -613,14 +2522,145 @@ impl ConfigLoader {
             .collect();
         let framework = FrameworkConfig::deserialize(Value::Table(framework_table))
             .map_err(|e| ConfigError::Invalid(e.to_string()))?;
-        validate_framework(&framework)?;
+        validate_framework(&framework, &env)?;
 
         Ok(Config { env, root: self.root, framework, merged, origins })
     }
 }
 
+/// `[web.idempotency]` (ADR 0167): limites que mantêm a memória do armazenamento sob controle.
+fn validate_idempotency(section: &IdempotencySection) -> Result<(), ConfigError> {
+    let ttl = section.ttl.as_duration();
+    if ttl < std::time::Duration::from_secs(1) || ttl > std::time::Duration::from_secs(7 * 24 * 3600) {
+        return Err(ConfigError::Invalid(format!(
+            "`web.idempotency.ttl = \"{}\"` precisa ficar entre 1s e 7d",
+            section.ttl
+        )));
+    }
+    if !matches!(section.store.as_str(), "memory" | "database") {
+        return Err(ConfigError::Invalid(format!(
+            "`web.idempotency.store = \"{}\"` não existe; use `memory` ou `database`",
+            section.store
+        )));
+    }
+    if !(1..=1_000_000).contains(&section.max_keys) {
+        return Err(ConfigError::Invalid(format!(
+            "`web.idempotency.max_keys = {}` precisa ficar entre 1 e 1000000",
+            section.max_keys
+        )));
+    }
+    Ok(())
+}
+
+/// `log.filter_fields` (ADR 0197): nomes simples, para a comparação ser previsível.
+fn validate_filter_fields(names: &[String]) -> Result<(), ConfigError> {
+    if names.len() > MAX_FILTER_FIELDS {
+        return Err(ConfigError::Invalid(format!(
+            "`log.filter_fields` tem {} itens; o máximo é {MAX_FILTER_FIELDS}",
+            names.len()
+        )));
+    }
+    for name in names {
+        if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(ConfigError::Invalid(format!(
+                "`log.filter_fields` tem {name:?}: cada item precisa ter de 1 a 64 letras ASCII, dígitos ou `_` (ex.: \"password\")"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `[[web.deprecations]]` (ADR 0164): prefixos, datas e links que viram cabeçalhos válidos.
+fn validate_deprecations(rules: &[Deprecation]) -> Result<(), ConfigError> {
+    let invalid = |i: usize, msg: String| ConfigError::Invalid(format!("`web.deprecations[{i}]`: {msg}"));
+    for (i, rule) in rules.iter().enumerate() {
+        let path_ok = rule.path.starts_with('/')
+            && rule.path.len() <= 256
+            && rule.path.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'?' | b'#' | b'{' | b'}'));
+        if !path_ok {
+            return Err(invalid(
+                i,
+                format!(
+                    "`path = {:?}` precisa ser um prefixo literal: começar com `/`, sem espaços, `?`, `#` nem parâmetros (`{{id}}`), até 256 caracteres",
+                    rule.path
+                ),
+            ));
+        }
+        let Some(since) = rule.since_days() else {
+            return Err(invalid(
+                i,
+                format!("`since = {:?}` precisa ser uma data `AAAA-MM-DD` a partir de 1970", rule.since),
+            ));
+        };
+        if !rule.sunset.is_empty() {
+            match rule.sunset_days() {
+                None => {
+                    return Err(invalid(
+                        i,
+                        format!("`sunset = {:?}` precisa ser uma data `AAAA-MM-DD` ou vazio", rule.sunset),
+                    ));
+                }
+                Some(sunset) if sunset < since => {
+                    return Err(invalid(
+                        i,
+                        format!("`sunset` ({}) vem antes de `since` ({})", rule.sunset, rule.since),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        let link_ok = rule.link.is_empty()
+            || ((rule.link.starts_with("https://") || rule.link.starts_with("http://"))
+                && rule.link.len() <= 2048
+                && rule.link.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"')));
+        if !link_ok {
+            return Err(invalid(
+                i,
+                format!("`link = {:?}` precisa ser uma URL `https://` ou `http://` sem espaços nem `<>\"`", rule.link),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Regras entre chaves que o tipo sozinho não expressa.
-fn validate_framework(framework: &FrameworkConfig) -> Result<(), ConfigError> {
+fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), ConfigError> {
+    validate_app_url(&framework.app.url, env)?;
+    validate_tls(&framework.server.tls)?;
+    validate_metrics(&framework.metrics, &framework.web.health_path)?;
+    validate_ready(&framework.web, &framework.metrics)?;
+    validate_panel(&framework.panel, &framework.web, &framework.metrics)?;
+    validate_deprecations(&framework.web.deprecations)?;
+    validate_idempotency(&framework.web.idempotency)?;
+    if framework.database.sticky_reads.as_duration() > std::time::Duration::from_secs(300) {
+        return Err(ConfigError::Invalid(format!(
+            "`database.sticky_reads = \"{}\"` passa de 5m; use um prazo próximo do atraso da réplica, ou `0s` para desligar",
+            framework.database.sticky_reads
+        )));
+    }
+    validate_filter_fields(&framework.log.filter_fields)?;
+    if !(1..=1_000_000).contains(&framework.log.debug_sample) {
+        return Err(ConfigError::Invalid(format!(
+            "`log.debug_sample = {}` precisa ficar entre 1 (grava todos) e 1000000",
+            framework.log.debug_sample
+        )));
+    }
+    if framework.log.callsite_limit > 1_000_000 {
+        return Err(ConfigError::Invalid(format!(
+            "`log.callsite_limit = {}` precisa ficar entre 0 (desligado) e 1000000",
+            framework.log.callsite_limit
+        )));
+    }
+    // O semáforo do limite não aceita qualquer `usize`; um milhão já é mais que um processo atende.
+    if framework.web.max_concurrent_requests > 1_000_000 {
+        return Err(ConfigError::Invalid(format!(
+            "`web.max_concurrent_requests = {}` precisa ficar entre 0 (desligado) e 1000000",
+            framework.web.max_concurrent_requests
+        )));
+    }
+    if !(2..=1000).contains(&framework.database.n_plus_one_threshold) {
+        return Err(ConfigError::Invalid("`database.n_plus_one_threshold` precisa ficar entre 2 e 1000".into()));
+    }
     let pool = &framework.database.pool;
     if pool.max_connections == 0 {
         return Err(ConfigError::Invalid("`database.pool.max_connections` precisa ser pelo menos 1".into()));
@@ -631,6 +2671,227 @@ fn validate_framework(framework: &FrameworkConfig) -> Result<(), ConfigError> {
              reduza o mínimo ou aumente o máximo",
             pool.min_connections, pool.max_connections
         )));
+    }
+    Ok(())
+}
+
+/// `web.ready_path`: caminho fixo e próprio; `web.ready_timeout` numa faixa útil.
+fn validate_ready(web: &WebSection, metrics: &MetricsSection) -> Result<(), ConfigError> {
+    let path = web.ready_path.as_str();
+    if !path.starts_with('/') || path.len() < 2 || path.contains(['{', '}', '*', '?', '#', ' ']) {
+        return Err(ConfigError::Invalid(format!(
+            "`web.ready_path` ({path:?}) precisa ser um caminho fixo como \"/ready\""
+        )));
+    }
+    if path == web.health_path || (metrics.enabled && path == metrics.path) {
+        return Err(ConfigError::Invalid(
+            "`web.ready_path` precisa ser diferente de `web.health_path` e de `metrics.path`".into(),
+        ));
+    }
+    let openapi = web.openapi_path.as_str();
+    if !openapi.is_empty() {
+        if !openapi.starts_with('/') || openapi.len() < 2 || openapi.contains(['{', '}', '*', '?', '#', ' ']) {
+            return Err(ConfigError::Invalid(format!(
+                "`web.openapi_path` ({openapi:?}) precisa ser um caminho fixo como \"/api/openapi.json\" (ou vazio, para desligar)"
+            )));
+        }
+        if openapi == web.health_path || openapi == path || (metrics.enabled && openapi == metrics.path) {
+            return Err(ConfigError::Invalid(
+                "`web.openapi_path` precisa ser diferente de `web.health_path`, `web.ready_path` e `metrics.path`"
+                    .into(),
+            ));
+        }
+    }
+    let docs = web.openapi_docs_path.as_str();
+    if !docs.is_empty() {
+        if !docs.starts_with('/') || docs.len() < 2 || docs.contains(['{', '}', '*', '?', '#', ' ']) {
+            return Err(ConfigError::Invalid(format!(
+                "`web.openapi_docs_path` ({docs:?}) precisa ser um caminho fixo como \"/api/docs\" (ou vazio, para desligar)"
+            )));
+        }
+        if docs == web.health_path || docs == path || docs == openapi || (metrics.enabled && docs == metrics.path) {
+            return Err(ConfigError::Invalid(
+                "`web.openapi_docs_path` precisa ser diferente de `web.health_path`, `web.ready_path`, `web.openapi_path` e `metrics.path`"
+                    .into(),
+            ));
+        }
+    }
+    let timeout = web.ready_timeout.as_duration();
+    if timeout < std::time::Duration::from_millis(100) || timeout > std::time::Duration::from_secs(30) {
+        return Err(ConfigError::Invalid("`web.ready_timeout` precisa ficar entre 100ms e 30s".into()));
+    }
+    Ok(())
+}
+
+/// `[metrics]`: caminho próprio e token longo o bastante. As redes são conferidas pelo
+/// `rors-web`, que já interpreta CIDR.
+fn validate_metrics(metrics: &MetricsSection, health_path: &str) -> Result<(), ConfigError> {
+    if !metrics.enabled {
+        return Ok(());
+    }
+    let path = metrics.path.as_str();
+    if !path.starts_with('/') || path.len() < 2 || path.contains(['{', '}', '*', '?', '#', ' ']) {
+        return Err(ConfigError::Invalid(format!(
+            "`metrics.path` ({path:?}) precisa ser um caminho fixo como \"/metrics\""
+        )));
+    }
+    if path == health_path {
+        return Err(ConfigError::Invalid("`metrics.path` não pode ser o mesmo de `web.health_path`".into()));
+    }
+    if !metrics.token.is_empty() && metrics.token.len() < 32 {
+        return Err(ConfigError::Invalid(
+            "`metrics.token` precisa de pelo menos 32 caracteres; gere com `openssl rand -hex 32`".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `[panel]`: caminho fixo, próprio e sem conflito com os do framework; limite de memória.
+fn validate_panel(panel: &PanelSection, web: &WebSection, metrics: &MetricsSection) -> Result<(), ConfigError> {
+    if !panel.enabled {
+        return Ok(());
+    }
+    let path = panel.path.as_str();
+    if !path.starts_with('/') || path.len() < 2 || path.ends_with('/') || path.contains(['{', '}', '*', '?', '#', ' '])
+    {
+        return Err(ConfigError::Invalid(format!(
+            "`panel.path` ({path:?}) precisa ser um caminho fixo como \"/_rors\", sem `/` no fim"
+        )));
+    }
+    let taken = [web.health_path.as_str(), web.ready_path.as_str()]
+        .into_iter()
+        .chain((!web.openapi_path.is_empty()).then_some(web.openapi_path.as_str()))
+        .chain((!web.openapi_docs_path.is_empty()).then_some(web.openapi_docs_path.as_str()))
+        .chain(metrics.enabled.then_some(metrics.path.as_str()));
+    for other in taken {
+        if other == path || other.starts_with(&format!("{path}/")) {
+            return Err(ConfigError::Invalid(format!(
+                "`panel.path` ({path:?}) conflita com {other:?}, já usado pelo framework; escolha outro caminho"
+            )));
+        }
+    }
+    if !(1..=10_000).contains(&panel.max_requests) {
+        return Err(ConfigError::Invalid("`panel.max_requests` precisa ficar entre 1 e 10000".into()));
+    }
+    Ok(())
+}
+
+/// `[server.tls]`: os dois arquivos ou nenhum, versão e troca de chaves conhecidas.
+fn validate_tls(tls: &TlsSection) -> Result<(), ConfigError> {
+    if !tls.enabled() {
+        return Ok(());
+    }
+    if tls.cert.trim().is_empty() || tls.key.trim().is_empty() {
+        return Err(ConfigError::Invalid(
+            "`server.tls.cert` e `server.tls.key` andam juntos: defina os dois (ou nenhum, para servir HTTP)".into(),
+        ));
+    }
+    if !matches!(tls.min_version.as_str(), "1.2" | "1.3") {
+        return Err(ConfigError::Invalid(format!(
+            "`server.tls.min_version` ({:?}) precisa ser \"1.2\" ou \"1.3\"",
+            tls.min_version
+        )));
+    }
+    match tls.key_exchange.as_str() {
+        "hybrid" => {}
+        "hybrid_only" if tls.min_version == "1.3" => {}
+        "hybrid_only" => {
+            return Err(ConfigError::Invalid(
+                "`server.tls.key_exchange = \"hybrid_only\"` exige `server.tls.min_version = \"1.3\"`: o X25519MLKEM768 só existe no TLS 1.3".into(),
+            ));
+        }
+        other => {
+            return Err(ConfigError::Invalid(format!(
+                "`server.tls.key_exchange` ({other:?}) precisa ser \"hybrid\" ou \"hybrid_only\""
+            )));
+        }
+    }
+    let timeout = tls.handshake_timeout.as_duration();
+    if timeout < std::time::Duration::from_secs(1) || timeout > std::time::Duration::from_secs(60) {
+        return Err(ConfigError::Invalid("`server.tls.handshake_timeout` precisa ficar entre 1s e 60s".into()));
+    }
+    if !(1..=100_000).contains(&tls.max_handshakes) {
+        return Err(ConfigError::Invalid("`server.tls.max_handshakes` precisa ficar entre 1 e 100000".into()));
+    }
+    if tls.max_handshakes_per_ip == 0 || tls.max_handshakes_per_ip > tls.max_handshakes {
+        return Err(ConfigError::Invalid(format!(
+            "`server.tls.max_handshakes_per_ip` precisa ficar entre 1 e `server.tls.max_handshakes` ({})",
+            tls.max_handshakes
+        )));
+    }
+    Ok(())
+}
+
+/// `app.url`: vazia, ou `http(s)://host[:porta][/caminho]` sem consulta, fragmento, credenciais
+/// nem espaços; `http` só em `development` e `test`.
+fn validate_app_url(url: &str, env: &str) -> Result<(), ConfigError> {
+    if url.is_empty() {
+        return Ok(());
+    }
+    let invalid = |why: &str| {
+        ConfigError::Invalid(format!(
+            "`app.url` ({url:?}) {why}; use o endereço público da aplicação, como `https://loja.com`"
+        ))
+    };
+    let rest = if let Some(rest) = url.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        if !matches!(env, "development" | "test") {
+            return Err(invalid(&format!(
+                "usa `http`, que só é aceito em `development` e `test` (ambiente atual: `{env}`)"
+            )));
+        }
+        rest
+    } else {
+        return Err(invalid("precisa começar com `https://`"));
+    };
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(invalid("contém espaço ou caractere de controle"));
+    }
+    // `\` vira `/` nos navegadores (`https://evil.com\.loja.com` aponta para `evil.com`).
+    if url.contains(['\\', '<', '>', '"', '`', '{', '}', '|', '^']) {
+        return Err(invalid("contém um caractere que não pode aparecer numa URL"));
+    }
+    if url.contains(['?', '#']) {
+        return Err(invalid("não pode ter consulta (`?`) nem fragmento (`#`)"));
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(invalid("não pode ter usuário nem senha"));
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        // IPv6: `[::1]:3000`
+        Some(inside) => match inside.split_once(']') {
+            Some((ip, after))
+                if !ip.is_empty() && ip.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') =>
+            {
+                match after {
+                    "" => (ip, None),
+                    _ => match after.strip_prefix(':') {
+                        Some(port) => (ip, Some(port)),
+                        None => return Err(invalid("tem um endereço IPv6 malformado")),
+                    },
+                }
+            }
+            _ => return Err(invalid("tem um endereço IPv6 malformado")),
+        },
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let valid_name = authority.starts_with('[')
+        || (!host.is_empty()
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with('-')
+            && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    if host.is_empty() || !valid_name {
+        return Err(invalid("não tem um nome de servidor válido (letras, dígitos, `.` e `-`)"));
+    }
+    if let Some(port) = port
+        && !(port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0))
+    {
+        return Err(invalid("tem uma porta inválida (use um número de 1 a 65535)"));
     }
     Ok(())
 }
@@ -846,7 +3107,9 @@ impl Config {
                 Value::Table(table.iter().map(|(k, v)| (k.clone(), Self::display_value(&join(key, k), v))).collect())
             }
             _ if !Self::is_sensitive(key) => value.clone(),
-            Value::String(s) => Value::String(mask_url(s)),
+            // URLs de conexão continuam úteis no diagnóstico; outros segredos somem por inteiro.
+            Value::String(s) if key.ends_with("url") => Value::String(mask_url(s)),
+            Value::String(s) if s.is_empty() => Value::String(String::new()),
             _ => Value::String("****".into()),
         }
     }
@@ -904,6 +3167,145 @@ mod tests {
         assert_eq!(cfg.env(), "development");
         assert_eq!(cfg.framework(), &FrameworkConfig::default());
         assert_eq!(cfg.origins("server.port")[0].source, Source::Default);
+    }
+
+    #[test]
+    fn panel_is_active_only_in_local_environments() {
+        let panel = PanelSection::default();
+        assert_eq!(panel.path, "/_rors");
+        assert_eq!(panel.max_requests, 200);
+        assert!(panel.active_in("development"));
+        assert!(panel.active_in("test"));
+        assert!(!panel.active_in("production"));
+        assert!(!panel.active_in("staging"));
+        let off = PanelSection { enabled: false, ..PanelSection::default() };
+        assert!(!off.active_in("development"));
+    }
+
+    #[test]
+    fn panel_config_is_validated() {
+        let dir = project(&[("rors.toml", "[panel]\npath = \"/painel\"\nmax_requests = 50\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().panel.path, "/painel");
+        assert_eq!(cfg.framework().panel.max_requests, 50);
+
+        for (toml, needle) in [
+            ("[panel]\npath = \"_rors\"\n", "panel.path"),
+            ("[panel]\npath = \"/_rors/\"\n", "panel.path"),
+            ("[panel]\npath = \"/{x}\"\n", "panel.path"),
+            ("[panel]\npath = \"/metrics\"\n", "conflita"),
+            ("[panel]\npath = \"/up\"\n[web]\nhealth_path = \"/up/x\"\n", "conflita"),
+            ("[panel]\nmax_requests = 0\n", "panel.max_requests"),
+            ("[panel]\nmax_requests = 10001\n", "panel.max_requests"),
+            ("[panel]\nextra = 1\n", "extra"),
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
+        // Desligado, o caminho não é conferido.
+        let dir = project(&[("rors.toml", "[panel]\nenabled = false\npath = \"/metrics\"\n")]);
+        assert!(loader(&dir).load().is_ok());
+    }
+
+    #[test]
+    fn the_locale_comes_from_the_query_and_the_session_unless_turned_off() {
+        let i18n = I18nSection::default();
+        assert_eq!((i18n.query_param.as_str(), i18n.session_key.as_str()), ("locale", "locale"));
+        let dir = project(&[("rors.toml", "[i18n]\nquery_param = \"lang\"\nsession_key = \"\"\n")]);
+        let i18n = loader(&dir).load().unwrap().framework().i18n.clone();
+        assert_eq!((i18n.query_param.as_str(), i18n.session_key.as_str()), ("lang", ""), "vazio desliga");
+    }
+
+    #[test]
+    fn openapi_path_defaults_to_api_and_can_be_moved_or_turned_off() {
+        assert_eq!(WebSection::default().openapi_path, "/api/openapi.json");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_path = \"/v1/openapi.json\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_path, "/v1/openapi.json");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_path = \"\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_path, "", "vazio desliga");
+        let web = WebSection::default();
+        assert!(web.openapi_served_in("development") && web.openapi_served_in("test"));
+        assert!(!web.openapi_served_in("production") && !web.openapi_served_in("staging"), "público só com opt-in");
+        let public = WebSection { openapi_public: true, ..WebSection::default() };
+        assert!(public.openapi_served_in("production"));
+        let off = WebSection { openapi_path: String::new(), openapi_public: true, ..WebSection::default() };
+        assert!(!off.openapi_served_in("development"));
+        for (toml, needle) in [
+            ("[web]\nopenapi_path = \"api/openapi.json\"\n", "web.openapi_path"),
+            ("[web]\nopenapi_path = \"/api/{x}\"\n", "web.openapi_path"),
+            ("[web]\nopenapi_path = \"/ready\"\n", "diferente"),
+            ("[web]\nopenapi_path = \"/up\"\n", "diferente"),
+            ("[web]\nopenapi_path = \"/_rors/mail\"\n", "conflita"),
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn log_debug_sample_defaults_to_keeping_everything_and_refuses_zero() {
+        assert_eq!(LogSection::default().debug_sample, 1);
+        let dir = project(&[("rors.toml", "[log]\ndebug_sample = 10\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.debug_sample, 10);
+        for toml in ["[log]\ndebug_sample = 0\n", "[log]\ndebug_sample = 1000001\n"] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains("log.debug_sample"), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn log_callsite_limit_defaults_to_200_and_can_be_changed_or_turned_off() {
+        assert_eq!(LogSection::default().callsite_limit, 200);
+        let dir = project(&[("rors.toml", "[log]\ncallsite_limit = 50\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.callsite_limit, 50);
+        let dir = project(&[("rors.toml", "[log]\ncallsite_limit = 0\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.callsite_limit, 0, "0 desliga");
+        let dir = project(&[("rors.toml", "[log]\ncallsite_limit = 1000001\n")]);
+        let err = loader(&dir).load().expect_err("acima do máximo").to_string();
+        assert!(err.contains("log.callsite_limit"), "{err}");
+    }
+
+    #[test]
+    fn log_filter_fields_default_to_the_sensitive_names_and_can_be_replaced_or_emptied() {
+        assert_eq!(LogSection::default().filter_fields, DEFAULT_FILTER_FIELDS);
+        let dir = project(&[("rors.toml", "[log]\nfilter_fields = [\"senha\", \"rg\"]\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().log.filter_fields, ["senha", "rg"]);
+        let dir = project(&[("rors.toml", "[log]\nfilter_fields = []\n")]);
+        assert!(loader(&dir).load().unwrap().framework().log.filter_fields.is_empty(), "vazio desliga");
+        let many = (0..=MAX_FILTER_FIELDS).map(|i| format!("\"f{i}\"")).collect::<Vec<_>>().join(", ");
+        for toml in [
+            "[log]\nfilter_fields = [\"\"]\n".to_owned(),
+            "[log]\nfilter_fields = [\"user.password\"]\n".to_owned(),
+            "[log]\nfilter_fields = [\"pass word\"]\n".to_owned(),
+            format!("[log]\nfilter_fields = [{many}]\n"),
+        ] {
+            let dir = project(&[("rors.toml", &toml)]);
+            let err = loader(&dir).load().expect_err(&toml).to_string();
+            assert!(err.contains("log.filter_fields"), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn openapi_docs_path_defaults_to_api_docs_and_can_be_moved_or_turned_off() {
+        assert_eq!(WebSection::default().openapi_docs_path, "/api/docs");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_docs_path = \"/v1/docs\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_docs_path, "/v1/docs");
+        let dir = project(&[("rors.toml", "[web]\nopenapi_docs_path = \"\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.openapi_docs_path, "", "vazio desliga");
+        for (toml, needle) in [
+            ("[web]\nopenapi_docs_path = \"api/docs\"\n", "web.openapi_docs_path"),
+            ("[web]\nopenapi_docs_path = \"/api/{x}\"\n", "web.openapi_docs_path"),
+            ("[web]\nopenapi_docs_path = \"/api/openapi.json\"\n", "diferente"),
+            ("[web]\nopenapi_docs_path = \"/up\"\n", "diferente"),
+            ("[web]\nopenapi_docs_path = \"/_rors/mail\"\n", "conflita"),
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
     }
 
     #[test]
@@ -1030,6 +3432,71 @@ mod tests {
         assert!(!db.is_configured());
         assert_eq!(db.pool.max_connections, 10);
         assert_eq!(db.pool.acquire_timeout, HumanDuration::from_secs(3));
+        assert!(db.dump_schema, "db/schema.rs é regenerado por padrão");
+    }
+
+    #[test]
+    fn reader_url_is_empty_by_default_and_masked_when_set() {
+        assert_eq!(DatabaseSection::default().reader_url, "");
+        let toml =
+            "[database]\nurl = \"sqlite://db/app.sqlite3\"\nreader_url = \"postgres://app:s3nh4@replica/loja\"\n";
+        let dir = project(&[("rors.toml", toml)]);
+        let cfg = loader(&dir).load().unwrap();
+        let db = &cfg.framework().database;
+        assert_eq!(db.reader_url, "postgres://app:s3nh4@replica/loja");
+        assert!(!format!("{db:?}").contains("s3nh4"), "{db:?}");
+        assert!(Config::is_sensitive("database.reader_url"));
+    }
+
+    #[test]
+    fn sticky_reads_default_to_five_seconds_and_are_bounded() {
+        assert_eq!(DatabaseSection::default().sticky_reads.as_duration(), std::time::Duration::from_secs(5));
+        let dir = project(&[("rors.toml", "")]);
+        let off = loader(&dir).set("database.sticky_reads", "0s").load().unwrap();
+        assert_eq!(off.framework().database.sticky_reads.as_duration(), std::time::Duration::ZERO);
+        let err = loader(&dir).set("database.sticky_reads", "6m").load().unwrap_err().to_string();
+        assert!(err.contains("database.sticky_reads"), "{err}");
+    }
+
+    #[test]
+    fn n_plus_one_defaults_to_auto_and_resolves_by_environment() {
+        let db = DatabaseSection::default();
+        assert_eq!((db.n_plus_one, db.n_plus_one_threshold), (NPlusOneMode::Auto, 5));
+        assert_eq!(NPlusOneMode::Auto.resolve("development"), NPlusOneMode::Warn);
+        assert_eq!(NPlusOneMode::Auto.resolve("test"), NPlusOneMode::Raise);
+        assert_eq!(NPlusOneMode::Auto.resolve("production"), NPlusOneMode::Off);
+        assert_eq!(NPlusOneMode::Warn.resolve("production"), NPlusOneMode::Warn);
+        assert_eq!(NPlusOneMode::Off.resolve("test"), NPlusOneMode::Off);
+
+        let dir = project(&[("rors.toml", "[database]\nn_plus_one = \"warn\"\nn_plus_one_threshold = 3\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().database.n_plus_one, NPlusOneMode::Warn);
+        assert_eq!(cfg.framework().database.n_plus_one_threshold, 3);
+        for toml in [
+            "[database]\nn_plus_one = \"loud\"\n",
+            "[database]\nn_plus_one_threshold = 1\n",
+            "[database]\nn_plus_one_threshold = 1001\n",
+        ] {
+            let dir = project(&[("rors.toml", toml)]);
+            let err = loader(&dir).load().expect_err(toml).to_string();
+            assert!(err.contains("n_plus_one"), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn dump_schema_can_be_turned_off() {
+        let dir = project(&[("rors.toml", "[database]\ndump_schema = false\n")]);
+        assert!(!loader(&dir).load().unwrap().framework().database.dump_schema);
+        let cfg = loader(&dir).env_vars([("RORS__DATABASE__DUMP_SCHEMA", "true")]).load().unwrap();
+        assert!(cfg.framework().database.dump_schema);
+    }
+
+    #[test]
+    fn drop_outside_development_is_off_by_default_and_can_be_allowed() {
+        let dir = project(&[]);
+        assert!(!loader(&dir).load().unwrap().framework().database.allow_drop);
+        let cfg = loader(&dir).env_vars([("RORS__DATABASE__ALLOW_DROP", "true")]).load().unwrap();
+        assert!(cfg.framework().database.allow_drop);
     }
 
     #[test]
@@ -1081,6 +3548,24 @@ mod tests {
         section.insert("url".into(), Value::String("postgres://app:s3nh4@db/loja".into()));
         let shown = Config::display_value("database", &Value::Table(section)).to_string();
         assert!(!shown.contains("s3nh4") && shown.contains("app:****@db"), "{shown}");
+
+        // um segredo que não é URL some por inteiro (`mask_url` o devolveria como está)
+        let password = |raw: &str| Config::display_value("mailer.smtp.password", &Value::String(raw.into()));
+        assert_eq!(password("s3nh4-sem-url"), Value::String("****".into()));
+        assert_eq!(password(""), Value::String(String::new()));
+        let mut smtp = Table::new();
+        smtp.insert("password".into(), Value::String("s3nh4".into()));
+        let mut mailer = Table::new();
+        mailer.insert("smtp".into(), Value::Table(smtp));
+        let shown = Config::display_value("mailer", &Value::Table(mailer)).to_string();
+        assert!(!shown.contains("s3nh4"), "{shown}");
+    }
+
+    #[test]
+    fn smtp_debug_never_shows_the_password() {
+        let smtp = SmtpSection { password: "s3nh4".into(), ..SmtpSection::default() };
+        let shown = format!("{smtp:?}");
+        assert!(!shown.contains("s3nh4") && shown.contains("****"), "{shown}");
     }
 
     /// Propriedade: para qualquer senha (inclusive com caracteres especiais sem codificação),
@@ -1114,6 +3599,241 @@ mod tests {
         let debug = format!("{db:?}");
         assert!(!debug.contains("s3nh4"), "{debug}");
         assert!(debug.contains("app:****@db"), "{debug}");
+    }
+
+    #[test]
+    fn app_url_is_empty_by_default_and_public_url_asks_for_it() {
+        let dir = project(&[]);
+        let cfg = loader(&dir).env("production").load().unwrap();
+        assert_eq!(cfg.framework().app.url, "");
+        let err = cfg.framework().app.public_url().unwrap_err().to_string();
+        assert!(err.contains("RORS-CFG-002") && err.contains("RORS__APP__URL"), "{err}");
+    }
+
+    #[test]
+    fn app_url_drops_the_trailing_slash() {
+        let dir = project(&[("rors.toml", "[app]\nurl = \"https://loja.exemplo/app/\"\n")]);
+        let cfg = loader(&dir).env("production").load().unwrap();
+        assert_eq!(cfg.framework().app.public_url().unwrap(), "https://loja.exemplo/app");
+    }
+
+    #[test]
+    fn app_url_accepts_http_only_in_development_and_test() {
+        for env in ["development", "test"] {
+            let cfg = ConfigLoader::new(project(&[]).path())
+                .env_vars([("RORS__APP__URL".to_owned(), "http://localhost:3000".to_owned())])
+                .env(env)
+                .load()
+                .unwrap();
+            assert_eq!(cfg.framework().app.public_url().unwrap(), "http://localhost:3000");
+        }
+        let dir = project(&[("rors.toml", "[app]\nurl = \"http://loja.exemplo\"\n")]);
+        let err = loader(&dir).env("production").load().unwrap_err().to_string();
+        assert!(err.contains("RORS-CFG-002") && err.contains("app.url") && err.contains("https"), "{err}");
+    }
+
+    #[test]
+    fn well_formed_app_urls_are_accepted() {
+        for url in [
+            "https://loja.exemplo",
+            "https://loja.exemplo:8443/app/",
+            "https://[::1]:8443",
+            "https://192.0.2.10",
+            "https://sub-dominio.loja.exemplo/a/b",
+        ] {
+            let dir = project(&[]);
+            assert!(loader(&dir).env("production").set("app.url", url).load().is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn malformed_app_urls_are_rejected() {
+        for url in [
+            "loja.exemplo",
+            "ftp://loja.exemplo",
+            "https://",
+            "https:///caminho",
+            "https://:443",
+            "https://loja.exemplo/?x=1",
+            "https://loja.exemplo/#frag",
+            "https://ana:s3nh4@loja.exemplo",
+            "https://loja .exemplo",
+            "https://loja.exemplo/\nX",
+            "https://evil.exemplo\\.loja.exemplo",
+            "https://loja.exemplo:abc",
+            "https://loja.exemplo:99999",
+            "https://loja.exemplo:0",
+            "https://loja.exemplo:",
+            "https://[::1",
+            "https://[]",
+            "https://[::1]x",
+            "https://loja_exemplo",
+            "https://-loja.exemplo",
+            "https://loja.exemplo/<script>",
+        ] {
+            let dir = project(&[]);
+            let err = loader(&dir).env("production").set("app.url", url).load().expect_err(url).to_string();
+            assert!(err.contains("RORS-CFG-002") && err.contains("app.url"), "{url}: {err}");
+        }
+    }
+
+    /// Erro de carga com TLS ligado e as chaves numéricas dadas.
+    fn l2(dir: &tempfile::TempDir, numbers: &[(&str, i64)]) -> String {
+        let mut l = loader(dir).set("server.tls.cert", "c.pem").set("server.tls.key", "k.pem");
+        for (k, v) in numbers {
+            l = l.set(*k, *v);
+        }
+        l.load().expect_err("inválido").to_string()
+    }
+
+    #[test]
+    fn tls_is_off_by_default_and_validated_when_on() {
+        let dir = project(&[]);
+        let tls = loader(&dir).load().unwrap().framework().server.tls.clone();
+        assert!(!tls.enabled());
+        assert_eq!((tls.min_version.as_str(), tls.key_exchange.as_str()), ("1.2", "hybrid"));
+        let ok = loader(&dir)
+            .set("server.tls.cert", "certs/cert.pem")
+            .set("server.tls.key", "certs/key.pem")
+            .set("server.tls.min_version", "1.3")
+            .set("server.tls.key_exchange", "hybrid_only")
+            .load()
+            .unwrap();
+        assert!(ok.framework().server.tls.enabled());
+        let too_many = l2(&dir, &[("server.tls.max_handshakes", 10), ("server.tls.max_handshakes_per_ip", 11)]);
+        assert!(too_many.contains("max_handshakes_per_ip"), "{too_many}");
+        let cases: [&[(&str, &str)]; 5] = [
+            &[("server.tls.cert", "c.pem")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.min_version", "1.1")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.key_exchange", "classic")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.key_exchange", "hybrid_only")],
+            &[("server.tls.cert", "c.pem"), ("server.tls.key", "k.pem"), ("server.tls.handshake_timeout", "5m")],
+        ];
+        for case in cases {
+            let mut l = loader(&dir);
+            for (k, v) in case {
+                l = l.set(*k, *v);
+            }
+            let err = l.load().expect_err("inválido").to_string();
+            assert!(err.contains("RORS-CFG-002") && err.contains("server.tls"), "{case:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn civil_days_counts_from_the_epoch_and_refuses_impossible_dates() {
+        assert_eq!(civil_days("1970-01-01"), Some(0));
+        assert_eq!(civil_days("2000-03-01"), Some(11_017));
+        assert_eq!(civil_days("2027-06-30"), Some(20_999));
+        assert_eq!(civil_days("2024-02-29"), Some(19_782), "ano bissexto");
+        for bad in [
+            "2023-02-29",
+            "1900-02-29",
+            "2027-13-01",
+            "2027-00-10",
+            "2027-04-31",
+            "1969-12-31",
+            "27-06-30",
+            "2027-6-30",
+            "2027-06-30x",
+            "+027-06-30",
+            "",
+        ] {
+            assert_eq!(civil_days(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn deprecations_are_empty_by_default_and_validated_at_load() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().web.deprecations.is_empty());
+        let ok = project(&[(
+            "config/default.toml",
+            "[[web.deprecations]]\npath = \"/api/v1\"\nsince = \"2026-12-01\"\nsunset = \"2027-06-30\"\nlink = \"https://exemplo.com/v2\"\n",
+        )]);
+        let rules = loader(&ok).load().unwrap().framework().web.deprecations.clone();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].sunset_days(), Some(20_999));
+        for (rule, expected) in [
+            ("path = \"api/v1\"\nsince = \"2026-12-01\"", "prefixo literal"),
+            ("path = \"/api?v=1\"\nsince = \"2026-12-01\"", "prefixo literal"),
+            ("path = \"/api/{id}\"\nsince = \"2026-12-01\"", "prefixo literal"),
+            ("path = \"/api/v1\"\nsince = \"2026-02-30\"", "`since = \"2026-02-30\"`"),
+            ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nsunset = \"2026-11-30\"", "vem antes de `since`"),
+            ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nlink = \"javascript:alert(1)\"", "`link = "),
+            ("path = \"/api/v1\"\nsince = \"2026-12-01\"\nlink = \"https://x.com/a b\"", "`link = "),
+            ("path = \"/api/v1\"", "missing field `since`"),
+        ] {
+            let dir = project(&[("config/default.toml", &format!("[[web.deprecations]]\n{rule}\n"))]);
+            let err = loader(&dir).load().unwrap_err().to_string();
+            assert!(err.contains(expected), "{rule}: {err}");
+        }
+    }
+
+    #[test]
+    fn forwarded_header_defaults_to_x_forwarded_for() {
+        let dir = project(&[]);
+        let section = loader(&dir).load().unwrap().framework().security.rate_limit.clone();
+        assert_eq!(section.forwarded_header, ForwardedHeader::XForwardedFor);
+        let set = loader(&dir).set("security.rate_limit.forwarded_header", "forwarded").load().unwrap();
+        assert_eq!(set.framework().security.rate_limit.forwarded_header, ForwardedHeader::Forwarded);
+        let err = loader(&dir).set("security.rate_limit.forwarded_header", "x-real-ip").load().unwrap_err().to_string();
+        assert!(err.contains("forwarded_header") || err.contains("x-real-ip"), "{err}");
+    }
+
+    #[test]
+    fn idempotency_defaults_overrides_and_limits() {
+        let dir = project(&[]);
+        let section = loader(&dir).load().unwrap().framework().web.idempotency.clone();
+        assert!(section.enabled);
+        assert_eq!(section.ttl, HumanDuration::from_secs(86_400));
+        assert_eq!(section.max_keys, 10_000);
+        let set = loader(&dir)
+            .set("web.idempotency.enabled", false)
+            .set("web.idempotency.ttl", "1h")
+            .set("web.idempotency.max_keys", 50)
+            .load()
+            .unwrap();
+        let section = &set.framework().web.idempotency;
+        assert_eq!((section.enabled, section.ttl, section.max_keys), (false, HumanDuration::from_secs(3600), 50));
+        assert_eq!(section.store, "memory");
+        assert_eq!(
+            loader(&dir).set("web.idempotency.store", "database").load().unwrap().framework().web.idempotency.store,
+            "database"
+        );
+        for (key, value) in [
+            ("web.idempotency.ttl", toml::Value::from("8d")),
+            ("web.idempotency.max_keys", 0.into()),
+            ("web.idempotency.store", "redis".into()),
+        ] {
+            let err = loader(&dir).set(key, value).load().unwrap_err().to_string();
+            assert!(err.contains(key), "{err}");
+        }
+    }
+
+    #[test]
+    fn traceparent_is_read_by_default_and_can_be_turned_off() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().web.traceparent);
+        let off = loader(&dir).set("web.traceparent", false).load().unwrap();
+        assert!(!off.framework().web.traceparent);
+    }
+
+    #[test]
+    fn etag_is_on_by_default_and_can_be_turned_off() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().web.etag);
+        let off = loader(&dir).set("web.etag", false).load().unwrap();
+        assert!(!off.framework().web.etag);
+    }
+
+    #[test]
+    fn max_concurrent_requests_defaults_to_1024_and_is_bounded() {
+        let dir = project(&[]);
+        assert_eq!(loader(&dir).load().unwrap().framework().web.max_concurrent_requests, 1024);
+        let off = loader(&dir).set("web.max_concurrent_requests", 0).load().unwrap();
+        assert_eq!(off.framework().web.max_concurrent_requests, 0);
+        let err = loader(&dir).set("web.max_concurrent_requests", 1_000_001).load().unwrap_err().to_string();
+        assert!(err.contains("RORS-CFG-002") && err.contains("web.max_concurrent_requests"), "{err}");
     }
 
     #[test]

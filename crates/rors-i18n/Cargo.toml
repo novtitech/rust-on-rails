@@ -1,0 +1,26 @@
+[package]
+name = "rors-i18n"
+description = "I18n do Rust on Rails: mensagens do Project Fluent por idioma"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+fluent-bundle.workspace = true
+rors-contract.workspace = true
+rors-core.workspace = true
+rors-web.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+unic-langid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true }
+
+[lints]
+workspace = true

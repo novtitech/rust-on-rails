@@ -37,14 +37,16 @@ O desenho completo, com a comparação com Rails, Laravel, Phoenix, NestJS, Spri
 
 ## Estado do projeto
 
-**Versão 0.4.1: marco 1 do MVP, governança para agentes de IA e a camada de dados até as associações e os geradores (M2.1 a M2.5); a 0.4.1 corrige vulnerabilidades no `serde_json`.** Ainda não publicado no crates.io; use a partir do código-fonte.
+**Versão 0.5.0: os marcos M2.6 a M6 (o `rors mcp` e as skills para agentes de IA, segurança e frontend, jobs, e-mail e I18n, observabilidade e deploy) sobre o MVP da 0.4.** Ainda não publicado no crates.io; use a partir do código-fonte.
 
 | Marco | Escopo | Situação |
 |-------|--------|----------|
 | **M1: núcleo** | Configuração em camadas, actions com registro automático, erros problem+json, middleware padrão, testes em memória, CLI | ✅ concluído |
-| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, `generate model/scaffold` | 🚧 em andamento: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações) e M2.5 (geradores `migration`, `model` e `resource`) concluídos |
-| M3: IA | `rors mcp`, skills essenciais, memória versionada do projeto | planejado |
-| M4: segurança e frontend | CSRF, CSP com nonce, Argon2id, rate limit, Bridge + React/Vite/Tailwind | planejado |
+| M2: dados | `rors-record` (PostgreSQL e SQLite), migrations, Records, query builder, `sql!`, geradores | ✅ concluído: M2.1 (conexão, transações, migrations), M2.2 (Records e changesets), M2.3 (query builder), M2.4 (associações), M2.5 (geradores `migration`, `model` e `resource`), M2.6 (`db/schema.rs` e `sql!` verificado) e M2.7 (lint de migrations), os dois últimos ainda não lançados |
+| M3: IA | `rors mcp`, skills essenciais e memória versionada do projeto (prontos, não lançados) | concluído |
+| M4: segurança e frontend | CSRF por origem, CSP com nonce (M4.1), limite de requisições (M4.2) e senhas com Argon2id (M4.3) o Bridge no servidor (M4.4) os contratos TypeScript gerados (M4.5) o `web/` com React/Vite/Tailwind no `rors new` (M4.6) as sessões com token contra CSRF (M4.7) as sessões no banco (M4.8) o `rors g auth` (M4.9) o `@rors/react` no projeto (M4.10) as páginas de login e cadastro (M4.11) e o HTTPS embutido com X25519MLKEM768 (M4.12), prontos e não lançados | em andamento |
+| M5: produto | Jobs em segundo plano com a fila no banco (M5.1), e-mail com envio por job e SMTP com TLS (M5.2) redefinição de senha no `rors g auth` (M5.3) policies simples com `rors check authz` (M5.4) I18n com Fluent conferido na compilação (M5.5) o `rors generate scaffold` com páginas, formulário e policy (M5.6) o `rors generate api` versionado com Resource próprio (M5.7) a unicidade de jobs com `unique_for` (M5.8) os jobs agendados com `cron` (M5.9) o `i18n.ts` com as mensagens dos `.ftl` tipadas no React (M5.10) os templates de e-mail em Askama conferidos na compilação (M5.11) o `rors generate mailer` (M5.12) e o `rors generate job` (M5.13), prontos e não lançados | em andamento |
+| M6: observabilidade e deploy | Métricas HTTP em `/metrics` no formato do Prometheus, protegidas por token ou rede liberada (M6.1), o readiness em `/ready` (M6.2), o `rors generate dockerfile` com imagem distroless sem root (M6.3), o `rors build` com pacote e manifest de hashes (M6.4), as unidades systemd com hardening (M6.5), o `rors deploy onprem` por SSH com rollback (M6.6), as métricas de filas de jobs e do pool do banco (M6.7), o painel de desenvolvimento `/_rors` com requisições, rotas, jobs e migrations (M6.8), as consultas por requisição com o detector de N+1, que falha os testes (M6.9), o preview dos e-mails capturados em `/_rors/mail` (M6.10), o `rors-proxy` com troca blue/green depois do `/ready` (M6.11) o deploy sem janela de indisponibilidade por ele (M6.12) a unidade systemd do proxy (M6.13) o HTTPS no proxy com certificado por app e troca de chaves híbrida (M6.14) o `rors server` que recompila ao salvar sem fechar a porta (M6.15) o `rors test` por fatia, com watch e JSON (M6.16) e o `--bootstrap` que prepara o host do deploy (M6.17), prontos e não lançados | em andamento |
 
 Detalhes e versões 1.0 a 3.0 no [roadmap](docs/13-roadmap.md).
 
@@ -177,11 +179,18 @@ Chaves desconhecidas são erro, com sugestão (`web.timout` → "você quis dize
 | `rors new <nome> [--preset fullstack\|api\|minimal]` | Cria um projeto |
 | `rors generate slice <nome>` | Nova fatia vertical (actions + teste) |
 | `rors generate action <fatia> <fn> --method POST --path /x` | Nova action (stub 501 até ser implementada) |
+| `rors generate scaffold <Record> campos…` | CRUD com páginas React, formulário, policy e testes (preset `fullstack`) |
+| `rors generate api <Record> [--version v1]` | API JSON `/api/v1/...` com Resource próprio, policy e teste, para um Record existente |
 | `rors server [--port] [--env]` | Servidor de desenvolvimento |
 | `rors routes [--json]` | Tabela de rotas |
+| `rors explain action <nome>\|model <Record> [--json]` | Rota, acesso e pilha de middleware efetiva de uma action; colunas, associações, schema e SQL de um Record |
 | `rors config show\|explain\|check` | Configuração efetiva, origem e documentação |
-| `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`) |
-| `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config |
+| `rors db migrate\|rollback [--steps N]\|status [--json]` | Migrations (feature `sqlite` ou `postgres` do `rors`); `migrate` e `rollback` regeneram `db/schema.rs` |
+| `rors db create\|drop\|seed\|setup\|reset\|redo [--json]` | Ciclo de vida do banco: `setup` = create + migrate + seed, `reset` = drop + setup; `drop` e `reset` só em `development` e `test` |
+| `rors db schema [--check] [--json]` | Regenera (ou confere) `db/schema.rs`, lido pelo `sql!` na compilação |
+| `rors db lint [--json]` | Riscos das migrations para o deploy (rename, drop, índice em tabela existente), sem banco |
+| `rors check boundaries [--json]` | Fronteiras entre fatias: só a API pública de outra fatia, domínio puro, `infra` só na composição, sem ciclos (`RORS-ARCH-*`) |
+| `rors verify [--json]` | Definição de pronto: fmt, clippy, testes, config, autorização, migrations e frontend |
 | `rors doctor` | Diagnóstico do ambiente |
 
 O binário de cada aplicação também aceita `serve`, `routes`, `config ...` e `db ...` diretamente (útil em containers e no deploy).
@@ -196,6 +205,7 @@ rust-on-rails/
 │   ├── rors-web/      # actions, rotas, erros, extratores, middleware, servidor, TestApp
 │   ├── rors-macros/   # #[action], #[migration], #[derive(Record)], #[derive(Changeset)]
 │   ├── rors-record/   # camada de dados: Db, Tx, migrations, Records e changesets (SQLite e PostgreSQL)
+│   ├── rors-bench/    # overhead contra o Axum puro, tempos do CRUD e do reinício (`dx`) e RoRs-Bench (`ai`)
 │   └── rors-cli/      # binário `rors` e templates de projeto
 ├── examples/hello/    # app de referência (contrato de comportamento)
 ├── docs/              # arquitetura e decisões (17 documentos)

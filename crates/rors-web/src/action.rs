@@ -15,6 +15,24 @@ use serde::Serialize;
 /// Roteador de método produzido por uma action.
 pub type ActionRoute = MethodRouter<Ctx>;
 
+/// Futuro de uma action com o tipo apagado: o mesmo que o `Handler` do Axum devolve para funções.
+pub type ActionFuture = std::pin::Pin<Box<dyn std::future::Future<Output = axum::response::Response> + Send>>;
+
+/// Uma action com o tipo apagado, gerada por `#[action]` (ADR 0060).
+pub type ErasedAction = fn(axum::extract::Request, Ctx) -> ActionFuture;
+
+/// Rota de uma action com o tipo apagado.
+///
+/// O maquinário genérico do Axum (`MethodRouter::on`, o encaixe do handler) é instanciado uma vez,
+/// para o ponteiro de função, e não uma vez por action. O compilador agrupa essas instâncias por
+/// onde o genérico foi definido: com uma por action, uma action nova invalidava o código gerado
+/// para todas, e o reinício do `rors server` crescia com o número de actions (ADR 0060).
+pub fn erased_route(method: HttpMethod, action: ErasedAction) -> ActionRoute {
+    let handler =
+        move |axum::extract::State(ctx): axum::extract::State<Ctx>, req: axum::extract::Request| action(req, ctx);
+    axum::routing::on(method.filter(), handler)
+}
+
 /// Todas as actions registradas com `#[action]` nos crates linkados ao binário.
 #[linkme::distributed_slice]
 pub static ACTIONS: [ActionDef];
@@ -45,6 +63,19 @@ impl HttpMethod {
     }
 
     /// Queries não mudam estado; commands mudam (CQRS leve).
+    const fn filter(self) -> axum::routing::MethodFilter {
+        use axum::routing::MethodFilter;
+        match self {
+            HttpMethod::Get => MethodFilter::GET,
+            HttpMethod::Head => MethodFilter::HEAD,
+            HttpMethod::Post => MethodFilter::POST,
+            HttpMethod::Put => MethodFilter::PUT,
+            HttpMethod::Patch => MethodFilter::PATCH,
+            HttpMethod::Delete => MethodFilter::DELETE,
+            HttpMethod::Options => MethodFilter::OPTIONS,
+        }
+    }
+
     pub const fn kind(self) -> ActionKind {
         match self {
             HttpMethod::Get | HttpMethod::Head | HttpMethod::Options => ActionKind::Query,
@@ -77,6 +108,20 @@ pub struct ActionDef {
     pub handler: &'static str,
     pub file: &'static str,
     pub line: u32,
+    /// Se o corpo aplica `authorize!(..)?`, se a action declarou `skip_authz` ou nenhum dos dois.
+    pub authz: crate::policy::Authz,
+    /// O motivo de `#[action(.., skip_authz = "motivo")]`.
+    pub skip_authz: Option<&'static str>,
+    /// Limite do corpo em bytes de `#[action(.., body_limit = "10MB")]` (ADR 0139); `None` usa
+    /// o padrão de 2 MiB dos extratores.
+    pub body_limit: Option<usize>,
+    /// Prazo de `#[action(.., timeout = "60s")]` (ADR 0140); `None` usa `web.timeout`.
+    pub timeout: Option<std::time::Duration>,
+    /// Taxa de `#[action(.., rate_limit = "5/min")]` (ADR 0141): vira a regra `action.<nome>`,
+    /// por IP, só nesta rota.
+    pub rate_limit: Option<&'static str>,
+    /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
+    pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
 }
 
@@ -92,6 +137,7 @@ impl ActionDef {
 
 /// Visão serializável de uma rota (`rors routes --json`, MCP).
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RouteInfo {
     pub name: &'static str,
     pub method: HttpMethod,
@@ -100,6 +146,32 @@ pub struct RouteInfo {
     pub handler: &'static str,
     pub file: String,
     pub line: u32,
+    pub authz: crate::policy::Authz,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_authz: Option<&'static str>,
+    /// Limite do corpo em bytes, quando a action declara `body_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_limit: Option<usize>,
+    /// Prazo em milissegundos, quando a action declara `timeout`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    /// Taxa por IP, quando a action declara `rate_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<&'static str>,
+    /// A depreciação de `[[web.deprecations]]` que cobre o path (ADR 0328).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<RouteDeprecation>,
+}
+
+/// A regra de `[[web.deprecations]]` que cobre uma rota, com as datas como na configuração.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct RouteDeprecation {
+    /// `AAAA-MM-DD` do cabeçalho `Deprecation`.
+    pub since: String,
+    /// `AAAA-MM-DD` do cabeçalho `Sunset`, quando a regra tem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sunset: Option<String>,
 }
 
 impl From<&ActionDef> for RouteInfo {
@@ -112,6 +184,12 @@ impl From<&ActionDef> for RouteInfo {
             handler: def.handler,
             file: def.file.replace('\\', "/"),
             line: def.line,
+            authz: def.authz,
+            skip_authz: def.skip_authz,
+            body_limit: def.body_limit,
+            timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
+            rate_limit: def.rate_limit,
+            deprecated: None,
         }
     }
 }
@@ -213,11 +291,26 @@ impl RouteTable {
         self.actions.iter().copied().find(|d| d.name == name)
     }
 
+    /// Os prazos declarados por `#[action(.., timeout = "…")]`, por path modelo e método.
+    pub(crate) fn timeouts(&self) -> crate::middleware::RouteTimeouts {
+        let mut out = crate::middleware::RouteTimeouts::default();
+        for def in &self.actions {
+            if let Some(timeout) = def.timeout {
+                out.insert(def.path, def.method.as_str(), timeout);
+            }
+        }
+        out
+    }
+
     /// Monta o roteador agrupando os métodos de cada path.
     pub fn router(&self) -> Router<Ctx> {
         let mut grouped: BTreeMap<&str, ActionRoute> = BTreeMap::new();
         for def in &self.actions {
-            let route = (def.route)();
+            let mut route = (def.route)();
+            // Só no método desta action: o limite não vaza para outras actions do mesmo path.
+            if let Some(limit) = def.body_limit {
+                route = route.layer(axum::extract::DefaultBodyLimit::max(limit));
+            }
             let merged = match grouped.remove(def.path) {
                 Some(existing) => existing.merge(route),
                 None => route,
@@ -238,8 +331,15 @@ pub fn format_routes(infos: &[RouteInfo]) -> String {
             ActionKind::Query => "query",
             ActionKind::Command => "command",
         };
+        let notice = match &i.deprecated {
+            Some(RouteDeprecation { since, sunset: Some(sunset) }) => {
+                format!("  ⚠ depreciada desde {since}, sai em {sunset}")
+            }
+            Some(RouteDeprecation { since, sunset: None }) => format!("  ⚠ depreciada desde {since}"),
+            None => String::new(),
+        };
         out.push_str(&format!(
-            "{:<w_name$}  {:<7}  {:<w_path$}  {:<7}  {}\n",
+            "{:<w_name$}  {:<7}  {:<w_path$}  {:<7}  {}{notice}\n",
             i.name,
             i.method.as_str(),
             i.path,
@@ -254,8 +354,60 @@ pub fn format_routes(infos: &[RouteInfo]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_deprecated_route_shows_its_dates_in_the_table() {
+        let info = |path, deprecated| RouteInfo { path, deprecated, ..crate::deprecation::tests::info("/") };
+        let table = format_routes(&[
+            info("/api/v1/x", Some(RouteDeprecation { since: "2026-01-01".into(), sunset: Some("2027-06-30".into()) })),
+            info("/api/v2/x", Some(RouteDeprecation { since: "2026-12-01".into(), sunset: None })),
+            info("/x", None),
+        ]);
+        let lines: Vec<&str> = table.lines().collect();
+        assert!(
+            lines.get(1).is_some_and(|l| l.ends_with("app::x::y  ⚠ depreciada desde 2026-01-01, sai em 2027-06-30"))
+        );
+        assert!(lines.get(2).is_some_and(|l| l.ends_with("app::x::y  ⚠ depreciada desde 2026-12-01")));
+        assert!(lines.get(3).is_some_and(|l| l.ends_with("app::x::y")), "{table}");
+    }
+
     fn noop() -> ActionRoute {
         axum::routing::get(|| async { "ok" })
+    }
+
+    fn erased_ok(_req: axum::extract::Request, _ctx: Ctx) -> ActionFuture {
+        Box::pin(async { axum::response::IntoResponse::into_response("ok") })
+    }
+
+    async fn status(router: &Router, method: &str) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+        let req = axum::http::Request::builder().method(method).uri("/x").body(axum::body::Body::empty()).unwrap();
+        let Ok(res) = router.clone().oneshot(req).await;
+        res.status()
+    }
+
+    /// ADR 0060: a rota com o tipo apagado respeita o método, com o `HEAD` automático do `GET`.
+    #[tokio::test]
+    async fn erased_routes_answer_only_their_method() {
+        use axum::http::StatusCode;
+        let ctx = Ctx::new(
+            rors_core::ConfigLoader::new(std::env::temp_dir()).env("test").load().unwrap(),
+            rors_core::Services::default(),
+        );
+        let get = Router::new().route("/x", erased_route(HttpMethod::Get, erased_ok)).with_state(ctx.clone());
+        assert_eq!(status(&get, "GET").await, StatusCode::OK);
+        assert_eq!(status(&get, "HEAD").await, StatusCode::OK);
+        assert_eq!(status(&get, "POST").await, StatusCode::METHOD_NOT_ALLOWED);
+        for (method, name) in [
+            (HttpMethod::Post, "POST"),
+            (HttpMethod::Put, "PUT"),
+            (HttpMethod::Patch, "PATCH"),
+            (HttpMethod::Delete, "DELETE"),
+            (HttpMethod::Options, "OPTIONS"),
+        ] {
+            let router = Router::new().route("/x", erased_route(method, erased_ok)).with_state(ctx.clone());
+            assert_eq!(status(&router, name).await, StatusCode::OK, "{name}");
+            assert_eq!(status(&router, "GET").await, StatusCode::METHOD_NOT_ALLOWED, "{name}");
+        }
     }
 
     fn leak(def: ActionDef) -> &'static ActionDef {
@@ -263,7 +415,21 @@ mod tests {
     }
 
     fn def(name: &'static str, method: HttpMethod, path: &'static str) -> &'static ActionDef {
-        leak(ActionDef { name, method, path, handler: name, file: "test.rs", line: 1, route: noop })
+        leak(ActionDef {
+            name,
+            method,
+            path,
+            handler: name,
+            file: "test.rs",
+            line: 1,
+            authz: crate::policy::Authz::Unchecked,
+            skip_authz: None,
+            body_limit: None,
+            timeout: None,
+            rate_limit: None,
+            api: rors_contract::openapi::Shape::EMPTY,
+            route: noop,
+        })
     }
 
     #[test]

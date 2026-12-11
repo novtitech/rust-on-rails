@@ -4,7 +4,7 @@
 //! aspas duplas; valores padrão de texto têm as aspas simples duplicadas. Nada de entrada
 //! externa chega aqui: as migrations são código da aplicação.
 
-use super::dsl::{Column, ColumnType, DefaultValue, Index, Migration, OnDelete, Op};
+use super::dsl::{Column, ColumnType, DefaultValue, Index, MAX_STRING_LIMIT, Migration, OnDelete, Op};
 use crate::db::Dialect;
 
 /// Tamanho máximo de identificador no PostgreSQL (`NAMEDATALEN - 1`).
@@ -12,11 +12,15 @@ const MAX_IDENTIFIER: usize = 63;
 
 /// Instruções SQL que aplicam a migration.
 pub(crate) fn up(migration: &Migration, dialect: Dialect) -> Result<Vec<String>, String> {
-    migration.ops.iter().map(|op| render(op, dialect)).collect()
+    concurrent_alone(migration)?;
+    migration.ops.iter().filter(|op| op.runs_on(dialect)).map(|op| render(op, dialect)).collect()
 }
 
 /// Instruções SQL que desfazem a migration, ou `Err(operação)` com a primeira irreversível.
 pub(crate) fn down(migration: &Migration, dialect: Dialect) -> Result<Result<Vec<String>, String>, String> {
+    if let Err(message) = concurrent_alone(migration) {
+        return Ok(Err(message));
+    }
     let mut inverse = Vec::with_capacity(migration.ops.len());
     for op in migration.ops.iter().rev() {
         match op.inverse() {
@@ -24,7 +28,34 @@ pub(crate) fn down(migration: &Migration, dialect: Dialect) -> Result<Result<Vec
             None => return Err(op.to_string()),
         }
     }
-    Ok(inverse.iter().map(|op| render(op, dialect)).collect())
+    Ok(inverse.iter().filter(|op| op.runs_on(dialect)).map(|op| render(op, dialect)).collect())
+}
+
+/// Índices concorrentes rodam fora de transação: uma falha no meio deixaria as outras
+/// operações aplicadas pela metade, então eles ficam sozinhos na migration (ADR 0101).
+fn concurrent_alone(migration: &Migration) -> Result<(), String> {
+    let concurrent = |op: &Op| matches!(op, Op::AddIndex(i) | Op::DropIndex(i) if i.concurrently);
+    if migration.ops.iter().any(concurrent) && !migration.ops.iter().all(concurrent) {
+        return Err("`add_index_concurrently` roda fora de transação e precisa ficar sozinho na migration; \
+                    mova as outras operações para outra migration"
+            .into());
+    }
+    Ok(())
+}
+
+/// `DROP INDEX CONCURRENTLY IF EXISTS` de cada índice concorrente criado pela migration: limpa
+/// o índice inválido que uma criação interrompida deixa no PostgreSQL (ADR 0101).
+pub(crate) fn concurrent_cleanup(migration: &Migration) -> Vec<String> {
+    migration
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::AddIndex(index) if index.concurrently => {
+                ident(&index.name()).ok().map(|name| format!("DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn render(op: &Op, dialect: Dialect) -> Result<String, String> {
@@ -72,11 +103,16 @@ fn render(op: &Op, dialect: Dialect) -> Result<String, String> {
         Op::AddIndex(index) => {
             let columns = index_columns(index)?;
             let unique = if index.unique { "UNIQUE " } else { "" };
-            format!("CREATE {unique}INDEX {} ON {} ({columns})", ident(&index.name())?, ident(&index.table)?)
+            let concurrently = concurrently(index, dialect);
+            format!(
+                "CREATE {unique}INDEX {concurrently}{} ON {} ({columns})",
+                ident(&index.name())?,
+                ident(&index.table)?
+            )
         }
         Op::DropIndex(index) => {
             index_columns(index)?;
-            format!("DROP INDEX {}", ident(&index.name())?)
+            format!("DROP INDEX {}{}", concurrently(index, dialect), ident(&index.name())?)
         }
         Op::Sql { up, .. } => {
             if up.trim().is_empty() {
@@ -85,6 +121,10 @@ fn render(op: &Op, dialect: Dialect) -> Result<String, String> {
             up.clone()
         }
     })
+}
+
+fn concurrently(index: &Index, dialect: Dialect) -> &'static str {
+    if index.concurrently && dialect == Dialect::Postgres { "CONCURRENTLY " } else { "" }
 }
 
 /// Restrições do `ALTER TABLE ADD COLUMN` do SQLite, verificadas antes de tocar no banco
@@ -122,7 +162,23 @@ fn index_columns(index: &Index) -> Result<String, String> {
 }
 
 fn column_def(column: &Column, dialect: Dialect) -> Result<String, String> {
-    let mut def = format!("{} {}", ident(&column.name)?, column_type(column.ty, dialect)?);
+    let ty = match (column.limit, column.ty) {
+        (None, ty) => column_type(ty, dialect)?,
+        (Some(n), ColumnType::String) if (1..=MAX_STRING_LIMIT).contains(&n) => match dialect {
+            Dialect::Postgres => format!("VARCHAR({n})"),
+            Dialect::Sqlite => column_type(ColumnType::String, dialect)?,
+        },
+        (Some(n), ColumnType::String) => {
+            return Err(format!(
+                "`.limit({n})` em `{}`: o tamanho vai de 1 a {MAX_STRING_LIMIT}; para mais, use `t.text(..)`",
+                column.name
+            ));
+        }
+        (Some(n), _) => {
+            return Err(format!("`.limit({n})` em `{}` vale só para colunas `t.string(..)`", column.name));
+        }
+    };
+    let mut def = format!("{} {ty}", ident(&column.name)?);
     if !column.nullable {
         def.push_str(" NOT NULL");
     }
@@ -208,6 +264,7 @@ pub(crate) fn ident(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::migration::TableBuilder;
 
     fn products() -> Migration {
         let mut m = Migration::default();
@@ -221,6 +278,45 @@ mod tests {
         });
         m.add_index("products", &["category_id", "active"]);
         m
+    }
+
+    #[test]
+    fn a_string_limit_becomes_the_varchar_size_and_is_checked() {
+        let mut m = Migration::default();
+        m.create_table("products", |t| {
+            t.string("sku").limit(32).unique();
+        });
+        assert!(up(&m, Dialect::Postgres).unwrap()[0].contains("\"sku\" VARCHAR(32) NOT NULL UNIQUE"));
+        assert!(
+            up(&m, Dialect::Sqlite).unwrap()[0].contains("\"sku\" TEXT NOT NULL UNIQUE"),
+            "o SQLite não confere tamanho"
+        );
+
+        for (build, needle) in [
+            (
+                (|t: &mut TableBuilder| {
+                    t.string("sku").limit(0);
+                }) as fn(&mut TableBuilder),
+                "de 1 a 10485760",
+            ),
+            (
+                |t: &mut TableBuilder| {
+                    t.string("sku").limit(MAX_STRING_LIMIT + 1);
+                },
+                "use `t.text(..)`",
+            ),
+            (
+                |t: &mut TableBuilder| {
+                    t.integer("stock").limit(10);
+                },
+                "só para colunas `t.string(..)`",
+            ),
+        ] {
+            let mut m = Migration::default();
+            m.create_table("products", build);
+            let err = up(&m, Dialect::Postgres).expect_err(needle);
+            assert!(err.contains(needle), "{err}");
+        }
     }
 
     #[test]
@@ -272,6 +368,54 @@ mod tests {
         let mut m = Migration::default();
         m.irreversible_sql("DELETE FROM logs");
         assert!(down(&m, Dialect::Sqlite).is_err());
+    }
+
+    #[test]
+    fn sql_for_runs_only_on_its_dialect_both_ways() {
+        let mut m = Migration::default();
+        m.sql("UPDATE x SET a = 1", "UPDATE x SET a = 0");
+        m.sql_for(Dialect::Postgres, "CREATE EXTENSION citext", "DROP EXTENSION citext");
+        assert_eq!(up(&m, Dialect::Sqlite).unwrap(), ["UPDATE x SET a = 1"]);
+        assert_eq!(up(&m, Dialect::Postgres).unwrap(), ["UPDATE x SET a = 1", "CREATE EXTENSION citext"]);
+        assert_eq!(down(&m, Dialect::Sqlite).unwrap().unwrap(), ["UPDATE x SET a = 0"]);
+        assert_eq!(down(&m, Dialect::Postgres).unwrap().unwrap(), ["DROP EXTENSION citext", "UPDATE x SET a = 0"]);
+        assert_eq!(m.ops[1].to_string(), "sql_for(postgres, …)");
+    }
+
+    #[test]
+    fn concurrent_indexes_render_per_dialect_and_must_be_alone() {
+        let mut m = Migration::default();
+        m.add_index_concurrently("orders", &["customer_id"]);
+        m.add_unique_index_concurrently("orders", &["code"]);
+        assert!(m.concurrent());
+        assert_eq!(
+            up(&m, Dialect::Postgres).unwrap(),
+            [
+                "CREATE INDEX CONCURRENTLY \"idx_orders_customer_id\" ON \"orders\" (\"customer_id\")",
+                "CREATE UNIQUE INDEX CONCURRENTLY \"idx_orders_code\" ON \"orders\" (\"code\")",
+            ]
+        );
+        assert_eq!(
+            up(&m, Dialect::Sqlite).unwrap()[0],
+            "CREATE INDEX \"idx_orders_customer_id\" ON \"orders\" (\"customer_id\")"
+        );
+        assert_eq!(
+            down(&m, Dialect::Postgres).unwrap().unwrap(),
+            ["DROP INDEX CONCURRENTLY \"idx_orders_code\"", "DROP INDEX CONCURRENTLY \"idx_orders_customer_id\""]
+        );
+        assert_eq!(
+            concurrent_cleanup(&m),
+            [
+                "DROP INDEX CONCURRENTLY IF EXISTS \"idx_orders_customer_id\"",
+                "DROP INDEX CONCURRENTLY IF EXISTS \"idx_orders_code\"",
+            ]
+        );
+
+        let mut mixed = Migration::default();
+        mixed.add_index_concurrently("orders", &["customer_id"]);
+        mixed.add_index("orders", &["status"]);
+        assert!(up(&mixed, Dialect::Sqlite).unwrap_err().contains("sozinho"));
+        assert!(down(&mixed, Dialect::Postgres).unwrap().unwrap_err().contains("sozinho"));
     }
 
     #[test]

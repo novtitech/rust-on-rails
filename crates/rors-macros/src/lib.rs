@@ -3,11 +3,21 @@
 //! O código gerado referencia apenas `::rors::__private`, nunca crates internos diretamente,
 //! para que o usuário dependa só da crate fachada `rors`.
 
+mod api;
+mod contract;
+mod db_enum;
+mod i18n;
+mod job;
+mod mail;
 mod record;
+mod redacted;
+mod schema;
+mod scopes;
+mod sql;
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
-use quote::{format_ident, quote};
+use quote::{ToTokens as _, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{DeriveInput, Ident, ItemFn, LitStr, Token, parse_macro_input};
 
@@ -17,6 +27,77 @@ struct ActionArgs {
     method: Ident,
     path: LitStr,
     name: Option<LitStr>,
+    /// `skip_authz = "motivo"`: a action não decide acesso a dados de terceiros
+    /// (`rors check authz`).
+    skip_authz: Option<LitStr>,
+    /// `body_limit = "10MB"`: limite do corpo desta action, em bytes (ADR 0139).
+    body_limit: Option<usize>,
+    /// `timeout = "60s"`: prazo desta action, em milissegundos (ADR 0140).
+    timeout_ms: Option<u64>,
+    /// `rate_limit = "5/min"`: limite por IP só nesta action (ADR 0141).
+    rate_limit: Option<LitStr>,
+}
+
+/// `N/s`, `N/min`, `N/h` ou `N/d`, com N de 1 a 1.000.000 (a mesma forma de
+/// `security.rate_limit.rules`).
+fn check_rate_limit(text: &str) -> Result<(), String> {
+    let (n, unit) = text.split_once('/').ok_or_else(|| "use `N/s`, `N/min`, `N/h` ou `N/d`".to_owned())?;
+    if !matches!(unit, "s" | "min" | "h" | "d") {
+        return Err(format!("unidade desconhecida `{unit}`; use s, min, h ou d"));
+    }
+    match n.parse::<u64>() {
+        Ok(n) if (1..=1_000_000).contains(&n) => Ok(()),
+        _ => Err("a quantidade precisa ser um inteiro de 1 a 1000000".to_owned()),
+    }
+}
+
+/// Maior `timeout` aceito: trabalho mais longo vai para um job.
+const MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+
+/// `"500ms"`, `"30s"`, `"2m"`: milissegundos, de 1 ms a 10 min.
+fn parse_timeout(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let multiplier: u64 = match unit.trim() {
+        "ms" => 1,
+        "s" => 1_000,
+        "m" => 60_000,
+        "" => return Err("falta a unidade; use ms, s ou m".to_owned()),
+        other => return Err(format!("unidade desconhecida `{other}`; use ms, s ou m")),
+    };
+    let number: u64 = digits.parse().map_err(|_| "esperado um número inteiro antes da unidade".to_owned())?;
+    number
+        .checked_mul(multiplier)
+        .filter(|ms| (1..=MAX_TIMEOUT_MS).contains(ms))
+        .ok_or_else(|| "o prazo precisa estar entre 1ms e 10m; trabalho mais longo vai para um job".to_owned())
+}
+
+/// Maior `body_limit` aceito: acima disso, o corpo deve ir por streaming, não para a memória.
+const MAX_BODY_LIMIT: u64 = 1 << 30;
+
+/// `"10MB"`, `"512KiB"`, `"1024"`: bytes. `KB`, `MB` e `GB` são potências de 1000; `KiB`,
+/// `MiB` e `GiB`, de 1024. Fora de 1 byte a 1 GiB é recusado.
+fn parse_body_limit(text: &str) -> Result<usize, String> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let unit = unit.trim();
+    let multiplier: u64 = match unit {
+        "" | "B" => 1,
+        "KB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        other => return Err(format!("unidade desconhecida `{other}`; use B, KB, MB, GB, KiB, MiB ou GiB")),
+    };
+    let number: u64 = digits.parse().map_err(|_| "esperado um número inteiro antes da unidade".to_owned())?;
+    let bytes = number.checked_mul(multiplier).filter(|b| (1..=MAX_BODY_LIMIT).contains(b));
+    bytes
+        .and_then(|b| usize::try_from(b).ok())
+        .ok_or_else(|| "o limite precisa estar entre 1 byte e 1 GiB; para corpos maiores, use streaming".to_owned())
 }
 
 impl Parse for ActionArgs {
@@ -48,12 +129,23 @@ impl Parse for ActionArgs {
         }
 
         let mut name = None;
+        let mut skip_authz = None;
+        let mut body_limit = None;
+        let mut timeout_ms = None;
+        let mut rate_limit = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
                 break;
             }
             let key: Ident = input.parse()?;
+            if key == "public" {
+                return Err(syn::Error::new(
+                    key.span(),
+                    "`public` não existe; para uma action que não decide acesso a dados de terceiros, \
+                     use `skip_authz = \"motivo\"` (ex.: `skip_authz = \"login\"`)",
+                ));
+            }
             input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
                 "name" => {
@@ -63,15 +155,56 @@ impl Parse for ActionArgs {
                     }
                     name = Some(lit);
                 }
+                "skip_authz" => {
+                    let lit: LitStr = input.parse()?;
+                    let reason = lit.value();
+                    if reason.trim().is_empty() || reason.len() > 200 || reason.chars().any(char::is_control) {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "`skip_authz` precisa de um motivo de 1 a 200 caracteres (ex.: \"login\", \"própria conta\")",
+                        ));
+                    }
+                    if skip_authz.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), "`skip_authz` repetido"));
+                    }
+                }
+                "body_limit" => {
+                    let lit: LitStr = input.parse()?;
+                    let bytes = parse_body_limit(&lit.value()).map_err(|e| {
+                        syn::Error::new(lit.span(), format!("`body_limit` inválido: {e} (ex.: \"10MB\")"))
+                    })?;
+                    if body_limit.replace(bytes).is_some() {
+                        return Err(syn::Error::new(key.span(), "`body_limit` repetido"));
+                    }
+                }
+                "timeout" => {
+                    let lit: LitStr = input.parse()?;
+                    let ms = parse_timeout(&lit.value())
+                        .map_err(|e| syn::Error::new(lit.span(), format!("`timeout` inválido: {e} (ex.: \"60s\")")))?;
+                    if timeout_ms.replace(ms).is_some() {
+                        return Err(syn::Error::new(key.span(), "`timeout` repetido"));
+                    }
+                }
+                "rate_limit" => {
+                    let lit: LitStr = input.parse()?;
+                    check_rate_limit(&lit.value()).map_err(|e| {
+                        syn::Error::new(lit.span(), format!("`rate_limit` inválido: {e} (ex.: \"5/min\")"))
+                    })?;
+                    if rate_limit.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), "`rate_limit` repetido"));
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
-                        format!("argumento desconhecido `{other}`; aceitos nesta versão: name"),
+                        format!(
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", body_limit = \"10MB\", timeout = \"60s\" e rate_limit = \"5/min\""
+                        ),
                     ));
                 }
             }
         }
-        Ok(Self { method, path, name })
+        Ok(Self { method, path, name, skip_authz, body_limit, timeout_ms, rate_limit })
     }
 }
 
@@ -88,6 +221,13 @@ impl Parse for ActionArgs {
 ///
 /// A rota é registrada automaticamente em tempo de link: não é preciso listá-la em lugar
 /// nenhum. Sem `name`, o nome da rota é o nome da função.
+///
+/// Autorização (`rors check authz`, ADR 0025): a action cujo corpo tem a instrução
+/// `authorize!(..)?;` é marcada como autorizada; qualquer outro uso de `authorize!` no corpo
+/// (sem `?`, dentro de closure, como valor) é erro de compilação.
+/// `#[action(POST "/session", skip_authz = "login")]` declara, com o motivo, que ela não decide
+/// acesso a dados de terceiros. As demais actions de comando são listadas pelo
+/// `rors check authz`.
 #[proc_macro_attribute]
 pub fn action(args: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as ActionArgs);
@@ -113,9 +253,43 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
     let method_upper = args.method.to_string();
     let method_variant =
         Ident::new(&(method_upper[..1].to_string() + &method_upper[1..].to_ascii_lowercase()), args.method.span());
-    let routing_fn = Ident::new(&method_upper.to_ascii_lowercase(), args.method.span());
     let static_name = format_ident!("__RORS_ACTION_{}", fn_name.to_string().to_ascii_uppercase());
     let route_fn = Ident::new("__rors_route", Span::mixed_site());
+    let handler_fn = Ident::new("__rors_handler", Span::mixed_site());
+    let mentions = count_authorize_tokens(func.block.to_token_stream());
+    let statements = count_authorize_statements(&func.block);
+    if mentions > statements {
+        return Err(syn::Error::new(
+            fn_name.span(),
+            "use `authorize!(..)?;` como instrução no corpo da action (fora de closures e funções \
+             internas): o `rors check authz` só considera autorizada a decisão que é aplicada com `?`",
+        ));
+    }
+    let (authz, skip_reason) = match (&args.skip_authz, statements) {
+        (Some(reason), 0) => (quote!(Skipped), quote!(::core::option::Option::Some(#reason))),
+        (Some(reason), _) => {
+            return Err(syn::Error::new(
+                reason.span(),
+                "a action tem `skip_authz` e também chama `authorize!`: escolha um (tire `skip_authz` se ela decide acesso)",
+            ));
+        }
+        (None, 0) => (quote!(Unchecked), quote!(::core::option::Option::None)),
+        (None, _) => (quote!(Authorized), quote!(::core::option::Option::None)),
+    };
+
+    let api = api::shape(&func);
+    let body_limit = match args.body_limit {
+        Some(bytes) => quote!(::core::option::Option::Some(#bytes)),
+        None => quote!(::core::option::Option::None),
+    };
+    let rate_limit = match &args.rate_limit {
+        Some(limit) => quote!(::core::option::Option::Some(#limit)),
+        None => quote!(::core::option::Option::None),
+    };
+    let timeout = match args.timeout_ms {
+        Some(ms) => quote!(::core::option::Option::Some(::core::time::Duration::from_millis(#ms))),
+        None => quote!(::core::option::Option::None),
+    };
 
     Ok(quote! {
         #func
@@ -123,7 +297,7 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
         #[::rors::__private::linkme::distributed_slice(::rors::__private::ACTIONS)]
         #[linkme(crate = ::rors::__private::linkme)]
         #[doc(hidden)]
-        #[allow(non_upper_case_globals)]
+        #[allow(non_upper_case_globals, clippy::needless_borrow)]
         static #static_name: ::rors::__private::ActionDef = ::rors::__private::ActionDef {
             name: #route_name,
             method: ::rors::__private::HttpMethod::#method_variant,
@@ -131,14 +305,89 @@ fn expand_action(args: ActionArgs, func: ItemFn) -> syn::Result<proc_macro2::Tok
             handler: ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#fn_name)),
             file: ::core::file!(),
             line: ::core::line!(),
+            authz: ::rors::__private::Authz::#authz,
+            skip_authz: #skip_reason,
+            body_limit: #body_limit,
+            timeout: #timeout,
+            rate_limit: #rate_limit,
+            api: #api,
             route: {
                 fn #route_fn() -> ::rors::__private::ActionRoute {
-                    ::rors::__private::axum::routing::#routing_fn(#fn_name)
+                    // Uma função local, sem genéricos, por action: o maquinário do Axum é
+                    // instanciado uma vez para todas (ADR 0060).
+                    fn #handler_fn(
+                        req: ::rors::__private::axum::extract::Request,
+                        ctx: ::rors::Ctx,
+                    ) -> ::rors::__private::ActionFuture {
+                        ::rors::__private::axum::handler::Handler::call(#fn_name, req, ctx)
+                    }
+                    ::rors::__private::erased_route(::rors::__private::HttpMethod::#method_variant, #handler_fn)
                 }
                 #route_fn
             },
         };
     })
+}
+
+/// Quantas vezes os tokens chamam uma macro de nome `authorize` (`authorize!`,
+/// `rors::authorize!`, `outro::authorize!`).
+fn count_authorize_tokens(tokens: proc_macro2::TokenStream) -> usize {
+    use proc_macro2::TokenTree;
+    let mut count = 0;
+    let mut previous_was_authorize = false;
+    for tree in tokens {
+        match tree {
+            TokenTree::Ident(ident) => previous_was_authorize = ident == "authorize",
+            // `authorize != x` tem `!` colado ao `=` (`Spacing::Joint`); a macro, não.
+            TokenTree::Punct(punct)
+                if punct.as_char() == '!'
+                    && punct.spacing() == proc_macro2::Spacing::Alone
+                    && previous_was_authorize =>
+            {
+                count += 1;
+                previous_was_authorize = false;
+            }
+            TokenTree::Group(group) => {
+                count += count_authorize_tokens(group.stream());
+                previous_was_authorize = false;
+            }
+            _ => previous_was_authorize = false,
+        }
+    }
+    count
+}
+
+/// Quantas instruções `authorize!(..)?;` (ou `rors::authorize!(..)?;`) o bloco tem, também
+/// dentro de blocos, `if`/`else` e braços de `match`; closures e funções internas não contam.
+fn count_authorize_statements(block: &syn::Block) -> usize {
+    block.stmts.iter().map(count_in_stmt).sum()
+}
+
+fn count_in_stmt(stmt: &syn::Stmt) -> usize {
+    match stmt {
+        syn::Stmt::Expr(syn::Expr::Try(t), Some(_)) if is_authorize_call(&t.expr) => 1,
+        syn::Stmt::Expr(expr, _) => count_in_expr(expr),
+        _ => 0,
+    }
+}
+
+fn count_in_expr(expr: &syn::Expr) -> usize {
+    match expr {
+        syn::Expr::Block(b) => count_authorize_statements(&b.block),
+        syn::Expr::If(i) => {
+            count_authorize_statements(&i.then_branch) + i.else_branch.as_ref().map_or(0, |(_, e)| count_in_expr(e))
+        }
+        syn::Expr::Match(m) => m.arms.iter().map(|arm| count_in_expr(&arm.body)).sum(),
+        _ => 0,
+    }
+}
+
+fn is_authorize_call(expr: &syn::Expr) -> bool {
+    let syn::Expr::Macro(m) = expr else {
+        return false;
+    };
+    let names: Vec<String> = m.mac.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    matches!(names.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["authorize"] | ["rors", "authorize"])
 }
 
 /// Registra uma migration de schema, descoberta em tempo de link (sem lista para editar).
@@ -204,8 +453,8 @@ fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::Token
 }
 
 /// Liga um struct a uma tabela e gera `find`, `find_by`, `all`, `page`, `count`, `create`,
-/// `update`, `delete` e `query`, além do apelido `<Struct>Id` para a chave primária (ADRs 0004
-/// e 0005).
+/// `update`, `reload`, `exists`, `preload`, `delete` e `query`, além do apelido `<Struct>Id` para
+/// a chave primária (ADRs 0004, 0005, 0280 e 0281).
 ///
 /// Exige `#[record(table = "...")]` e o campo `id`. Com `#[record(timestamps)]`, os campos
 /// `created_at` e `updated_at` são preenchidos pelo framework.
@@ -231,10 +480,9 @@ fn expand_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::Token
 /// `exists()`. O alvo é o nome do Record ou um caminho `crate::...`, nunca `self::`/`super::`.
 ///
 /// Os métodos são inerentes ao struct, então seus nomes ficam reservados: não defina no
-/// mesmo struct `find`, `find_by`, `all`, `page`, `count`, `create`, `update`, `delete`,
-/// `query`, os nomes previstos para os próximos marcos (`reload`, `exists`, `preload`) nem os
-/// nomes das associações, e não declare outro item chamado `<Struct>Id` ou com o nome do
-/// módulo de colunas no mesmo módulo. Uma associação não pode se chamar como um campo, como
+/// mesmo struct `find`, `find_by`, `all`, `page`, `count`, `create`, `update`, `reload`,
+/// `exists`, `preload`, `delete`, `query` nem os nomes das associações, e não declare outro
+/// item chamado `<Struct>Id` ou com o nome do módulo de colunas no mesmo módulo. Uma associação não pode se chamar como um campo, como
 /// outra associação, como esses métodos ou como os de `With` (`record`, `loaded`,
 /// `into_parts`).
 ///
@@ -284,6 +532,344 @@ pub fn derive_changeset(input: TokenStream) -> TokenStream {
     record::expand_changeset(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
+/// Struct de resultado de `sql!`: cada campo é lido da coluna de mesmo nome (ADR 0008).
+///
+/// Os tipos de campo são os mesmos dos Records (`String`, inteiros, `f64`, `bool`,
+/// `Timestamp`, `Date`, `Id<T>` e `Option<T>`). Uma coluna ausente ou de outro tipo falha na
+/// leitura com `RORS-DB-003`, com o struct e a coluna no contexto.
+///
+/// ```ignore
+/// #[derive(Row, Debug, Serialize)]
+/// pub struct CategoryCount { pub name: String, pub children: i64 }
+///
+/// let rows: Vec<CategoryCount> = sql!("SELECT c.name, COUNT(s.id) AS children FROM categories c
+///     LEFT JOIN categories s ON s.parent_id = c.id GROUP BY c.name").fetch_all(&ctx.db()).await?;
+/// ```
+#[proc_macro_derive(Row)]
+pub fn derive_row(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    record::expand_row(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Escopos encadeáveis (docs/04 §4.3, ADR 0079): num `impl` do Record, cada função que recebe
+/// `QueryOf<Self>` e devolve `QueryOf<Self>` vira também um método de `QueryOf<Record>`, pela
+/// trait `<Record>Scopes` gerada ao lado. As demais funções do `impl` ficam como estão.
+///
+/// ```ignore
+/// #[scopes]
+/// impl Product {
+///     pub fn published(q: QueryOf<Self>) -> QueryOf<Self> {
+///         q.filter(products::published.eq(true))
+///     }
+///     pub fn search(q: QueryOf<Self>, term: &str) -> QueryOf<Self> {
+///         q.filter(products::name.icontains(term))
+///     }
+/// }
+///
+/// // Em outro módulo, importe a trait: `use crate::features::catalog::ProductScopes;`
+/// let found = Product::query().published().search("tênis").all(&db).await?;
+/// ```
+#[proc_macro_attribute]
+pub fn scopes(args: TokenStream, item: TokenStream) -> TokenStream {
+    if !args.is_empty() {
+        let args = proc_macro2::TokenStream::from(args);
+        return syn::Error::new_spanned(args, "`#[scopes]` não recebe argumentos").into_compile_error().into();
+    }
+    let item = parse_macro_input!(item as syn::ItemImpl);
+    scopes::expand(&item).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Um `Debug` que mostra `[FILTERED]` no lugar dos campos sensíveis (ADR 0191), para que um
+/// `{:?}` num log não vaze o valor.
+///
+/// Sai filtrado o campo com `#[sensitive]` e o campo cujo nome contém `password`, `token`,
+/// `secret`, `authorization`, `api_key`, `cpf` ou `card_number`; `#[sensitive(false)]` mostra um
+/// campo que só parece sensível (`token_count`). Aceita structs com campos nomeados, tuplas e
+/// unitárias.
+///
+/// ```ignore
+/// #[derive(RedactedDebug)]
+/// pub struct Account {
+///     pub email: String,
+///     pub password_hash: String, // [FILTERED] pelo nome
+///     #[sensitive]
+///     pub phone: String,
+/// }
+/// ```
+#[proc_macro_derive(RedactedDebug, attributes(sensitive))]
+pub fn derive_redacted_debug(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    redacted::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Enum sem dados gravado como texto numa coluna `string` (ADR 0076): cada variante vira o seu
+/// nome em snake_case (`InReview` → `"in_review"`), e o enum vira campo de Record e de changeset.
+///
+/// Para o JSON ser igual ao banco, use `#[serde(rename_all = "snake_case")]` e nenhum `rename`
+/// nas variantes (o derive recusa os outros). Um valor gravado fora da lista é erro de leitura.
+///
+/// ```ignore
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Contract, DbEnum)]
+/// #[serde(rename_all = "snake_case")]
+/// pub enum ProductStatus {
+///     Draft,
+///     Published,
+/// }
+/// ```
+#[proc_macro_derive(DbEnum)]
+pub fn derive_db_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    db_enum::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Tipo com declaração TypeScript em `contracts.ts` (ADR 0016), como o serde o escreve em JSON.
+///
+/// Respeita `#[serde(rename, rename_all, skip, skip_serializing, skip_serializing_if)]`;
+/// `#[contract(rename = "Nome")]` muda o nome em TypeScript. Structs, newtypes, tuplas, enums
+/// sem dados (união de textos) e enums com dados, também com `tag`, `content` ou `untagged`
+/// (uma união com uma variante por linha, ADR 0270), são aceitos, assim como
+/// `#[serde(flatten)]` numa struct com campos nomeados (uma interseção, ADR 0271; num `Option`,
+/// todos os campos ou nenhum, ADR 0296), e tipos genéricos sem limites na definição
+/// (`Listing<T>`, ADR 0272), também com lifetimes (ADR 0297); limites e `const` ainda não
+/// (`RORS-CONTRACT-005`). Os `///` do tipo, dos campos, das variantes e dos campos de
+/// variante viram JSDoc e `description` no JSON Schema (ADR 0294).
+///
+/// ```ignore
+/// #[derive(Serialize, Contract)]
+/// pub struct ProductCard {
+///     pub id: Id<Product>,
+///     pub name: String,
+///     pub price_cents: i64,
+/// }
+/// ```
+#[proc_macro_derive(Contract, attributes(contract))]
+pub fn derive_contract(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    contract::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Job em segundo plano (ADR 0022): implementa `rors::jobs::Job` e registra o tipo para o
+/// worker, que o encontra pelo nome gravado na tabela `rors_jobs`.
+///
+/// Opções em `#[job(..)]`: `queue = "fila"` (padrão `default`), `max_attempts = N` (padrão
+/// `5`, de 1 a 100) e `name = "Nome"` (padrão: o nome do tipo; mude-o só sem jobs pendentes).
+/// O tipo precisa de `Serialize`, `Deserialize` e de uma implementação de `Perform`.
+///
+/// ```ignore
+/// #[derive(Job, Serialize, Deserialize)]
+/// #[job(queue = "mailers", max_attempts = 3)]
+/// pub struct SendWelcome {
+///     pub user_id: i64,
+/// }
+///
+/// impl Perform for SendWelcome {
+///     async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+///         Ok(())
+///     }
+/// }
+/// ```
+#[proc_macro_derive(Job, attributes(job))]
+pub fn derive_job(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    job::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Corpos de e-mail em templates Askama conferidos na compilação (ADR 0048).
+///
+/// Implementa `rors::mailer::MailTemplate`. Os caminhos são relativos ao arquivo `.rs` do struct;
+/// o texto (`.txt`) é obrigatório e o HTML (`.html`, com escape) é opcional. Os campos do struct
+/// são as variáveis dos templates.
+///
+/// ```ignore
+/// use rors::mailer::{Mail, MailTemplate};
+///
+/// #[derive(MailTemplate)]
+/// #[mail(text = "templates/welcome.txt", html = "templates/welcome.html")]
+/// pub struct Welcome<'a> {
+///     pub name: &'a str,
+/// }
+///
+/// let mail = Mail::new("ana@exemplo.com", "Bem-vinda").with_template(&Welcome { name: "Ana" })?;
+/// ```
+#[proc_macro_derive(MailTemplate, attributes(mail))]
+pub fn derive_mail_template(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    mail::expand(&input, source_dir().as_deref()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Registra um preview de e-mail para o painel `/_rors/mail` (ADR 0145).
+///
+/// A função não recebe argumentos e devolve `Result<Mail, MailError>`, montado com dados
+/// fictícios; o painel a chama quando alguém abre o preview e mostra o texto e o HTML sem enviar
+/// nada. O nome do preview é o caminho da função (`module_path!()` e o nome), único por
+/// construção.
+///
+/// ```ignore
+/// use rors::mailer::{Mail, MailError, mail_preview};
+///
+/// #[mail_preview]
+/// pub fn preview_boas_vindas() -> Result<Mail, MailError> {
+///     BoasVindasMail { name: "Ana".to_owned() }.to_mail("ana@example.com")
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn mail_preview(args: TokenStream, item: TokenStream) -> TokenStream {
+    let func = parse_macro_input!(item as ItemFn);
+    mail::expand_preview(args.into(), func).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// A pasta do arquivo que chamou a macro, absoluta (o `rustc` recebe caminhos relativos à raiz do
+/// workspace, que é a pasta em que roda).
+fn source_dir() -> Option<std::path::PathBuf> {
+    let file = proc_macro::Span::call_site().local_file()?;
+    let dir = file.parent()?.to_path_buf();
+    if dir.is_absolute() { Some(dir) } else { std::env::current_dir().ok().map(|cwd| cwd.join(dir)) }
+}
+
+/// Schema do banco, como gerado em `db/schema.rs` por `db migrate` (ADR 0008).
+///
+/// Expande para `pub const SCHEMA: rors::record::Schema`. Não escreva à mão: o arquivo é
+/// regenerado a partir do banco por `rors db migrate`, `rors db rollback` e `rors db schema`.
+///
+/// ```ignore
+/// rors::schema! {
+///     categories {
+///         id -> BigInt [primary_key],
+///         name -> Text [unique],
+///         parent_id -> BigInt [null, references categories(id)],
+///     }
+/// }
+/// ```
+#[proc_macro]
+pub fn schema(input: TokenStream) -> TokenStream {
+    schema::expand_schema(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// SQL livre verificado na compilação contra `db/schema.rs` (nível 3, ADR 0008).
+///
+/// - `{expressão}` vira parâmetro (`$n` no PostgreSQL, `?` no SQLite), nunca texto. O valor
+///   precisa ser de um tipo de campo, `&str` ou `&[u8]`; comparado ou gravado numa coluna, o
+///   tipo é conferido contra ela (`RORS-SQL-007`). `{{` e `}}` são chaves literais; dentro
+///   de uma string SQL, `{nome}` é erro (`RORS-SQL-006`), porque ali não seria parâmetro.
+/// - Aceita uma única instrução `SELECT`/`WITH`, `INSERT`, `UPDATE` ou `DELETE` (`RORS-SQL-003`).
+/// - Tabelas (`RORS-SQL-004`) e colunas (`RORS-SQL-005`) precisam existir no schema.
+/// - `sql!(unchecked: "…")` pula a validação contra o schema, mantendo os parâmetros e a
+///   regra de uma única instrução DML.
+///
+/// Devolve `rors::record::Sql`; execute com `fetch_all`, `fetch_one`, `fetch_optional`,
+/// `fetch_scalar` ou `execute`, passando `&db` ou `&mut tx`.
+///
+/// ```ignore
+/// let total: i64 = sql!("SELECT COUNT(*) FROM categories WHERE parent_id = {id}")
+///     .fetch_scalar(&ctx.db())
+///     .await?;
+/// ```
+#[proc_macro]
+pub fn sql(input: TokenStream) -> TokenStream {
+    sql::expand_sql(input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Os arquivos `config/locales/<idioma>/*.ftl` do projeto, conferidos e embutidos no binário
+/// (ADR 0026): `App::builder().i18n(rors::locales!())`.
+///
+/// Erro de compilação (`RORS-I18N-004`) sem arquivos, com sintaxe Fluent inválida ou com uma
+/// mensagem repetida no mesmo idioma.
+#[proc_macro]
+pub fn locales(input: TokenStream) -> TokenStream {
+    i18n::expand_locales(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Mensagem traduzida, conferida na compilação: `t!(locale, "chave", nome = valor)`.
+///
+/// - `locale` é um `rors::i18n::Locale` (extrator da action ou `ctx.i18n().locale("en")`).
+/// - A chave precisa existir em todos os idiomas de `config/locales/` e os argumentos precisam
+///   ser exatamente as variáveis que as traduções usam (`RORS-I18N-004`).
+/// - Valores: texto (`&str`, `String`) ou número (o número escolhe a forma do plural).
+/// - Devolve `String` em texto puro, sem escape: em HTML montado à mão, use
+///   `rors::html::escape`. Os argumentos de texto chegam sem controles bidirecionais.
+///
+/// ```ignore
+/// let text = t!(locale, "catalog-product-created", name = &product.name);
+/// ```
+#[proc_macro]
+pub fn t(input: TokenStream) -> TokenStream {
+    i18n::expand_t(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Registra uma migration de dados (ADR 0103), rodada por `db data`, separada das de schema.
+///
+/// A função processa **um lote** a partir do cursor (`None` no primeiro) e diz onde parou:
+/// `DataStep::Next(cursor)` para continuar ou `DataStep::Done`. Cada lote roda numa transação que
+/// também grava o cursor, então vale uma vez só; uma falha desfaz só o lote.
+///
+/// ```ignore
+/// use rors::prelude::*;
+/// use rors::record::{DataStep, DbError, Id, Tx};
+///
+/// #[rors::data_migration("20261208120000_backfill_slugs")]
+/// async fn backfill_slugs(tx: &mut Tx, after: Option<i64>) -> Result<DataStep, DbError> {
+///     let batch = Product::query()
+///         .filter(products::id.gt(Id::new(after.unwrap_or(0))))
+///         .order(products::id.asc())
+///         .limit(500)
+///         .all(&mut *tx)
+///         .await?;
+///     let Some(last) = batch.last().map(|p| p.id.get()) else { return Ok(DataStep::Done) };
+///     for product in batch { /* … */ }
+///     Ok(DataStep::Next(last))
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn data_migration(args: TokenStream, item: TokenStream) -> TokenStream {
+    let id = parse_macro_input!(args as LitStr);
+    let func = parse_macro_input!(item as ItemFn);
+    expand_data_migration(&id, func).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+fn expand_data_migration(id: &LitStr, func: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
+    let (version, name) = parse_migration_id(&id.value()).map_err(|reason| {
+        syn::Error::new(
+            id.span(),
+            format!(
+                "[RORS-DB-005] identificador de migration de dados inválido: {reason}. Use \"AAAAMMDDhhmmss_nome_em_snake_case\""
+            ),
+        )
+    })?;
+    let sig = &func.sig;
+    if sig.asyncness.is_none() || !sig.generics.params.is_empty() || sig.receiver().is_some() || sig.inputs.len() != 2 {
+        return Err(syn::Error::new_spanned(
+            sig,
+            "assinatura esperada: `async fn nome(tx: &mut Tx, after: Option<i64>) -> Result<DataStep, DbError>`",
+        ));
+    }
+    let fn_name = &sig.ident;
+    let step_name = format_ident!("__rors_data_step_{}", version.to_string());
+    let static_name = format_ident!("__RORS_DATA_MIGRATION_{}", version.to_string());
+    let version = proc_macro2::Literal::i64_unsuffixed(version);
+    Ok(quote! {
+        #func
+
+        #[doc(hidden)]
+        fn #step_name(
+            tx: &mut ::rors::record::Tx,
+            after: ::core::option::Option<i64>,
+        ) -> ::rors::__private::StepFuture<'_> {
+            ::std::boxed::Box::pin(#fn_name(tx, after))
+        }
+
+        #[::rors::__private::linkme::distributed_slice(::rors::__private::DATA_MIGRATIONS)]
+        #[linkme(crate = ::rors::__private::linkme)]
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals, reason = "nome gerado a partir da versão")]
+        static #static_name: ::rors::__private::DataMigrationDef = ::rors::__private::DataMigrationDef {
+            version: #version,
+            name: #name,
+            file: ::core::file!(),
+            step: #step_name,
+        };
+    })
+}
+
 /// Mesmas regras de `rors_record::migration::parse_id`, aplicadas na compilação.
 fn parse_migration_id(id: &str) -> Result<(i64, String), &'static str> {
     let (version, name) = id.split_once('_').ok_or("falta o `_` entre a versão e o nome")?;
@@ -318,5 +904,203 @@ mod migration_id_tests {
         for bad in ["x", "2026120512000_x", "20261305120000_x", "20261205120060_x", "20261205120000_X"] {
             assert!(parse_migration_id(bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use quote::quote;
+
+    use super::{ActionArgs, check_rate_limit, expand_action, parse_body_limit, parse_timeout};
+
+    fn expand(args: proc_macro2::TokenStream, body: proc_macro2::TokenStream) -> Result<String, String> {
+        let args: ActionArgs = syn::parse2(args).map_err(|e| e.to_string())?;
+        let func: syn::ItemFn = syn::parse2(quote!(async fn act() -> Result<u8> #body)).map_err(|e| e.to_string())?;
+        expand_action(args, func).map(|t| t.to_string()).map_err(|e| e.to_string())
+    }
+
+    fn authz(body: proc_macro2::TokenStream) -> Result<String, String> {
+        expand(quote!(POST "/x"), body).map(|out| {
+            ["Authorized", "Skipped", "Unchecked"]
+                .into_iter()
+                .find(|v| out.contains(&format!("Authz :: {v}")))
+                .unwrap_or("?")
+                .to_owned()
+        })
+    }
+
+    #[test]
+    fn only_authorize_applied_with_question_mark_counts() {
+        assert_eq!(
+            authz(quote!({
+                authorize!(p::delete(&s))?;
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                rors::authorize!(ok)?;
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                if x {
+                    authorize!(a)?;
+                } else {
+                    authorize!(b)?;
+                }
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                match x {
+                    _ => {
+                        authorize!(a)?;
+                    }
+                }
+                Ok(1)
+            }))
+            .unwrap(),
+            "Authorized"
+        );
+        assert_eq!(
+            authz(quote!({
+                let authorize = 1;
+                authorize != 2;
+                Ok(1)
+            }))
+            .unwrap(),
+            "Unchecked"
+        );
+        assert_eq!(
+            authz(quote!({
+                let s = "authorize!(x)";
+                Ok(1)
+            }))
+            .unwrap(),
+            "Unchecked"
+        );
+    }
+
+    #[test]
+    fn body_limit_accepts_decimal_and_binary_units_up_to_one_gib() {
+        assert_eq!(parse_body_limit("1024"), Ok(1024));
+        assert_eq!(parse_body_limit("10MB"), Ok(10_000_000));
+        assert_eq!(parse_body_limit("16KiB"), Ok(16 * 1024));
+        assert_eq!(parse_body_limit("1GiB"), Ok(1 << 30));
+        for bad in ["0", "2GiB", "10mb", "MB", "1.5MB", "-1", "99999999999999999999GB"] {
+            assert!(parse_body_limit(bad).is_err(), "{bad}");
+        }
+        let out = expand(quote!(POST "/x", body_limit = "2MiB"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("body_limit : :: core :: option :: Option :: Some (2097152usize)"), "{out}");
+        for args in [quote!(POST "/x", body_limit = "1TB"), quote!(POST "/x", body_limit = "1KB", body_limit = "2KB")] {
+            let err = expand(args, quote!({ Ok(1) })).unwrap_err();
+            assert!(err.contains("body_limit"), "{err}");
+        }
+    }
+
+    #[test]
+    fn timeout_accepts_ms_s_and_m_up_to_ten_minutes() {
+        assert_eq!(parse_timeout("500ms"), Ok(500));
+        assert_eq!(parse_timeout("60s"), Ok(60_000));
+        assert_eq!(parse_timeout("10m"), Ok(600_000));
+        for bad in ["0s", "11m", "60", "1h", "1.5s", "s", "99999999999999999999m"] {
+            assert!(parse_timeout(bad).is_err(), "{bad}");
+        }
+        let out = expand(quote!(GET "/x", timeout = "2s"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("Duration :: from_millis (2000u64)"), "{out}");
+        for args in [quote!(GET "/x", timeout = "1h"), quote!(GET "/x", timeout = "1s", timeout = "2s")] {
+            let err = expand(args, quote!({ Ok(1) })).unwrap_err();
+            assert!(err.contains("timeout"), "{err}");
+        }
+    }
+
+    #[test]
+    fn rate_limit_accepts_the_same_rates_as_the_configuration() {
+        for ok in ["5/min", "1/s", "100/h", "1000000/d"] {
+            assert_eq!(check_rate_limit(ok), Ok(()), "{ok}");
+        }
+        for bad in ["0/min", "5", "5/minute", "5/m", "-1/s", "1000001/d", " 5/min", "5/min "] {
+            assert!(check_rate_limit(bad).is_err(), "{bad}");
+        }
+        let out = expand(quote!(POST "/x", rate_limit = "5/min"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("rate_limit : :: core :: option :: Option :: Some (\"5/min\")"), "{out}");
+        for args in [quote!(POST "/x", rate_limit = "5"), quote!(POST "/x", rate_limit = "1/s", rate_limit = "2/s")] {
+            let err = expand(args, quote!({ Ok(1) })).unwrap_err();
+            assert!(err.contains("rate_limit"), "{err}");
+        }
+    }
+
+    #[test]
+    fn authorize_that_is_not_applied_is_a_compile_error() {
+        for body in [
+            quote!({
+                let _ = authorize!(p::delete(&s));
+                Ok(1)
+            }),
+            quote!({
+                authorize!(x).ok();
+                Ok(1)
+            }),
+            quote!({
+                let check = || authorize!(x);
+                Ok(1)
+            }),
+            quote!({
+                let check = || {
+                    authorize!(x)?;
+                    Ok(())
+                };
+                Ok(1)
+            }),
+            quote!({
+                fn inner() -> Result<()> {
+                    authorize!(x)?;
+                    Ok(())
+                }
+                Ok(1)
+            }),
+            quote!({
+                outro::authorize!(x)?;
+                Ok(1)
+            }),
+            quote!({ authorize!(x) }),
+        ] {
+            let err = authz(body.clone()).unwrap_err();
+            assert!(err.contains("como instrução"), "{body}: {err}");
+        }
+    }
+
+    #[test]
+    fn skip_authz_needs_a_reason_and_excludes_authorize() {
+        let out = expand(quote!(POST "/x", name = "x.create", skip_authz = "login"), quote!({ Ok(1) })).unwrap();
+        assert!(out.contains("Authz :: Skipped") && out.contains("\"login\""), "{out}");
+        let err = expand(
+            quote!(POST "/x", skip_authz = "login"),
+            quote!({
+                authorize!(true)?;
+                Ok(1)
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("escolha um"), "{err}");
+        for args in [
+            quote!(POST "/x", skip_authz = ""),
+            quote!(POST "/x", skip_authz = "a", skip_authz = "b"),
+            quote!(POST "/x", public),
+            quote!(POST "/x", skip_authz),
+        ] {
+            assert!(expand(args.clone(), quote!({ Ok(1) })).is_err(), "{args}");
+        }
+        let err = expand(quote!(POST "/x", public), quote!({ Ok(1) })).unwrap_err();
+        assert!(err.contains("skip_authz"), "{err}");
     }
 }

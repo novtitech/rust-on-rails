@@ -1,0 +1,3 @@
+//! Fatia `home`.
+
+mod actions;

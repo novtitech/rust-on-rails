@@ -1,0 +1,27 @@
+[log]
+level = "info,ecommerce=debug"
+format = "pretty"
+
+# PostgreSQL local de desenvolvimento. Fica aqui, e não em rors.toml, para que nenhum outro
+# ambiente herde esta URL: em produção ela vem de RORS__DATABASE__URL. Com usuário ou senha,
+# não os escreva aqui: use PGUSER e PGPASSWORD ou o ~/.pgpass, que só o PostgreSQL lê.
+# Evite RORS__DATABASE__URL no shell: ela vale em todos os ambientes, inclusive nos testes.
+[database]
+url = "postgres://localhost/ecommerce_development"
+
+[frontend]
+dev_server = "http://localhost:5173"
+
+# Gerado por `rors generate auth`: base dos links enviados por e-mail (reset de senha).
+[app]
+url = "http://localhost:3000"
+
+# Gerado por `rors generate auth`: remetente dos e-mails. Em development, cada e-mail vira um
+# arquivo `.eml` em tmp/mails; nos testes, fica na memória (`ctx.mailer().deliveries()`).
+[mailer]
+from = "nao-responda@example.com"
+
+# Gerado por `rors generate auth`: o servidor também executa os jobs, como o envio de e-mails.
+# Em produção, rode o worker à parte (`<app> worker`).
+[jobs]
+worker_in_server = true

@@ -24,12 +24,22 @@ pub struct AppError {
     code: &'static str,
     detail: String,
     fields: FieldErrors,
+    /// `WWW-Authenticate` da resposta (um `401` de API por token, RFC 6750).
+    challenge: Option<&'static str>,
     source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
 impl AppError {
     pub fn new(status: StatusCode, code: &'static str, detail: impl Into<String>) -> Self {
-        Self { status, code, detail: detail.into(), fields: FieldErrors::new(), source: None }
+        Self { status, code, detail: detail.into(), fields: FieldErrors::new(), challenge: None, source: None }
+    }
+
+    /// Acrescenta o cabeçalho `WWW-Authenticate` à resposta, como pede a RFC 6750 num `401` de
+    /// uma API por token: `AppError::unauthorized(..).with_www_authenticate("Bearer")`.
+    #[must_use]
+    pub fn with_www_authenticate(mut self, challenge: &'static str) -> Self {
+        self.challenge = Some(challenge);
+        self
     }
 
     pub fn bad_request(detail: impl Into<String>) -> Self {
@@ -169,6 +179,11 @@ impl IntoResponse for AppError {
         let body = serde_json::to_vec(&problem).unwrap_or_default();
         let mut response = (self.status, body).into_response();
         response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/problem+json"));
+        if let Some(challenge) = self.challenge
+            && let Ok(value) = HeaderValue::from_str(challenge)
+        {
+            response.headers_mut().insert(header::WWW_AUTHENTICATE, value);
+        }
         response
     }
 }

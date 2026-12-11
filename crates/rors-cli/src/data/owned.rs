@@ -1,0 +1,748 @@
+//! `rors generate scaffold --owner` (ADR 0071): Records que pertencem ao usuário logado.
+//!
+//! O dono (`user_id`) vem da sessão, nunca do corpo: as actions recebem `<Record>Input`, sem o
+//! dono, e montam o changeset com `into_form(&user)`. A lista mostra só os registros do usuário;
+//! detalhe, edição, alteração e remoção passam pela policy `manage_<record>(&user, &registro)`,
+//! que compara o dono.
+
+use std::path::Path;
+
+use anyhow::{Result, bail};
+use heck::ToSnakeCase;
+
+use super::Names;
+use super::fields::{Field, Kind};
+use super::render::{page_struct, sample_body};
+use super::scaffold::{index_props, new_props, policy_fn, record_props};
+
+/// Uma referência do Record a outro Record.
+pub(super) struct Reference {
+    /// A coluna (`note_id`).
+    column: String,
+    /// O Record alvo (`Note`) e o nome dele em snake_case (`note`).
+    target: String,
+    target_var: String,
+    /// `<alvo>:references:null`.
+    nullable: bool,
+    /// O alvo também tem dono (`manage_<alvo>(user, alvo)` na mesma fatia): a action confere que
+    /// ele é do usuário logado antes de gravar a referência.
+    owned: bool,
+    /// Como o teste gerado cria um alvo, pela factory dele; `None` quando ela não existe ou pede
+    /// mais que `n` (e o dono).
+    factory: Option<Factory>,
+}
+
+/// Os argumentos da factory `create_<alvo>`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Factory {
+    /// `create_<alvo>(n, exec)`.
+    Plain,
+    /// `create_<alvo>(n, user_id, exec)`.
+    WithOwner,
+}
+
+/// As referências dos campos (sem o dono), com o que o gerador sabe de cada alvo. Um alvo com
+/// dono em outra fatia é recusado: a policy dele não é visível daqui.
+pub(super) fn references(root: &Path, names: &Names, fields: &[Field]) -> Result<Vec<Reference>> {
+    let factories = std::fs::read_to_string(root.join("db/seeds/factories.rs")).unwrap_or_default();
+    let mut out = Vec::new();
+    for field in fields {
+        let Kind::References { target, .. } = &field.kind else { continue };
+        let target_var = target.to_snake_case();
+        let slice = super::find_record(root, target)?.unwrap_or_default();
+        let policies =
+            std::fs::read_to_string(root.join(format!("src/features/{slice}/policies.rs"))).unwrap_or_default();
+        let owned = signature(&policies, &format!("fn manage_{target_var}("))
+            .is_some_and(|sig| sig.contains(&format!("&{target}")) && sig.contains("User"));
+        if owned && slice != names.slice {
+            bail!(
+                "`{}` aponta para `{target}`, que tem dono e fica na fatia `{slice}`: o scaffold com dono precisa \
+                 conferir que o `{target}` é do usuário, pela policy `manage_{target_var}`, que só é visível na \
+                 fatia dela. Gere `{}` com `--in {slice}`",
+                field.name,
+                names.record
+            );
+        }
+        let factory = signature(&factories, &format!("pub async fn create_{target_var}<'e>(")).and_then(|sig| {
+            let params: Vec<&str> =
+                sig.split(',').filter_map(|p| p.split(':').next()).map(str::trim).filter(|p| !p.is_empty()).collect();
+            match params.as_slice() {
+                ["n", "exec"] => Some(Factory::Plain),
+                ["n", "user_id", "exec"] => Some(Factory::WithOwner),
+                _ => None,
+            }
+        });
+        out.push(Reference {
+            column: field.column(),
+            target: target.clone(),
+            target_var,
+            nullable: field.nullable,
+            owned,
+            factory,
+        });
+    }
+    Ok(out)
+}
+
+/// O texto entre `head` e o `)` que fecha a lista de parâmetros.
+fn signature<'a>(source: &'a str, head: &str) -> Option<&'a str> {
+    let at = source.find(head)?;
+    source.get(at + head.len()..)?.split(')').next()
+}
+
+/// As linhas que conferem, antes de gravar, que cada alvo com dono é do usuário logado.
+fn reference_checks(refs: &[Reference]) -> String {
+    let mut out = String::new();
+    for r in refs.iter().filter(|r| r.owned) {
+        let Reference { column, target, target_var, .. } = r;
+        let policy = format!("manage_{target_var}");
+        if r.nullable {
+            out.push_str(&format!(
+                "    if let Some(id) = input.{column} {{\n        let {target_var} = {target}::find(id, &db).await?;\n        \
+                 authorize!({policy}(&user, &{target_var}))?;\n    }}\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "    let {target_var} = {target}::find(input.{column}, &db).await?;\n    authorize!({policy}(&user, &{target_var}))?;\n"
+            ));
+        }
+    }
+    out
+}
+
+/// Aviso no topo de um `actions.rs` novo com dono.
+pub(super) const ACTIONS_NOTE: &str = "//! Páginas e actions geradas por `rors generate scaffold --owner`.
+//!
+//! Cada registro é do usuário logado: o dono vem da sessão, a lista mostra só os dele e as demais
+//! actions passam pela policy `manage_<record>` de `policies.rs`, que compara o dono.
+";
+
+/// O campo do dono, acrescentado ao Record quando falta.
+pub(super) const OWNER_FIELD: &str = "user";
+
+/// Os `use` das actions com dono.
+pub(super) fn action_imports(
+    names: &Names,
+    fields: &[Field],
+    targets: &[(String, String)],
+    refs: &[Reference],
+) -> Vec<String> {
+    let mut imports = vec![
+        "use rors::prelude::*;".to_owned(),
+        "use serde::{Deserialize, Serialize};".to_owned(),
+        format!("use super::policies::{};", policy_fn(names)),
+        format!("use super::records::{{{0}, {0}Form, {0}Id, {1}}};", names.record, names.table),
+        "use crate::features::accounts::{UserId, current_user};".to_owned(),
+    ];
+    for r in refs.iter().filter(|r| r.owned) {
+        imports.push(format!("use super::policies::manage_{};", r.target_var));
+        imports.push(format!("use super::records::{};", r.target));
+    }
+    if fields.iter().any(|f| f.kind == Kind::Date) {
+        imports.push("use rors::record::Date;".to_owned());
+    }
+    for ty in super::fields::enum_types(fields) {
+        imports.push(format!("use super::records::{ty};"));
+    }
+    for field in fields {
+        if let Kind::References { target, .. } = &field.kind {
+            match targets.iter().find(|(t, _)| t == target) {
+                Some((_, slice)) if *slice == names.slice => {
+                    imports.push(format!("use super::records::{target}Id;"));
+                }
+                Some((_, slice)) => imports.push(format!("use crate::features::{slice}::{target}Id;")),
+                None => {}
+            }
+        }
+    }
+    imports
+}
+
+/// `<Record>Input`, sem o dono, e `into_form`.
+fn input(names: &Names, fields: &[Field]) -> String {
+    let record = &names.record;
+    let mut declared = String::new();
+    let mut moved = String::new();
+    for field in fields {
+        if field.nullable {
+            declared.push_str("    #[serde(default)]\n");
+        }
+        declared.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
+        moved.push_str(&format!(", {0}: self.{0}", field.column()));
+    }
+    format!(
+        r#"/// Corpo aceito para criar ou alterar um `{record}`. Não tem o dono: ele vem da sessão, e um
+/// `user_id` no corpo é recusado (`422`).
+#[derive(Debug, Deserialize, Contract)]
+#[serde(deny_unknown_fields)]
+pub struct {record}Input {{
+{declared}}}
+
+impl {record}Input {{
+    /// O changeset, com `user_id` como dono: o usuário logado no cadastro e o dono atual na
+    /// alteração (o registro nunca muda de dono por uma alteração).
+    pub fn into_form(self, user_id: UserId) -> {record}Form {{
+        {record}Form {{ user_id{moved} }}
+    }}
+}}
+"#
+    )
+}
+
+/// As sete actions com dono.
+pub(super) fn actions(names: &Names, fields: &[Field], refs: &[Reference], functions: &[String; 7]) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let page = page_struct(names);
+    let index = index_props(names);
+    let props = record_props(names);
+    let new = new_props(names);
+    let policy = policy_fn(names);
+    let [list, new_fn, create, show, edit, update, delete] = functions;
+    let input = input(names, fields);
+    let checks = reference_checks(refs);
+    // Sem referência a dado de outro usuário, o cadastro não decide acesso: o dono é quem está logado.
+    let create_attr = if checks.is_empty() { ", skip_authz = \"o dono é o usuário logado\"" } else { "" };
+    format!(
+        r#"/// `?page=` (a partir de 1) e `?per_page=` (padrão 20) da lista.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct {page} {{
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}}
+
+/// Props da página `{table}/Index`.
+#[derive(Debug, Serialize, Contract)]
+pub struct {index} {{
+    pub page: Paginated<{record}>,
+}}
+
+/// Props das páginas `{table}/Show` e `{table}/Edit`.
+#[derive(Debug, Serialize, Contract)]
+pub struct {props} {{
+    pub {var}: {record},
+}}
+
+/// Props da página `{table}/New`.
+#[derive(Debug, Serialize, Contract)]
+pub struct {new} {{}}
+
+{input}
+/// Os `{record}` do usuário logado, paginados (`web/src/pages/{table}/Index.tsx`).
+#[action(GET "/{path}", name = "{table}.index")]
+pub async fn {list}(ctx: Ctx, session: Session, Query(params): Query<{page}>) -> Result<Page> {{
+    let user = current_user(&ctx, &session).await?;
+    let page = {record}::query()
+        .filter({table}::user_id.eq(user.id))
+        .order({table}::id.asc())
+        .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
+        .await?;
+    Ok(Page::new("{table}/Index", {index} {{ page }}))
+}}
+
+/// Formulário de cadastro (`web/src/pages/{table}/New.tsx`).
+#[action(GET "/{path}/new", name = "{table}.new")]
+pub async fn {new_fn}() -> Page {{
+    Page::new("{table}/New", {new} {{}})
+}}
+
+/// Cria um `{record}` do usuário logado: o dono vem da sessão.
+#[action(POST "/{path}", name = "{table}.create"{create_attr})]
+pub async fn {create}(ctx: Ctx, session: Session, flash: Flash, body: Body<{record}Input>) -> Result<Created<{record}>> {{
+    let user = current_user(&ctx, &session).await?;
+    let input = body.parse()?;
+    let db = ctx.db();
+{checks}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
+    let location = format!("/{path}/{{}}", {var}.id);
+    flash.notice("Registro criado.")?;
+    Ok(Created::new({var}).at(location))
+}}
+
+/// Detalhe (`web/src/pages/{table}/Show.tsx`), só para o dono.
+#[action(GET "/{path}/{{id}}", name = "{table}.show")]
+pub async fn {show}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<Page> {{
+    let user = current_user(&ctx, &session).await?;
+    let {var} = {record}::find(id, &ctx.db()).await?;
+    authorize!({policy}(&user, &{var}))?;
+    Ok(Page::new("{table}/Show", {props} {{ {var} }}))
+}}
+
+/// Formulário de alteração (`web/src/pages/{table}/Edit.tsx`), só para o dono.
+#[action(GET "/{path}/{{id}}/edit", name = "{table}.edit")]
+pub async fn {edit}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<Page> {{
+    let user = current_user(&ctx, &session).await?;
+    let {var} = {record}::find(id, &ctx.db()).await?;
+    authorize!({policy}(&user, &{var}))?;
+    Ok(Page::new("{table}/Edit", {props} {{ {var} }}))
+}}
+
+#[action(PATCH "/{path}/{{id}}", name = "{table}.update")]
+pub async fn {update}(
+    ctx: Ctx,
+    session: Session,
+    flash: Flash,
+    Path(id): Path<{record}Id>,
+    body: Body<{record}Input>,
+) -> Result<Json<{record}>> {{
+    let user = current_user(&ctx, &session).await?;
+    let db = ctx.db();
+    let mut {var} = {record}::find(id, &db).await?;
+    authorize!({policy}(&user, &{var}))?;
+    let input = body.parse()?;
+{checks}    let owner = {var}.user_id;
+    {var}.update(input.into_form(owner), &db).await?;
+    flash.notice("Registro atualizado.")?;
+    Ok(Json({var}))
+}}
+
+#[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
+pub async fn {delete}(ctx: Ctx, session: Session, flash: Flash, Path(id): Path<{record}Id>) -> Result<NoContent> {{
+    let user = current_user(&ctx, &session).await?;
+    let db = ctx.db();
+    let {var} = {record}::find(id, &db).await?;
+    authorize!({policy}(&user, &{var}))?;
+    {var}.delete(&db).await?;
+    flash.notice("Registro apagado.")?;
+    Ok(NoContent)
+}}
+"#
+    )
+}
+
+/// A policy do dono.
+pub(super) fn policy(names: &Names) -> String {
+    let Names { record, var, .. } = names;
+    let function = policy_fn(names);
+    format!(
+        r#"/// Quem pode ver, alterar e apagar um `{record}`: só o dono (`user_id`), que a action de
+/// cadastro grava a partir da sessão (gerado por `rors generate scaffold --owner`).
+pub fn {function}(user: &User, {var}: &{record}) -> Decision {{
+    Decision::from({var}.user_id == user.id).with_reason("owner_only")
+}}
+"#
+    )
+}
+
+/// O corpo válido com cada referência obrigatória criada pela factory do alvo, para `owner`
+/// (a variável com o id do usuário); `None` quando alguma não tem factory utilizável.
+fn reference_setup(refs: &[Reference], crate_name: &str, owner: &str) -> Option<String> {
+    if refs.iter().all(|r| r.nullable) {
+        return Some("\n    let body = valid();".to_owned());
+    }
+    let mut out = String::from("\n    let db = app.ctx().db();\n    let mut body = valid();");
+    for r in refs.iter().filter(|r| !r.nullable) {
+        let Reference { column, target_var, .. } = r;
+        let args = match r.factory? {
+            Factory::Plain => "1, &db".to_owned(),
+            Factory::WithOwner => format!("1, rors::record::Id::new({owner}), &db"),
+        };
+        out.push_str(&format!(
+            "\n    let {target_var} = {crate_name}::seeds::factories::create_{target_var}({args}).await.expect(\"{target_var} de exemplo\");\n    body[\"{column}\"] = json!({target_var}.id.get());"
+        ));
+    }
+    Some(out)
+}
+
+/// O teste HTTP das páginas e actions com dono.
+pub(super) fn test(names: &Names, fields: &[Field], refs: &[Reference], crate_name: &str) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let body = sample_body(fields);
+    let required: Vec<&Reference> = refs.iter().filter(|r| !r.nullable).collect();
+    let needs_owner_id = required.iter().any(|r| r.factory == Some(Factory::WithOwner));
+    let ana_id = if needs_owner_id { "ana_id" } else { "_" };
+    let setup = reference_setup(refs, crate_name, "ana_id");
+    // `app.ctx().db()` só aparece quando o teste cria os alvos das referências.
+    let record_uses = if setup.as_deref().is_some_and(|s| s.contains(".db()")) {
+        "CtxDbExt as _, DatabaseAdmin"
+    } else {
+        "DatabaseAdmin"
+    };
+    let mut out = format!(
+        r#"//! Páginas e contrato HTTP de `/{path}`, com dono (gerado por `rors generate scaffold {record} --owner`).
+
+use rors::axum::body::Body;
+use rors::axum::http::{{Request, StatusCode}};
+use rors::record::{{{record_uses}}};
+use rors::testing::{{TestApp, TestClient}};
+use serde_json::{{Value, json}};
+
+/// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
+async fn app() -> TestApp {{
+    let app = TestApp::new({crate_name}::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração do banco");
+    admin.migrate().await.expect("as migrations aplicam");
+    app
+}}
+
+/// Um cliente logado numa conta nova (fictícia) e o id dela.
+async fn signed_in<'a>(app: &'a TestApp, email: &str) -> (TestClient<'a>, i64) {{
+    let client = app.client();
+    let account = json!({{ "email": email, "password": "cavalo correto bateria grampo" }});
+    let user: Value = client.post_json("/registration", &account).await.assert_status(StatusCode::CREATED).json();
+    (client, user["id"].as_i64().expect("id da conta"))
+}}
+
+/// A página como o Bridge a manda ao navegador numa visita do Inertia.
+async fn page(client: &TestClient<'_>, uri: &str) -> (StatusCode, Value) {{
+    let req = Request::builder().uri(uri).header("X-Inertia", "true").body(Body::empty()).expect("requisição");
+    let res = client.request(req).await;
+    let status = res.status;
+    (status, if status == StatusCode::OK {{ res.json() }} else {{ Value::Null }})
+}}
+
+/// Corpo válido de exemplo (fictício), sem o dono.
+fn valid() -> Value {{
+    {body}
+}}
+
+#[tokio::test]
+async fn the_{table}_pages_render_through_the_bridge() {{
+    let app = app().await;
+    let (ana, _) = signed_in(&app, "ana@example.com").await;
+    let (status, index) = page(&ana, "/{path}").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(index["component"], "{table}/Index");
+    assert_eq!(index["props"]["page"]["total"], 0);
+    let (_, new) = page(&ana, "/{path}/new").await;
+    assert_eq!(new["component"], "{table}/New");
+    let (status, _) = page(&ana, "/{path}/999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}}
+
+#[tokio::test]
+async fn {table}_need_a_login() {{
+    let app = app().await;
+    assert_eq!(app.get("/{path}").await.status, StatusCode::UNAUTHORIZED);
+    let res = app.post_json("/{path}", &valid()).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{{}}", res.text());
+}}
+
+#[tokio::test]
+async fn the_owner_comes_from_the_session_never_from_the_body() {{
+    let app = app().await;
+    let (ana, _) = signed_in(&app, "ana@example.com").await;
+    let mut body = valid();
+    body["user_id"] = json!(1);
+    let res = ana.post_json("/{path}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-422"));
+}}
+"#
+    );
+    if let Some(reference) = required.first() {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_need_an_existing_{name}() {{
+    let app = app().await;
+    let (ana, _) = signed_in(&app, "ana@example.com").await;
+    let res = ana.post_json("/{path}", &valid()).await;
+    // 404 quando o alvo tem dono (a action o carrega); senão, 409 no SQLite e 422 no campo
+    // `{column}` no PostgreSQL, que informa a coluna
+    assert!(
+        matches!(res.status, StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY),
+        "o `{column}` 999 não existe: {{}}",
+        res.text()
+    );
+}}
+"#,
+            name = reference.target_var,
+            column = reference.column,
+        ));
+    }
+    if let Some(setup) = &setup {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn only_the_owner_sees_edits_and_deletes_a_{var}() {{
+    let app = app().await;
+    let (ana, {ana_id}) = signed_in(&app, "ana@example.com").await;{setup}
+    let created: Value = ana.post_json("/{path}", &body).await.assert_status(StatusCode::CREATED).json();
+    let id = created["id"].as_i64().expect("id numérico");
+    let (_, show) = page(&ana, &format!("/{path}/{{id}}")).await;
+    assert_eq!(show["props"]["{var}"], created);
+    let (_, index) = page(&ana, "/{path}").await;
+    assert_eq!(index["props"]["page"]["total"], 1);
+
+    let (bia, _) = signed_in(&app, "bia@example.com").await;
+    let (_, index) = page(&bia, "/{path}").await;
+    assert_eq!(index["props"]["page"]["total"], 0, "a lista só mostra os do usuário");
+    assert_eq!(page(&bia, &format!("/{path}/{{id}}")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(page(&bia, &format!("/{path}/{{id}}/edit")).await.0, StatusCode::FORBIDDEN);
+    bia.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::FORBIDDEN);
+    bia.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
+
+    let patched: Value = ana.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::OK).json();
+    assert_eq!(patched["user_id"], created["user_id"], "a alteração não troca o dono");
+    ana.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(page(&ana, &format!("/{path}/{{id}}")).await.0, StatusCode::NOT_FOUND);
+}}
+"#
+        ));
+        for r in required.iter().filter(|r| r.owned) {
+            let Reference { target, target_var, .. } = r;
+            out.push_str(&format!(
+                r#"
+#[tokio::test]
+async fn a_{var}_cannot_point_to_a_{target_var}_of_another_user() {{
+    let app = app().await;
+    let ({ana_id}_owner, ana_id) = signed_in(&app, "ana@example.com").await;{setup}
+    let (bia, _) = signed_in(&app, "bia@example.com").await;
+    let res = bia.post_json("/{path}", &body).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN, "o `{target}` é da Ana: {{}}", res.text());
+}}
+"#,
+                ana_id = "_ana",
+            ));
+        }
+    }
+    out.push_str(&blank_test(&format!("/{path}"), fields, refs, setup.as_deref()));
+    out
+}
+
+/// O teste do texto obrigatório em branco (`422` com o erro no campo), em `base`.
+fn blank_test(base: &str, fields: &[Field], refs: &[Reference], setup: Option<&str>) -> String {
+    let required: Vec<&Reference> = refs.iter().filter(|r| !r.nullable).collect();
+    let ana_id = if required.iter().any(|r| r.factory == Some(Factory::WithOwner)) { "ana_id" } else { "_" };
+    let mut out = String::new();
+    if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
+        let name = &field.name;
+        // Com um alvo com dono, a action o carrega antes de gravar: o corpo precisa de alvos reais.
+        let body_setup = match (setup, required.iter().any(|r| r.owned)) {
+            (Some(setup), true) => Some(setup.to_owned()),
+            (None, true) => None,
+            (_, false) => Some("\n    let mut body = valid();".to_owned()),
+        };
+        if let Some(body_setup) = body_setup {
+            out.push_str(&format!(
+                r#"
+#[tokio::test]
+async fn blank_{name}_is_a_422_with_the_field_error() {{
+    let app = app().await;
+    let (ana, {ana_id}) = signed_in(&app, "ana@example.com").await;{body_setup}
+    body["{name}"] = json!(" ");
+    let res = ana.post_json("{base}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"));
+    let body: Value = res.json();
+    assert!(body["errors"]["{name}"].is_array(), "{{body}}");
+}}
+"#
+            ));
+        }
+    }
+    out
+}
+
+/// As cinco actions da API `/api/<versão>/<tabela>` de um Record com dono (ADR 0071): as mesmas
+/// regras do scaffold, com o `<Record>Input` e o `into_form` de `actions.rs`.
+pub(super) fn api_actions(names: &Names, version: &str, resource: &str, refs: &[Reference]) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let policy = policy_fn(names);
+    let checks = reference_checks(refs);
+    let create_attr = if checks.is_empty() { ", skip_authz = \"o dono é o usuário logado\"" } else { "" };
+    format!(
+        r#"
+/// Os `{record}` do usuário logado.
+#[action(GET "/api/{version}/{path}", name = "api.{version}.{table}.index")]
+pub async fn list_{table}_{version}(
+    ctx: Ctx,
+    session: Session,
+    links: PageLinks,
+    Query(mut params): Query<ListParams>,
+) -> Result<(PageLinks, Sparse<CursorPage<{resource}>>)> {{
+    let user = current_user(&ctx, &session).await?;
+    let fields = params.fields.take().unwrap_or_default();
+    let page = page_of({record}::query().filter({table}::user_id.eq(user.id)), params, &ctx.db()).await?;
+    // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178), e só os
+    // campos de `?fields=` em cada item (ADR 0309).
+    Ok((links.next(page.next_cursor.as_deref()), fields.select_items(page.map({resource}::from))))
+}}
+
+/// Um `{record}` pelo id; `?fields=id,name` devolve só esses campos (ADR 0309).
+#[action(GET "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.show")]
+pub async fn show_{var}_{version}(
+    ctx: Ctx,
+    session: Session,
+    Path(id): Path<{record}Id>,
+    fields: Fields,
+) -> Result<Sparse<{resource}>> {{
+    let user = current_user(&ctx, &session).await?;
+    let {var} = {record}::find(id, &ctx.db()).await?;
+    authorize!({policy}(&user, &{var}))?;
+    Ok(fields.select({resource}::from({var})))
+}}
+
+/// Cria um `{record}` do usuário logado: o dono vem da sessão.
+#[action(POST "/api/{version}/{path}", name = "api.{version}.{table}.create"{create_attr})]
+pub async fn create_{var}_{version}(
+    ctx: Ctx,
+    session: Session,
+    body: Body<{record}Input>,
+) -> Result<Created<{resource}>> {{
+    let user = current_user(&ctx, &session).await?;
+    let input = body.parse()?;
+    let db = ctx.db();
+{checks}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
+    let location = format!("/api/{version}/{path}/{{}}", {var}.id);
+    Ok(Created::new({resource}::from({var})).at(location))
+}}
+
+/// Altera um `{record}`.
+#[action(PATCH "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.update")]
+pub async fn update_{var}_{version}(
+    ctx: Ctx,
+    session: Session,
+    Path(id): Path<{record}Id>,
+    body: Body<{record}Input>,
+) -> Result<Json<{resource}>> {{
+    let user = current_user(&ctx, &session).await?;
+    let db = ctx.db();
+    let mut {var} = {record}::find(id, &db).await?;
+    authorize!({policy}(&user, &{var}))?;
+    let input = body.parse()?;
+{checks}    let owner = {var}.user_id;
+    {var}.update(input.into_form(owner), &db).await?;
+    Ok(Json({var}.into()))
+}}
+
+/// Apaga um `{record}`.
+#[action(DELETE "/api/{version}/{path}/{{id}}", name = "api.{version}.{table}.delete")]
+pub async fn delete_{var}_{version}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<NoContent> {{
+    let user = current_user(&ctx, &session).await?;
+    let db = ctx.db();
+    let {var} = {record}::find(id, &db).await?;
+    authorize!({policy}(&user, &{var}))?;
+    {var}.delete(&db).await?;
+    Ok(NoContent)
+}}
+"#
+    )
+}
+
+/// Os `use` da API com dono, além dos do Resource.
+pub(super) fn api_imports(names: &Names, refs: &[Reference]) -> Vec<String> {
+    let slice = &names.slice;
+    let mut imports = vec![
+        format!("use crate::features::{slice}::actions::{}Input;", names.record),
+        "use crate::features::accounts::current_user;".to_owned(),
+    ];
+    for r in refs.iter().filter(|r| r.owned) {
+        imports.push(format!("use crate::features::{slice}::policies::manage_{};", r.target_var));
+        imports.push(format!("use crate::features::{slice}::records::{};", r.target));
+    }
+    imports
+}
+
+/// O teste HTTP da API com dono.
+pub(super) fn api_test(names: &Names, version: &str, fields: &[Field], refs: &[Reference], crate_name: &str) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let base = format!("/api/{version}/{path}");
+    let body = sample_body(fields);
+    let required: Vec<&Reference> = refs.iter().filter(|r| !r.nullable).collect();
+    let ana_id = if required.iter().any(|r| r.factory == Some(Factory::WithOwner)) { "ana_id" } else { "_" };
+    let setup = reference_setup(refs, crate_name, "ana_id");
+    let record_uses = if setup.as_deref().is_some_and(|s| s.contains(".db()")) {
+        "CtxDbExt as _, DatabaseAdmin"
+    } else {
+        "DatabaseAdmin"
+    };
+    let mut out = format!(
+        r#"//! Contrato HTTP de `{base}`, com dono (gerado por `rors generate api {record} --version {version}`).
+
+use rors::axum::http::StatusCode;
+use rors::record::{{{record_uses}}};
+use rors::testing::{{TestApp, TestClient}};
+use serde_json::{{Value, json}};
+
+/// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
+async fn app() -> TestApp {{
+    let app = TestApp::new({crate_name}::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração do banco");
+    admin.migrate().await.expect("as migrations aplicam");
+    app
+}}
+
+/// Um cliente logado numa conta nova (fictícia) e o id dela.
+async fn signed_in<'a>(app: &'a TestApp, email: &str) -> (TestClient<'a>, i64) {{
+    let client = app.client();
+    let account = json!({{ "email": email, "password": "cavalo correto bateria grampo" }});
+    let user: Value = client.post_json("/registration", &account).await.assert_status(StatusCode::CREATED).json();
+    (client, user["id"].as_i64().expect("id da conta"))
+}}
+
+/// Corpo válido de exemplo (fictício), sem o dono.
+fn valid() -> Value {{
+    {body}
+}}
+
+#[tokio::test]
+async fn the_{version}_api_of_{table}_needs_a_login() {{
+    let app = app().await;
+    app.get("{base}").await.assert_status(StatusCode::UNAUTHORIZED);
+    app.post_json("{base}", &valid()).await.assert_status(StatusCode::UNAUTHORIZED);
+    let (ana, _) = signed_in(&app, "ana@example.com").await;
+    let page: Value = ana.get("{base}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["items"], json!([]));
+    ana.get("{base}/999").await.assert_status(StatusCode::NOT_FOUND);
+}}
+
+#[tokio::test]
+async fn the_{version}_api_takes_the_owner_of_{table}_from_the_session() {{
+    let app = app().await;
+    let (ana, _) = signed_in(&app, "ana@example.com").await;
+    let mut body = valid();
+    body["user_id"] = json!(1);
+    let res = ana.post_json("{base}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-422"));
+}}
+"#
+    );
+    if let Some(setup) = &setup {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn only_the_owner_reads_updates_and_deletes_a_{var}_through_the_{version}_api() {{
+    let app = app().await;
+    let (ana, {ana_id}) = signed_in(&app, "ana@example.com").await;{setup}
+    let created: Value = ana.post_json("{base}", &body).await.assert_status(StatusCode::CREATED).json();
+    let id = created["id"].as_i64().expect("id numérico");
+    let shown: Value = ana.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::OK).json();
+    assert_eq!(shown, created);
+    // `?fields=` escolhe os campos do item e de cada item da lista (ADR 0309)
+    let sparse: Value = ana.get(&format!("{base}/{{id}}?fields=id")).await.assert_status(StatusCode::OK).json();
+    assert_eq!(sparse, json!({{ "id": id }}));
+    let sparse: Value = ana.get("{base}?fields=id").await.assert_status(StatusCode::OK).json();
+    assert_eq!(sparse["items"], json!([{{ "id": id }}]));
+
+    let (bia, _) = signed_in(&app, "bia@example.com").await;
+    let page: Value = bia.get("{base}").await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["items"], json!([]), "a lista só mostra os do usuário");
+    bia.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
+    bia.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::FORBIDDEN);
+    bia.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
+
+    let patched: Value = ana.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::OK).json();
+    assert_eq!(patched["user_id"], created["user_id"], "a alteração não troca o dono");
+    ana.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    ana.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
+}}
+"#
+        ));
+        for r in required.iter().filter(|r| r.owned) {
+            let Reference { target, target_var, .. } = r;
+            out.push_str(&format!(
+                r#"
+#[tokio::test]
+async fn the_{version}_api_refuses_a_{target_var}_of_another_user() {{
+    let app = app().await;
+    let (_ana, ana_id) = signed_in(&app, "ana@example.com").await;{setup}
+    let (bia, _) = signed_in(&app, "bia@example.com").await;
+    let res = bia.post_json("{base}", &body).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN, "o `{target}` é da Ana: {{}}", res.text());
+}}
+"#
+            ));
+        }
+    }
+    out.push_str(&blank_test(&base, fields, refs, setup.as_deref()));
+    out
+}

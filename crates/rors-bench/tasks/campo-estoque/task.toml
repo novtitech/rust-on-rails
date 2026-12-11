@@ -1,0 +1,11 @@
+title = "Campo de estoque com migration"
+kind = "feature"
+prompt = """
+Neste projeto Rust on Rails, adicione ao `Product` o campo `stock`: inteiro opcional que, quando
+informado, nunca é negativo. `POST /products` e `PUT /products/{id}` aceitam `stock`, as respostas
+o mostram (`null` quando ausente) e um `stock` negativo é `422` com o erro no campo `stock`. A
+coluna entra por uma migration nova: não altere a migration que cria a tabela. Mantenha o
+`rors verify` verde.
+"""
+setup = [["generate", "resource", "Product", "name:string"]]
+reference = [["generate", "migration", "AddStockToProducts", "stock:integer:null"]]

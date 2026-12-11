@@ -58,6 +58,10 @@ fn invalid_name(m: &mut Migration) {
     });
 }
 
+fn index_sku(m: &mut Migration) {
+    m.add_unique_index_concurrently("products", &["sku"]);
+}
+
 const fn def(version: i64, name: &'static str, define: fn(&mut Migration)) -> MigrationDef {
     MigrationDef { version, name, file: file!(), define }
 }
@@ -76,6 +80,38 @@ const BASE: [MigrationDef; 3] = [
 struct TestDb {
     db: Db,
     _guard: Option<tempfile::TempDir>,
+    _schema: Option<DropSchema>,
+}
+
+/// Apaga o schema de teste ao sair, também quando o teste entra em pânico. Roda numa thread com
+/// runtime próprio (o `Drop` não pode esperar), e sem isso cada execução deixava um schema no
+/// banco de testes até esgotar a memória compartilhada do PostgreSQL.
+struct DropSchema {
+    base: String,
+    schema: String,
+}
+
+impl Drop for DropSchema {
+    fn drop(&mut self) {
+        let (base, schema) = (self.base.clone(), self.schema.clone());
+        let dropped = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            rt.block_on(async {
+                let section = DatabaseSection { url: base, ..Default::default() };
+                let admin = Db::connect_lazy(&section, Path::new(".")).ok()?;
+                // Um lock preso (transação esquecida por um teste) não pode travar a saída.
+                let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                let done = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(admin.as_postgres()?).await.ok();
+                admin.close().await;
+                done
+            })
+        })
+        .join();
+        // Falhar ao apagar não pode derrubar o teste (nem um pânico em andamento): só avisa.
+        if !matches!(dropped, Ok(Some(_))) {
+            eprintln!("aviso: o schema de teste `{}` não foi apagado", self.schema);
+        }
+    }
 }
 
 async fn sqlite() -> TestDb {
@@ -83,7 +119,7 @@ async fn sqlite() -> TestDb {
     // URL relativa: testa também a resolução a partir da raiz do projeto e a criação do diretório.
     let section = DatabaseSection { url: "sqlite://db/test.sqlite3".into(), ..Default::default() };
     let db = Db::connect_lazy(&section, dir.path()).unwrap();
-    TestDb { db, _guard: Some(dir) }
+    TestDb { db, _guard: Some(dir), _schema: None }
 }
 
 /// Banco PostgreSQL num schema novo, ou `None` se `RORS_TEST_POSTGRES_URL` não estiver definida.
@@ -106,7 +142,7 @@ async fn postgres(scenario: &str) -> Option<TestDb> {
     let separator = if base.contains('?') { '&' } else { '?' };
     let url = format!("{base}{separator}options=-c%20search_path%3D{schema}");
     let db = Db::connect_lazy(&DatabaseSection { url, ..Default::default() }, Path::new(".")).unwrap();
-    Some(TestDb { db, _guard: None })
+    Some(TestDb { db, _guard: None, _schema: Some(DropSchema { base, schema }) })
 }
 
 /// Executa o cenário no SQLite e, se configurado, no PostgreSQL.
@@ -118,7 +154,11 @@ where
     let lite = sqlite().await;
     scenario(lite.db.clone()).await;
     match postgres(name).await {
-        Some(pg) => scenario(pg.db.clone()).await,
+        Some(pg) => {
+            scenario(pg.db.clone()).await;
+            // Conexões devolvidas e transações desfeitas antes de o `DropSchema` apagar o schema.
+            pg.db.close().await;
+        }
         None => eprintln!("PostgreSQL pulado em `{name}`: defina RORS_TEST_POSTGRES_URL para rodar"),
     }
 }
@@ -235,6 +275,98 @@ async fn irreversible_migration_blocks_rollback_without_changes() {
         // nada foi desfeito, nem a migration reversível
         assert!(table_exists(&db, "categories").await);
         assert!(migrator.status().await.unwrap().iter().all(|m| m.state == MigrationState::Applied));
+    })
+    .await;
+}
+
+async fn index_exists(db: &Db, index: &str) -> bool {
+    let n: i64 = match db.dialect() {
+        Dialect::Sqlite => sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?")
+            .bind(index)
+            .fetch_one(db.as_sqlite().unwrap())
+            .await
+            .unwrap(),
+        _ => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1")
+                .bind(index)
+                .fetch_one(db.as_postgres().unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    n > 0
+}
+
+async fn run(db: &Db, sql: &str) {
+    match db.dialect() {
+        Dialect::Sqlite => sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(db.as_sqlite().unwrap()).await.map(drop),
+        _ => sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(db.as_postgres().unwrap()).await.map(drop),
+    }
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_concurrent_index_cleans_up_after_failure_and_rolls_back() {
+    both("concurrent_index", |db| async move {
+        let migrations = [BASE[0], BASE[1], BASE[2], def(20261205130000, "index_sku", index_sku)];
+        let migrator = Migrator::with_migrations(db.clone(), migrations).unwrap();
+        Migrator::with_migrations(db.clone(), BASE).unwrap().migrate().await.unwrap();
+        run(&db, "INSERT INTO products (name, sku) VALUES ('a', 'X'), ('b', 'X')").await;
+
+        // valores repetidos: falha, o índice inválido não fica e a migration segue pendente
+        let err = migrator.migrate().await.unwrap_err().to_string();
+        assert!(err.starts_with("[RORS-DB-007]") && err.contains("index_sku"), "{err}");
+        assert!(!index_exists(&db, "idx_products_sku").await, "sem índice inválido");
+        assert_eq!(states(&migrator.status().await.unwrap()).last(), Some(&(20261205130000, MigrationState::Pending)));
+
+        // corrigidos os dados, aplica, e o rollback apaga o índice
+        run(&db, "UPDATE products SET sku = 'Y' WHERE name = 'b'").await;
+        assert_eq!(migrator.migrate().await.unwrap().len(), 1);
+        assert!(index_exists(&db, "idx_products_sku").await);
+        assert!(migrator.migrate().await.unwrap().is_empty(), "idempotente");
+        assert_eq!(migrator.rollback(1).await.unwrap().len(), 1);
+        assert!(!index_exists(&db, "idx_products_sku").await);
+        assert!(migrator.rollback(0).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+fn create_reviews(m: &mut Migration) {
+    m.create_table("reviews", |t| {
+        t.references("product_id", "products").index();
+        t.string("code").unique().index();
+        t.integer("stars");
+    });
+}
+
+fn add_review_author(m: &mut Migration) {
+    m.alter_table("reviews", |t| {
+        t.string("author").nullable().index();
+    });
+}
+
+#[tokio::test]
+async fn a_column_index_is_created_with_the_column_and_dropped_before_it_on_rollback() {
+    both("column_index", |db| async move {
+        let migrations = [
+            def(20261205100000, "create_categories", create_categories),
+            def(20261205110000, "create_products", create_products),
+            def(20261205130000, "create_reviews", create_reviews),
+            def(20261205140000, "add_review_author", add_review_author),
+        ];
+        let migrator = Migrator::with_migrations(db.clone(), migrations).unwrap();
+        migrator.migrate().await.unwrap();
+        assert!(index_exists(&db, "idx_reviews_product_id").await);
+        assert!(index_exists(&db, "idx_reviews_author").await);
+        assert!(!index_exists(&db, "idx_reviews_code").await, "a coluna `unique` já tem o próprio índice");
+
+        // O SQLite não apaga uma coluna com índice: o rollback apaga o índice antes.
+        migrator.rollback(1).await.unwrap();
+        assert!(!index_exists(&db, "idx_reviews_author").await);
+        assert_eq!(columns(&db, "reviews").await, ["id", "product_id", "code", "stars"]);
+        migrator.rollback(1).await.unwrap();
+        assert!(!table_exists(&db, "reviews").await);
+        assert!(!index_exists(&db, "idx_reviews_product_id").await);
     })
     .await;
 }

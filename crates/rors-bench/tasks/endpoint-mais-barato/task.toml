@@ -1,0 +1,8 @@
+title = "Endpoint do produto mais barato"
+kind = "endpoint"
+prompt = """
+Neste projeto Rust on Rails, adicione a rota `GET /products/cheapest`, que responde em JSON o
+produto (`Product`) de menor `price_cents`. Sem produtos cadastrados, a resposta é `404` em
+problem+json. Mantenha o `rors verify` verde.
+"""
+setup = [["generate", "resource", "Product", "name:string", "price_cents:integer"]]

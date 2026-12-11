@@ -1,0 +1,600 @@
+//! Lint de migrations (ADR 0043): mudanças que quebram o deploy ou travam o banco, encontradas
+//! sem banco, só pelas operações declaradas.
+//!
+//! Uma tabela criada numa migration anterior pode ter dados e estar em uso pela release que roda
+//! durante o deploy. As regras valem para ela; para a tabela criada na própria migration, não.
+
+use std::collections::{HashMap, HashSet};
+
+use rors_core::admin::{LintSeverity, MigrationLint};
+
+use super::MigrationDef;
+use super::dsl::Op;
+use super::sql;
+use crate::db::Dialect;
+use crate::registry::{RecordDef, SqlDef};
+
+/// Um risco que o lint aponta. Uma migration revisada o aceita com [`Migration::allow`](super::Migration::allow).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Lint {
+    /// Renomear tabela: a release anterior, ainda no ar durante o deploy, usa o nome antigo.
+    RenameTable,
+    /// Renomear coluna: a release anterior usa o nome antigo.
+    RenameColumn,
+    /// Apagar tabela: apaga os dados, e a release anterior ainda pode lê-la.
+    DropTable,
+    /// Apagar coluna: apaga os dados, e a release anterior ainda pode lê-la.
+    DropColumn,
+    /// Índice numa tabela existente: no PostgreSQL, bloqueia as escritas na tabela até terminar.
+    IndexOnExistingTable,
+}
+
+impl Lint {
+    /// Identificador estável da regra, usado no relatório e no `--json`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Lint::RenameTable => "rename_table",
+            Lint::RenameColumn => "rename_column",
+            Lint::DropTable => "drop_table",
+            Lint::DropColumn => "drop_column",
+            Lint::IndexOnExistingTable => "index_on_existing_table",
+        }
+    }
+}
+
+/// `src/../db/migrations/m.rs` → `db/migrations/m.rs`: o `file!()` de um módulo com `#[path]`
+/// mantém o `..`, que só atrapalha quem lê o relatório.
+fn tidy_path(file: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in file.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    let tidy = parts.join("/");
+    if file.starts_with('/') { format!("/{tidy}") } else { tidy }
+}
+
+/// Regra da definição que o `db migrate` recusa.
+const INVALID_DEFINITION: &str = "invalid_definition";
+
+/// Regra dos `allow` sem motivo.
+const ALLOW_WITHOUT_REASON: &str = "allow_without_reason";
+
+/// Regra do Record que lê uma tabela ou coluna que as migrations apagam (ADR 0102).
+const GONE_IN_RECORD: &str = "record_reads_removed_column";
+
+/// Regra da consulta `sql!` que cita uma tabela ou coluna que as migrations apagam (ADR 0159).
+const GONE_IN_SQL: &str = "sql_reads_removed_column";
+
+/// Onde uma tabela ou coluna deixou de existir: a migration e a operação.
+type Removal = (usize, String);
+
+/// Tabelas e colunas apagadas, com onde cada uma deixou de existir.
+struct Removals {
+    tables: HashMap<String, Removal>,
+    columns: HashMap<(String, String), Removal>,
+}
+
+/// Tabelas e colunas que as migrations, aplicadas em ordem, apagam ou renomeiam sem recriar.
+/// SQL escrito à mão (`m.sql`) não entra na conta.
+fn removals(migrations: &[MigrationDef]) -> Removals {
+    let mut tables: HashMap<String, Removal> = HashMap::new();
+    let mut columns: HashMap<(String, String), Removal> = HashMap::new();
+    let built: Vec<_> = migrations.iter().map(MigrationDef::build).collect();
+    for (index, migration) in built.iter().enumerate() {
+        for op in &migration.ops {
+            let removal = || (index, op.to_string());
+            match op {
+                Op::CreateTable { name, .. } => {
+                    // a tabela nova não tem colunas apagadas
+                    tables.remove(name);
+                    columns.retain(|(table, _), _| table != name);
+                }
+                Op::AddColumn { table, column } => {
+                    columns.remove(&(table.clone(), column.name.clone()));
+                }
+                Op::DropColumn { table, column } => {
+                    columns.insert((table.clone(), column.clone()), removal());
+                }
+                Op::RenameColumn { table, from, to } => {
+                    columns.remove(&(table.clone(), to.clone()));
+                    columns.insert((table.clone(), from.clone()), removal());
+                }
+                Op::DropTable { name } => {
+                    tables.insert(name.clone(), removal());
+                }
+                Op::RenameTable { from, to } => {
+                    tables.remove(to);
+                    // as colunas apagadas seguem a tabela para o nome novo
+                    let moved: Vec<_> = columns.keys().filter(|(t, _)| t == from).cloned().collect();
+                    for key in moved {
+                        if let Some(value) = columns.remove(&key) {
+                            columns.insert((to.clone(), key.1), value);
+                        }
+                    }
+                    tables.insert(from.clone(), removal());
+                }
+                Op::AddIndex(_) | Op::DropIndex(_) | Op::Sql { .. } => {}
+            }
+        }
+    }
+    Removals { tables, columns }
+}
+
+/// Os Records do binário cruzados com as tabelas e colunas apagadas: um Record que ainda as lê
+/// falha em toda consulta (ADR 0102).
+pub(crate) fn records(migrations: &[MigrationDef], records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let Removals { tables, columns } = removals(migrations);
+    let mut findings = Vec::new();
+    let mut sorted: Vec<&&RecordDef> = records.iter().collect();
+    sorted.sort_by_key(|r| r.name);
+    for record in sorted {
+        let found = |(index, op): &Removal, what: String| {
+            migrations.get(*index).map(|def| {
+                MigrationLint::new(
+                    def.id(),
+                    tidy_path(def.file),
+                    GONE_IN_RECORD,
+                    LintSeverity::Error,
+                    format!(
+                        "o Record `{}` ainda lê {what}, que `{op}` apaga; toda consulta dele vai falhar",
+                        record.name
+                    ),
+                    "tire o campo do Record e de todo SQL num deploy e só então apague a coluna ou a tabela \
+                     (expand/contract, docs/04 §4.11); se a migration ainda não foi para produção, recrie a coluna"
+                        .to_owned(),
+                )
+            })
+        };
+        if let Some(removal) = tables.get(record.table) {
+            findings.extend(found(removal, format!("a tabela `{}`", record.table)));
+            continue;
+        }
+        for (column, _) in record.columns {
+            if let Some(removal) = columns.get(&(record.table.to_owned(), (*column).to_owned())) {
+                findings.extend(found(removal, format!("`{}.{column}`", record.table)));
+            }
+        }
+    }
+    findings
+}
+
+/// As consultas `sql!` do binário cruzadas com as tabelas e colunas apagadas (ADR 0159).
+///
+/// O SQL não é interpretado: a consulta que cita a tabela apagada, ou a tabela e a coluna
+/// apagada dela, como identificadores fora de textos e comentários, provavelmente as lê. Por
+/// isso é aviso, não erro: uma coluna de mesmo nome noutra tabela da consulta também casa.
+pub(crate) fn queries(migrations: &[MigrationDef], queries: &[&SqlDef]) -> Vec<MigrationLint> {
+    let Removals { tables, columns } = removals(migrations);
+    if tables.is_empty() && columns.is_empty() {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    for query in queries {
+        let names = identifiers(query.sqlite);
+        let mut hits: Vec<(&Removal, String)> = Vec::new();
+        for (table, removal) in &tables {
+            if names.contains(table) {
+                hits.push((removal, format!("a tabela `{table}`")));
+            }
+        }
+        for ((table, column), removal) in &columns {
+            if names.contains(table) && names.contains(column) && !tables.contains_key(table) {
+                hits.push((removal, format!("`{table}.{column}`")));
+            }
+        }
+        hits.sort_by(|a, b| a.0.0.cmp(&b.0.0).then_with(|| a.1.cmp(&b.1)));
+        for ((index, op), what) in hits {
+            let Some(def) = migrations.get(*index) else { continue };
+            findings.push(MigrationLint::new(
+                def.id(),
+                tidy_path(def.file),
+                GONE_IN_SQL,
+                LintSeverity::Warning,
+                format!(
+                    "o `sql!` de {}:{} cita {what}, que `{op}` apaga; se a consulta a lê, vai falhar",
+                    tidy_path(query.file),
+                    query.line
+                ),
+                "tire a tabela ou a coluna do SQL num deploy e só então apague-a (expand/contract, docs/04 §4.11); \
+                 o `rors check sql` confere a consulta contra o banco migrado"
+                    .to_owned(),
+            ));
+        }
+    }
+    findings
+}
+
+/// Os identificadores do SQL, em minúsculas: palavras e nomes entre aspas duplas, fora de
+/// textos (`'...'`) e comentários (`--` e `/* */`).
+fn identifiers(sql: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                // `''` dentro do texto é a aspa escapada: o laço só sai na aspa que fecha.
+                while let Some(inner) = chars.next() {
+                    if inner == '\'' && chars.next_if_eq(&'\'').is_none() {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                let mut name = String::new();
+                while let Some(inner) = chars.next() {
+                    if inner == '"' && chars.next_if_eq(&'"').is_none() {
+                        break;
+                    }
+                    name.push(inner);
+                }
+                names.insert(name.to_lowercase());
+            }
+            '-' if chars.next_if_eq(&'-').is_some() => {
+                for inner in chars.by_ref() {
+                    if inner == '\n' {
+                        break;
+                    }
+                }
+            }
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                let mut star = false;
+                for inner in chars.by_ref() {
+                    if star && inner == '/' {
+                        break;
+                    }
+                    star = inner == '*';
+                }
+            }
+            c if c.is_alphabetic() || c == '_' => {
+                let mut name = String::from(c);
+                while let Some(inner) = chars.next_if(|n| n.is_alphanumeric() || *n == '_' || *n == '$') {
+                    name.push(inner);
+                }
+                names.insert(name.to_lowercase());
+            }
+            // números e `$1`: o resto da palavra não é identificador
+            c if c.is_ascii_digit() || c == '$' => {
+                while chars.next_if(|n| n.is_alphanumeric() || *n == '_').is_some() {}
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Confere as migrations, na ordem das versões.
+pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<MigrationLint> {
+    let mut findings = Vec::new();
+    for def in migrations {
+        let migration = def.build();
+        let finding = |rule: &str, severity, message: String, fix: String| {
+            MigrationLint::new(def.id(), tidy_path(def.file), rule, severity, message, fix)
+        };
+        // a mesma validação do `db migrate` (`RORS-DB-009`): nenhum `allow` a aceita, porque a
+        // migration não aplica
+        if let Err(message) = sql::up(&migration, dialect) {
+            findings.push(finding(
+                INVALID_DEFINITION,
+                LintSeverity::Error,
+                message,
+                "corrija a definição; o `db migrate` a recusa (`RORS-DB-009`)".to_owned(),
+            ));
+        }
+        for (lint, reason) in &migration.allows {
+            if reason.trim().is_empty() {
+                findings.push(finding(
+                    ALLOW_WITHOUT_REASON,
+                    LintSeverity::Error,
+                    format!("`m.allow(Lint::{lint:?}, ..)` sem motivo"),
+                    "diga por que o risco é aceitável: `m.allow(Lint::DropColumn, \"nenhuma release lê a coluna desde a v1.4\")`"
+                        .to_owned(),
+                ));
+            }
+        }
+        // tabelas criadas nesta migration: ainda vazias e fora de uso
+        let mut new_tables: HashSet<&str> = HashSet::new();
+        for op in &migration.ops {
+            let found = match op {
+                Op::CreateTable { name, .. } => {
+                    new_tables.insert(name);
+                    None
+                }
+                Op::RenameTable { from, to } if !new_tables.contains(from.as_str()) => Some((
+                    Lint::RenameTable,
+                    format!("renomear `{from}` para `{to}` quebra a release anterior, que ainda roda durante o deploy"),
+                    "crie a tabela nova, copie os dados e passe o código para ela; apague a antiga num deploy seguinte \
+                     (expand/contract, docs/04 §4.11)"
+                        .to_owned(),
+                )),
+                Op::RenameColumn { table, from, to } if !new_tables.contains(table.as_str()) => Some((
+                    Lint::RenameColumn,
+                    format!(
+                        "renomear `{table}.{from}` para `{to}` quebra a release anterior, que ainda roda durante o deploy"
+                    ),
+                    "adicione a coluna nova, grave nas duas, copie os dados e só então apague a antiga num deploy \
+                     seguinte (expand/contract, docs/04 §4.11)"
+                        .to_owned(),
+                )),
+                Op::DropTable { name } if !new_tables.contains(name.as_str()) => Some((
+                    Lint::DropTable,
+                    format!("apagar `{name}` apaga os dados, e a release anterior ainda pode usá-la durante o deploy"),
+                    "tire do código todo uso da tabela num deploy e só então a apague".to_owned(),
+                )),
+                Op::DropColumn { table, column } if !new_tables.contains(table.as_str()) => Some((
+                    Lint::DropColumn,
+                    format!(
+                        "apagar `{table}.{column}` apaga os dados, e a release anterior ainda pode lê-la durante o deploy"
+                    ),
+                    "tire a coluna do Record e de todo SQL num deploy e só então a apague".to_owned(),
+                )),
+                Op::AddIndex(index) if !index.concurrently && !new_tables.contains(index.table.as_str()) => Some((
+                    Lint::IndexOnExistingTable,
+                    format!(
+                        "o índice `{}` em `{}` bloqueia as escritas na tabela enquanto é criado no PostgreSQL{}",
+                        index.name(),
+                        index.table,
+                        if index.unique { ", e falha se já houver valores repetidos" } else { "" }
+                    ),
+                    "use `m.add_index_concurrently(..)`, que não bloqueia as escritas, numa migration só para ele; numa \
+                     tabela pequena, aceite com `m.allow(rors::record::Lint::IndexOnExistingTable, \"motivo\")`"
+                        .to_owned(),
+                )),
+                _ => None,
+            };
+            if let Some((lint, message, fix)) = found {
+                let mut item = finding(lint.id(), LintSeverity::Warning, message, fix);
+                if let Some((_, reason)) = migration.allows.iter().find(|(l, r)| *l == lint && !r.trim().is_empty()) {
+                    item = item.allowed(reason.trim());
+                }
+                findings.push(item);
+            }
+        }
+    }
+    findings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migration::Migration;
+
+    fn def(version: i64, name: &'static str, define: fn(&mut Migration)) -> MigrationDef {
+        MigrationDef { version, name, file: "db/migrations/m.rs", define }
+    }
+
+    fn rules(findings: &[MigrationLint]) -> Vec<(&str, &str, bool)> {
+        findings.iter().map(|f| (f.migration.as_str(), f.rule.as_str(), f.allowed.is_some())).collect::<Vec<_>>()
+    }
+
+    fn create(m: &mut Migration) {
+        m.create_table("products", |t| {
+            t.string("name");
+            t.integer("stock");
+        });
+        m.add_index("products", &["name"]);
+        m.alter_table("products", |t| {
+            t.string("sku").nullable();
+        });
+        m.rename_column("products", "stock", "quantity");
+    }
+
+    #[test]
+    fn a_table_created_in_the_same_migration_is_safe_to_change() {
+        assert!(lint(&[def(1, "create_products", create)], Dialect::Sqlite).is_empty());
+    }
+
+    #[test]
+    fn risky_changes_to_existing_tables_are_reported_with_the_fix() {
+        fn change(m: &mut Migration) {
+            m.alter_table("products", |t| {
+                t.string("sku");
+                t.string("note").nullable();
+                t.integer("views").default(0);
+            });
+            m.rename_column("products", "name", "title");
+            m.add_unique_index("products", &["sku"]);
+            m.drop_column("products", "stock");
+            m.rename_table("products", "items");
+            m.drop_table("legacy");
+        }
+        let findings = lint(&[def(1, "create_products", create), def(2, "change_products", change)], Dialect::Postgres);
+        assert_eq!(
+            rules(&findings),
+            [
+                ("2_change_products", "invalid_definition", false),
+                ("2_change_products", "rename_column", false),
+                ("2_change_products", "index_on_existing_table", false),
+                ("2_change_products", "drop_column", false),
+                ("2_change_products", "rename_table", false),
+                ("2_change_products", "drop_table", false),
+            ]
+        );
+        let first = findings.first().unwrap();
+        assert_eq!(first.severity, LintSeverity::Error);
+        assert_eq!(first.file, "db/migrations/m.rs");
+        // a mesma mensagem do `db migrate`, que recusa a migration antes de tocar no banco
+        assert!(
+            first.message.contains("a coluna `sku` adicionada a `products` é NOT NULL sem valor padrão"),
+            "{}",
+            first.message
+        );
+        assert!(first.message.contains(".nullable()") && first.fix.contains("RORS-DB-009"));
+        assert!(findings.get(2).unwrap().message.contains("falha se já houver valores repetidos"));
+        assert!(findings.iter().skip(1).all(|f| f.severity == LintSeverity::Warning));
+    }
+
+    fn product(columns: &'static [(&'static str, &'static str)]) -> RecordDef {
+        RecordDef {
+            name: "Product",
+            table: "products",
+            columns,
+            timestamps: false,
+            associations: &[],
+            file: "src/catalog/records.rs",
+            line: 1,
+        }
+    }
+
+    #[test]
+    fn a_record_reading_a_removed_column_or_table_is_an_error() {
+        fn drop_quantity(m: &mut Migration) {
+            m.drop_column("products", "quantity");
+        }
+        fn readd_quantity(m: &mut Migration) {
+            m.alter_table("products", |t| {
+                t.integer("quantity").default(0);
+            });
+        }
+        fn rename_sku(m: &mut Migration) {
+            m.rename_column("products", "sku", "code");
+        }
+        fn drop_products(m: &mut Migration) {
+            m.drop_table("products");
+        }
+        let current = product(&[("id", "ProductId"), ("name", "String"), ("code", "Option<String>")]);
+        let stale = product(&[("id", "ProductId"), ("quantity", "i64"), ("sku", "Option<String>")]);
+        let migrations = [
+            def(1, "create_products", create),
+            def(2, "drop_quantity", drop_quantity),
+            def(3, "rename_sku", rename_sku),
+        ];
+
+        assert!(records(&migrations, &[&current]).is_empty(), "o Record já acompanha as migrations");
+        let findings = records(&migrations, &[&stale]);
+        assert_eq!(
+            rules(&findings),
+            [("2_drop_quantity", GONE_IN_RECORD, false), ("3_rename_sku", GONE_IN_RECORD, false)]
+        );
+        assert!(findings.iter().all(|f| f.severity == LintSeverity::Error));
+        let first = findings.first().unwrap();
+        assert!(
+            first.message.contains("`Product`") && first.message.contains("`products.quantity`"),
+            "{}",
+            first.message
+        );
+        assert!(first.message.contains("drop_column(\"products\", \"quantity\")"), "{}", first.message);
+
+        // recriada depois, a coluna volta a existir
+        let readded = [migrations[0], migrations[1], def(4, "readd_quantity", readd_quantity)];
+        assert!(records(&readded, &[&product(&[("id", "ProductId"), ("quantity", "i64")])]).is_empty());
+
+        // a tabela apagada vale para o Record inteiro, uma vez só
+        let dropped = [migrations[0], def(5, "drop_products", drop_products)];
+        assert_eq!(rules(&records(&dropped, &[&stale])), [("5_drop_products", GONE_IN_RECORD, false)]);
+    }
+
+    #[test]
+    fn a_concurrent_index_is_not_a_risk_but_must_be_alone() {
+        fn concurrent(m: &mut Migration) {
+            m.add_index_concurrently("products", &["name"]);
+        }
+        fn mixed(m: &mut Migration) {
+            m.add_index_concurrently("products", &["name"]);
+            m.drop_column("products", "stock");
+        }
+        let findings = lint(&[def(1, "create_products", create), def(2, "index_name", concurrent)], Dialect::Postgres);
+        assert!(findings.is_empty(), "{findings:?}");
+        let findings = lint(&[def(1, "create_products", create), def(2, "mixed", mixed)], Dialect::Postgres);
+        assert_eq!(rules(&findings).first().map(|r| r.1), Some("invalid_definition"));
+        assert!(findings.first().unwrap().message.contains("sozinho"));
+    }
+
+    #[test]
+    fn an_allowed_risk_keeps_its_reason_and_an_allow_needs_one() {
+        fn allowed(m: &mut Migration) {
+            m.allow(Lint::DropColumn, "  nenhuma release lê a coluna desde a v1.4 ");
+            m.allow(Lint::RenameColumn, " ");
+            m.drop_column("products", "stock");
+            m.rename_column("products", "name", "title");
+        }
+        let findings = lint(&[def(1, "create_products", create), def(2, "cleanup", allowed)], Dialect::Sqlite);
+        assert_eq!(
+            rules(&findings),
+            [
+                ("2_cleanup", "allow_without_reason", false),
+                ("2_cleanup", "drop_column", true),
+                ("2_cleanup", "rename_column", false)
+            ]
+        );
+        assert_eq!(findings.get(1).unwrap().allowed.as_deref(), Some("nenhuma release lê a coluna desde a v1.4"));
+        assert_eq!(findings.first().unwrap().severity, LintSeverity::Error);
+    }
+
+    #[test]
+    fn identifiers_skip_text_comments_and_parameters() {
+        let names = identifiers(
+            "SELECT \"p\".\"Title\", stock -- legacy\n FROM products p /* old_col */ \
+             WHERE note = 'legacy ''x'' text' AND id = $1 AND qty > 10e3",
+        );
+        let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        assert_eq!(sorted, ["and", "from", "id", "note", "p", "products", "qty", "select", "stock", "title", "where"]);
+    }
+
+    #[test]
+    fn sql_queries_that_cite_a_removed_table_or_column_are_warned_about() {
+        fn cleanup(m: &mut Migration) {
+            m.drop_column("products", "name");
+            m.drop_table("legacy");
+        }
+        let query =
+            |line: u32, sql: &'static str| SqlDef { file: "src/../src/report.rs", line, sqlite: sql, postgres: sql };
+        let queries = [
+            query(1, "SELECT \"name\" FROM \"products\""),
+            query(2, "SELECT count(*) FROM legacy"),
+            query(3, "SELECT quantity FROM products WHERE sku = 'name'"),
+            query(4, "SELECT name FROM categories"),
+        ];
+        let refs: Vec<&SqlDef> = queries.iter().collect();
+        let migrations = [def(1, "create_products", create), def(2, "cleanup", cleanup)];
+        let findings = super::queries(&migrations, &refs);
+        let lines: Vec<(&str, &str, bool)> = findings
+            .iter()
+            .map(|f| (f.migration.as_str(), f.rule.as_str(), f.severity == LintSeverity::Warning))
+            .collect();
+        assert_eq!(lines, [("2_cleanup", GONE_IN_SQL, true), ("2_cleanup", GONE_IN_SQL, true)]);
+        let first = findings.first().unwrap();
+        assert!(
+            first.message.contains("src/report.rs:1") && first.message.contains("`products.name`"),
+            "{}",
+            first.message
+        );
+        assert!(findings.get(1).unwrap().message.contains("a tabela `legacy`"));
+
+        // a coluna recriada depois deixa de contar
+        fn recreate(m: &mut Migration) {
+            m.alter_table("products", |t| {
+                t.string("name").nullable();
+            });
+        }
+        let migrations = [def(1, "create_products", create), def(2, "cleanup", cleanup), def(3, "recreate", recreate)];
+        let refs: Vec<&SqlDef> = queries.iter().take(1).collect();
+        assert!(super::queries(&migrations, &refs).is_empty());
+    }
+
+    #[test]
+    fn paths_from_file_macro_are_tidied() {
+        assert_eq!(tidy_path("src/../db/migrations/m1.rs"), "db/migrations/m1.rs");
+        assert_eq!(tidy_path("src\\..\\db\\migrations\\m1.rs"), "db/migrations/m1.rs");
+        assert_eq!(tidy_path("../x/./m.rs"), "../x/m.rs");
+        assert_eq!(tidy_path("/abs/src/../m.rs"), "/abs/m.rs");
+    }
+
+    #[test]
+    fn allows_do_not_change_the_sql() {
+        let mut plain = Migration::default();
+        create(&mut plain);
+        let mut acknowledged = Migration::default();
+        acknowledged.allow(Lint::RenameColumn, "tabela nova");
+        create(&mut acknowledged);
+        assert_eq!(plain.ops, acknowledged.ops);
+    }
+}

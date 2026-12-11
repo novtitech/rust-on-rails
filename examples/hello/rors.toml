@@ -10,3 +10,23 @@ port = 3000
 [settings]
 store_name = "Loja Exemplo"
 page_size = 20
+
+# Jobs em segundo plano (ADR 0022): filas em ordem de prioridade.
+[jobs]
+queues = ["default", "mailers", "audit"]
+
+# Definir regras substitui a padrão: a `global` se repete. O formulário de contato manda
+# e-mail, então tem limite próprio.
+[[security.rate_limit.rules]]
+name = "global"
+limit = "300/min"
+
+[[security.rate_limit.rules]]
+name = "contact"
+path = "/contato"
+methods = ["POST"]
+limit = "5/min"
+
+# E-mail (ADR 0023): em development, `.eml` em tmp/mails; nos testes, em memória.
+[mailer]
+from = "Loja Exemplo <nao-responda@loja.exemplo>"

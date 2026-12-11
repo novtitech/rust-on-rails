@@ -1,9 +1,43 @@
 //! `rors`: CLI do Rust on Rails.
 
+mod adapters;
+mod adapters_add;
+mod bootstrap;
+mod boundaries;
+mod budgets;
+mod context;
+mod crypto_check;
+mod crypto_inventory;
 mod data;
+mod deploy;
+mod devserver;
+mod firewall;
+mod fix;
 mod generate;
+mod i18n_check;
+mod impact;
+mod k8s;
+mod lint;
+mod mcp;
+mod memory;
+mod memory_compact;
+mod monitoring;
+mod onprem;
+mod process;
+mod protected;
+mod quality;
+mod release;
+mod report;
+mod sbom;
+mod security_check;
+mod security_scan;
+mod skills;
+mod slice_agents;
 mod templates;
+mod testcmd;
 mod verify;
+mod workers;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -46,19 +80,95 @@ enum Cmd {
     /// Sobe o servidor de desenvolvimento
     #[command(alias = "s")]
     Server {
+        /// Porta pública (padrão: `server.port` da configuração)
         #[arg(long)]
         port: Option<u16>,
+        /// Ambiente (padrão: development)
         #[arg(long)]
         env: Option<String>,
+        /// Só sobe a aplicação (`cargo run -- serve`), sem recompilar ao salvar
+        #[arg(long)]
+        no_watch: bool,
+        /// Não roda o worker de jobs no processo da aplicação, mesmo com `jobs.worker_in_server`
+        #[arg(long)]
+        no_worker: bool,
+    },
+    /// Clippy e regras do RoRs (fronteiras entre fatias) como diagnósticos com arquivo e linha
+    Lint {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Aplica as correções automáticas (rustfmt e sugestões do clippy marcadas como seguras) e lista os arquivos alterados
+    Fix {
+        /// Só uma correção: `fmt` ou `clippy`
+        #[arg(long)]
+        only: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fatias, rotas e testes afetados por uma mudança (arquivos dados ou `--diff`); não compila
+    Impact {
+        /// Arquivos alterados; sem eles, usa `--diff`
+        files: Vec<String>,
+        /// Compara com uma referência Git (padrão `HEAD`), incluindo arquivos não rastreados
+        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", conflicts_with = "files")]
+        diff: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Testes do projeto (Rust e, se `web/package.json` tiver o script `test`, o frontend)
+    Test {
+        /// Só os testes de uma fatia: `features::<fatia>::` e `tests/<fatia>.rs`, `tests/<fatia>_*.rs`
+        #[arg(long)]
+        slice: Option<String>,
+        /// Filtro de nome repassado ao `cargo test`
+        filter: Option<String>,
+        /// Roda de novo a cada mudança em src/, tests/ e config/
+        #[arg(long)]
+        watch: bool,
+        /// Não roda os testes de web/
+        #[arg(long)]
+        no_web: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long, conflicts_with = "watch")]
+        json: bool,
+        /// Só os testes afetados pelo que mudou desde a referência Git (`HEAD` por padrão; `--impact=develop`)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "HEAD", conflicts_with_all = ["slice", "watch"])]
+        impact: Option<String>,
     },
     /// Lista as rotas da aplicação
     Routes {
         #[arg(long)]
         json: bool,
     },
+    /// Checagens estáticas da aplicação
+    #[command(subcommand)]
+    Check(CheckCmd),
+    /// Grava os arquivos gerados (`contracts.ts`, `routes.ts`, com I18n `i18n.ts` e, com actions em `/api`, `openapi.json`) em `frontend.generated_dir`
+    Contracts {
+        /// Só confere se os arquivos estão em dia (falha com RORS-CONTRACT-003)
+        #[arg(long)]
+        check: bool,
+        /// Grava o openapi.json mesmo com quebras de compatibilidade (sem isto, RORS-CONTRACT-006)
+        #[arg(long, conflicts_with = "check")]
+        allow_breaking: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Configuração efetiva, origem dos valores e documentação das chaves
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// Criptografia do projeto: inventário (CBOM)
+    #[command(subcommand)]
+    Crypto(CryptoCmd),
+    /// Segurança do projeto: varredura completa
+    #[command(subcommand)]
+    Security(SecurityCmd),
     /// Banco de dados: migrations
     #[command(subcommand)]
     Db(DbCmd),
@@ -67,16 +177,70 @@ enum Cmd {
         /// Resultado estruturado para agentes e CI
         #[arg(long)]
         json: bool,
+        /// Na etapa `test`, só os testes afetados desde a referência Git (`HEAD` por padrão; `--impact=develop`)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "HEAD")]
+        impact: Option<String>,
     },
+    /// Build de release: verify, frontend, `cargo build --release` e o pacote em target/rors/<app>
+    Build {
+        /// Não roda o `rors verify` antes (por sua conta)
+        #[arg(long)]
+        skip_verify: bool,
+        /// Também gera a imagem Docker a partir do Dockerfile (`rors generate dockerfile`)
+        #[arg(long)]
+        docker: bool,
+        /// Não grava o SBOM (sbom.cdx.json, CycloneDX) no pacote
+        #[arg(long)]
+        no_sbom: bool,
+        /// Plataforma do binário (ex.: x86_64-unknown-linux-musl), instalada com `rustup target add`
+        #[arg(long, value_name = "PLATAFORMA")]
+        target: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Publica a aplicação
+    #[command(subcommand)]
+    Deploy(DeployCmd),
     /// Verifica o ambiente de desenvolvimento
     Doctor,
+    /// Servidor MCP do projeto (stdio) para agentes de IA
+    Mcp {
+        /// Restringe o perfil configurado em `ai.permissions.default` (só restringe)
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["read", "develop"]))]
+        profile: Option<String>,
+    },
+    /// Recursos para agentes de IA: skills
+    #[command(subcommand)]
+    Ai(AiCmd),
+    /// Explica um código de erro, uma chave de configuração, uma action ou um Record
+    #[command(after_help = "Exemplos:
+  rors explain RORS-DB-012              o que o código significa e como corrigir
+  rors explain web.timeout              documentação de uma chave de configuração
+  rors explain action products.create   rota, acesso e pilha de middleware efetiva
+  rors explain model Product            colunas, associações, schema e SQL do Record")]
+    Explain {
+        /// `RORS-<ÁREA>-<NNN>`, uma chave de configuração, `action <nome>` ou `model <Record>`
+        #[arg(required = true, num_args = 1..=2, value_names = ["ALVO", "NOME"])]
+        target: Vec<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+        /// Ambiente da aplicação (para `action` e `model`)
+        #[arg(long)]
+        env: Option<String>,
+    },
 }
 
 /// Ajuda dos campos dos geradores de dados.
 const FIELDS_HELP: &str = "Campos `nome:tipo[:modificador…]`.
 
-Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, references.
-Modificadores: null (aceita NULL; campo Option), uniq (único), index (índice).
+Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, references,
+enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
+no shell: 'status:enum{draft,published}').
+Modificadores: um número depois de string (limite de caracteres: name:string:120; padrão 255),
+null (aceita NULL; campo Option), uniq (único), index (índice),
+default=<valor> (valor padrão da coluna, só no banco; string, text, integer, bigint, float, boolean e enum).
 `categoria:references` cria `categoria_id`, a chave estrangeira, o índice e o `belongs_to(Categoria)`;
 o Record `Categoria` já precisa existir.
 
@@ -103,9 +267,32 @@ enum GenerateCmd {
         /// Nome em CamelCase, como CreateProducts ou AddSkuToProducts
         name: String,
         #[arg(long_help = FIELDS_HELP)]
-        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         fields: Vec<String>,
         /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Nova migration de dados em db/data_migrations/ (lotes retomáveis, rodada por `rors db data`)
+    #[command(name = "data_migration", alias = "data-migration")]
+    DataMigration {
+        /// Nome em CamelCase, como BackfillProductSlugs
+        name: String,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Novo ADR em docs/decisions/ com o número seguinte e o modelo (Contexto, Decisão, Alternativas, Consequências)
+    Decision {
+        /// Título da decisão, como "Filas no PostgreSQL"
+        title: String,
+        /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
         /// Resultado estruturado para agentes e CI
@@ -116,7 +303,7 @@ enum GenerateCmd {
     Model {
         /// Nome do Record em CamelCase, como Product
         name: String,
-        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         #[arg(long_help = FIELDS_HELP)]
         fields: Vec<String>,
         /// Fatia de destino (padrão: a tabela, como `products`)
@@ -133,7 +320,7 @@ enum GenerateCmd {
     Resource {
         /// Nome do Record em CamelCase, como Product
         name: String,
-        /// Campos `nome:tipo[:null|uniq|index]` (veja --help)
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         #[arg(long_help = FIELDS_HELP)]
         fields: Vec<String>,
         /// Fatia de destino (padrão: a tabela, como `products`)
@@ -146,15 +333,356 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Ainda não disponível: use `generate resource`
+    /// API JSON versionada (`/api/v1/...`) sobre um Record existente, com Resource próprio, policy e teste
+    Api {
+        /// Nome do Record existente em CamelCase, como Product
+        name: String,
+        /// Versão no caminho e no nome das rotas
+        #[arg(long, default_value = "v1")]
+        version: String,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Autenticação: fatia `accounts` (cadastro, login, logout, troca de senha) com sessões no banco
+    Auth {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Tokens de API pessoais na fatia `accounts` (exige `generate auth`): só o hash no banco,
+    /// vencimento e `Authorization: Bearer` nas APIs geradas
+    ApiTokens {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Confirmação de e-mail na fatia `accounts` (exige `generate auth`): link de uso único por
+    /// e-mail, só o hash no banco, e `confirmed_user` para exigir o e-mail confirmado
+    EmailConfirmation {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Job em segundo plano numa fatia: `#[derive(Job)]` e `Perform` em jobs.rs, teste e a fila, se faltar
+    Job {
+        /// Fatia existente, como `orders`
+        slice: String,
+        /// Nome do job em CamelCase, como `SendInvoice`
+        name: String,
+        /// Fila (padrão: `default`)
+        #[arg(long)]
+        queue: Option<String>,
+        /// Job agendado, com uma expressão cron em UTC, como "30 3 * * *" ou "@daily"
+        #[arg(long)]
+        cron: Option<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Monitoramento: regras e alertas do Prometheus, ServiceMonitor, PrometheusRule, dashboards do Grafana e SLOs
+    Monitoring {
+        /// Regras do Prometheus e objetos do Prometheus Operator
+        #[arg(long)]
+        prometheus: bool,
+        /// Dashboards do Grafana (visão geral, banco, jobs e runtime) e o provisionamento
+        #[arg(long)]
+        grafana: bool,
+        /// Alertas de burn rate em múltiplas janelas dos SLOs de config/slo.toml
+        #[arg(long)]
+        slo: bool,
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Página React pelo Bridge: action GET e props em pages.rs, componente em web/src/pages/ e teste
+    Page {
+        /// `<fatia>/<Pagina>`, como `orders/Checkout`
+        page: String,
+        /// Caminho da rota (padrão: `/<fatia>/<pagina-em-kebab>`)
+        #[arg(long)]
+        path: Option<String>,
+        /// Prop adiada de exemplo, em snake_case: calculada só na recarga parcial do `<Deferred>`
+        #[arg(long, value_name = "PROP")]
+        defer: Option<String>,
+        /// Põe a página no menu do AppLayout (web/src/layouts/nav.ts)
+        #[arg(long)]
+        nav: bool,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Porta de uma fatia: trait em ports.rs, adaptador e falso em src/infra/, registro no app e teste (nível 3)
+    Port {
+        /// Fatia existente, como `orders`
+        slice: String,
+        /// Nome da porta em CamelCase, como `PaymentGateway`
+        name: String,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// E-mails de uma fatia: struct com `#[derive(MailTemplate)]` em mailers.rs, templates de texto e HTML e teste
+    Mailer {
+        /// Fatia existente, como `accounts`
+        slice: String,
+        /// Nomes dos e-mails em snake_case, como `boas_vindas pedido_enviado`
+        #[arg(required = true)]
+        emails: Vec<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// deploy/docker-compose.yml de desenvolvimento: Mailpit e o PostgreSQL local
+    Compose {
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dockerfile multi-stage (cargo-chef, distroless, sem root) e .dockerignore
+    Dockerfile {
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unidades systemd com hardening para `serve`, `worker` e `db migrate` em deploy/systemd/
+    Systemd {
+        /// Pasta de instalação no servidor (padrão: /srv/<app>)
+        #[arg(long)]
+        path: Option<String>,
+        /// Duas portas para o blue/green atrás do rors-proxy (ex.: 3001,3002): gera <app>@.service
+        #[arg(long, value_delimiter = ',')]
+        proxy_ports: Option<Vec<u16>>,
+        /// Grupo de worker com filas próprias (repetível): gera <app>-worker-<nome>.service com
+        /// `worker --queues`, no lugar de <app>-worker.service
+        #[arg(long = "worker", value_name = "NOME=FILAS")]
+        workers: Vec<String>,
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// CRUD com páginas: o mesmo do resource, mais 4 páginas React, formulário e policy (projeto fullstack)
     Scaffold {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
+        /// Nome do Record em CamelCase, como Product
+        name: String,
+        /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
+        #[arg(long_help = FIELDS_HELP)]
+        fields: Vec<String>,
+        /// Fatia de destino (padrão: a tabela, como `products`)
+        #[arg(long = "in")]
+        slice: Option<String>,
+        /// Cada registro é do usuário logado: `user:references`, dono vindo da sessão, lista só dele e
+        /// policy pelo dono (exige `rors generate auth`)
+        #[arg(long)]
+        owner: bool,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
     },
     /// Alias de compatibilidade com o Rails: no RoRs não há controllers
     Controller {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DeployCmd {
+    /// Kubernetes: grava os manifestos Kustomize em deploy/k8s/ (aplicar no cluster é planejado)
+    K8s(Box<K8sArgs>),
+    /// Servidores Linux por SSH: envia o pacote do `rors build`, migra, troca a release e confere o /ready
+    Onprem {
+        /// Volta cada host para a release anterior à ativa
+        #[arg(long)]
+        rollback: bool,
+        /// Prepara os hosts para o primeiro deploy (usuário, pastas, /etc/<app>/env, unidades, sudoers), sem sobrescrever
+        #[arg(long, conflicts_with_all = ["rollback", "skip_build", "skip_verify"], requires = "admin")]
+        bootstrap: bool,
+        /// Usuário do ssh para o --bootstrap: root ou com sudo sem senha (`root`, `admin`…)
+        #[arg(long, requires = "bootstrap")]
+        admin: Option<String>,
+        /// Com --bootstrap: mostra o script de cada host sem conectar
+        #[arg(long, requires = "bootstrap")]
+        dry_run: bool,
+        /// Com --bootstrap: aceita unidades de deploy/systemd/ diferentes das geradas cujo SHA-256 é este (o do --dry-run)
+        #[arg(long, requires = "bootstrap", value_name = "SHA256")]
+        accept_units: Option<String>,
+        /// Com --bootstrap: aplica [onprem.firewall] e [onprem.node_exporter] cuja política tem este SHA-256 (o do --dry-run)
+        #[arg(long, requires = "bootstrap", value_name = "SHA256")]
+        accept_firewall: Option<String>,
+        /// Usa o pacote do último `rors build` em vez de compilar
+        #[arg(long, conflicts_with = "rollback")]
+        skip_build: bool,
+        /// Não roda o `rors verify` no build (por sua conta)
+        #[arg(long, conflicts_with = "rollback")]
+        skip_verify: bool,
+        /// Aceita um build com mudanças não commitadas (marcado com dirty no /metrics e nos logs)
+        #[arg(long, conflicts_with = "rollback")]
+        allow_dirty: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// As opções do `rors deploy k8s`, numa caixa: a variante seria a maior do `DeployCmd`.
+#[derive(Debug, clap::Args)]
+struct K8sArgs {
+    /// Formato dos manifestos: `kustomize` (o Helm é planejado)
+    #[arg(long, value_parser = ["kustomize"])]
+    eject: Option<String>,
+    /// Imagem com tag fixa (`ghcr.io/org/app:1.4.2`) ou digest (`ghcr.io/org/app@sha256:…`); padrão `<app>:<versão do Cargo.toml>`
+    #[arg(long)]
+    image: Option<String>,
+    /// Domínio do Ingress com TLS; sem ele, nada de Ingress
+    #[arg(long)]
+    host: Option<String>,
+    /// Escala o worker pela fila de jobs com o KEDA (PostgreSQL)
+    #[arg(long)]
+    keda: bool,
+    /// Gateway (`[namespace/]nome[:listener]`) do Gateway API: um HTTPRoute para o --host no lugar do Ingress
+    #[arg(long, requires = "host")]
+    gateway: Option<String>,
+    /// ClusterSecretStore do External Secrets Operator que cria os Secrets do app
+    #[arg(long, value_name = "STORE")]
+    external_secrets: Option<String>,
+    /// Um Deployment de worker por grupo de filas, como `critico=critical` (repita para mais grupos)
+    #[arg(long = "worker", value_name = "NOME=FILAS")]
+    workers: Vec<String>,
+    /// Escala o web também por requisições por segundo, com o KEDA: o alvo por réplica
+    #[arg(long, value_name = "REQ_POR_S", requires = "prometheus")]
+    rps: Option<u32>,
+    /// Canary do web com o Argo Rollouts, abortado se um SLO de config/slo.toml estourar
+    #[arg(long, requires = "prometheus")]
+    rollouts: bool,
+    /// Endereço do Prometheus que raspa o /metrics do app, para o --rps e o --rollouts (ex.: http://prometheus.monitoring:9090)
+    #[arg(long, value_name = "URL")]
+    prometheus: Option<String>,
+    /// Mínimo e máximo de réplicas do web no HPA (ou no ScaledObject do --rps); padrão 2-10
+    #[arg(long, value_name = "MIN-MAX")]
+    web_replicas: Option<String>,
+    /// Mínimo e máximo de réplicas de cada worker no KEDA (exige --keda); padrão 1-10; repetível, com <grupo>:… para um grupo do --worker
+    #[arg(long, value_name = "MIN-MAX", requires = "keda")]
+    worker_replicas: Vec<String>,
+    /// Recursos do contêiner do web: cpu=250m,memory=256Mi,memory-limit=1Gi (a memória também em Ki, Ti, k, M, G e T); padrão 100m, 128Mi e 512Mi
+    #[arg(long, value_name = "RECURSOS")]
+    web_resources: Option<String>,
+    /// Recursos do contêiner de cada worker, no mesmo formato do --web-resources; repetível, com <grupo>:… para um grupo do --worker
+    #[arg(long, value_name = "RECURSOS")]
+    worker_resources: Vec<String>,
+    /// Recursos do contêiner do Job da migração, no mesmo formato do --web-resources; padrão, os do web
+    #[arg(long, value_name = "RECURSOS")]
+    migrate_resources: Option<String>,
+    /// Passos do canary do --rollouts, <peso>:<pausa>,… (ex.: 10:5m,25:10m,50:manual); padrão 20:5m,50:5m
+    #[arg(long, value_name = "PASSOS", requires = "rollouts")]
+    canary_steps: Option<String>,
+    /// Mostra o que seria criado, sem escrever
+    #[arg(long)]
+    dry_run: bool,
+    /// Resultado estruturado para agentes e CI
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum SecurityCmd {
+    /// check security, crypto e authz, cargo deny, cargo audit e npm (ou pnpm) audit numa varredura só
+    Scan {
+        /// Relatório estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+        /// Sem rede: banco local do RustSec e sem npm (ou pnpm) audit
+        #[arg(long)]
+        offline: bool,
+        /// Pula o check authz, que compila o app
+        #[arg(long)]
+        no_authz: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CryptoCmd {
+    /// CBOM (CycloneDX 1.6) dos algoritmos que as crates do Cargo.lock proveem, com o estado quântico de cada um
+    Inventory {
+        /// O documento CycloneDX 1.6 em JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CheckCmd {
+    /// Algoritmos depreciados, chaves RSA/ECDSA novas e chaves privadas no código de src/ (RORS-SEC-030 a 032)
+    Crypto {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lista as actions de comando sem `authorize!(..)?;` nem `skip_authz` e falha se houver (RORS-SEC-020)
+    Authz {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Regras de fronteira entre fatias (API pública, `slice.toml`, domínio puro, infra, ciclos); não compila
+    Boundaries {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Traduções dos `.ftl`: chave que falta em algum idioma (RORS-I18N-006) e chave sem uso em src/ ou web/src/ (aviso); não compila
+    I18n {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Exceções de segurança com o motivo (`allow_insecure`, `csrf.skip`, `skip_authz`); isenção de CSRF sem motivo falha (RORS-SEC-004); não compila
+    Security {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Prepara no banco, sem executar, cada consulta `sql!` do app e falha se ele recusar alguma (RORS-SQL-008)
+    Sql {
+        #[arg(long)]
+        json: bool,
+        /// Ambiente (RORS_ENV) do banco conferido; padrão: development
+        #[arg(long)]
+        env: Option<String>,
     },
 }
 
@@ -180,6 +708,91 @@ enum ConfigCmd {
 }
 
 #[derive(Debug, Subcommand)]
+enum AiCmd {
+    /// Instala as skills (oficiais e de .rors/ai/skills/) em .claude/skills/
+    Sync {
+        /// Substitui também arquivos alterados localmente
+        #[arg(long)]
+        force: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lista as skills efetivas e a origem de cada uma
+    Skills {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Memória versionada do projeto (.rors/ai/memory/)
+    #[command(subcommand)]
+    Memory(MemoryCmd),
+    /// Adaptadores para ferramentas de IA (do framework e de .rors/ai/adapters/)
+    #[command(subcommand)]
+    Adapters(AdaptersCmd),
+    /// Resume a proveniência pelos trailers: commits com IA, revisados e aprovados
+    Report {
+        /// Só os commits depois desta referência (ex.: origin/develop); sem ela, todo o histórico
+        #[arg(long)]
+        since: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Monta o pacote mínimo de contexto para uma tarefa (fatias, rotas, código, memórias)
+    Context {
+        /// A tarefa, nas palavras do domínio (ex.: "cupom de desconto no checkout")
+        task: String,
+        /// Orçamento de tokens (ex.: 30k); sem ele, `ai.budgets.context_default_tokens` ou 30k
+        #[arg(long)]
+        budget: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AdaptersCmd {
+    /// Lista os adaptadores, onde cada um grava e se `ai.adapters` o liga
+    List {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Liga um adaptador em `ai.adapters`; um novo ganha a definição em .rors/ai/adapters/<nome>.toml
+    #[command(after_help = "Exemplos:
+  rors ai adapters add copilot                                  liga o adaptador do framework
+  rors ai adapters add windsurf --path .windsurf/rules/rors.md  cria um adaptador do projeto")]
+    Add {
+        /// Nome do adaptador (minúsculas, dígitos e `-`)
+        name: String,
+        /// Onde a ferramenta lê as instruções, relativo à raiz (só para um adaptador novo)
+        #[arg(long)]
+        path: Option<String>,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum MemoryCmd {
+    /// Confere as memórias: inválidas (RORS-AI-013) e obsoletas, com refs que sumiram (RORS-AI-012)
+    Check {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sugere a fusão de memórias parecidas e a remoção das obsoletas (não altera arquivos)
+    Compact {
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum DbCmd {
     /// Aplica as migrations pendentes
     Migrate {
@@ -201,9 +814,118 @@ enum DbCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Riscos das migrations para o deploy (NOT NULL sem padrão, rename, drop, índice); não usa o banco
+    Lint {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Roda as migrations de dados pendentes em lotes retomáveis (`status`: só o progresso)
+    Data {
+        /// `status` mostra o progresso sem rodar nada
+        #[arg(value_parser = ["status"])]
+        action: Option<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Consulta SQL somente leitura (SELECT/WITH) em development/test, com colunas sensíveis mascaradas
+    Query {
+        /// Uma única consulta `SELECT` ou `WITH`
+        sql: String,
+        /// Máximo de linhas (padrão 100, até 1000)
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        limit: Option<u16>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Abre o psql ou o sqlite3 no banco do app; fora de development e test, só leitura (RORS-DB-025)
+    Console {
+        /// Permite gravar fora de development e test
+        #[arg(long)]
+        write: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Cria o banco da URL, se não existir
+    Create {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Apaga o banco (development/test, build de depuração e banco local; ou RORS__DATABASE__ALLOW_DROP=true)
+    Drop {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Grava os dados iniciais (`.seeds(..)` em App::builder())
+    Seed {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// create + migrate + seed
+    Setup {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// drop + setup (mesmas condições do `db drop`)
+    Reset {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Desfaz e aplica de novo as últimas migrations
+    Redo {
+        /// Quantas migrations refazer
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        steps: u32,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Regenera db/schema.rs a partir do banco (lido por `sql!` na compilação)
+    Schema {
+        /// Só confere se o arquivo está em dia (falha com RORS-DB-019 se não estiver)
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
 }
 
+/// Pilha da thread que roda a CLI: a da thread principal do Linux.
+const STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    // A thread principal do Windows tem 1 MiB de pilha, e o `Cli::parse` de um build de
+    // depuração (dezenas de subcomandos) passa disso: o `rors` abortava antes de qualquer saída.
+    // A CLI roda numa thread com a pilha do Linux em todas as plataformas.
+    let cli = std::thread::Builder::new().name("rors".to_owned()).stack_size(STACK_BYTES).spawn(cli_main);
+    match cli.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        // O pânico já saiu no stderr pelo hook padrão.
+        Ok(Err(_)) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("✗ não foi possível criar a thread da CLI: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cli_main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
@@ -220,12 +942,65 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cmd_new(&name, &preset, path, rors_path, no_git, generate::Database::parse(&database)?)
         }
         Cmd::Generate(g) => cmd_generate(g),
-        Cmd::Server { port, env } => {
+        Cmd::Server { port, env, no_watch, no_worker } => {
+            let worker = if no_worker { devserver::Worker::Off } else { devserver::Worker::FromConfig };
+            if !no_watch {
+                return devserver::run(&devserver::Options { root: project_root()?, port, env, worker });
+            }
             let root = project_root()?;
             let mut args = vec!["serve".to_owned()];
             push_opt(&mut args, "--port", port.map(|p| p.to_string()));
             push_opt(&mut args, "--env", env);
-            cargo_run(&root, &args, false)
+            cargo_run_with(&root, &args, false, worker.env())
+        }
+        Cmd::Lint { json } => lint::run(&project_root()?, json),
+        Cmd::Fix { only, json } => fix::run(&project_root()?, only.as_deref(), json),
+        Cmd::Impact { files, diff, json } => {
+            let source = if files.is_empty() {
+                impact::Source::Diff(diff.unwrap_or_else(|| "HEAD".to_owned()))
+            } else {
+                impact::Source::Files(files)
+            };
+            impact::run(&project_root()?, &source, json)
+        }
+        Cmd::Test { slice, filter, watch, no_web, json, impact } => {
+            testcmd::run(&project_root()?, &testcmd::Options { slice, filter, watch, json, no_web, impact })
+        }
+        Cmd::Contracts { check, allow_breaking, json, env } => {
+            let root = project_root()?;
+            let mut args = vec!["contracts".to_owned()];
+            if check {
+                args.push("--check".into());
+            }
+            if allow_breaking {
+                args.push("--allow-breaking".into());
+            }
+            if json {
+                args.push("--json".into());
+            }
+            push_opt(&mut args, "--env", env);
+            cargo_run(&root, &args, true)
+        }
+        Cmd::Check(CheckCmd::Boundaries { json }) => boundaries::run(&project_root()?, json),
+        Cmd::Check(CheckCmd::I18n { json }) => i18n_check::run(&project_root()?, json),
+        Cmd::Check(CheckCmd::Security { json }) => security_check::run(&project_root()?, json),
+        Cmd::Check(CheckCmd::Crypto { json }) => crypto_check::run(&project_root()?, json),
+        Cmd::Check(CheckCmd::Authz { json }) => {
+            let root = project_root()?;
+            let mut args = vec!["check".to_owned(), "authz".to_owned()];
+            if json {
+                args.push("--json".into());
+            }
+            cargo_run(&root, &args, true)
+        }
+        Cmd::Check(CheckCmd::Sql { json, env }) => {
+            let root = project_root()?;
+            let mut args = vec!["check".to_owned(), "sql".to_owned()];
+            if json {
+                args.push("--json".into());
+            }
+            push_opt(&mut args, "--env", env);
+            cargo_run(&root, &args, true)
         }
         Cmd::Routes { json } => {
             let root = project_root()?;
@@ -280,12 +1055,400 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     push_opt(&mut a, "--env", env);
                     a
                 }
+                DbCmd::Lint { json } => {
+                    let mut a = vec!["db".to_owned(), "lint".to_owned()];
+                    if json {
+                        a.push("--json".into());
+                    }
+                    a
+                }
+                DbCmd::Data { action, json, env } => {
+                    let mut a = vec!["db".to_owned(), "data".to_owned()];
+                    a.extend(action);
+                    if json {
+                        a.push("--json".into());
+                    }
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Query { sql, limit, json, env } => {
+                    let mut a = vec!["db".to_owned(), "query".to_owned(), sql];
+                    push_opt(&mut a, "--limit", limit.map(|n| n.to_string()));
+                    if json {
+                        a.push("--json".into());
+                    }
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Console { write, env } => {
+                    let mut a = vec!["db".to_owned(), "console".to_owned()];
+                    if write {
+                        a.push("--write".into());
+                    }
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
+                DbCmd::Create { json, env } => lifecycle_args("create", None, json, env),
+                DbCmd::Drop { json, env } => lifecycle_args("drop", None, json, env),
+                DbCmd::Seed { json, env } => lifecycle_args("seed", None, json, env),
+                DbCmd::Setup { json, env } => lifecycle_args("setup", None, json, env),
+                DbCmd::Reset { json, env } => lifecycle_args("reset", None, json, env),
+                DbCmd::Redo { steps, json, env } => lifecycle_args("redo", Some(steps), json, env),
+                DbCmd::Schema { check, json, env } => {
+                    let mut a = vec!["db".to_owned(), "schema".to_owned()];
+                    if check {
+                        a.push("--check".into());
+                    }
+                    if json {
+                        a.push("--json".into());
+                    }
+                    push_opt(&mut a, "--env", env);
+                    a
+                }
             };
             cargo_run(&root, &args, true)
         }
-        Cmd::Verify { json } => verify::run(&project_root()?, json),
+        Cmd::Verify { json, impact } => verify::run(&project_root()?, json, impact.as_deref()),
+        Cmd::Deploy(DeployCmd::K8s(args)) => {
+            let K8sArgs {
+                eject,
+                image,
+                host,
+                keda,
+                gateway,
+                external_secrets,
+                workers,
+                rps,
+                rollouts,
+                prometheus,
+                web_replicas,
+                worker_replicas,
+                web_resources,
+                worker_resources,
+                migrate_resources,
+                canary_steps,
+                dry_run,
+                json,
+            } = *args;
+            if eject.is_none() {
+                anyhow::bail!(
+                    "aplicar no cluster direto é planejado: use `rors deploy k8s --eject kustomize` e o `kubectl apply -k`"
+                );
+            }
+            if prometheus.is_some() && rps.is_none() && !rollouts {
+                anyhow::bail!("--prometheus serve ao --rps e ao --rollouts: informe um deles");
+            }
+            let root = project_root()?;
+            let opts = k8s::Options {
+                image: image.as_deref(),
+                host: host.as_deref(),
+                keda,
+                gateway: gateway.as_deref(),
+                external_secrets: external_secrets.as_deref(),
+                workers: &workers,
+                rps: rps.zip(prometheus.as_deref()).map(|(target, prometheus)| k8s::Rps { target, prometheus }),
+                rollouts: prometheus.as_deref().filter(|_| rollouts),
+                web_replicas: web_replicas.as_deref(),
+                worker_replicas: &worker_replicas,
+                web_resources: web_resources.as_deref(),
+                worker_resources: &worker_resources,
+                migrate_resources: migrate_resources.as_deref(),
+                canary_steps: canary_steps.as_deref(),
+            };
+            let plan = k8s::kustomize(&root, &opts)?;
+            let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
+            cmd_data(&root, plan, Output { dry_run, json, next }, &[])
+        }
+        Cmd::Deploy(DeployCmd::Onprem {
+            bootstrap: true, admin, dry_run, accept_units, accept_firewall, json, ..
+        }) => bootstrap::run(
+            &project_root()?,
+            &bootstrap::BootstrapOpts {
+                admin: admin.unwrap_or_default(),
+                dry_run,
+                accept_units,
+                accept_firewall,
+                json,
+            },
+        ),
+        Cmd::Deploy(DeployCmd::Onprem { rollback, skip_build, skip_verify, allow_dirty, json, .. }) => {
+            onprem::run(&project_root()?, onprem::DeployOpts { rollback, skip_build, skip_verify, allow_dirty, json })
+        }
+        Cmd::Build { skip_verify, docker, no_sbom, target, json } => {
+            release::run(&project_root()?, release::BuildOpts { skip_verify, docker, json, sbom: !no_sbom, target })
+        }
         Cmd::Doctor => Ok(doctor()),
+        Cmd::Crypto(CryptoCmd::Inventory { json }) => crypto_inventory::run(&project_root()?, json),
+        Cmd::Security(SecurityCmd::Scan { json, offline, no_authz }) => {
+            security_scan::run(&project_root()?, json, security_scan::Options { offline, no_authz })
+        }
+        Cmd::Mcp { profile } => mcp::run(profile.as_deref()),
+        Cmd::Explain { target, json, env } => match target.as_slice() {
+            [kind, name] if kind == "action" || kind == "model" => {
+                let mut args = vec!["explain".to_owned(), kind.clone(), name.clone()];
+                if json {
+                    args.push("--json".into());
+                }
+                push_opt(&mut args, "--env", env);
+                cargo_run(&project_root()?, &args, true)
+            }
+            [code] => cmd_explain(code, json),
+            _ => bail!(
+                "use `rors explain <código|chave>`, `rors explain action <nome>` ou `rors explain model <Record>`"
+            ),
+        },
+        Cmd::Ai(AiCmd::Sync { force, json }) => cmd_ai_sync(force, json),
+        Cmd::Ai(AiCmd::Skills { json }) => cmd_ai_skills(json),
+        Cmd::Ai(AiCmd::Context { task, budget, json }) => cmd_ai_context(&task, budget.as_deref(), json),
+        Cmd::Ai(AiCmd::Report { since, json }) => cmd_ai_report(since.as_deref(), json),
+        Cmd::Ai(AiCmd::Memory(MemoryCmd::Check { json })) => cmd_memory_check(json),
+        Cmd::Ai(AiCmd::Memory(MemoryCmd::Compact { json })) => cmd_memory_compact(json),
+        Cmd::Ai(AiCmd::Adapters(AdaptersCmd::List { json })) => cmd_ai_adapters_list(json),
+        Cmd::Ai(AiCmd::Adapters(AdaptersCmd::Add { name, path, json })) => {
+            cmd_ai_adapters_add(&name, path.as_deref(), json)
+        }
     }
+}
+
+fn cmd_ai_sync(force: bool, json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let (mut synced, mut warnings) = skills::sync(&root, force)?;
+    // `AGENTS.md` de cada fatia, gerado do `slice.toml` (ADR 0126).
+    let (slices, slice_warnings) = slice_agents::sync(&root)?;
+    synced.extend(slices);
+    warnings.extend(slice_warnings);
+    // Revisores obrigatórios das zonas protegidas no `.github/CODEOWNERS` (ADR 0130).
+    synced.extend(protected::sync_codeowners(&root)?);
+    if json {
+        // `partial`: alguma skill instalada foi alterada à mão e ficou desatualizada.
+        let status = if synced.iter().any(|s| s.action == "skipped") { "partial" } else { "ok" };
+        let report = serde_json::json!({ "tool": "ai.sync", "status": status, "skills": synced, "warnings": warnings });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for w in &warnings {
+        eprintln!("⚠ {w}");
+    }
+    for s in &synced {
+        let label = match s.action {
+            "create" => "  create  ",
+            "update" => "  update  ",
+            "remove" => "  remove  ",
+            "skipped" => "  ⚠ mantido",
+            _ => "  ok      ",
+        };
+        println!("{label} {}", s.path);
+    }
+    if synced.iter().any(|s| s.action == "skipped" && s.path.starts_with(skills::INSTALL_DIR)) {
+        println!(
+            "\n  ⚠ Arquivos marcados como mantidos foram editados à mão (diferem do que o sync instalou). Personalize em {}/<nome>/SKILL.md\n    \
+             e rode `rors ai sync --force` para substituí-los.",
+            skills::PROJECT_DIR
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_adapters_list(json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let mut warnings = Vec::new();
+    let list = adapters::resolve(&root, &mut warnings);
+    if json {
+        let report =
+            serde_json::json!({ "tool": "ai.adapters", "status": "ok", "adapters": list, "warnings": warnings });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for w in &warnings {
+        eprintln!("⚠ {w}");
+    }
+    for a in &list {
+        let origin = if a.origin == skills::Origin::Framework { "framework" } else { "projeto" };
+        let state = if a.enabled { "ligado" } else { "desligado" };
+        println!("  {:<16} {:<9} {:<9} {}", a.name, origin, state, a.path);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_adapters_add(name: &str, path: Option<&str>, json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let added = adapters_add::add(&root, name, path)?;
+    if json {
+        let report = serde_json::json!({
+            "tool": "ai.adapters.add",
+            "status": "ok",
+            "name": added.name,
+            "created": added.created,
+            "updated": added.updated,
+            "next": "rors ai sync",
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for file in &added.created {
+        println!("  create   {file}");
+    }
+    for file in &added.updated {
+        println!("  update   {file}");
+    }
+    if added.created.is_empty() && added.updated.is_empty() {
+        println!("  ok       `{name}` já estava ligado");
+    }
+    println!("\n  ✔ Próximo passo: rors ai sync");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_memory_compact(json: bool) -> Result<ExitCode> {
+    let report = memory_compact::compact(&project_root()?);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for m in &report.merges {
+        println!(
+            "  ⇢ fundir {} em {} (semelhança {:.2}): {} → {}",
+            m.fold, m.keep, m.similarity, m.fold_path, m.keep_path
+        );
+    }
+    for r in &report.removals {
+        println!(
+            "  ✗ remover ou atualizar {} (obsoleta; {} não existe(m) mais): {}",
+            r.id,
+            r.missing.join(", "),
+            r.path
+        );
+    }
+    if report.invalid > 0 {
+        println!("  ⚠ {} arquivo(s) inválido(s) ficaram de fora; rode `rors ai memory check`", report.invalid);
+    }
+    if report.status == "ok" {
+        println!("  nada a consolidar em {}", memory::MEMORY_DIR);
+    } else {
+        println!("\n  Nada foi alterado: aplique as sugestões num PR, para a revisão humana.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_memory_check(json: bool) -> Result<ExitCode> {
+    let report = memory::check(&project_root()?);
+    let code = if report.status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(code);
+    }
+    for issue in &report.invalid {
+        println!("  ✗ [{}] {}: {}", issue.code, issue.path, issue.message);
+    }
+    for m in &report.memories {
+        if m.status == "ok" {
+            println!("  ✔ {:<18} {}", m.id, m.path);
+        } else {
+            println!("  ⚠ [RORS-AI-012] {} obsoleta: {} não existe(m) mais ({})", m.id, m.missing.join(", "), m.path);
+        }
+    }
+    if report.memories.is_empty() && report.invalid.is_empty() {
+        println!("  nenhuma memória em {}", memory::MEMORY_DIR);
+    }
+    if report.status != "ok" {
+        println!("\n  Revise as memórias marcadas: atualize refs e `verified_at`, ou apague a memória (via PR).");
+    }
+    Ok(code)
+}
+
+fn cmd_ai_context(task: &str, budget: Option<&str>, json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let pack = context::pack(&root, task, budget.map(context::parse_budget).transpose()?)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&pack)?);
+    } else {
+        for w in &pack.warnings {
+            eprintln!("⚠ {w}");
+        }
+        print!("{}", context::markdown(&pack));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_report(since: Option<&str>, json: bool) -> Result<ExitCode> {
+    let root = project_root()?;
+    let report = report::report(&root, since)?;
+    if json {
+        let value = serde_json::json!({ "tool": "ai.report", "status": "ok", "report": report });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        print!("{}", report::text(&report));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ai_skills(json: bool) -> Result<ExitCode> {
+    let root = project_root().ok();
+    let (list, warnings) = skills::effective(root.as_deref());
+    if json {
+        let report = serde_json::json!({ "tool": "ai.skills", "status": "ok", "skills": list, "warnings": warnings });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for w in &warnings {
+        eprintln!("⚠ {w}");
+    }
+    for s in &list {
+        let origin = match s.origin {
+            skills::Origin::Framework => "framework",
+            skills::Origin::Project => "projeto",
+        };
+        println!("  {:<22} {:<9} {}", s.name, origin, s.description);
+        if !s.extended_by.is_empty() {
+            println!("  {:<22} {:<9} + complemento do projeto: {}", "", "", s.extended_by.join(", "));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_explain(code: &str, json: bool) -> Result<ExitCode> {
+    match mcp::tools::explain(code) {
+        Ok(value) if json => println!("{}", serde_json::to_string_pretty(&value)?),
+        Ok(value) => {
+            let text = |k: &str| value.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+            if text("kind") == "error_code" {
+                println!(
+                    "{}\n\n  {}\n\n  Como corrigir: {}\n  Detalhes: {}",
+                    text("code"),
+                    text("summary"),
+                    text("fix"),
+                    text("doc")
+                );
+            } else {
+                println!(
+                    "{} ({})\n\n  {}\n\n  Veja também: rors config explain {}",
+                    text("key"),
+                    text("type"),
+                    text("description"),
+                    text("key")
+                );
+            }
+        }
+        Err(e) if json => {
+            println!("{}", serde_json::to_string_pretty(&e.to_json())?);
+            return Ok(ExitCode::FAILURE);
+        }
+        Err(e) => bail!("[{}] {}", e.code, e.message),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Argumentos de `db create | drop | seed | setup | reset | redo` para o binário (ADR 0053).
+fn lifecycle_args(action: &str, steps: Option<u32>, json: bool, env: Option<String>) -> Vec<String> {
+    let mut a = vec!["db".to_owned(), action.to_owned()];
+    if let Some(n) = steps {
+        a.push("--steps".into());
+        a.push(n.to_string());
+    }
+    if json {
+        a.push("--json".into());
+    }
+    push_opt(&mut a, "--env", env);
+    a
 }
 
 fn push_opt(args: &mut Vec<String>, flag: &str, value: Option<String>) {
@@ -305,8 +1468,16 @@ fn project_root() -> Result<PathBuf> {
 }
 
 fn cargo_run(root: &Path, args: &[String], quiet: bool) -> Result<ExitCode> {
+    cargo_run_with(root, args, quiet, None)
+}
+
+/// Como [`cargo_run`], com uma variável de ambiente a mais para a aplicação.
+fn cargo_run_with(root: &Path, args: &[String], quiet: bool, env: Option<(&str, &str)>) -> Result<ExitCode> {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).arg("run");
+    if let Some((key, value)) = env {
+        cmd.env(key, value);
+    }
     if quiet {
         cmd.arg("--quiet");
     }
@@ -339,7 +1510,8 @@ fn cmd_new(
     no_git: bool,
     database: generate::Database,
 ) -> Result<ExitCode> {
-    let dir = path.unwrap_or_else(|| PathBuf::from(name));
+    let (name, dir) = project_name_and_dir(name, path)?;
+    let name = name.as_str();
     let rors_path = rors_path.or_else(local_rors_path);
     let rors_dep = generate::rors_dependency(rors_path.as_deref(), database);
     let rors_dev_dep = generate::rors_dev_dependency(rors_path.as_deref(), database);
@@ -359,16 +1531,32 @@ fn cmd_new(
     let krate = heck::ToSnakeCase::to_snake_case(name);
     let migrate = match database {
         generate::Database::None => String::new(),
-        generate::Database::Sqlite => "\n      rors db migrate".to_owned(),
+        generate::Database::Sqlite => "\n      rors db setup".to_owned(),
         generate::Database::Postgres => {
-            format!("\n      createdb {krate}_development   # ou defina RORS__DATABASE__URL\n      rors db migrate")
+            format!("\n      rors db setup   # cria {krate}_development (ou defina RORS__DATABASE__URL)")
         }
     };
+    let web =
+        if preset == "fullstack" { "\n      (cd web && npm install && npm run dev)   # em outro terminal" } else { "" };
     println!(
-        "\n  ✔ Pronto! Próximos passos:\n      cd {}{migrate}\n      rors server\n      rors verify",
+        "\n  ✔ Pronto! Próximos passos:\n      cd {}{migrate}{web}\n      rors server\n      rors verify",
         dir.display().to_string().replace('\\', "/")
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// O nome do projeto e a pasta: `rors new caminho/loja`, sem `--path`, cria `caminho/loja` com
+/// o nome `loja`, como o `cargo new`.
+fn project_name_and_dir(name: &str, path: Option<PathBuf>) -> Result<(String, PathBuf)> {
+    if let Some(dir) = path {
+        return Ok((name.to_owned(), dir));
+    }
+    let dir = PathBuf::from(name);
+    let last =
+        dir.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty() && *n != "..").with_context(|| {
+            format!("`{name}` não termina num nome de projeto: use `rors new <nome> --path <pasta>`")
+        })?;
+    Ok((last.to_owned(), dir))
 }
 
 /// Segundos desde 1970 (carimbo das migrations).
@@ -393,6 +1581,9 @@ fn format_rust(root: &Path, changes: &[generate::Change], quiet: bool) {
     let ok = Command::new("rustfmt")
         .args(["--edition", &project_edition(root)])
         .args(&files)
+        // stdout do `rors mcp` é o canal do protocolo: nada do rustfmt pode sair nele.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if !ok && !quiet {
@@ -401,7 +1592,7 @@ fn format_rust(root: &Path, changes: &[generate::Change], quiet: bool) {
 }
 
 /// Edição do Rust declarada no `Cargo.toml` do projeto (padrão: 2024).
-fn project_edition(root: &Path) -> String {
+pub(crate) fn project_edition(root: &Path) -> String {
     std::fs::read_to_string(root.join("Cargo.toml"))
         .ok()
         .and_then(|manifest| {
@@ -429,15 +1620,20 @@ struct ChangeJson {
     path: String,
 }
 
-const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive as que alteram dados: o RoRs ainda não tem \
-                                     autorização. Não as exponha em produção sem proteção na frente.";
+const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive as que alteram dados. Antes de expô-las, \
+                                     exija login e chame `authorize!(sua_policy(..))?` nas que alteram dados; \
+                                     `rors check authz` lista as que faltam.";
 
 /// Como os geradores de dados mostram o resultado.
 #[derive(Debug, Clone, Copy)]
 struct Output {
     dry_run: bool,
     json: bool,
+    /// Próximo passo sugerido depois de gravar.
+    next: &'static str,
 }
+
+const NEXT_MIGRATE: &str = "rors db migrate";
 
 fn cmd_data(root: &Path, plan: data::Plan, out: Output, warnings: &[&str]) -> Result<ExitCode> {
     let changes = plan.apply(root, out.dry_run)?;
@@ -466,7 +1662,7 @@ fn cmd_data(root: &Path, plan: data::Plan, out: Output, warnings: &[&str]) -> Re
     if out.dry_run {
         println!("\n  (simulação: nada foi escrito)");
     } else {
-        println!("\n  ✔ Próximo passo: rors db migrate");
+        println!("\n  ✔ Próximo passo: {}", out.next);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -475,25 +1671,133 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
     let root = project_root()?;
     let changes = match g {
         GenerateCmd::Migration { name, fields, dry_run, json } => {
-            let plan = data::migration(&root, &name, &fields, now_secs())?;
-            return cmd_data(&root, plan, Output { dry_run, json }, &[]);
+            let data::MigrationPlan { plan, warnings } = data::migration(&root, &name, &fields, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::DataMigration { name, dry_run, json } => {
+            let data::DataMigrationPlan { plan, warnings } = data::data_migration(&root, &name, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "escreva o lote no arquivo gerado e rode `rors db data`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Decision { title, dry_run, json } => {
+            let plan = data::decision(&root, &title, now_secs())?;
+            let next = "escreva o Contexto, a Decisão e as Alternativas e abra o PR; o ADR entra no `memory_search`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
         GenerateCmd::Model { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
-            return cmd_data(&root, data::model(&root, &opts, now_secs())?, Output { dry_run, json }, &[]);
+            return cmd_data(
+                &root,
+                data::model(&root, &opts, now_secs())?,
+                Output { dry_run, json, next: NEXT_MIGRATE },
+                &[],
+            );
         }
         GenerateCmd::Resource { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
             let plan = data::resource(&root, &opts, now_secs())?;
-            return cmd_data(&root, plan, Output { dry_run, json }, &[PUBLIC_ROUTES_WARNING]);
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[PUBLIC_ROUTES_WARNING]);
         }
-        GenerateCmd::Scaffold { args } => bail!(
-            "o `generate scaffold` (com páginas e policy) ainda não está disponível.\n  \
-             Para a fatia com banco e as actions JSON, use os mesmos argumentos em:\n    rors generate resource {}",
-            args.join(" ")
-        ),
+        GenerateCmd::Api { name, version, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::ApiOpts { record: &name, version: &version, crate_name: &krate };
+            let (plan, warnings) = data::api_with_warning(&root, &opts)?;
+            let next = "rors verify (e escreva a policy em policies.rs antes de publicar)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Auth { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::auth(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::ApiTokens { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::api_tokens(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::EmailConfirmation { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::email_confirmation(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Job { slice, name, queue, cron, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::JobOpts {
+                slice: &slice,
+                name: &name,
+                queue: queue.as_deref(),
+                cron: cron.as_deref(),
+                crate_name: &krate,
+            };
+            let data::JobPlan { plan, warnings } = data::job(&root, &opts, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Monitoring { prometheus, grafana, slo, dry_run, json } => {
+            let targets = monitoring::Targets { prometheus, grafana, slo };
+            let plan = monitoring::generate(&root, targets)?;
+            let next = monitoring::next_step(targets);
+            let warnings = monitoring::warnings(&root, targets);
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Page { page, path, defer, nav, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts =
+                data::PageOpts { page: &page, path: path.as_deref(), defer: defer.as_deref(), nav, crate_name: &krate };
+            let plan = data::page(&root, &opts)?;
+            let next = "rors contracts (os tipos das props) e escreva a página";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::PAGE_WARNING]);
+        }
+        GenerateCmd::Port { slice, name, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::PortOpts { slice: &slice, name: &name, crate_name: &krate };
+            let data::PortPlan { plan, warnings } = data::port(&root, &opts)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "declare as operações na trait, implemente o adaptador e o falso e rode `rors test`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Mailer { slice, emails, dry_run, json } => {
+            let data::MailerPlan { plan, warnings } = data::mailer(&root, &slice, &emails)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "escreva os templates e os campos de cada e-mail, e rode `rors verify`";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Compose { dry_run, json } => {
+            let plan = deploy::compose(&root)?;
+            let next = "docker compose -f deploy/docker-compose.yml up -d (veja o topo do arquivo)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
+        }
+        GenerateCmd::Dockerfile { dry_run, json } => {
+            let deploy::DockerPlan { plan, warnings } = deploy::dockerfile(&root)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "docker build -t <nome> . (veja os comandos no topo do Dockerfile)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::Systemd { path, proxy_ports, workers, dry_run, json } => {
+            let plan = deploy::systemd(&root, path.as_deref(), proxy_ports.as_deref(), &workers)?;
+            let next = "copie as unidades para /etc/systemd/system/ no servidor (veja o topo de cada arquivo)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
+        }
+        GenerateCmd::Scaffold { name, fields, slice, owner, dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            if owner {
+                let plan = data::scaffold_with(&root, &opts, now_secs(), data::Owner::SignedInUser)?;
+                let next = "rors db migrate && rors contracts";
+                return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_OWNER_WARNING]);
+            }
+            let plan = data::scaffold(&root, &opts, now_secs())?;
+            let next = "rors db migrate && rors contracts (e escreva a policy em policies.rs antes de publicar)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_WARNING]);
+        }
         GenerateCmd::Slice { name } => generate::slice(&root, &name)?,
         GenerateCmd::Action { slice, function, method, path, name } => generate::action(
             &root,
@@ -548,4 +1852,20 @@ fn doctor() -> ExitCode {
         }
     }
     if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_as_the_project_name_uses_its_last_part() {
+        let (name, dir) = project_name_and_dir("/tmp/projetos/loja", None).unwrap();
+        assert_eq!((name.as_str(), dir), ("loja", PathBuf::from("/tmp/projetos/loja")));
+        let (name, dir) = project_name_and_dir("loja", None).unwrap();
+        assert_eq!((name.as_str(), dir), ("loja", PathBuf::from("loja")));
+        let (name, dir) = project_name_and_dir("minha-loja", Some(PathBuf::from("/srv/x"))).unwrap();
+        assert_eq!((name.as_str(), dir), ("minha-loja", PathBuf::from("/srv/x")));
+        assert!(project_name_and_dir("..", None).is_err());
+    }
 }

@@ -7,3 +7,10 @@
 mod m20261205120000_create_products;
 mod m20261205130000_create_categories;
 mod m20261205140000_add_parent_to_categories;
+mod m20261207120000_create_rors_sessions;
+mod m20261207130000_create_rors_jobs;
+mod m20261207140000_create_audit_entries;
+mod m20261208090000_add_job_uniqueness;
+mod m20261208100000_create_rors_job_schedules;
+mod m20261208110000_add_job_priority;
+mod m20261209120000_create_rors_idempotency;

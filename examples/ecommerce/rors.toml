@@ -1,0 +1,27 @@
+# Configuração do projeto Rust on Rails.
+# Tudo tem um padrão: só declare o que quiser mudar.
+# Veja a origem de qualquer valor com: rors config show <chave> --origin
+# Documentação de uma chave:            rors config explain <chave>
+
+[app]
+name = "ecommerce"
+rors = "0.4"
+defaults_version = "0.4"
+preset = "fullstack"
+
+[server]
+port = 3000
+
+# Fronteiras entre fatias (`rors check boundaries`): com `true`, uma violação falha o
+# `rors verify` também na sua máquina. Lido só deste arquivo.
+[architecture]
+enforce_boundaries = true
+
+# Configuração da própria aplicação: lida e validada no boot com `.settings::<Settings>()`.
+[settings]
+title = "Ecommerce"
+
+# Frontend React em web/ pelo Bridge: a action devolve `Page::new("Nome", props)` e o React
+# renderiza web/src/pages/Nome.tsx. Em produção, os assets vêm de `npm run build` (public/build).
+[frontend]
+kind = "react"

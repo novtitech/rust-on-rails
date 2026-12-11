@@ -1,0 +1,19 @@
+# Contexto do `docker build -f examples/ecommerce/Dockerfile.repo .` (raiz do repositório):
+# nada de segredos, builds, dependências instaladas nem arquivos de ferramentas.
+.git
+**/target
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/config/credentials/*.key
+**/*.sqlite3
+**/*.sqlite3-*
+**/node_modules
+**/public/build
+**/tmp
+**/.rors
+**/.claude
+**/Dockerfile
+**/Dockerfile.*
+**/.dockerignore

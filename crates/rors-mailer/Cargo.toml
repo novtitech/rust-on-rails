@@ -1,0 +1,37 @@
+[package]
+name = "rors-mailer"
+description = "E-mail do Rust on Rails: mensagens validadas, entrega por SMTP com TLS obrigatório e envio por job"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lettre.workspace = true
+# Registro dos previews de `#[mail_preview]` (ADR 0145).
+linkme.workspace = true
+rors-core.workspace = true
+rors-jobs = { workspace = true, optional = true }
+rors-record = { workspace = true, optional = true }
+serde.workspace = true
+# Cópia em JSON dos e-mails da entrega `file`, lida pelo painel `/_rors/mail` (ADR 0037).
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "time"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[features]
+default = []
+# `deliver_later`: envio por job (`rors-jobs`); o dialeto vem da aplicação.
+sqlite = ["dep:rors-jobs", "dep:rors-record", "rors-jobs/sqlite", "rors-record/sqlite"]
+postgres = ["dep:rors-jobs", "dep:rors-record", "rors-jobs/postgres", "rors-record/postgres"]
+
+[lints]
+workspace = true

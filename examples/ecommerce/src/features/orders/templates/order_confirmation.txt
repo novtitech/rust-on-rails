@@ -1,0 +1,7 @@
+Pedido #{{ order_id }} confirmado.
+
+{% for line in lines %}{{ line.quantity }} x {{ line.name }}: {{ line.subtotal }}
+{% endfor %}
+Total: {{ total }}
+
+Obrigado pela compra!

@@ -13,6 +13,7 @@
 //!     .await?;
 //! ```
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::Dialect;
 use crate::error::DbError;
 use crate::record::exec::{Conn, Executor};
+use crate::record::select::AggregateSql;
 use crate::record::value::{FieldType, Param};
 use crate::record::{MAX_PAGE_SIZE, Record, Write, ops, sql, write_error};
 
@@ -124,6 +126,23 @@ impl<R: Record, T: FieldType> TypedColumn<R, T> {
         Expr::new(Node::Compare { column: self.name, op, value: value.into_param() })
     }
 
+    /// `coluna IN (SELECT <coluna_da_outra> FROM <outra> WHERE <filtros>)`: as linhas cujo
+    /// valor aparece na coluna de outra consulta (ADR 0094). Só os filtros da subconsulta
+    /// contam; ordem, limite e deslocamento são ignorados. `NULL` nunca está no conjunto: com
+    /// `.not()`, uma linha com a coluna `NULL` entra no resultado (lógica de dois valores, sem
+    /// a armadilha do `NOT IN` com `NULL`).
+    ///
+    /// ```ignore
+    /// Product::query().filter(products::category_id.in_query(Category::query().filter(categories::featured.eq(true)), categories::id))
+    /// ```
+    pub fn in_query<S: Record, U: FieldType<Base = T::Base>>(
+        self,
+        query: QueryOf<S>,
+        column: TypedColumn<S, U>,
+    ) -> Expr<R> {
+        Expr::subquery((self.name, true), S::TABLE, column.name, true, query.into_filter())
+    }
+
     /// `coluna = valor`.
     pub fn eq(self, value: impl Operand<T::Base>) -> Expr<R> {
         self.compare("=", value)
@@ -178,6 +197,15 @@ impl<R: Record, T: FieldType> TypedColumn<R, T> {
     pub fn desc(self) -> Order<R> {
         Order::new(self.name, Direction::Desc)
     }
+
+    /// Ordem na direção `sort`: [`Self::asc`] ou [`Self::desc`]. Serve à ordenação pedida pelo
+    /// cliente (`?sort=-created_at`, ADR 0179), cuja direção só se sabe na requisição.
+    pub fn by(self, sort: Sort) -> Order<R> {
+        match sort {
+            Sort::Asc => self.asc(),
+            Sort::Desc => self.desc(),
+        }
+    }
 }
 
 impl<R: Record, T: FieldType> TypedColumn<R, Option<T>> {
@@ -189,6 +217,110 @@ impl<R: Record, T: FieldType> TypedColumn<R, Option<T>> {
     /// `coluna IS NOT NULL`.
     pub fn is_not_null(self) -> Expr<R> {
         Expr::new(Node::Null { column: self.name, negated: true })
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Atribuições de `update_all` (ADR 0085)
+// -------------------------------------------------------------------------------------------
+
+/// Uma atribuição de [`QueryOf::update_all`], criada por `coluna.set(v)`, `coluna.increment(n)`
+/// ou `coluna.decrement(n)`.
+pub struct Assign<R> {
+    column: &'static str,
+    op: AssignOp,
+    value: Param,
+    _record: PhantomData<fn() -> R>,
+}
+
+impl<R> fmt::Debug for Assign<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // O valor fica de fora: pode ser um dado pessoal.
+        write!(f, "Assign({} {:?})", self.column, self.op)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssignOp {
+    Set,
+    Add,
+    Sub,
+}
+
+mod aggregate {
+    pub trait Sealed {}
+}
+
+/// Tipo de coluna numérico: aceita `increment`, `decrement`, `sum` e `avg` (ADRs 0085 e 0086).
+///
+/// Implementado para `i16`, `i32`, `i64`, `f32` e `f64`; não pode ser implementado fora do
+/// framework.
+pub trait Numeric: aggregate::Sealed + FieldType {
+    /// O tipo da soma: `i64` para inteiros, `f64` para fracionários.
+    type Sum: FieldType;
+    #[doc(hidden)]
+    const SUM_CAST: &'static str;
+}
+
+/// Tipo de coluna com ordem: aceita `min` e `max` (ADR 0086).
+///
+/// Implementado para os números, `String`, `Timestamp`, `Date` e `Id<T>`; `bool` e bytes ficam
+/// de fora (o PostgreSQL não tem `MIN`/`MAX` para eles).
+pub trait Ordered: aggregate::Sealed + FieldType {}
+
+macro_rules! numeric {
+    ($($ty:ty => $sum:ty, $cast:literal),* $(,)?) => {$(
+        impl aggregate::Sealed for $ty {}
+        impl Numeric for $ty {
+            type Sum = $sum;
+            const SUM_CAST: &'static str = $cast;
+        }
+        impl Ordered for $ty {}
+    )*};
+}
+
+numeric!(
+    i16 => i64, "BIGINT",
+    i32 => i64, "BIGINT",
+    i64 => i64, "BIGINT",
+    f32 => f64, "DOUBLE PRECISION",
+    f64 => f64, "DOUBLE PRECISION",
+);
+
+impl aggregate::Sealed for String {}
+impl Ordered for String {}
+impl aggregate::Sealed for crate::record::Timestamp {}
+impl Ordered for crate::record::Timestamp {}
+impl aggregate::Sealed for crate::record::Date {}
+impl Ordered for crate::record::Date {}
+impl<T: 'static> aggregate::Sealed for crate::record::Id<T> {}
+impl<T: 'static> Ordered for crate::record::Id<T> {}
+
+impl<R: Record, T: FieldType> TypedColumn<R, T> {
+    fn assign(self, op: AssignOp, value: Param) -> Assign<R> {
+        Assign { column: self.name, op, value, _record: PhantomData }
+    }
+
+    /// `coluna = valor`, para [`QueryOf::update_all`]. Numa coluna `Option<T>`, `None` grava
+    /// `NULL`.
+    pub fn set(self, value: impl Into<T>) -> Assign<R> {
+        self.assign(AssignOp::Set, FieldType::into_param(value.into()))
+    }
+}
+
+impl<R: Record, T: FieldType> TypedColumn<R, T>
+where
+    T::Base: Numeric,
+{
+    /// `coluna = coluna + n`, no próprio comando SQL (sem ler antes): um contador que não perde
+    /// incrementos concorrentes. Em `NULL`, continua `NULL`.
+    pub fn increment(self, n: T::Base) -> Assign<R> {
+        self.assign(AssignOp::Add, FieldType::into_param(n))
+    }
+
+    /// `coluna = coluna - n`, como [`TypedColumn::increment`].
+    pub fn decrement(self, n: T::Base) -> Assign<R> {
+        self.assign(AssignOp::Sub, FieldType::into_param(n))
     }
 }
 
@@ -273,7 +405,7 @@ enum Node {
 /// Maior profundidade de uma condição. A árvore é percorrida (montagem do SQL, `Debug`,
 /// `Drop`) por recursão: sem limite, uma condição montada em laço a partir da entrada estoura
 /// a pilha e derruba o processo.
-const MAX_DEPTH: u16 = 32;
+pub(crate) const MAX_DEPTH: u16 = 32;
 
 /// Condição booleana sobre as colunas do Record `R`, usada em [`QueryOf::filter`].
 pub struct Expr<R> {
@@ -385,8 +517,25 @@ impl<R> Expr<R> {
     }
 }
 
+/// Uma condição de `HAVING` sobre agregações (ADR 0092), combinada com `and`, `or` e `not`
+/// (ADR 0279).
+#[derive(Clone, Debug)]
+pub(crate) enum HavingCond {
+    /// `<agregação> <op> <valor>`, com a expressão gerada pelo framework.
+    Compare {
+        expression: String,
+        op: &'static str,
+        value: Param,
+    },
+    And(Vec<HavingCond>),
+    Or(Vec<HavingCond>),
+    Not(Box<HavingCond>),
+    /// Aninhamento acima de [`MAX_DEPTH`]: a consulta falha com `RORS-DB-017` ao executar.
+    TooDeep,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Direction {
+pub(crate) enum Direction {
     Asc,
     Desc,
 }
@@ -416,7 +565,50 @@ impl<R> Order<R> {
     fn new(column: &'static str, direction: Direction) -> Self {
         Self { column, direction, _record: PhantomData }
     }
+
+    /// A coluna e a direção (para o join, ADR 0155).
+    pub(crate) fn parts(&self) -> (&'static str, Direction) {
+        (self.column, self.direction)
+    }
 }
+
+mod order_sealed {
+    pub trait Sealed {}
+}
+
+impl<R> order_sealed::Sealed for Order<R> {}
+
+/// Critério aceito pelo [`QueryOf::order`] e pela ordem de uma janela: um `Order` ou uma
+/// tupla de até quatro, na ordem da tupla (ADRs 0290 e 0292):
+/// `.order((products::price.desc(), products::name.asc()))`.
+pub trait QueryOrder<R>: order_sealed::Sealed {
+    #[doc(hidden)]
+    fn __push(self, into: &mut Vec<Order<R>>);
+}
+
+impl<R> QueryOrder<R> for Order<R> {
+    fn __push(self, into: &mut Vec<Order<R>>) {
+        into.push(self);
+    }
+}
+
+macro_rules! query_order_tuple {
+    ($($name:ident),+) => {
+        impl<$($name),+> order_sealed::Sealed for ($($name,)+) {}
+
+        impl<R, $($name: QueryOrder<R>),+> QueryOrder<R> for ($($name,)+) {
+            #[expect(non_snake_case, reason = "os nomes dos tipos da tupla servem de variáveis na macro")]
+            fn __push(self, into: &mut Vec<Order<R>>) {
+                let ($($name,)+) = self;
+                $($name.__push(into);)+
+            }
+        }
+    };
+}
+
+query_order_tuple!(A, B);
+query_order_tuple!(A, B, C);
+query_order_tuple!(A, B, C, D);
 
 // -------------------------------------------------------------------------------------------
 // SQL
@@ -424,26 +616,26 @@ impl<R> Order<R> {
 
 /// Maior número de parâmetros por consulta: `SQLITE_MAX_VARIABLE_NUMBER` (32766) e o limite
 /// do protocolo do PostgreSQL (65535).
-fn max_params(dialect: Dialect) -> usize {
+pub(crate) fn max_params(dialect: Dialect) -> usize {
     match dialect {
         Dialect::Postgres => 65_535,
         _ => 32_766,
     }
 }
 
-struct SqlBuf {
-    dialect: Dialect,
-    text: String,
-    params: Vec<Param>,
+pub(crate) struct SqlBuf {
+    pub(crate) dialect: Dialect,
+    pub(crate) text: String,
+    pub(crate) params: Vec<Param>,
     too_deep: bool,
 }
 
 impl SqlBuf {
-    fn new(dialect: Dialect) -> Self {
+    pub(crate) fn new(dialect: Dialect) -> Self {
         Self { dialect, text: String::new(), params: Vec::new(), too_deep: false }
     }
 
-    fn push(&mut self, s: &str) {
+    pub(crate) fn push(&mut self, s: &str) {
         self.text.push_str(s);
     }
 
@@ -452,7 +644,7 @@ impl SqlBuf {
         self.push(&quoted);
     }
 
-    fn param(&mut self, value: Param) {
+    pub(crate) fn param(&mut self, value: Param) {
         self.params.push(value);
         match self.dialect {
             Dialect::Postgres => {
@@ -558,6 +750,47 @@ impl SqlBuf {
         }
     }
 
+    /// O `HAVING` com as condições somadas com `AND` (ADRs 0092 e 0279).
+    pub(crate) fn having(&mut self, conditions: &[HavingCond]) {
+        for (i, cond) in conditions.iter().enumerate() {
+            self.push(if i == 0 { " HAVING " } else { " AND " });
+            self.having_cond(cond);
+        }
+    }
+
+    /// Uma condição de `HAVING`. A profundidade é limitada na montagem (ADR 0279), como a do
+    /// `Expr`, então a recursão é rasa.
+    pub(crate) fn having_cond(&mut self, cond: &HavingCond) {
+        match cond {
+            HavingCond::Compare { expression, op, value } => {
+                // Expressão gerada pelo framework (`COUNT(*)`, `SUM("coluna")`), não texto
+                // externo; o valor vai como parâmetro.
+                self.push(&format!("{expression} {op} "));
+                self.param(value.clone());
+            }
+            HavingCond::And(items) | HavingCond::Or(items) => {
+                let op = if matches!(cond, HavingCond::And(_)) { " AND " } else { " OR " };
+                self.push("(");
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.push(op);
+                    }
+                    self.having_cond(item);
+                }
+                self.push(")");
+            }
+            HavingCond::Not(inner) => {
+                self.push("(NOT ");
+                self.having_cond(inner);
+                self.push(")");
+            }
+            HavingCond::TooDeep => {
+                self.too_deep = true;
+                self.push("(1 = 0)");
+            }
+        }
+    }
+
     fn filter(&mut self, filter: Option<&Node>) {
         if let Some(node) = filter {
             self.push(" WHERE ");
@@ -565,7 +798,7 @@ impl SqlBuf {
         }
     }
 
-    fn check<R: Record>(&self) -> Result<(), DbError> {
+    pub(crate) fn check<R: Record>(&self) -> Result<(), DbError> {
         if self.too_deep {
             return Err(DbError::TooDeep { table: R::TABLE, max: MAX_DEPTH });
         }
@@ -591,7 +824,30 @@ pub struct QueryOf<R> {
     order: Vec<(&'static str, Direction)>,
     limit: Option<u32>,
     offset: Option<u64>,
+    lock: Option<Lock>,
+    deleted: Deleted,
     _record: PhantomData<fn() -> R>,
+}
+
+/// Quais linhas de um Record com `#[record(soft_delete)]` a consulta vê (ADR 0148). Sem soft
+/// delete, não muda nada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deleted {
+    /// Só as que não foram apagadas (`deleted_at IS NULL`): o padrão.
+    Hidden,
+    /// Todas.
+    Included,
+    /// Só as apagadas (`deleted_at IS NOT NULL`).
+    Only,
+}
+
+/// Trava das linhas lidas (ADR 0097).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lock {
+    /// `FOR UPDATE`: espera quem já travou.
+    Wait,
+    /// `FOR UPDATE SKIP LOCKED`: pula as linhas já travadas.
+    SkipLocked,
 }
 
 impl<R> Clone for QueryOf<R> {
@@ -601,6 +857,8 @@ impl<R> Clone for QueryOf<R> {
             order: self.order.clone(),
             limit: self.limit,
             offset: self.offset,
+            lock: self.lock,
+            deleted: self.deleted,
             _record: PhantomData,
         }
     }
@@ -615,7 +873,62 @@ impl<R: Record> fmt::Debug for QueryOf<R> {
 
 impl<R: Record> QueryOf<R> {
     pub(crate) fn new() -> Self {
-        Self { filter: None, order: Vec::new(), limit: None, offset: None, _record: PhantomData }
+        Self {
+            filter: None,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            lock: None,
+            deleted: Deleted::Hidden,
+            _record: PhantomData,
+        }
+    }
+
+    /// A condição de soft delete deste modo, se o Record a tem (ADR 0148).
+    fn deleted_condition(&self) -> Option<Expr<R>> {
+        if !R::SOFT_DELETE {
+            return None;
+        }
+        match self.deleted {
+            Deleted::Hidden => Some(Expr::new(Node::Null { column: "deleted_at", negated: false })),
+            Deleted::Only => Some(Expr::new(Node::Null { column: "deleted_at", negated: true })),
+            Deleted::Included => None,
+        }
+    }
+
+    /// Os filtros com a condição de soft delete: o `WHERE` de toda consulta. Sem soft delete,
+    /// empresta os filtros sem copiar.
+    fn scoped(&self) -> Option<Cow<'_, Expr<R>>> {
+        match (self.deleted_condition(), &self.filter) {
+            (None, filter) => filter.as_ref().map(Cow::Borrowed),
+            (Some(cond), None) => Some(Cow::Owned(cond)),
+            (Some(cond), Some(filter)) => Some(Cow::Owned(cond.and(filter.clone()))),
+        }
+    }
+
+    /// Só a condição, com a de soft delete (para as subconsultas das associações e de `in_query`).
+    pub(crate) fn into_filter(self) -> Option<Expr<R>> {
+        match (self.deleted_condition(), self.filter) {
+            (None, filter) => filter,
+            (Some(cond), None) => Some(cond),
+            (Some(cond), Some(filter)) => Some(cond.and(filter)),
+        }
+    }
+
+    /// Inclui as linhas apagadas por soft delete (ADR 0148); sem `#[record(soft_delete)]`, não
+    /// muda nada.
+    #[must_use]
+    pub fn with_deleted(mut self) -> Self {
+        self.deleted = Deleted::Included;
+        self
+    }
+
+    /// Só as linhas apagadas por soft delete (ADR 0148); sem `#[record(soft_delete)]`, não muda
+    /// nada.
+    #[must_use]
+    pub fn only_deleted(mut self) -> Self {
+        self.deleted = Deleted::Only;
+        self
     }
 
     /// Acrescenta uma condição (com `AND` às anteriores).
@@ -628,10 +941,19 @@ impl<R: Record> QueryOf<R> {
         self
     }
 
-    /// Acrescenta um critério de ordenação; o `id` desempata no fim.
+    /// Acrescenta um critério de ordenação, ou vários numa tupla, na ordem dela (ADR 0290):
+    /// `.order((products::price.desc(), products::name.asc()))`. O `id` desempata no fim.
     #[must_use]
-    pub fn order(mut self, order: Order<R>) -> Self {
-        self.order.push((order.column, order.direction));
+    pub fn order(mut self, order: impl QueryOrder<R>) -> Self {
+        let mut orders = Vec::new();
+        order.__push(&mut orders);
+        self.order.extend(orders.into_iter().map(|o| (o.column, o.direction)));
+        self
+    }
+
+    /// A mesma consulta sem a ordem pedida (o `id` continua desempatando).
+    pub(crate) fn without_order(mut self) -> Self {
+        self.order.clear();
         self
     }
 
@@ -649,38 +971,371 @@ impl<R: Record> QueryOf<R> {
         self
     }
 
+    /// Trava as linhas lidas até o fim da transação: outra transação que tente travá-las ou
+    /// alterá-las espera (ADR 0097).
+    ///
+    /// Vale para `all`, `first`, `paginate` e `batches`, e só dentro de uma transação
+    /// (`&mut tx`). No PostgreSQL é `SELECT … FOR UPDATE`. O SQLite não trava linhas: ele
+    /// serializa as escritas no banco inteiro, e a cláusula é omitida; uma transação que leu e
+    /// tenta escrever depois de outra ter escrito falha em vez de sobrescrever.
+    ///
+    /// ```ignore
+    /// let mut tx = db.begin().await?;
+    /// let conta = Account::query().filter(accounts::id.eq(id)).for_update().first(&mut tx).await?;
+    /// // … altera e grava a conta na mesma transação
+    /// tx.commit().await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A consulta executada no pool (`&db`) falha com `RORS-DB-032`.
+    #[must_use]
+    pub fn for_update(mut self) -> Self {
+        self.lock = Some(Lock::Wait);
+        self
+    }
+
+    /// Como [`QueryOf::for_update`], mas pula as linhas que outra transação já travou em vez de
+    /// esperar: `FOR UPDATE SKIP LOCKED` no PostgreSQL. É a forma de vários processos repartirem
+    /// uma fila sem pegar a mesma linha (ADR 0097).
+    ///
+    /// # Errors
+    ///
+    /// A consulta executada no pool (`&db`) falha com `RORS-DB-032`.
+    #[must_use]
+    pub fn skip_locked(mut self) -> Self {
+        self.lock = Some(Lock::SkipLocked);
+        self
+    }
+
     fn select_sql(&self, dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> SqlBuf {
-        let mut out = SqlBuf::new(dialect);
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
-        out.push(&format!("SELECT {} FROM {}", columns.join(", "), sql::quote(R::TABLE)));
-        out.filter(self.filter.as_ref().map(|e| &e.node));
-        out.push(" ORDER BY ");
-        for (column, direction) in &self.order {
-            out.column(column);
-            // Mesma posição do NULL nos dois dialetos (o padrão do PostgreSQL).
-            out.push(match direction {
-                Direction::Asc => " ASC NULLS LAST, ",
-                Direction::Desc => " DESC NULLS FIRST, ",
-            });
-        }
-        out.push("\"id\" ASC");
-        // Números do próprio framework (`u32`/`u64`), não texto externo: seguros no SQL.
-        match (limit, offset) {
-            (Some(limit), Some(offset)) => out.push(&format!(" LIMIT {limit} OFFSET {offset}")),
-            (Some(limit), None) => out.push(&format!(" LIMIT {limit}")),
-            // O SQLite só aceita OFFSET depois de LIMIT; -1 é "sem limite".
-            (None, Some(offset)) if dialect == Dialect::Sqlite => out.push(&format!(" LIMIT -1 OFFSET {offset}")),
-            (None, Some(offset)) => out.push(&format!(" OFFSET {offset}")),
-            (None, None) => {}
+        let mut out = self.select_list_sql(dialect, &columns.join(", "), &ProjectionShape::default(), limit, offset);
+        match (self.lock, dialect) {
+            (None, _) | (_, Dialect::Sqlite) => {}
+            (Some(Lock::Wait), Dialect::Postgres) => out.push(" FOR UPDATE"),
+            (Some(Lock::SkipLocked), Dialect::Postgres) => out.push(" FOR UPDATE SKIP LOCKED"),
         }
         out
+    }
+
+    /// `SELECT <list> FROM …` com os filtros, a ordem e os limites da consulta.
+    /// Com `grouped` (uma projeção com agregação, ADR 0091), acrescenta o `GROUP BY` e não
+    /// desempata pelo `id`, que não está no grupo: a ordem termina nas colunas do grupo.
+    fn select_list_sql(
+        &self,
+        dialect: Dialect,
+        list: &str,
+        shape: &ProjectionShape<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> SqlBuf {
+        let ProjectionShape { grouped, having, order: extra_order } = *shape;
+        let mut out = SqlBuf::new(dialect);
+        out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
+        // A ordem da consulta, depois a pedida na projeção (ADR 0278).
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        let mut terms: Vec<String> = Vec::new();
+        for term in extra_order {
+            match term {
+                OrderTerm::Column(column, direction) => order.push((column, *direction)),
+                OrderTerm::Aggregate(function, direction) => {
+                    // Antes dos termos de `order` que vierem depois dele, os termos ficam na
+                    // ordem pedida: `terms` guarda as colunas já vistas e a agregação.
+                    terms.extend(order.drain(..).map(|(c, d)| order_term(None, c, d)));
+                    terms.push(aggregate_order_term(&function.sql_on(None), *direction));
+                }
+            }
+        }
+        let seen: Vec<&str> = self
+            .order
+            .iter()
+            .map(|(c, _)| *c)
+            .chain(extra_order.iter().filter_map(|t| match t {
+                OrderTerm::Column(c, _) => Some(*c),
+                OrderTerm::Aggregate(..) => None,
+            }))
+            .collect();
+        match grouped {
+            None => order.push(("id", Direction::Asc)),
+            Some(group) => {
+                if !group.is_empty() {
+                    let columns: Vec<String> = group.iter().map(|c| sql::quote(c)).collect();
+                    out.push(&format!(" GROUP BY {}", columns.join(", ")));
+                }
+                out.having(having);
+                for column in group {
+                    if !seen.contains(column) {
+                        order.push((column, Direction::Asc));
+                    }
+                }
+            }
+        }
+        terms.extend(order.iter().map(|(c, d)| order_term(None, c, *d)));
+        if !terms.is_empty() {
+            out.push(&format!(" ORDER BY {}", terms.join(", ")));
+        }
+        out.push(&limit_sql(dialect, limit, offset));
+        out
+    }
+
+    /// `SELECT <colunas> FROM <tabela> WHERE <filtros e soft delete>`, sem ordem nem limites,
+    /// no fim de `out`: um lado do join (ADR 0155). A trava, se houver, vai junto.
+    pub(crate) fn write_source(&self, out: &mut SqlBuf) {
+        let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
+        out.push(&format!("SELECT {} FROM {}", columns.join(", "), sql::quote(R::TABLE)));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
+        match (self.lock, out.dialect) {
+            (None, _) | (_, Dialect::Sqlite) => {}
+            (Some(Lock::Wait), Dialect::Postgres) => out.push(" FOR UPDATE"),
+            (Some(Lock::SkipLocked), Dialect::Postgres) => out.push(" FOR UPDATE SKIP LOCKED"),
+        }
+    }
+
+    /// As linhas de junção desta tabela que ligam o Record `"p"` a um alvo, para o join por
+    /// `has_many(.., through = ..)` (ADR 0289): com o soft delete da junção, como na navegação.
+    pub(crate) fn links(&self, fk: &'static str, target_fk: &'static str) -> Links {
+        Links { table: R::TABLE, fk, target_fk, filter: self.scoped().map(|e| e.node.clone()) }
+    }
+
+    /// A primeira linha associada de um `has_one`, na ordem da associação e entre as do escopo
+    /// (o mesmo do `with`, ADR 0100), numa subconsulta correlacionada com o apelido `"p"`:
+    /// `(SELECT "id" FROM <tabela> WHERE <fk> = "p"."id" AND (<escopo>) ORDER BY .., "id" LIMIT 1)`.
+    /// Usada pelo `join_load` (ADR 0115) e pelo `join` (ADR 0287).
+    pub(crate) fn write_first_child(&self, out: &mut SqlBuf, fk: &'static str) {
+        // Nomes de colunas e tabelas do Record (do derive), não texto externo.
+        out.push(&format!("(SELECT \"id\" FROM {} WHERE ", sql::quote(R::TABLE)));
+        out.column(fk);
+        out.push(" = \"p\".\"id\"");
+        if let Some(filter) = self.scoped() {
+            out.push(" AND (");
+            out.node(&filter.node);
+            out.push(")");
+        }
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        order.push(("id", Direction::Asc));
+        out.push(&order_sql_in(None, &order));
+        out.push(" LIMIT 1)");
+    }
+
+    /// Tira da consulta a ordem e os limites pedidos, que o join passa a aplicar por fora.
+    pub(crate) fn take_order_and_limits(&mut self) -> (Vec<(&'static str, Direction)>, Option<u32>, Option<u64>) {
+        (std::mem::take(&mut self.order), self.limit.take(), self.offset.take())
+    }
+
+    /// Se a consulta trava as linhas lidas (`for_update`).
+    pub(crate) fn locks(&self) -> bool {
+        self.lock.is_some()
+    }
+
+    /// As linhas com no máximo `per` por valor de `partition`, cada grupo na ordem da consulta
+    /// (`ROW_NUMBER() OVER (PARTITION BY …)`), para o `limit_per` do `with` (ADR 0100). Volta
+    /// agrupado por `partition`, cada grupo na ordem pedida.
+    /// As linhas da consulta, cada uma com as colunas de `T` apelidadas `"j.<coluna>"` por um
+    /// `LEFT JOIN` em `T` pela chave `fk` (ADR 0107). A consulta (filtros, ordem, limites e
+    /// trava) vira uma subconsulta, então os nomes das colunas dela não ficam ambíguos.
+    pub(crate) async fn fetch_joined<T: Record>(
+        &self,
+        conn: Conn<'_>,
+        on: &crate::record::assoc::JoinOn<T>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<crate::record::value::Row>, DbError> {
+        if self.lock.is_some() && conn.is_pool() {
+            return Err(DbError::LockOutsideTransaction { table: R::TABLE });
+        }
+        let mut out = self.select_sql(conn.dialect(), limit, offset);
+        let parent: Vec<String> = R::COLUMNS.iter().map(|c| format!("\"p\".{}", sql::quote(c))).collect();
+        let joined: Vec<String> = T::COLUMNS
+            .iter()
+            .map(|c| format!("\"j\".{} AS {}", sql::quote(c), sql::quote(&format!("j.{c}"))))
+            .collect();
+        // Nomes de colunas e tabelas dos Records (do derive), não texto externo. Os parâmetros
+        // da consulta principal vêm antes dos da subconsulta do `has_one`, na ordem do texto.
+        out.text = format!(
+            "SELECT {}, {} FROM ({}) AS \"p\" LEFT JOIN {} AS \"j\" ON \"j\".\"id\" = ",
+            parent.join(", "),
+            joined.join(", "),
+            out.text,
+            sql::quote(T::TABLE),
+        );
+        match on {
+            crate::record::assoc::JoinOn::Key(fk) => {
+                out.push(&format!("\"p\".{}", sql::quote(fk)));
+                // Alvo apagado (soft delete) conta como ausente, como no `with` (ADR 0148).
+                if T::SOFT_DELETE {
+                    out.push(" AND \"j\".\"deleted_at\" IS NULL");
+                }
+            }
+            crate::record::assoc::JoinOn::FirstChild(fk, base) => base.write_first_child(&mut out, fk),
+        }
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        order.push(("id", Direction::Asc));
+        out.push(&order_sql_in(Some("p"), &order));
+        out.check::<R>()?;
+        conn.fetch_all(out.text, out.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}` com `{}`", R::TABLE, T::TABLE), e))
+    }
+
+    pub(crate) async fn fetch_per(&self, conn: Conn<'_>, partition: &'static str, per: u32) -> Result<Vec<R>, DbError> {
+        let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
+        let columns = columns.join(", ");
+        let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
+        order.push(("id", Direction::Asc));
+        let list = format!(
+            "{columns}, ROW_NUMBER() OVER (PARTITION BY {}{}) AS \"rors_rank\"",
+            sql::quote(partition),
+            order_sql(&order)
+        );
+        let mut out = SqlBuf::new(conn.dialect());
+        out.push(&format!("SELECT {list} FROM {}", sql::quote(R::TABLE)));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
+        // `per` é um `u32` do próprio framework, não texto externo.
+        out.text = format!(
+            "SELECT {columns} FROM ({}) AS \"rors_ranked\" WHERE \"rors_rank\" <= {per} ORDER BY {}, \"rors_rank\"",
+            out.text,
+            sql::quote(partition)
+        );
+        out.check::<R>()?;
+        let rows = conn
+            .fetch_all(out.text, out.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
+        rows.iter().map(R::__decode).collect()
     }
 
     fn count_sql(&self, dialect: Dialect) -> SqlBuf {
         let mut out = SqlBuf::new(dialect);
         out.push(&format!("SELECT COUNT(*) AS \"count\" FROM {}", sql::quote(R::TABLE)));
-        out.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        out.filter(scoped.as_deref().map(|e| &e.node));
         out
+    }
+
+    /// `SELECT <função> AS "value"` com os filtros; `None` quando não há linhas (ou só `NULL`).
+    async fn aggregate<'e, V: FieldType>(
+        &self,
+        expression: String,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<V>, DbError> {
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("SELECT {expression} AS \"value\" FROM {}", sql::quote(R::TABLE)));
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
+        query.check::<R>()?;
+        let context = || format!("agregação em `{}`", R::TABLE);
+        let row = conn
+            .fetch_optional(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(context(), e))?
+            .ok_or_else(|| DbError::driver(context(), "o banco não devolveu linhas"))?;
+        row.get::<Option<V>>(R::TABLE, "value")
+    }
+
+    /// Quantos valores diferentes a coluna tem nas linhas que passam nos filtros (ordem,
+    /// limite e deslocamento não contam); `NULL` não conta (ADR 0093).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn count_distinct<'e, T: FieldType>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<i64, DbError> {
+        let value: Option<i64> = self.aggregate(format!("COUNT(DISTINCT {})", sql::quote(column.name)), exec).await?;
+        Ok(value.unwrap_or(0))
+    }
+
+    /// A soma da coluna nas linhas que passam nos filtros (ordem, limite e deslocamento não
+    /// contam), como `i64` em colunas inteiras e `f64` nas fracionárias; `None` sem linhas.
+    /// `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` em falha do banco (inclusive soma inteira acima de `i64` no PostgreSQL);
+    /// `RORS-DB-015` ou `RORS-DB-017` como em [`QueryOf::all`].
+    pub async fn sum<'e, T>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<<T::Base as Numeric>::Sum>, DbError>
+    where
+        T: FieldType,
+        T::Base: Numeric,
+    {
+        let cast = <T::Base as Numeric>::SUM_CAST;
+        self.aggregate(format!("CAST(SUM({}) AS {cast})", sql::quote(column.name)), exec).await
+    }
+
+    /// A média da coluna, como `f64`; `None` sem linhas. `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn avg<'e, T>(&self, column: TypedColumn<R, T>, exec: impl Executor<'e>) -> Result<Option<f64>, DbError>
+    where
+        T: FieldType,
+        T::Base: Numeric,
+    {
+        self.aggregate(format!("CAST(AVG({}) AS DOUBLE PRECISION)", sql::quote(column.name)), exec).await
+    }
+
+    /// O menor valor da coluna, no tipo dela; `None` sem linhas. `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn min<'e, T>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<T::Base>, DbError>
+    where
+        T: FieldType,
+        T::Base: Ordered,
+    {
+        self.aggregate(format!("MIN({})", sql::quote(column.name)), exec).await
+    }
+
+    /// O maior valor da coluna, no tipo dela; `None` sem linhas. `NULL` é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::sum`].
+    pub async fn max<'e, T>(
+        &self,
+        column: TypedColumn<R, T>,
+        exec: impl Executor<'e>,
+    ) -> Result<Option<T::Base>, DbError>
+    where
+        T: FieldType,
+        T::Base: Ordered,
+    {
+        self.aggregate(format!("MAX({})", sql::quote(column.name)), exec).await
+    }
+
+    /// As linhas com só as colunas pedidas, apelidadas `p0`, `p1`… (ADR 0090).
+    pub(crate) async fn fetch_projection(
+        &self,
+        conn: Conn<'_>,
+        expressions: &[String],
+        shape: &ProjectionShape<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<crate::record::Row>, DbError> {
+        let list: Vec<String> = expressions.iter().enumerate().map(|(i, e)| format!("{e} AS \"p{i}\"")).collect();
+        let query = self.select_list_sql(conn.dialect(), &list.join(", "), shape, limit, offset);
+        query.check::<R>()?;
+        conn.fetch_all(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))
     }
 
     pub(crate) async fn fetch(
@@ -689,13 +1344,25 @@ impl<R: Record> QueryOf<R> {
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<R>, DbError> {
+        let rows = self.fetch_rows(conn, limit, offset).await?;
+        rows.iter().map(R::__decode).collect()
+    }
+
+    /// As linhas da consulta, sem decodificar.
+    async fn fetch_rows(
+        &self,
+        conn: Conn<'_>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Vec<crate::record::value::Row>, DbError> {
+        if self.lock.is_some() && conn.is_pool() {
+            return Err(DbError::LockOutsideTransaction { table: R::TABLE });
+        }
         let query = self.select_sql(conn.dialect(), limit, offset);
         query.check::<R>()?;
-        let rows = conn
-            .fetch_all(query.text, query.params)
+        conn.fetch_all(query.text, query.params)
             .await
-            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
-        rows.iter().map(R::__decode).collect()
+            .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))
     }
 
     pub(crate) async fn count_rows(&self, conn: Conn<'_>) -> Result<i64, DbError> {
@@ -746,7 +1413,8 @@ impl<R: Record> QueryOf<R> {
         let conn = exec.conn();
         let mut query = SqlBuf::new(conn.dialect());
         query.push(&format!("SELECT 1 AS \"found\" FROM {}", sql::quote(R::TABLE)));
-        query.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
         query.push(" LIMIT 1");
         query.check::<R>()?;
         let row = conn
@@ -754,6 +1422,83 @@ impl<R: Record> QueryOf<R> {
             .await
             .map_err(|e| DbError::driver(format!("consulta em `{}`", R::TABLE), e))?;
         Ok(row.is_some())
+    }
+
+    /// O plano que o banco escolheria para [`QueryOf::all`], um passo por linha (ADR 0096).
+    ///
+    /// Não executa a consulta: é `EXPLAIN QUERY PLAN` no SQLite e `EXPLAIN` no PostgreSQL, com os
+    /// mesmos filtros, ordem e limites. O texto é do banco e muda entre versões: serve para ler
+    /// em desenvolvimento (um índice faltando aparece como varredura da tabela), não para
+    /// comparar em teste.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn explain<'e>(self, exec: impl Executor<'e>) -> Result<String, DbError> {
+        let conn = exec.conn();
+        let dialect = conn.dialect();
+        let mut query = self.select_sql(dialect, self.limit, self.offset);
+        let (prefix, column) = match dialect {
+            Dialect::Sqlite => ("EXPLAIN QUERY PLAN ", "detail"),
+            Dialect::Postgres => ("EXPLAIN ", "QUERY PLAN"),
+        };
+        query.text.insert_str(0, prefix);
+        query.check::<R>()?;
+        let rows = conn
+            .fetch_all(query.text, query.params)
+            .await
+            .map_err(|e| DbError::driver(format!("plano da consulta em `{}`", R::TABLE), e))?;
+        let steps = rows.iter().map(|row| row.get::<String>(R::TABLE, column)).collect::<Result<Vec<_>, _>>()?;
+        Ok(steps.join("\n"))
+    }
+
+    /// O plano com o que de fato aconteceu: **executa a consulta** de [`QueryOf::all`] (ADR 0161).
+    ///
+    /// No PostgreSQL é `EXPLAIN ANALYZE`, com o tempo e as linhas reais de cada passo e o
+    /// `Execution Time`. O SQLite não tem `ANALYZE` no `EXPLAIN`: o texto é o do
+    /// [`QueryOf::explain`] seguido de uma linha `execução: <n> linha(s) em <t> ms`, medida
+    /// rodando a consulta. As linhas lidas são descartadas, mas o tempo é o da consulta inteira:
+    /// numa consulta lenta, chamar isto é tão lento quanto ela. Use em desenvolvimento.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`].
+    pub async fn explain_analyze<'e>(self, exec: impl Executor<'e>) -> Result<String, DbError> {
+        let mut conn = exec.conn();
+        let dialect = conn.dialect();
+        let mut query = self.select_sql(dialect, self.limit, self.offset);
+        query.check::<R>()?;
+        let context = || format!("plano da consulta em `{}`", R::TABLE);
+        match dialect {
+            Dialect::Postgres => {
+                query.text.insert_str(0, "EXPLAIN ANALYZE ");
+                let rows = conn.fetch_all(query.text, query.params).await.map_err(|e| DbError::driver(context(), e))?;
+                let steps =
+                    rows.iter().map(|row| row.get::<String>(R::TABLE, "QUERY PLAN")).collect::<Result<Vec<_>, _>>()?;
+                Ok(steps.join("\n"))
+            }
+            Dialect::Sqlite => {
+                let plan_sql = format!("EXPLAIN QUERY PLAN {}", query.text);
+                let plan = conn
+                    .reborrow()
+                    .fetch_all(plan_sql, query.params.clone())
+                    .await
+                    .map_err(|e| DbError::driver(context(), e))?;
+                let mut steps =
+                    plan.iter().map(|row| row.get::<String>(R::TABLE, "detail")).collect::<Result<Vec<_>, _>>()?;
+                let started = std::time::Instant::now();
+                let rows = conn.fetch_all(query.text, query.params).await.map_err(|e| DbError::driver(context(), e))?;
+                let millis = started.elapsed().as_secs_f64() * 1000.0;
+                let noun = if rows.len() == 1 { "linha" } else { "linhas" };
+                steps.push(format!("execução: {} {noun} em {millis:.3} ms", rows.len()));
+                Ok(steps.join("\n"))
+            }
+        }
+    }
+
+    /// As colunas da ordem pedida.
+    pub(crate) fn order_columns(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.order.iter().map(|(c, _)| *c)
     }
 
     pub(crate) fn limits(&self) -> (Option<u32>, Option<u64>) {
@@ -782,6 +1527,143 @@ impl<R: Record> QueryOf<R> {
         let offset = u64::from(page - 1) * u64::from(per_page);
         let items = self.fetch(conn, Some(per_page), Some(offset)).await?;
         Ok(Paginated::new(items, page, per_page, total))
+    }
+
+    /// Uma página por cursor (ADR 0072): até `limit` linhas (entre 1 e [`MAX_PAGE_SIZE`]) depois
+    /// do cursor `after`, na ordem do `id`, e o `next_cursor` da página seguinte (`None` na
+    /// última). Sem `after`, começa do início. Ao contrário do [`QueryOf::paginate`], não conta
+    /// o total nem pula linhas: o custo não cresce com a página, e uma linha incluída ou apagada
+    /// entre duas páginas não faz outra se repetir nem sumir.
+    ///
+    /// O cursor é opaco para o cliente: repasse o `next_cursor` recebido. `limit` e `offset`
+    /// da consulta são ignorados.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-026` (`422` no campo `cursor`) se `after` não for um cursor válido;
+    /// `RORS-DB-027` se a consulta tiver `order` (a ordem do cursor é a do `id`); os mesmos de
+    /// [`QueryOf::all`].
+    pub async fn cursor_page<'e>(
+        self,
+        after: Option<&str>,
+        limit: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<CursorPage<R>, DbError> {
+        if !self.order.is_empty() {
+            return Err(DbError::CursorWithOrder { table: R::TABLE });
+        }
+        let limit = limit.clamp(1, MAX_PAGE_SIZE);
+        let mut query = self;
+        if let Some(after) = after {
+            let id = parse_cursor(after).ok_or_else(|| invalid_cursor(R::TABLE))?;
+            query = query.filter(Expr::new(Node::Compare { column: "id", op: ">", value: Param::I64(id) }));
+        }
+        // Uma linha a mais diz se há página seguinte, sem contar o total.
+        let mut items = query.fetch(exec.conn(), Some(limit.saturating_add(1)), None).await?;
+        let more = items.len() > usize::try_from(limit).unwrap_or(usize::MAX);
+        if more {
+            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        let next_cursor = if more { items.last().map(|last| last.id().get().to_string()) } else { None };
+        Ok(CursorPage { items, limit, next_cursor })
+    }
+
+    /// Uma página por cursor na ordem de outra coluna (ADR 0105): como o
+    /// [`QueryOf::cursor_page`], mas ordenada por `column` na direção `sort` e, no empate, pelo
+    /// `id` na mesma direção. A coluna é de texto, inteiro, [`Timestamp`](crate::record::Timestamp),
+    /// [`Date`](crate::record::Date) ou [`Id`](crate::record::Id), sem `Option`.
+    ///
+    /// ```ignore
+    /// Product::query().cursor_page_by(products::created_at, Sort::Desc, params.cursor.as_deref(), 24, &db).await?
+    /// ```
+    ///
+    /// O `next_cursor` leva a coluna, a direção, o valor da coluna e o `id` da última linha
+    /// (`title.a.<valor>_<id>`), e só vale para a mesma coluna e direção: um cursor de outra
+    /// ordem é `RORS-DB-026`, em vez de páginas que pulam ou repetem linhas (ADR 0193). Uma linha alterada entre duas páginas pode mudar de posição na ordem,
+    /// como em qualquer paginação por uma coluna que muda; prefira colunas que não mudam.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-026` (`422` no campo `cursor`) se `after` não for um cursor desta paginação;
+    /// `RORS-DB-036` se a consulta tiver `order`; os mesmos de [`QueryOf::all`].
+    pub async fn cursor_page_by<'e, T: CursorKey>(
+        self,
+        column: TypedColumn<R, T>,
+        sort: Sort,
+        after: Option<&str>,
+        limit: u32,
+        exec: impl Executor<'e>,
+    ) -> Result<CursorPage<R>, DbError> {
+        if !self.order.is_empty() {
+            return Err(DbError::CursorByWithOrder { table: R::TABLE });
+        }
+        let limit = limit.clamp(1, MAX_PAGE_SIZE);
+        let direction = match sort {
+            Sort::Asc => Direction::Asc,
+            Sort::Desc => Direction::Desc,
+        };
+        let mut query = self;
+        if let Some(after) = after {
+            let (value, id) =
+                parse_keyed_cursor::<T>(after, column.name, sort).ok_or_else(|| invalid_cursor(R::TABLE))?;
+            let past = match sort {
+                Sort::Asc => ">",
+                Sort::Desc => "<",
+            };
+            let compare = |column, op, value| Expr::new(Node::Compare { column, op, value });
+            let value = FieldType::into_param(value);
+            let ahead = compare(column.name, past, value.clone()).or(compare(column.name, "=", value).and(compare(
+                "id",
+                past,
+                Param::I64(id),
+            )));
+            query = query.filter(ahead);
+        }
+        query.order = vec![(column.name, direction), ("id", direction)];
+        // Uma linha a mais diz se há página seguinte, sem contar o total.
+        let rows = query.fetch_rows(exec.conn(), Some(limit.saturating_add(1)), None).await?;
+        let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = rows.len() > keep;
+        let rows = rows.get(..keep.min(rows.len())).unwrap_or_default();
+        let items = rows.iter().map(R::__decode).collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = match (more, rows.last(), items.last()) {
+            (true, Some(row), Some(last)) => {
+                let value: T = row.get(R::TABLE, column.name)?;
+                Some(format!("{}.{}.{}_{}", column.name, sort_tag(sort), value.to_cursor(), last.id().get()))
+            }
+            _ => None,
+        };
+        Ok(CursorPage { items, limit, next_cursor })
+    }
+
+    /// Só as colunas pedidas, no tipo delas: uma coluna (`products::name` → `String`) ou uma
+    /// tupla de até 4 (`(products::id, products::name)` → `(ProductId, String)`), com os
+    /// filtros, a ordem e os limites da consulta (ADR 0090).
+    pub fn select<P: crate::record::select::Projection<R>>(
+        self,
+        projection: P,
+    ) -> crate::record::select::Selected<R, P> {
+        crate::record::select::Selected::new(self, projection)
+    }
+
+    /// Percorre as linhas que passam nos filtros em lotes de até `size` (entre 1 e
+    /// [`MAX_PAGE_SIZE`]), na ordem do `id`, sem `OFFSET` (ADR 0087). Ordem, limite e
+    /// deslocamento da consulta não contam.
+    ///
+    /// ```ignore
+    /// let mut batches = Author::query().filter(authors::active.eq(true)).batches(500);
+    /// while let Some(batch) = batches.next(&db).await? {
+    ///     for author in batch { /* … */ }
+    /// }
+    /// ```
+    ///
+    /// Cada lote é uma consulta: a memória fica limitada a um lote, e uma linha incluída ou
+    /// apagada no meio do caminho não faz outra se repetir nem sumir.
+    pub fn batches(mut self, size: u32) -> Batches<R> {
+        self.order.clear();
+        self.limit = None;
+        self.offset = None;
+        Batches { query: self, size: size.clamp(1, MAX_PAGE_SIZE), after: None, done: false }
     }
 
     /// Apaga as linhas que passam nos filtros (ordem, limite e deslocamento não contam) e
@@ -813,13 +1695,376 @@ impl<R: Record> QueryOf<R> {
         self.delete(exec).await
     }
 
+    /// Altera, num só `UPDATE`, as linhas que passam nos filtros (ordem, limite e deslocamento
+    /// não contam) e devolve quantas foram alteradas.
+    ///
+    /// ```ignore
+    /// Post::query()
+    ///     .filter(posts::author_id.eq(ana.id))
+    ///     .update_all([posts::title.set("Revisado"), posts::views.increment(1)], &db)
+    ///     .await?;
+    /// ```
+    ///
+    /// Não passa pelo changeset: sem validações, sem `prepare` e sem tocar `updated_at` (para
+    /// isso, inclua `posts::updated_at.set(Timestamp::now())`).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-028` sem filtro (use [`QueryOf::update_all_rows`]); `RORS-DB-029` sem
+    /// atribuições, com coluna repetida ou com o `id`; `RORS-DB-013` ou `RORS-DB-014` (`409`) se
+    /// o novo valor violar uma restrição (nada é alterado); `RORS-DB-015`, `RORS-DB-017` ou
+    /// `RORS-DB-003` como em [`QueryOf::all`].
+    pub async fn update_all<'e>(
+        self,
+        assignments: impl IntoIterator<Item = Assign<R>>,
+        exec: impl Executor<'e>,
+    ) -> Result<u64, DbError> {
+        if self.filter.is_none() {
+            return Err(DbError::UnfilteredUpdate { table: R::TABLE });
+        }
+        self.update(assignments.into_iter().collect(), exec).await
+    }
+
+    /// Altera todas as linhas da tabela (os filtros são ignorados), como
+    /// [`QueryOf::update_all`]. O nome é explícito de propósito.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::update_all`], menos o `RORS-DB-028`.
+    pub async fn update_all_rows<'e>(
+        mut self,
+        assignments: impl IntoIterator<Item = Assign<R>>,
+        exec: impl Executor<'e>,
+    ) -> Result<u64, DbError> {
+        self.filter = None;
+        self.update(assignments.into_iter().collect(), exec).await
+    }
+
+    async fn update<'e>(self, assignments: Vec<Assign<R>>, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        let invalid = |problem: String| DbError::InvalidAssignments { table: R::TABLE, problem };
+        if assignments.is_empty() {
+            return Err(invalid("passe ao menos uma atribuição (`coluna.set(v)`, `coluna.increment(n)`)".to_owned()));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for a in &assignments {
+            if a.column == "id" {
+                return Err(invalid("o `id` não pode ser alterado".to_owned()));
+            }
+            if !seen.insert(a.column) {
+                return Err(invalid(format!("a coluna `{}` aparece mais de uma vez", a.column)));
+            }
+        }
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("UPDATE {} SET ", sql::quote(R::TABLE)));
+        for (i, a) in assignments.into_iter().enumerate() {
+            if i > 0 {
+                query.push(", ");
+            }
+            query.column(a.column);
+            query.push(" = ");
+            match a.op {
+                AssignOp::Set => {}
+                AssignOp::Add | AssignOp::Sub => {
+                    query.column(a.column);
+                    query.push(if a.op == AssignOp::Add { " + " } else { " - " });
+                }
+            }
+            query.param(a.value);
+        }
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
+        query.check::<R>()?;
+        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))
+    }
+
+    /// Apaga de vez as linhas que passam nos filtros, mesmo num Record com
+    /// `#[record(soft_delete)]` (ADR 0148), e devolve quantas foram apagadas. Combine com
+    /// `only_deleted()` para limpar as apagadas há muito tempo.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`QueryOf::delete_all`].
+    pub async fn hard_delete_all<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        if self.filter.is_none() {
+            return Err(DbError::UnfilteredDelete { table: R::TABLE });
+        }
+        self.remove(exec).await
+    }
+
+    /// Num Record com `#[record(soft_delete)]`, marca as linhas em `deleted_at` (só as que ainda
+    /// não estavam apagadas); nos demais, apaga.
     async fn delete<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        if !R::SOFT_DELETE {
+            return self.remove(exec).await;
+        }
+        let now = Param::Timestamp(crate::record::Timestamp::now());
+        let conn = exec.conn();
+        let mut query = SqlBuf::new(conn.dialect());
+        query.push(&format!("UPDATE {} SET ", sql::quote(R::TABLE)));
+        query.column("deleted_at");
+        query.push(" = ");
+        query.param(now);
+        let alive = Expr::<R>::new(Node::Null { column: "deleted_at", negated: false });
+        let condition = match self.scoped() {
+            Some(scoped) => alive.and(scoped.into_owned()),
+            None => alive,
+        };
+        query.filter(Some(&condition.node));
+        query.check::<R>()?;
+        conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))
+    }
+
+    /// `DELETE` das linhas que passam nos filtros (com a condição de soft delete do modo).
+    async fn remove<'e>(self, exec: impl Executor<'e>) -> Result<u64, DbError> {
         let conn = exec.conn();
         let mut query = SqlBuf::new(conn.dialect());
         query.push(&format!("DELETE FROM {}", sql::quote(R::TABLE)));
-        query.filter(self.filter.as_ref().map(|e| &e.node));
+        let scoped = self.scoped();
+        query.filter(scoped.as_deref().map(|e| &e.node));
         query.check::<R>()?;
         conn.execute(query.text, query.params).await.map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))
+    }
+}
+
+/// Os pares `(chave, alvo)` da tabela de junção de um `many_to_many` (ADR 0150) com `fk`
+/// em `keys`, sem os de alvo nulo. `keys` já vem em blocos abaixo do limite de parâmetros.
+pub(crate) async fn fetch_links(
+    conn: Conn<'_>,
+    table: &'static str,
+    fk: &'static str,
+    target_fk: &'static str,
+    keys: &[i64],
+) -> Result<Vec<(i64, i64)>, DbError> {
+    let mut query = SqlBuf::new(conn.dialect());
+    query.push("SELECT ");
+    query.column(fk);
+    query.push(", ");
+    query.column(target_fk);
+    query.push(" FROM ");
+    query.column(table);
+    let values = keys.iter().map(|key| Param::I64(*key)).collect();
+    let condition = Expr::<()>::key_in(fk, values).and(Expr::new(Node::Null { column: target_fk, negated: true }));
+    query.filter(Some(&condition.node));
+    let rows = conn
+        .fetch_all(query.text, query.params)
+        .await
+        .map_err(|e| DbError::driver(format!("consulta em `{table}`"), e))?;
+    rows.iter().map(|row| Ok((row.get::<i64>(table, fk)?, row.get::<i64>(table, target_fk)?))).collect()
+}
+
+/// Liga ou desliga `from` e `to` na tabela de junção de um `many_to_many` (ADR 0150).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// `INSERT … ON CONFLICT DO NOTHING`.
+    Insert,
+    /// `DELETE … WHERE fk = from AND target_fk = to`.
+    Delete,
+}
+
+/// Executa o [`Link`]; devolve se alguma linha mudou.
+pub(crate) async fn write_link<'e>(
+    exec: impl Executor<'e>,
+    link: Link,
+    (table, fk, target_fk): (&'static str, &'static str, &'static str),
+    (from, to): (i64, i64),
+) -> Result<bool, DbError> {
+    let conn = exec.conn();
+    let mut query = SqlBuf::new(conn.dialect());
+    let write = match link {
+        Link::Insert => {
+            query.push("INSERT INTO ");
+            query.column(table);
+            query.push(" (");
+            query.column(fk);
+            query.push(", ");
+            query.column(target_fk);
+            query.push(") VALUES (");
+            query.param(Param::I64(from));
+            query.push(", ");
+            query.param(Param::I64(to));
+            // Com o índice único `(fk, target_fk)`, ligar de novo não é erro nem duplica.
+            query.push(") ON CONFLICT DO NOTHING");
+            Write::Insert
+        }
+        Link::Delete => {
+            query.push("DELETE FROM ");
+            query.column(table);
+            query.push(" WHERE ");
+            query.column(fk);
+            query.push(" = ");
+            query.param(Param::I64(from));
+            query.push(" AND ");
+            query.column(target_fk);
+            query.push(" = ");
+            query.param(Param::I64(to));
+            Write::Delete
+        }
+    };
+    conn.execute(query.text, query.params).await.map(|n| n > 0).map_err(|e| write_error(write, table, &[], &[], e))
+}
+
+/// Lotes de uma consulta, criados por [`QueryOf::batches`] (ADR 0087).
+pub struct Batches<R> {
+    query: QueryOf<R>,
+    size: u32,
+    /// O `id` da última linha devolvida.
+    after: Option<i64>,
+    done: bool,
+}
+
+impl<R: Record> fmt::Debug for Batches<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Batches")
+            .field("query", &self.query)
+            .field("size", &self.size)
+            .field("after", &self.after)
+            .finish()
+    }
+}
+
+impl<R: Record> Batches<R> {
+    /// O próximo lote, ou `None` quando acabaram as linhas.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`QueryOf::all`]. Depois de um erro, o mesmo lote pode ser pedido de novo.
+    pub async fn next<'e>(&mut self, exec: impl Executor<'e>) -> Result<Option<Vec<R>>, DbError> {
+        if self.done {
+            return Ok(None);
+        }
+        let mut query = self.query.clone();
+        if let Some(after) = self.after {
+            query = query.filter(Expr::new(Node::Compare { column: "id", op: ">", value: Param::I64(after) }));
+        }
+        let items = query.fetch(exec.conn(), Some(self.size), None).await?;
+        if items.len() < usize::try_from(self.size).unwrap_or(usize::MAX) {
+            self.done = true;
+        }
+        match items.last() {
+            Some(last) => {
+                self.after = Some(last.id().get());
+                Ok(Some(items))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+/// ` ORDER BY …`, com o `NULL` na mesma posição nos dois dialetos (o padrão do PostgreSQL).
+/// O `id` nunca é `NULL`, e o desempate fica só `ASC`. Vazio sem colunas.
+fn order_sql(order: &[(&str, Direction)]) -> String {
+    order_sql_in(None, order)
+}
+
+/// O `ORDER BY` de uma janela (ADR 0108), com o `id` no fim quando `tie_break`.
+pub(crate) fn window_order_sql<R>(orders: &[Order<R>], tie_break: bool) -> String {
+    let mut order: Vec<(&str, Direction)> = orders.iter().map(|o| (o.column, o.direction)).collect();
+    if tie_break && !order.iter().any(|(c, _)| *c == "id") {
+        order.push(("id", Direction::Asc));
+    }
+    order_sql(&order)
+}
+
+/// `ORDER BY`, com as colunas qualificadas por `table` quando há um.
+fn order_sql_in(table: Option<&str>, order: &[(&str, Direction)]) -> String {
+    let mut out = String::new();
+    for (i, (column, direction)) in order.iter().enumerate() {
+        out.push_str(if i == 0 { " ORDER BY " } else { ", " });
+        out.push_str(&order_term(table, column, *direction));
+    }
+    out
+}
+
+/// As linhas de uma tabela de junção que ligam o Record `"p"` aos alvos, para o join por
+/// `many_to_many` (ADR 0288) e por `has_many(.., through = ..)` (ADR 0289).
+#[derive(Clone)]
+pub(crate) struct Links {
+    table: &'static str,
+    /// Coluna que aponta para o Record da consulta.
+    fk: &'static str,
+    /// Coluna que aponta para o alvo.
+    target_fk: &'static str,
+    /// A condição da junção (o soft delete do Record de junção); nenhuma na tabela sem Record.
+    filter: Option<Node>,
+}
+
+impl Links {
+    /// Uma tabela de junção sem Record, só com as duas chaves (`many_to_many`).
+    pub(crate) fn table(table: &'static str, fk: &'static str, target_fk: &'static str) -> Self {
+        Self { table, fk, target_fk, filter: None }
+    }
+
+    /// `"<alias>"."id" IN (SELECT <alvo> FROM <junção> WHERE <fk> = "p"."id" AND (<condição>))`.
+    pub(crate) fn write(&self, out: &mut SqlBuf, alias: &str) {
+        // Nomes de colunas e tabelas dos Records e das associações (do derive), não texto externo.
+        out.push(&format!(
+            "\"{alias}\".\"id\" IN (SELECT {} FROM {} WHERE {} = \"p\".\"id\"",
+            sql::quote(self.target_fk),
+            sql::quote(self.table),
+            sql::quote(self.fk),
+        ));
+        if let Some(filter) = &self.filter {
+            out.push(" AND (");
+            out.node(filter);
+            out.push(")");
+        }
+        out.push(")");
+    }
+}
+
+/// O agrupamento, o `HAVING` e a ordem pedida de uma projeção (ADRs 0091, 0092 e 0278).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ProjectionShape<'a> {
+    /// As colunas do grupo, com agrupamento ou agregação; `None` sem eles.
+    pub(crate) grouped: Option<&'a [&'static str]>,
+    pub(crate) having: &'a [HavingCond],
+    /// A ordem pedida depois do `select`.
+    pub(crate) order: &'a [OrderTerm],
+}
+
+/// Um critério de ordem pedido na projeção (ADR 0278): uma coluna ou uma agregação.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OrderTerm {
+    Column(&'static str, Direction),
+    Aggregate(AggregateSql, Direction),
+}
+
+/// Um critério do `ORDER BY` sobre uma agregação (ADR 0278), com os nulos como nas colunas.
+pub(crate) fn aggregate_order_term(expression: &str, direction: Direction) -> String {
+    match direction {
+        Direction::Asc => format!("{expression} ASC NULLS LAST"),
+        Direction::Desc => format!("{expression} DESC NULLS FIRST"),
+    }
+}
+
+/// Um critério do `ORDER BY`: a coluna (qualificada por `table` quando há um) e a direção,
+/// com os nulos no fim na ordem crescente e no começo na decrescente, nos dois bancos.
+pub(crate) fn order_term(table: Option<&str>, column: &str, direction: Direction) -> String {
+    let mut out = String::new();
+    if let Some(table) = table {
+        out.push_str(&sql::quote(table));
+        out.push('.');
+    }
+    out.push_str(&sql::quote(column));
+    out.push_str(match direction {
+        Direction::Asc if column == "id" => " ASC",
+        Direction::Asc => " ASC NULLS LAST",
+        Direction::Desc => " DESC NULLS FIRST",
+    });
+    out
+}
+
+/// `LIMIT`/`OFFSET`. São números do próprio framework (`u32`/`u64`), não texto externo:
+/// seguros no SQL.
+pub(crate) fn limit_sql(dialect: Dialect, limit: Option<u32>, offset: Option<u64>) -> String {
+    match (limit, offset) {
+        (Some(limit), Some(offset)) => format!(" LIMIT {limit} OFFSET {offset}"),
+        (Some(limit), None) => format!(" LIMIT {limit}"),
+        // O SQLite só aceita OFFSET depois de LIMIT; -1 é "sem limite".
+        (None, Some(offset)) if dialect == Dialect::Sqlite => format!(" LIMIT -1 OFFSET {offset}"),
+        (None, Some(offset)) => format!(" OFFSET {offset}"),
+        (None, None) => String::new(),
     }
 }
 
@@ -888,6 +2133,174 @@ impl<T> Paginated<T> {
             total: self.total,
             total_pages: self.total_pages,
         }
+    }
+}
+
+/// O id de um cursor: o texto de um `next_cursor`, um inteiro positivo em decimal, sem sinal
+/// nem zero à esquerda e com no máximo 19 dígitos.
+fn parse_cursor(cursor: &str) -> Option<i64> {
+    let valid = !cursor.is_empty()
+        && cursor.len() <= 19
+        && !cursor.starts_with('0')
+        && cursor.bytes().all(|b| b.is_ascii_digit());
+    if valid { cursor.parse().ok() } else { None }
+}
+
+/// Maior cursor aceito pelo [`QueryOf::cursor_page_by`]: lê-lo custa pouco, e um texto
+/// longo vindo do cliente é recusado antes de qualquer decodificação.
+const MAX_CURSOR_LEN: usize = 4096;
+
+/// A direção no cursor do `cursor_page_by`: `a` crescente, `d` decrescente.
+fn sort_tag(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Asc => "a",
+        Sort::Desc => "d",
+    }
+}
+
+/// O valor e o id de um cursor do `cursor_page_by`: `<coluna>.<a|d>.<valor>_<id>` (ADR 0193).
+/// Um cursor de outra coluna ou direção é recusado: aplicado a outra ordem, ele pularia ou
+/// repetiria linhas sem erro.
+fn parse_keyed_cursor<T: CursorKey>(cursor: &str, column: &str, sort: Sort) -> Option<(T, i64)> {
+    if cursor.len() > MAX_CURSOR_LEN {
+        return None;
+    }
+    let (name, rest) = cursor.split_once('.')?;
+    let (tag, rest) = rest.split_once('.')?;
+    if name != column || tag != sort_tag(sort) {
+        return None;
+    }
+    let (value, id) = rest.rsplit_once('_')?;
+    Some((T::from_cursor(value)?, parse_cursor(id)?))
+}
+
+/// Direção do [`QueryOf::cursor_page_by`] e de [`TypedColumn::by`]; mora no `rors-core` para
+/// que o extrator `Sorting` do `rors-web` a entregue (ADR 0179).
+pub use rors_core::Sort;
+
+/// Tipo de coluna que pode ordenar um [`QueryOf::cursor_page_by`]: `String`, `i16`, `i32`,
+/// `i64`, [`Timestamp`](crate::record::Timestamp), [`Date`](crate::record::Date) e
+/// [`Id`](crate::record::Id). Colunas `Option` ficam de fora, porque `NULL` não entra numa
+/// comparação; `f32` e `f64`, porque o valor no cursor precisaria ser exato.
+#[diagnostic::on_unimplemented(
+    message = "uma coluna `{Self}` não pode ordenar o `cursor_page_by`",
+    note = "use uma coluna de texto, inteiro, `Timestamp`, `Date` ou `Id`, sem `Option`"
+)]
+pub trait CursorKey: FieldType + sealed::Sealed {
+    #[doc(hidden)]
+    fn to_cursor(&self) -> String;
+
+    #[doc(hidden)]
+    fn from_cursor(text: &str) -> Option<Self>;
+}
+
+macro_rules! integer_cursor_key {
+    ($($ty:ty),*) => {$(
+        impl CursorKey for $ty {
+            fn to_cursor(&self) -> String {
+                self.to_string()
+            }
+
+            fn from_cursor(text: &str) -> Option<Self> {
+                let value: Self = text.parse().ok()?;
+                (value.to_string() == text).then_some(value)
+            }
+        }
+    )*};
+}
+
+integer_cursor_key!(i16, i32, i64);
+
+impl<T: 'static> CursorKey for crate::record::Id<T> {
+    fn to_cursor(&self) -> String {
+        self.get().to_string()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        i64::from_cursor(text).map(crate::record::Id::new)
+    }
+}
+
+impl CursorKey for crate::record::Timestamp {
+    fn to_cursor(&self) -> String {
+        self.unix_micros().to_string()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        i64::from_cursor(text).and_then(Self::from_unix_micros)
+    }
+}
+
+impl CursorKey for crate::record::Date {
+    fn to_cursor(&self) -> String {
+        self.to_string()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        let value: Self = text.parse().ok()?;
+        (value.to_string() == text).then_some(value)
+    }
+}
+
+/// Texto em hexadecimal minúsculo: o valor no cursor fica só com `[0-9a-f]`, sem escape na URL.
+impl CursorKey for String {
+    fn to_cursor(&self) -> String {
+        use std::fmt::Write as _;
+        self.bytes().fold(String::with_capacity(self.len() * 2), |mut out, b| {
+            // escrever numa `String` não falha
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        };
+        let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let bytes =
+            pairs.iter().map(|[high, low]| Some(digit(*high)? << 4 | digit(*low)?)).collect::<Option<Vec<u8>>>()?;
+        String::from_utf8(bytes).ok()
+    }
+}
+
+fn invalid_cursor(table: &'static str) -> DbError {
+    let mut fields = rors_core::FieldErrors::new();
+    crate::record::validate::push(&mut fields, "cursor", "use o `next_cursor` da página anterior");
+    DbError::InvalidCursor {
+        table,
+        class: rors_core::ErrorClass::validation("RORS-DB-026", "O cursor de paginação é inválido.", fields),
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// CursorPage
+// -------------------------------------------------------------------------------------------
+
+/// Uma página por cursor, devolvida por [`QueryOf::cursor_page`] (ADR 0072).
+///
+/// Em JSON: `{"items": [...], "limit": 20, "next_cursor": "42"}`, com `next_cursor` `null` na
+/// última página.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CursorPage<T> {
+    /// As linhas desta página.
+    pub items: Vec<T>,
+    /// Tamanho de página usado (entre 1 e [`MAX_PAGE_SIZE`]).
+    pub limit: u32,
+    /// O cursor da página seguinte, opaco; `None` na última.
+    pub next_cursor: Option<String>,
+}
+
+impl<T> CursorPage<T> {
+    /// Converte cada item (ex.: para o DTO da resposta), mantendo o cursor.
+    pub fn map<U>(self, f: impl FnMut(T) -> U) -> CursorPage<U> {
+        CursorPage { items: self.items.into_iter().map(f).collect(), limit: self.limit, next_cursor: self.next_cursor }
     }
 }
 

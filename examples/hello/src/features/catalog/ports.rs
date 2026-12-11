@@ -8,4 +8,5 @@ pub trait ProductRepo: Send + Sync {
     fn slug_taken(&self, slug: &str) -> bool;
     fn insert(&self, product: NewProduct, slug: String) -> Product;
     fn delete(&self, id: ProductId) -> bool;
+    fn set_stock(&self, id: ProductId, stock: i32) -> Option<Product>;
 }

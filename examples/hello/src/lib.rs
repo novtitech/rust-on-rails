@@ -7,6 +7,14 @@
 #[path = "../db/migrations/mod.rs"]
 mod migrations;
 
+/// Schema do banco (`SCHEMA`), regenerado por `hello db migrate`; lido também por `sql!`.
+#[path = "../db/schema.rs"]
+pub mod schema;
+
+/// Dados iniciais (`hello db seed`, `db setup`, `db reset`).
+#[path = "../db/seeds/mod.rs"]
+pub mod seeds;
+
 pub mod features;
 pub mod infra;
 pub mod shared;
@@ -14,6 +22,10 @@ pub mod shared;
 use std::sync::Arc;
 
 use features::catalog::ProductRepo;
+use rors::auth::PasswordsExt as _;
+use rors::i18n::I18nExt as _;
+use rors::jobs::JobsExt as _;
+use rors::mailer::MailerExt as _;
 use rors::record::DatabaseExt as _;
 use serde::Deserialize;
 
@@ -34,8 +46,14 @@ fn default_page_size() -> usize {
 pub fn app() -> rors::AppBuilder {
     rors::App::builder()
         .root(rors::project_root!())
+        .version(env!("CARGO_PKG_VERSION"))
         .settings::<Settings>()
         .database()
+        .seeds(seeds::run)
+        .passwords()
+        .jobs()
+        .mailer()
+        .i18n(rors::locales!())
         .provide::<dyn ProductRepo>(Arc::new(infra::InMemoryProducts::seeded()))
         .require::<dyn ProductRepo>()
 }

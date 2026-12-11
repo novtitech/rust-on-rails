@@ -1,0 +1,42 @@
+[package]
+name = "rors-proxy"
+description = "Proxy reverso do Rust on Rails com troca blue/green depois do /ready"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rors-proxy"
+path = "src/main.rs"
+
+[dependencies]
+bytes.workspace = true
+clap.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+instant-acme.workspace = true
+rors-core.workspace = true
+# HTTPS no proxy (ADR 0041): aws-lc-rs tem o X25519MLKEM768.
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+tokio-rustls.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+# A autoridade falsa dos testes lê o CSR (`x509-parser`).
+rcgen = { workspace = true, features = ["x509-parser"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

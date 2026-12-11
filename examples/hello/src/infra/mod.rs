@@ -67,4 +67,11 @@ impl ProductRepo for InMemoryProducts {
         items.retain(|p| p.id != id);
         items.len() != before
     }
+
+    fn set_stock(&self, id: ProductId, stock: i32) -> Option<Product> {
+        let mut items = self.lock();
+        let product = items.iter_mut().find(|p| p.id == id)?;
+        product.stock = stock;
+        Some(product.clone())
+    }
 }

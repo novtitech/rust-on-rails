@@ -1,0 +1,43 @@
+# Valores comuns a todos os ambientes (sobrescrevem o rors.toml).
+
+# Gerado por `rors generate auth`: sessões no banco (tabela `rors_sessions`).
+[security.session]
+store = "database"
+
+# Gerado por `rors generate auth`. Definir regras substitui o padrão, por isso a `global`
+# (300/min por IP) é repetida; as outras limitam as tentativas de login e de cadastro por IP.
+[[security.rate_limit.rules]]
+name = "global"
+limit = "300/min"
+
+[[security.rate_limit.rules]]
+name = "sign_in"
+path = "/session"
+methods = ["POST"]
+limit = "10/min"
+
+[[security.rate_limit.rules]]
+name = "sign_up"
+path = "/registration"
+methods = ["POST"]
+limit = "10/min"
+
+# A troca de senha confere a senha atual: o mesmo limite contra adivinhação.
+[[security.rate_limit.rules]]
+name = "change_password"
+path = "/password"
+methods = ["PUT"]
+limit = "10/min"
+
+# Cada pedido de redefinição manda um e-mail: um limite menor contra abuso.
+[[security.rate_limit.rules]]
+name = "request_password_reset"
+path = "/password/reset"
+methods = ["POST"]
+limit = "5/min"
+
+[[security.rate_limit.rules]]
+name = "reset_password"
+path = "/password/reset"
+methods = ["PUT"]
+limit = "10/min"

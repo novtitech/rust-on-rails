@@ -91,7 +91,7 @@ A regra de ouro é **começar no nível 1 e subir só quando houver dor concreta
 |:-----:|------|--------------|----------------------|
 | **1** | **CRUD** | Ponto de partida | `Action → Record`. Sem abstrações. Equivalente ao Rails "clássico" |
 | **2** | **Domínio** | Regras de negócio com mais que validações | Extração para `domain.rs`: funções e structs **puras, sem I/O**, testáveis sem banco |
-| **3** | **Portas** | Integração externa (pagamento, ERP, storage) ou necessidade de fakes | `ports.rs` com `trait`, adaptador em `infra/`, fake gerado para testes |
+| **3** | **Portas** | Integração externa (pagamento, ERP, storage) ou necessidade de fakes | `ports.rs` com `trait`, adaptador em `infra/`, fake gerado para testes (`rors g port <fatia> <Nome>`, [ADR 0215](decisoes/0215-generate-port.md)) |
 | **4** | **Eventos** | Uma fatia precisa reagir a outra | Eventos de domínio publicados via outbox. As fatias deixam de se importar mutuamente |
 | **5** | **Distribuição** | Escala ou time independente | Outbox publicado em broker ([RabbitMQ, Kafka, NATS e outros](16-mensageria.md)), fatia extraída para serviço, read models dedicados (ClickHouse, Redis) e, quando o histórico é requisito, [event sourcing](15-nosql-e-event-store.md#157-event-store-e-event-sourcing-rors-es) |
 
@@ -118,7 +118,7 @@ A regra de ouro é **começar no nível 1 e subir só quando houver dor concreta
 
 ## 2.4 Regras de fronteira (verificadas por `rors check boundaries`)
 
-Inspiradas no Packwerk (Shopify), mas verificadas estaticamente:
+Inspiradas no Packwerk (Shopify), mas verificadas estaticamente. Disponível desde o M3.5 ([ADR 0055](decisoes/0055-check-boundaries.md)): as regras 1, 3 e 4 e os ciclos são conferidos por `rors check boundaries` (códigos `RORS-ARCH-001` a `RORS-ARCH-006`), e o `slice.toml` é opcional (o `rors generate slice` o cria, e `[architecture] enforce_boundaries` decide se a violação falha o `rors verify`, [ADR 0057](decisoes/0057-architecture-e-slice-toml-gerado.md)). A regra 2 é coberta na prática pela 1, porque um Record só chega a outra fatia se for reexportado. O erro de build da regra 5 vem quando a fatia vira crate (planejado):
 
 1. Uma fatia **só importa a API pública** de outra fatia (`pub use` em `mod.rs`, declarado em `slice.toml`).
 2. Uma fatia **não acessa Records de outra fatia** para escrita. Para reagir, ela **assina eventos**.
