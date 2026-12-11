@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `#[action(.., sensitive)]`: cada `authorize!(..)?;` da action registra também a decisão que permite (alvo `rors.policy`, "acesso permitido a uma ação sensível", com `policy`, `action`, `decision` e `reason`), e a negação ganha o campo `action`. A action sensível sem `authorize!` ou com `skip_authz` é erro de compilação (ADR 0383).
 - `set_role_permissions(papel, &[Perm], &mut tx)` no `accounts/rbac.rs` gerado pelo `rors g rbac`: troca as permissões de um papel sem recriá-lo, valendo na próxima requisição para todas as contas com o papel (ADR 0382). A reexportação da fatia sai no formato do rustfmt.
 - `revoke_role(conta, papel, exec)` no `accounts/rbac.rs` gerado pelo `rors g rbac`: tira o papel da conta e devolve `false` se ela não o tinha. As permissões continuam lidas sem cache, então a revogação vale na próxima requisição (ADR 0381); projetos que já rodaram o gerador podem copiar a função de um projeto novo.
 - `rors generate rbac` (e `kind: "rbac"` no MCP), depois do `auth`: o enum `Perm`, as tabelas `roles`, `role_permissions` e `user_roles`, `create_role`, `assign_role`, `permissions_of(conta, &db)` (numa consulta só) e `GET /permissions` com as chaves da conta logada, mais o teste (ADR 0380).
