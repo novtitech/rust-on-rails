@@ -359,6 +359,8 @@ catalog! {
         "Quem envia assina `<t>.<corpo>` com HMAC-SHA256 e o segredo combinado, e manda `t=<segundos unix>,v1=<hex>` no cabeçalho de `webhooks.<nome>.header`. Confira o segredo dos dois lados e o relógio de quem envia; não reenvie uma entrega antiga.";
     "RORS-WEB-011", "docs/08-sistema-web.md", "Uma action recebe `Webhook<S>` de uma fonte sem `[webhooks.<nome>]` na configuração; o boot recusa (fora de uma action, a requisição é `500`).",
         "Declare a fonte com `[webhooks.<nome>]` no `rors.toml` e o segredo em `RORS__WEBHOOKS__<NOME>__SECRET`, com o mesmo `<nome>` do `WebhookSource::NAME`.";
+    "RORS-WEB-012", "docs/08-sistema-web.md", "O registro das entregas de webhook já recebidas (`web.webhook_deliveries`) não respondeu em `Webhook::first_delivery` (`503`).",
+        "Quem envia tenta de novo. No servidor, confira o log (`rors.webhook`), a conexão com o banco e se a migration com `rors::webhook::create_webhook_deliveries_table` foi aplicada.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",

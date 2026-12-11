@@ -27,7 +27,7 @@ pub use rors_web::{
     IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
     MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query,
     RequestId, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, SseEvent,
-    TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing, webhook,
+    TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing,
 };
 
 /// Server-Sent Events (ADRs 0293 e 0360): os limites e a trait [`Stream`](sse::Stream) aceita
@@ -49,6 +49,19 @@ pub mod idempotency {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_auth::{DbIdempotencyStore, IDEMPOTENCY_TABLE, create_idempotency_table};
     pub use rors_web::{Claim, IdempotencyFuture, IdempotencyStore, IdempotencyStoreError, StoredResponse};
+}
+
+/// Webhooks recebidos (ADRs 0361 e 0362): [`sign`](webhook::sign) monta o cabeçalho de
+/// assinatura, e os ids das entregas ficam num [`WebhookDeliveries`](webhook::WebhookDeliveries):
+/// em memória por padrão, ou na tabela `rors_webhook_deliveries` com `.database()` e
+/// `web.webhook_deliveries = "database"`.
+pub mod webhook {
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_auth::{DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, create_webhook_deliveries_table};
+    pub use rors_web::webhook::{
+        DeliveriesFuture, MAX_EVENT_ID_BYTES, MAX_REMEMBERED_DELIVERIES, MAX_SIGNATURE_HEADER_BYTES, MAX_SIGNATURES,
+        MemoryDeliveries, WebhookDeliveries, WebhookDeliveriesError, sign,
+    };
 }
 
 pub use axum;
@@ -228,7 +241,10 @@ pub mod record {
 
     impl DatabaseExt for crate::AppBuilder {
         fn database(self) -> Self {
-            self.on_boot(rors_record::install).on_boot(install_session_store).on_boot(install_idempotency_store)
+            self.on_boot(rors_record::install)
+                .on_boot(install_session_store)
+                .on_boot(install_idempotency_store)
+                .on_boot(install_webhook_deliveries)
         }
     }
 
@@ -258,6 +274,24 @@ pub mod record {
 
     /// Com `web.idempotency.store = "database"`, registra as chaves na tabela
     /// `rors_idempotency` (sem trocar um `dyn IdempotencyStore` que a aplicação já registrou).
+    /// `web.webhook_deliveries = "database"` (ADR 0362): os ids na tabela
+    /// `rors_webhook_deliveries`, se outro armazenamento não foi registrado.
+    fn install_webhook_deliveries(
+        config: &rors_core::Config,
+        services: &mut rors_core::Services,
+    ) -> Result<(), DbError> {
+        if config.framework().web.webhook_deliveries != "database"
+            || services.contains::<dyn rors_web::WebhookDeliveries>()
+        {
+            return Ok(());
+        }
+        if let Some(db) = services.get::<Db>() {
+            let store = rors_auth::DbWebhookDeliveries::new((*db).clone());
+            services.insert::<dyn rors_web::WebhookDeliveries>(std::sync::Arc::new(store));
+        }
+        Ok(())
+    }
+
     fn install_idempotency_store(
         config: &rors_core::Config,
         services: &mut rors_core::Services,

@@ -4835,3 +4835,44 @@ async fn the_idempotency_store_claims_once_and_replays_in_both_dialects() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Ids das entregas de webhook no banco (ADR 0362): o mesmo SQL nos dois dialetos
+// ---------------------------------------------------------------------------------------------
+
+fn webhook_deliveries_schema(m: &mut Migration) {
+    rors::webhook::create_webhook_deliveries_table(m);
+}
+
+#[tokio::test]
+async fn webhook_deliveries_are_first_once_per_source_until_they_expire_in_both_dialects() {
+    use rors::webhook::{DbWebhookDeliveries, WebhookDeliveries};
+    both("webhook_deliveries", |db| async move {
+        let def = MigrationDef {
+            version: 20261211150000,
+            name: "webhook_deliveries",
+            file: file!(),
+            define: webhook_deliveries_schema,
+        };
+        Migrator::with_migrations(db.clone(), [SCHEMA, def]).unwrap().migrate().await.unwrap();
+        let store = DbWebhookDeliveries::new(db.clone());
+        let keep = Duration::from_secs(60);
+        assert!(store.first("payments", "evt_1", keep).await.unwrap(), "primeira entrega");
+        assert!(!store.first("payments", "evt_1", keep).await.unwrap(), "nova tentativa");
+        assert!(store.first("payments", "evt_2", keep).await.unwrap(), "outro evento");
+        assert!(store.first("shipping", "evt_1", keep).await.unwrap(), "o mesmo id em outra fonte");
+
+        // Um id vencido volta a ser novo, e o prazo novo vale.
+        assert!(store.first("payments", "evt_old", Duration::ZERO).await.unwrap());
+        assert!(store.first("payments", "evt_old", keep).await.unwrap(), "vencido");
+        assert!(!store.first("payments", "evt_old", keep).await.unwrap());
+
+        // Entre duas chamadas simultâneas com o mesmo id, só uma é a primeira.
+        let (a, b) = tokio::join!(store.first("payments", "evt_race", keep), store.first("payments", "evt_race", keep));
+        assert!(a.unwrap() ^ b.unwrap(), "exatamente uma é a primeira");
+
+        assert!(store.first("payments", "evt_gone", Duration::ZERO).await.unwrap());
+        assert_eq!(store.purge_expired().await.unwrap(), 1, "só o vencido sai");
+    })
+    .await;
+}

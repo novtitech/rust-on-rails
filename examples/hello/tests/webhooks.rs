@@ -1,5 +1,6 @@
 //! Webhooks recebidos (ADR 0361): `Webhook<S>` confere a assinatura HMAC-SHA256 e o horário
 //! antes da action, e o boot recusa a action de uma fonte sem `[webhooks.<nome>]`.
+//! `first_delivery` separa a primeira entrega de um evento das novas tentativas (ADR 0362).
 
 #![expect(clippy::expect_used, reason = "auxiliares de teste: falhar cedo é a asserção")]
 
@@ -25,10 +26,14 @@ pub struct PaymentEvent {
     pub amount: i64,
 }
 
-/// Responde com o evento lido, para o teste ver que a action recebeu o corpo assinado.
+/// Responde com o evento lido, para o teste ver que a action recebeu o corpo assinado, ou com
+/// `repetida` numa nova tentativa do mesmo evento.
 #[action(POST "/webhooks/payments", name = "test.payment_webhook", skip_authz = "assinado por HMAC")]
 pub async fn payment_webhook(hook: rors::Webhook<Payments>) -> Result<Json<String>> {
     let event: PaymentEvent = hook.json()?;
+    if !hook.first_delivery(&event.id).await? {
+        return Ok(Json("repetida".to_owned()));
+    }
     Ok(Json(format!("{}:{}", event.id, event.amount)))
 }
 
@@ -61,6 +66,52 @@ async fn a_delivery_signed_with_the_source_secret_reaches_the_action() {
     let other = r#"{"id":"evt_2"}"#;
     let res = deliver(&app, Some(rors::webhook::sign(SECRET.as_bytes(), now(), other.as_bytes())), other).await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.text());
+}
+
+#[tokio::test]
+async fn a_retried_delivery_of_the_same_event_is_told_apart_from_the_first() {
+    let first = app();
+    let body = r#"{"id":"evt_9","amount":100}"#;
+    let send = || deliver(&first, Some(rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes())), body);
+    assert_eq!(send().await.text(), r#""evt_9:100""#);
+    assert_eq!(send().await.text(), r#""repetida""#, "a nova tentativa não repete o efeito");
+
+    // Outro app (outro processo) não compartilha a memória: para várias instâncias, use
+    // `web.webhook_deliveries = "database"`.
+    let other = app();
+    let res = deliver(&other, Some(rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes())), body).await;
+    assert_eq!(res.text(), r#""evt_9:100""#);
+
+    // Um id inválido é `400`.
+    let bad = format!(r#"{{"id":"{}","amount":1}}"#, "x".repeat(rors::webhook::MAX_EVENT_ID_BYTES + 1));
+    let res = deliver(&first, Some(rors::webhook::sign(SECRET.as_bytes(), now(), bad.as_bytes())), &bad).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.text());
+}
+
+#[tokio::test]
+async fn database_deliveries_use_the_app_database_and_answer_503_when_it_fails() {
+    // O `hello` tem `.database()`, mas não a tabela `rors_webhook_deliveries`: o registro em
+    // banco é o usado, e a falha dele é `503`, para quem envia tentar de novo.
+    let app =
+        TestApp::new(hello::app().set("webhooks.payments.secret", SECRET).set("web.webhook_deliveries", "database"));
+    let body = r#"{"id":"evt_db","amount":1}"#;
+    let res = deliver(&app, Some(rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes())), body).await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE, "{}", res.text());
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-012"));
+    assert!(!res.text().contains("rors_webhook_deliveries"), "o detalhe do banco fica no log: {}", res.text());
+}
+
+#[tokio::test]
+async fn database_deliveries_without_a_database_stop_the_boot() {
+    let err = rors::App::builder()
+        .root(rors::project_root!())
+        .env("test")
+        .set("webhooks.payments.secret", SECRET)
+        .set("web.webhook_deliveries", "database")
+        .build()
+        .expect_err("sem `.database()`")
+        .to_string();
+    assert!(err.contains("web.webhook_deliveries") && err.contains("create_webhook_deliveries_table"), "{err}");
 }
 
 #[tokio::test]

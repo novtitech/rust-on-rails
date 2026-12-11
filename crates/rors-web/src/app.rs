@@ -392,6 +392,7 @@ impl AppBuilder {
         for hook in self.hooks.drain(..) {
             hook(&config, &mut services)?;
         }
+        install_webhook_deliveries(&config.framework().web.webhook_deliveries, &mut services)?;
         let missing: Vec<_> =
             self.required.iter().filter(|(_, check)| !check(&services)).map(|(name, _)| *name).collect();
         if !missing.is_empty() {
@@ -780,6 +781,22 @@ impl App {
         tracing::info!("servidor encerrado");
         Ok(())
     }
+}
+
+/// Os ids das entregas de webhook (ADR 0362): o `dyn WebhookDeliveries` registrado ou, com
+/// `web.webhook_deliveries = "memory"`, um em memória; `database` sem o registrado (sem
+/// `.database()`) impede o boot.
+fn install_webhook_deliveries(store: &str, services: &mut rors_core::Services) -> Result<(), BootError> {
+    if services.contains::<dyn crate::WebhookDeliveries>() {
+        return Ok(());
+    }
+    if store == "database" {
+        return Err(BootError::Config(ConfigError::Invalid(
+            "`web.webhook_deliveries = \"database\"` precisa do banco: chame `.database()` no `App::builder()` e crie a tabela com uma migration que use `rors::webhook::create_webhook_deliveries_table`".into(),
+        )));
+    }
+    services.insert::<dyn crate::WebhookDeliveries>(Arc::new(crate::webhook::MemoryDeliveries::new()));
+    Ok(())
 }
 
 /// O armazenamento compartilhado da `Idempotency-Key` (ADR 0202): o registrado como

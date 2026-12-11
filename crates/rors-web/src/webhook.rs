@@ -5,9 +5,17 @@
 //! `webhooks.<nome>.header`), com o HMAC-SHA256 do texto `<t>.<corpo>` e o segredo de
 //! `webhooks.<nome>.secret` como chave. Vários `v1=` são aceitos, para trocar o segredo sem
 //! perder entregas. [`sign`] monta o cabeçalho, para os testes da aplicação.
+//!
+//! [`Webhook::first_delivery`] diz se o id de um evento chega pela primeira vez (ADR 0362),
+//! com os ids guardados num [`WebhookDeliveries`]: em memória por padrão, ou no banco.
 
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
 use std::marker::PhantomData;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{FromRef, FromRequest, Request};
@@ -26,6 +34,80 @@ pub const MAX_SIGNATURE_HEADER_BYTES: usize = 1024;
 pub const MAX_SIGNATURES: usize = 8;
 /// Tamanho da saída do SHA-256, em bytes.
 const MAC_BYTES: usize = 32;
+/// Maior id de evento aceito por [`Webhook::first_delivery`], em bytes.
+pub const MAX_EVENT_ID_BYTES: usize = 255;
+/// Quantos ids o armazenamento em memória guarda; acima disso, sai o que vence primeiro.
+pub const MAX_REMEMBERED_DELIVERIES: usize = 100_000;
+
+/// O resultado de [`WebhookDeliveries::first`].
+pub type DeliveriesFuture<'a> = Pin<Box<dyn Future<Output = Result<bool, WebhookDeliveriesError>> + Send + 'a>>;
+
+/// Falha do armazenamento dos ids de entregas (o banco não respondeu, por exemplo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookDeliveriesError(String);
+
+impl WebhookDeliveriesError {
+    /// Um erro com a mensagem para o log do servidor (não vai para a resposta).
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl fmt::Display for WebhookDeliveriesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WebhookDeliveriesError {}
+
+/// Onde ficam os ids das entregas já recebidas (ADR 0362), registrado como
+/// `dyn WebhookDeliveries`. O padrão é [`MemoryDeliveries`]; com
+/// `web.webhook_deliveries = "database"`, o da tabela `rors_webhook_deliveries`.
+pub trait WebhookDeliveries: fmt::Debug + Send + Sync + 'static {
+    /// Guarda `event` de `source` por `remember` e diz se ele ainda não estava guardado, de
+    /// forma atômica: entre duas chamadas simultâneas com o mesmo id, só uma recebe `true`.
+    fn first<'a>(&'a self, source: &'a str, event: &'a str, remember: Duration) -> DeliveriesFuture<'a>;
+}
+
+/// Os ids em memória, por processo, até [`MAX_REMEMBERED_DELIVERIES`].
+#[derive(Debug, Default)]
+pub struct MemoryDeliveries {
+    seen: Mutex<HashMap<(String, String), Instant>>,
+}
+
+impl MemoryDeliveries {
+    /// Um armazenamento vazio.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn first_now(&self, source: &str, event: &str, remember: Duration, now: Instant) -> bool {
+        // Um pânico com o lock em mãos não deixa o mapa inconsistente: cada operação é completa.
+        let mut seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (source.to_owned(), event.to_owned());
+        if seen.get(&key).is_some_and(|&until| until > now) {
+            return false;
+        }
+        if seen.len() >= MAX_REMEMBERED_DELIVERIES {
+            seen.retain(|_, until| *until > now);
+        }
+        if seen.len() >= MAX_REMEMBERED_DELIVERIES
+            && let Some(oldest) = seen.iter().min_by_key(|(_, until)| **until).map(|(k, _)| k.clone())
+        {
+            seen.remove(&oldest);
+        }
+        seen.insert(key, now + remember);
+        true
+    }
+}
+
+impl WebhookDeliveries for MemoryDeliveries {
+    fn first<'a>(&'a self, source: &'a str, event: &'a str, remember: Duration) -> DeliveriesFuture<'a> {
+        let first = self.first_now(source, event, remember, Instant::now());
+        Box::pin(async move { Ok(first) })
+    }
+}
 
 /// Uma fonte de webhooks: o nome liga o tipo à seção `[webhooks.<nome>]` da configuração.
 ///
@@ -58,6 +140,8 @@ pub trait WebhookSource: Send + Sync + 'static {
 pub struct Webhook<S> {
     signed_at: i64,
     body: Bytes,
+    remember: Duration,
+    deliveries: Option<Arc<dyn WebhookDeliveries>>,
     _source: PhantomData<fn() -> S>,
 }
 
@@ -89,6 +173,47 @@ impl<S> Webhook<S> {
             let status = rejection.status();
             let code = if status.as_u16() == 422 { "RORS-WEB-422" } else { "RORS-WEB-400" };
             AppError::new(status, code, rejection.body_text())
+        })
+    }
+}
+
+impl<S: WebhookSource> Webhook<S> {
+    /// Se o evento `id` chega pela primeira vez desta fonte (ADR 0362): `false` numa nova
+    /// tentativa de quem envia, dentro de `webhooks.<nome>.remember`. Chame antes de mudar
+    /// estado e responda `2xx` sem repetir o efeito quando for `false`.
+    ///
+    /// ```ignore
+    /// let event: PaymentEvent = hook.json()?;
+    /// if !hook.first_delivery(&event.id).await? {
+    ///     return Ok(StatusCode::NO_CONTENT); // já processado
+    /// }
+    /// ```
+    ///
+    /// Guardar o id antes de processar faz uma entrega que falhou no meio não ser refeita
+    /// numa nova tentativa: quando o efeito precisa acontecer, enfileire um job na mesma
+    /// transação ou trate o erro antes de responder.
+    ///
+    /// # Errors
+    ///
+    /// `400` (`RORS-WEB-400`) para um id vazio, com mais de [`MAX_EVENT_ID_BYTES`] bytes ou
+    /// com caracteres de controle; `503` (`RORS-WEB-012`) se o armazenamento não responder.
+    pub async fn first_delivery(&self, id: &str) -> Result<bool, AppError> {
+        if id.is_empty() || id.len() > MAX_EVENT_ID_BYTES || id.chars().any(char::is_control) {
+            return Err(AppError::bad_request(format!(
+                "o id do evento precisa ter de 1 a {MAX_EVENT_ID_BYTES} bytes, sem caracteres de controle"
+            )));
+        }
+        let unavailable = || {
+            AppError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RORS-WEB-012",
+                "O registro de entregas de webhook não respondeu; tente de novo.",
+            )
+        };
+        let deliveries = self.deliveries.as_ref().ok_or_else(unavailable)?;
+        deliveries.first(S::NAME, id, self.remember).await.map_err(|e| {
+            tracing::error!(target: "rors.webhook", source = S::NAME, error = %e, "registro de entregas indisponível");
+            unavailable()
         })
     }
 }
@@ -125,7 +250,13 @@ where
         if !signature.matches(source.secret.as_bytes(), &body) {
             return Err(refused("a assinatura não confere com o segredo da fonte"));
         }
-        Ok(Self { signed_at: signature.timestamp, body, _source: PhantomData })
+        Ok(Self {
+            signed_at: signature.timestamp,
+            body,
+            remember: source.remember.as_duration(),
+            deliveries: ctx.services().get::<dyn WebhookDeliveries>(),
+            _source: PhantomData,
+        })
     }
 }
 
@@ -271,6 +402,32 @@ mod tests {
         // O hex em maiúsculas também vale, e esquemas desconhecidos são ignorados.
         let upper = format!("t=1700000000, v0=abc, v1={}", new.split_once("v1=").unwrap().1.to_ascii_uppercase());
         assert!(Signature::parse(Some(upper.as_bytes())).unwrap().matches(SECRET, b"x"));
+    }
+
+    #[test]
+    fn memory_deliveries_are_first_once_per_source_until_they_expire() {
+        let store = MemoryDeliveries::new();
+        let start = Instant::now();
+        let keep = Duration::from_secs(60);
+        assert!(store.first_now("payments", "evt_1", keep, start));
+        assert!(!store.first_now("payments", "evt_1", keep, start + Duration::from_secs(59)), "nova tentativa");
+        assert!(store.first_now("shipping", "evt_1", keep, start), "outra fonte");
+        assert!(store.first_now("payments", "evt_1", keep, start + keep), "vencido");
+    }
+
+    #[test]
+    fn memory_deliveries_stay_bounded_and_drop_what_expires_first() {
+        let store = MemoryDeliveries::new();
+        let start = Instant::now();
+        for i in 0..MAX_REMEMBERED_DELIVERIES {
+            let keep = Duration::from_secs(60 + u64::try_from(i).unwrap());
+            assert!(store.first_now("s", &i.to_string(), keep, start));
+        }
+        assert!(store.first_now("s", "novo", Duration::from_secs(3600), start));
+        let seen = store.seen.lock().unwrap();
+        assert_eq!(seen.len(), MAX_REMEMBERED_DELIVERIES, "o limite vale");
+        assert!(!seen.contains_key(&("s".to_owned(), "0".to_owned())), "sai o que vence primeiro");
+        assert!(seen.contains_key(&("s".to_owned(), "1".to_owned())));
     }
 
     #[test]

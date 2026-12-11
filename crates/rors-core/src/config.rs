@@ -80,11 +80,18 @@ pub struct WebhookSection {
     pub header: String,
     /// Diferença máxima entre o `t` assinado e o relógio do servidor (padrão `5m`).
     pub tolerance: HumanDuration,
+    /// Por quanto tempo o id de uma entrega é lembrado por `first_delivery` (padrão `72h`).
+    pub remember: HumanDuration,
 }
 
 impl Default for WebhookSection {
     fn default() -> Self {
-        Self { secret: String::new(), header: "webhook-signature".into(), tolerance: HumanDuration::from_secs(300) }
+        Self {
+            secret: String::new(),
+            header: "webhook-signature".into(),
+            tolerance: HumanDuration::from_secs(300),
+            remember: HumanDuration::from_secs(72 * 3600),
+        }
     }
 }
 
@@ -94,12 +101,16 @@ impl fmt::Debug for WebhookSection {
             .field("secret", &if self.secret.is_empty() { "" } else { "****" })
             .field("header", &self.header)
             .field("tolerance", &self.tolerance)
+            .field("remember", &self.remember)
             .finish()
     }
 }
 
 /// Menor segredo aceito em `[webhooks.<nome>]`, em bytes: 32, o tamanho da saída do SHA-256.
 pub const MIN_WEBHOOK_SECRET_BYTES: usize = 32;
+/// Menor e maior prazo aceitos em `webhooks.<nome>.remember`.
+pub const WEBHOOK_REMEMBER_RANGE: std::ops::RangeInclusive<std::time::Duration> =
+    std::time::Duration::from_secs(60)..=std::time::Duration::from_secs(30 * 24 * 3600);
 /// Maior tolerância aceita em `webhooks.<nome>.tolerance`.
 pub const MAX_WEBHOOK_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(3600);
 
@@ -954,6 +965,8 @@ pub struct WebSection {
     pub deprecations: Vec<Deprecation>,
     /// `Idempotency-Key` em `POST` e `PATCH` (ADR 0167).
     pub idempotency: IdempotencySection,
+    /// Onde ficam os ids das entregas de webhook já recebidas (ADR 0362): `memory` ou `database`.
+    pub webhook_deliveries: String,
 }
 
 /// `[web.idempotency]`: a repetição de um `POST` ou `PATCH` com o mesmo `Idempotency-Key`
@@ -1063,6 +1076,7 @@ impl Default for WebSection {
             etag: true,
             deprecations: Vec::new(),
             idempotency: IdempotencySection::default(),
+            webhook_deliveries: "memory".into(),
         }
     }
 }
@@ -1501,6 +1515,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "web.webhook_deliveries",
+        description: "Onde ficam os ids das entregas de webhook já recebidas, lidos por `Webhook::first_delivery` (ADR 0362): `memory` (padrão, por processo, até 100 000 ids) ou `database` (tabela `rors_webhook_deliveries`, compartilhada entre instâncias; exige `.database()` e uma migration com `rors::webhook::create_webhook_deliveries_table`). Uma falha do armazenamento é `503` (`RORS-WEB-012`), e quem envia tenta de novo.",
+        kind: "\"memory\" | \"database\"",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "web.idempotency.max_keys",
         description: "Chaves de idempotência guardadas ao mesmo tempo, por processo (padrão 10000, de 1 a 1000000). Cheio, as vencidas saem primeiro; sem nenhuma vencida, a requisição executa sem guardar a resposta, e um aviso vai para o log.",
         kind: "inteiro",
@@ -1711,6 +1733,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "webhooks.<nome>.tolerance",
         description: "Diferença máxima, para mais ou para menos, entre o `t` assinado e o relógio do servidor (padrão `5m`, de `1s` a `1h`). Fora dela, a entrega é recusada como repetição (`401 RORS-WEB-010`).",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "webhooks.<nome>.remember",
+        description: "Por quanto tempo o id de uma entrega da fonte é lembrado por `Webhook::first_delivery` (padrão `72h`, de `1m` a `30d`): uma nova tentativa de quem envia, com o mesmo id, dentro do prazo, devolve `false`. Use pelo menos o prazo de novas tentativas de quem envia.",
         kind: "duração",
         reloadable: false,
         sensitive: false,
@@ -2734,6 +2764,9 @@ fn validate_webhooks(sources: &BTreeMap<String, WebhookSection>) -> Result<(), C
         if tolerance < std::time::Duration::from_secs(1) || tolerance > MAX_WEBHOOK_TOLERANCE {
             return Err(invalid(format!("`tolerance = \"{}\"` precisa ficar entre 1s e 1h", source.tolerance)));
         }
+        if !WEBHOOK_REMEMBER_RANGE.contains(&source.remember.as_duration()) {
+            return Err(invalid(format!("`remember = \"{}\"` precisa ficar entre 1m e 30d", source.remember)));
+        }
     }
     Ok(())
 }
@@ -2848,6 +2881,12 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
     validate_webhooks(&framework.webhooks)?;
+    if !matches!(framework.web.webhook_deliveries.as_str(), "memory" | "database") {
+        return Err(ConfigError::Invalid(format!(
+            "`web.webhook_deliveries = \"{}\"` não existe; use `memory` ou `database`",
+            framework.web.webhook_deliveries
+        )));
+    }
     framework.frontend.budget.page_js_bytes().map_err(ConfigError::Invalid)?;
     framework.frontend.budget.page_css_bytes().map_err(ConfigError::Invalid)?;
     if framework.database.sticky_reads.as_duration() > std::time::Duration::from_secs(300) {
@@ -3462,6 +3501,11 @@ mod tests {
         assert!(err.contains("tolerance"), "{err}");
         let err = refused("[webhooks.payments]\nheader = \"x assinatura\"\n", with_secret.clone());
         assert!(err.contains("header"), "{err}");
+        assert_eq!(source.remember.as_duration(), std::time::Duration::from_secs(72 * 3600));
+        let err = refused("[webhooks.payments]\nremember = \"31d\"\n", with_secret.clone());
+        assert!(err.contains("remember"), "{err}");
+        let err = refused("[web]\nwebhook_deliveries = \"redis\"\n", vec![]);
+        assert!(err.contains("web.webhook_deliveries"), "{err}");
         let err = refused("[webhooks.payments]\nsecrets = \"x\"\n", with_secret);
         assert!(err.contains("secrets"), "um campo desconhecido é recusado: {err}");
         let err = refused("[webhooks.Pagamentos]\n", vec![("RORS__WEBHOOKS__PAGAMENTOS__SECRET", secret.as_str())]);

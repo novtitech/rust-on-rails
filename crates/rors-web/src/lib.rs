@@ -83,4 +83,4 @@ pub use sse::{
     MAX_LAST_EVENT_ID_BYTES, SseEvent, Stream,
 };
 pub use trace_context::TraceContext;
-pub use webhook::{Webhook, WebhookSource};
+pub use webhook::{Webhook, WebhookDeliveries, WebhookSource};
