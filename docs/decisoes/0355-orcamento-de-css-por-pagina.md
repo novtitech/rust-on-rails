@@ -33,7 +33,7 @@ O [ADR 0354](0354-orcamento-de-javascript-por-pagina.md) criou o orçamento de J
 - **Migração e compatibilidade:**
   - aditiva: só vale com `[frontend.budget] page_css` no `rors.toml`. Com só a `page_js`, o resultado é o do ADR 0354, com a mensagem agora dizendo "JavaScript acima de `frontend.budget.page_js`".
 - **Fora deste incremento:**
-  - o tamanho comprimido;
+  - o tamanho comprimido (chegou no ADR 0358);
   - um orçamento diferente por página;
   - a chave no `rors.toml` do `rors new`.
 
