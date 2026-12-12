@@ -5,6 +5,7 @@ pub mod action;
 mod app;
 mod bridge;
 mod client_ip;
+mod compression;
 mod contracts;
 mod cookies;
 mod csp_report;

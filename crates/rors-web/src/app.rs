@@ -597,6 +597,7 @@ impl AppBuilder {
                     .then(|| (web.max_concurrent_requests, web.health_path.clone())),
                 timeout: web.timeout.as_duration(),
                 etag: web.etag,
+                compression: web.compression,
                 idempotency: crate::idempotency::Idempotency::from_config(
                     &web.idempotency,
                     &ctx.config().framework().security.session.cookie_name,
