@@ -34,8 +34,8 @@ Com `#[record(dual_write(stock = "quantity"))]` ([ADR 0350](0350-dual-write-no-e
 - **Migração e compatibilidade:**
   - aditiva: só aparece em Records com `dual_write`.
 - **Fora deste incremento:**
-  - conferir o tipo da coluna nova contra o do campo;
-  - o `#[deprecated_column]` da fase "switch".
+  - conferir o tipo da coluna nova contra o do campo (chegou no ADR 0368);
+  - o `#[deprecated_column]` da fase "switch" (chegou no ADR 0369).
 
 ## Verificação
 

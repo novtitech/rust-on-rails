@@ -107,6 +107,8 @@ alocações da pilha padrão em /json: +32.00 por requisição em relação ao A
 
 Depois, o `ETag` ligado por padrão ([ADR 0163](0163-etag.md)) somou 3 alocações nas respostas `200` de `GET`, e o teto foi para 35; com `web.etag = false`, a contagem volta a 32.
 
+Depois, a chave do limitador passou a ser montada na pilha, e o teste de fumaça passou a ligar o limitador, como no padrão: o teto foi para 34 ([ADR 0371](0371-chave-do-limitador-na-pilha.md)). O mesmo ADR registra a tentativa de encadear as camadas sem caixa, descartada porque piorava o tempo. Depois, o nonce da CSP passou a viver no próprio `CspNonce`, sem `Arc`, e o teto foi para 33 ([ADR 0372](0372-nonce-da-csp-sem-alocacao.md)).
+
 O que sobra, pelo perfil:
 
 - do Axum: o roteador de fora e o de cada rota (as caixas da `Route`), as extensões que ele insere (`MatchedPath`, `OriginalUri`, `UrlParams`) e a conversão dos corpos;

@@ -104,6 +104,7 @@ fn fields_map_to_columns_and_rust_types() {
         "born_on:date",
         "seen_at:datetime:null",
         "avatar:binary:null",
+        "settings:json",
         "category:references",
         "main_brand:references:null",
     ]))
@@ -120,6 +121,7 @@ fn fields_map_to_columns_and_rust_types() {
         ("born_on", "Date", "t.date(\"born_on\")"),
         ("seen_at", "Option<Timestamp>", "t.timestamp(\"seen_at\").nullable()"),
         ("avatar", "Option<Vec<u8>>", "t.binary(\"avatar\").nullable()"),
+        ("settings", "rors::record::Json<rors::serde_json::Value>", "t.json(\"settings\")"),
         ("category_id", "CategoryId", "t.references(\"category_id\", \"categories\")"),
         (
             "main_brand_id",
@@ -141,7 +143,7 @@ fn field_mistakes_say_how_to_fix_them() {
         ("name:strng", "use um de: string, text"),
         ("price:decimal", "ainda não está disponível; por ora, use `integer` com centavos"),
         ("price:decimal{12,2}", "ainda não está disponível"),
-        ("data:json", "use `text`"),
+        ("data:json:default={}", "`default=` (em `data:json:default={}`) vale para"),
         ("stock:integer:10", "vale só para `string`"),
         ("name:string:0", "vai de 1 a 10485760"),
         ("status:enumdraft", "ponha o campo entre aspas"),
@@ -655,6 +657,7 @@ fn sample_json_covers_every_kind() {
         "g:date",
         "h:datetime",
         "i:binary",
+        "j:json",
         "category:references",
         "brand:references:null",
     ]))
@@ -672,6 +675,7 @@ fn sample_json_covers_every_kind() {
             "\"2026-01-15\"",
             "\"2026-01-15T10:00:00Z\"",
             "[1, 2, 3]",
+            "{\"chave\": \"valor\"}",
             "999",
             "null"
         ]
@@ -1039,6 +1043,113 @@ fn in_a_fullstack_project_email_confirmation_also_adds_its_page() {
 }
 
 #[test]
+fn magic_link_needs_the_accounts_slice_and_adds_the_module_the_migration_the_limits_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(magic_link(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = magic_link(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(module.contains("mod magic_link;") && !module.contains("mod magic_link_page;"), "sem `web/`: {module}");
+    let code = read(root, "src/features/accounts/magic_link.rs");
+    assert!(code.contains("const LINK_TTL_SECS: i64 = 15 * 60;"), "link curto: {code}");
+    assert!(code.contains("u.email == pending.email"), "o link de um endereço antigo não abre a conta");
+    assert!(code.contains("session.login(user.id.to_string())?;"), "troca o token da sessão");
+    assert!(read(root, "src/features/accounts/templates/magic_link.html").contains("{{ link }}"));
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_magic_links.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_magic_links");
+    assert!(migration.contains("t.string(\"token_hash\").unique();"), "{migration}");
+    assert!(migration.contains("m.create_table(\"magic_link_emails\""), "a prova de cada endereço: {migration}");
+    assert!(code.contains("session.revoke_subject("), "o primeiro login por link encerra as outras sessões");
+    let config = read(root, "config/default.toml");
+    assert_eq!(config.matches("name = \"global\"").count(), 1, "{config}");
+    assert!(config.contains("path = \"/magic_link/preview\""), "{config}");
+    assert!(
+        config
+            .contains("name = \"request_magic_link\"\npath = \"/magic_link\"\nmethods = [\"POST\"]\nlimit = \"5/min\""),
+        "{config}"
+    );
+    let test = read(root, "tests/magic_link.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("caixa de e-mail")), "{warnings:?}");
+
+    assert!(err(magic_link(root, "loja", NOW + 2)).contains("já tem `mod magic_link;`"));
+}
+
+#[test]
+fn rbac_needs_the_accounts_slice_and_adds_the_module_the_tables_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(rbac(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = rbac(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(module.contains("mod rbac;"), "{module}");
+    assert!(
+        module.contains(
+            "pub use rbac::{\n    Perm, Role, RoleId, assign_role, create_role, permissions_of, revoke_role, \
+             set_role_permissions,\n};"
+        ),
+        "{module}"
+    );
+    let code = read(root, "src/features/accounts/rbac.rs");
+    assert!(code.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, Permission)]\npub enum Perm {"), "{code}");
+    assert!(code.contains("#[perm(\"roles.manage\")]"), "{code}");
+    assert!(code.contains("role_permissions::role_id.in_query(roles, user_roles::role_id)"), "uma consulta só");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_rbac.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_rbac");
+    assert!(migration.contains("m.add_unique_index(\"user_roles\", &[\"user_id\", \"role_id\"]);"), "{migration}");
+    assert!(migration.contains("m.add_unique_index(\"role_permissions\", &[\"role_id\", \"permission\"]);"));
+    assert!(migration.contains("t.references(\"user_id\", \"users\").on_delete(OnDelete::Cascade);"));
+    let test = read(root, "tests/rbac.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("Perm::RolesManage")), "{warnings:?}");
+
+    assert!(err(rbac(root, "loja", NOW + 2)).contains("já tem `mod rbac;`"));
+}
+
+#[test]
+fn magic_link_adds_the_global_rule_only_when_there_are_no_rules_and_a_page_in_a_fullstack_project() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let declared = "[security.rate_limit]\nenabled = false\n";
+    fs::write(root.join("config/default.toml"), declared).unwrap();
+    let AuthPlan { plan, warnings } = magic_link(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert_eq!(read(root, "config/default.toml"), declared, "declarado de outro jeito, não é mexido");
+    assert!(warnings.iter().any(|w| w.contains("`POST /magic_link`")), "{warnings:?}");
+
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let AuthPlan { plan, warnings } = magic_link(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    assert!(read(root, "src/features/accounts/mod.rs").contains("mod magic_link_page;"));
+    let page = read(root, "src/features/accounts/magic_link_page.rs");
+    assert!(page.contains("#[action(GET \"/magic_link/edit\", name = \"accounts.magic_link_page\")]"), "{page}");
+    let tsx = read(root, "web/src/pages/accounts/MagicLink.tsx");
+    assert!(
+        tsx.contains("routes.accounts.request_magic_link()")
+            && tsx.contains("routes.accounts.sign_in_with_magic_link()"),
+        "{tsx}"
+    );
+    assert!(warnings.iter().any(|w| w.contains("rors contracts")), "{warnings:?}");
+}
+
+#[test]
 fn auth_never_overwrites_and_keeps_existing_config() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
@@ -1362,6 +1473,8 @@ fn scaffold_needs_a_frontend_and_form_friendly_fields() {
     let root = tmp.path();
     let message = err(scaffold(root, &opts("Product", &args(&["name:string", "photo:binary:null"]), None), NOW));
     assert!(message.contains("`photo:binary:null` é `binary`"), "{message}");
+    let message = err(scaffold(root, &opts("Product", &args(&["name:string", "specs:json"]), None), NOW));
+    assert!(message.contains("`specs:json` é `json`") && message.contains("rors generate resource"), "{message}");
     for name in ["Route", "Props", "Errors"] {
         let message = err(scaffold(root, &opts(name, &args(&["name:string"]), None), NOW));
         assert!(message.contains("já usa em TypeScript"), "{name}: {message}");
@@ -1579,6 +1692,19 @@ fn api_mistakes_are_explained_before_writing() {
     let message = err(api(root, &api_opts("Product", "v1")));
     assert!(message.contains("`tags: Vec<String>`"), "{message}");
     assert!(!root.join("src/features/products/api").exists(), "nada foi escrito");
+}
+
+#[test]
+fn api_fills_a_json_field_of_a_generated_record_with_an_object() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "specs:json", "notes:json:null"]);
+    model(root, &opts("Gadget", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    api(root, &api_opts("Gadget", "v1")).unwrap().apply(root, false).unwrap();
+    let code = read(root, "src/features/gadgets/api/v1/gadgets.rs");
+    assert!(code.contains("    pub specs: rors::record::Json<rors::serde_json::Value>,\n"), "{code}");
+    let test = read(root, "tests/api_v1_gadgets.rs");
+    assert!(test.contains("\"specs\": {\"chave\": \"valor\"}"), "{test}");
 }
 
 #[test]
@@ -1854,9 +1980,15 @@ fn with_api_tokens_the_generated_api_also_accepts_a_bearer_token() {
         v1.contains("use crate::features::accounts::{ApiScope, current_api_user};") && !v1.contains("current_user;"),
         "{v1}"
     );
-    // As três actions de escrita pedem o escopo `write` (ADR 0189) sobre o recurso (ADR 0208).
-    let guard = "let user = current_api_user(&ctx, &session, token.as_ref(), ApiScope::Write.on(\"products\")).await?;";
-    assert_eq!(v1.matches(guard).count(), 3, "{v1}");
+    // As três actions de escrita pedem o escopo `write` (ADR 0189) sobre o recurso (ADR 0208), com
+    // o nome da rota (ADR 0386).
+    for action in ["create", "update", "delete"] {
+        let guard = format!(
+            "let user = current_api_user(&ctx, &session, token.as_ref(), \
+             ApiScope::Write.on(\"products\").action(\"api.v1.products.{action}\")).await?;"
+        );
+        assert_eq!(v1.matches(&guard).count(), 1, "{action}:\n{v1}");
+    }
     assert_eq!(v1.matches("token: Option<BearerToken>").count(), 3, "{v1}");
     // As páginas continuam só com a sessão.
     let actions = read(root, "src/features/products/actions.rs");
@@ -1985,7 +2117,10 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
         actions.contains("let owner = note.user_id;\n    note.update(input.into_form(owner), &db)"),
         "a alteração mantém o dono"
     );
-    assert!(actions.contains(".filter(notes::user_id.eq(user.id))"), "a lista é só do usuário:\n{actions}");
+    assert!(actions.contains(".scoped::<NotePolicy>(&user)\n        .order"), "a lista é só do usuário:\n{actions}");
+    // detalhe, edição, alteração e remoção leem pelo escopo: o de outro usuário é 404 (ADR 0377)
+    assert_eq!(actions.matches("Note::query().scoped::<NotePolicy>(&user).find(id, ").count(), 4, "{actions}");
+    assert!(!actions.contains("Note::find("), "{actions}");
     assert_write_actions_flash(&actions, "notes");
     assert!(actions.contains("skip_authz = \"o dono é o usuário logado\""), "{actions}");
     assert_eq!(actions.matches("authorize!(manage_note(&user, &note))?;").count(), 4, "{actions}");
@@ -1993,6 +2128,12 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert!(policies.contains("pub fn manage_note(user: &User, note: &Note) -> Decision {"), "{policies}");
     assert!(policies.contains("Decision::from(note.user_id == user.id).with_reason(\"owner_only\")"), "{policies}");
     assert!(!policies.contains("local_development"), "a regra já está escrita:\n{policies}");
+    assert!(policies.contains("pub struct NotePolicy;\n\nimpl Policy<Note> for NotePolicy {"), "{policies}");
+    assert!(policies.contains("query.filter(notes::user_id.eq(user.id))"), "{policies}");
+    assert!(policies.contains("use super::records::{Note, notes};"), "{policies}");
+    // um `policies.rs` de um `scaffold --owner` anterior, sem o escopo, o recebe pela API
+    let old = policies.get(..policies.find("/// O que cada usuário vê").expect("escopo")).unwrap_or_default();
+    std::fs::write(root.join("src/features/notes/policies.rs"), old.trim_end()).unwrap();
     let form = read(root, "web/src/components/notes/NoteForm.tsx");
     assert!(form.contains("NoteInput as NoteFormData") && !form.contains("user_id"), "{form}");
     let test = read(root, "tests/notes.rs");
@@ -2008,11 +2149,16 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     let module = read(root, "src/features/notes/api/v1/notes.rs");
     assert!(module.contains("use crate::features::notes::actions::NoteInput;"), "{module}");
     assert!(!module.contains("NoteForm"), "o Form não é usado:\n{module}");
-    assert!(
-        module.contains("page_of(Note::query().filter(notes::user_id.eq(user.id)), params, &ctx.db())"),
-        "{module}"
-    );
+    assert!(module.contains("page_of(Note::query().scoped::<NotePolicy>(&user), params, &ctx.db())"), "{module}");
     assert_eq!(module.matches("authorize!(manage_note(&user, &note))?;").count(), 3, "{module}");
+    assert_eq!(module.matches("Note::query().scoped::<NotePolicy>(&user).find(id, ").count(), 3, "{module}");
+    assert!(module.contains("use crate::features::notes::policies::NotePolicy;"), "{module}");
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "a API devolve o escopo:\n{policies}");
+    // outra versão da API não repete o escopo
+    api_with_warning(root, &api_opts("Note", "v2")).unwrap().0.apply(root, false).unwrap();
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "{policies}");
     assert_eq!(module.matches("body: Body<NoteInput>").count(), 2, "{module}");
     assert!(module.contains("note.update(input.into_form(owner), &db)"), "{module}");
     // `If-Match` depois da policy: quem não é dono recebe 403, não 412 (ADR 0332)
@@ -2032,7 +2178,11 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
     assert!(test.contains("async fn the_v1_api_takes_the_owner_of_notes_from_the_session()"), "{test}");
 
     // Uma referência a um Record com dono só aceita um registro do próprio usuário (achado da
-    // revisão de segurança): a action o carrega e aplica a policy dele antes de gravar.
+    // revisão de segurança): a action o lê pelo escopo dele e aplica a policy antes de gravar; o
+    // de outro usuário é 404 (ADR 0378). Um `policies.rs` antigo, sem a `NotePolicy`, a recebe.
+    let policies = read(root, "src/features/notes/policies.rs");
+    let old = policies.get(..policies.find("/// O que cada usuário vê").expect("escopo")).unwrap_or_default();
+    std::fs::write(root.join("src/features/notes/policies.rs"), old.trim_end()).unwrap();
     let comment = args(&["note:references", "text:string"]);
     let message = err(scaffold_with(root, &opts("Comment", &comment, None), NOW + 1, Owner::SignedInUser));
     assert!(message.contains("Gere `Comment` com `--in notes`"), "{message}");
@@ -2041,14 +2191,26 @@ fn scaffold_with_an_owner_takes_the_owner_from_the_session_and_checks_it_in_the_
         .apply(root, false)
         .unwrap();
     let actions = read(root, "src/features/notes/actions.rs");
-    let check = "let note = Note::find(input.note_id, &db).await?;\n    authorize!(manage_note(&user, &note))?;";
+    let check = "let note = Note::query().scoped::<NotePolicy>(&user).find(input.note_id, &db).await?;\n    authorize!(manage_note(&user, &note))?;";
     assert_eq!(actions.matches(check).count(), 2, "no cadastro e na alteração:\n{actions}");
+    assert!(actions.contains("use super::policies::{manage_note, NotePolicy};"), "{actions}");
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "o alvo ganha o escopo:\n{policies}");
+    assert_eq!(policies.matches("pub struct CommentPolicy;").count(), 1, "{policies}");
     assert!(!actions.contains("name = \"comments.create\", skip_authz"), "o cadastro decide acesso:\n{actions}");
     let test = read(root, "tests/comments.rs");
     assert!(test.contains("async fn a_comment_cannot_point_to_a_note_of_another_user()"), "{test}");
     assert!(test.contains("loja::seeds::factories::create_note(1, rors::record::Id::new(ana_id), &db)"), "{test}");
 
+    // a API do `Comment` também devolve a `NotePolicy` a um `policies.rs` que a perdeu
+    let policies = read(root, "src/features/notes/policies.rs");
+    let at = policies.find("/// O que cada usuário vê de `Note`").expect("escopo da nota");
+    let end = policies.get(at..).and_then(|rest| rest.find("\n}\n")).expect("fim do impl") + at + 3;
+    let without = format!("{}{}", policies.get(..at).unwrap_or_default(), policies.get(end..).unwrap_or_default());
+    std::fs::write(root.join("src/features/notes/policies.rs"), without).unwrap();
     api(root, &api_opts("Comment", "v1")).unwrap().apply(root, false).unwrap();
+    let policies = read(root, "src/features/notes/policies.rs");
+    assert_eq!(policies.matches("pub struct NotePolicy;").count(), 1, "{policies}");
     let module = read(root, "src/features/notes/api/v1/comments.rs");
     assert_eq!(module.matches(check).count(), 2, "a API também confere a nota:\n{module}");
     assert!(!module.contains("skip_authz"), "{module}");

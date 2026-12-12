@@ -290,7 +290,7 @@ Os templates de e-mail são conferidos na compilação: uma variável que não �
 
 Um job com `#[job(unique_for = "10m")]` não ganha cópia na fila enquanto um igual (mesmo nome e mesmos dados) estiver pendente ou rodando dentro do prazo: `enqueue` devolve o id do que já está lá ([ADR 0045](decisoes/0045-unicidade-de-jobs.md)). Um job com `#[job(cron = "30 3 * * *")]` (e `Default`) é enfileirado pelo agendador no horário, em UTC, uma vez por horário mesmo com vários workers ([ADR 0046](decisoes/0046-jobs-agendados-cron.md)). Um job com `#[job(priority = 10)]` (de -100 a 100, padrão 0) sai antes dos jobs de menor prioridade já prontos na mesma fila; a coluna vem de `rors::jobs::add_job_priority(m)` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)).
 
-**Policy** (planejado; hoje, policies são funções que devolvem `Decision`, aplicadas com `authorize!`: [ADR 0025](decisoes/0025-policies-e-check-authz.md))
+**Policy** (as decisões são funções que devolvem `Decision`, aplicadas com `authorize!`: [ADR 0025](decisoes/0025-policies-e-check-authz.md); a trait `Policy<R>` existe só com `type Subject` e `scope`, aplicada com `query().scoped::<P>(&user)`: [ADR 0373](decisoes/0373-escopo-de-policy.md), e ao `{id}` da rota pelo extrator `Load<R, P>`: [ADR 0374](decisoes/0374-extrator-load.md); os métodos por ação do exemplo são planejados)
 ```rust
 pub struct ProductPolicy;
 

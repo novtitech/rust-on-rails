@@ -25,6 +25,7 @@ pub enum Kind {
     Bytes,
     Timestamp,
     Date,
+    Json,
 }
 
 /// Valor pronto para ser enviado ao banco como parâmetro (nunca interpolado no SQL).
@@ -42,13 +43,27 @@ pub enum Param {
     Bytes(Vec<u8>),
     Timestamp(Timestamp),
     Date(Date),
+    Json(serde_json::Value),
+    /// Valor que não pôde ser convertido (um [`Json<T>`] cujo `Serialize` falhou): a consulta
+    /// é recusada antes de chegar ao banco, com a mensagem do serializador.
+    Unencodable(String),
+}
+
+impl Param {
+    /// A primeira falha de conversão dos parâmetros, para recusar a consulta antes de enviá-la.
+    pub(crate) fn unencodable(params: &[Self]) -> Result<(), sqlx::Error> {
+        match params.iter().find_map(|p| if let Self::Unencodable(m) = p { Some(m) } else { None }) {
+            Some(message) => Err(sqlx::Error::Encode(format!("valor JSON não serializável: {message}").into())),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Tipo que pode ser campo de um Record ou de um changeset.
 ///
 /// Conjunto fechado (ADR 0004): `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`,
-/// `Vec<u8>`, [`Timestamp`], [`Date`], [`Id<T>`] e `Option<T>` de qualquer um deles
-/// (coluna que aceita `NULL`). O tipo precisa corresponder ao da coluna: `integer` → `i32`,
+/// `Vec<u8>`, [`Timestamp`], [`Date`], [`Id<T>`], [`Json<T>`] (coluna `json`, ADR 0359) e
+/// `Option<T>` de qualquer um deles (coluna que aceita `NULL`). O tipo precisa corresponder ao da coluna: `integer` → `i32`,
 /// `big_integer` e `references` → `i64` ou `Id<T>`, `float` → `f64`.
 pub trait FieldType: sealed::Sealed + Sized + Send + Sync + 'static {
     /// O tipo sem `Option`: o operando aceito nas comparações do query builder.
@@ -217,6 +232,91 @@ wrapped_types! {
     Date as time::Date => Date,
 }
 
+/// Valor guardado numa coluna `json` (`JSONB` no PostgreSQL, `TEXT` no SQLite), convertido
+/// com `serde` na escrita e na leitura (ADR 0359).
+///
+/// ```ignore
+/// #[derive(Record)]
+/// pub struct Product {
+///     pub id: Id<Product>,
+///     pub specs: Json<Specs>,              // t.json("specs")
+///     pub extra: Option<Json<serde_json::Value>>, // t.json("extra").nullable()
+/// }
+/// ```
+///
+/// Um JSON gravado que não corresponde a `T` é erro de leitura (`RORS-DB-003`); um `T` cujo
+/// `Serialize` falha recusa a consulta antes de ela chegar ao banco. Comparações do query
+/// builder com `Json<T>` comparam o documento inteiro: no PostgreSQL, por igualdade de
+/// `jsonb`; no SQLite, pelo texto gravado. Para consultar dentro do documento, use [`Sql`](crate::record::Sql).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Json<T>(pub T);
+
+impl<T> Json<T> {
+    /// O valor convertido.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<T> std::ops::Deref for Json<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Json<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T> From<T> for Json<T> {
+    fn from(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for Json<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Json<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self)
+    }
+}
+
+impl<T> sealed::Sealed for Json<T> {}
+
+impl<T> FieldType for Json<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
+{
+    type Base = Self;
+    const KIND: Kind = Kind::Json;
+
+    fn into_param(self) -> Param {
+        serde_json::to_value(&self.0).map_or_else(|e| Param::Unencodable(e.to_string()), Param::Json)
+    }
+
+    fn decode(row: &Row, column: &str) -> Result<Self, sqlx::Error> {
+        use sqlx::Row as _;
+        let value = match &row.0 {
+            #[cfg(feature = "sqlite")]
+            RowInner::Sqlite(r) => r.try_get::<sqlx::types::Json<serde_json::Value>, _>(column)?,
+            #[cfg(feature = "postgres")]
+            RowInner::Postgres(r) => r.try_get::<sqlx::types::Json<serde_json::Value>, _>(column)?,
+        };
+        serde_json::from_value(value.0)
+            .map(Self)
+            .map_err(|e| sqlx::Error::Decode(format!("o JSON gravado não corresponde ao tipo do campo: {e}").into()))
+    }
+}
+
 /// Enum sem dados gravado como texto: cada variante é o seu nome em snake_case
 /// (`Status::InReview` → `"in_review"`), numa coluna `string` (ADR 0076).
 ///
@@ -321,6 +421,7 @@ macro_rules! bind_params {
                     $crate::record::value::Kind::Bytes => query.bind(None::<Vec<u8>>),
                     $crate::record::value::Kind::Timestamp => query.bind(None::<time::OffsetDateTime>),
                     $crate::record::value::Kind::Date => query.bind(None::<time::Date>),
+                    $crate::record::value::Kind::Json => query.bind(None::<sqlx::types::Json<serde_json::Value>>),
                 },
                 $crate::record::value::Param::Bool(v) => query.bind(v),
                 $crate::record::value::Param::I16(v) => query.bind(v),
@@ -332,6 +433,10 @@ macro_rules! bind_params {
                 $crate::record::value::Param::Bytes(v) => query.bind(v),
                 $crate::record::value::Param::Timestamp(v) => query.bind(v.into_inner()),
                 $crate::record::value::Param::Date(v) => query.bind(v.into_inner()),
+                $crate::record::value::Param::Json(v) => query.bind(sqlx::types::Json(v)),
+                // Recusado por `Param::unencodable` antes de montar a consulta; se chegasse
+                // aqui, iria como `NULL` de texto, nunca como um valor inventado.
+                $crate::record::value::Param::Unencodable(_) => query.bind(None::<String>),
             };
         }
         query

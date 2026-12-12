@@ -48,10 +48,12 @@ mod session;
 mod sorting;
 mod sse;
 mod sticky_reads;
+mod stream_body;
 pub mod testing;
 mod tls;
 mod trace_context;
 mod vary;
+pub mod webhook;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteDeprecation, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
@@ -77,5 +79,12 @@ pub use security::CspNonce;
 pub use seeds::SeedError;
 pub use session::{CsrfField, MemoryStore, Session, SessionData, SessionStore, SessionStoreError, StoreFuture};
 pub use sorting::Sorting;
-pub use sse::{LastEventId, MAX_LAST_EVENT_ID_BYTES};
+pub use sse::{
+    DEFAULT_KEEP_ALIVE, Disconnected, EventReceiver, EventSender, EventStream, LastEventId, MAX_CHANNEL_CAPACITY,
+    MAX_LAST_EVENT_ID_BYTES, SseEvent, Stream,
+};
+pub use stream_body::{
+    ChunkReceiver, ChunkSender, ClientGone, MAX_STREAM_CHANNEL_CAPACITY, Ndjson, StreamAborted, StreamBody,
+};
 pub use trace_context::TraceContext;
+pub use webhook::{Webhook, WebhookDeliveries, WebhookSource};

@@ -24,6 +24,7 @@ const MIGRATION: &str = r#"    m.create_table("api_tokens", |t| {
         t.string("scope");
         // Os recursos que o token alcança, separados por vírgula; NULL alcança todos (ADR 0208).
         t.text("resources").nullable();
+        t.text("actions").nullable();
         // Segundos desde 1970-01-01 (UTC).
         t.big_integer("expires_at");
         t.big_integer("last_used_at").nullable();
@@ -70,7 +71,7 @@ pub fn api_tokens(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
         "o token aparece uma vez só, na resposta de `POST /api_tokens`: mostre-o ao usuário e não o guarde".to_owned(),
         "um token é só de leitura por padrão; para alterar dados, crie-o com `\"scope\": \"write\"`".to_owned(),
         "um token pode ficar restrito a recursos (`\"resources\": [\"products\"]`): ele só passa nas actions que \
-         declaram um deles, com `ApiScope::Read.on(\"products\")`"
+         declaram um deles, com `ApiScope::Read.on(\"products\")`; e a actions (`\"actions\":          [\"api.v1.products.index\"]`), com `.action(\"api.v1.products.index\")`, que o `rors generate api` gera"
             .to_owned(),
     ];
     Ok(AuthPlan { plan, warnings })

@@ -244,14 +244,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens` e `email_confirmation`, sem `name`; os dois últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de páginas (`page`: `name` como `<fatia>/<Pagina>` e, opcional, `path`; exige o preset fullstack) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens`, `email_confirmation`, `magic_link` e `rbac`, sem `name`; os quatro últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de páginas (`page`: `name` como `<fatia>/<Pagina>` e, opcional, `path`; exige o preset fullstack) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "mailer", "job", "page", "port", "decision"] },
+                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "magic_link", "rbac", "mailer", "job", "page", "port", "decision"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -1096,6 +1096,22 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             warnings = confirmation.warnings;
             confirmation.plan
         }
+        "magic_link" => {
+            if args.optional_str("name")?.is_some() || !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`magic_link` não aceita `name`, `fields` nem `slice`"));
+            }
+            let links = data::magic_link(root, &generate::crate_name(root)?, now)?;
+            warnings = links.warnings;
+            links.plan
+        }
+        "rbac" => {
+            if args.optional_str("name")?.is_some() || !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`rbac` não aceita `name`, `fields` nem `slice`"));
+            }
+            let rbac = data::rbac(root, &generate::crate_name(root)?, now)?;
+            warnings = rbac.warnings;
+            rbac.plan
+        }
         "migration" => {
             let migration = data::migration(root, args.required_str("name")?, &fields, now)?;
             warnings = migration.warnings;
@@ -1206,7 +1222,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
         }
         other => {
             return Err(ToolError::args(format!(
-                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, mailer, job, page, port ou decision"
+                "`kind` desconhecido `{other}`; use migration, model, resource, scaffold, api, auth, api_tokens, email_confirmation, magic_link, rbac, mailer, job, page, port ou decision"
             )));
         }
     };

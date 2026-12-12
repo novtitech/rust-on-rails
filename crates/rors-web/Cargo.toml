@@ -9,7 +9,9 @@ rust-version.workspace = true
 
 [dependencies]
 axum.workspace = true
+futures-core.workspace = true
 getrandom.workspace = true
+hmac.workspace = true
 linkme.workspace = true
 rors-contract.workspace = true
 rors-core.workspace = true
@@ -19,7 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 tokio-rustls = { workspace = true, optional = true }
 toml.workspace = true
 tower.workspace = true

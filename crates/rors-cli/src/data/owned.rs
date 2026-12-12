@@ -1,9 +1,9 @@
 //! `rors generate scaffold --owner` (ADR 0071): Records que pertencem ao usuário logado.
 //!
 //! O dono (`user_id`) vem da sessão, nunca do corpo: as actions recebem `<Record>Input`, sem o
-//! dono, e montam o changeset com `into_form(&user)`. A lista mostra só os registros do usuário;
-//! detalhe, edição, alteração e remoção passam pela policy `manage_<record>(&user, &registro)`,
-//! que compara o dono.
+//! dono, e montam o changeset com `into_form(&user)`. A lista e as leituras por id passam pelo
+//! escopo `<Record>Policy` (ADR 0377): o registro de outro usuário responde `404`. Detalhe,
+//! edição, alteração e remoção passam também pela policy `manage_<record>(&user, &registro)`.
 
 use std::path::Path;
 
@@ -90,7 +90,13 @@ fn signature<'a>(source: &'a str, head: &str) -> Option<&'a str> {
     source.get(at + head.len()..)?.split(')').next()
 }
 
-/// As linhas que conferem, antes de gravar, que cada alvo com dono é do usuário logado.
+/// Os Records alvo com dono (na mesma fatia), que precisam da `<Alvo>Policy` (ADR 0378).
+pub(super) fn owned_targets(refs: &[Reference]) -> impl Iterator<Item = &str> {
+    refs.iter().filter(|r| r.owned).map(|r| r.target.as_str())
+}
+
+/// As linhas que conferem, antes de gravar, que cada alvo com dono é do usuário logado: lido
+/// pelo escopo dele, o de outro usuário responde `404`, como um que não existe (ADR 0378).
 fn reference_checks(refs: &[Reference]) -> String {
     let mut out = String::new();
     for r in refs.iter().filter(|r| r.owned) {
@@ -98,12 +104,14 @@ fn reference_checks(refs: &[Reference]) -> String {
         let policy = format!("manage_{target_var}");
         if r.nullable {
             out.push_str(&format!(
-                "    if let Some(id) = input.{column} {{\n        let {target_var} = {target}::find(id, &db).await?;\n        \
+                "    if let Some(id) = input.{column} {{\n        let {target_var} = \
+                 {target}::query().scoped::<{target}Policy>(&user).find(id, &db).await?;\n        \
                  authorize!({policy}(&user, &{target_var}))?;\n    }}\n"
             ));
         } else {
             out.push_str(&format!(
-                "    let {target_var} = {target}::find(input.{column}, &db).await?;\n    authorize!({policy}(&user, &{target_var}))?;\n"
+                "    let {target_var} = {target}::query().scoped::<{target}Policy>(&user).find(input.{column}, &db).await?;\n    \
+                 authorize!({policy}(&user, &{target_var}))?;\n"
             ));
         }
     }
@@ -113,8 +121,9 @@ fn reference_checks(refs: &[Reference]) -> String {
 /// Aviso no topo de um `actions.rs` novo com dono.
 pub(super) const ACTIONS_NOTE: &str = "//! Páginas e actions geradas por `rors generate scaffold --owner`.
 //!
-//! Cada registro é do usuário logado: o dono vem da sessão, a lista mostra só os dele e as demais
-//! actions passam pela policy `manage_<record>` de `policies.rs`, que compara o dono.
+//! Cada registro é do usuário logado: o dono vem da sessão, as leituras passam pelo escopo
+//! `<Record>Policy` de `policies.rs` (o de outro usuário é `404`) e as demais actions também pela
+//! policy `manage_<record>`, que compara o dono.
 ";
 
 /// O campo do dono, acrescentado ao Record quando falta.
@@ -130,12 +139,12 @@ pub(super) fn action_imports(
     let mut imports = vec![
         "use rors::prelude::*;".to_owned(),
         "use serde::{Deserialize, Serialize};".to_owned(),
-        format!("use super::policies::{};", policy_fn(names)),
+        format!("use super::policies::{{{}, {}Policy}};", policy_fn(names), names.record),
         format!("use super::records::{{{0}, {0}Form, {0}Id, {1}}};", names.record, names.table),
         "use crate::features::accounts::{UserId, current_user};".to_owned(),
     ];
     for r in refs.iter().filter(|r| r.owned) {
-        imports.push(format!("use super::policies::manage_{};", r.target_var));
+        imports.push(format!("use super::policies::{{manage_{}, {}Policy}};", r.target_var, r.target));
         imports.push(format!("use super::records::{};", r.target));
     }
     if fields.iter().any(|f| f.kind == Kind::Date) {
@@ -233,7 +242,7 @@ pub struct {new} {{}}
 pub async fn {list}(ctx: Ctx, session: Session, Query(params): Query<{page}>) -> Result<Page> {{
     let user = current_user(&ctx, &session).await?;
     let page = {record}::query()
-        .filter({table}::user_id.eq(user.id))
+        .scoped::<{record}Policy>(&user)
         .order({table}::id.asc())
         .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
         .await?;
@@ -262,7 +271,7 @@ pub async fn {create}(ctx: Ctx, session: Session, flash: Flash, body: Body<{reco
 #[action(GET "/{path}/{{id}}", name = "{table}.show")]
 pub async fn {show}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<Page> {{
     let user = current_user(&ctx, &session).await?;
-    let {var} = {record}::find(id, &ctx.db()).await?;
+    let {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &ctx.db()).await?;
     authorize!({policy}(&user, &{var}))?;
     Ok(Page::new("{table}/Show", {props} {{ {var} }}))
 }}
@@ -271,7 +280,7 @@ pub async fn {show}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> R
 #[action(GET "/{path}/{{id}}/edit", name = "{table}.edit")]
 pub async fn {edit}(ctx: Ctx, session: Session, Path(id): Path<{record}Id>) -> Result<Page> {{
     let user = current_user(&ctx, &session).await?;
-    let {var} = {record}::find(id, &ctx.db()).await?;
+    let {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &ctx.db()).await?;
     authorize!({policy}(&user, &{var}))?;
     Ok(Page::new("{table}/Edit", {props} {{ {var} }}))
 }}
@@ -286,7 +295,7 @@ pub async fn {update}(
 ) -> Result<Json<{record}>> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
-    let mut {var} = {record}::find(id, &db).await?;
+    let mut {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     let input = body.parse()?;
 {checks}    let owner = {var}.user_id;
@@ -299,11 +308,32 @@ pub async fn {update}(
 pub async fn {delete}(ctx: Ctx, session: Session, flash: Flash, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
-    let {var} = {record}::find(id, &db).await?;
+    let {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     {var}.delete(&db).await?;
     flash.notice("Registro apagado.")?;
     Ok(NoContent)
+}}
+"#
+    )
+}
+
+/// O escopo do dono (ADR 0377): as actions leem por ele, e o registro de outro usuário responde
+/// `404`, como um que não existe.
+pub(super) fn scope(names: &Names) -> String {
+    let Names { record, table, .. } = names;
+    format!(
+        r#"/// O que cada usuário vê de `{record}`: só os seus. As actions leem por este escopo
+/// (`{record}::query().scoped::<{record}Policy>(&user)`), e um `{record}` de outro usuário
+/// responde `404`, como um que não existe (gerado por `rors generate scaffold --owner`).
+pub struct {record}Policy;
+
+impl Policy<{record}> for {record}Policy {{
+    type Subject = User;
+
+    fn scope(user: &User, query: QueryOf<{record}>) -> QueryOf<{record}> {{
+        query.filter({table}::user_id.eq(user.id))
+    }}
 }}
 "#
     )
@@ -466,10 +496,11 @@ async fn only_the_owner_sees_edits_and_deletes_a_{var}() {{
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let (_, index) = page(&bia, "/{path}").await;
     assert_eq!(index["props"]["page"]["total"], 0, "a lista só mostra os do usuário");
-    assert_eq!(page(&bia, &format!("/{path}/{{id}}")).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(page(&bia, &format!("/{path}/{{id}}/edit")).await.0, StatusCode::FORBIDDEN);
-    bia.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::FORBIDDEN);
-    bia.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
+    // o de outro usuário responde como um que não existe: a Bia não descobre que o id existe
+    assert_eq!(page(&bia, &format!("/{path}/{{id}}")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(page(&bia, &format!("/{path}/{{id}}/edit")).await.0, StatusCode::NOT_FOUND);
+    bia.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::NOT_FOUND);
+    bia.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
 
     let patched: Value = ana.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::OK).json();
     assert_eq!(patched["user_id"], created["user_id"], "a alteração não troca o dono");
@@ -488,7 +519,8 @@ async fn a_{var}_cannot_point_to_a_{target_var}_of_another_user() {{
     let ({ana_id}_owner, ana_id) = signed_in(&app, "ana@example.com").await;{setup}
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let res = bia.post_json("/{path}", &body).await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN, "o `{target}` é da Ana: {{}}", res.text());
+    // o de outro usuário responde como um que não existe (ADR 0378)
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "o `{target}` é da Ana: {{}}", res.text());
 }}
 "#,
                 ana_id = "_ana",
@@ -551,7 +583,7 @@ pub async fn list_{table}_{version}(
 ) -> Result<(PageLinks, Sparse<CursorPage<{resource}>>)> {{
     let user = current_user(&ctx, &session).await?;
     let fields = params.fields.take().unwrap_or_default();
-    let page = page_of({record}::query().filter({table}::user_id.eq(user.id)), params, &ctx.db()).await?;
+    let page = page_of({record}::query().scoped::<{record}Policy>(&user), params, &ctx.db()).await?;
     // `Link: <…&cursor=…>; rel="next"` enquanto houver página seguinte (ADR 0178), e só os
     // campos de `?fields=` em cada item (ADR 0309).
     Ok((links.next(page.next_cursor.as_deref()), fields.select_items(page.map({resource}::from))))
@@ -566,7 +598,7 @@ pub async fn show_{var}_{version}(
     fields: Fields,
 ) -> Result<Sparse<{resource}>> {{
     let user = current_user(&ctx, &session).await?;
-    let {var} = {record}::find(id, &ctx.db()).await?;
+    let {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &ctx.db()).await?;
     authorize!({policy}(&user, &{var}))?;
     Ok(fields.select({resource}::from({var})))
 }}
@@ -598,7 +630,7 @@ pub async fn update_{var}_{version}(
 ) -> Result<(ETag, Json<{resource}>)> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
-    let mut {var} = {record}::find(id, &db).await?;
+    let mut {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     if_match.check(&ETag::of_json(&{resource}::from({var}.clone()))?)?;
     let input = body.parse()?;
@@ -618,7 +650,7 @@ pub async fn delete_{var}_{version}(
 ) -> Result<NoContent> {{
     let user = current_user(&ctx, &session).await?;
     let db = ctx.db();
-    let {var} = {record}::find(id, &db).await?;
+    let {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     if_match.check(&ETag::of_json(&{resource}::from({var}.clone()))?)?;
     {var}.delete(&db).await?;
@@ -633,10 +665,12 @@ pub(super) fn api_imports(names: &Names, refs: &[Reference]) -> Vec<String> {
     let slice = &names.slice;
     let mut imports = vec![
         format!("use crate::features::{slice}::actions::{}Input;", names.record),
+        format!("use crate::features::{slice}::policies::{}Policy;", names.record),
         "use crate::features::accounts::current_user;".to_owned(),
     ];
     for r in refs.iter().filter(|r| r.owned) {
-        imports.push(format!("use crate::features::{slice}::policies::manage_{};", r.target_var));
+        imports
+            .push(format!("use crate::features::{slice}::policies::{{manage_{}, {}Policy}};", r.target_var, r.target));
         imports.push(format!("use crate::features::{slice}::records::{};", r.target));
     }
     imports
@@ -726,9 +760,10 @@ async fn only_the_owner_reads_updates_and_deletes_a_{var}_through_the_{version}_
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let page: Value = bia.get("{base}").await.assert_status(StatusCode::OK).json();
     assert_eq!(page["items"], json!([]), "a lista só mostra os do usuário");
-    bia.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
-    bia.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::FORBIDDEN);
-    bia.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::FORBIDDEN);
+    // o de outro usuário responde como um que não existe: a Bia não descobre que o id existe
+    bia.get(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
+    bia.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::NOT_FOUND);
+    bia.delete(&format!("{base}/{{id}}")).await.assert_status(StatusCode::NOT_FOUND);
 
     let patched: Value = ana.patch_json(&format!("{base}/{{id}}"), &body).await.assert_status(StatusCode::OK).json();
     assert_eq!(patched["user_id"], created["user_id"], "a alteração não troca o dono");
@@ -747,7 +782,8 @@ async fn the_{version}_api_refuses_a_{target_var}_of_another_user() {{
     let (_ana, ana_id) = signed_in(&app, "ana@example.com").await;{setup}
     let (bia, _) = signed_in(&app, "bia@example.com").await;
     let res = bia.post_json("{base}", &body).await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN, "o `{target}` é da Ana: {{}}", res.text());
+    // o de outro usuário responde como um que não existe (ADR 0378)
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "o `{target}` é da Ana: {{}}", res.text());
 }}
 "#
             ));

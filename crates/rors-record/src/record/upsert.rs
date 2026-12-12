@@ -103,6 +103,15 @@ impl<C: Changeset> Upsert<C> {
         // `dual_write` e sem os timestamps, como no `create` e no `update`.
         let fields: Vec<&'static str> = params.iter().map(|(c, _)| *c).collect();
         crate::record::ops::dual_params::<C::Record>(&mut params);
+        // Com tenant (ADR 0387), a inclusão leva o tenant do escopo, e o `DO UPDATE` só altera a
+        // linha do mesmo tenant: a chave de outro tenant não é tocada.
+        let tenant_guard = match C::Record::TENANT {
+            Some(column) => {
+                crate::record::tenant::fill_insert(table, column, &mut params)?;
+                matches!(crate::record::tenant::current(), crate::record::tenant::TenantScope::One(_)).then_some(column)
+            }
+            None => None,
+        };
         for column in &conflict {
             if !params.iter().any(|(c, _)| c == column) {
                 return Err(invalid(format!("a chave `{column}` não é um campo do changeset")));
@@ -163,8 +172,11 @@ impl<C: Changeset> Upsert<C> {
         if audited && dialect == crate::Dialect::Postgres {
             returning.push_str(&format!(", (\"xmax\" = 0) AS {}", sql::quote(INSERTED)));
         }
+        let guard = tenant_guard.map_or_else(String::new, |column| {
+            format!(" WHERE {}.{} = excluded.{}", sql::quote(table), sql::quote(column), sql::quote(column))
+        });
         let text = format!(
-            "{insert} ON CONFLICT ({}) DO UPDATE SET {} RETURNING {returning}",
+            "{insert} ON CONFLICT ({}) DO UPDATE SET {}{guard} RETURNING {returning}",
             quoted(&conflict),
             assignments.join(", "),
         );
@@ -209,7 +221,12 @@ async fn fetch<C: Changeset>(conn: Conn<'_>, text: String, values: Vec<Param>) -
         .fetch_optional(text, values)
         .await
         .map_err(|e| write_error(Write::Insert, table, C::__FIELDS, C::__ERRORS_ON, e))?;
-    row.ok_or_else(|| DbError::driver(format!("upsert em `{table}`"), "o banco não devolveu a linha"))
+    match (row, C::Record::TENANT) {
+        (Some(row), _) => Ok(row),
+        // O `WHERE` do tenant recusou a alteração: a chave é de outro tenant (ADR 0387).
+        (None, Some(column)) => Err(DbError::TenantMismatch { table, column }),
+        (None, None) => Err(DbError::driver(format!("upsert em `{table}`"), "o banco não devolveu a linha")),
+    }
 }
 
 async fn run<C: Changeset>(conn: Conn<'_>, text: String, values: Vec<Param>) -> Result<C::Record, DbError> {

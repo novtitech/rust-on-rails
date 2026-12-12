@@ -154,25 +154,28 @@ impl Download {
 
     /// O `Content-Disposition`.
     fn disposition(&self) -> String {
-        let ascii: String = self
-            .filename
-            .chars()
-            .map(|c| if c.is_ascii() && !matches!(c, '"' | '\\' | '%') { c } else { '_' })
-            .collect();
-        let mut out = format!("attachment; filename=\"{ascii}\"");
-        if ascii != self.filename {
-            out.push_str("; filename*=UTF-8''");
-            for b in self.filename.bytes() {
-                // `attr-char` da RFC 8187; o resto vai em `%XX`.
-                if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
-                    out.push(char::from(b));
-                } else {
-                    out.push_str(&format!("%{b:02X}"));
-                }
+        attachment_disposition(&self.filename)
+    }
+}
+
+/// `attachment` com o nome já limpo por [`clean`]: em ASCII no `filename` e, se o nome tiver
+/// outros caracteres, também no `filename*` da RFC 8187. Só ASCII visível, espaço e `%XX`.
+pub(crate) fn attachment_disposition(filename: &str) -> String {
+    let ascii: String =
+        filename.chars().map(|c| if c.is_ascii() && !matches!(c, '"' | '\\' | '%') { c } else { '_' }).collect();
+    let mut out = format!("attachment; filename=\"{ascii}\"");
+    if ascii != filename {
+        out.push_str("; filename*=UTF-8''");
+        for b in filename.bytes() {
+            // `attr-char` da RFC 8187; o resto vai em `%XX`.
+            if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
             }
         }
-        out
     }
+    out
 }
 
 impl IntoResponse for Download {
@@ -209,7 +212,7 @@ impl IntoResponse for Download {
 
 /// Só o nome (sem diretórios), sem controles e com até [`MAX_NAME`] caracteres; `download`
 /// quando nada sobra ou sobra só `.`/`..`.
-fn clean(filename: &str) -> String {
+pub(crate) fn clean(filename: &str) -> String {
     let base = filename.rsplit(['/', '\\']).next().unwrap_or_default();
     let name: String = base.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
     let name = name.trim();

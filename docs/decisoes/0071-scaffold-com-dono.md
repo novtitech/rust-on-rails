@@ -41,7 +41,7 @@ O caso é comum o bastante para o gerador saber fazer: "cada registro é do usu�
 |-------------|-------------|
 | `#[serde(skip_deserializing)]` no `user_id` do changeset | Exige `Default` para o id e deixa o changeset com dois papéis (corpo e gravação); um `into_form` explícito mostra de onde vem o dono |
 | Deduzir o dono de um campo `user:references` sem flag | Um `user_id` pode ser só uma referência (o autor de um comentário moderado por outros); "pertence ao usuário" precisa ser uma decisão explícita |
-| Policy de dono com `404` em vez de `403` | Esconderia a existência do registro, mas foge da convenção das policies (ADR 0025), que respondem `403` |
+| Policy de dono com `404` em vez de `403` | Esconderia a existência do registro, mas foge da convenção das policies (ADR 0025), que respondem `403` (o ADR 0377 passou a ler pelo escopo da `Policy<R>`, com `404`) |
 
 ## Consequências
 

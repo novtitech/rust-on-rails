@@ -19,7 +19,7 @@ Os tokens de API pessoais (ADR 0073) têm o escopo `read` ou `write` (ADR 0189),
 
 ## Alternativas consideradas
 
-- **Escopos por action** (`"actions": ["api.v1.products.index"]`): granularidade que quase ninguém pede, nomes que mudam com o código e listas longas. O recurso combinado com `read`/`write` cobre o caso comum.
+- **Escopos por action** (`"actions": ["api.v1.products.index"]`): granularidade que quase ninguém pede, nomes que mudam com o código e listas longas. O recurso combinado com `read`/`write` cobre o caso comum. (Revisto no ADR 0386, que os trouxe como restrição opcional.)
 - **Tabela de junção token↔recurso:** normalizada, mas exige uma consulta a mais por requisição autenticada; a lista é pequena e limitada (20), e a coluna de texto basta.
 - **Deixar passar a action sem recurso declarado:** compatível com as APIs geradas antes, mas falha aberta. Um token restrito existe para limitar; a action antiga recusa, com mensagem que diz o que fazer.
 - **Recurso inferido do path:** frágil (prefixos, versões, rotas aninhadas) e implícito; a declaração na action é explícita e aparece na revisão.

@@ -1,9 +1,11 @@
-//! Escopos dos tokens de API (gerados por `rors generate api-tokens`, ADR 0189 e ADR 0208).
+//! Escopos dos tokens de API (gerados por `rors generate api-tokens`, ADRs 0189, 0208 e 0386).
 //!
 //! - [`ApiScope`]: `read` só passa nas actions que pedem `ApiScope::Read`; `write` passa nas duas.
 //! - [`ApiScope::on`]: a action diz o seu recurso (`ApiScope::Read.on("products")`), e um token
 //!   restrito a recursos só passa se o recurso estiver na lista dele. Um token restrito não passa
 //!   numa action que não diz o recurso: falha fechada.
+//! - [`ApiAccess::action`]: a action diz o nome da rota (`.action("api.v1.products.index")`), e um
+//!   token restrito a actions só passa nas que estão na lista dele. Também falha fechada.
 
 use rors::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -24,19 +26,29 @@ pub enum ApiScope {
 pub struct ApiAccess {
     pub(super) scope: ApiScope,
     pub(super) resource: Option<&'static str>,
+    pub(super) action: Option<&'static str>,
+}
+
+impl ApiAccess {
+    /// O nome da rota da action (`"api.v1.products.index"`, ADR 0386): um token restrito a
+    /// actions só passa se o nome estiver na lista dele.
+    pub const fn action(mut self, name: &'static str) -> Self {
+        self.action = Some(name);
+        self
+    }
 }
 
 impl ApiScope {
     /// O escopo sobre o recurso `resource` (o nome da tabela, como `"products"`): um token
     /// restrito a recursos só passa se `resource` estiver na lista dele.
     pub const fn on(self, resource: &'static str) -> ApiAccess {
-        ApiAccess { scope: self, resource: Some(resource) }
+        ApiAccess { scope: self, resource: Some(resource), action: None }
     }
 }
 
 impl From<ApiScope> for ApiAccess {
     fn from(scope: ApiScope) -> Self {
-        Self { scope, resource: None }
+        Self { scope, resource: None, action: None }
     }
 }
 
@@ -80,7 +92,49 @@ pub(super) fn resources(list: Option<Vec<String>>) -> Result<Option<String>> {
     Ok(Some(list.join(",")))
 }
 
-/// `resources` como lista no JSON (`["orders", "products"]`), ou `null` para todos.
+/// Actions por token, e o tamanho de cada nome de rota.
+const MAX_ACTIONS: usize = 50;
+const MAX_ACTION_LEN: usize = 100;
+
+/// Se um token com as actions `allowed` (`None`: todas) passa na action de nome `needs`.
+/// Falha fechada: um token restrito não passa numa action que não diz o seu nome.
+pub(super) fn performs(allowed: Option<&str>, needs: Option<&str>) -> Result<()> {
+    let Some(allowed) = allowed else { return Ok(()) };
+    let Some(action) = needs else {
+        return Err(AppError::forbidden(
+            "O token é restrito a algumas actions, e esta não declara o seu nome; use um token sem `actions`.",
+        ));
+    };
+    if allowed.split(',').any(|a| a == action) {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(format!(
+            "O token não alcança a action `{action}`; crie um token com `\"actions\"` incluindo `{action}`."
+        )))
+    }
+}
+
+/// Os nomes de rota de `actions`, conferidos, sem repetição e em ordem; `None` é todas.
+pub(super) fn actions(list: Option<Vec<String>>) -> Result<Option<String>> {
+    let Some(list) = list else { return Ok(None) };
+    // `api.v1.products.index`: dois ou mais segmentos de minúsculas, dígitos e `_`.
+    let valid = |a: &String| {
+        a.len() <= MAX_ACTION_LEN
+            && a.split('.').count() >= 2
+            && a.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+    };
+    Validation::new()
+        .check("actions", !list.is_empty(), "use pelo menos uma action, ou tire o campo para alcançar todas")
+        .check("actions", list.len() <= MAX_ACTIONS, "use até 50 actions")
+        .check("actions", list.iter().all(valid), "use nomes de rota como `api.v1.products.index`, até 100 caracteres")
+        .finish()?;
+    let mut list = list;
+    list.sort();
+    list.dedup();
+    Ok(Some(list.join(",")))
+}
+
+/// `resources` (e `actions`) como lista no JSON (`["orders", "products"]`), ou `null` para todos.
 pub(super) fn resources_list<S: serde::Serializer>(value: &Option<String>, serializer: S) -> std::result::Result<S::Ok, S::Error> {
     match value {
         Some(list) => serializer.collect_seq(list.split(',')),
@@ -90,7 +144,7 @@ pub(super) fn resources_list<S: serde::Serializer>(value: &Option<String>, seria
 
 #[cfg(test)]
 mod tests {
-    use super::reaches;
+    use super::{actions, performs, reaches};
 
     #[test]
     fn a_restricted_token_reaches_only_the_resources_it_lists() {
@@ -100,5 +154,22 @@ mod tests {
         assert!(reaches(Some("orders,products"), Some("users")).is_err());
         assert!(reaches(Some("orders"), Some("order")).is_err(), "nome inteiro, não prefixo");
         assert!(reaches(Some("products"), None).is_err(), "action sem recurso: falha fechada");
+    }
+
+    #[test]
+    fn a_token_restricted_to_actions_reaches_only_those_it_lists() {
+        assert!(performs(None, None).is_ok(), "sem restrição, toda action");
+        assert!(performs(Some("api.v1.products.index"), Some("api.v1.products.index")).is_ok());
+        assert!(performs(Some("api.v1.products.index"), Some("api.v1.products.delete")).is_err());
+        assert!(performs(Some("api.v1.products.index"), Some("api.v1.products")).is_err(), "nome inteiro");
+        assert!(performs(Some("api.v1.products.index"), None).is_err(), "action sem nome: falha fechada");
+
+        let names = |list: &[&str]| actions(Some(list.iter().map(|s| (*s).to_owned()).collect()));
+        assert_eq!(names(&["b.x", "a.y", "b.x"]).ok().flatten().as_deref(), Some("a.y,b.x"));
+        assert_eq!(actions(None).ok().flatten(), None);
+        for bad in [&[][..], &["products"], &["a..b"], &["A.b"], &["a.b,c.d"], &[".a"]] {
+            assert!(names(bad).is_err(), "{bad:?}");
+        }
+        assert!(names(&[&"a.".repeat(60)]).is_err(), "longo demais");
     }
 }

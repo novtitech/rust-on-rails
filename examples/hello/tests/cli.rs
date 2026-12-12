@@ -239,6 +239,16 @@ fn check_authz_lists_command_actions_without_authorization() {
     assert_eq!(contact["reason"], "formulário de contato");
     assert_eq!(contact["method"], "POST");
     assert!(report["queries_not_checked"].as_u64().expect("número") > 0, "{report}");
+    // as leituras por `{id}` sem `Load` nem `authorize!` são aviso (ADR 0376): o catálogo do exemplo é público
+    let mut reads: Vec<&str> =
+        report["reads_unchecked"].as_array().expect("lista").iter().filter_map(|r| r["name"].as_str()).collect();
+    reads.sort_unstable();
+    assert_eq!(reads, ["categories.children", "categories.show", "products.show"], "{report}");
+    assert_eq!(report["reads_scoped"], 0);
+    // as actions `sensitive`, para a revisão do que vai para a auditoria (ADR 0384)
+    let sensitive: Vec<&str> =
+        report["sensitive"].as_array().expect("lista").iter().filter_map(|r| r["name"].as_str()).collect();
+    assert_eq!(sensitive, ["products.delete"], "{report}");
 
     let text = hello(&url, &["check", "authz"]);
     assert!(!text.status.success());
@@ -246,6 +256,8 @@ fn check_authz_lists_command_actions_without_authorization() {
     assert!(err.contains("[RORS-SEC-020]") && err.contains("POST /categories") && err.contains("skip_authz"), "{err}");
     let out = stdout(&text);
     assert!(out.contains("formulário de contato") && out.contains("leitura"), "{out}");
+    assert!(out.contains("⚠ 3 leitura(s) por `{id}`") && out.contains("GET /products/{id}  products.show"), "{out}");
+    assert!(out.contains("Sensíveis") && out.contains("DELETE /products/{id}  products.delete"), "{out}");
 }
 
 #[test]

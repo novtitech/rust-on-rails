@@ -22,12 +22,25 @@ pub use rors_macros::{Contract, RedactedDebug, action, locales, t};
 pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
     Accept, Accepted, ActionKind, App, AppBuilder, AppError, Authenticated, BearerToken, Body, BootError,
-    BootHookError, ClientIp, Cookie, Cookies, Created, CspNonce, CsrfField, Current, Download, ETag, FieldErrors,
-    Fields, Filter, FilterList, Flash, FlashMessages, Headers, HttpMethod, IdempotencyKey, IfMatch, IfUnmodifiedSince,
-    Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES, MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate,
-    NoContent, Page, PageLinks, PartialReload, Path, Query, RequestId, Result, RouteDeprecation, RouteInfo, RouteTable,
-    SeedError, Session, Sorting, Sparse, TraceContext, TypeScriptFile, Validation, run, testing,
+    BootHookError, ClientIp, Cookie, Cookies, Created, CspNonce, CsrfField, Current, Download, ETag, EventReceiver,
+    EventSender, EventStream, FieldErrors, Fields, Filter, FilterList, Flash, FlashMessages, Headers, HttpMethod,
+    IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
+    MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query,
+    RequestId, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, SseEvent,
+    TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing,
 };
+pub use rors_web::{ChunkReceiver, ChunkSender, StreamBody};
+
+/// Respostas com o corpo gerado aos poucos (ADR 0363): os tipos auxiliares de [`StreamBody`].
+pub mod stream {
+    pub use rors_web::{ClientGone, MAX_STREAM_CHANNEL_CAPACITY, Ndjson, StreamAborted};
+}
+
+/// Server-Sent Events (ADRs 0293 e 0360): os limites e a trait [`Stream`](sse::Stream) aceita
+/// por [`EventStream::new`]. Os tipos principais ([`SseEvent`], [`EventStream`]) ficam na raiz.
+pub mod sse {
+    pub use rors_web::{DEFAULT_KEEP_ALIVE, Disconnected, MAX_CHANNEL_CAPACITY, Stream};
+}
 
 /// Armazenamento das sessões de navegador (ADR 0018): o padrão é [`session::MemoryStore`];
 /// registre outro com `.provide::<dyn rors::session::SessionStore>(..)`.
@@ -42,6 +55,19 @@ pub mod idempotency {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_auth::{DbIdempotencyStore, IDEMPOTENCY_TABLE, create_idempotency_table};
     pub use rors_web::{Claim, IdempotencyFuture, IdempotencyStore, IdempotencyStoreError, StoredResponse};
+}
+
+/// Webhooks recebidos (ADRs 0361 e 0362): [`sign`](webhook::sign) monta o cabeçalho de
+/// assinatura, e os ids das entregas ficam num [`WebhookDeliveries`](webhook::WebhookDeliveries):
+/// em memória por padrão, ou na tabela `rors_webhook_deliveries` com `.database()` e
+/// `web.webhook_deliveries = "database"`.
+pub mod webhook {
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_auth::{DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, WebhookTxExt, create_webhook_deliveries_table};
+    pub use rors_web::webhook::{
+        DeliveriesFuture, MAX_EVENT_ID_BYTES, MAX_REMEMBERED_DELIVERIES, MAX_SIGNATURE_HEADER_BYTES, MAX_SIGNATURES,
+        MemoryDeliveries, WebhookDeliveries, WebhookDeliveriesError, check_event_id, sign,
+    };
 }
 
 pub use axum;
@@ -125,8 +151,17 @@ pub mod contract {
 /// }
 /// ```
 pub mod policy {
-    pub use rors_web::policy::{Authz, Decision};
+    pub use rors_macros::Permission;
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_record::policy::Policy;
+    pub use rors_web::policy::{Authz, Decision, Permission, Permissions};
+
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use crate::load::Load;
 }
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+mod load;
 
 /// Aplica a decisão de uma policy: `authorize!(policy::update(&user, &post))?;`.
 ///
@@ -158,6 +193,21 @@ macro_rules! authorize {
         $crate::__private::authorize($decision, ::core::stringify!($decision))
     };
     ($($other:tt)*) => {
+        ::core::compile_error!(
+            "`authorize!` recebe uma expressão que devolve `Decision` ou `bool`: authorize!(policy::acao(&usuario, &recurso))?;"
+        )
+    };
+}
+
+/// O `authorize!` de uma action `#[action(.., sensitive)]`, posto pela macro no lugar dele
+/// (ADR 0383): registra também a decisão que permite. Detalhe de implementação.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __authorize_sensitive {
+    ($action:literal, $decision:expr $(,)?) => {
+        $crate::__private::authorize_sensitive($decision, ::core::stringify!($decision), $action)
+    };
+    ($action:literal, $($other:tt)*) => {
         ::core::compile_error!(
             "`authorize!` recebe uma expressão que devolve `Decision` ou `bool`: authorize!(policy::acao(&usuario, &recurso))?;"
         )
@@ -203,12 +253,13 @@ pub mod record {
         Date, Db, DbEnum, DbError, DefaultValue, Dialect, Executor, Expr, FieldType, Filtered, FromRow, HasMany,
         HasManyThrough, HasOne, Having, Id, Item, Join2Column, Join2Filter, Join2Order, Join2Projection, JoinColumn,
         JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinSelectOrder,
-        JoinVia, JoinWithQuery, Joined, Joined2, Joined2Select, JoinedSelect, LimitPer, Lint, Load, MAX_PAGE_SIZE,
-        ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order, Over, Paginated,
-        ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema, SelectOrder,
-        Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn, Upsert,
-        Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star, create_audits_table,
-        dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx, sum,
+        JoinVia, JoinWithQuery, Joined, Joined2, Joined2Select, JoinedSelect, Json, LimitPer, Lint, Load,
+        MAX_PAGE_SIZE, ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order,
+        Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema,
+        SelectOrder, Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn,
+        Upsert, Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star,
+        create_audits_table, dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx, sum,
+        tenant,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -221,7 +272,10 @@ pub mod record {
 
     impl DatabaseExt for crate::AppBuilder {
         fn database(self) -> Self {
-            self.on_boot(rors_record::install).on_boot(install_session_store).on_boot(install_idempotency_store)
+            self.on_boot(rors_record::install)
+                .on_boot(install_session_store)
+                .on_boot(install_idempotency_store)
+                .on_boot(install_webhook_deliveries)
         }
     }
 
@@ -251,6 +305,24 @@ pub mod record {
 
     /// Com `web.idempotency.store = "database"`, registra as chaves na tabela
     /// `rors_idempotency` (sem trocar um `dyn IdempotencyStore` que a aplicação já registrou).
+    /// `web.webhook_deliveries = "database"` (ADR 0362): os ids na tabela
+    /// `rors_webhook_deliveries`, se outro armazenamento não foi registrado.
+    fn install_webhook_deliveries(
+        config: &rors_core::Config,
+        services: &mut rors_core::Services,
+    ) -> Result<(), DbError> {
+        if config.framework().web.webhook_deliveries != "database"
+            || services.contains::<dyn rors_web::WebhookDeliveries>()
+        {
+            return Ok(());
+        }
+        if let Some(db) = services.get::<Db>() {
+            let store = rors_auth::DbWebhookDeliveries::new((*db).clone());
+            services.insert::<dyn rors_web::WebhookDeliveries>(std::sync::Arc::new(store));
+        }
+        Ok(())
+    }
+
     fn install_idempotency_store(
         config: &rors_core::Config,
         services: &mut rors_core::Services,
@@ -439,14 +511,18 @@ pub mod prelude {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform, subscriber};
     pub use crate::mailer::{CtxMailerExt as _, Mail, MailTemplate, MailerExt as _};
-    pub use crate::policy::Decision;
+    pub use crate::policy::{Decision, Permission, Permissions};
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use crate::policy::{Load, Policy};
     pub use crate::t;
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use crate::webhook::WebhookTxExt as _;
     pub use crate::{
         Accept, Accepted, App, AppError, Authenticated, BearerToken, Body, ClientIp, Contract, Cookie, Cookies,
-        Created, Ctx, Current, Download, ETag, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
+        Created, Ctx, Current, Download, ETag, EventStream, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
         IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Negotiate,
         NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, Result, Session, Sorting,
-        Sparse, TraceContext, Validation, action, authorize,
+        Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
@@ -490,7 +566,7 @@ pub mod __private {
     pub use rors_web::action::{
         ACTIONS, ActionDef, ActionDeprecation, ActionFuture, ActionRoute, HttpMethod, erased_route,
     };
-    pub use rors_web::policy::{Authz, authorize};
+    pub use rors_web::policy::{Authz, authorize, authorize_sensitive};
     /// Itens usados por `#[mail_preview]`.
     pub mod mailer {
         pub use linkme;

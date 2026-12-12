@@ -236,8 +236,8 @@ enum Cmd {
 /// Ajuda dos campos dos geradores de dados.
 const FIELDS_HELP: &str = "Campos `nome:tipo[:modificador…]`.
 
-Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, references,
-enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
+Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, json (um valor JSON
+qualquer, rors::record::Json<serde_json::Value>; fora do scaffold), references, enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
 no shell: 'status:enum{draft,published}').
 Modificadores: um número depois de string (limite de caracteres: name:string:120; padrão 255),
 null (aceita NULL; campo Option), uniq (único), index (índice),
@@ -370,6 +370,26 @@ enum GenerateCmd {
     /// Confirmação de e-mail na fatia `accounts` (exige `generate auth`): link de uso único por
     /// e-mail, só o hash no banco, e `confirmed_user` para exigir o e-mail confirmado
     EmailConfirmation {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Login por link enviado ao e-mail na fatia `accounts` (exige `generate auth`): link de uso
+    /// único e curto (15 minutos), só o hash no banco, sem revelar quais e-mails têm conta
+    MagicLink {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Papéis e permissões na fatia `accounts` (exige `generate auth`): o enum `Perm`, as tabelas
+    /// `roles`, `role_permissions` e `user_roles`, `permissions_of` e `GET /permissions`
+    Rbac {
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -660,7 +680,7 @@ enum CheckCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Lista as actions de comando sem `authorize!(..)?;` nem `skip_authz` e falha se houver (RORS-SEC-020)
+    /// Lista as actions de comando sem `authorize!(..)?;` nem `skip_authz` e falha se houver (RORS-SEC-020); avisa das leituras por `{id}` sem `Load`
     Authz {
         #[arg(long)]
         json: bool,
@@ -1730,6 +1750,18 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         GenerateCmd::EmailConfirmation { dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let data::AuthPlan { plan, warnings } = data::email_confirmation(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::MagicLink { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::magic_link(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
+        GenerateCmd::Rbac { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::rbac(&root, &krate, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }

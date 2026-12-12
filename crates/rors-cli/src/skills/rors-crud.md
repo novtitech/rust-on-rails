@@ -40,7 +40,7 @@ rors verify
 - **Validação:** no changeset gerado (`#[validate(not_blank, length(max = 255))]`). Valor duplicado em coluna única vira `422` com o erro no campo (`RORS-VAL-001`).
 - **Listagem:** a action `index` pagina com `?page=` e `?per_page=`. Filtros usam o query builder (`Product::query().filter(products::price_cents.gt(0))`).
 - **Rotas públicas:** as actions do `resource` não têm autorização; chame `authorize!(sua_policy(..))?;` nas que alteram dados (`rors check authz` lista as que faltam).
-- **Policy do `scaffold`:** a `manage_<record>` gerada só libera escrita num build de depuração em `development` ou `test`. Escreva a regra (dono ou papel, com `current_user` do `rors generate auth`) e troque o motivo `<record>_policy_not_written`; o `rors verify` avisa enquanto ele estiver lá. As leituras continuam públicas: proteja-as também se o Record tiver dados de terceiros.
+- **Policy do `scaffold`:** a `manage_<record>` gerada só libera escrita num build de depuração em `development` ou `test`. Escreva a regra (dono ou papel, com `current_user` do `rors generate auth`) e troque o motivo `<record>_policy_not_written`; o `rors verify` avisa enquanto ele estiver lá. As leituras continuam públicas: proteja-as também se o Record tiver dados de terceiros. Com `--owner`, a regra do dono já vem escrita: a `<Record>Policy` com `scope` filtra a lista e as leituras por id (`Record::query().scoped::<RecordPolicy>(&user).find(id, &db)`), e o registro de outro usuário responde `404`. Para ler um registro de outra pessoa por id numa action nova, use esse mesmo escopo, nunca `Record::find(id)` sozinho.
 
 ## 5. Testes
 

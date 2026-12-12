@@ -28,13 +28,17 @@ use crate::middleware::{Inner, Next};
 ///     Html(format!("<script nonce=\"{}\">iniciar()</script>", nonce.as_str()))
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CspNonce(std::sync::Arc<str>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CspNonce([u8; NONCE_LEN]);
+
+/// Caracteres do nonce: 128 bits em hexadecimal.
+const NONCE_LEN: usize = 32;
 
 impl CspNonce {
     /// O nonce, em hexadecimal (pronto para um atributo `nonce`).
     pub fn as_str(&self) -> &str {
-        &self.0
+        // Só `new_nonce` o cria, com dígitos hexadecimais em ASCII.
+        std::str::from_utf8(&self.0).unwrap_or_default()
     }
 }
 
@@ -362,15 +366,15 @@ impl Security {
             .into_response()
             }
             _ => {
-                if let Some(n) = &nonce {
-                    // `Arc`: a action e o Bridge leem o nonce sem copiar a string.
-                    req.extensions_mut().insert(CspNonce(n.clone()));
+                if let Some(n) = nonce {
+                    // `Copy`: o nonce vive no próprio valor, sem `Arc` (ADR 0372).
+                    req.extensions_mut().insert(n);
                 }
                 next.run(req).await
             }
         };
         if let (Some(headers), Some(nonce)) = (&self.headers, nonce) {
-            headers.apply(response.headers_mut(), &nonce);
+            headers.apply(response.headers_mut(), nonce.as_str());
         }
         if let Some((cors, allowed)) = cors {
             cors.decorate(response.headers_mut(), allowed);
@@ -641,16 +645,16 @@ fn origin_host(origin: &str) -> Option<&str> {
     origin.split_once("://").map(|(_, rest)| rest).filter(|h| !h.is_empty() && !h.contains('/'))
 }
 
-/// 128 bits do CSPRNG do sistema, em hexadecimal (uma alocação por requisição).
-fn new_nonce() -> Option<std::sync::Arc<str>> {
+/// 128 bits do CSPRNG do sistema, em hexadecimal e no próprio valor, sem alocar (ADR 0372).
+fn new_nonce() -> Option<CspNonce> {
     let digit = |n: u8| char::from_digit(u32::from(n), 16).and_then(|c| u8::try_from(c).ok()).unwrap_or(b'0');
-    let mut bytes = [0u8; 16];
+    let mut bytes = [0u8; NONCE_LEN / 2];
     getrandom::fill(&mut bytes).ok()?;
-    let mut hex = [0u8; 32];
+    let mut hex = [0u8; NONCE_LEN];
     for (pair, b) in hex.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
         *pair = [digit(b >> 4), digit(b & 0xf)];
     }
-    std::str::from_utf8(&hex).ok().map(std::sync::Arc::from)
+    Some(CspNonce(hex))
 }
 
 /// `RORS-SEC-001`: actions que mudam estado, recebem a sessão por cookie (`Session` ou
@@ -890,16 +894,16 @@ X-Injetado: 1"
         let dev = Security::from_config(&section(), "development").unwrap().headers.unwrap();
         let mut map = HeaderMap::new();
         let nonce = new_nonce().unwrap();
-        dev.apply(&mut map, &nonce);
+        dev.apply(&mut map, nonce.as_str());
         let csp = map.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
-        assert!(csp.contains(&format!("'nonce-{nonce}'")) && !csp.contains("unsafe-inline"), "{csp}");
+        assert!(csp.contains(&format!("'nonce-{}'", nonce.as_str())) && !csp.contains("unsafe-inline"), "{csp}");
         assert_eq!(map.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
         assert!(map.get(header::STRICT_TRANSPORT_SECURITY).is_none());
         let staging = Security::from_config(&section(), "staging").unwrap().headers.unwrap();
         assert!(staging.hsts.is_some(), "HSTS fora dos ambientes locais");
         let prod = Security::from_config(&section(), "production").unwrap().headers.unwrap();
         let mut map = headers(&[("content-security-policy", "default-src 'none'")]);
-        prod.apply(&mut map, &new_nonce().unwrap());
+        prod.apply(&mut map, new_nonce().unwrap().as_str());
         assert!(map.get(header::STRICT_TRANSPORT_SECURITY).is_some());
         assert_eq!(map.get(header::CONTENT_SECURITY_POLICY).unwrap(), "default-src 'none'", "a da action prevalece");
     }
@@ -928,6 +932,7 @@ X-Injetado: 1"
     #[test]
     fn nonces_are_random_hex() {
         let (a, b) = (new_nonce().unwrap(), new_nonce().unwrap());
+        let (a, b) = (a.as_str(), b.as_str());
         assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f')));
         assert_ne!(a, b);

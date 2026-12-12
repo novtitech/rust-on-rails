@@ -360,4 +360,34 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0355](0355-orcamento-de-css-por-pagina.md) | Orçamento de CSS por página | Proposta |
 | [0356](0356-metricas-dos-eventos-de-dominio.md) | Métricas dos eventos de domínio | Proposta |
 | [0357](0357-eventos-no-dashboard-de-jobs.md) | Eventos de domínio no dashboard de jobs | Proposta |
+| [0358](0358-orcamento-medido-em-gzip.md) | Orçamento de bundle medido em gzip | Proposta |
+| [0359](0359-coluna-json-no-record.md) | Coluna JSON como campo de Record | Proposta |
+| [0360](0360-eventos-sse-tipados.md) | Eventos SSE tipados | Proposta |
+| [0361](0361-webhooks-recebidos-assinados.md) | Webhooks recebidos com assinatura HMAC conferida | Proposta |
+| [0362](0362-entregas-de-webhook-repetidas.md) | Entregas de webhook repetidas pelo id do evento | Proposta |
+| [0363](0363-corpo-em-fluxo.md) | Resposta com o corpo gerado aos poucos | Proposta |
+| [0364](0364-anexo-no-corpo-em-fluxo.md) | Nome de arquivo no corpo em fluxo | Proposta |
+| [0365](0365-tipo-json-nos-geradores.md) | Tipo `json` nos geradores | Proposta |
+| [0366](0366-entrega-de-webhook-na-transacao.md) | Id da entrega de webhook na transação do efeito | Proposta |
+| [0367](0367-login-por-link.md) | Login por link enviado ao e-mail com `rors generate magic-link` | Proposta |
+| [0368](0368-tipo-da-coluna-do-dual-write.md) | `rors db lint` confere o tipo da coluna nova do `dual_write` | Proposta |
+| [0369](0369-deprecated-column.md) | `#[record(deprecated_column = "…")]` na fase "switch" do expand/contract | Proposta |
+| [0370](0370-sql-com-coluna-marcada.md) | `rors db lint` avisa sobre `sql!` que cita uma `deprecated_column` | Proposta |
+| [0371](0371-chave-do-limitador-na-pilha.md) | Chave do limitador na pilha, e camadas encadeadas sem caixa descartadas | Proposta |
+| [0372](0372-nonce-da-csp-sem-alocacao.md) | Nonce da CSP no próprio valor, sem alocação | Proposta |
+| [0373](0373-escopo-de-policy.md) | Trait `Policy<R>` com `scope`: o que cada um pode ler, filtrado no SQL | Proposta |
+| [0374](0374-extrator-load.md) | Extrator `Load<R, P>`: o registro do `{id}` da rota lido pelo escopo da policy | Proposta |
+| [0375](0375-load-exige-id-na-compilacao.md) | O `#[action]` recusa um `Load` numa rota sem `{id}` | Proposta |
+| [0376](0376-check-authz-confere-leituras.md) | O `check authz` avisa das leituras por `{id}` sem `Load` | Proposta |
+| [0377](0377-scaffold-com-dono-le-pelo-escopo.md) | O `scaffold --owner` e a `api` com dono leem pelo escopo da policy | Proposta |
+| [0378](0378-referencia-com-dono-pelo-escopo.md) | A referência a um Record com dono é lida pelo escopo do alvo | Proposta |
+| [0379](0379-permissoes-do-rbac.md) | `#[derive(Permission)]` e `Permissions<P>`: as permissões do RBAC como tipo | Proposta |
+| [0380](0380-generate-rbac.md) | `rors generate rbac`: papéis e permissões no banco | Proposta |
+| [0381](0381-revogacao-de-papel-sem-cache.md) | `revoke_role` e permissões lidas sem cache: revogar vale na próxima requisição | Proposta |
+| [0382](0382-permissoes-de-um-papel.md) | `set_role_permissions`: trocar as permissões de um papel sem recriá-lo | Proposta |
+| [0383](0383-acoes-sensiveis.md) | `#[action(.., sensitive)]`: a decisão que permite também vai para a auditoria | Proposta |
+| [0384](0384-acoes-sensiveis-no-check-authz.md) | As ações `sensitive` no `rors routes --json` e no `check authz` | Proposta |
+| [0385](0385-ator-nos-eventos-de-autorizacao.md) | O ator (o `subject` da sessão) nos eventos de autorização | Proposta |
+| [0386](0386-escopos-por-action.md) | Tokens de API restritos a actions (`"actions"` e `ApiAccess::action`) | Proposta |
+| [0387](0387-multi-tenant-por-linha.md) | Multi-tenant por linha (`#[record(tenant = "..")]`, `tenant::with_tenant`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

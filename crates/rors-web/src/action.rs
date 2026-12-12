@@ -112,6 +112,8 @@ pub struct ActionDef {
     pub authz: crate::policy::Authz,
     /// O motivo de `#[action(.., skip_authz = "motivo")]`.
     pub skip_authz: Option<&'static str>,
+    /// `#[action(.., sensitive)]`: o `authorize!` registra também a decisão que permite (ADR 0383).
+    pub sensitive: bool,
     /// Limite do corpo em bytes de `#[action(.., body_limit = "10MB")]` (ADR 0139); `None` usa
     /// o padrão de 2 MiB dos extratores.
     pub body_limit: Option<usize>,
@@ -123,6 +125,9 @@ pub struct ActionDef {
     /// Depreciação de `#[action(.., deprecated = "AAAA-MM-DD")]` (ADR 0334), com as datas já
     /// conferidas pela macro; vale sobre a de um prefixo de `[[web.deprecations]]`.
     pub deprecated: Option<ActionDeprecation>,
+    /// A fonte de `Webhook<S>` entre os argumentos (`WebhookSource::NAME`, ADR 0361): o boot
+    /// recusa a action se `[webhooks.<nome>]` não estiver configurada.
+    pub webhook: Option<&'static str>,
     /// Corpo, query, caminho e resposta lidos da assinatura, para o `openapi.json` (ADR 0075).
     pub api: rors_contract::openapi::Shape,
     pub route: fn() -> ActionRoute,
@@ -172,6 +177,9 @@ pub struct RouteInfo {
     pub authz: crate::policy::Authz,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_authz: Option<&'static str>,
+    /// `true` quando a action declara `sensitive` (ADR 0384); ausente no JSON quando não.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
     /// Limite do corpo em bytes, quando a action declara `body_limit`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body_limit: Option<usize>,
@@ -209,6 +217,7 @@ impl From<&ActionDef> for RouteInfo {
             line: def.line,
             authz: def.authz,
             skip_authz: def.skip_authz,
+            sensitive: def.sensitive,
             body_limit: def.body_limit,
             timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
             rate_limit: def.rate_limit,
@@ -467,10 +476,12 @@ pub(crate) mod tests {
             line: 1,
             authz: crate::policy::Authz::Unchecked,
             skip_authz: None,
+            sensitive: false,
             body_limit: None,
             timeout: None,
             rate_limit: None,
             deprecated,
+            webhook: None,
             api: rors_contract::openapi::Shape::EMPTY,
             route: noop,
         })

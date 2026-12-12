@@ -12,12 +12,17 @@ serde.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# Segredos aleatórios dos testes de webhook (`tests/webhooks.rs`).
+getrandom.workspace = true
 # Corpo de requisição que nunca chega, para o teste do prazo de leitura do formulário.
 http-body-util = { workspace = true, features = ["channel"] }
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+# Captura dos eventos de auditoria do `authorize!` (`tests/permissions.rs`).
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

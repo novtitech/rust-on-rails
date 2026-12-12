@@ -239,6 +239,7 @@ fn format_report(report: &ActionReport) -> String {
     let access = match (r.authz, r.skip_authz) {
         (Authz::Authorized, _) => "`authorize!(..)?` no corpo".to_owned(),
         (Authz::Skipped, Some(reason)) => format!("`skip_authz`: {reason}"),
+        (Authz::Scoped, _) if r.kind == ActionKind::Query => "`Load` pelo escopo da policy".to_owned(),
         (Authz::Unchecked, _) if r.kind == ActionKind::Query => "leitura sem `authorize!` (permitida)".to_owned(),
         _ => "⚠ command sem `authorize!(..)?` nem `skip_authz` (RORS-SEC-020; `check authz`)".to_owned(),
     };

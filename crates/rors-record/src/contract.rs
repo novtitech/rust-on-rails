@@ -3,7 +3,7 @@
 use rors_contract::serde_json::{Value, json};
 use rors_contract::{TsType, array_of, schema};
 
-use crate::{CursorPage, Date, Id, Paginated, Timestamp};
+use crate::{CursorPage, Date, Id, Json, Paginated, Timestamp};
 
 impl<T> TsType for Id<T> {
     /// O id é escrito como número.
@@ -35,6 +35,17 @@ impl TsType for Date {
 
     fn json_schema() -> Value {
         json!({ "type": "string", "format": "date" })
+    }
+}
+
+impl<T: TsType> TsType for Json<T> {
+    /// O valor de dentro, como o serde o escreve: a coluna JSON não aparece no contrato.
+    fn ts_type() -> String {
+        T::ts_type()
+    }
+
+    fn json_schema() -> Value {
+        T::json_schema()
     }
 }
 
@@ -109,5 +120,13 @@ mod tests {
         assert_eq!(page["properties"]["items"]["items"]["type"], "integer");
         let paginated = <Paginated<Date>>::json_schema();
         assert_eq!(paginated["required"], json!(["items", "page", "per_page", "total", "total_pages"]));
+    }
+
+    #[test]
+    fn a_json_column_is_described_by_the_value_inside() {
+        assert_eq!(<Json<Value>>::ts_type(), "unknown");
+        assert_eq!(<Json<Value>>::json_schema(), json!({}));
+        assert_eq!(<Option<Json<Vec<String>>>>::ts_type(), "string[] | null");
+        assert_eq!(<Json<Date>>::json_schema(), Date::json_schema());
     }
 }

@@ -223,13 +223,12 @@ fn bearer_token(headers: &HeaderMap) -> Option<&[u8]> {
 }
 
 /// Os 16 primeiros bytes do SHA-256 de `value`, em hexadecimal (32 caracteres), no fim de `key`.
-fn push_digest(key: &mut String, value: &[u8]) {
+fn push_digest<W: std::fmt::Write>(key: &mut W, value: &[u8]) -> std::fmt::Result {
     use sha2::Digest as _;
-    use std::fmt::Write as _;
     for byte in sha2::Sha256::digest(value).iter().take(16) {
-        // Escrever numa `String` não falha.
-        let _ = write!(key, "{byte:02x}");
+        write!(key, "{byte:02x}")?;
     }
+    Ok(())
 }
 
 /// Rede `endereço/prefixo`.
@@ -307,15 +306,19 @@ fn ip_key(ip: IpAddr, prefix: u8) -> String {
 }
 
 /// Texto curto montado na pilha, sem alocar (ADR 0062). Cabe a chave de um IPv6 com o prefixo
-/// (até 43 caracteres); um texto maior é recusado com `fmt::Error`.
+/// (até 43 caracteres) e a chave de uma regra com o IP e um hash (ADR 0371); um texto maior é
+/// recusado com `fmt::Error`.
 struct InlineStr {
-    buf: [u8; 64],
+    buf: [u8; INLINE_KEY],
     len: usize,
 }
 
+/// Bytes do [`InlineStr`]: o IPv6 com prefixo, o separador e dois hashes de 32 caracteres.
+const INLINE_KEY: usize = 128;
+
 impl InlineStr {
     const fn new() -> Self {
-        Self { buf: [0; 64], len: 0 }
+        Self { buf: [0; INLINE_KEY], len: 0 }
     }
 
     fn as_str(&self) -> Option<&str> {
@@ -514,11 +517,20 @@ impl RateLimiter {
         let Some(first) = rules.next() else { return Ok(()) };
         // Caminho comum, uma regra só: sem as listas do caso geral (ADR 0062).
         if rules.clone().next().is_none() {
-            let key = first.key_for(ip, path, query, headers);
+            // A chave é montada na pilha; só a que não cabe vai para uma `String` (ADR 0371).
+            let mut inline = InlineStr::new();
+            let owned: String;
+            let key = match first.write_key(&mut inline, ip, path, query, headers).ok().and_then(|()| inline.as_str()) {
+                Some(key) => key,
+                None => {
+                    owned = first.key_for(ip, path, query, headers);
+                    owned.as_str()
+                }
+            };
             let now = self.now();
             let mut table = lock(&first.table);
-            let new_tat = first.decide(&mut table, &key, now, self.max_keys)?;
-            first.store(&mut table, &key, new_tat, now, self.max_keys, &self.warned_full);
+            let new_tat = first.decide(&mut table, key, now, self.max_keys)?;
+            first.store(&mut table, key, new_tat, now, self.max_keys, &self.warned_full);
             return Ok(());
         }
         let matched: Vec<(&Rule, String)> =
@@ -705,33 +717,47 @@ impl Rule {
     /// continua valendo (omitir o cabeçalho não escapa das outras partes da chave). Token,
     /// cabeçalhos de credenciais e parâmetros entram como hash.
     fn key_for(&self, ip: Option<&str>, path: &str, query: Option<&str>, headers: &HeaderMap) -> String {
-        // Uma única `String`: a chave é montada em toda requisição.
         let mut key = String::with_capacity(48);
+        // Escrever numa `String` não falha.
+        let _ = self.write_key(&mut key, ip, path, query, headers);
+        key
+    }
+
+    /// Escreve a chave de [`Rule::key_for`] em `key`; o erro vem só de quem a recebe, como o
+    /// [`InlineStr`] cheio.
+    fn write_key<W: std::fmt::Write>(
+        &self,
+        key: &mut W,
+        ip: Option<&str>,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+    ) -> std::fmt::Result {
         for (i, part) in self.key.iter().enumerate() {
             if i > 0 {
-                key.push('\u{1f}');
+                key.write_char('\u{1f}')?;
             }
             let value = match part {
                 KeyPart::Ip => std::borrow::Cow::Borrowed(ip.unwrap_or("desconhecido")),
                 KeyPart::Path => std::borrow::Cow::Borrowed(path),
                 KeyPart::Token => {
                     match bearer_token(headers) {
-                        Some(token) => push_digest(&mut key, token),
-                        None => key.push_str(MISSING),
+                        Some(token) => push_digest(key, token)?,
+                        None => key.write_str(MISSING)?,
                     }
                     continue;
                 }
                 KeyPart::Query(name) => {
                     match query_values(query, name) {
-                        Some(values) => push_digest(&mut key, &values),
-                        None => key.push_str(MISSING),
+                        Some(values) => push_digest(key, &values)?,
+                        None => key.write_str(MISSING)?,
                     }
                     continue;
                 }
                 KeyPart::Header(name) if crate::headers::is_secret_header(name) => {
                     match headers.get(name) {
-                        Some(value) => push_digest(&mut key, value.as_bytes()),
-                        None => key.push_str(MISSING),
+                        Some(value) => push_digest(key, value.as_bytes())?,
+                        None => key.write_str(MISSING)?,
                     }
                     continue;
                 }
@@ -739,9 +765,11 @@ impl Rule {
                     .get(name)
                     .map_or(std::borrow::Cow::Borrowed(MISSING), |v| String::from_utf8_lossy(v.as_bytes())),
             };
-            key.extend(value.chars().take(MAX_KEY_PART));
+            for c in value.chars().take(MAX_KEY_PART) {
+                key.write_char(c)?;
+            }
         }
-        key
+        Ok(())
     }
 
     /// GCRA, sem gravar o TAT: o novo TAT se a requisição couber, ou a recusa com o tempo de
@@ -1012,7 +1040,10 @@ mod tests {
         assert!(l.check(&Method::GET, "/", None, ip("203.0.113.9"), &h).is_err());
         assert!(l.check(&Method::GET, "/", None, ip("203.0.113.10"), &h).is_ok(), "outro cliente");
         let mut text = InlineStr::new();
-        assert!(std::fmt::Write::write_str(&mut text, &"x".repeat(65)).is_err(), "texto maior que a pilha é recusado");
+        assert!(
+            std::fmt::Write::write_str(&mut text, &"x".repeat(INLINE_KEY + 1)).is_err(),
+            "texto maior que a pilha é recusado"
+        );
     }
 
     #[test]
@@ -1073,6 +1104,34 @@ mod tests {
         let long = std::iter::repeat_n("for=10.0.0.9", 100).collect::<Vec<_>>().join(", ");
         let h = headers(&[("forwarded", &format!("for=198.51.100.1, {long}"))]);
         assert_eq!(forwarded_client(peer, &h, &trusted, fwd), ip("10.0.0.9"), "no máximo 64 saltos");
+    }
+
+    #[test]
+    fn the_key_on_the_stack_is_the_same_and_a_longer_one_is_kept_whole() {
+        let mut r = RateLimitRule::new("tenant", "1/min");
+        r.key = vec!["ip".into(), "token".into(), "header:X-Tenant".into()];
+        let rule = Rule::from_config(&r).unwrap();
+        let mut h = HeaderMap::new();
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer segredo-do-cliente"));
+        h.insert("x-tenant", HeaderValue::from_static("acme"));
+        let mut inline = InlineStr::new();
+        rule.write_key(&mut inline, Some("2001:db8:aaaa:bbbb::/64"), "/", None, &h).unwrap();
+        assert_eq!(inline.as_str(), Some(rule.key_for(Some("2001:db8:aaaa:bbbb::/64"), "/", None, &h).as_str()));
+
+        // Uma chave maior que o buffer vai inteira para a `String`: duas que só diferem no fim
+        // são chaves diferentes, e a mesma repetida estoura a cota.
+        r.key = vec!["header:X-Tenant".into()];
+        let l = limiter(vec![r], &[], 10);
+        let tenant = |end: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-tenant", HeaderValue::from_str(&format!("{}{end}", "t".repeat(200))).unwrap());
+            h
+        };
+        let mut overflow = InlineStr::new();
+        assert!(l.rules[0].write_key(&mut overflow, None, "/", None, &tenant("a")).is_err(), "não cabe na pilha");
+        assert!(l.check(&Method::GET, "/", None, None, &tenant("a")).is_ok());
+        assert!(l.check(&Method::GET, "/", None, None, &tenant("b")).is_ok(), "outra chave");
+        assert_eq!(l.check(&Method::GET, "/", None, None, &tenant("a")).unwrap_err().rule, "tenant");
     }
 
     #[test]

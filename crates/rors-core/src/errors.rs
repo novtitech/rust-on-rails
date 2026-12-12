@@ -211,6 +211,10 @@ catalog! {
         "Use um identificador curto e estável como ator (ex.: `user:42`), sem dados pessoais.";
     "RORS-DB-043", "docs/04-camada-de-dados.md", "A linha da trilha de auditoria de um Record com `#[record(audited)]` não foi gravada; a mudança não vale sem ela.",
         "Crie a tabela `rors_audits` numa migration com `rors::record::create_audits_table(m)` e rode `db migrate`. Com `&mut tx`, não faça commit da transação depois do erro.";
+    "RORS-DB-044", "docs/04-camada-de-dados.md", "Uma operação num Record com `#[record(tenant = \"..\")]` rodou sem um escopo de tenant; nada foi lido nem gravado.",
+        "Abra o escopo com `rors::record::tenant::with_tenant(id, futuro)` na requisição ou no job. Para atravessar tenants de propósito (administração, manutenção), use `tenant::across_tenants(futuro)`.";
+    "RORS-DB-045", "docs/04-camada-de-dados.md", "Uma escrita num Record com tenant pôs na coluna do tenant um valor diferente do tenant do escopo; nada foi gravado.",
+        "Tire a coluna do tenant do changeset (o tenant do escopo é usado na inclusão) ou faça a escrita dentro de `tenant::with_tenant` do tenant certo.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",
@@ -355,6 +359,12 @@ catalog! {
         "Envie `Idempotency-Key` com um UUID novo por operação e repita a mesma chave só ao repetir a mesma requisição.";
     "RORS-WEB-009", "docs/08-sistema-web.md", "O armazenamento compartilhado da `Idempotency-Key` (`web.idempotency.store = \"database\"`) não respondeu (`503`); a action não executou.",
         "O cliente repete com a mesma chave. No servidor, confira o log (`rors.idempotency`), a conexão com o banco e se a migration com `rors::idempotency::create_idempotency_table` foi aplicada.";
+    "RORS-WEB-010", "docs/08-sistema-web.md", "A assinatura do webhook recebido está ausente, malformada, não confere com o segredo da fonte ou tem o horário fora de `webhooks.<nome>.tolerance` (`401`).",
+        "Quem envia assina `<t>.<corpo>` com HMAC-SHA256 e o segredo combinado, e manda `t=<segundos unix>,v1=<hex>` no cabeçalho de `webhooks.<nome>.header`. Confira o segredo dos dois lados e o relógio de quem envia; não reenvie uma entrega antiga.";
+    "RORS-WEB-011", "docs/08-sistema-web.md", "Uma action recebe `Webhook<S>` de uma fonte sem `[webhooks.<nome>]` na configuração; o boot recusa (fora de uma action, a requisição é `500`).",
+        "Declare a fonte com `[webhooks.<nome>]` no `rors.toml` e o segredo em `RORS__WEBHOOKS__<NOME>__SECRET`, com o mesmo `<nome>` do `WebhookSource::NAME`.";
+    "RORS-WEB-012", "docs/08-sistema-web.md", "O registro das entregas de webhook já recebidas (`web.webhook_deliveries`) não respondeu em `Webhook::first_delivery` (`503`).",
+        "Quem envia tenta de novo. No servidor, confira o log (`rors.webhook`), a conexão com o banco e se a migration com `rors::webhook::create_webhook_deliveries_table` foi aplicada.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",

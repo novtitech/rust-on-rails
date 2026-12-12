@@ -48,7 +48,8 @@ pub async fn create_product(ctx: Ctx, Json(input): Json<NewProduct>) -> Result<(
 }
 
 /// Apaga um produto: exige login (`401`) e a policy `policy::delete` (`403`).
-#[action(DELETE "/products/{id}", name = "products.delete")]
+// Sensível (ADR 0383): o `authorize!` registra também quem conseguiu apagar.
+#[action(DELETE "/products/{id}", name = "products.delete", sensitive)]
 pub async fn delete_product(ctx: Ctx, session: Session, Path(id): Path<ProductId>) -> Result<StatusCode> {
     let subject = session.subject().ok_or_else(|| AppError::unauthorized("Faça login para apagar produtos."))?;
     authorize!(policy::delete(&subject))?;

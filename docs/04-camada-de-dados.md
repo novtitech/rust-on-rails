@@ -113,7 +113,7 @@ category.delete(&db).await?;           // consome o valor
 - **Executor explícito:** `&db`, `&ctx.db()` ou `&mut tx`. A mesma chamada funciona dentro de uma transação.
 - **Existe?** `Post::exists(id, &db).await?` devolve `bool` sem ler as colunas; a linha marcada por soft delete não existe ([ADR 0281](decisoes/0281-exists-e-preload.md)).
 - **Reler:** `record.reload(&db).await?` troca o Record pela linha gravada agora, depois de um `update_all`, de um job ou de um `sql!`. É o `find` pela chave, com o soft delete; se a linha não existir mais, dá `RORS-DB-012` e o Record não muda ([ADR 0280](decisoes/0280-reload.md)).
-- **Tipos de campo:** `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Timestamp`, `Date`, `Id<T>`, enums com `#[derive(DbEnum)]` e `Option<T>` deles. O tipo precisa corresponder ao da coluna (`integer` → `i32`, `big_integer`/`references` → `i64` ou `Id<T>`, `float` → `f64`); divergência é `RORS-DB-003` com `tabela.coluna` na mensagem. `Timestamp` (UTC, microssegundos, RFC 3339 no JSON) e `Date` (`AAAA-MM-DD`) são tipos do RoRs, entre os anos 0000 e 9999; valores fora disso são recusados na leitura (`400`/`422` na entrada, `RORS-DB-003` vindo do banco).
+- **Tipos de campo:** `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Timestamp`, `Date`, `Id<T>`, `rors::record::Json<T>` (coluna `json`; [ADR 0359](decisoes/0359-coluna-json-no-record.md); no contrato TypeScript e no JSON Schema, vale o de `T`, e os geradores o criam com `campo:json`, [ADR 0365](decisoes/0365-tipo-json-nos-geradores.md)), enums com `#[derive(DbEnum)]` e `Option<T>` deles. Em `Json<T>`, o valor é convertido com `serde`: um `T` que o JSON não representa recusa a consulta antes de ela chegar ao banco, um JSON gravado fora do formato de `T` é `RORS-DB-003`, e as comparações do query builder comparam o documento inteiro (igualdade de `jsonb` no PostgreSQL, o texto gravado no SQLite). O tipo precisa corresponder ao da coluna (`integer` → `i32`, `big_integer`/`references` → `i64` ou `Id<T>`, `float` → `f64`); divergência é `RORS-DB-003` com `tabela.coluna` na mensagem. `Timestamp` (UTC, microssegundos, RFC 3339 no JSON) e `Date` (`AAAA-MM-DD`) são tipos do RoRs, entre os anos 0000 e 9999; valores fora disso são recusados na leitura (`400`/`422` na entrada, `RORS-DB-003` vindo do banco).
 - **Enums ([ADR 0076](decisoes/0076-enums-gravados-como-texto.md)):** `#[derive(DbEnum)]` grava um enum sem dados como texto numa coluna `string`, cada variante com o seu nome em snake_case (`InReview` → `"in_review"`). Use também `#[serde(rename_all = "snake_case")]`, para o JSON ser igual ao banco (o derive recusa outros `rename`). Um valor gravado fora da lista é `RORS-DB-003`.
 
   ```rust
@@ -815,7 +815,21 @@ pub struct LegacyInvoice { ... }
 ```
 
 **Multi-tenancy:**
-- **Por linha:** `#[record(tenant = "account_id")]` aplica o filtro automaticamente a toda query feita com um `Ctx` que tem tenant. Uma query sem tenant em um record tenant-scoped é erro em tempo de execução, e `rors check` também acusa.
+- **Por linha** (implementado, [ADR 0387](decisoes/0387-multi-tenant-por-linha.md)): `#[record(tenant = "account_id")]` aplica o filtro automaticamente a toda consulta e escrita feita dentro de `rors::record::tenant::with_tenant(id, ..)`:
+  - métodos gerados, query builder, escritas em massa e o outro lado de joins, `with` e navegação;
+  - `create` e `insert_all` preenchem a coluna; o `upsert` não altera a linha de outro tenant;
+  - fora do escopo, a consulta é erro `RORS-DB-044` (falha fechada); um tenant diferente do escopo numa escrita é `RORS-DB-045`;
+  - `tenant::across_tenants(..)` atravessa os tenants de forma explícita.
+
+  ```rust
+  #[derive(Record)]
+  #[record(table = "tickets", tenant = "account_id")]
+  pub struct Ticket { pub id: TicketId, pub account_id: AccountId, pub title: String }
+
+  let tickets = tenant::with_tenant(account.id, Ticket::all(&db)).await?;
+  ```
+
+  Ainda faltam o middleware que resolve o tenant da requisição e a checagem no `rors check`. O `sql!` não é filtrado.
 - **Por schema** (PostgreSQL): o middleware ajusta o `search_path` por requisição.
 - **Por banco:** um pool por tenant com roteamento pelo middleware.
 
@@ -940,10 +954,10 @@ async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<
 |------|--------|----------------------------------------|
 | 1. Expand | N | Cria `quantity`. O Record escreve nas duas colunas (`#[record(dual_write(stock = "quantity"))]`, existe: [ADR 0350](decisoes/0350-dual-write-no-expand-contract.md)) |
 | 2. Migrate | N | Data migration copia `stock` → `quantity` em lotes |
-| 3. Switch | N+1 | O código passa a ler `quantity`, e `stock` fica marcado como `#[deprecated_column]` |
+| 3. Switch | N+1 | O código passa a ler `quantity`, e o Record troca o campo `stock` pela marca `#[record(deprecated_column = "stock")]` (existe: [ADR 0369](decisoes/0369-deprecated-column.md)) |
 | 4. Contract | N+2 | Remove `stock`. O lint bloqueia se ainda houver referência no código |
 
-Com `dual_write`, `create`, `update`, `insert_all`, `update_all` e `upsert` gravam o valor do campo também na coluna nova; num `update_all` com `increment`, a coluna nova recebe `campo + n`, o que acerta também as linhas de antes do expand, em que ela ainda é nula. O `sql!` não passa pelo Record e não grava a coluna nova. O `rors db lint` acusa como erro (`dual_write_column_missing`) um `dual_write` cuja coluna nova nenhuma migration cria, ou que uma migration seguinte renomeia ou apaga; tabelas que o DSL não criou e colunas citadas em `m.sql` ficam de fora ([ADR 0351](decisoes/0351-lint-do-dual-write.md)). A fase 2 é uma migration de dados (`rors g data_migration`), e a 4 é conferida pelo lint de Records ([ADR 0102](decisoes/0102-lint-de-records.md)); o `#[deprecated_column]` da fase 3 é planejado.
+Com `dual_write`, `create`, `update`, `insert_all`, `update_all` e `upsert` gravam o valor do campo também na coluna nova; num `update_all` com `increment`, a coluna nova recebe `campo + n`, o que acerta também as linhas de antes do expand, em que ela ainda é nula. O `sql!` não passa pelo Record e não grava a coluna nova. O `rors db lint` acusa como erro (`dual_write_column_missing`) um `dual_write` cuja coluna nova nenhuma migration cria, ou que uma migration seguinte renomeia ou apaga; tabelas que o DSL não criou e colunas citadas em `m.sql` ficam de fora ([ADR 0351](decisoes/0351-lint-do-dual-write.md)). Ele também compara o tipo do campo com o da coluna nova: família diferente (um `i32` gravado numa coluna `string`) é erro (`dual_write_column_type`), um `i64` numa coluna `integer` é aviso, e tipos que ele não reconhece, como newtypes e enums, ficam de fora ([ADR 0368](decisoes/0368-tipo-da-coluna-do-dual-write.md)). A fase 2 é uma migration de dados (`rors g data_migration`), e a 4 é conferida pelo lint de Records ([ADR 0102](decisoes/0102-lint-de-records.md)). Na fase 3, a marca `deprecated_column` diz que o Record deixou a coluna de propósito: a macro recusa marcar uma coluna que ainda é campo ou destino de `dual_write`, e o `rors db lint` acusa como erro a coluna marcada que é `NOT NULL` e sem padrão (`deprecated_column_required`, toda inserção do Record falharia) e a que nenhuma migration criou (`deprecated_column_unknown`); a coluna já apagada ou renomeada fica quieta ([ADR 0369](decisoes/0369-deprecated-column.md)). Uma consulta `sql!` que ainda cita a tabela e a coluna marcada ganha aviso (`sql_reads_deprecated_column`), já na fase 3, antes da migration que apaga a coluna ([ADR 0370](decisoes/0370-sql-com-coluna-marcada.md)).
 
 ## 4.12 Matriz de suporte
 

@@ -392,6 +392,7 @@ impl AppBuilder {
         for hook in self.hooks.drain(..) {
             hook(&config, &mut services)?;
         }
+        install_webhook_deliveries(&config.framework().web.webhook_deliveries, &mut services)?;
         let missing: Vec<_> =
             self.required.iter().filter(|(_, check)| !check(&services)).map(|(name, _)| *name).collect();
         if !missing.is_empty() {
@@ -446,6 +447,10 @@ impl AppBuilder {
         let exposed = crate::security::csrf_exemption_problems(&security_cfg.csrf, table.actions());
         if !exposed.is_empty() {
             return Err(BootError::Routes(exposed));
+        }
+        let unconfigured = crate::webhook::unconfigured_sources(&config.framework().webhooks, table.actions());
+        if !unconfigured.is_empty() {
+            return Err(BootError::Routes(unconfigured));
         }
         let openapi = if serve_openapi {
             let deprecations = crate::deprecation::Deprecations::from_config(&config.framework().web.deprecations);
@@ -778,6 +783,22 @@ impl App {
     }
 }
 
+/// Os ids das entregas de webhook (ADR 0362): o `dyn WebhookDeliveries` registrado ou, com
+/// `web.webhook_deliveries = "memory"`, um em memória; `database` sem o registrado (sem
+/// `.database()`) impede o boot.
+fn install_webhook_deliveries(store: &str, services: &mut rors_core::Services) -> Result<(), BootError> {
+    if services.contains::<dyn crate::WebhookDeliveries>() {
+        return Ok(());
+    }
+    if store == "database" {
+        return Err(BootError::Config(ConfigError::Invalid(
+            "`web.webhook_deliveries = \"database\"` precisa do banco: chame `.database()` no `App::builder()` e crie a tabela com uma migration que use `rors::webhook::create_webhook_deliveries_table`".into(),
+        )));
+    }
+    services.insert::<dyn crate::WebhookDeliveries>(Arc::new(crate::webhook::MemoryDeliveries::new()));
+    Ok(())
+}
+
 /// O armazenamento compartilhado da `Idempotency-Key` (ADR 0202): o registrado como
 /// `dyn IdempotencyStore`, exigido com `web.idempotency.store = "database"`.
 fn shared_idempotency(
@@ -947,8 +968,20 @@ struct AuthzItem<'a> {
 }
 
 /// O que o `check authz` não confere, dito em toda saída.
-const AUTHZ_SCOPE: &str = "confere só actions de comando (POST, PUT, PATCH, DELETE) declaradas com `#[action]`; \
-                           leituras (GET) de dados de terceiros e rotas de `.routes(..)` dependem de revisão";
+const AUTHZ_SCOPE: &str = "falha só por actions de comando (POST, PUT, PATCH, DELETE) declaradas com `#[action]`; \
+                           avisa das leituras (GET) com `{id}` sem `Load` nem `authorize!`; as demais leituras e \
+                           as rotas de `.routes(..)` dependem de revisão";
+
+/// As leituras com um segmento `{id}` no caminho (ADR 0376): quantas leem pelo escopo de uma
+/// policy (`Load`) e quais não decidem acesso (nem `Load`, nem `authorize!`, nem `skip_authz`).
+/// Valores futuros de `Authz` não contam como escopo.
+fn reads_by_id(infos: &[RouteInfo]) -> (usize, Vec<&RouteInfo>) {
+    use crate::policy::Authz;
+    let by_id = infos.iter().filter(|r| r.kind == crate::ActionKind::Query && r.path.split('/').any(|s| s == "{id}"));
+    let scoped = by_id.clone().filter(|r| r.authz == Authz::Scoped).count();
+    let unchecked = by_id.filter(|r| !matches!(r.authz, Authz::Authorized | Authz::Skipped | Authz::Scoped)).collect();
+    (scoped, unchecked)
+}
 
 /// `check authz` (ADR 0025): actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a
 /// instrução `authorize!(..)?;` nem `skip_authz`. Falha (`RORS-SEC-020`) se houver alguma; as
@@ -972,6 +1005,10 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
     let unchecked: Vec<AuthzItem<'_>> =
         commands.iter().filter(|r| !matches!(r.authz, Authz::Authorized | Authz::Skipped)).map(item).collect();
     let queries = infos.len().saturating_sub(commands.len());
+    let (reads_scoped, reads_unchecked) = reads_by_id(infos);
+    let reads_unchecked: Vec<AuthzItem<'_>> = reads_unchecked.iter().map(item).collect();
+    // Todas as rotas (comandos e leituras): o "permitido" delas vai para a auditoria (ADR 0383).
+    let sensitive: Vec<AuthzItem<'_>> = infos.iter().filter(|r| r.sensitive).map(|r| item(&r)).collect();
     let ok = unchecked.is_empty();
     if json {
         let mut report = serde_json::json!({
@@ -982,6 +1019,9 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
             "skipped": skipped,
             "unchecked": unchecked,
             "queries_not_checked": queries,
+            "reads_scoped": reads_scoped,
+            "reads_unchecked": reads_unchecked,
+            "sensitive": sensitive,
             "scope": AUTHZ_SCOPE,
         });
         if !ok && let Some(map) = report.as_object_mut() {
@@ -1011,7 +1051,26 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
                 println!("    {} {}  {}  \"{}\"", r.method, r.path, r.name, r.reason.unwrap_or_default());
             }
         }
-        println!("  Nota: {AUTHZ_SCOPE} ({queries} leitura(s) não conferida(s)).");
+        if !reads_unchecked.is_empty() {
+            println!(
+                "  ⚠ {} leitura(s) por `{{id}}` sem `Load` nem `authorize!` (aviso; confira se o registro é de terceiros):",
+                reads_unchecked.len()
+            );
+            for r in &reads_unchecked {
+                println!("    {} {}  {}  ({}:{})", r.method, r.path, r.name, r.file, r.line);
+            }
+            println!(
+                "    Leia pelo escopo da policy com `Load<Record, Policy>` ou, se o registro é público, declare \
+                 `#[action(.., skip_authz = \"motivo\")]`."
+            );
+        }
+        if !sensitive.is_empty() {
+            println!("  Sensíveis (o `authorize!` registra também o permitido, alvo `rors.policy`):");
+            for r in &sensitive {
+                println!("    {} {}  {}", r.method, r.path, r.name);
+            }
+        }
+        println!("  Nota: {AUTHZ_SCOPE} ({queries} leitura(s), {reads_scoped} pelo escopo de uma policy).");
     }
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
@@ -1076,7 +1135,7 @@ Comandos:
                             rota, acesso e pilha de middleware efetiva de uma action
   explain model <Record> [--json]
                             colunas, associações, schema e SQL de um Record
-  check authz [--json]      lista as actions de comando sem `authorize!(..)?` nem `skip_authz` (falha se houver)
+  check authz [--json]      lista as actions de comando sem `authorize!(..)?` nem `skip_authz` (falha se houver) e avisa das leituras por `{id}` sem `Load`
   check sql [--json]        prepara no banco, sem executar, cada consulta `sql!` (falha se o banco recusar alguma)
   help                      esta ajuda
 
@@ -1720,6 +1779,27 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_by_id_count_the_scoped_and_list_the_ones_that_decide_nothing() {
+        use crate::action::{ActionKind, RouteInfo};
+        use crate::policy::Authz;
+        let route = |name, path, kind, authz| RouteInfo { name, kind, authz, ..crate::deprecation::tests::info(path) };
+        let infos = [
+            route("posts.show", "/posts/{id}", ActionKind::Query, Authz::Scoped),
+            route("posts.edit", "/posts/{id}/edit", ActionKind::Query, Authz::Unchecked),
+            route("posts.public", "/posts/{id}/card", ActionKind::Query, Authz::Skipped),
+            route("posts.owned", "/posts/{id}/raw", ActionKind::Query, Authz::Authorized),
+            route("posts.index", "/posts", ActionKind::Query, Authz::Unchecked),
+            route("pages.show", "/pages/{slug}", ActionKind::Query, Authz::Unchecked),
+            route("posts.mixed", "/posts/x{id}", ActionKind::Query, Authz::Unchecked),
+            route("posts.update", "/posts/{id}", ActionKind::Command, Authz::Unchecked),
+        ];
+        let (scoped, unchecked) = super::reads_by_id(&infos);
+        assert_eq!(scoped, 1);
+        let names: Vec<&str> = unchecked.iter().map(|r| r.name).collect();
+        assert_eq!(names, ["posts.edit"], "só leituras com o segmento `{{id}}` que não decidem acesso");
+    }
+
     /// Os campos do evento `servidor iniciado`, como `nome=valor`.
     fn started_fields(version: Option<&str>, commit: Option<&str>) -> Vec<String> {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));

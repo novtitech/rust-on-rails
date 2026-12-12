@@ -463,6 +463,45 @@ pub struct MemoWithItems {
     pub items: Vec<NewMemoItem>,
 }
 
+/// Coluna JSON (ADR 0359): um tipo próprio e um documento livre opcional.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Specs {
+    pub weight: u32,
+    pub tags: Vec<String>,
+    /// Chaves que não são texto: o JSON não as representa e a gravação é recusada.
+    pub layout: Option<std::collections::BTreeMap<(u8, u8), u8>>,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "gadgets")]
+pub struct Gadget {
+    pub id: GadgetId,
+    pub specs: rors::record::Json<Specs>,
+    pub extra: Option<rors::record::Json<serde_json::Value>>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Gadget)]
+pub struct NewGadget {
+    pub specs: rors::record::Json<Specs>,
+    pub extra: Option<rors::record::Json<serde_json::Value>>,
+}
+
+/// A mesma tabela lida como documento livre, para gravar um JSON fora do formato de `Specs`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "gadgets", columns = "loose_gadgets")]
+pub struct LooseGadget {
+    pub id: LooseGadgetId,
+    pub specs: rors::record::Json<serde_json::Value>,
+    pub extra: Option<rors::record::Json<serde_json::Value>>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = LooseGadget)]
+pub struct NewLooseGadget {
+    pub specs: rors::record::Json<serde_json::Value>,
+}
+
 /// Expand/contract (ADR 0350): o Record ainda lê `stock` e grava o mesmo valor em `quantity`.
 #[derive(Record, Debug, Clone, PartialEq)]
 #[record(table = "bins", dual_write(stock = "quantity"), audited)]
@@ -503,13 +542,109 @@ pub struct OldBin {
     pub stock: i32,
 }
 
+/// A mesma tabela vista pelo código da fase "switch" (ADR 0369): lê só `quantity` e marca `stock`,
+/// que ainda é NOT NULL no schema dos testes.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "bins", columns = "bins_switched", deprecated_column = "stock")]
+pub struct BinSwitched {
+    pub id: BinSwitchedId,
+    pub label: String,
+    pub quantity: Option<i32>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = BinSwitched)]
+pub struct SwitchedBin {
+    pub label: String,
+    pub quantity: Option<i32>,
+}
+
+/// Multi-tenant por linha (ADR 0387): `issues` e `remarks` são separados por `account_id`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "orgs")]
+pub struct Org {
+    pub id: OrgId,
+    pub name: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Org)]
+pub struct NewOrg {
+    pub name: String,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "issues", tenant = "account_id", has_many(Remark))]
+pub struct Issue {
+    pub id: IssueId,
+    pub account_id: OrgId,
+    pub code: String,
+    pub title: String,
+}
+
+/// Sem a coluna do tenant: a inclusão usa o do escopo.
+#[derive(Changeset, Debug)]
+#[changeset(for = Issue)]
+pub struct NewIssue {
+    pub code: String,
+    pub title: String,
+}
+
+/// Com a coluna do tenant: precisa ser a do escopo.
+#[derive(Changeset, Debug)]
+#[changeset(for = Issue)]
+pub struct IssueIn {
+    pub account_id: OrgId,
+    pub code: String,
+    pub title: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Issue)]
+pub struct RetitleIssue {
+    pub title: String,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "remarks", tenant = "account_id", belongs_to(Issue))]
+pub struct Remark {
+    pub id: RemarkId,
+    pub account_id: OrgId,
+    pub issue_id: IssueId,
+    pub body: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Remark)]
+pub struct NewRemark {
+    pub issue_id: IssueId,
+    pub body: String,
+}
+
 fn schema(m: &mut Migration) {
+    m.create_table("orgs", |t| {
+        t.string("name");
+    });
+    m.create_table("issues", |t| {
+        t.references("account_id", "orgs");
+        t.string("code").unique();
+        t.string("title");
+    });
+    m.create_table("remarks", |t| {
+        t.references("issue_id", "issues");
+        t.references("account_id", "orgs");
+        t.string("body");
+    });
     m.create_table("bins", |t| {
         t.string("label").unique();
         t.integer("stock");
         t.integer("quantity").nullable();
     });
     rors::record::create_audits_table(m);
+    m.create_table("gadgets", |t| {
+        t.json("specs");
+        t.json("extra").nullable();
+    });
     m.create_table("memos", |t| {
         t.string("title");
         t.text("body");
@@ -1151,6 +1286,44 @@ async fn an_audited_upsert_leaves_a_create_or_an_update_line_depending_on_what_i
 }
 
 #[tokio::test]
+async fn a_json_column_round_trips_a_typed_value_and_refuses_what_does_not_fit() {
+    both("json_column", |db| async move {
+        use rors::record::Json;
+        let specs = |weight| Specs { weight, tags: vec!["leve".into(), "azul".into()], layout: None };
+        let saved = Gadget::create(NewGadget { specs: Json(specs(3)), extra: None }, &db).await.unwrap();
+        assert_eq!(Gadget::find(saved.id, &db).await.unwrap(), saved, "o tipo próprio volta igual");
+        assert_eq!(saved.specs.weight, 3, "`Json<T>` dá acesso direto ao valor");
+        assert_eq!(saved.extra, None, "a coluna anulável guarda `NULL`");
+
+        let doc = serde_json::json!({"cor": "azul", "medidas": [1, 2.5, null], "ativo": true});
+        let other =
+            Gadget::create(NewGadget { specs: Json(specs(7)), extra: Some(Json(doc.clone())) }, &db).await.unwrap();
+        let read = Gadget::find(other.id, &db).await.unwrap();
+        assert_eq!(read.extra, Some(Json(doc)), "o documento livre volta com os mesmos valores");
+
+        // A comparação do query builder vale para o documento inteiro.
+        let found = Gadget::query().filter(gadgets::specs.eq(Json(specs(7)))).all(&db).await.unwrap();
+        assert_eq!(found.iter().map(|g| g.id).collect::<Vec<_>>(), [other.id]);
+
+        // Um `T` que o JSON não representa nem chega ao banco.
+        let mut broken = specs(1);
+        broken.layout = Some([((1, 2), 3)].into_iter().collect());
+        let err = Gadget::create(NewGadget { specs: Json(broken), extra: None }, &db).await.unwrap_err();
+        assert!(err.to_string().contains("JSON não serializável"), "{err}");
+        assert_eq!(Gadget::query().count(&db).await.unwrap(), 2, "nada gravado");
+
+        // Um JSON gravado fora do formato do campo é erro de leitura com a coluna no contexto.
+        let loose = LooseGadget::create(NewLooseGadget { specs: Json(serde_json::json!({"weight": "pesado"})) }, &db)
+            .await
+            .unwrap();
+        let err = Gadget::find(Id::new(loose.id.get()), &db).await.unwrap_err();
+        let message = err.to_string();
+        assert!(message.starts_with("[RORS-DB-003]") && message.contains("gadgets.specs"), "{message}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
     let test_db = sqlite().await;
     let db = test_db.db.clone();
@@ -1175,6 +1348,73 @@ async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
     let (migration, message) = &found[0];
     assert_eq!(migration, "20261205100000_bins");
     assert!(message.contains("`Bin`") && message.contains("`bins.quantity`"), "{message}");
+
+    // Com a coluna nova de outro tipo, o achado é o do tipo (ADR 0368).
+    fn quantity_as_text(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("stock");
+            t.string("quantity").nullable();
+        });
+    }
+    let def = MigrationDef { version: 20261211200000, name: "bins_text", file: file!(), define: quantity_as_text };
+    let typed: Vec<(String, rors::record::LintSeverity, String)> = Migrator::with_migrations(db.clone(), [def])
+        .unwrap()
+        .lint()
+        .into_iter()
+        .filter(|f| f.rule.starts_with("dual_write_"))
+        .map(|f| (f.rule, f.severity, f.message))
+        .collect();
+    assert_eq!(typed.len(), 1, "{typed:?}");
+    let (rule, severity, message) = &typed[0];
+    assert_eq!((rule.as_str(), *severity), ("dual_write_column_type", rors::record::LintSeverity::Error));
+    assert!(message.contains("grava `stock` (`i32`)") && message.contains("que é `string`"), "{message}");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn db_lint_reports_a_deprecated_column_that_still_rejects_inserts_without_it() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    let deprecated = |migrator: Migrator| -> Vec<(String, rors::record::LintSeverity, String)> {
+        migrator
+            .lint()
+            .into_iter()
+            .filter(|f| f.rule.starts_with("deprecated_column_"))
+            .map(|f| (f.rule, f.severity, f.message))
+            .collect()
+    };
+    // No schema dos testes, `stock` é NOT NULL e sem padrão: o lint acusa, e o banco confirma.
+    let found = deprecated(Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap());
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (rule, severity, message) = &found[0];
+    assert_eq!((rule.as_str(), *severity), ("deprecated_column_required", rors::record::LintSeverity::Error));
+    assert!(message.contains("`BinSwitched`") && message.contains("`bins.stock`"), "{message}");
+    let insert = BinSwitched::create(SwitchedBin { label: "nova".into(), quantity: Some(3) }, &db).await;
+    assert!(insert.is_err(), "o banco recusa a linha sem `stock`: {insert:?}");
+
+    // Com `stock` anulável, a inserção passa e o lint fica quieto.
+    fn stock_nullable(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("stock").nullable();
+            t.integer("quantity").nullable();
+        });
+    }
+    let def = MigrationDef { version: 20261211150000, name: "bins_nullable", file: file!(), define: stock_nullable };
+    assert!(deprecated(Migrator::with_migrations(db.clone(), [def]).unwrap()).is_empty());
+
+    // Com `stock` nunca criada, a marca é erro de digitação.
+    fn without_stock(m: &mut Migration) {
+        m.create_table("bins", |t| {
+            t.string("label");
+            t.integer("quantity").nullable();
+        });
+    }
+    let def =
+        MigrationDef { version: 20261211150001, name: "bins_without_stock", file: file!(), define: without_stock };
+    let found = deprecated(Migrator::with_migrations(db.clone(), [def]).unwrap());
+    assert_eq!(found.iter().map(|(r, ..)| r.as_str()).collect::<Vec<_>>(), ["deprecated_column_unknown"]);
     db.close().await;
 }
 
@@ -1556,6 +1796,196 @@ async fn belongs_to_poly_navigates_filters_and_keys_by_the_type_and_id_pair() {
         assert!(matches!(stray.subject(&db).await, Err(DbError::NotFound { id: Some(1), .. })));
         let gone = Note::create(note(("authors".into(), 9_999), "?"), &db).await.unwrap();
         assert!(matches!(gone.subject(&db).await, Err(DbError::NotFound { .. })));
+    })
+    .await;
+}
+
+/// Quem lê os posts: um autor vê os próprios, e a moderação vê todos (ADR 0373).
+enum PostReader {
+    Author(AuthorId),
+    Moderation,
+}
+
+struct PostPolicy;
+
+impl Policy<Post> for PostPolicy {
+    type Subject = PostReader;
+
+    fn scope(reader: &PostReader, query: QueryOf<Post>) -> QueryOf<Post> {
+        match reader {
+            PostReader::Author(id) => query.filter(posts::author_id.eq(*id)),
+            PostReader::Moderation => query,
+        }
+    }
+}
+
+/// Composição: a moderação de um autor aplica a `PostPolicy` desse autor dentro do próprio
+/// `scope`, que não pode se perder (ADR 0373).
+struct AuthorModeration;
+
+impl Policy<Post> for AuthorModeration {
+    type Subject = AuthorId;
+
+    fn scope(author: &AuthorId, query: QueryOf<Post>) -> QueryOf<Post> {
+        query.scoped::<PostPolicy>(&PostReader::Author(*author))
+    }
+}
+
+/// Um escopo que só mostra as estantes apagadas: o `only_deleted()` também não pode se perder.
+struct Archive;
+
+impl Policy<Shelf> for Archive {
+    type Subject = ();
+
+    fn scope((): &(), query: QueryOf<Shelf>) -> QueryOf<Shelf> {
+        query.only_deleted()
+    }
+}
+
+#[tokio::test]
+async fn a_policy_scope_limits_reads_and_bulk_writes_to_what_the_subject_may_see() {
+    both("policy_scope", |db| async move {
+        let people = people(&db).await;
+        let (ana, bia) = (&people[0], &people[1]);
+        let mut ids = Vec::new();
+        for (author, title) in [(ana, "Rust"), (bia, "Axum"), (ana, "SQL")] {
+            ids.push(Post::create(NewPost { author_id: author.id, title: title.into() }, &db).await.unwrap().id);
+        }
+        let as_ana = PostReader::Author(ana.id);
+        let scoped = || Post::query().scoped::<PostPolicy>(&as_ana);
+
+        // Leituras: só os da Ana, também com filtro, contagem e join.
+        let titles: Vec<String> =
+            scoped().order(posts::id.asc()).all(&db).await.unwrap().into_iter().map(|p| p.title).collect();
+        assert_eq!(titles, ["Rust", "SQL"]);
+        assert_eq!(scoped().filter(posts::title.eq("Axum")).count(&db).await.unwrap(), 0, "o filtro soma ao escopo");
+        assert_eq!(scoped().join(posts::author).count(&db).await.unwrap(), 2);
+        assert_eq!(Post::query().scoped::<PostPolicy>(&PostReader::Moderation).count(&db).await.unwrap(), 3);
+        // Uma policy que aplica outra dentro do `scope` mantém o escopo dela.
+        assert_eq!(Post::query().scoped::<AuthorModeration>(&ana.id).count(&db).await.unwrap(), 2);
+        Shelf::create(NewShelf { name: "Ficção".into() }, &db).await.unwrap();
+        let gone = Shelf::create(NewShelf { name: "Poesia".into() }, &db).await.unwrap();
+        gone.delete(&db).await.unwrap();
+        let archived = Shelf::query().with_deleted().scoped::<Archive>(&()).all(&db).await.unwrap();
+        assert_eq!(archived.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Poesia"]);
+
+        // Numa subconsulta (`in_query`), o escopo vai junto: só a Ana tem posts visíveis a ela.
+        let authors = Author::query().filter(authors::id.in_query(scoped(), posts::author_id)).all(&db).await.unwrap();
+        assert_eq!(authors.iter().map(|a| a.id).collect::<Vec<_>>(), [ana.id]);
+
+        // O post da Bia some como um id que não existe: o mesmo 404, sem revelar que existe.
+        assert_eq!(scoped().find(ids[0], &db).await.unwrap().title, "Rust");
+        let hidden = scoped().find(ids[1], &db).await.unwrap_err();
+        let missing = scoped().find(Id::new(999_999), &db).await.unwrap_err();
+        assert!(matches!(hidden, DbError::NotFound { .. }) && matches!(missing, DbError::NotFound { .. }));
+        let (hidden, missing) = (AppError::from(hidden), AppError::from(missing));
+        assert_eq!((hidden.status(), hidden.code()), (StatusCode::NOT_FOUND, "RORS-DB-012"));
+        assert_eq!((hidden.status(), hidden.code()), (missing.status(), missing.code()));
+
+        // `*_rows` ignoram os filtros, mas não o escopo.
+        let changed = scoped()
+            .filter(posts::title.eq("nenhum"))
+            .update_all_rows([posts::author_id.set(ana.id)], &db)
+            .await
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert_eq!(Post::find(ids[1], &db).await.unwrap().author_id, bia.id, "o post da Bia não muda");
+        assert_eq!(scoped().delete_all_rows(&db).await.unwrap(), 2);
+        assert_eq!(Post::query().count(&db).await.unwrap(), 1, "só o post da Bia fica");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tenant_record_reads_and_writes_only_the_rows_of_the_tenant_in_scope() {
+    use rors::record::tenant::{across_tenants, with_tenant};
+
+    both("tenant", |db| async move {
+        let a = Org::create(NewOrg { name: "A".into() }, &db).await.unwrap();
+        let b = Org::create(NewOrg { name: "B".into() }, &db).await.unwrap();
+        let new = |code: &str, title: &str| NewIssue { code: code.into(), title: title.into() };
+
+        // Sem escopo, erro em vez das linhas de todos os tenants (ADR 0387).
+        let err = Issue::all(&db).await.unwrap_err();
+        assert!(matches!(err, DbError::TenantMissing { table: "issues", column: "account_id" }), "{err}");
+        assert!(err.to_string().starts_with("[RORS-DB-044]"), "{err}");
+        assert!(matches!(Issue::query().count(&db).await, Err(DbError::TenantMissing { .. })));
+        assert!(matches!(Issue::create(new("X", "x"), &db).await, Err(DbError::TenantMissing { .. })));
+
+        // A inclusão leva o tenant do escopo; outro tenant explícito é recusado.
+        let ta = with_tenant(a.id, Issue::create(new("A-1", "Impressora"), &db)).await.unwrap();
+        assert_eq!(ta.account_id, a.id);
+        let tb = with_tenant(b.id, Issue::create(new("B-1", "Rede"), &db)).await.unwrap();
+        let wrong = IssueIn { account_id: b.id, code: "A-2".into(), title: "x".into() };
+        let wrong = with_tenant(a.id, Issue::create(wrong, &db)).await.unwrap_err();
+        assert!(matches!(wrong, DbError::TenantMismatch { .. }) && wrong.to_string().starts_with("[RORS-DB-045]"));
+        let own = IssueIn { account_id: a.id, code: "A-2".into(), title: "explícito".into() };
+        assert_eq!(with_tenant(a.id, Issue::create(own, &db)).await.unwrap().account_id, a.id);
+        with_tenant(a.id, Remark::create(NewRemark { issue_id: ta.id, body: "oi".into() }, &db)).await.unwrap();
+        with_tenant(b.id, Remark::create(NewRemark { issue_id: tb.id, body: "olá".into() }, &db)).await.unwrap();
+
+        with_tenant(a.id, async {
+            // Leituras pelos métodos gerados e pelo query builder.
+            let codes = |list: Vec<Issue>| list.into_iter().map(|t| t.code).collect::<Vec<_>>();
+            assert_eq!(codes(Issue::all(&db).await.unwrap()), ["A-1", "A-2"]);
+            assert_eq!(Issue::count(&db).await.unwrap(), 2);
+            assert_eq!(codes(Issue::page(1, 10, &db).await.unwrap()), ["A-1", "A-2"]);
+            assert_eq!(Issue::query().filter(issues::code.contains("1")).count(&db).await.unwrap(), 1);
+            assert!(matches!(Issue::find(tb.id, &db).await, Err(DbError::NotFound { .. })), "outro tenant: 404");
+            assert!(!Issue::exists(tb.id, &db).await.unwrap());
+            // Join, `with`, navegação e subconsulta: o outro lado também é do tenant.
+            assert_eq!(Remark::query().join(remarks::issue).count(&db).await.unwrap(), 1);
+            let loaded = Issue::query().with(issues::remarks).all(&db).await.unwrap();
+            assert_eq!(loaded.iter().map(|t| t.loaded().len()).sum::<usize>(), 1);
+            assert_eq!(ta.remarks().count(&db).await.unwrap(), 1);
+            assert_eq!(tb.remarks().count(&db).await.unwrap(), 0, "a partir do de outro tenant, nada");
+            let with_remarks = Issue::query()
+                .filter(issues::id.in_query(Remark::query(), remarks::issue_id))
+                .count(&db)
+                .await
+                .unwrap();
+            assert_eq!(with_remarks, 1);
+            // Uma resposta que aponta para o ticket de outro tenant: o alvo conta como ausente.
+            Remark::create(NewRemark { issue_id: tb.id, body: "cruzada".into() }, &db).await.unwrap();
+            let crossed = || Remark::query().filter(remarks::body.eq("cruzada"));
+            assert!(matches!(crossed().with(remarks::issue).all(&db).await, Err(DbError::NotFound { .. })));
+            assert!(matches!(crossed().join_load(remarks::issue).all(&db).await, Err(DbError::NotFound { .. })));
+            assert_eq!(crossed().filter(remarks::issue.exists()).count(&db).await.unwrap(), 0);
+            assert_eq!(crossed().filter(remarks::issue.has(issues::code.eq("B-1"))).count(&db).await.unwrap(), 0);
+            crossed().delete_all(&db).await.unwrap();
+
+            // Escritas por id no de outro tenant: o mesmo 404 de um id que não existe.
+            let mut other = tb.clone();
+            assert!(matches!(
+                other.update(RetitleIssue { title: "x".into() }, &db).await,
+                Err(DbError::NotFound { .. })
+            ));
+            assert!(matches!(tb.clone().delete(&db).await, Err(DbError::NotFound { .. })));
+            let mut mine = ta.clone();
+            mine.update(RetitleIssue { title: "Impressora 2".into() }, &db).await.unwrap();
+            assert_eq!(mine.title, "Impressora 2");
+
+            // Escritas em massa: só as linhas do tenant; a coluna do tenant não muda de dono.
+            let all = || Issue::query().filter(issues::title.ne(""));
+            assert_eq!(all().update_all([issues::title.set("Todos")], &db).await.unwrap(), 2);
+            let moved = all().update_all([issues::account_id.set(b.id)], &db).await.unwrap_err();
+            assert!(matches!(moved, DbError::TenantMismatch { .. }), "{moved}");
+
+            // `upsert`: a chave de outro tenant não é tocada; a própria, sim.
+            let taken = Issue::upsert(new("B-1", "tomado")).on_conflict(issues::code).save(&db).await.unwrap_err();
+            assert!(matches!(taken, DbError::TenantMismatch { .. }), "{taken}");
+            let up = Issue::upsert(new("A-1", "De novo")).on_conflict(issues::code).save(&db).await.unwrap();
+            assert_eq!((up.id, up.title.as_str(), up.account_id), (ta.id, "De novo", a.id));
+
+            let many = Issue::insert_all([new("A-3", "t"), new("A-4", "t")], &db).await.unwrap();
+            assert!(many.iter().all(|t| t.account_id == a.id));
+            assert_eq!(Issue::query().filter(issues::title.eq("t")).delete_all(&db).await.unwrap(), 2);
+        })
+        .await;
+
+        // O ticket do B não mudou; atravessar tenants é explícito.
+        assert_eq!(with_tenant(b.id, Issue::all(&db)).await.unwrap(), std::slice::from_ref(&tb));
+        assert_eq!(across_tenants(Issue::count(&db)).await.unwrap(), 3);
     })
     .await;
 }
@@ -4243,6 +4673,19 @@ async fn raw(db: &Db, sql: &'static str) {
     panic!("dialeto sem suporte neste teste");
 }
 
+/// Conta linhas com SQL à mão, no dialeto do banco de teste.
+async fn count_rows(db: &Db, sql: &'static str) -> i64 {
+    use rors::record::sqlx::query_scalar;
+    if let Some(pool) = db.as_sqlite() {
+        return query_scalar(sql).fetch_one(pool).await.unwrap();
+    }
+    #[cfg(feature = "postgres")]
+    if let Some(pool) = db.as_postgres() {
+        return query_scalar(sql).fetch_one(pool).await.unwrap();
+    }
+    panic!("dialeto sem suporte neste teste");
+}
+
 #[tokio::test]
 async fn rows_filled_by_the_column_default_compare_like_framework_rows() {
     both("ts_default", |db| async move {
@@ -4751,6 +5194,50 @@ async fn the_idempotency_store_claims_once_and_replays_in_both_dialects() {
         assert_eq!(store.claim("t", "r", lease).await.unwrap(), Claim::Claimed, "reserva vencida não trava");
         store.release("t").await.unwrap();
         assert_eq!(store.claim("t", "r", lease).await.unwrap(), Claim::Claimed, "reserva liberada");
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ids das entregas de webhook no banco (ADR 0362): o mesmo SQL nos dois dialetos
+// ---------------------------------------------------------------------------------------------
+
+fn webhook_deliveries_schema(m: &mut Migration) {
+    rors::webhook::create_webhook_deliveries_table(m);
+}
+
+#[tokio::test]
+async fn webhook_deliveries_are_first_once_per_source_until_they_expire_in_both_dialects() {
+    use rors::webhook::{DbWebhookDeliveries, WebhookDeliveries};
+    both("webhook_deliveries", |db| async move {
+        let def = MigrationDef {
+            version: 20261211150000,
+            name: "webhook_deliveries",
+            file: file!(),
+            define: webhook_deliveries_schema,
+        };
+        Migrator::with_migrations(db.clone(), [SCHEMA, def]).unwrap().migrate().await.unwrap();
+        let store = DbWebhookDeliveries::new(db.clone());
+        let keep = Duration::from_secs(60);
+        assert!(store.first("payments", "evt_1", keep).await.unwrap(), "primeira entrega");
+        assert!(!store.first("payments", "evt_1", keep).await.unwrap(), "nova tentativa");
+        assert!(store.first("payments", "evt_2", keep).await.unwrap(), "outro evento");
+        assert!(store.first("shipping", "evt_1", keep).await.unwrap(), "o mesmo id em outra fonte");
+
+        // Um id vencido volta a ser novo, e o prazo novo vale.
+        assert!(store.first("payments", "evt_old", Duration::ZERO).await.unwrap());
+        assert!(store.first("payments", "evt_old", keep).await.unwrap(), "vencido");
+        assert!(!store.first("payments", "evt_old", keep).await.unwrap());
+
+        // Entre duas chamadas simultâneas com o mesmo id, só uma é a primeira.
+        let (a, b) = tokio::join!(store.first("payments", "evt_race", keep), store.first("payments", "evt_race", keep));
+        assert!(a.unwrap() ^ b.unwrap(), "exatamente uma é a primeira");
+
+        assert!(store.first("payments", "evt_gone", Duration::ZERO).await.unwrap());
+        // A purga que a primeira chamada disparou em segundo plano pode já ter levado o vencido:
+        // por isso a conta é das linhas que ficam, não do número que esta purga devolve.
+        assert!(store.purge_expired().await.unwrap() <= 1, "só o vencido sai");
+        assert_eq!(count_rows(&db, "SELECT COUNT(*) FROM rors_webhook_deliveries").await, 5, "os vigentes ficam");
     })
     .await;
 }

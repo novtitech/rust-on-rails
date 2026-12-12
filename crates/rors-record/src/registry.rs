@@ -18,6 +18,8 @@ pub struct RecordDef {
     pub associations: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// `#[record(dual_write(campo = "coluna"))]`: `(campo, coluna nova)` (ADR 0350).
     pub dual_writes: &'static [(&'static str, &'static str)],
+    /// `#[record(deprecated_column = "coluna")]`: colunas que o Record deixou de ler (ADR 0369).
+    pub deprecated_columns: &'static [&'static str],
     pub file: &'static str,
     pub line: u32,
 }

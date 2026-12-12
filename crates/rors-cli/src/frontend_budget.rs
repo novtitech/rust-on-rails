@@ -5,13 +5,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
-use rors_core::config::FrontendSection;
+use rors_core::config::{BudgetMeasure, FrontendSection};
 use serde_json::Value;
 
 /// Manifest do Vite dentro de `frontend.build_dir`.
 const MANIFEST: &str = ".vite/manifest.json";
 /// Maior manifest lido: um projeto grande tem dezenas de KiB.
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+/// Maior arquivo comprimido para medir em gzip: acima disso, o build falha em vez de ler tudo.
+const MAX_GZIP_INPUT: u64 = 64 * 1024 * 1024;
 /// Mais chunks visitados por página (proteção contra manifests forjados).
 const MAX_CHUNKS: usize = 10_000;
 /// Arquivos citados na mensagem de cada página, dos maiores para os menores.
@@ -46,6 +48,8 @@ impl Asset {
 pub(crate) struct Limits {
     pub(crate) js: Option<u64>,
     pub(crate) css: Option<u64>,
+    /// Tamanho no disco ou em gzip (ADR 0358).
+    pub(crate) measure: BudgetMeasure,
 }
 
 impl Limits {
@@ -82,8 +86,12 @@ pub(crate) fn configured(root: &Path) -> Result<Option<(FrontendSection, Limits)
     if !frontend.is_react() {
         return Ok(None);
     }
-    let limits = Limits { js: frontend.budget.page_js_bytes()?, css: frontend.budget.page_css_bytes()? };
-    if limits == Limits::default() {
+    let limits = Limits {
+        js: frontend.budget.page_js_bytes()?,
+        css: frontend.budget.page_css_bytes()?,
+        measure: frontend.budget.measure,
+    };
+    if limits.js.is_none() && limits.css.is_none() {
         return Ok(None);
     }
     Ok(Some((frontend, limits)))
@@ -128,7 +136,7 @@ pub(crate) fn check(root: &Path, frontend: &FrontendSection, limits: Limits) -> 
                 let bytes = match sizes.get(&file) {
                     Some(bytes) => *bytes,
                     None => {
-                        let bytes = file_size(&build, &file)?;
+                        let bytes = file_size(&build, &file, limits.measure)?;
                         sizes.insert(file.clone(), bytes);
                         bytes
                     }
@@ -196,10 +204,43 @@ fn static_files<'a>(
 
 /// O tamanho de `file`, relativo a `build`. O caminho vem do manifest: só partes normais, sem
 /// `..` nem raiz, para não sair da pasta do build.
-fn file_size(build: &Path, file: &str) -> Result<u64, String> {
-    std::fs::metadata(build.join(inside_build(file)?))
-        .map(|m| m.len())
-        .map_err(|_| format!("[RORS-VIEW-002] o manifest cita `{file}`, que não está na pasta do build"))
+fn file_size(build: &Path, file: &str, measure: BudgetMeasure) -> Result<u64, String> {
+    let path = build.join(inside_build(file)?);
+    let missing = || format!("[RORS-VIEW-002] o manifest cita `{file}`, que não está na pasta do build");
+    let raw = std::fs::metadata(&path).map_err(|_| missing())?.len();
+    match measure {
+        BudgetMeasure::Gzip => gzip_size(&path, raw, file),
+        _ => Ok(raw),
+    }
+}
+
+/// O tamanho de `path` comprimido com gzip no nível 6, sem guardar o resultado.
+fn gzip_size(path: &Path, raw: u64, file: &str) -> Result<u64, String> {
+    use std::io::Write as _;
+
+    /// Só conta os bytes que o compressor escreve.
+    struct Counter(u64);
+
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    if raw > MAX_GZIP_INPUT {
+        return Err(format!("[RORS-VIEW-006] `{file}` passa de 64 MiB; meça com `measure = \"raw\"`"));
+    }
+    let failed = |e: std::io::Error| format!("[RORS-VIEW-002] não foi possível medir `{file}` em gzip: {e}");
+    let mut source = std::fs::File::open(path).map_err(failed)?;
+    let mut encoder = flate2::write::GzEncoder::new(Counter(0), flate2::Compression::new(6));
+    std::io::copy(&mut source, &mut encoder).map_err(failed)?;
+    encoder.flush().map_err(failed)?;
+    Ok(encoder.finish().map_err(failed)?.0)
 }
 
 /// `file` como caminho relativo só com partes normais.
@@ -213,7 +254,11 @@ fn inside_build(file: &str) -> Result<&Path, String> {
 
 /// A mensagem do `RORS-VIEW-006` para as páginas acima dos limites.
 pub(crate) fn message(oversized: &[Oversized], limits: Limits) -> String {
-    let mut text = format!("[RORS-VIEW-006] {} página(s) passa(m) do orçamento:", oversized.len());
+    let measure = match limits.measure {
+        BudgetMeasure::Gzip => " (tamanhos em gzip)",
+        _ => "",
+    };
+    let mut text = format!("[RORS-VIEW-006] {} página(s) passa(m) do orçamento{measure}:", oversized.len());
     for asset in [Asset::Js, Asset::Css] {
         let (Some(limit), true) = (limits.of(asset), oversized.iter().any(|p| p.asset == asset)) else { continue };
         text.push_str(&format!("\n  {} acima de `frontend.budget.{}` ({}):", asset.label(), asset.key(), kb(limit)));
@@ -258,11 +303,30 @@ mod tests {
     }
 
     fn js(limit: u64) -> Limits {
-        Limits { js: Some(limit), css: None }
+        Limits { js: Some(limit), ..Limits::default() }
     }
 
     fn css(limit: u64) -> Limits {
-        Limits { js: None, css: Some(limit) }
+        Limits { css: Some(limit), ..Limits::default() }
+    }
+
+    #[test]
+    fn the_gzip_measure_weighs_what_the_network_would_transfer() {
+        let dir = built(MANIFEST_JSON);
+        let gzip = |limit: u64| Limits { measure: BudgetMeasure::Gzip, ..js(limit) };
+        // Os arquivos de teste são `x` repetido: comprimidos, viram poucas centenas de bytes.
+        assert_eq!(check(dir.path(), &react(), js(50_000)).unwrap().len(), 1, "cru, o Report passa");
+        assert_eq!(check(dir.path(), &react(), gzip(50_000)).unwrap(), [], "em gzip, cabe");
+        let over = check(dir.path(), &react(), gzip(100)).unwrap();
+        let report = over.iter().find(|p| p.page == "src/pages/Report.tsx").expect("Report");
+        assert!(report.bytes > 100 && report.bytes < 2_000, "o tamanho em gzip: {}", report.bytes);
+        let text = message(&over, gzip(100));
+        assert!(text.starts_with("[RORS-VIEW-006] 2 página(s) passa(m) do orçamento (tamanhos em gzip):"), "{text}");
+        let read = |toml: &str| configured(project(&[("rors.toml", toml)]).path()).map(|c| c.map(|(_, l)| l.measure));
+        let toml = "[frontend]\nkind = \"react\"\n[frontend.budget]\npage_js = \"1KB\"\nmeasure = \"gzip\"\n";
+        assert_eq!(read(toml), Ok(Some(BudgetMeasure::Gzip)));
+        let toml = "[frontend]\nkind = \"react\"\n[frontend.budget]\nmeasure = \"gzip\"\n";
+        assert_eq!(read(toml), Ok(None), "a medida sozinha não liga o orçamento");
     }
 
     /// A entrada importa o vendor e traz o `main.css`; o vendor importa um chunk que é só CSS;
@@ -341,7 +405,7 @@ mod tests {
             [(Asset::Css, "src/pages/Report.tsx", 16_000)]
         );
         // Os dois orçamentos juntos: o JavaScript primeiro, cada um com a sua chave na mensagem.
-        let limits = Limits { js: Some(50_000), css: Some(12_000) };
+        let limits = Limits { js: Some(50_000), css: Some(12_000), ..Limits::default() };
         let over = check(dir.path(), &react(), limits).unwrap();
         assert_eq!(over.iter().map(|p| p.asset).collect::<Vec<_>>(), [Asset::Js, Asset::Css]);
         let text = message(&over, limits);
@@ -393,7 +457,7 @@ mod tests {
         assert_eq!(read(&react("page_css = \"30KB\"")), Ok(Some(css(30_000))));
         assert_eq!(
             read(&react("page_js = \"150KB\"\npage_css = \"30KB\"")),
-            Ok(Some(Limits { js: Some(150_000), css: Some(30_000) }))
+            Ok(Some(Limits { js: Some(150_000), css: Some(30_000), measure: BudgetMeasure::Raw }))
         );
         let err = read(&react("page_js = \"150kb\"")).unwrap_err();
         assert!(err.contains("frontend.budget.page_js"), "{err}");

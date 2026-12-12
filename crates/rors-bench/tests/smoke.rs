@@ -79,15 +79,16 @@ fn ai_without_a_mode_exits_with_2_and_explains_the_usage() {
 
 /// Teto de alocações por requisição da pilha padrão acima do Axum puro (ADR 0062). Uma mudança
 /// que alocar mais em toda requisição falha aqui; uma que alocar menos deve baixar o teto.
-/// O `ETag` ligado por padrão custa 3 nas respostas `200` de `GET` (ADR 0163); sem ele, 32.
-const MAX_OVERHEAD_ALLOCS: f64 = 35.0;
+/// O `ETag` ligado por padrão custa 3 nas respostas `200` de `GET` (ADR 0163). O limitador fica
+/// ligado, como no padrão: a chave dele é montada na pilha e não aloca (ADR 0371). O nonce da
+/// CSP vive no próprio valor, sem `Arc` (ADR 0372).
+const MAX_OVERHEAD_ALLOCS: f64 = 33.0;
 
 #[test]
 fn allocations_per_request_stay_under_the_ceiling() {
     let out = Command::new(env!("CARGO_BIN_EXE_rors-bench-allocs"))
         .args(["--requests", "100", "--json"])
         .env("RORS_ENV", "development")
-        .env("RORS__SECURITY__RATE_LIMIT__ENABLED", "false")
         .output()
         .expect("executa o rors-bench-allocs");
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
