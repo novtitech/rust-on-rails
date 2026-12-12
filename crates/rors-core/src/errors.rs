@@ -215,6 +215,8 @@ catalog! {
         "Abra o escopo com `rors::record::tenant::with_tenant(id, futuro)` na requisição ou no job. Para atravessar tenants de propósito (administração, manutenção), use `tenant::across_tenants(futuro)`.";
     "RORS-DB-045", "docs/04-camada-de-dados.md", "Uma escrita num Record com tenant pôs na coluna do tenant um valor diferente do tenant do escopo; nada foi gravado.",
         "Tire a coluna do tenant do changeset (o tenant do escopo é usado na inclusão) ou faça a escrita dentro de `tenant::with_tenant` do tenant certo.";
+    "RORS-DB-046", "docs/04-camada-de-dados.md", "Aviso do `check tenant`: há Records com `#[record(tenant = \"..\")]`, mas nenhum resolvedor de tenant em `App::builder()`; as actions rodam sem escopo de tenant.",
+        "Implemente `ResolveTenant` e ligue-o com `.tenant::<T>()` em `App::builder()`. Se o app abre o escopo à mão (`rors::record::tenant::with_tenant`), o aviso pode ser ignorado.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",
@@ -249,6 +251,8 @@ catalog! {
         "Crie uma migration com `rors::jobs::add_job_priority(m)` e rode `db migrate`; ou tire o `priority` dos jobs.";
     "RORS-JOB-009", "docs/16-mensageria.md", "Dois assinantes de eventos (`#[subscriber]`) têm o mesmo nome; a aplicação não sobe.",
         "Dê um nome único a um deles com `#[subscriber(name = \"…\")]`. O nome fica gravado nas entregas pendentes: troque-o só com a fila vazia.";
+    "RORS-JOB-010", "docs/16-mensageria.md", "Um job foi enfileirado (ou um evento publicado) dentro de um escopo de tenant, mas a tabela `rors_jobs` não tem a coluna `tenant_id`; o job não foi gravado.",
+        "Crie uma migration com `rors::jobs::add_job_tenant(m)` e rode `db migrate`. Sem a coluna, o job rodaria sem o tenant da requisição.";
     "RORS-MAIL-001", "docs/03-arquitetura-interna.md", "Configuração `[mailer]` inválida (sem `mailer.from`, entrega local ou SMTP sem TLS fora de `development`/`test`, SMTP sem servidor); a aplicação não sobe.",
         "Defina `mailer.from`. Em produção, use `mailer.delivery = \"smtp\"` com `mailer.smtp.host` e TLS (`starttls` ou `tls`), e a senha em `RORS__MAILER__SMTP__PASSWORD`. `rors config explain mailer.<chave>` detalha cada chave.";
     "RORS-MAIL-002", "docs/03-arquitetura-interna.md", "E-mail inválido: endereço malformado, quebra de linha em cabeçalho, assunto vazio ou longo, sem corpo em texto ou corpo acima do limite.",

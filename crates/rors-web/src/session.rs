@@ -420,6 +420,9 @@ pub(crate) struct Sessions {
     csrf: Option<CsrfToken>,
     /// Prazo para ler um formulário à procura do token (o `web.timeout`).
     body_timeout: Duration,
+    /// A camada `Tenant` (ADR 0389): roda aqui, depois de a sessão ser carregada, sem uma
+    /// camada própria (cada camada custa alocações em toda requisição, ADR 0062).
+    tenant: Option<crate::tenant::TenantLayer>,
 }
 
 #[derive(Debug, Clone)]
@@ -537,6 +540,7 @@ impl Sessions {
             max_age,
             csrf,
             body_timeout: Duration::from_secs(30),
+            tenant: None,
         })
     }
 
@@ -544,6 +548,12 @@ impl Sessions {
     #[must_use]
     pub(crate) fn with_body_timeout(mut self, timeout: Duration) -> Self {
         self.body_timeout = timeout;
+        self
+    }
+
+    /// O resolvedor de tenant do app (`.tenant::<T>()`), se houver.
+    pub(crate) fn with_tenant(mut self, tenant: Option<crate::tenant::TenantLayer>) -> Self {
+        self.tenant = tenant;
         self
     }
 
@@ -600,7 +610,14 @@ impl Sessions {
         let session = Session { inner: Arc::new(Handle { store: self.store.clone(), state: Mutex::new(state) }) };
         req.extensions_mut().insert(session.clone());
         // Quem faz a requisição, para a auditoria de Records (ADR 0352).
-        let mut response = rors_core::actor::in_request(subject, next.run(req)).await;
+        // O tenant (ADR 0389) é resolvido com a sessão já carregada: o resolvedor lê o usuário.
+        let work = async {
+            match &self.tenant {
+                Some(tenant) => tenant.run(req, next).await,
+                None => next.run(req).await,
+            }
+        };
+        let mut response = rors_core::actor::in_request(subject, work).await;
         let cookies_before = response.headers().get_all(header::SET_COOKIE).iter().count();
 
         let mut state = std::mem::take(&mut *session.state());

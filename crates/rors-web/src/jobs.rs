@@ -135,15 +135,8 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Ok(jobs) => {
-                for j in jobs {
-                    println!(
-                        "#{} {} (fila {}, {} tentativas)\n  {}",
-                        j.id,
-                        printable(&j.name),
-                        printable(&j.queue),
-                        j.attempts,
-                        printable(&j.error)
-                    );
+                for j in &jobs {
+                    println!("{}", failed_line(j));
                 }
                 ExitCode::SUCCESS
             }
@@ -212,6 +205,19 @@ fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
 }
 
+/// A linha de um job falho no `jobs failed`. O tenant só aparece em quem o tem (ADR 0392).
+fn failed_line(job: &rors_core::FailedJob) -> String {
+    let tenant = job.tenant.map(|t| format!(", tenant {t}")).unwrap_or_default();
+    format!(
+        "#{} {} (fila {}{tenant}, {} tentativas)\n  {}",
+        job.id,
+        printable(&job.name),
+        printable(&job.queue),
+        job.attempts,
+        printable(&job.error)
+    )
+}
+
 fn fail(e: &impl std::fmt::Display) -> ExitCode {
     eprintln!("✗ {e}");
     ExitCode::FAILURE
@@ -231,6 +237,16 @@ mod tests {
     fn control_characters_are_escaped_for_the_terminal() {
         assert_eq!(printable("erro \u{1b}]8;;http://x\u{7}link\nfim"), "erro \\u{1b}]8;;http://x\\u{7}link\\nfim");
         assert_eq!(printable("ação válida"), "ação válida");
+    }
+
+    #[test]
+    fn a_failed_job_shows_the_tenant_only_when_it_has_one() {
+        let job = rors_core::FailedJob::new(7, "audit", "RecordAudit", 3, "falha simulada", 0);
+        assert_eq!(failed_line(&job), "#7 RecordAudit (fila audit, 3 tentativas)\n  falha simulada");
+        assert_eq!(
+            failed_line(&job.with_tenant(Some(4))),
+            "#7 RecordAudit (fila audit, tenant 4, 3 tentativas)\n  falha simulada"
+        );
     }
 
     #[test]

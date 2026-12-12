@@ -809,11 +809,13 @@ fn type_text(ty: &Type) -> String {
     out
 }
 
-/// As marcas de expand/contract do Record: `dual_write` (ADR 0350) e `deprecated_column` (ADR 0369).
+/// As marcas de expand/contract do Record: `dual_write` (ADR 0350) e `deprecated_column` (ADR 0369),
+/// e a coluna do tenant (ADR 0387), lida pelo `check tenant` (ADR 0391).
 #[derive(Clone, Copy)]
 struct ExpandContract<'a> {
     dual_writes: &'a [(String, String)],
     deprecated: &'a [String],
+    tenant: Option<&'a LitStr>,
 }
 
 /// Entrada do Record no slice `RECORDS`, lida por `explain model` (ADR 0054).
@@ -826,7 +828,11 @@ fn registry_entry(
     polys: &[Poly],
     phases: ExpandContract<'_>,
 ) -> TokenStream {
-    let ExpandContract { dual_writes: dual_pairs, deprecated } = phases;
+    let ExpandContract { dual_writes: dual_pairs, deprecated, tenant } = phases;
+    let tenant = match tenant {
+        Some(column) => quote!(::core::option::Option::Some(#column)),
+        None => quote!(::core::option::Option::None),
+    };
     let static_name = format_ident!("__RORS_RECORD_{}", name);
     let dual_writes = dual_pairs.iter().map(|(s, t)| quote! { (#s, #t) });
     let name_text = name.to_string();
@@ -863,6 +869,7 @@ fn registry_entry(
             associations: &[#(#associations),*],
             dual_writes: &[#(#dual_writes),*],
             deprecated_columns: &[#(#deprecated),*],
+            tenant: #tenant,
             file: ::core::file!(),
             line: ::core::line!(),
         };
@@ -1190,7 +1197,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         timestamps,
         &assocs,
         &polys,
-        ExpandContract { dual_writes: &dual_pairs, deprecated: &deprecated },
+        ExpandContract { dual_writes: &dual_pairs, deprecated: &deprecated, tenant: tenant.as_ref() },
     );
 
     Ok(quote! {
@@ -1875,6 +1882,7 @@ mod tests {
         let out = expand_record(&syn::parse_str(src).unwrap()).unwrap().to_string();
         assert!(out.contains("const TENANT : :: core :: option :: Option < & 'static str > = :: core :: option :: Option :: Some (\"account_id\")"), "{out}");
         assert!(out.contains("let _ : i64 = :: core :: convert :: From :: from (self . account_id)"), "{out}");
+        assert!(out.contains("tenant : :: core :: option :: Option :: Some (\"account_id\")"), "{out}");
         let missing = record_err("#[record(table = \"t\", tenant = \"org_id\")] struct T { id: TId }");
         assert!(missing.contains("precisa de um campo `org_id`"), "{missing}");
         assert!(

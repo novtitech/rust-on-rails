@@ -35,6 +35,22 @@ impl Perform for RecordAudit {
     }
 }
 
+/// Grava na auditoria o escopo de tenant em que o job rodou (ADR 0390): o enfileirado dentro de
+/// `with_tenant` roda no mesmo tenant.
+#[derive(Debug, Job, Serialize, Deserialize)]
+#[serde(crate = "rors::serde", deny_unknown_fields)]
+#[job(queue = "audit", max_attempts = 1)]
+pub struct RecordTenant {
+    pub label: String,
+}
+
+impl Perform for RecordTenant {
+    async fn perform(self, ctx: Ctx) -> Result<(), JobError> {
+        let message = format!("{}: {:?}", self.label, rors::record::tenant::current());
+        RecordAudit { message }.perform(ctx).await
+    }
+}
+
 /// Como [`RecordAudit`], mas sem cópia: a mesma mensagem enfileirada de novo em até 10 minutos,
 /// com a anterior ainda na fila, reaproveita o job que já está lá (ADR 0045).
 #[derive(Debug, Job, Serialize, Deserialize)]

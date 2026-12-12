@@ -8,42 +8,12 @@
 //!   administração, jobs de manutenção): dentro dele, o filtro não se aplica.
 //! - Tasks criadas com `tokio::spawn` ficam fora do escopo, como o ator da auditoria.
 
-use std::future::Future;
-
 use crate::error::DbError;
 use crate::record::value::Param;
 
-/// O escopo de tenant da tarefa.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TenantScope {
-    /// Nenhum escopo aberto: as operações de um Record com tenant falham.
-    Missing,
-    /// O tenant da requisição (ou do job).
-    One(i64),
-    /// [`across_tenants`]: o filtro não se aplica.
-    All,
-}
-
-tokio::task_local! {
-    static TENANT: TenantScope;
-}
-
-/// Executa `work` com `tenant` como o tenant de todas as operações dos Records com
-/// `#[record(tenant = "..")]`. Um escopo de dentro vence o de fora.
-pub async fn with_tenant<F: Future>(tenant: impl Into<i64>, work: F) -> F::Output {
-    TENANT.scope(TenantScope::One(tenant.into()), work).await
-}
-
-/// Executa `work` sem o filtro de tenant: lê e altera as linhas de todos os tenants. Use só
-/// onde atravessar tenants é a intenção, e deixe isso visível no código.
-pub async fn across_tenants<F: Future>(work: F) -> F::Output {
-    TENANT.scope(TenantScope::All, work).await
-}
-
-/// O escopo atual.
-pub fn current() -> TenantScope {
-    TENANT.try_with(|scope| *scope).unwrap_or(TenantScope::Missing)
-}
+// O escopo vive no `rors-core` (ADR 0389), para a camada web abrir o escopo da requisição sem
+// depender da camada de dados.
+pub use rors_core::tenant::{TenantScope, across_tenants, current, with_tenant};
 
 /// O escopo de um Record com a coluna de tenant `column`: o erro `RORS-DB-044` sem escopo.
 pub(crate) fn require(table: &'static str, column: &'static str) -> Result<TenantScope, DbError> {

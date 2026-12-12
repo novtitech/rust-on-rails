@@ -26,8 +26,8 @@ pub use rors_web::{
     EventSender, EventStream, FieldErrors, Fields, Filter, FilterList, Flash, FlashMessages, Headers, HttpMethod,
     IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
     MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query,
-    RequestId, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, SseEvent,
-    TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing,
+    RequestId, ResolveTenant, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse,
+    SseEvent, TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing,
 };
 pub use rors_web::{ChunkReceiver, ChunkSender, StreamBody};
 
@@ -369,7 +369,8 @@ pub mod jobs {
     pub use rors_core::admin::{FailedJob, JobSchedule, JobsAdmin, JobsRun, QueueStatus};
     pub use rors_jobs::{
         DeliverEvent, EnqueueError, Event, JOBS_TABLE, Job, JobError, JobsConfigError, MAX_PAYLOAD_BYTES, Perform,
-        SCHEDULES_TABLE, add_job_priority, add_job_uniqueness, create_job_schedules_table, create_jobs_table, emit,
+        SCHEDULES_TABLE, add_job_priority, add_job_tenant, add_job_uniqueness, create_job_schedules_table,
+        create_jobs_table, emit,
     };
     pub use rors_macros::{Job, subscriber};
 
@@ -521,8 +522,8 @@ pub mod prelude {
         Accept, Accepted, App, AppError, Authenticated, BearerToken, Body, ClientIp, Contract, Cookie, Cookies,
         Created, Ctx, Current, Download, ETag, EventStream, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
         IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Negotiate,
-        NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, Result, Session, Sorting,
-        Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
+        NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, ResolveTenant, Result,
+        Session, Sorting, Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{

@@ -15,3 +15,4 @@ mod m20261208100000_create_rors_job_schedules;
 mod m20261208110000_add_job_priority;
 mod m20261209120000_create_rors_idempotency;
 mod m20261211120000_create_rors_audits;
+mod m20261212090000_add_job_tenant;

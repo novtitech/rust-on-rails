@@ -1324,6 +1324,33 @@ async fn a_json_column_round_trips_a_typed_value_and_refuses_what_does_not_fit()
 }
 
 #[tokio::test]
+async fn db_lint_warns_about_a_tenant_column_without_an_index() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    let tenants = |migrator: Migrator| -> Vec<String> {
+        let mut found: Vec<String> = migrator
+            .lint()
+            .into_iter()
+            .filter(|f| f.rule == "tenant_column_without_index")
+            .inspect(|f| assert_eq!(f.severity, rors::record::LintSeverity::Warning, "{f:?}"))
+            .map(|f| f.message)
+            .collect();
+        found.sort();
+        found
+    };
+    let found = tenants(Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap());
+    assert_eq!(found.len(), 2, "`issues` e `remarks` sem índice em `account_id`: {found:?}");
+    assert!(found[0].contains("`Issue`") && found[0].contains("`issues.account_id`"), "{found:?}");
+    fn index_issues(m: &mut Migration) {
+        m.add_index_concurrently("issues", &["account_id"]);
+    }
+    let def = MigrationDef { version: 20261212100000, name: "index_issues", file: file!(), define: index_issues };
+    let found = tenants(Migrator::with_migrations(db.clone(), [SCHEMA, def]).unwrap());
+    assert_eq!(found.len(), 1, "com o índice, só `remarks`: {found:?}");
+    assert!(found[0].contains("`remarks.account_id`"), "{found:?}");
+}
+
+#[tokio::test]
 async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
     let test_db = sqlite().await;
     let db = test_db.db.clone();

@@ -113,13 +113,16 @@ pub const __DELIVER_EVENT: JobDef = JobDef {
 /// # Errors
 ///
 /// `RORS-JOB-005`: dados que não viram JSON, acima de [`crate::MAX_PAYLOAD_BYTES`], ou falha
-/// do banco.
+/// do banco. `RORS-JOB-010`: publicado num escopo de tenant, sem a coluna `tenant_id`.
 pub fn emit<'e, E: Event>(
     event: &E,
     exec: impl Executor<'e>,
 ) -> impl Future<Output = Result<usize, EnqueueError>> + Send {
     let data = serde_json::to_value(event).map_err(|e| EnqueueError::Encode(e.to_string()));
     async move {
+        // O tenant de quem publica vai com cada entrega (ADR 0390), lido quando o futuro roda:
+        // `with_tenant(7, emit(..))` cria o futuro antes de abrir o escopo.
+        let tenant = crate::store::scope_tenant();
         let data = data?;
         let mut conn = exec.conn();
         let mut sent = 0;
@@ -134,8 +137,11 @@ pub fn emit<'e, E: Event>(
                 max_attempts: DeliverEvent::MAX_ATTEMPTS,
                 delay: std::time::Duration::ZERO,
                 priority: DeliverEvent::PRIORITY,
+                tenant,
             };
-            crate::store::insert(conn.__reborrow(), &job).await?;
+            crate::store::insert(conn.__reborrow(), &job)
+                .await
+                .map_err(|e| if tenant.is_some() { EnqueueError::Tenant(e) } else { EnqueueError::Db(e) })?;
             sent += 1;
         }
         // Como o `rors_jobs_enqueued_total`, conta a publicação mesmo que a transação seja
