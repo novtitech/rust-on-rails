@@ -45,4 +45,4 @@ O JSON:
 ## Fora deste incremento
 
 - A etapa `tenant` no `rors verify`.
-- Conferir que a coluna do tenant existe no `db/schema.rs` e é indexada.
+- Conferir que a coluna do tenant existe e é indexada (chegou no ADR 0393, no `db lint`).
