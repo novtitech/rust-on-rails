@@ -76,6 +76,9 @@ const DUAL_WRITE_MISSING: &str = "dual_write_column_missing";
 /// Regra do Record com tenant cuja coluna as migrations não criam (ADR 0393).
 const TENANT_MISSING: &str = "tenant_column_missing";
 
+/// Regra do Record com tenant cuja coluna aceita `NULL` (ADR 0394).
+const TENANT_NULLABLE: &str = "tenant_column_nullable";
+
 /// Regra do Record com tenant sem índice que comece pela coluna do tenant (ADR 0393).
 const TENANT_WITHOUT_INDEX: &str = "tenant_column_without_index";
 
@@ -194,11 +197,13 @@ struct ColumnInfo {
     ty: Option<ColumnType>,
     /// `NOT NULL` e sem padrão: toda inserção precisa dar um valor a ela.
     required: bool,
+    /// Aceita `NULL` (`.nullable()`).
+    nullable: bool,
 }
 
 impl ColumnInfo {
     fn of(column: &Column) -> Self {
-        Self { ty: Some(column.ty), required: !column.nullable && column.default.is_none() }
+        Self { ty: Some(column.ty), required: !column.nullable && column.default.is_none(), nullable: column.nullable }
     }
 }
 
@@ -216,7 +221,7 @@ fn final_columns(migrations: &[MigrationDef]) -> (HashMap<String, Columns>, Hash
                 Op::CreateTable { name, columns, with_id } => {
                     let mut names: Columns = columns.iter().map(|c| (c.name.clone(), ColumnInfo::of(c))).collect();
                     if *with_id {
-                        names.insert("id".to_owned(), ColumnInfo { ty: None, required: false });
+                        names.insert("id".to_owned(), ColumnInfo { ty: None, required: false, nullable: false });
                     }
                     tables.insert(name.clone(), names);
                 }
@@ -318,7 +323,7 @@ pub(crate) fn tenants(migrations: &[MigrationDef], records: &[&RecordDef]) -> Ve
         }
         let place = format!("o Record `{}` ({}:{})", record.name, tidy_path(record.file), record.line);
         let table = record.table;
-        if !columns.contains_key(tenant) {
+        let Some(column) = columns.get(tenant) else {
             findings.push(MigrationLint::new(
                 last.id(),
                 tidy_path(last.file),
@@ -334,6 +339,23 @@ pub(crate) fn tenants(migrations: &[MigrationDef], records: &[&RecordDef]) -> Ve
                 ),
             ));
             continue;
+        };
+        if column.nullable {
+            findings.push(MigrationLint::new(
+                last.id(),
+                tidy_path(last.file),
+                TENANT_NULLABLE,
+                LintSeverity::Warning,
+                format!(
+                    "{place} separa as linhas por `{table}.{tenant}` (`tenant`), mas a coluna aceita `NULL`; uma linha \
+                     sem tenant, gravada por SQL à mão ou por outro sistema, não aparece para nenhum tenant"
+                ),
+                format!(
+                    "preencha as linhas sem tenant e torne a coluna obrigatória numa migration \
+                     (`m.sql(\"ALTER TABLE {table} ALTER COLUMN {tenant} SET NOT NULL\", ..)` no PostgreSQL), ou crie-a \
+                     sem `.nullable()`"
+                ),
+            ));
         }
         let leads = |columns: &Vec<String>| columns.first().is_some_and(|first| first == tenant);
         if !indexes.get(table).is_some_and(|all| all.iter().any(leads)) {
@@ -933,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tenant_column_needs_to_exist_and_lead_an_index() {
+    fn a_tenant_column_needs_to_exist_be_required_and_lead_an_index() {
         fn no_column(m: &mut Migration) {
             m.create_table("products", |t| {
                 t.string("name");
@@ -983,6 +1005,26 @@ mod tests {
         }
         let plain = product(&[("id", "ProductId")]);
         assert!(tenants(&[def(1, "create_products", no_index)], &[&plain]).is_empty(), "sem tenant, nada");
+
+        fn nullable(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("org_id", "orgs").nullable().index();
+            });
+        }
+        fn made_required(m: &mut Migration) {
+            nullable(m);
+            m.sql(
+                "ALTER TABLE products ALTER COLUMN org_id SET NOT NULL",
+                "ALTER TABLE products ALTER COLUMN org_id DROP NOT NULL",
+            );
+        }
+        let null = [(TENANT_NULLABLE.to_owned(), LintSeverity::Warning)];
+        assert_eq!(findings_for(nullable, "org_id"), null, "a linha sem tenant some para todos");
+        assert_eq!(findings_for(made_required, "org_id"), [], "o SQL à mão que cita a coluna fica de fora");
+        let record = tenant_product("org_id");
+        let finding = tenants(&[def(1, "create_products", nullable)], &[&record]).remove(0);
+        assert!(finding.message.contains("`products.org_id`") && finding.message.contains("`NULL`"), "{finding:?}");
+        assert!(finding.fix.contains("SET NOT NULL"), "{finding:?}");
 
         let record = tenant_product("org_id");
         let finding = tenants(&[def(1, "create_products", no_index)], &[&record]).remove(0);
