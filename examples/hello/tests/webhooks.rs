@@ -10,8 +10,15 @@ use rors::axum::http::{Request, StatusCode};
 use rors::prelude::*;
 use rors::testing::{TestApp, TestResponse};
 
-/// Segredo fictício, só destes testes.
-const SECRET: &str = "segredo-ficticio-dos-testes-de-webhook-0123";
+/// Segredo destes testes, aleatório a cada execução: nenhum valor de chave fica escrito no código.
+static SECRET: std::sync::LazyLock<String> = std::sync::LazyLock::new(random_secret);
+
+/// 32 bytes aleatórios em hexadecimal.
+fn random_secret() -> String {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).expect("gerador aleatório do sistema");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// A fonte de pagamentos, ligada a `[webhooks.payments]`.
 #[derive(Debug)]
@@ -67,7 +74,7 @@ fn now() -> i64 {
 }
 
 fn app() -> TestApp {
-    TestApp::new(hello::app().set("webhooks.payments.secret", SECRET))
+    TestApp::new(hello::app().set("webhooks.payments.secret", SECRET.as_str()))
 }
 
 async fn deliver(app: &TestApp, header: Option<String>, body: &str) -> TestResponse {
@@ -116,8 +123,9 @@ async fn a_retried_delivery_of_the_same_event_is_told_apart_from_the_first() {
 async fn database_deliveries_use_the_app_database_and_answer_503_when_it_fails() {
     // O `hello` tem `.database()`, mas não a tabela `rors_webhook_deliveries`: o registro em
     // banco é o usado, e a falha dele é `503`, para quem envia tentar de novo.
-    let app =
-        TestApp::new(hello::app().set("webhooks.payments.secret", SECRET).set("web.webhook_deliveries", "database"));
+    let app = TestApp::new(
+        hello::app().set("webhooks.payments.secret", SECRET.as_str()).set("web.webhook_deliveries", "database"),
+    );
     let body = r#"{"id":"evt_db","amount":1}"#;
     let res = deliver(&app, Some(rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes())), body).await;
     assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE, "{}", res.text());
@@ -165,7 +173,7 @@ async fn database_deliveries_without_a_database_stop_the_boot() {
     let err = rors::App::builder()
         .root(rors::project_root!())
         .env("test")
-        .set("webhooks.payments.secret", SECRET)
+        .set("webhooks.payments.secret", SECRET.as_str())
         .set("web.webhook_deliveries", "database")
         .build()
         .expect_err("sem `.database()`")
@@ -180,10 +188,10 @@ async fn an_unsigned_forged_tampered_or_old_delivery_is_refused_before_the_actio
     let refused = |res: TestResponse, case: &str| {
         assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{case}: {}", res.text());
         assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-010"), "{case}");
-        assert!(!res.text().contains(SECRET), "{case}: o segredo não vaza");
+        assert!(!res.text().contains(SECRET.as_str()), "{case}: o segredo não vaza");
     };
     refused(deliver(&app, None, body).await, "sem assinatura");
-    let forged = rors::webhook::sign(b"outro-segredo-ficticio-com-mais-de-32-bytes", now(), body.as_bytes());
+    let forged = rors::webhook::sign(random_secret().as_bytes(), now(), body.as_bytes());
     refused(deliver(&app, Some(forged), body).await, "outro segredo");
     let signed = rors::webhook::sign(SECRET.as_bytes(), now(), body.as_bytes());
     refused(deliver(&app, Some(signed), r#"{"id":"evt_1","amount":1}"#).await, "corpo alterado");
@@ -193,8 +201,9 @@ async fn an_unsigned_forged_tampered_or_old_delivery_is_refused_before_the_actio
     refused(deliver(&app, Some(future), body).await, "no futuro");
 
     // A tolerância é da fonte: com 15m, a entrega de 10 minutos atrás passa.
-    let lenient =
-        TestApp::new(hello::app().set("webhooks.payments.secret", SECRET).set("webhooks.payments.tolerance", "15m"));
+    let lenient = TestApp::new(
+        hello::app().set("webhooks.payments.secret", SECRET.as_str()).set("webhooks.payments.tolerance", "15m"),
+    );
     let old = rors::webhook::sign(SECRET.as_bytes(), now() - 600, body.as_bytes());
     assert_eq!(deliver(&lenient, Some(old), body).await.status, StatusCode::OK);
 }

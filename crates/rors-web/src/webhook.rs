@@ -402,25 +402,31 @@ pub fn sign(secret: &[u8], unix_seconds: i64, body: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    const SECRET: &[u8] = b"segredo-ficticio-de-teste-com-32-bytes!";
+    /// Segredo aleatório a cada execução: nenhum valor de chave fica escrito no código.
+    fn random_secret() -> Vec<u8> {
+        let mut bytes = vec![0_u8; 32];
+        getrandom::fill(&mut bytes).unwrap();
+        bytes
+    }
 
     #[test]
     fn a_signed_header_is_read_and_matches_only_its_body_and_secret() {
-        let header = sign(SECRET, 1_700_000_000, b"{\"id\":1}");
+        let secret = random_secret();
+        let header = sign(&secret, 1_700_000_000, b"{\"id\":1}");
         let sig = Signature::parse(Some(header.as_bytes())).unwrap();
         assert_eq!(sig.timestamp, 1_700_000_000);
-        assert!(sig.matches(SECRET, b"{\"id\":1}"));
-        assert!(!sig.matches(SECRET, b"{\"id\":2}"), "outro corpo");
-        assert!(!sig.matches(b"outro-segredo-ficticio-com-32-bytes!!!", b"{\"id\":1}"), "outro segredo");
+        assert!(sig.matches(&secret, b"{\"id\":1}"));
+        assert!(!sig.matches(&secret, b"{\"id\":2}"), "outro corpo");
+        assert!(!sig.matches(&random_secret(), b"{\"id\":1}"), "outro segredo");
 
         // Durante a troca do segredo, uma das assinaturas confere.
-        let old = sign(b"segredo-antigo-ficticio-com-32-bytes!!", 1_700_000_000, b"x");
-        let new = sign(SECRET, 1_700_000_000, b"x");
+        let old = sign(&random_secret(), 1_700_000_000, b"x");
+        let new = sign(&secret, 1_700_000_000, b"x");
         let both = format!("{old},{}", new.split_once(',').unwrap().1);
-        assert!(Signature::parse(Some(both.as_bytes())).unwrap().matches(SECRET, b"x"));
+        assert!(Signature::parse(Some(both.as_bytes())).unwrap().matches(&secret, b"x"));
         // O hex em maiúsculas também vale, e esquemas desconhecidos são ignorados.
         let upper = format!("t=1700000000, v0=abc, v1={}", new.split_once("v1=").unwrap().1.to_ascii_uppercase());
-        assert!(Signature::parse(Some(upper.as_bytes())).unwrap().matches(SECRET, b"x"));
+        assert!(Signature::parse(Some(upper.as_bytes())).unwrap().matches(&secret, b"x"));
     }
 
     #[test]
