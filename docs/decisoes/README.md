@@ -392,4 +392,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0387](0387-multi-tenant-por-linha.md) | Multi-tenant por linha (`#[record(tenant = "..")]`, `tenant::with_tenant`) | Proposta |
 | [0388](0388-compressao-gzip-das-respostas.md) | Compressão gzip das respostas (`web.compression`) | Proposta |
 | [0389](0389-tenant-da-requisicao.md) | O tenant da requisição (`ResolveTenant` e `.tenant::<T>()`) | Proposta |
+| [0390](0390-tenant-nos-jobs.md) | O tenant nos jobs (`add_job_tenant`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
