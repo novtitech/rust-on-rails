@@ -139,6 +139,7 @@ pub struct AppBuilder {
     routes: Vec<RoutesHook>,
     version: Option<String>,
     shared: Option<SharedProps>,
+    tenant: Option<crate::tenant::TenantResolver>,
 }
 
 /// Tamanho máximo da versão do app: vira rótulo do `/metrics`.
@@ -158,6 +159,7 @@ impl fmt::Debug for AppBuilder {
             .field("env", &self.env)
             .field("version", &self.version)
             .field("shared", &self.shared)
+            .field("tenant", &self.tenant)
             .field("services", &self.services)
             .finish_non_exhaustive()
     }
@@ -180,6 +182,7 @@ impl AppBuilder {
             routes: Vec::new(),
             version: None,
             shared: None,
+            tenant: None,
         }
     }
 
@@ -218,6 +221,20 @@ impl AppBuilder {
         S: axum::extract::FromRequestParts<Ctx> + serde::Serialize + Send + 'static,
     {
         self.shared = Some(SharedProps::of::<S>());
+        self
+    }
+
+    /// O tenant de cada requisição (ADR 0389): `T` o descobre (subdomínio, cabeçalho, usuário
+    /// da sessão), e a action roda no escopo de `rors::record::tenant::with_tenant`, que filtra
+    /// os Records com `#[record(tenant = "..")]`.
+    ///
+    /// ```ignore
+    /// rors::App::builder().root(rors::project_root!()).tenant::<AccountTenant>()
+    /// ```
+    ///
+    /// Sem `tenant`, nenhuma requisição tem escopo, e o app abre o escopo à mão.
+    pub fn tenant<T: crate::ResolveTenant>(mut self) -> Self {
+        self.tenant = Some(crate::tenant::TenantResolver::of::<T>());
         self
     }
 
@@ -565,7 +582,11 @@ impl AppBuilder {
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
             .with_state(ctx.clone());
-        let (security, rate_limiter, sessions) = (Arc::new(security), rate_limiter.map(Arc::new), Arc::new(sessions));
+        let (security, rate_limiter, sessions) = (
+            Arc::new(security),
+            rate_limiter.map(Arc::new),
+            Arc::new(sessions.with_tenant(self.tenant.take().map(|resolver| resolver.layer(&ctx)))),
+        );
         let mut stack = crate::explain::Stack::new(
             &ctx,
             Arc::clone(&security),
