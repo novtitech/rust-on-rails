@@ -829,7 +829,7 @@ pub struct LegacyInvoice { ... }
   let tickets = tenant::with_tenant(account.id, Ticket::all(&db)).await?;
   ```
 
-  Ainda faltam o middleware que resolve o tenant da requisição e a checagem no `rors check`. O `sql!` não é filtrado.
+  O tenant da requisição vem do `ResolveTenant` do app, ligado com `.tenant::<AccountTenant>()` ([ADR 0389](decisoes/0389-tenant-da-requisicao.md)). Ele roda dentro da sessão (lê o usuário logado), e a action roda no escopo do id que ele devolve; `Ok(None)` deixa a action sem escopo, e um erro vira a resposta. Ainda falta a checagem no `rors check`. O `sql!` não é filtrado.
 - **Por schema** (PostgreSQL): o middleware ajusta o `search_path` por requisição.
 - **Por banco:** um pool por tenant com roteamento pelo middleware.
 
