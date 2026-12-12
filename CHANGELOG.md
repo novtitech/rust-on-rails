@@ -75,6 +75,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Incompatível
 
+- `ActionDef` e `RouteInfo` ganharam o campo `sensitive` ([ADR 0384](docs/decisoes/0384-acoes-sensiveis-no-check-authz.md)); quem monta um deles campo a campo precisa acrescentar `sensitive: false` (o `#[action]` já o preenche).
 - No PostgreSQL, um lote de migration de dados que espera mais de 10 segundos por um lock agora é desfeito com `RORS-DB-041`; para o comportamento anterior, `database.migration_lock_timeout = "0s"` ([ADR 0341](docs/decisoes/0341-lock-timeout-nas-migrations-de-dados.md)).
 - No PostgreSQL, uma migration que espera mais de 10 segundos por um lock de tabela agora é desfeita com `RORS-DB-040`; para o comportamento anterior, `database.migration_lock_timeout = "0s"` ([ADR 0339](docs/decisoes/0339-lock-timeout-nas-migrations.md)).
 - Um `#[contract(...)]` num campo de `#[derive(Contract)]`, antes ignorado, agora só aceita `deprecated`; outra opção é erro de compilação ([ADR 0336](docs/decisoes/0336-campos-depreciados-nos-contratos.md)).
