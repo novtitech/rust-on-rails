@@ -40,5 +40,5 @@ O registro do Record já leva a coluna do tenant ([ADR 0391](0391-check-tenant.m
 
 ## Fora deste incremento
 
-- Conferir que a coluna do tenant é `NOT NULL`.
+- Conferir que a coluna do tenant é `NOT NULL` (chegou no ADR 0394).
 - Conferir os índices únicos que deveriam incluir o tenant (um `code` único por tenant, e não global).
