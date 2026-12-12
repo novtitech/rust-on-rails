@@ -960,6 +960,8 @@ pub struct WebSection {
     pub max_concurrent_requests: usize,
     /// `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (ADR 0163).
     pub etag: bool,
+    /// Gzip nas respostas de texto quando o `Accept-Encoding` aceita (ADR 0388).
+    pub compression: bool,
     /// Prefixos depreciados (`[[web.deprecations]]`), com `Deprecation`, `Sunset` e `Link`
     /// nas respostas (ADR 0164).
     pub deprecations: Vec<Deprecation>,
@@ -1074,6 +1076,7 @@ impl Default for WebSection {
             openapi_docs_path: "/api/docs".into(),
             max_concurrent_requests: 1024,
             etag: true,
+            compression: true,
             deprecations: Vec::new(),
             idempotency: IdempotencySection::default(),
             webhook_deliveries: "memory".into(),
@@ -1537,6 +1540,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "web.compression",
+        description: "Gzip (nível 6) nas respostas `200` de texto (HTML, JSON, XML, JavaScript, SVG) de 1 KiB a 8 MiB quando o `Accept-Encoding` da requisição aceita, com `Vary: Accept-Encoding` (padrão `true`). Stream, SSE, `HEAD`, respostas com `Content-Encoding` próprio ou `Cache-Control: no-transform` passam intactas, e o `ETag` continua o do corpo sem compressão. `false` desliga, como quando a compressão fica num proxy ou CDN.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "jobs.queues",
@@ -4182,6 +4193,14 @@ mod tests {
         assert!(loader(&dir).load().unwrap().framework().web.traceparent);
         let off = loader(&dir).set("web.traceparent", false).load().unwrap();
         assert!(!off.framework().web.traceparent);
+    }
+
+    #[test]
+    fn compression_is_on_by_default_and_can_be_turned_off() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().web.compression);
+        let off = loader(&dir).set("web.compression", false).load().unwrap();
+        assert!(!off.framework().web.compression);
     }
 
     #[test]

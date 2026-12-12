@@ -8,7 +8,8 @@
 //! 5. `rate_limit`: `429 RORS-SEC-005` acima do limite (GCRA), antes de qualquer trabalho
 //! 6. `timeout`: recusa com 503 acima de `web.max_concurrent_requests` simultâneas e responde
 //!    503 em problem+json quando o prazo (da action ou `web.timeout`) estoura
-//! 7. `etag`: `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (`web.etag`)
+//! 7. `etag`: `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (`web.etag`); depois
+//!    dele, o gzip por `Accept-Encoding` (`web.compression`)
 //! 8. sessão: carrega antes e grava depois, inclusive depois de um pânico
 //! 9. `catch_panic`: converte panic em 500 sem derrubar o processo
 //! 10. Bridge: transforma a `Page` da action em HTML ou JSON
@@ -46,6 +47,8 @@ pub(crate) struct DefaultStack {
     pub(crate) timeout: Duration,
     /// `web.etag` (ADR 0163).
     pub(crate) etag: bool,
+    /// `web.compression` (ADR 0388).
+    pub(crate) compression: bool,
     /// `web.idempotency` (ADR 0167); `None` quando desligado.
     pub(crate) idempotency: Option<Arc<crate::idempotency::Idempotency>>,
     /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
@@ -79,6 +82,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         concurrency,
         timeout,
         etag,
+        compression,
         idempotency,
         route_timeouts,
         request_id_header,
@@ -118,6 +122,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
             routes: Arc::new(route_timeouts),
             concurrency: concurrency.map(|(max, exempt)| Concurrency::new(max, exempt)),
             etag,
+            compression,
             idempotency,
         }))
         // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
@@ -316,6 +321,9 @@ struct TimeoutLayer {
     /// `web.etag` (ADR 0163). Fica nesta camada, por fora da sessão: o `304` leva o `Set-Cookie`
     /// que ela grava, e o hash vê o corpo final, já convertido pelo Bridge.
     etag: bool,
+    /// `web.compression` (ADR 0388): o gzip vem depois do `ETag`, que fica o do corpo sem
+    /// compressão; a resposta guardada pela idempotência também é a sem compressão.
+    compression: bool,
     /// `Idempotency-Key` (ADR 0167). Por dentro do prazo: a leitura do corpo tem o mesmo prazo, e
     /// a requisição cortada libera a chave.
     idempotency: Option<Arc<crate::idempotency::Idempotency>>,
@@ -334,6 +342,7 @@ impl Middleware for TimeoutLayer {
             None => Ok(None),
         };
         let conditional = crate::etag::Conditional::of(&req, self.etag);
+        let negotiated = crate::compression::Negotiated::of(req.method(), req.headers(), self.compression);
         // Só `POST` e `PATCH` com o cabeçalho pagam a idempotência: o resto não clona nada.
         let idempotency =
             self.idempotency.as_ref().filter(|_| crate::idempotency::Idempotency::applies(&req)).map(Arc::clone);
@@ -357,7 +366,7 @@ impl Middleware for TimeoutLayer {
                 }
             };
             match tokio::time::timeout(timeout, work).await {
-                Ok(response) => conditional.apply(response).await,
+                Ok(response) => negotiated.apply(conditional.apply(response).await).await,
                 Err(_) => AppError::service_unavailable(format!(
                     "A requisição excedeu o tempo limite de {}",
                     rors_core::HumanDuration(timeout)
