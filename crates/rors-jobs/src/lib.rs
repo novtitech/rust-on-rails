@@ -39,7 +39,8 @@ use serde::de::DeserializeOwned;
 
 pub use events::{__DELIVER_EVENT, __deliver, DeliverEvent, DeliverFuture, Event, SUBSCRIBERS, SubscriberDef, emit};
 pub use store::{
-    JOBS_TABLE, SCHEDULES_TABLE, add_job_priority, add_job_uniqueness, create_job_schedules_table, create_jobs_table,
+    JOBS_TABLE, SCHEDULES_TABLE, add_job_priority, add_job_tenant, add_job_uniqueness, create_job_schedules_table,
+    create_jobs_table,
 };
 
 /// Maior payload de um job em JSON. Jobs carregam identificadores, não documentos inteiros.
@@ -91,6 +92,9 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
     ) -> impl Future<Output = Result<i64, EnqueueError>> + Send {
         let payload = encode(self);
         async move {
+            // O tenant é lido quando o futuro roda, no escopo em que é aguardado (ADR 0390):
+            // `with_tenant(7, job.enqueue(&db))` cria o futuro antes de abrir o escopo.
+            let tenant = store::scope_tenant();
             let payload = payload?;
             let job = store::NewJob {
                 queue: Self::QUEUE,
@@ -99,15 +103,18 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
                 max_attempts: Self::MAX_ATTEMPTS,
                 delay,
                 priority: Self::PRIORITY,
+                tenant,
             };
             let Some(unique_for) = Self::UNIQUE_FOR else {
-                return store::insert(exec, &job)
-                    .await
-                    .map_err(|e| if Self::PRIORITY == 0 { EnqueueError::Db(e) } else { EnqueueError::Priority(e) });
+                return store::insert(exec, &job).await.map_err(|e| match (tenant, Self::PRIORITY) {
+                    (Some(_), _) => EnqueueError::Tenant(e),
+                    (None, 0) => EnqueueError::Db(e),
+                    (None, _) => EnqueueError::Priority(e),
+                });
             };
             store::insert_unique(exec, &job, unique_for)
                 .await
-                .map_err(EnqueueError::Unique)?
+                .map_err(|e| if tenant.is_some() { EnqueueError::Tenant(e) } else { EnqueueError::Unique(e) })?
                 .ok_or(EnqueueError::Contended)
         }
     }
@@ -178,6 +185,12 @@ pub enum EnqueueError {
          a coluna `priority`, crie uma migration com `rors::jobs::add_job_priority(m)` e rode `db migrate`"
     )]
     Priority(DbError),
+    /// Falha do banco ao gravar um job enfileirado dentro de um escopo de tenant (ADR 0390).
+    #[error(
+        "[RORS-JOB-010] não foi possível gravar o job com o tenant do escopo: {0}. Se a tabela `rors_jobs` ainda \
+         não tem a coluna `tenant_id`, crie uma migration com `rors::jobs::add_job_tenant(m)` e rode `db migrate`"
+    )]
+    Tenant(DbError),
     /// Cópias iguais enfileiradas e concluídas ao mesmo tempo, sem uma decisão em três voltas.
     #[error("[RORS-JOB-005] o job único disputou a fila com cópias iguais e não foi gravado; tente de novo")]
     Contended,

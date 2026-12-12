@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use hello::features::audit::{AuditRequested, RecordAudit, RecordAuditOnce, RecordAuditUrgent};
+use hello::features::audit::{AuditRequested, RecordAudit, RecordAuditOnce, RecordAuditUrgent, RecordTenant};
 use rors::axum::http::StatusCode;
 use rors::jobs::{Job as _, JobsAdmin};
 use rors::record::{CtxDbExt as _, DatabaseAdmin};
@@ -687,4 +687,71 @@ async fn the_scheduler_without_its_table_says_which_migration_is_missing() {
     assert!(err.contains("RORS-JOB-007") && err.contains("NightlyAudit"), "{err}");
     let err = jobs(&app).schedules().await.map(|_| ()).unwrap_err().to_string();
     assert!(err.contains("RORS-JOB-007") && err.contains("create_job_schedules_table"), "{err}");
+}
+
+async fn enqueue_tenant_probe(app: &TestApp, label: &str) -> Result<i64, rors::jobs::EnqueueError> {
+    RecordTenant { label: label.into() }.enqueue(&app.ctx().db()).await
+}
+
+#[tokio::test]
+async fn a_job_runs_in_the_tenant_it_was_enqueued_in() {
+    use rors::record::tenant::{across_tenants, with_tenant};
+
+    let app = app().await;
+    // O futuro do `enqueue` nasce fora do escopo: o tenant é o de quando ele roda.
+    let db = app.ctx().db();
+    with_tenant(7_i64, RecordTenant { label: "a".into() }.enqueue(&db)).await.expect("enfileira no tenant 7");
+    enqueue_tenant_probe(&app, "b").await.expect("enfileira sem tenant");
+    across_tenants(enqueue_tenant_probe(&app, "c")).await.expect("enfileira atravessando tenants");
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (3, 0));
+    let mut messages = audit_messages(&app).await;
+    messages.sort();
+    assert_eq!(messages, ["a: One(7)", "b: Missing", "c: Missing"]);
+
+    // O evento publicado num tenant leva o tenant a cada entrega.
+    let sent = with_tenant(9_i64, rors::jobs::emit(&AuditRequested { message: "x".into() }, &app.ctx().db()))
+        .await
+        .expect("publica");
+    let tagged = rors::sql!("SELECT COUNT(*) FROM rors_jobs WHERE tenant_id = 9")
+        .fetch_scalar::<i64>(&app.ctx().db())
+        .await
+        .unwrap();
+    assert_eq!(tagged, i64::try_from(sent).unwrap());
+}
+
+#[tokio::test]
+async fn a_unique_job_is_unique_per_tenant() {
+    use rors::record::tenant::with_tenant;
+
+    let app = app().await;
+    let first = with_tenant(1_i64, enqueue_once(&app, "fechamento")).await;
+    assert_eq!(with_tenant(1_i64, enqueue_once(&app, "fechamento")).await, first, "o mesmo tenant: sem cópia");
+    let other = with_tenant(2_i64, enqueue_once(&app, "fechamento")).await;
+    assert_ne!(other, first, "o job igual de outro tenant não é cópia");
+    let plain = enqueue_once(&app, "fechamento").await;
+    assert!(plain != first && plain != other, "sem tenant, outra chave");
+    assert_eq!(rows(&app).await, 3);
+}
+
+#[tokio::test]
+async fn without_the_tenant_column_a_job_in_a_tenant_is_refused() {
+    let app = app().await;
+    // Como uma aplicação que ainda não rodou a migration de `add_job_tenant`.
+    let db = app.ctx().db();
+    let drop = || rors::record::sqlx::raw_sql("ALTER TABLE rors_jobs DROP COLUMN tenant_id");
+    match (db.as_sqlite(), db.as_postgres()) {
+        (Some(pool), _) => drop().execute(pool).await.map(|_| ()),
+        (_, Some(pool)) => drop().execute(pool).await.map(|_| ()),
+        (None, None) => panic!("banco sem dialeto"),
+    }
+    .expect("apaga a coluna");
+    let refused = rors::record::tenant::with_tenant(7_i64, enqueue_tenant_probe(&app, "a")).await.unwrap_err();
+    let message = refused.to_string();
+    assert!(message.starts_with("[RORS-JOB-010]"), "{message}");
+    assert!(message.contains("rors::jobs::add_job_tenant(m)"), "a mensagem diz como corrigir: {message}");
+    // Fora de um tenant, a fila segue como antes.
+    enqueue_tenant_probe(&app, "b").await.expect("enfileira sem tenant");
+    assert_eq!(app.perform_jobs().await.performed, 1);
+    assert_eq!(audit_messages(&app).await, ["b: Missing"]);
 }

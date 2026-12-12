@@ -70,6 +70,7 @@ rors::schema! {
         unique_key -> Text [null, unique],
         unique_until -> BigInt [null],
         priority -> BigInt,
+        tenant_id -> BigInt [null],
     }
 
     rors_sessions {

@@ -63,12 +63,22 @@ pub(crate) struct Admin {
     pool_size: u32,
     /// A ordem de reserva, conferida na primeira reserva (a tabela tem `priority`?).
     order: tokio::sync::OnceCell<Order>,
+    /// A tabela tem `tenant_id` (ADR 0390)? Conferido na primeira reserva.
+    tenant_column: tokio::sync::OnceCell<bool>,
 }
 
 impl Admin {
     pub(crate) fn new(db: Db, section: JobsSection, defs: &'static [JobDef], plans: Vec<Plan>, pool_size: u32) -> Self {
         let defs = defs.iter().map(|d| (d.name, d)).collect();
-        Self { db, section, defs: Arc::new(defs), plans, pool_size, order: tokio::sync::OnceCell::new() }
+        Self {
+            db,
+            section,
+            defs: Arc::new(defs),
+            plans,
+            pool_size,
+            order: tokio::sync::OnceCell::new(),
+            tenant_column: tokio::sync::OnceCell::new(),
+        }
     }
 
     /// Com a coluna `priority`, os jobs de maior prioridade saem primeiro; sem ela, a ordem de
@@ -104,10 +114,20 @@ impl Admin {
             if let Some(job) =
                 store::claim(&self.db, Some(queue), worker, self.section.lock_timeout.as_duration(), order).await?
             {
-                return Ok(Some(job));
+                return Ok(Some(self.with_tenant(job).await?));
             }
         }
         Ok(None)
+    }
+
+    /// O job com o tenant gravado com ele (ADR 0390), numa tabela com a coluna `tenant_id`.
+    async fn with_tenant(&self, mut job: Claimed) -> Result<Claimed, AdminError> {
+        let has_column =
+            *self.tenant_column.get_or_try_init(|| async { store::has_tenant_column(&self.db).await }).await?;
+        if has_column {
+            job.tenant = store::tenant_of(&self.db, job.id).await?;
+        }
+        Ok(job)
     }
 }
 
@@ -132,8 +152,13 @@ async fn execute(
                 job.name
             )),
             Some(def) => {
-                // Numa tarefa própria: um pânico vira falha da tentativa, não do worker.
-                let mut task = tokio::spawn((def.perform)(ctx, job.payload.clone()));
+                // Numa tarefa própria: um pânico vira falha da tentativa, não do worker. O
+                // escopo de tenant vai junto, porque a tarefa nova não herda o desta (ADR 0390).
+                let perform = (def.perform)(ctx, job.payload.clone());
+                let mut task = match job.tenant {
+                    Some(tenant) => tokio::spawn(rors_core::tenant::with_tenant(tenant, perform)),
+                    None => tokio::spawn(perform),
+                };
                 let _cancel_with_execution = AbortOnDrop(task.abort_handle());
                 match tokio::time::timeout(timeout, &mut task).await {
                     Ok(Ok(Ok(()))) => Outcome::Done,
@@ -343,6 +368,7 @@ impl JobsAdmin for Admin {
                 else {
                     break;
                 };
+                let job = self.with_tenant(job).await?;
                 if execute(self.db.clone(), Arc::clone(&self.defs), ctx.clone(), job, worker.clone(), timeout).await {
                     performed += 1;
                 } else {

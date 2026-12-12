@@ -78,9 +78,11 @@ fn db_commands_migrate_report_and_roll_back() {
     assert_eq!(report["migrations"][8]["version"], 20261208110000_i64);
     assert_eq!(report["migrations"][9]["version"], 20261209120000_i64);
     assert_eq!(report["migrations"][10]["version"], 20261211120000_i64);
+    assert_eq!(report["migrations"][11]["version"], 20261212090000_i64);
 
-    let out = hello(&url, &["db", "rollback", "--steps", "11"]);
+    let out = hello(&url, &["db", "rollback", "--steps", "12"]);
     for id in [
+        "20261212090000_add_job_tenant",
         "20261211120000_create_rors_audits",
         "20261209120000_create_rors_idempotency",
         "20261208110000_add_job_priority",
@@ -394,7 +396,7 @@ fn db_setup_creates_migrates_and_seeds_and_is_idempotent() {
     assert!(out.status.success(), "{}", stderr(&out));
     let report = json(&out);
     assert_eq!(report["command"], "setup");
-    assert_eq!(steps(&report), ["create=true", "migrate=11", "seed=true"], "{report}");
+    assert_eq!(steps(&report), ["create=true", "migrate=12", "seed=true"], "{report}");
     assert!(file.is_file(), "o arquivo do banco foi criado");
 
     let out = hello(&url, &["db", "setup", "--json"]);
@@ -486,13 +488,13 @@ fn db_lifecycle_on_postgres() {
 
     let out = hello(&url, &["db", "setup", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(steps(&json(&out)), ["create=true", "migrate=11", "seed=true"]);
+    assert_eq!(steps(&json(&out)), ["create=true", "migrate=12", "seed=true"]);
     assert_eq!(steps(&json(&hello(&url, &["db", "create", "--json"]))), ["create=false"]);
     assert_eq!(categories(&url), ["jogos", "livros", "musica"]);
 
     let out = hello(&url, &["db", "reset", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(steps(&json(&out)), ["drop=true", "create=true", "migrate=11", "seed=true"]);
+    assert_eq!(steps(&json(&out)), ["drop=true", "create=true", "migrate=12", "seed=true"]);
     assert_eq!(steps(&json(&hello(&url, &["db", "drop", "--json"]))), ["drop=true"]);
     assert_eq!(steps(&json(&hello(&url, &["db", "drop", "--json"]))), ["drop=false"]);
 }

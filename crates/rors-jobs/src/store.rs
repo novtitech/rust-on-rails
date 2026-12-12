@@ -87,6 +87,26 @@ pub fn add_job_priority(m: &mut Migration) {
     });
 }
 
+/// Acrescenta à tabela `rors_jobs` a coluna `tenant_id` (ADR 0390), numa migration nova da
+/// aplicação:
+///
+/// ```ignore
+/// #[migration("20261212090000_add_job_tenant")]
+/// fn add_job_tenant(m: &mut Migration) {
+///     rors::jobs::add_job_tenant(m);
+/// }
+/// ```
+///
+/// Com a coluna, o job enfileirado dentro de `rors::record::tenant::with_tenant` (uma
+/// requisição com tenant, ADR 0389) grava o tenant, e o worker o executa no mesmo escopo. Sem
+/// ela, enfileirar dentro de um escopo de tenant falha (`RORS-JOB-010`), em vez de rodar o job
+/// sem tenant.
+pub fn add_job_tenant(m: &mut Migration) {
+    m.alter_table(JOBS_TABLE, |t| {
+        t.big_integer("tenant_id").nullable();
+    });
+}
+
 /// Cria a tabela `rors_job_schedules` do agendador (`#[job(cron = "…")]`, ADR 0046), numa
 /// migration da aplicação:
 ///
@@ -105,13 +125,19 @@ pub fn create_job_schedules_table(m: &mut Migration) {
     });
 }
 
-/// Chave de unicidade: o mesmo job (nome) com os mesmos dados (payload).
-pub(crate) fn unique_key(name: &str, payload: &str) -> String {
+/// Chave de unicidade: o mesmo job (nome) com os mesmos dados (payload) e do mesmo tenant
+/// (ADR 0390): o job igual de outro tenant não é cópia.
+pub(crate) fn unique_key(name: &str, payload: &str, tenant: Option<i64>) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(name.as_bytes());
     hasher.update([0]);
     hasher.update(payload.as_bytes());
+    // Sem tenant, a mesma chave de antes: os jobs já na fila continuam únicos.
+    if let Some(tenant) = tenant {
+        hasher.update([0]);
+        hasher.update(tenant.to_be_bytes());
+    }
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -140,6 +166,18 @@ pub(crate) struct NewJob<'a> {
     pub(crate) delay: Duration,
     /// `0` não toca a coluna `priority`: funciona sem a migration de [`add_job_priority`].
     pub(crate) priority: i16,
+    /// O tenant do escopo em que o job foi enfileirado (ADR 0390); `None` não toca a coluna
+    /// `tenant_id`: funciona sem a migration de [`add_job_tenant`].
+    pub(crate) tenant: Option<i64>,
+}
+
+/// O tenant que o job leva: o de `with_tenant`. Fora de um escopo, ou em `across_tenants`,
+/// nenhum.
+pub(crate) fn scope_tenant() -> Option<i64> {
+    match rors_core::tenant::current() {
+        rors_core::tenant::TenantScope::One(id) => Some(id),
+        rors_core::tenant::TenantScope::Missing | rors_core::tenant::TenantScope::All => None,
+    }
 }
 
 impl NewJob<'_> {
@@ -155,24 +193,37 @@ impl NewJob<'_> {
         if self.priority != 0 {
             params.push(param(&i64::from(self.priority)));
         }
+        if let Some(tenant) = self.tenant {
+            params.push(param(&tenant));
+        }
         params
     }
 }
 
 pub(crate) async fn insert<'e>(exec: impl Executor<'e>, job: &NewJob<'_>) -> Result<i64, DbError> {
     let now = now_ms();
-    let sql = if job.priority == 0 {
-        query(
+    // As colunas opcionais só entram quando usadas: a tabela sem elas continua funcionando.
+    let sql = match (job.priority != 0, job.tenant.is_some()) {
+        (false, false) => query(
             "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at) VALUES (?, ?, ?, 0, ?, ?, ?) RETURNING id",
             "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at) VALUES ($1, $2, $3, 0, $4, $5, $6) RETURNING id",
             job.params(now),
-        )
-    } else {
-        query(
+        ),
+        (true, false) => query(
             "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority) VALUES (?, ?, ?, 0, ?, ?, ?, ?) RETURNING id",
             "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority) VALUES ($1, $2, $3, 0, $4, $5, $6, $7) RETURNING id",
             job.params(now),
-        )
+        ),
+        (false, true) => query(
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, tenant_id) VALUES (?, ?, ?, 0, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, tenant_id) VALUES ($1, $2, $3, 0, $4, $5, $6, $7) RETURNING id",
+            job.params(now),
+        ),
+        (true, true) => query(
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, tenant_id) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, tenant_id) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8) RETURNING id",
+            job.params(now),
+        ),
     };
     let id = sql.fetch_scalar::<i64>(exec).await?;
     rors_core::job_metrics::enqueued(job.queue, job.name);
@@ -196,7 +247,7 @@ pub(crate) async fn insert_unique<'e>(
     unique_for: Duration,
 ) -> Result<Option<i64>, DbError> {
     let name = job.name;
-    let key = unique_key(name, job.payload);
+    let key = unique_key(name, job.payload, job.tenant);
     let mut conn = exec.conn();
     // Em algumas voltas: a cópia que bloqueou a inserção pode terminar (e sair da tabela)
     // antes da consulta do id.
@@ -212,18 +263,27 @@ pub(crate) async fn insert_unique<'e>(
         let mut params = job.params(now);
         params.push(param(key.as_str()));
         params.push(param(&now.saturating_add(ms(unique_for))));
-        let sql = if job.priority == 0 {
-            query(
+        let sql = match (job.priority != 0, job.tenant.is_some()) {
+            (false, false) => query(
                 "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
                 "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
                 params,
-            )
-        } else {
-            query(
+            ),
+            (true, false) => query(
                 "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
                 "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
                 params,
-            )
+            ),
+            (false, true) => query(
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, tenant_id, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, tenant_id, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                params,
+            ),
+            (true, true) => query(
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, tenant_id, unique_key, unique_until) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                "INSERT INTO rors_jobs (queue, name, payload, attempts, max_attempts, run_at, created_at, priority, tenant_id, unique_key, unique_until) VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (unique_key) DO NOTHING RETURNING id",
+                params,
+            ),
         };
         let inserted: Option<JobId> = sql.fetch_optional(conn.__reborrow()).await?;
         if let Some(JobId(id)) = inserted {
@@ -300,6 +360,8 @@ pub(crate) struct Claimed {
     /// Tentativas, contando a atual.
     pub attempts: i64,
     pub max_attempts: i64,
+    /// O tenant gravado com o job (ADR 0390), lido depois da reserva com [`tenant_of`].
+    pub tenant: Option<i64>,
 }
 
 impl FromRow for Claimed {
@@ -310,8 +372,40 @@ impl FromRow for Claimed {
             payload: row.get(JOBS_TABLE, "payload")?,
             attempts: row.get(JOBS_TABLE, "attempts")?,
             max_attempts: row.get(JOBS_TABLE, "max_attempts")?,
+            tenant: None,
         })
     }
+}
+
+struct JobTenant(Option<i64>);
+
+impl FromRow for JobTenant {
+    fn __from_row(row: &Row) -> Result<Self, DbError> {
+        Ok(Self(row.get(JOBS_TABLE, "tenant_id")?))
+    }
+}
+
+/// O tenant gravado com o job `id` (só numa tabela com a coluna de [`add_job_tenant`]).
+pub(crate) async fn tenant_of(db: &Db, id: i64) -> Result<Option<i64>, DbError> {
+    let row: Option<JobTenant> = query(
+        "SELECT tenant_id FROM rors_jobs WHERE id = ?",
+        "SELECT tenant_id FROM rors_jobs WHERE id = $1",
+        vec![param(&id)],
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|JobTenant(tenant)| tenant))
+}
+
+/// A tabela tem a coluna `tenant_id`? Como [`has_priority_column`]: a falha do banco é erro.
+pub(crate) async fn has_tenant_column(db: &Db) -> Result<bool, DbError> {
+    let probe =
+        query("SELECT tenant_id FROM rors_jobs WHERE 1 = 0", "SELECT tenant_id FROM rors_jobs WHERE 1 = 0", vec![]);
+    if probe.execute(db).await.is_ok() {
+        return Ok(true);
+    }
+    query("SELECT id FROM rors_jobs WHERE 1 = 0", "SELECT id FROM rors_jobs WHERE 1 = 0", vec![]).execute(db).await?;
+    Ok(false)
 }
 
 /// Ordem em que o worker reserva os jobs prontos.
