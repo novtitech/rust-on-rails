@@ -10,7 +10,7 @@ use syn::spanned::Spanned as _;
 use syn::{FnArg, ImplItem, ItemImpl, Pat, ReturnType, Type};
 
 pub(crate) fn expand(item: &ItemImpl) -> syn::Result<TokenStream> {
-    if let Some((_, path, _)) = &item.trait_ {
+    if let Some((path, _)) = &item.trait_ {
         return Err(syn::Error::new_spanned(path, "`#[scopes]` vai num `impl Record { .. }` sem trait"));
     }
     if !item.generics.params.is_empty() {
@@ -41,7 +41,7 @@ pub(crate) fn expand(item: &ItemImpl) -> syn::Result<TokenStream> {
                 "um escopo recebe `QueryOf<Self>` e devolve `QueryOf<Self>`; mude o retorno ou o primeiro argumento",
             ));
         }
-        if sig.asyncness.is_some() || sig.constness.is_some() || sig.unsafety.is_some() {
+        if sig.asyncness.is_some() || sig.constness.is_some() || matches!(sig.safety, syn::Safety::Unsafe(_)) {
             return Err(syn::Error::new_spanned(
                 &sig.ident,
                 "um escopo é uma função comum, sem `async`, `const` ou `unsafe`",
@@ -161,6 +161,10 @@ mod tests {
             ("impl Scope for Product { fn x(q: QueryOf<Self>) -> QueryOf<Self> { q } }", "sem trait"),
             ("impl<T> Wrap<T> { fn x(q: QueryOf<Self>) -> QueryOf<Self> { q } }", "genérico"),
             ("impl Product { async fn x(q: QueryOf<Self>) -> QueryOf<Self> { q } }", "sem `async`"),
+            (
+                "impl Product { unsafe fn x(q: QueryOf<Self>) -> QueryOf<Self> { q } }",
+                "sem `async`, `const` ou `unsafe`",
+            ),
         ] {
             let e = expand_str(src).unwrap_err();
             assert!(e.contains(needle), "{src}: {e}");
