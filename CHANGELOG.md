@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Multi-tenant por linha: `#[record(tenant = "account_id")]` filtra toda consulta e escrita pelo tenant de `rors::record::tenant::with_tenant(id, ..)`, inclusive joins, `with`, navegação, escritas em massa e `upsert`; a inclusão preenche a coluna. Fora do escopo é `RORS-DB-044`, e outro tenant numa escrita é `RORS-DB-045`; `tenant::across_tenants(..)` atravessa os tenants (ADR 0387).
 - Tokens de API restritos a actions (`rors g api-tokens`): `"actions": ["api.v1.products.index"]` em `POST /api_tokens` (até 50 nomes de rota) e `ApiAccess::action("..")`, que o `rors g api` passa a gerar em toda action com token; um token restrito é `403` numa action fora da lista ou que não declara o nome (ADR 0386). Projetos que já rodaram o `api-tokens` precisam do `api_scopes.rs` novo e da coluna `actions` antes de gerar novas APIs.
 - Os eventos de autorização (alvo `rors.policy`: a negação do `authorize!` e o permitido e o negado das actions `sensitive`) ganham o campo `actor`, o `subject` da sessão (vazio sem login), o mesmo ator da auditoria de Records (ADR 0385).
 - O `check authz` lista as actions `sensitive` (bloco "Sensíveis" e campo `sensitive` do JSON, sem mudar o código de saída), e o `rors routes --json` traz `"sensitive": true` nelas (ADR 0384).

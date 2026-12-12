@@ -389,4 +389,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0384](0384-acoes-sensiveis-no-check-authz.md) | As ações `sensitive` no `rors routes --json` e no `check authz` | Proposta |
 | [0385](0385-ator-nos-eventos-de-autorizacao.md) | O ator (o `subject` da sessão) nos eventos de autorização | Proposta |
 | [0386](0386-escopos-por-action.md) | Tokens de API restritos a actions (`"actions"` e `ApiAccess::action`) | Proposta |
+| [0387](0387-multi-tenant-por-linha.md) | Multi-tenant por linha (`#[record(tenant = "..")]`, `tenant::with_tenant`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

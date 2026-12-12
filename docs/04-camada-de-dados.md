@@ -815,7 +815,21 @@ pub struct LegacyInvoice { ... }
 ```
 
 **Multi-tenancy:**
-- **Por linha:** `#[record(tenant = "account_id")]` aplica o filtro automaticamente a toda query feita com um `Ctx` que tem tenant. Uma query sem tenant em um record tenant-scoped é erro em tempo de execução, e `rors check` também acusa.
+- **Por linha** (implementado, [ADR 0387](decisoes/0387-multi-tenant-por-linha.md)): `#[record(tenant = "account_id")]` aplica o filtro automaticamente a toda consulta e escrita feita dentro de `rors::record::tenant::with_tenant(id, ..)`:
+  - métodos gerados, query builder, escritas em massa e o outro lado de joins, `with` e navegação;
+  - `create` e `insert_all` preenchem a coluna; o `upsert` não altera a linha de outro tenant;
+  - fora do escopo, a consulta é erro `RORS-DB-044` (falha fechada); um tenant diferente do escopo numa escrita é `RORS-DB-045`;
+  - `tenant::across_tenants(..)` atravessa os tenants de forma explícita.
+
+  ```rust
+  #[derive(Record)]
+  #[record(table = "tickets", tenant = "account_id")]
+  pub struct Ticket { pub id: TicketId, pub account_id: AccountId, pub title: String }
+
+  let tickets = tenant::with_tenant(account.id, Ticket::all(&db)).await?;
+  ```
+
+  Ainda faltam o middleware que resolve o tenant da requisição e a checagem no `rors check`. O `sql!` não é filtrado.
 - **Por schema** (PostgreSQL): o middleware ajusta o `search_path` por requisição.
 - **Por banco:** um pool por tenant com roteamento pelo middleware.
 
