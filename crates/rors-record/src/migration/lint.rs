@@ -73,6 +73,12 @@ const GONE_IN_RECORD: &str = "record_reads_removed_column";
 /// Regra do `dual_write` cuja coluna nova as migrations não criam (ADR 0351).
 const DUAL_WRITE_MISSING: &str = "dual_write_column_missing";
 
+/// Regra do Record com tenant cuja coluna as migrations não criam (ADR 0393).
+const TENANT_MISSING: &str = "tenant_column_missing";
+
+/// Regra do Record com tenant sem índice que comece pela coluna do tenant (ADR 0393).
+const TENANT_WITHOUT_INDEX: &str = "tenant_column_without_index";
+
 /// Regra do `dual_write` cuja coluna nova não tem o tipo do campo (ADR 0368).
 const DUAL_WRITE_TYPE: &str = "dual_write_column_type";
 
@@ -243,6 +249,111 @@ fn final_columns(migrations: &[MigrationDef]) -> (HashMap<String, Columns>, Hash
         }
     }
     (tables, by_hand)
+}
+
+/// As colunas de cada índice de cada tabela depois de todas as migrations: os de `add_index` e
+/// `.index()` e as colunas `.unique()`. Renomear acompanha; apagar a coluna leva os índices dela.
+fn final_indexes(migrations: &[MigrationDef]) -> HashMap<String, Vec<Vec<String>>> {
+    let mut tables: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+    let unique = |columns: &[Column]| -> Vec<Vec<String>> {
+        columns.iter().filter(|c| c.unique).map(|c| vec![c.name.clone()]).collect()
+    };
+    for migration in migrations.iter().map(MigrationDef::build) {
+        for op in &migration.ops {
+            match op {
+                Op::CreateTable { name, columns, .. } => {
+                    tables.insert(name.clone(), unique(columns));
+                }
+                Op::AddColumn { table, column } => {
+                    tables.entry(table.clone()).or_default().extend(unique(std::slice::from_ref(column)));
+                }
+                Op::AddIndex(index) => tables.entry(index.table.clone()).or_default().push(index.columns.clone()),
+                Op::DropIndex(index) => {
+                    if let Some(indexes) = tables.get_mut(&index.table) {
+                        indexes.retain(|columns| *columns != index.columns);
+                    }
+                }
+                Op::DropTable { name } => {
+                    tables.remove(name);
+                }
+                Op::RenameTable { from, to } => {
+                    if let Some(indexes) = tables.remove(from) {
+                        tables.insert(to.clone(), indexes);
+                    }
+                }
+                Op::DropColumn { table, column } => {
+                    if let Some(indexes) = tables.get_mut(table) {
+                        indexes.retain(|columns| !columns.contains(column));
+                    }
+                }
+                Op::RenameColumn { table, from, to } => {
+                    for name in tables.get_mut(table).into_iter().flatten().flatten() {
+                        if name == from {
+                            to.clone_into(name);
+                        }
+                    }
+                }
+                Op::Sql { .. } => {}
+            }
+        }
+    }
+    tables
+}
+
+/// Os Records com `#[record(tenant = "..")]` cruzados com as migrations (ADR 0393). Sem a
+/// coluna, toda consulta do Record falha; sem um índice que comece por ela, toda consulta, que
+/// filtra pelo tenant, varre a tabela. Tabelas que o DSL não criou, ou que o SQL à mão cita
+/// junto com a coluna, ficam de fora: o lint não sabe o que esse SQL faz.
+pub(crate) fn tenants(migrations: &[MigrationDef], records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let Some(last) = migrations.last() else { return Vec::new() };
+    let (tables, by_hand) = final_columns(migrations);
+    let indexes = final_indexes(migrations);
+    let mut sorted: Vec<&&RecordDef> = records.iter().collect();
+    sorted.sort_by_key(|r| r.name);
+    let mut findings = Vec::new();
+    for record in sorted {
+        let (Some(tenant), Some(columns)) = (record.tenant, tables.get(record.table)) else { continue };
+        if by_hand.contains(record.table) && by_hand.contains(tenant) {
+            continue;
+        }
+        let place = format!("o Record `{}` ({}:{})", record.name, tidy_path(record.file), record.line);
+        let table = record.table;
+        if !columns.contains_key(tenant) {
+            findings.push(MigrationLint::new(
+                last.id(),
+                tidy_path(last.file),
+                TENANT_MISSING,
+                LintSeverity::Error,
+                format!(
+                    "{place} tem `tenant = \"{tenant}\"`, mas as migrations não criam `{table}.{tenant}`; toda consulta \
+                     do Record vai falhar"
+                ),
+                format!(
+                    "crie a coluna numa migration (`m.alter_table(\"{table}\", |t| {{ t.references(\"{tenant}\", \
+                     \"<tabela do tenant>\").index(); }})`), ou corrija o nome em `#[record(tenant = \"..\")]`"
+                ),
+            ));
+            continue;
+        }
+        let leads = |columns: &Vec<String>| columns.first().is_some_and(|first| first == tenant);
+        if !indexes.get(table).is_some_and(|all| all.iter().any(leads)) {
+            findings.push(MigrationLint::new(
+                last.id(),
+                tidy_path(last.file),
+                TENANT_WITHOUT_INDEX,
+                LintSeverity::Warning,
+                format!(
+                    "{place} filtra toda consulta por `{table}.{tenant}` (`tenant`), mas nenhum índice começa por essa \
+                     coluna; cada consulta vai varrer a tabela"
+                ),
+                format!(
+                    "crie o índice numa migration (`m.add_index_concurrently(\"{table}\", &[\"{tenant}\"])` numa \
+                     tabela com dados), ou um índice composto que comece por `{tenant}`"
+                ),
+            ));
+        }
+    }
+    findings
 }
 
 /// Os `dual_write` dos Records cruzados com as colunas que as migrations criam (ADR 0351): sem
@@ -810,6 +921,73 @@ mod tests {
             file: "src/catalog/records.rs",
             line: 1,
         }
+    }
+
+    fn tenant_product(tenant: &'static str) -> RecordDef {
+        RecordDef { tenant: Some(tenant), ..product(&[("id", "ProductId"), ("org_id", "OrgId")]) }
+    }
+
+    fn findings_for(define: fn(&mut Migration), tenant: &'static str) -> Vec<(String, LintSeverity)> {
+        let record = tenant_product(tenant);
+        tenants(&[def(1, "create_products", define)], &[&record]).into_iter().map(|f| (f.rule, f.severity)).collect()
+    }
+
+    #[test]
+    fn a_tenant_column_needs_to_exist_and_lead_an_index() {
+        fn no_column(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.string("name");
+            });
+        }
+        fn no_index(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.big_integer("org_id");
+            });
+        }
+        fn second_in_index(m: &mut Migration) {
+            no_index(m);
+            m.add_index("products", &["name", "org_id"]);
+        }
+        fn leading_index(m: &mut Migration) {
+            no_index(m);
+            m.add_index("products", &["org_id", "name"]);
+        }
+        fn column_index(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("org_id", "orgs").index();
+            });
+        }
+        fn unique_column(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.big_integer("org_id").unique();
+            });
+        }
+        fn renamed(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("account_id", "orgs").index();
+            });
+            m.rename_column("products", "account_id", "org_id");
+        }
+        fn by_hand(m: &mut Migration) {
+            no_index(m);
+            m.sql("CREATE INDEX idx_org ON products (org_id)", "DROP INDEX idx_org");
+        }
+
+        let missing = findings_for(no_column, "org_id");
+        assert_eq!(missing, [(TENANT_MISSING.to_owned(), LintSeverity::Error)], "sem a coluna, toda consulta falha");
+        let unindexed = [(TENANT_WITHOUT_INDEX.to_owned(), LintSeverity::Warning)];
+        assert_eq!(findings_for(no_index, "org_id"), unindexed);
+        assert_eq!(findings_for(second_in_index, "org_id"), unindexed, "o índice precisa começar pela coluna");
+        for ok in [leading_index, column_index, unique_column, renamed, by_hand] {
+            assert_eq!(findings_for(ok, "org_id"), [], "com índice que começa pelo tenant, nada");
+        }
+        let plain = product(&[("id", "ProductId")]);
+        assert!(tenants(&[def(1, "create_products", no_index)], &[&plain]).is_empty(), "sem tenant, nada");
+
+        let record = tenant_product("org_id");
+        let finding = tenants(&[def(1, "create_products", no_index)], &[&record]).remove(0);
+        assert!(finding.message.contains("`Product`") && finding.message.contains("`products.org_id`"), "{finding:?}");
+        assert!(finding.fix.contains("m.add_index_concurrently(\"products\", &[\"org_id\"])"), "{finding:?}");
     }
 
     #[test]
