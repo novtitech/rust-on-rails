@@ -903,6 +903,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut timestamps = false;
     let mut soft_delete = false;
     let mut audited = false;
+    let mut tenant: Option<LitStr> = None;
     let mut dual_writes: Vec<(syn::Ident, LitStr)> = Vec::new();
     let mut deprecated_columns: Vec<LitStr> = Vec::new();
     let mut assocs: Vec<Assoc> = Vec::new();
@@ -925,6 +926,12 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
                 "audited" => {
                     audited = true;
+                    Ok(())
+                }
+                "tenant" => {
+                    if tenant.replace(meta.value()?.parse()?).is_some() {
+                        return Err(meta.error("`tenant` repetido: um Record tem uma coluna de tenant"));
+                    }
                     Ok(())
                 }
                 "dual_write" => meta.parse_nested_meta(|pair| {
@@ -960,7 +967,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
                     Some((_, when)) => Err(meta.error(format!("`{other}` está planejado: {when}"))),
                     None => Err(meta.error(format!(
                         "atributo desconhecido `{other}` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, \
-                         `soft_delete`, `audited`, `dual_write(...)`, `deprecated_column = \"...\"`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
+                         `soft_delete`, `audited`, `tenant = \"...\"`, `dual_write(...)`, `deprecated_column = \"...\"`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, \
                          `many_to_many(...)` e `belongs_to_poly(...)`"
                     ))),
                 },
@@ -1056,6 +1063,28 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     } else {
         quote! {}
+    };
+    // A coluna do tenant é um campo do Record que vira `i64` (um `Id<..>` ou `i64`), e não o `id`.
+    let tenant_check = match &tenant {
+        Some(column) => {
+            let name = column.value();
+            let field = fields.iter().find(|f| f.column == name && name != "id").ok_or_else(|| {
+                syn::Error::new_spanned(
+                    column,
+                    format!(
+                        "`tenant = \"{name}\"` precisa de um campo `{name}` no Record (um `Id<..>` ou `i64`, como \
+                         `account_id: AccountId`), diferente do `id`"
+                    ),
+                )
+            })?;
+            let ident = field.ident;
+            quote! { let _: i64 = ::core::convert::From::from(self.#ident); }
+        }
+        None => quote! {},
+    };
+    let tenant_const = match &tenant {
+        Some(column) => quote!(::core::option::Option::Some(#column)),
+        None => quote!(::core::option::Option::None),
     };
     let soft_delete_check = if soft_delete {
         quote! { let _: fn(&Self) -> &::core::option::Option<::rors::record::Timestamp> = |r| &r.deleted_at; }
@@ -1197,11 +1226,13 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream> {
             const SOFT_DELETE: bool = #soft_delete;
             const AUDITED: bool = #audited;
             const DUAL_WRITES: &'static [(&'static str, &'static str)] = &[#(#dual_entries),*];
+            const TENANT: ::core::option::Option<&'static str> = #tenant_const;
 
             fn id(&self) -> ::rors::record::Id<Self> {
                 #id_check
                 #timestamp_checks
                 #soft_delete_check
+                #tenant_check
                 #(#poly_checks)*
                 self.id
             }
@@ -1839,6 +1870,24 @@ mod tests {
     }
 
     #[test]
+    fn tenant_names_a_field_other_than_the_id_and_appears_once() {
+        let src = "#[record(table = \"t\", tenant = \"account_id\")] struct T { id: TId, account_id: AccountId }";
+        let out = expand_record(&syn::parse_str(src).unwrap()).unwrap().to_string();
+        assert!(out.contains("const TENANT : :: core :: option :: Option < & 'static str > = :: core :: option :: Option :: Some (\"account_id\")"), "{out}");
+        assert!(out.contains("let _ : i64 = :: core :: convert :: From :: from (self . account_id)"), "{out}");
+        let missing = record_err("#[record(table = \"t\", tenant = \"org_id\")] struct T { id: TId }");
+        assert!(missing.contains("precisa de um campo `org_id`"), "{missing}");
+        assert!(
+            record_err("#[record(table = \"t\", tenant = \"id\")] struct T { id: TId }").contains("diferente do `id`")
+        );
+        let twice =
+            record_err("#[record(table = \"t\", tenant = \"a\", tenant = \"b\")] struct T { id: TId, a: i64, b: i64 }");
+        assert!(twice.contains("`tenant` repetido"), "{twice}");
+        let plain = expand_record(&syn::parse_str("#[record(table = \"t\")] struct T { id: TId }").unwrap()).unwrap();
+        assert!(plain.to_string().contains("Option :: None"), "sem `tenant`, nenhum");
+    }
+
+    #[test]
     fn dual_write_copies_a_field_to_a_new_column_and_rejects_the_rest() {
         let out = expand_record(
             &syn::parse_str(
@@ -1893,8 +1942,8 @@ mod tests {
         let e = record_err("#[record(table = \"p\", soft_delete)] struct P { id: PId }");
         assert!(e.contains("exige o campo `deleted_at"), "{e}");
         assert!(record_err("#[record(table = \"p\", tabel = \"x\")] struct P { id: PId }").contains(
-            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `audited`, `dual_write(...)`, `deprecated_column = \"...\"`, \
-             `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, `many_to_many(...)` e `belongs_to_poly(...)`"
+            "desconhecido `tabel` em `#[record(...)]`; use `table = \"...\"`, `timestamps`, `soft_delete`, `audited`, `tenant = \"...\"`, `dual_write(...)`, \
+             `deprecated_column = \"...\"`, `columns = \"...\"`, `belongs_to(...)`, `has_many(...)`, `has_one(...)`, `many_to_many(...)` e `belongs_to_poly(...)`"
         ));
         let e = record_err("#[record(table = \"p\")] struct P { id: PId, #[record(assoc)] c: C }");
         assert!(e.contains("não se aplica a campos"), "{e}");

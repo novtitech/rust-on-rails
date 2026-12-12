@@ -430,6 +430,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0384-acoes-sensiveis-no-check-authz",
     "decisoes/0385-ator-nos-eventos-de-autorizacao",
     "decisoes/0386-escopos-por-action",
+    "decisoes/0387-multi-tenant-por-linha",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

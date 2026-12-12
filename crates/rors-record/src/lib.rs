@@ -52,6 +52,7 @@ pub use migration::{
     Lint, MIGRATIONS, Migration, MigrationDef, Migrator, OnDelete, StepFuture, TableBuilder,
 };
 pub use record::audit::{self, AUDITS_TABLE, create_audits_table};
+pub use record::tenant;
 pub use record::{
     Aggregate, AggregateOrder, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Columns, CursorKey, CursorPage,
     Date, DbEnum, Executor, Expr, FieldType, Filtered, FromRow, HasMany, HasManyThrough, HasOne, Having, Id, Item,

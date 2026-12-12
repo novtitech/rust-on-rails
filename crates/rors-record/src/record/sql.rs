@@ -96,11 +96,34 @@ pub(crate) fn delete(dialect: Dialect, table: &str) -> String {
     format!("DELETE FROM {} WHERE \"id\" = {}", quote(table), placeholder(dialect, 1))
 }
 
+/// Acrescenta `AND "<coluna>" = <parâmetro n>` ao `WHERE` de um comando por `id` deste módulo,
+/// antes do `RETURNING` se houver (o tenant, ADR 0387). O `n` é o do parâmetro novo, o último.
+pub(crate) fn and_tenant(dialect: Dialect, statement: &str, column: &str, n: usize) -> String {
+    let condition = format!(" AND {} = {}", quote(column), placeholder(dialect, n));
+    match statement.split_once(" RETURNING ") {
+        Some((head, returning)) => format!("{head}{condition} RETURNING {returning}"),
+        None => format!("{statement}{condition}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const COLS: &[&str] = &["id", "name"];
+
+    #[test]
+    fn the_tenant_condition_goes_before_returning_with_the_last_placeholder() {
+        let update = update(Dialect::Postgres, "posts", &["title"], COLS);
+        assert_eq!(
+            and_tenant(Dialect::Postgres, &update, "account_id", 3),
+            r#"UPDATE "posts" SET "title" = $1 WHERE "id" = $2 AND "account_id" = $3 RETURNING "id", "name""#
+        );
+        assert_eq!(
+            and_tenant(Dialect::Sqlite, &delete(Dialect::Sqlite, "posts"), "account_id", 2),
+            r#"DELETE FROM "posts" WHERE "id" = ? AND "account_id" = ?"#
+        );
+    }
 
     #[test]
     fn statements_quote_identifiers_and_use_dialect_placeholders() {

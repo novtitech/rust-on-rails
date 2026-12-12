@@ -256,6 +256,20 @@ pub enum DbError {
         #[source]
         source: Source,
     },
+
+    /// Uma operação num Record com `#[record(tenant = "..")]` fora de um escopo de tenant
+    /// (ADR 0387).
+    #[error(
+        "[RORS-DB-044] `{table}` é separado por tenant (`{column}`), e a operação rodou sem um: abra o escopo com `rors::record::tenant::with_tenant(id, ..)` (na requisição ou no job) ou, para atravessar tenants de propósito, com `tenant::across_tenants(..)`"
+    )]
+    TenantMissing { table: &'static str, column: &'static str },
+
+    /// Uma escrita num Record com tenant pôs na coluna dele outro tenant que não o do escopo
+    /// (ADR 0387).
+    #[error(
+        "[RORS-DB-045] a escrita em `{table}` põe em `{column}` outro tenant que não o do escopo, e nada foi gravado; tire a coluna do changeset (o tenant do escopo é usado) ou grave em `tenant::with_tenant` do tenant certo"
+    )]
+    TenantMismatch { table: &'static str, column: &'static str },
 }
 
 impl DbError {

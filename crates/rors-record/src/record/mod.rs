@@ -43,6 +43,7 @@ mod query;
 mod raw;
 pub(crate) mod select;
 pub(crate) mod sql;
+pub mod tenant;
 mod upsert;
 pub mod validate;
 mod value;
@@ -106,6 +107,10 @@ pub trait Record: Sized + Send + Sync + 'static {
     /// campo grava o mesmo valor na coluna nova, na fase "expand" de um expand/contract (ADR 0350).
     #[doc(hidden)]
     const DUAL_WRITES: &'static [(&'static str, &'static str)] = &[];
+    /// `#[record(tenant = "account_id")]`: a coluna do tenant; toda consulta e escrita vale só
+    /// para o tenant do escopo de `tenant::with_tenant` (ADR 0387).
+    #[doc(hidden)]
+    const TENANT: Option<&'static str> = None;
 
     /// A chave primária.
     fn id(&self) -> Id<Self>;
@@ -160,6 +165,7 @@ pub trait Changeset: Sized + Send {
 /// Operações chamadas pelos métodos que o `#[derive(Record)]` gera.
 #[doc(hidden)]
 pub mod ops {
+    use super::tenant::{self, TenantScope};
     use super::*;
 
     fn decode_one<R: Record>(row: Option<Row>, id: i64) -> Result<R, DbError> {
@@ -213,7 +219,8 @@ pub mod ops {
     }
 
     pub async fn find<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
-        if R::SOFT_DELETE {
+        // Soft delete e tenant (ADR 0387) passam pelo `WHERE` do `QueryOf`.
+        if R::SOFT_DELETE || R::TENANT.is_some() {
             return query::<R>().filter(by_id(id)).first(exec).await?.ok_or_else(|| not_found::<R>(Some(id.get())));
         }
         let conn = exec.conn();
@@ -226,7 +233,8 @@ pub mod ops {
     }
 
     pub async fn all<'e, R: Record>(exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
-        if R::SOFT_DELETE {
+        // Soft delete e tenant (ADR 0387) passam pelo `WHERE` do `QueryOf`.
+        if R::SOFT_DELETE || R::TENANT.is_some() {
             return query::<R>().all(exec).await;
         }
         fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, None)).await
@@ -235,7 +243,8 @@ pub mod ops {
     pub async fn page<'e, R: Record>(number: u32, size: u32, exec: impl Executor<'e>) -> Result<Vec<R>, DbError> {
         let size = size.clamp(1, MAX_PAGE_SIZE);
         let offset = u64::from(number.max(1) - 1) * u64::from(size);
-        if R::SOFT_DELETE {
+        // Soft delete e tenant (ADR 0387) passam pelo `WHERE` do `QueryOf`.
+        if R::SOFT_DELETE || R::TENANT.is_some() {
             return query::<R>().limit(size).offset(offset).all(exec).await;
         }
         fetch_list(exec, sql::select_all(R::TABLE, R::COLUMNS, Some((size, offset)))).await
@@ -251,7 +260,8 @@ pub mod ops {
     }
 
     pub async fn count<'e, R: Record>(exec: impl Executor<'e>) -> Result<i64, DbError> {
-        if R::SOFT_DELETE {
+        // Soft delete e tenant (ADR 0387) passam pelo `WHERE` do `QueryOf`.
+        if R::SOFT_DELETE || R::TENANT.is_some() {
             return query::<R>().count(exec).await;
         }
         let row = exec
@@ -292,6 +302,9 @@ pub mod ops {
         conn: Conn<'_>,
     ) -> Result<C::Record, DbError> {
         dual_params::<C::Record>(&mut params);
+        if let Some(column) = C::Record::TENANT {
+            tenant::fill_insert(C::Record::TABLE, column, &mut params)?;
+        }
         if C::Record::TIMESTAMPS {
             let now = now();
             for column in ["created_at", "updated_at"] {
@@ -359,6 +372,9 @@ pub mod ops {
             }
             let mut params = changeset.__into_params();
             dual_params::<C::Record>(&mut params);
+            if let Some(column) = C::Record::TENANT {
+                tenant::fill_insert(C::Record::TABLE, column, &mut params)?;
+            }
             if C::Record::TIMESTAMPS {
                 for column in ["created_at", "updated_at"] {
                     if !params.iter().any(|(c, _)| *c == column) {
@@ -481,6 +497,10 @@ pub mod ops {
         conn: Conn<'_>,
     ) -> Result<C::Record, DbError> {
         dual_params::<C::Record>(&mut params);
+        let scope = match C::Record::TENANT {
+            Some(column) => Some((column, tenant::check_update(C::Record::TABLE, column, &params)?)),
+            None => None,
+        };
         if C::Record::TIMESTAMPS && !params.iter().any(|(c, _)| *c == "updated_at") {
             params.push(("updated_at", Param::Timestamp(now())));
         }
@@ -490,7 +510,12 @@ pub mod ops {
         let (columns, mut values): (Vec<&str>, Vec<Param>) = params.into_iter().unzip();
         values.push(Param::I64(id.get()));
         let table = C::Record::TABLE;
-        let sql = sql::update(conn.dialect(), table, &columns, C::Record::COLUMNS);
+        let mut sql = sql::update(conn.dialect(), table, &columns, C::Record::COLUMNS);
+        // Só a linha do tenant do escopo (ADR 0387): a de outro tenant é `404`, como a que não existe.
+        if let Some((column, TenantScope::One(tenant))) = scope {
+            values.push(Param::I64(tenant));
+            sql = sql::and_tenant(conn.dialect(), &sql, column, values.len());
+        }
         let row = conn
             .fetch_optional(sql, values)
             .await
@@ -524,23 +549,38 @@ pub mod ops {
     }
 
     async fn remove<R: Record>(id: Id<R>, conn: Conn<'_>) -> Result<(), DbError> {
-        let sql = sql::delete(conn.dialect(), R::TABLE);
-        let affected = conn
-            .execute(sql, vec![Param::I64(id.get())])
-            .await
-            .map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))?;
+        let (sql, values) = by_id_in_tenant::<R>(conn.dialect(), sql::delete(conn.dialect(), R::TABLE), id)?;
+        let affected =
+            conn.execute(sql, values).await.map_err(|e| write_error(Write::Delete, R::TABLE, &[], &[], e))?;
         if affected == 0 { Err(not_found::<R>(Some(id.get()))) } else { Ok(()) }
+    }
+
+    /// O comando por `id` e os parâmetros dele; num Record com tenant, também o tenant do escopo
+    /// (`RORS-DB-044` sem escopo, ADR 0387).
+    fn by_id_in_tenant<R: Record>(
+        dialect: crate::db::Dialect,
+        statement: String,
+        id: Id<R>,
+    ) -> Result<(String, Vec<Param>), DbError> {
+        let mut values = vec![Param::I64(id.get())];
+        let Some(column) = R::TENANT else { return Ok((statement, values)) };
+        match tenant::require(R::TABLE, column)? {
+            TenantScope::One(tenant) => {
+                values.push(Param::I64(tenant));
+                Ok((sql::and_tenant(dialect, &statement, column, values.len()), values))
+            }
+            TenantScope::All | TenantScope::Missing => Ok((statement, values)),
+        }
     }
 
     /// Desfaz o soft delete da linha e a devolve (ADR 0148).
     pub async fn restore<'e, R: Record>(id: Id<R>, exec: impl Executor<'e>) -> Result<R, DbError> {
         let mut scope = audited_scope::<R>(exec.conn()).await?;
         let conn = scope.conn();
-        let sql = sql::restore(conn.dialect(), R::TABLE, R::COLUMNS);
-        let row = conn
-            .fetch_optional(sql, vec![Param::I64(id.get())])
-            .await
-            .map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))?;
+        let (sql, values) =
+            by_id_in_tenant::<R>(conn.dialect(), sql::restore(conn.dialect(), R::TABLE, R::COLUMNS), id)?;
+        let row =
+            conn.fetch_optional(sql, values).await.map_err(|e| write_error(Write::Update, R::TABLE, &[], &[], e))?;
         let record = decode_one(row, id.get())?;
         finish_audit::<R>(scope, id, audit::AuditAction::Restore).await?;
         Ok(record)

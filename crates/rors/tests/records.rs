@@ -559,7 +559,82 @@ pub struct SwitchedBin {
     pub quantity: Option<i32>,
 }
 
+/// Multi-tenant por linha (ADR 0387): `issues` e `remarks` são separados por `account_id`.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "orgs")]
+pub struct Org {
+    pub id: OrgId,
+    pub name: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Org)]
+pub struct NewOrg {
+    pub name: String,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "issues", tenant = "account_id", has_many(Remark))]
+pub struct Issue {
+    pub id: IssueId,
+    pub account_id: OrgId,
+    pub code: String,
+    pub title: String,
+}
+
+/// Sem a coluna do tenant: a inclusão usa o do escopo.
+#[derive(Changeset, Debug)]
+#[changeset(for = Issue)]
+pub struct NewIssue {
+    pub code: String,
+    pub title: String,
+}
+
+/// Com a coluna do tenant: precisa ser a do escopo.
+#[derive(Changeset, Debug)]
+#[changeset(for = Issue)]
+pub struct IssueIn {
+    pub account_id: OrgId,
+    pub code: String,
+    pub title: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Issue)]
+pub struct RetitleIssue {
+    pub title: String,
+}
+
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "remarks", tenant = "account_id", belongs_to(Issue))]
+pub struct Remark {
+    pub id: RemarkId,
+    pub account_id: OrgId,
+    pub issue_id: IssueId,
+    pub body: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Remark)]
+pub struct NewRemark {
+    pub issue_id: IssueId,
+    pub body: String,
+}
+
 fn schema(m: &mut Migration) {
+    m.create_table("orgs", |t| {
+        t.string("name");
+    });
+    m.create_table("issues", |t| {
+        t.references("account_id", "orgs");
+        t.string("code").unique();
+        t.string("title");
+    });
+    m.create_table("remarks", |t| {
+        t.references("issue_id", "issues");
+        t.references("account_id", "orgs");
+        t.string("body");
+    });
     m.create_table("bins", |t| {
         t.string("label").unique();
         t.integer("stock");
@@ -1817,6 +1892,100 @@ async fn a_policy_scope_limits_reads_and_bulk_writes_to_what_the_subject_may_see
         assert_eq!(Post::find(ids[1], &db).await.unwrap().author_id, bia.id, "o post da Bia não muda");
         assert_eq!(scoped().delete_all_rows(&db).await.unwrap(), 2);
         assert_eq!(Post::query().count(&db).await.unwrap(), 1, "só o post da Bia fica");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tenant_record_reads_and_writes_only_the_rows_of_the_tenant_in_scope() {
+    use rors::record::tenant::{across_tenants, with_tenant};
+
+    both("tenant", |db| async move {
+        let a = Org::create(NewOrg { name: "A".into() }, &db).await.unwrap();
+        let b = Org::create(NewOrg { name: "B".into() }, &db).await.unwrap();
+        let new = |code: &str, title: &str| NewIssue { code: code.into(), title: title.into() };
+
+        // Sem escopo, erro em vez das linhas de todos os tenants (ADR 0387).
+        let err = Issue::all(&db).await.unwrap_err();
+        assert!(matches!(err, DbError::TenantMissing { table: "issues", column: "account_id" }), "{err}");
+        assert!(err.to_string().starts_with("[RORS-DB-044]"), "{err}");
+        assert!(matches!(Issue::query().count(&db).await, Err(DbError::TenantMissing { .. })));
+        assert!(matches!(Issue::create(new("X", "x"), &db).await, Err(DbError::TenantMissing { .. })));
+
+        // A inclusão leva o tenant do escopo; outro tenant explícito é recusado.
+        let ta = with_tenant(a.id, Issue::create(new("A-1", "Impressora"), &db)).await.unwrap();
+        assert_eq!(ta.account_id, a.id);
+        let tb = with_tenant(b.id, Issue::create(new("B-1", "Rede"), &db)).await.unwrap();
+        let wrong = IssueIn { account_id: b.id, code: "A-2".into(), title: "x".into() };
+        let wrong = with_tenant(a.id, Issue::create(wrong, &db)).await.unwrap_err();
+        assert!(matches!(wrong, DbError::TenantMismatch { .. }) && wrong.to_string().starts_with("[RORS-DB-045]"));
+        let own = IssueIn { account_id: a.id, code: "A-2".into(), title: "explícito".into() };
+        assert_eq!(with_tenant(a.id, Issue::create(own, &db)).await.unwrap().account_id, a.id);
+        with_tenant(a.id, Remark::create(NewRemark { issue_id: ta.id, body: "oi".into() }, &db)).await.unwrap();
+        with_tenant(b.id, Remark::create(NewRemark { issue_id: tb.id, body: "olá".into() }, &db)).await.unwrap();
+
+        with_tenant(a.id, async {
+            // Leituras pelos métodos gerados e pelo query builder.
+            let codes = |list: Vec<Issue>| list.into_iter().map(|t| t.code).collect::<Vec<_>>();
+            assert_eq!(codes(Issue::all(&db).await.unwrap()), ["A-1", "A-2"]);
+            assert_eq!(Issue::count(&db).await.unwrap(), 2);
+            assert_eq!(codes(Issue::page(1, 10, &db).await.unwrap()), ["A-1", "A-2"]);
+            assert_eq!(Issue::query().filter(issues::code.contains("1")).count(&db).await.unwrap(), 1);
+            assert!(matches!(Issue::find(tb.id, &db).await, Err(DbError::NotFound { .. })), "outro tenant: 404");
+            assert!(!Issue::exists(tb.id, &db).await.unwrap());
+            // Join, `with`, navegação e subconsulta: o outro lado também é do tenant.
+            assert_eq!(Remark::query().join(remarks::issue).count(&db).await.unwrap(), 1);
+            let loaded = Issue::query().with(issues::remarks).all(&db).await.unwrap();
+            assert_eq!(loaded.iter().map(|t| t.loaded().len()).sum::<usize>(), 1);
+            assert_eq!(ta.remarks().count(&db).await.unwrap(), 1);
+            assert_eq!(tb.remarks().count(&db).await.unwrap(), 0, "a partir do de outro tenant, nada");
+            let with_remarks = Issue::query()
+                .filter(issues::id.in_query(Remark::query(), remarks::issue_id))
+                .count(&db)
+                .await
+                .unwrap();
+            assert_eq!(with_remarks, 1);
+            // Uma resposta que aponta para o ticket de outro tenant: o alvo conta como ausente.
+            Remark::create(NewRemark { issue_id: tb.id, body: "cruzada".into() }, &db).await.unwrap();
+            let crossed = || Remark::query().filter(remarks::body.eq("cruzada"));
+            assert!(matches!(crossed().with(remarks::issue).all(&db).await, Err(DbError::NotFound { .. })));
+            assert!(matches!(crossed().join_load(remarks::issue).all(&db).await, Err(DbError::NotFound { .. })));
+            assert_eq!(crossed().filter(remarks::issue.exists()).count(&db).await.unwrap(), 0);
+            assert_eq!(crossed().filter(remarks::issue.has(issues::code.eq("B-1"))).count(&db).await.unwrap(), 0);
+            crossed().delete_all(&db).await.unwrap();
+
+            // Escritas por id no de outro tenant: o mesmo 404 de um id que não existe.
+            let mut other = tb.clone();
+            assert!(matches!(
+                other.update(RetitleIssue { title: "x".into() }, &db).await,
+                Err(DbError::NotFound { .. })
+            ));
+            assert!(matches!(tb.clone().delete(&db).await, Err(DbError::NotFound { .. })));
+            let mut mine = ta.clone();
+            mine.update(RetitleIssue { title: "Impressora 2".into() }, &db).await.unwrap();
+            assert_eq!(mine.title, "Impressora 2");
+
+            // Escritas em massa: só as linhas do tenant; a coluna do tenant não muda de dono.
+            let all = || Issue::query().filter(issues::title.ne(""));
+            assert_eq!(all().update_all([issues::title.set("Todos")], &db).await.unwrap(), 2);
+            let moved = all().update_all([issues::account_id.set(b.id)], &db).await.unwrap_err();
+            assert!(matches!(moved, DbError::TenantMismatch { .. }), "{moved}");
+
+            // `upsert`: a chave de outro tenant não é tocada; a própria, sim.
+            let taken = Issue::upsert(new("B-1", "tomado")).on_conflict(issues::code).save(&db).await.unwrap_err();
+            assert!(matches!(taken, DbError::TenantMismatch { .. }), "{taken}");
+            let up = Issue::upsert(new("A-1", "De novo")).on_conflict(issues::code).save(&db).await.unwrap();
+            assert_eq!((up.id, up.title.as_str(), up.account_id), (ta.id, "De novo", a.id));
+
+            let many = Issue::insert_all([new("A-3", "t"), new("A-4", "t")], &db).await.unwrap();
+            assert!(many.iter().all(|t| t.account_id == a.id));
+            assert_eq!(Issue::query().filter(issues::title.eq("t")).delete_all(&db).await.unwrap(), 2);
+        })
+        .await;
+
+        // O ticket do B não mudou; atravessar tenants é explícito.
+        assert_eq!(with_tenant(b.id, Issue::all(&db)).await.unwrap(), std::slice::from_ref(&tb));
+        assert_eq!(across_tenants(Issue::count(&db)).await.unwrap(), 3);
     })
     .await;
 }

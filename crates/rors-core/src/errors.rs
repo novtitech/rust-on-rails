@@ -211,6 +211,10 @@ catalog! {
         "Use um identificador curto e estável como ator (ex.: `user:42`), sem dados pessoais.";
     "RORS-DB-043", "docs/04-camada-de-dados.md", "A linha da trilha de auditoria de um Record com `#[record(audited)]` não foi gravada; a mudança não vale sem ela.",
         "Crie a tabela `rors_audits` numa migration com `rors::record::create_audits_table(m)` e rode `db migrate`. Com `&mut tx`, não faça commit da transação depois do erro.";
+    "RORS-DB-044", "docs/04-camada-de-dados.md", "Uma operação num Record com `#[record(tenant = \"..\")]` rodou sem um escopo de tenant; nada foi lido nem gravado.",
+        "Abra o escopo com `rors::record::tenant::with_tenant(id, futuro)` na requisição ou no job. Para atravessar tenants de propósito (administração, manutenção), use `tenant::across_tenants(futuro)`.";
+    "RORS-DB-045", "docs/04-camada-de-dados.md", "Uma escrita num Record com tenant pôs na coluna do tenant um valor diferente do tenant do escopo; nada foi gravado.",
+        "Tire a coluna do tenant do changeset (o tenant do escopo é usado na inclusão) ou faça a escrita dentro de `tenant::with_tenant` do tenant certo.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

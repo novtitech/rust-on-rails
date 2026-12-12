@@ -24,6 +24,7 @@ use crate::error::DbError;
 use crate::record::audit::{self, AuditAction, Scoped};
 use crate::record::exec::{Conn, Executor};
 use crate::record::select::AggregateSql;
+use crate::record::tenant::{self, TenantScope};
 use crate::record::value::{FieldType, Param};
 use crate::record::{MAX_PAGE_SIZE, Record, Write, ops, sql, write_error};
 
@@ -902,19 +903,44 @@ impl<R: Record> QueryOf<R> {
         }
     }
 
-    /// Os filtros com a condição de soft delete e o escopo da policy: o `WHERE` de toda
-    /// consulta. Sem soft delete e sem escopo, empresta os filtros sem copiar.
-    fn where_clause(&self) -> Option<Cow<'_, Expr<R>>> {
-        match (self.deleted_condition(), &self.policy, &self.filter) {
-            (None, None, filter) => filter.as_ref().map(Cow::Borrowed),
-            (deleted, policy, filter) => and_all([deleted, policy.clone(), filter.clone()]).map(Cow::Owned),
+    /// Com `#[record(tenant = "..")]`, a linha do tenant do escopo (ADR 0387). Sem escopo, uma
+    /// condição que nenhuma linha satisfaz: as execuções diretas já falham antes com
+    /// `RORS-DB-044` ([`Self::require_tenant`]), e esta cobre o que não passa por elas (o lado
+    /// ligado de um `join`, o `with`, as subconsultas). Lida na montagem do SQL, na tarefa que
+    /// executa.
+    fn tenant_condition(&self) -> Option<Expr<R>> {
+        let column_name = R::TENANT?;
+        match tenant::current() {
+            TenantScope::One(id) => Some(column::<R, i64>(column_name).eq(id)),
+            TenantScope::All => None,
+            TenantScope::Missing => Some(Expr::new(Node::Null { column: "id", negated: false })),
         }
     }
 
-    /// Só a condição, com a de soft delete e o escopo da policy (para as subconsultas das
-    /// associações e de `in_query`).
+    /// `RORS-DB-044` num Record com tenant fora de um escopo de tenant (ADR 0387).
+    pub(crate) fn require_tenant(&self) -> Result<(), DbError> {
+        match R::TENANT {
+            Some(column_name) => tenant::require(R::TABLE, column_name).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    /// Os filtros com a condição de soft delete, a do tenant e o escopo da policy: o `WHERE` de
+    /// toda consulta. Sem nenhuma das três, empresta os filtros sem copiar.
+    fn where_clause(&self) -> Option<Cow<'_, Expr<R>>> {
+        match (self.deleted_condition(), self.tenant_condition(), &self.policy, &self.filter) {
+            (None, None, None, filter) => filter.as_ref().map(Cow::Borrowed),
+            (deleted, tenant, policy, filter) => {
+                and_all([deleted, tenant, policy.clone(), filter.clone()]).map(Cow::Owned)
+            }
+        }
+    }
+
+    /// Só a condição, com a de soft delete, a do tenant e o escopo da policy (para as
+    /// subconsultas das associações e de `in_query`).
     pub(crate) fn into_filter(self) -> Option<Expr<R>> {
-        and_all([self.deleted_condition(), self.policy, self.filter])
+        let tenant = self.tenant_condition();
+        and_all([self.deleted_condition(), tenant, self.policy, self.filter])
     }
 
     /// Aplica o escopo da policy `P` para `subject` (ADR 0373): a consulta passa a ver só os
@@ -1184,6 +1210,8 @@ impl<R: Record> QueryOf<R> {
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<crate::record::value::Row>, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         if self.lock.is_some() && conn.is_pool() {
             return Err(DbError::LockOutsideTransaction { table: R::TABLE });
         }
@@ -1209,6 +1237,17 @@ impl<R: Record> QueryOf<R> {
                 if T::SOFT_DELETE {
                     out.push(" AND \"j\".\"deleted_at\" IS NULL");
                 }
+                // O alvo de outro tenant também conta como ausente (ADR 0387); sem escopo, nenhum.
+                if let Some(column_name) = T::TENANT {
+                    match tenant::current() {
+                        TenantScope::One(id) => {
+                            out.push(&format!(" AND \"j\".{} = ", sql::quote(column_name)));
+                            out.param(Param::I64(id));
+                        }
+                        TenantScope::Missing => out.push(" AND \"j\".\"id\" IS NULL"),
+                        TenantScope::All => {}
+                    }
+                }
             }
             crate::record::assoc::JoinOn::FirstChild(fk, base) => base.write_first_child(&mut out, fk),
         }
@@ -1222,6 +1261,8 @@ impl<R: Record> QueryOf<R> {
     }
 
     pub(crate) async fn fetch_per(&self, conn: Conn<'_>, partition: &'static str, per: u32) -> Result<Vec<R>, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         let columns: Vec<String> = R::COLUMNS.iter().map(|c| sql::quote(c)).collect();
         let columns = columns.join(", ");
         let mut order: Vec<(&str, Direction)> = self.order.iter().map(|(c, d)| (*c, *d)).collect();
@@ -1263,6 +1304,8 @@ impl<R: Record> QueryOf<R> {
         expression: String,
         exec: impl Executor<'e>,
     ) -> Result<Option<V>, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         let conn = exec.conn();
         let mut query = SqlBuf::new(conn.dialect());
         query.push(&format!("SELECT {expression} AS \"value\" FROM {}", sql::quote(R::TABLE)));
@@ -1370,6 +1413,8 @@ impl<R: Record> QueryOf<R> {
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<crate::record::Row>, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         let list: Vec<String> = expressions.iter().enumerate().map(|(i, e)| format!("{e} AS \"p{i}\"")).collect();
         let query = self.select_list_sql(conn.dialect(), &list.join(", "), shape, limit, offset);
         query.check::<R>()?;
@@ -1395,6 +1440,8 @@ impl<R: Record> QueryOf<R> {
         limit: Option<u32>,
         offset: Option<u64>,
     ) -> Result<Vec<crate::record::value::Row>, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         if self.lock.is_some() && conn.is_pool() {
             return Err(DbError::LockOutsideTransaction { table: R::TABLE });
         }
@@ -1406,6 +1453,8 @@ impl<R: Record> QueryOf<R> {
     }
 
     pub(crate) async fn count_rows(&self, conn: Conn<'_>) -> Result<i64, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         let query = self.count_sql(conn.dialect());
         query.check::<R>()?;
         let context = || format!("contagem em `{}`", R::TABLE);
@@ -1450,6 +1499,8 @@ impl<R: Record> QueryOf<R> {
     ///
     /// Os mesmos de [`QueryOf::all`].
     pub async fn exists<'e>(self, exec: impl Executor<'e>) -> Result<bool, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         let conn = exec.conn();
         let mut query = SqlBuf::new(conn.dialect());
         query.push(&format!("SELECT 1 AS \"found\" FROM {}", sql::quote(R::TABLE)));
@@ -1781,6 +1832,8 @@ impl<R: Record> QueryOf<R> {
     }
 
     async fn update<'e>(self, assignments: Vec<Assign<R>>, exec: impl Executor<'e>) -> Result<u64, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         let invalid = |problem: String| DbError::InvalidAssignments { table: R::TABLE, problem };
         if assignments.is_empty() {
             return Err(invalid("passe ao menos uma atribuição (`coluna.set(v)`, `coluna.increment(n)`)".to_owned()));
@@ -1792,6 +1845,18 @@ impl<R: Record> QueryOf<R> {
             }
             if !seen.insert(a.column) {
                 return Err(invalid(format!("a coluna `{}` aparece mais de uma vez", a.column)));
+            }
+        }
+        // A coluna do tenant só recebe o próprio tenant do escopo (ADR 0387).
+        if let Some(column_name) = R::TENANT
+            && let TenantScope::One(id) = tenant::current()
+            && let Some(a) = assignments.iter().find(|a| a.column == column_name)
+        {
+            match a.op {
+                AssignOp::Set => tenant::same_tenant(R::TABLE, column_name, &a.value, id)?,
+                AssignOp::Add | AssignOp::Sub => {
+                    return Err(DbError::TenantMismatch { table: R::TABLE, column: column_name });
+                }
             }
         }
         let columns: Vec<&'static str> = assignments.iter().map(|a| a.column).collect();
@@ -1854,6 +1919,8 @@ impl<R: Record> QueryOf<R> {
     /// Num Record com `#[record(soft_delete)]`, marca as linhas em `deleted_at` (só as que ainda
     /// não estavam apagadas); nos demais, apaga.
     async fn delete<'e>(self, exec: impl Executor<'e>, trail: Trail) -> Result<u64, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         if !R::SOFT_DELETE {
             return self.remove(exec, trail, AuditAction::Delete).await;
         }
@@ -1876,6 +1943,8 @@ impl<R: Record> QueryOf<R> {
 
     /// `DELETE` das linhas que passam nos filtros (com a condição de soft delete do modo).
     async fn remove<'e>(self, exec: impl Executor<'e>, trail: Trail, action: AuditAction) -> Result<u64, DbError> {
+        // Num Record com tenant, sem escopo é erro (ADR 0387).
+        self.require_tenant()?;
         let mut scope = trail.scope::<R>(exec.conn()).await?;
         let mut query = SqlBuf::new(scope.conn().dialect());
         query.push(&format!("DELETE FROM {}", sql::quote(R::TABLE)));
