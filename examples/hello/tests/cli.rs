@@ -854,3 +854,15 @@ fn the_all_role_migrates_and_serves_with_the_worker_in_one_process() {
     let _ = child.wait();
     assert!(ran, "o worker (com o agendador) roda no mesmo processo");
 }
+
+#[test]
+fn check_tenant_reports_no_tenant_records_in_hello() {
+    let out = hello("sqlite::memory:", &["check", "tenant"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "✔ nenhum Record com `#[record(tenant = \"..\")]`\n");
+    let out = hello("sqlite::memory:", &["check", "tenant", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("check tenant --json é JSON");
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["records"], serde_json::json!([]));
+    assert!(report["resolver"].is_null(), "o hello não liga `.tenant::<T>()`");
+}

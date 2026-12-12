@@ -629,6 +629,9 @@ pub struct RecordInfo {
     pub line: u32,
     /// `#[record(timestamps)]`: `created_at` e `updated_at` preenchidos pelo framework.
     pub timestamps: bool,
+    /// `#[record(tenant = "coluna")]`: a coluna do tenant (ADR 0387), se o Record tem uma.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
     pub columns: Vec<RecordColumn>,
     pub associations: Vec<RecordAssociation>,
     /// SQL que o Record executa, no dialeto do banco configurado.
@@ -644,6 +647,7 @@ impl RecordInfo {
             file: file.into(),
             line,
             timestamps: false,
+            tenant: None,
             columns: Vec::new(),
             associations: Vec::new(),
             queries: Vec::new(),

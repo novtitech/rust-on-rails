@@ -585,7 +585,7 @@ impl AppBuilder {
         let (security, rate_limiter, sessions) = (
             Arc::new(security),
             rate_limiter.map(Arc::new),
-            Arc::new(sessions.with_tenant(self.tenant.take().map(|resolver| resolver.layer(&ctx)))),
+            Arc::new(sessions.with_tenant(self.tenant.clone().map(|resolver| resolver.layer(&ctx)))),
         );
         let mut stack = crate::explain::Stack::new(
             &ctx,
@@ -647,7 +647,16 @@ impl AppBuilder {
             },
         );
 
-        Ok(App { ctx, router, table, tls, readiness, stack: Arc::new(stack), version: self.version })
+        Ok(App {
+            ctx,
+            router,
+            table,
+            tls,
+            readiness,
+            stack: Arc::new(stack),
+            version: self.version,
+            tenant_resolver: self.tenant.as_ref().map(crate::tenant::TenantResolver::type_name),
+        })
     }
 }
 
@@ -665,6 +674,8 @@ pub struct App {
     stack: Arc<crate::explain::Stack>,
     /// A versão de [`AppBuilder::version`], para o log de início.
     version: Option<String>,
+    /// O tipo de [`AppBuilder::tenant`], para o `check tenant` (ADR 0391).
+    tenant_resolver: Option<&'static str>,
 }
 
 impl App {
@@ -1159,6 +1170,7 @@ Comandos:
                             colunas, associações, schema e SQL de um Record
   check authz [--json]      lista as actions de comando sem `authorize!(..)?` nem `skip_authz` (falha se houver) e avisa das leituras por `{id}` sem `Load`
   check sql [--json]        prepara no banco, sem executar, cada consulta `sql!` (falha se o banco recusar alguma)
+  check tenant [--json]     lista os Records com `#[record(tenant = \"..\")]` e o resolvedor de `.tenant::<T>()` (avisa se não houver)
   help                      esta ajuda
 
 Opções globais:
@@ -1530,6 +1542,59 @@ fn lint_report(findings: &[MigrationLint]) -> String {
     out
 }
 
+/// `check tenant` (ADR 0391): os Records com `#[record(tenant = "..")]` e o resolvedor do
+/// tenant da requisição. Records com tenant sem `.tenant::<T>()` são um aviso
+/// (`RORS-DB-046`), e não uma falha: o app pode abrir o escopo à mão, como num app só de jobs.
+fn check_tenant(app: &App, json: bool) -> ExitCode {
+    let records: Vec<(String, String, String)> = app
+        .ctx()
+        .try_get::<dyn DatabaseAdmin>()
+        .map(|admin| admin.records())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| r.tenant.clone().map(|column| (r.name, r.table, column)))
+        .collect();
+    let (text, report) = tenant_report(&records, app.tenant_resolver);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        print!("{text}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// O texto e o JSON do `check tenant`: `(nome, tabela, coluna)` de cada Record com tenant e o
+/// tipo do resolvedor, se houver.
+fn tenant_report(records: &[(String, String, String)], resolver: Option<&str>) -> (String, serde_json::Value) {
+    let warning = !records.is_empty() && resolver.is_none();
+    let report = serde_json::json!({
+        "command": "check tenant",
+        "status": if warning { "warning" } else { "ok" },
+        "code": warning.then_some("RORS-DB-046"),
+        "resolver": resolver,
+        "records": records
+            .iter()
+            .map(|(name, table, column)| serde_json::json!({ "name": name, "table": table, "column": column }))
+            .collect::<Vec<_>>(),
+    });
+    if records.is_empty() {
+        return ("✔ nenhum Record com `#[record(tenant = \"..\")]`\n".to_owned(), report);
+    }
+    let mut text = format!("Records com tenant ({}):\n", records.len());
+    for (name, table, column) in records {
+        text.push_str(&format!("  {name}  {table}.{column}\n"));
+    }
+    match resolver {
+        Some(resolver) => text.push_str(&format!("✔ o tenant da requisição vem de `{resolver}` (`.tenant::<T>()`)\n")),
+        None => text.push_str(
+            "⚠ [RORS-DB-046] nenhum `.tenant::<T>()` em `App::builder()`: as actions rodam sem escopo de tenant, e \
+             esses Records falham com `RORS-DB-044`. Implemente `ResolveTenant` e ligue-o com `.tenant::<T>()`, ou \
+             abra o escopo com `rors::record::tenant::with_tenant` onde for preciso\n",
+        ),
+    }
+    (text, report)
+}
+
 /// `check sql`: prepara no banco cada consulta `sql!` do binário (ADR 0068). Falha
 /// (`RORS-SQL-008`) se o banco recusar alguma.
 async fn run_check_sql(app: &App, json: bool) -> ExitCode {
@@ -1705,6 +1770,7 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
         }
         ["check", "authz"] => check_authz(&app.routes().infos(), cli.json),
         ["check", "sql"] => run_check_sql(&app, cli.json).await,
+        ["check", "tenant"] => check_tenant(&app, cli.json),
         ["explain", "action", target] => crate::explain::run_action(&app, target, cli.json),
         ["explain", "model", target] => crate::explain::run_model(&app, target, cli.json),
         ["config", "check"] => {
@@ -1963,6 +2029,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn check_tenant_lists_the_records_and_warns_without_a_resolver() {
+        let (text, report) = tenant_report(&[], None);
+        assert_eq!(text, "✔ nenhum Record com `#[record(tenant = \"..\")]`\n");
+        assert_eq!(report["status"], "ok");
+
+        let records = [("Ticket".to_owned(), "tickets".to_owned(), "account_id".to_owned())];
+        let (text, report) = tenant_report(&records, Some("app::AccountTenant"));
+        assert!(text.contains("  Ticket  tickets.account_id\n"), "{text}");
+        assert!(text.contains("✔ o tenant da requisição vem de `app::AccountTenant`"), "{text}");
+        assert_eq!((report["status"].as_str(), report["code"].is_null()), (Some("ok"), true));
+        assert_eq!(report["records"][0]["column"], "account_id");
+
+        let (text, report) = tenant_report(&records, None);
+        assert!(text.contains("⚠ [RORS-DB-046]") && text.contains(".tenant::<T>()"), "{text}");
+        assert_eq!((report["status"].as_str(), report["code"].as_str()), (Some("warning"), Some("RORS-DB-046")));
+        assert!(report["resolver"].is_null());
+    }
 
     /// No Windows, o checkout traz o `db/schema.rs` com CRLF; o conteúdo continua o mesmo.
     #[test]

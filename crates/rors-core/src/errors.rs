@@ -215,6 +215,8 @@ catalog! {
         "Abra o escopo com `rors::record::tenant::with_tenant(id, futuro)` na requisição ou no job. Para atravessar tenants de propósito (administração, manutenção), use `tenant::across_tenants(futuro)`.";
     "RORS-DB-045", "docs/04-camada-de-dados.md", "Uma escrita num Record com tenant pôs na coluna do tenant um valor diferente do tenant do escopo; nada foi gravado.",
         "Tire a coluna do tenant do changeset (o tenant do escopo é usado na inclusão) ou faça a escrita dentro de `tenant::with_tenant` do tenant certo.";
+    "RORS-DB-046", "docs/04-camada-de-dados.md", "Aviso do `check tenant`: há Records com `#[record(tenant = \"..\")]`, mas nenhum resolvedor de tenant em `App::builder()`; as actions rodam sem escopo de tenant.",
+        "Implemente `ResolveTenant` e ligue-o com `.tenant::<T>()` em `App::builder()`. Se o app abre o escopo à mão (`rors::record::tenant::with_tenant`), o aviso pode ser ignorado.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",

@@ -70,6 +70,11 @@ impl TenantResolver {
         Self { type_name: std::any::type_name::<T>(), resolve: Arc::new(resolve) }
     }
 
+    /// O nome do tipo do resolvedor, para o `check tenant` (ADR 0391).
+    pub(crate) fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
     /// A camada, com o `Ctx` do boot.
     pub(crate) fn layer(self, ctx: &Ctx) -> TenantLayer {
         TenantLayer { type_name: self.type_name, resolve: self.resolve, ctx: ctx.clone() }

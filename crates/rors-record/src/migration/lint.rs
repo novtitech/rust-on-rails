@@ -806,6 +806,7 @@ mod tests {
             associations: &[],
             dual_writes: &[],
             deprecated_columns: &[],
+            tenant: None,
             file: "src/catalog/records.rs",
             line: 1,
         }

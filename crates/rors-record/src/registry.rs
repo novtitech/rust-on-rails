@@ -20,6 +20,8 @@ pub struct RecordDef {
     pub dual_writes: &'static [(&'static str, &'static str)],
     /// `#[record(deprecated_column = "coluna")]`: colunas que o Record deixou de ler (ADR 0369).
     pub deprecated_columns: &'static [&'static str],
+    /// `#[record(tenant = "coluna")]` (ADR 0387).
+    pub tenant: Option<&'static str>,
     pub file: &'static str,
     pub line: u32,
 }
@@ -63,6 +65,7 @@ pub(crate) fn records(dialect: Dialect) -> Vec<RecordInfo> {
 fn describe(def: &RecordDef, dialect: Dialect) -> RecordInfo {
     let mut info = RecordInfo::new(def.name, def.table, def.file.replace('\\', "/"), def.line);
     info.timestamps = def.timestamps;
+    info.tenant = def.tenant.map(str::to_owned);
     info.columns = def.columns.iter().map(|(name, ty)| RecordColumn::new(*name, *ty)).collect();
     info.associations = def
         .associations
@@ -82,4 +85,28 @@ fn describe(def: &RecordDef, dialect: Dialect) -> RecordInfo {
         RecordQuery::new("delete", sql::delete(dialect, def.table)),
     ];
     info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_description_carries_the_tenant_column() {
+        let def = RecordDef {
+            name: "Ticket",
+            table: "tickets",
+            columns: &[("id", "TicketId"), ("account_id", "AccountId")],
+            timestamps: false,
+            associations: &[],
+            dual_writes: &[],
+            deprecated_columns: &[],
+            tenant: Some("account_id"),
+            file: "src/tickets.rs",
+            line: 1,
+        };
+        assert_eq!(describe(&def, Dialect::Sqlite).tenant.as_deref(), Some("account_id"));
+        let plain = RecordDef { tenant: None, ..def };
+        assert_eq!(describe(&plain, Dialect::Sqlite).tenant, None);
+    }
 }
