@@ -855,20 +855,25 @@ impl Panel {
             out.push_str("</tbody></table>");
         }
         if !jobs.failed.is_empty() {
-            out.push_str(
-                "<h3>Últimos que falharam</h3><table><thead><tr><th>Id</th><th>Fila</th><th>Job</th>\
-                 <th>Tentativas</th><th>Erro</th></tr></thead><tbody>",
-            );
+            // A coluna do tenant só aparece quando algum job o tem (ADR 0392).
+            let tenants = jobs.failed.iter().any(|f| f.tenant.is_some());
+            out.push_str("<h3>Últimos que falharam</h3><table><thead><tr><th>Id</th><th>Fila</th><th>Job</th>");
+            if tenants {
+                out.push_str("<th>Tenant</th>");
+            }
+            out.push_str("<th>Tentativas</th><th>Erro</th></tr></thead><tbody>");
             for f in &jobs.failed {
                 let _ = write!(
                     out,
-                    "<tr><td>{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+                    "<tr><td>{}</td><td><code>{}</code></td><td><code>{}</code></td>",
                     f.id,
                     escape(&f.queue),
-                    escape(&f.name),
-                    f.attempts,
-                    escape(&f.error)
+                    escape(&f.name)
                 );
+                if tenants {
+                    let _ = write!(out, "<td>{}</td>", f.tenant.map(|t| t.to_string()).unwrap_or_default());
+                }
+                let _ = write!(out, "<td>{}</td><td>{}</td></tr>", f.attempts, escape(&f.error));
             }
             out.push_str("</tbody></table><p class=\"hint\">Para tentar de novo: <code>jobs retry &lt;id&gt;</code> no binário do app.</p>");
         }

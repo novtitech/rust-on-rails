@@ -503,6 +503,9 @@ pub struct FailedJob {
     pub error: String,
     /// Quando falhou pela última vez, em segundos desde 1970.
     pub failed_at: i64,
+    /// O tenant gravado com o job (ADR 0390); fora do JSON quando não há (ADR 0392).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<i64>,
 }
 
 impl FailedJob {
@@ -515,7 +518,14 @@ impl FailedJob {
         error: impl Into<String>,
         failed_at: i64,
     ) -> Self {
-        Self { id, queue: queue.into(), name: name.into(), attempts, error: error.into(), failed_at }
+        Self { id, queue: queue.into(), name: name.into(), attempts, error: error.into(), failed_at, tenant: None }
+    }
+
+    /// O mesmo job com o tenant gravado com ele (ADR 0392).
+    #[must_use]
+    pub const fn with_tenant(mut self, tenant: Option<i64>) -> Self {
+        self.tenant = tenant;
+        self
     }
 }
 

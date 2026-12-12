@@ -755,3 +755,24 @@ async fn without_the_tenant_column_a_job_in_a_tenant_is_refused() {
     assert_eq!(app.perform_jobs().await.performed, 1);
     assert_eq!(audit_messages(&app).await, ["b: Missing"]);
 }
+
+#[tokio::test]
+async fn a_failed_job_shows_the_tenant_it_ran_in() {
+    let app = app().await;
+    let in_tenant = rors::record::tenant::with_tenant(4_i64, enqueue(&app, "falhar")).await;
+    let plain = enqueue(&app, "falhar").await;
+    for _ in 0..3 {
+        app.perform_jobs().await;
+        time_passes(&app).await;
+    }
+
+    let failed = jobs(&app).failed(10).await.unwrap();
+    let tenant_of = |id: i64| failed.iter().find(|j| j.id == id).expect("aparece em `failed`").tenant;
+    assert_eq!(tenant_of(in_tenant), Some(4), "o tenant gravado com o job");
+    assert_eq!(tenant_of(plain), None, "sem tenant, nenhum");
+    let json = serde_json::to_value(&failed).unwrap();
+    let rows = json.as_array().unwrap();
+    let row = |id: i64| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row(in_tenant)["tenant"], 4);
+    assert!(row(plain).get("tenant").is_none(), "fora do JSON quando não há: {json}");
+}

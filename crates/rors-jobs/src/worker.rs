@@ -120,11 +120,14 @@ impl Admin {
         Ok(None)
     }
 
+    /// A `rors_jobs` tem a coluna `tenant_id`? Conferido uma vez (ADR 0390).
+    async fn has_tenant_column(&self) -> Result<bool, AdminError> {
+        Ok(*self.tenant_column.get_or_try_init(|| async { store::has_tenant_column(&self.db).await }).await?)
+    }
+
     /// O job com o tenant gravado com ele (ADR 0390), numa tabela com a coluna `tenant_id`.
     async fn with_tenant(&self, mut job: Claimed) -> Result<Claimed, AdminError> {
-        let has_column =
-            *self.tenant_column.get_or_try_init(|| async { store::has_tenant_column(&self.db).await }).await?;
-        if has_column {
+        if self.has_tenant_column().await? {
             job.tenant = store::tenant_of(&self.db, job.id).await?;
         }
         Ok(job)
@@ -384,7 +387,7 @@ impl JobsAdmin for Admin {
     }
 
     fn failed(&self, limit: u32) -> AdminFuture<'_, Vec<FailedJob>> {
-        Box::pin(async move { Ok(store::failed(&self.db, limit).await?) })
+        Box::pin(async move { Ok(store::failed(&self.db, limit, self.has_tenant_column().await?).await?) })
     }
 
     fn retry(&self, id: i64) -> AdminFuture<'_, bool> {

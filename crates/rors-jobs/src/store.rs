@@ -579,7 +579,29 @@ impl FromRow for FailedRow {
     }
 }
 
-pub(crate) async fn failed(db: &Db, limit: u32) -> Result<Vec<FailedJob>, DbError> {
+/// Um job falho com o `tenant_id`, numa tabela com a coluna (ADR 0392).
+struct FailedTenantRow(FailedJob);
+
+impl FromRow for FailedTenantRow {
+    fn __from_row(row: &Row) -> Result<Self, DbError> {
+        let FailedRow(job) = FailedRow::__from_row(row)?;
+        Ok(Self(job.with_tenant(row.get::<Option<i64>>(JOBS_TABLE, "tenant_id")?)))
+    }
+}
+
+/// Os jobs falhos, do mais recente ao mais antigo. Com `tenant_column`, cada um leva o tenant
+/// gravado (ADR 0392).
+pub(crate) async fn failed(db: &Db, limit: u32, tenant_column: bool) -> Result<Vec<FailedJob>, DbError> {
+    if tenant_column {
+        let rows: Vec<FailedTenantRow> = query(
+            "SELECT id, queue, name, attempts, last_error, failed_at, tenant_id FROM rors_jobs WHERE failed_at IS NOT NULL ORDER BY failed_at DESC, id DESC LIMIT ?",
+            "SELECT id, queue, name, attempts, last_error, failed_at, tenant_id FROM rors_jobs WHERE failed_at IS NOT NULL ORDER BY failed_at DESC, id DESC LIMIT $1",
+            vec![param(&i64::from(limit))],
+        )
+        .fetch_all(db)
+        .await?;
+        return Ok(rows.into_iter().map(|r| r.0).collect());
+    }
     let rows: Vec<FailedRow> = query(
         "SELECT id, queue, name, attempts, last_error, failed_at FROM rors_jobs WHERE failed_at IS NOT NULL ORDER BY failed_at DESC, id DESC LIMIT ?",
         "SELECT id, queue, name, attempts, last_error, failed_at FROM rors_jobs WHERE failed_at IS NOT NULL ORDER BY failed_at DESC, id DESC LIMIT $1",

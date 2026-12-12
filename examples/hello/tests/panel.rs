@@ -137,6 +137,29 @@ async fn jobs_and_migrations_are_shown_from_the_database() {
 }
 
 #[tokio::test]
+async fn a_failed_job_shows_its_tenant_in_the_panel() {
+    use hello::features::audit::RecordAudit;
+    use rors::jobs::Job as _;
+    use rors::record::{CtxDbExt as _, DatabaseAdmin};
+
+    let app = TestApp::new(hello::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("hello tem banco");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    let (db, job) = (app.ctx().db(), RecordAudit { message: "um".into() });
+    rors::record::tenant::with_tenant(4_i64, job.enqueue(&db)).await.expect("enfileira no tenant 4");
+    rors::sql!("UPDATE rors_jobs SET failed_at = 1, last_error = 'falha simulada'")
+        .execute(&app.ctx().db())
+        .await
+        .expect("marca como falho");
+
+    let body: Value = panel(&app, "/_rors/api/jobs", Some(LOOPBACK), None).await.json();
+    assert_eq!(body["failed"][0]["tenant"], 4, "{body}");
+    let html = panel(&app, "/_rors", Some(LOOPBACK), None).await.text();
+    assert!(html.contains("<th>Tenant</th>"), "a coluna aparece com um job de tenant: {html}");
+    assert!(html.contains("<td>4</td>"), "{html}");
+}
+
+#[tokio::test]
 async fn the_panel_can_be_turned_off_and_does_not_record() {
     let app = TestApp::new(hello::app().set("panel.enabled", false));
     app.get("/products/1").await.assert_status(StatusCode::OK);
