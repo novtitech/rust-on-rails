@@ -47,4 +47,4 @@ A pilha padrão do docs/08 §8.2 planeja a camada `Tenant` (linha 13): resolver 
 
 - O tenant gravado no job enfileirado e restaurado no worker (chegou no ADR 0390).
 - Resolvedores prontos (subdomínio, cabeçalho) e o `rors generate tenant`.
-- A checagem no `rors check` de Records com tenant num app sem `.tenant::<T>()`.
+- A checagem no `rors check` de Records com tenant num app sem `.tenant::<T>()` (chegou no ADR 0391, como `<app> check tenant`).

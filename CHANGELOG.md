@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `<app> check tenant [--json]`: lista os Records com `#[record(tenant = "..")]` (nome, tabela e coluna) e o resolvedor de `.tenant::<T>()`; Records com tenant sem resolvedor são aviso `RORS-DB-046`, com saída `0`. O `explain model --json` traz a coluna no campo `tenant` (ADR 0391).
 - O tenant nos jobs: com a coluna de `rors::jobs::add_job_tenant(m)`, o job enfileirado (ou o evento publicado) dentro de `with_tenant`, como numa requisição com tenant, grava o tenant, e o worker o executa no mesmo escopo; a unicidade (`unique_for`) passa a ser por tenant. Sem a coluna, enfileirar dentro de um escopo de tenant é `RORS-JOB-010` (ADR 0390).
 - O tenant da requisição: o app implementa `ResolveTenant` (subdomínio, cabeçalho ou usuário da sessão) e o liga com `.tenant::<T>()`; a action roda no escopo de `rors::record::tenant::with_tenant` com o id devolvido, `Ok(None)` a deixa sem escopo e um erro vira a resposta. O escopo passa a viver em `rors_core::tenant`, reexportado sem mudança em `rors::record::tenant` (ADR 0389).
 - Compressão gzip das respostas (`web.compression`, padrão `true`): respostas `200` de texto (HTML, JSON, XML, JavaScript, SVG) de 1 KiB a 8 MiB saem em gzip quando o `Accept-Encoding` aceita, com `Vary: Accept-Encoding` e o mesmo `ETag` do corpo sem compressão. Stream, SSE, `HEAD` e `Cache-Control: no-transform` passam intactos (ADR 0388).

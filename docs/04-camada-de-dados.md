@@ -829,7 +829,7 @@ pub struct LegacyInvoice { ... }
   let tickets = tenant::with_tenant(account.id, Ticket::all(&db)).await?;
   ```
 
-  O tenant da requisição vem do `ResolveTenant` do app, ligado com `.tenant::<AccountTenant>()` ([ADR 0389](decisoes/0389-tenant-da-requisicao.md)). Ele roda dentro da sessão (lê o usuário logado), e a action roda no escopo do id que ele devolve; `Ok(None)` deixa a action sem escopo, e um erro vira a resposta. Um job enfileirado no escopo leva o tenant e roda nele no worker, com a coluna de `rors::jobs::add_job_tenant(m)` ([ADR 0390](decisoes/0390-tenant-nos-jobs.md)). Ainda falta a checagem no `rors check`. O `sql!` não é filtrado.
+  O tenant da requisição vem do `ResolveTenant` do app, ligado com `.tenant::<AccountTenant>()` ([ADR 0389](decisoes/0389-tenant-da-requisicao.md)). Ele roda dentro da sessão (lê o usuário logado), e a action roda no escopo do id que ele devolve; `Ok(None)` deixa a action sem escopo, e um erro vira a resposta. Um job enfileirado no escopo leva o tenant e roda nele no worker, com a coluna de `rors::jobs::add_job_tenant(m)` ([ADR 0390](decisoes/0390-tenant-nos-jobs.md)). O `<app> check tenant [--json]` lista os Records com tenant e o resolvedor ligado, e avisa (`RORS-DB-046`, sai com `0`) quando há Records com tenant sem `.tenant::<T>()` ([ADR 0391](decisoes/0391-check-tenant.md)). O `sql!` não é filtrado.
 - **Por schema** (PostgreSQL): o middleware ajusta o `search_path` por requisição.
 - **Por banco:** um pool por tenant com roteamento pelo middleware.
 

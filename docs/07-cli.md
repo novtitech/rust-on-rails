@@ -914,6 +914,17 @@ $ rors security scan --offline
 
 O `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps`, como o `rors verify`. Pelo MCP, é a ferramenta `security_scan`, com `offline` e `no_authz` ([ADR 0242](decisoes/0242-security-scan-no-mcp.md)). O baseline DAST é planejado.
 
+### `<app> check tenant`
+
+`<app> check tenant [--json]` (pelo binário do app, `cargo run -- check tenant`) lista os Records com `#[record(tenant = "..")]`, com a tabela e a coluna, e o tipo ligado em `.tenant::<T>()` ([ADR 0389](decisoes/0389-tenant-da-requisicao.md)). Records com tenant num app sem `.tenant::<T>()` são aviso `RORS-DB-046` e o comando sai com `0`, porque abrir o escopo à mão com `with_tenant` é legítimo. O `--json` traz `command`, `status` (`ok` ou `warning`), `code` (no aviso), `resolver` e `records`. No `examples/hello`, que não tem Records com tenant:
+
+```text
+$ cargo run -p hello -- check tenant
+✔ nenhum Record com `#[record(tenant = "..")]`
+```
+
+Detalhes no [ADR 0391](decisoes/0391-check-tenant.md).
+
 ### `rors check authz`
 
 `rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. As leituras (`GET`) com um segmento `{id}` no caminho que não usam `Load<R, P>`, `authorize!` nem `skip_authz` aparecem num aviso, sem mudar o código de saída ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)): são as candidatas a IDOR. As actions `#[action(.., sensitive)]`, cujo `authorize!` registra também o permitido ([ADR 0383](decisoes/0383-acoes-sensiveis.md)), aparecem no bloco "Sensíveis" e no campo `sensitive` do JSON, também sem mudar o código de saída; no `rors routes --json`, elas têm `"sensitive": true` ([ADR 0384](decisoes/0384-acoes-sensiveis-no-check-authz.md)). Uma action de comando com `Load` e sem `authorize!` continua falhando, porque ver não implica poder mudar. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
