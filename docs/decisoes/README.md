@@ -394,4 +394,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0389](0389-tenant-da-requisicao.md) | O tenant da requisição (`ResolveTenant` e `.tenant::<T>()`) | Proposta |
 | [0390](0390-tenant-nos-jobs.md) | O tenant nos jobs (`add_job_tenant`) | Proposta |
 | [0391](0391-check-tenant.md) | `check tenant`: Records com tenant e o resolvedor da requisição | Proposta |
+| [0392](0392-tenant-nos-jobs-falhos.md) | O tenant nos jobs falhos (`jobs failed` e painel) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

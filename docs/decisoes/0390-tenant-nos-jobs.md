@@ -36,5 +36,5 @@ Com o [ADR 0389](0389-tenant-da-requisicao.md), a action roda no escopo do tenan
 
 ## Fora deste incremento
 
-- O tenant na listagem de `jobs failed` e no `jobs status` por tenant.
+- O tenant na listagem de `jobs failed` (chegou no ADR 0392) e no `jobs status` por tenant.
 - Limpar os jobs pendentes de um tenant removido.
