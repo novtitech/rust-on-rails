@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors generate rename_column .. --phase switch` (e `phase: "switch"` no MCP): a fase 3 da renomeação. O campo passa a ter o nome da coluna nova, no Record e nos Changesets dele, e o `dual_write` se inverte para a coluna antiga seguir gravada durante a troca blue/green (ADR 0415).
 - `kind: "rename_column"` na ferramenta `generate` do MCP (`name`, `field` e `column`) e a receita "Renomear uma coluna sem janela" no `AGENTS.md` gerado (ADR 0414).
 - `rors generate rename_column <Record> <campo> <coluna_nova>`: as fases "expand" e "migrate" de uma renomeação sem janela. Gera a coluna nova anulável, o `dual_write` no Record e a migration de dados que copia os valores em lotes com `rors db data` (ADR 0413).
 - `rors generate resource .. --tenant` (e `tenant: true` no MCP): o Record de uma organização e as cinco actions JSON com login e a organização do subdomínio (`require_organization()?`, `404` sem ela), e o teste HTTP com duas organizações (ADR 0411).

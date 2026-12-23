@@ -34,4 +34,4 @@ O [ADR 0413](0413-generate-rename-column.md) criou o `rors g rename_column`, mas
 
 ## Fora deste incremento
 
-- As fases "switch" e "contract" da renomeação.
+- As fases "switch" e "contract" da renomeação. A "switch" chegou no ADR 0415.
