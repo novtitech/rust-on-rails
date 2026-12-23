@@ -126,7 +126,7 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
         }
         _ => {
             let mut imports = action_imports(&names, access);
-            let mut code = actions(&names, access);
+            let mut code = actions(&names, access, &form_fields);
             if attachments {
                 imports.push("use rors::storage::Upload;".to_owned());
                 code.push_str(&attachment_actions(&names, &form_fields, access));
@@ -515,8 +515,24 @@ fn action_imports(names: &Names, access: Access) -> Vec<String> {
     imports
 }
 
-fn actions(names: &Names, access: Access) -> String {
+fn actions(names: &Names, access: Access, fields: &[Field]) -> String {
     let Names { record, var, table, path, .. } = names;
+    // Com `attachment`, o arquivo que sai do registro é descartado depois da gravação (ADR 0441).
+    let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    let discard = format!("discard_replaced_{table}_files");
+    let (keep, after_update) = if files {
+        (format!("let before = {var}.clone();\n    "), format!("\n    {discard}(&ctx, &before, Some(&{var})).await;"))
+    } else {
+        (String::new(), String::new())
+    };
+    let delete_body = if files {
+        format!(
+            "let {var} = {record}::find(id, &db).await?;\n    {var}.clone().delete(&db).await?;\n    \
+             {discard}(&ctx, &{var}, None).await;"
+        )
+    } else {
+        format!("{record}::find(id, &db).await?.delete(&db).await?;")
+    };
     let page = super::render::page_struct(names);
     let index = index_props(names);
     let props = record_props(names);
@@ -600,7 +616,7 @@ pub async fn {update}(
     let form = body.parse()?;
     let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
-    {var}.update(form, &db).await?;
+    {keep}{var}.update(form, &db).await?;{after_update}
     flash.notice("Registro atualizado.")?;
     Ok(Json({var}))
 }}
@@ -609,7 +625,7 @@ pub async fn {update}(
 pub async fn {delete}(ctx: Ctx, {session}flash: Flash, Path(id): Path<{record}Id>) -> Result<NoContent> {{
     {guard}
     let db = ctx.db();
-    {record}::find(id, &db).await?.delete(&db).await?;
+    {delete_body}
     flash.notice("Registro apagado.")?;
     Ok(NoContent)
 }}
@@ -660,7 +676,28 @@ fn attachment_actions(names: &Names, fields: &[Field], access: Access) -> String
     let Names { record, var, table, path, .. } = names;
     let guard = access.guard(&policy_fn(names));
     let session = access.session_param();
-    let mut out = String::new();
+    let mut checks = String::new();
+    for field in fields.iter().filter(|f| matches!(f.kind, Kind::Attachment { .. })) {
+        let c = field.column();
+        checks.push_str(&if field.nullable {
+            format!(
+                "    if let Some(old) = &before.{c}\n        && after.is_none_or(|after| after.{c}.as_ref() != Some(old))\n    {{\n        \
+                 storage.discard(old).await;\n    }}\n"
+            )
+        } else {
+            format!("    if after.is_none_or(|after| after.{c} != before.{c}) {{\n        storage.discard(&before.{c}).await;\n    }}\n")
+        });
+    }
+    let mut out = format!(
+        r#"
+/// Descarta do storage os arquivos que `before` tinha e `after` não tem mais: o substituído na
+/// alteração, ou todos quando o registro é apagado (`after` vazio). A coluna é única, então
+/// nenhum outro registro aponta para eles (ADR 0441).
+async fn discard_replaced_{table}_files(ctx: &Ctx, before: &{record}, after: Option<&{record}>) {{
+    let storage = ctx.storage();
+{checks}}}
+"#
+    );
     for field in fields {
         let Kind::Attachment { prefix } = &field.kind else { continue };
         let (name, column) = (&field.name, field.column());
@@ -1181,13 +1218,19 @@ fn test(names: &Names, fields: &[Field], crate_name: &str, access: Access) -> St
     let Names { record, var, table, path, .. } = names;
     let body = super::render::sample_body(fields);
     let TestAccess { testing, helper, setup, writer, login_test } = test_access(access, &format!("/{path}"), table);
+    let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    let (storage_use, files_helpers) = if files {
+        ("use rors::storage::{CtxStorageExt as _, StorageKey};\n", ATTACHMENT_TEST_HELPERS)
+    } else {
+        ("", "")
+    };
     let mut out = format!(
         r#"//! Páginas e contrato HTTP de `/{path}` (gerado por `rors generate scaffold {record}`).
 
 use rors::axum::body::Body;
 use rors::axum::http::{{Request, StatusCode}};
 use rors::record::DatabaseAdmin;
-{testing}
+{storage_use}{testing}
 use serde_json::{{Value, json}};
 
 /// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
@@ -1210,7 +1253,7 @@ async fn page(app: &TestApp, uri: &str) -> (StatusCode, Value) {{
 fn valid() -> Value {{
     {body}
 }}
-{helper}
+{helper}{files_helpers}
 #[tokio::test]
 async fn the_{table}_pages_render_through_the_bridge() {{
     let app = app().await;
@@ -1314,9 +1357,22 @@ fn attachment_test(names: &Names, field: &Field, prefix: &str, setup: &str, writ
     let disposition = res.header("content-disposition").unwrap_or_default();
     assert!(disposition.contains(&format!("{name}-{{id}}.pdf")), "{{disposition}}");
 
-    // Só vale a chave de um arquivo enviado a este campo.
-    body["{column}"] = json!("relatorios/mensal.csv");
-    {writer}.post_json("/{path}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    // Só vale a chave de um arquivo enviado a este campo, e de nenhum outro registro.
+    let mut other = body.clone();
+    other["{column}"] = json!("relatorios/mensal.csv");
+    {writer}.post_json("/{path}", &other).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let res = {writer}.post_json("/{path}", &body).await;
+    assert!(matches!(res.status, StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY), "{{}}", res.text());
+
+    // Trocar o arquivo descarta o anterior, e apagar o registro descarta o atual (ADR 0441).
+    let next: Value = {writer}.request(upload_form("/{path}/uploads/{name}")).await.assert_status(StatusCode::OK).json();
+    let next = next["key"].as_str().expect("a chave do arquivo").to_owned();
+    body["{column}"] = json!(next);
+    {writer}.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::OK);
+    assert!(!stored(&app, &key).await, "o arquivo substituído saiu do storage");
+    assert!(stored(&app, &next).await);
+    {writer}.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    assert!(!stored(&app, &next).await, "o arquivo do registro apagado saiu do storage");
 "#
         )
     };
@@ -1325,24 +1381,37 @@ fn attachment_test(names: &Names, field: &Field, prefix: &str, setup: &str, writ
 #[tokio::test]
 async fn the_{name}_upload_stores_the_file_that_the_download_serves() {{
     let app = app().await;{setup}
-    let boundary = "rors-teste";
-    let form = format!(
-        "--{{boundary}}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"exemplo.pdf\"\r\n\
-         Content-Type: application/pdf\r\n\r\nconteúdo fictício\r\n--{{boundary}}--\r\n"
-    );
-    let req = Request::builder()
-        .method("POST")
-        .uri("/{path}/uploads/{name}")
-        .header("content-type", format!("multipart/form-data; boundary={{boundary}}"))
-        .body(Body::from(form))
-        .expect("requisição");
-    let upload: Value = {writer}.request(req).await.assert_status(StatusCode::OK).json();
+    let upload: Value = {writer}.request(upload_form("/{path}/uploads/{name}")).await.assert_status(StatusCode::OK).json();
     let key = upload["key"].as_str().expect("a chave do arquivo").to_owned();
     assert!(key.starts_with("{prefix}/") && key.ends_with(".pdf"), "{{key}}");
 {download}}}
 "#
     )
 }
+
+/// Os auxiliares dos testes de `attachment`: o formulário do upload e a consulta ao storage.
+const ATTACHMENT_TEST_HELPERS: &str = r#"
+/// Um formulário multipart com um PDF fictício no campo `file`, para a action de upload `uri`.
+fn upload_form(uri: &str) -> Request<Body> {
+    let boundary = "rors-teste";
+    let form = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"exemplo.pdf\"\r\n\
+         Content-Type: application/pdf\r\n\r\nconteúdo fictício\r\n--{boundary}--\r\n"
+    );
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .body(Body::from(form))
+        .expect("requisição")
+}
+
+/// Se o arquivo `key` está no storage.
+async fn stored(app: &TestApp, key: &str) -> bool {
+    let key = StorageKey::new(key).expect("chave válida");
+    app.ctx().storage().exists(&key).await.expect("o storage responde")
+}
+"#;
 
 /// O que muda nos testes gerados quando as escritas exigem login.
 pub(super) struct TestAccess {

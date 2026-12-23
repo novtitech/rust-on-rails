@@ -363,6 +363,20 @@ impl Storage {
         }
     }
 
+    /// Apaga, sem devolver erro, o arquivo de uma chave gravada num registro que deixou de
+    /// apontá-la: um `attachment` substituído ou um registro apagado (ADR 0441). A gravação do
+    /// registro já aconteceu, e falhar agora não a desfaz. Por isso, uma chave inválida ou uma
+    /// falha do serviço vão para o log (`warn`), e o arquivo que sobrar não é servido por ninguém.
+    pub async fn discard(&self, key: &str) {
+        let result = match StorageKey::new(key) {
+            Ok(key) => self.delete(&key).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "não foi possível apagar o arquivo que saiu do registro");
+        }
+    }
+
     /// Se `key` existe.
     ///
     /// # Errors

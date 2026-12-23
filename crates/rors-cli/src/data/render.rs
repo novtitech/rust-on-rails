@@ -50,7 +50,12 @@ pub fn create_table_in_tenant(table: &str, fields: &[Field]) -> String {
     body.push_str("        t.timestamps();\n    });\n");
     body.push_str(&format!("    m.add_index(\"{table}\", &[\"{TENANT_COLUMN}\"]);\n"));
     for field in fields {
-        if field.unique {
+        // A chave de um arquivo é única em toda a tabela, não só na organização: o storage não
+        // separa os tenants, e uma chave dividida entre duas organizações levaria o arquivo de
+        // uma para a outra (ADR 0441).
+        if matches!(field.kind, Kind::Attachment { .. }) {
+            body.push_str(&format!("    m.add_unique_index(\"{table}\", &[\"{}\"]);\n", field.column()));
+        } else if field.unique {
             body.push_str(&format!(
                 "    m.add_unique_index(\"{table}\", &[\"{TENANT_COLUMN}\", \"{}\"]);\n",
                 field.column()

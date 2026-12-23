@@ -2803,14 +2803,18 @@ fn attachment_fields_keep_a_checked_storage_key() {
     let shape: Vec<(String, String, String)> =
         fields.iter().map(|f| (f.column(), f.rust_type(), f.column_call())).collect();
     let expected = [
-        ("contract_key", "String", "t.string(\"contract_key\").limit(512)"),
-        ("photo_key", "Option<String>", "t.string(\"photo_key\").nullable().limit(512)"),
+        ("contract_key", "String", "t.string(\"contract_key\").limit(512).unique()"),
+        ("photo_key", "Option<String>", "t.string(\"photo_key\").nullable().limit(512).unique()"),
     ];
     let expected: Vec<(String, String, String)> =
         expected.iter().map(|(a, b, c)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned())).collect();
     assert_eq!(shape, expected);
     let message = err(parse_fields(&args(&["contract:attachment:default=x"])));
     assert!(message.contains("`default=` (em `contract:attachment:default=x`) vale para"), "{message}");
+    // Com tenant, a chave é única na tabela inteira, não só na organização (ADR 0441).
+    let in_tenant = super::render::create_table_in_tenant("leases", &fields);
+    assert!(in_tenant.contains("m.add_unique_index(\"leases\", &[\"contract_key\"]);"), "{in_tenant}");
+    assert!(!in_tenant.contains("\"organization_id\", \"contract_key\""), "{in_tenant}");
 
     let tmp = project(Database::Sqlite);
     let root = tmp.path();
@@ -2875,6 +2879,22 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     assert!(actions.contains("let key = StorageKey::new(&lease.contract_key)"), "{actions}");
     assert!(actions.contains("lease.photo_key.as_deref().ok_or_else(|| AppError::not_found("), "{actions}");
     assert!(actions.contains("download_range(&key, &filename, range.as_ref())"), "{actions}");
+    // O arquivo que sai do registro é descartado (ADR 0441).
+    assert!(
+        actions.contains(
+            "let before = lease.clone();\n    lease.update(form, &db).await?;\n    \
+             discard_replaced_leases_files(&ctx, &before, Some(&lease)).await;"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains(
+            "lease.clone().delete(&db).await?;\n    discard_replaced_leases_files(&ctx, &lease, None).await;"
+        ),
+        "{actions}"
+    );
+    assert!(actions.contains("if after.is_none_or(|after| after.contract_key != before.contract_key) {"), "{actions}");
+    assert!(actions.contains("&& after.is_none_or(|after| after.photo_key.as_ref() != Some(old))"), "{actions}");
 
     let lib = read(root, "src/lib.rs");
     assert!(lib.contains(".storage()") && lib.contains("use rors::storage::StorageExt as _;"), "{lib}");
@@ -2894,6 +2914,8 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     let test = read(root, "tests/leases.rs");
     assert!(test.contains("async fn the_contract_upload_stores_the_file_that_the_download_serves()"), "{test}");
     assert!(test.contains("key.starts_with(\"leases/contract/\")"), "{test}");
+    assert!(test.contains("use rors::storage::{CtxStorageExt as _, StorageKey};"), "{test}");
+    assert!(test.contains("assert!(!stored(&app, &key).await, \"o arquivo substituído saiu do storage\");"), "{test}");
 
     // Gerar de novo não duplica o `.storage()` nem a seção de teste.
     let fields = args(&["name:string", "file:attachment"]);

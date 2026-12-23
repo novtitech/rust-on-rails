@@ -396,3 +396,18 @@ async fn put_upload_turns_a_body_over_the_limit_mid_file_into_413() {
     assert_eq!((upload.size, upload.file_name.as_deref()), (10, Some("a.bin")));
     assert!(upload.key.as_str().starts_with("uploads/"));
 }
+
+#[tokio::test]
+async fn discard_removes_the_file_and_never_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let k = key("leases/contract/a.pdf");
+    store.put(&k, "contrato").await.unwrap();
+    store.discard("leases/contract/a.pdf").await;
+    assert!(!store.exists(&k).await.unwrap(), "o arquivo saiu");
+    // Sem arquivo, com chave inválida ou vazia: nada acontece, e nada entra em pânico.
+    store.discard("leases/contract/a.pdf").await;
+    store.discard("../fora").await;
+    store.discard("").await;
+    assert!(dir.path().join("storage").is_dir(), "a raiz continua lá");
+}

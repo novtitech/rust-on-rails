@@ -473,9 +473,12 @@ fn parse_field(arg: &str) -> Result<Field> {
         other if other.starts_with("enum{") => enum_kind(name, other, arg)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
     };
-    let limit = matches!(kind, Kind::Attachment { .. }).then_some(MAX_ATTACHMENT_KEY);
+    let attachment = matches!(kind, Kind::Attachment { .. });
+    let limit = attachment.then_some(MAX_ATTACHMENT_KEY);
+    // Cada arquivo pertence a um registro só: sem isso, dois registros com a mesma chave
+    // dividiriam o download, e apagar um levaria o arquivo do outro (ADR 0441).
     let mut field =
-        Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None, limit };
+        Field { name: name.to_owned(), kind, nullable: false, unique: attachment, index: false, default: None, limit };
     for modifier in parts {
         match modifier {
             "null" => field.nullable = true,
