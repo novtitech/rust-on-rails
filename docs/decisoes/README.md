@@ -403,4 +403,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0398](0398-jobs-failed-tenant.md) | `jobs failed --tenant N` na CLI do app | Proposta |
 | [0399](0399-jobs-retry-tenant.md) | `jobs retry --tenant N` na CLI do app | Proposta |
 | [0400](0400-jobs-status-tenant.md) | `jobs status --tenant N` na CLI do app | Proposta |
+| [0401](0401-painel-de-jobs-por-tenant.md) | Seção de jobs do painel `/_rors` filtrada por tenant | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

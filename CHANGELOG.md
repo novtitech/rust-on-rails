@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Painel `/_rors`: `?tenant=<id>` mostra na seção de jobs, e em `/_rors/api/jobs`, só as filas e os falhos de um tenant; na tabela de falhos, o tenant vira link para esse filtro (ADR 0401).
 - `<app> jobs status --tenant <id> [--json]`: a contagem por fila só dos jobs de um tenant. A porta `JobsAdmin` ganha `status_for_tenant`, com um padrão que recusa (ADR 0400).
 - `<app> jobs retry --tenant <id>`: devolve à fila todos os jobs falhos de um tenant e diz quantos. A porta `JobsAdmin` ganha `retry_tenant`, com um padrão que recusa (ADR 0399).
 - `<app> jobs failed --tenant <id> [--json]`: só os jobs falhos de um tenant. A porta `JobsAdmin` ganha `failed_for_tenant`, com um padrão que recusa (ADR 0398).
