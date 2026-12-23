@@ -1265,6 +1265,54 @@ fn a_resource_in_the_tenant_asks_for_login_and_the_organization_in_every_action(
 }
 
 #[test]
+fn rename_column_generates_the_expand_and_the_backfill() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = vec!["name:string".to_owned(), "stock:integer".to_owned(), "kind:enum{a,b}".to_owned()];
+    model(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let rename = |field: &'static str, column: &'static str| RenameOpts { record: "Product", field, column };
+    assert!(err(rename_column(root, &rename("stock", "stock"), NOW + 1).map(|p| p.plan)).contains("escolha outro"));
+    assert!(err(rename_column(root, &rename("price", "cost"), NOW + 1).map(|p| p.plan)).contains("não tem o campo"));
+    assert!(err(rename_column(root, &rename("stock", "name"), NOW + 1).map(|p| p.plan)).contains("já tem o campo"));
+    assert!(
+        err(rename_column(root, &rename("kind", "category"), NOW + 1).map(|p| p.plan)).contains("ainda não é gerado")
+    );
+    let other = RenameOpts { record: "Order", field: "stock", column: "quantity" };
+    assert!(err(rename_column(root, &other, NOW + 1).map(|p| p.plan)).contains("não está em"));
+
+    let AuthPlan { plan, warnings } = rename_column(root, &rename("stock", "quantity"), NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let records = read(root, "src/features/products/records.rs");
+    assert!(records.contains("dual_write(stock = \"quantity\")"), "{records}");
+    assert!(records.contains("pub stock: i32,") && !records.contains("pub quantity"), "o campo fica: {records}");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_add_quantity_to_products.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration add_quantity_to_products");
+    assert!(migration.contains("t.integer(\"quantity\").nullable();"), "{migration}");
+    let backfill = fs::read_dir(root.join("db/data_migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_backfill_products_quantity.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration de dados backfill_products_quantity");
+    assert!(
+        backfill.contains("UPDATE products SET quantity = stock WHERE id > {after} AND id <= {last}"),
+        "{backfill}"
+    );
+    assert!(!backfill.contains("UnimplementedDataMigration"), "a cópia já está escrita: {backfill}");
+    assert!(read(root, "src/lib.rs").contains("mod data_migrations;"));
+    assert!(warnings.iter().any(|w| w.contains("rors db data")), "{warnings:?}");
+
+    // De novo, a fase "expand" já existe.
+    assert!(
+        err(rename_column(root, &rename("stock", "amount"), NOW + 2).map(|p| p.plan)).contains("já tem `dual_write`")
+    );
+}
+
+#[test]
 fn magic_link_adds_the_global_rule_only_when_there_are_no_rules_and_a_page_in_a_fullstack_project() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();

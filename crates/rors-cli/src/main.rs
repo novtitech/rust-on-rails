@@ -277,6 +277,22 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Renomeia uma coluna sem janela: a coluna nova, o `dual_write` no Record e a cópia em lotes (expand/contract)
+    #[command(name = "rename_column", alias = "rename-column")]
+    RenameColumn {
+        /// Record em CamelCase, como Product
+        record: String,
+        /// Campo de hoje, que é a coluna a renomear, como stock
+        field: String,
+        /// Nome da coluna nova, como quantity
+        column: String,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Nova migration de dados em db/data_migrations/ (lotes retomáveis, rodada por `rors db data`)
     #[command(name = "data_migration", alias = "data-migration")]
     DataMigration {
@@ -1777,6 +1793,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let (plan, warnings) = data::api_with_warning(&root, &opts)?;
             let next = "rors verify (e escreva a policy em policies.rs antes de publicar)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::RenameColumn { record, field, column, dry_run, json } => {
+            let opts = data::RenameOpts { record: &record, field: &field, column: &column };
+            let data::AuthPlan { plan, warnings } = data::rename_column(&root, &opts, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }
         GenerateCmd::Auth { dry_run, json } => {
             let krate = generate::crate_name(&root)?;
