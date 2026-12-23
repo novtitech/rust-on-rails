@@ -56,6 +56,9 @@ pub(crate) struct Entry {
     pub request_id: Option<String>,
     /// Consultas ao banco feitas pela requisição, por SQL (ADR 0036).
     pub queries: QuerySummary,
+    /// O tenant em que a action rodou, resolvido por `.tenant::<T>()` (ADR 0410).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<i64>,
 }
 
 /// As requisições recentes, em memória, das mais novas às mais antigas.
@@ -97,6 +100,12 @@ impl Recorder {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect()
     }
 
+    /// As requisições de um tenant só, ou todas com `None` (ADR 0410).
+    fn snapshot_of(&self, tenant: Option<i64>) -> Vec<Entry> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.iter().filter(|e| tenant.is_none() || e.tenant == tenant).cloned().collect()
+    }
+
     /// Camada que guarda cada requisição (menos as do próprio painel).
     pub(crate) async fn track<S: Inner>(self: Arc<Self>, req: Request, next: Next<S>) -> Response {
         let path = req.uri().path();
@@ -110,6 +119,7 @@ impl Recorder {
         let started = Instant::now();
         let mut response = next.run(req).await;
         let queries = response.extensions_mut().remove::<QuerySummary>().unwrap_or_default();
+        let tenant = response.extensions_mut().remove::<crate::tenant::RequestTenant>().map(|t| t.0);
         let request_id =
             response.headers().get(&self.request_id_header).and_then(|v| v.to_str().ok()).map(str::to_owned);
         self.push(Entry {
@@ -123,6 +133,7 @@ impl Recorder {
             duration_ms: (started.elapsed().as_secs_f64() * 1_000_000.0).round() / 1000.0,
             request_id,
             queries,
+            tenant,
         });
         response
     }
@@ -241,7 +252,10 @@ impl JobsView {
     }
 }
 
-/// O que `?tenant=` pede na seção de jobs (ADR 0401).
+/// A resposta a um `?tenant=` que não é um inteiro positivo.
+const TENANT_PARAM_ERROR: &str = "`?tenant=` espera o id do tenant, um inteiro positivo (`?tenant=7`)";
+
+/// O que `?tenant=` pede nas seções de jobs (ADR 0401) e de requisições (ADR 0410).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TenantFilter {
     /// Sem parâmetro: os jobs de todos os tenants.
@@ -350,7 +364,7 @@ impl Panel {
             return JobsView::empty(false, tenant, None);
         };
         if filter == TenantFilter::Invalid {
-            let error = "`?tenant=` espera o id do tenant, um inteiro positivo (`?tenant=7`)";
+            let error = TENANT_PARAM_ERROR;
             return JobsView::empty(true, None, Some(error.to_owned()));
         }
         let read = async {
@@ -537,13 +551,27 @@ impl Panel {
         let mut response = match view {
             View::Page => {
                 let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
-                let (jobs, migrations) = tokio::join!(self.jobs(TenantFilter::parse(&req)), self.migrations());
-                Html(self.page(nonce.as_deref(), &jobs, &migrations)).into_response()
+                let filter = TenantFilter::parse(&req);
+                let (jobs, migrations) = tokio::join!(self.jobs(filter), self.migrations());
+                Html(self.page(nonce.as_deref(), filter, &jobs, &migrations)).into_response()
             }
-            View::Requests => axum::Json(serde_json::json!({
-                "max": self.recorder.max,
-                "requests": self.recorder.snapshot(),
-            }))
+            View::Requests => axum::Json(match TenantFilter::parse(&req) {
+                // Como na API de jobs: o erro no corpo, sem cair na lista de todos.
+                TenantFilter::Invalid => serde_json::json!({
+                    "max": self.recorder.max,
+                    "requests": [],
+                    "error": TENANT_PARAM_ERROR,
+                }),
+                TenantFilter::Only(tenant) => serde_json::json!({
+                    "max": self.recorder.max,
+                    "tenant": tenant,
+                    "requests": self.recorder.snapshot_of(Some(tenant)),
+                }),
+                TenantFilter::All => serde_json::json!({
+                    "max": self.recorder.max,
+                    "requests": self.recorder.snapshot(),
+                }),
+            })
             .into_response(),
             View::Routes => axum::Json(serde_json::json!({ "routes": self.routes })).into_response(),
             View::Jobs => axum::Json(self.jobs(TenantFilter::parse(&req)).await).into_response(),
@@ -776,8 +804,10 @@ impl Panel {
         out
     }
 
-    fn page(&self, nonce: Option<&str>, jobs: &JobsView, migrations: &MigrationsView) -> String {
-        let requests = self.recorder.snapshot();
+    fn page(&self, nonce: Option<&str>, filter: TenantFilter, jobs: &JobsView, migrations: &MigrationsView) -> String {
+        // Um `?tenant=` inválido não mostra as de todos como se fossem do tenant pedido.
+        let requests =
+            if filter == TenantFilter::Invalid { Vec::new() } else { self.recorder.snapshot_of(filter.tenant()) };
         let mut out = String::with_capacity(16 * 1024);
         let nonce_attr = nonce.map(|n| format!(" nonce=\"{}\"", escape(n))).unwrap_or_default();
         let _ = write!(
@@ -797,41 +827,7 @@ impl Panel {
             mail = escape(&View::Mail.path(&self.base)),
         );
 
-        let _ = write!(
-            out,
-            "<section id=\"requisicoes\"><h2>Requisições recentes</h2>\
-             <p class=\"hint\">As {max} mais recentes, da mais nova à mais antiga; o painel não entra. \
-             JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
-            max = self.recorder.max,
-            api = escape(&View::Requests.path(&self.base)),
-        );
-        if requests.is_empty() {
-            out.push_str("<p class=\"empty\">Nenhuma requisição ainda.</p>");
-        } else {
-            out.push_str(
-                "<table><thead><tr><th>Hora (UTC)</th><th>Método</th><th>Caminho</th><th>Rota</th>\
-                 <th>Status</th><th>Duração</th><th>Consultas</th><th>Request id</th></tr></thead><tbody>",
-            );
-            for r in &requests {
-                let _ = write!(
-                    out,
-                    "<tr><td>{at}</td><td>{method}</td><td><code>{path}</code></td><td><code>{route}</code></td>\
-                     <td class=\"s{class}\">{status}</td><td>{ms:.1} ms</td><td>{queries}</td><td>{rid}</td></tr>",
-                    at = clock(r.at_ms),
-                    method = r.method,
-                    path = escape(&r.path),
-                    route = escape(r.route.as_deref().unwrap_or("—")),
-                    class = r.status / 100,
-                    status = r.status,
-                    ms = r.duration_ms,
-                    queries = queries_cell(&r.queries, &View::Plan.path(&self.base), r.id),
-                    rid = request_id_cell(r.request_id.as_deref(), &View::Trace.path(&self.base)),
-                );
-            }
-            out.push_str("</tbody></table>");
-        }
-        out.push_str("</section>");
-
+        self.requests_section(&mut out, filter, &requests);
         let _ = write!(
             out,
             "<section id=\"rotas\"><h2>Rotas</h2><p class=\"hint\">JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
@@ -907,6 +903,81 @@ impl Panel {
     }
 
     /// As últimas linhas de log (ADR 0152), da mais nova à mais antiga.
+    /// A seção de requisições recentes: de todos os tenants ou de um só (`?tenant=`, ADR 0410).
+    fn requests_section(&self, out: &mut String, filter: TenantFilter, requests: &[Entry]) {
+        let base = escape(&self.base);
+        let api = escape(&View::Requests.path(&self.base));
+        match filter {
+            TenantFilter::Only(tenant) => {
+                let _ = write!(
+                    out,
+                    "<section id=\"requisicoes\"><h2>Requisições do tenant {tenant}</h2><p class=\"hint\">As \
+                     recentes que rodaram no tenant {tenant}; <a href=\"{base}#requisicoes\">ver as de todos</a>. \
+                     JSON: <a href=\"{api}?tenant={tenant}\"><code>{api}?tenant={tenant}</code></a></p>",
+                );
+            }
+            TenantFilter::All | TenantFilter::Invalid => {
+                let _ = write!(
+                    out,
+                    "<section id=\"requisicoes\"><h2>Requisições recentes</h2>\
+                     <p class=\"hint\">As {max} mais recentes, da mais nova à mais antiga; o painel não entra. \
+                     As de um tenant só: <code>?tenant=&lt;id&gt;</code>. JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
+                    max = self.recorder.max,
+                );
+            }
+        }
+        if filter == TenantFilter::Invalid {
+            let _ = write!(out, "<p class=\"error\">{}</p></section>", escape(TENANT_PARAM_ERROR));
+            return;
+        }
+        if requests.is_empty() {
+            match filter.tenant() {
+                Some(tenant) => {
+                    let _ = write!(out, "<p class=\"empty\">Nenhuma requisição recente do tenant {tenant}.</p>");
+                }
+                None => out.push_str("<p class=\"empty\">Nenhuma requisição ainda.</p>"),
+            }
+            out.push_str("</section>");
+            return;
+        }
+        // A coluna do tenant só aparece quando alguma requisição o tem, como nos jobs (ADR 0392).
+        let tenants = requests.iter().any(|r| r.tenant.is_some());
+        out.push_str(
+            "<table><thead><tr><th>Hora (UTC)</th><th>Método</th><th>Caminho</th><th>Rota</th>\
+             <th>Status</th><th>Duração</th><th>Consultas</th><th>Request id</th>",
+        );
+        if tenants {
+            out.push_str("<th>Tenant</th>");
+        }
+        out.push_str("</tr></thead><tbody>");
+        for r in requests {
+            let _ = write!(
+                out,
+                "<tr><td>{at}</td><td>{method}</td><td><code>{path}</code></td><td><code>{route}</code></td>\
+                 <td class=\"s{class}\">{status}</td><td>{ms:.1} ms</td><td>{queries}</td><td>{rid}</td>",
+                at = clock(r.at_ms),
+                method = r.method,
+                path = escape(&r.path),
+                route = escape(r.route.as_deref().unwrap_or("—")),
+                class = r.status / 100,
+                status = r.status,
+                ms = r.duration_ms,
+                queries = queries_cell(&r.queries, &View::Plan.path(&self.base), r.id),
+                rid = request_id_cell(r.request_id.as_deref(), &View::Trace.path(&self.base)),
+            );
+            if tenants {
+                match r.tenant {
+                    Some(t) => {
+                        let _ = write!(out, "<td><a href=\"{base}?tenant={t}#requisicoes\">{t}</a></td>");
+                    }
+                    None => out.push_str("<td>—</td>"),
+                }
+            }
+            out.push_str("</tr>");
+        }
+        out.push_str("</tbody></table></section>");
+    }
+
     /// A seção de jobs: as filas e os últimos que falharam, de todos os tenants ou de um só
     /// (`?tenant=`, ADR 0401).
     fn jobs_section(&self, out: &mut String, jobs: &JobsView) {
@@ -1149,6 +1220,7 @@ mod tests {
             duration_ms: 1.0,
             request_id: None,
             queries: QuerySummary::default(),
+            tenant: None,
         }
     }
 

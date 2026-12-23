@@ -78,11 +78,16 @@ impl TenantResolver {
         self.type_name
     }
 
-    /// A camada, com o `Ctx` do boot.
-    pub(crate) fn layer(self, ctx: &Ctx) -> TenantLayer {
-        TenantLayer { type_name: self.type_name, resolve: self.resolve, ctx: ctx.clone() }
+    /// A camada, com o `Ctx` do boot. Com `panel`, a resposta leva o tenant resolvido para as
+    /// requisições recentes do painel (ADR 0410).
+    pub(crate) fn layer(self, ctx: &Ctx, panel: bool) -> TenantLayer {
+        TenantLayer { type_name: self.type_name, resolve: self.resolve, ctx: ctx.clone(), panel }
     }
 }
+
+/// O tenant em que a requisição rodou, nas extensões da resposta, para o painel (ADR 0410).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RequestTenant(pub(crate) i64);
 
 /// A camada `Tenant` da pilha padrão, que roda dentro da sessão.
 #[derive(Clone)]
@@ -90,6 +95,9 @@ pub(crate) struct TenantLayer {
     type_name: &'static str,
     resolve: Arc<ResolveFn>,
     ctx: Ctx,
+    /// O painel está ligado: só então a resposta leva o [`RequestTenant`], que custa uma
+    /// alocação.
+    panel: bool,
 }
 
 impl fmt::Debug for TenantLayer {
@@ -105,7 +113,13 @@ impl TenantLayer {
         let (parts, tenant) = (self.resolve)(parts, self.ctx.clone()).await;
         let req = Request::from_parts(parts, body);
         match tenant {
-            Ok(Some(id)) => rors_core::tenant::with_tenant(id, next.run(req)).await,
+            Ok(Some(id)) => {
+                let mut response = rors_core::tenant::with_tenant(id, next.run(req)).await;
+                if self.panel {
+                    response.extensions_mut().insert(RequestTenant(id));
+                }
+                response
+            }
             Ok(None) => next.run(req).await,
             Err(error) => error.into_response(),
         }
