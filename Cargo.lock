@@ -2097,6 +2097,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "rors-core",
+ "rors-web",
  "tempfile",
  "thiserror",
  "tokio",

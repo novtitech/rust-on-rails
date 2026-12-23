@@ -1,0 +1,97 @@
+//! Leitura em pedaços: [`StoredFile`] e [`ObjectStream`] (ADR 0434).
+
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use tokio::io::{AsyncRead, ReadBuf};
+
+/// Tamanho de cada pedaço lido do disco.
+const CHUNK_BYTES: usize = 64 * 1024;
+
+/// Um arquivo aberto por [`Storage::open`](crate::Storage::open): o tamanho e os pedaços,
+/// lidos enquanto são consumidos.
+#[derive(Debug)]
+pub struct StoredFile {
+    len: u64,
+    chunks: ObjectStream,
+}
+
+impl StoredFile {
+    pub(crate) fn disk(file: tokio::fs::File, len: u64) -> Self {
+        Self { len, chunks: ObjectStream(Inner::Disk { file, remaining: len, buf: vec![0; CHUNK_BYTES] }) }
+    }
+
+    pub(crate) fn memory(bytes: Bytes) -> Self {
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Self { len, chunks: ObjectStream(Inner::Memory(Some(bytes).filter(|b| !b.is_empty()))) }
+    }
+
+    /// O tamanho em bytes, conferido na abertura.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Se o arquivo está vazio.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Os pedaços do arquivo, para um corpo de resposta ou outro `Stream`.
+    pub fn into_stream(self) -> ObjectStream {
+        self.chunks
+    }
+}
+
+/// Os pedaços de um [`StoredFile`]: um `Stream` de `Result<Bytes, std::io::Error>` que entrega
+/// exatamente o tamanho conferido na abertura.
+///
+/// O `disk` lê do arquivo aberto, que a gravação atômica nunca altera no lugar: um `put` na
+/// mesma chave durante a leitura troca o arquivo da chave, e este continua lendo o antigo
+/// inteiro. Um arquivo encurtado por fora no meio da leitura termina em erro
+/// `UnexpectedEof`, nunca em sucesso com menos bytes.
+#[derive(Debug)]
+pub struct ObjectStream(Inner);
+
+#[derive(Debug)]
+enum Inner {
+    Disk { file: tokio::fs::File, remaining: u64, buf: Vec<u8> },
+    Memory(Option<Bytes>),
+}
+
+impl futures_core::Stream for ObjectStream {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match &mut self.get_mut().0 {
+            Inner::Memory(bytes) => Poll::Ready(bytes.take().map(Ok)),
+            Inner::Disk { file, remaining, buf } => {
+                if *remaining == 0 {
+                    return Poll::Ready(None);
+                }
+                let want = usize::try_from(*remaining).map_or(buf.len(), |r| r.min(buf.len()));
+                let Some(window) = buf.get_mut(..want) else {
+                    return Poll::Ready(None);
+                };
+                let mut read = ReadBuf::new(window);
+                match Pin::new(file).poll_read(cx, &mut read) {
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(Err(e)) => {
+                        *remaining = 0;
+                        Poll::Ready(Some(Err(e)))
+                    }
+                    Poll::Ready(Ok(())) if read.filled().is_empty() => {
+                        *remaining = 0;
+                        Poll::Ready(Some(Err(std::io::ErrorKind::UnexpectedEof.into())))
+                    }
+                    Poll::Ready(Ok(())) => {
+                        let chunk = Bytes::copy_from_slice(read.filled());
+                        let got = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+                        *remaining = remaining.saturating_sub(got);
+                        Poll::Ready(Some(Ok(chunk)))
+                    }
+                }
+            }
+        }
+    }
+}

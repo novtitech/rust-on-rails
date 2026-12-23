@@ -11,6 +11,7 @@ rust-version.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
 rors-core.workspace = true
+rors-web.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 tracing.workspace = true

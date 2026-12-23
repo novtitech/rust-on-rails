@@ -461,7 +461,10 @@ pub mod mailer {
 /// ctx.storage().put(&key, csv.into_bytes()).await?;
 /// ```
 pub mod storage {
-    pub use rors_storage::{CtxStorageExt, MAX_KEY_BYTES, MAX_OBJECT_BYTES_LIMIT, Storage, StorageError, StorageKey};
+    pub use rors_storage::{
+        CtxStorageExt, MAX_KEY_BYTES, MAX_OBJECT_BYTES_LIMIT, ObjectStream, Storage, StorageError, StorageKey,
+        StoredFile,
+    };
 
     /// `.storage()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de arquivos.
     pub trait StorageExt: Sized {

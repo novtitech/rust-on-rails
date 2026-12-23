@@ -111,6 +111,21 @@ impl Download {
         }
     }
 
+    /// Um arquivo de `len` bytes que chega em pedaços por `stream` e é enviado enquanto é lido,
+    /// sem juntá-lo na memória, com `Content-Length: len`. Serve para conteúdo que não está
+    /// num caminho do disco, como o de `ctx.storage().download(..)` (ADR 0434).
+    ///
+    /// Se o `stream` falhar ou entregar menos que `len` bytes, a conexão é encerrada no meio do
+    /// envio (o `200` já foi): o cliente vê o download incompleto, nunca um arquivo truncado
+    /// como se estivesse inteiro.
+    pub fn stream<S, E>(filename: &str, len: u64, stream: S) -> Self
+    where
+        S: futures_core::Stream<Item = Result<Bytes, E>> + Send + 'static,
+        E: Into<axum::BoxError>,
+    {
+        Self::with(filename, Content::File(Body::from_stream(stream), Some(HeaderValue::from(len))))
+    }
+
     fn with(filename: &str, content: Content) -> Self {
         Self {
             filename: clean(filename),
@@ -250,6 +265,28 @@ mod tests {
         }
         assert_eq!(Download::new(&"a".repeat(500), "x").filename().len(), MAX_NAME);
         assert!(HeaderValue::try_from(disposition(&"ç\"%".repeat(100))).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_streamed_download_sends_its_length_and_chunks_in_order() {
+        struct Two(Vec<Bytes>);
+        impl futures_core::Stream for Two {
+            type Item = Result<Bytes, std::io::Error>;
+            fn poll_next(
+                mut self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Self::Item>> {
+                std::task::Poll::Ready((!self.0.is_empty()).then(|| Ok(self.0.remove(0))))
+            }
+        }
+        let chunks = Two(vec![Bytes::from_static(b"id\n"), Bytes::from_static(b"1\n")]);
+        let res = Download::stream("a.csv", 5, chunks).into_response();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_LENGTH], "5");
+        assert_eq!(res.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"a.csv\"");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"id\n1\n");
     }
 
     #[test]

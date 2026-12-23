@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::{StorageError, StorageKey};
+use crate::{StorageError, StorageKey, StoredFile};
 
 /// Pasta das gravações em andamento, dentro da raiz (a renomeação precisa do mesmo disco).
 const TMP_DIR: &str = ".rors-tmp";
@@ -107,6 +107,25 @@ impl Disk {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(io(e.kind())),
         }
+    }
+
+    /// Abre `key` para ler em pedaços. O tamanho vem do arquivo aberto, não do caminho: um
+    /// `put` na mesma chave depois disso não muda o que esta leitura entrega.
+    pub(crate) async fn open_file(&self, key: &StorageKey, limit: u64) -> Result<Option<StoredFile>, StorageError> {
+        let io = |kind| StorageError::Io { action: "ler", key: key.to_string(), kind };
+        let file = match tokio::fs::File::open(self.path(key)).await {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io(e.kind())),
+        };
+        let meta = file.metadata().await.map_err(|e| io(e.kind()))?;
+        if !meta.is_file() {
+            return Ok(None);
+        }
+        if meta.len() > limit {
+            return Err(StorageError::TooLarge { key: key.to_string(), size: meta.len(), limit });
+        }
+        Ok(Some(StoredFile::disk(file, meta.len())))
     }
 
     pub(crate) async fn delete(&self, key: &StorageKey) -> Result<bool, StorageError> {

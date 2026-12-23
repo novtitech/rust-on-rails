@@ -11,6 +11,7 @@
 
 mod disk;
 mod key;
+mod object;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +20,7 @@ use bytes::Bytes;
 use rors_core::{Config, Ctx, Services};
 
 pub use key::{MAX_KEY_BYTES, StorageKey};
+pub use object::{ObjectStream, StoredFile};
 
 /// Maior valor aceito em `storage.max_object_bytes`: 5 GiB.
 pub const MAX_OBJECT_BYTES_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
@@ -184,6 +186,48 @@ impl Storage {
         match &self.backend {
             Backend::Disk(disk) => disk.get(key, self.max_object_bytes).await,
             Backend::Memory(map) => Ok(map.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()),
+        }
+    }
+
+    /// Abre `key` para ler em pedaços, sem carregar o arquivo inteiro na memória; `None` se não
+    /// existe. Para responder a um download, use [`download`](Self::download).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-STOR-003` para um arquivo acima de `storage.max_object_bytes`; `RORS-STOR-004` se o
+    /// serviço falhar.
+    pub async fn open(&self, key: &StorageKey) -> Result<Option<StoredFile>, StorageError> {
+        match &self.backend {
+            Backend::Disk(disk) => disk.open_file(key, self.max_object_bytes).await,
+            Backend::Memory(map) => {
+                Ok(map.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned().map(StoredFile::memory))
+            }
+        }
+    }
+
+    /// A resposta de download de `key`, enviada em pedaços com `Content-Length` e o nome
+    /// `filename` no `Content-Disposition` (limpo por [`Download`](rors_web::Download)).
+    ///
+    /// ```ignore
+    /// #[action(GET "/relatorios/{id}/arquivo", name = "reports.file")]
+    /// pub async fn file(ctx: Ctx, Path(id): Path<ReportId>) -> Result<Download> {
+    ///     let report = Report::find(id, &ctx.db()).await?; // a policy confere o dono antes
+    ///     ctx.storage().download(&report.file_key()?, &report.file_name).await
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `404` se `key` não existe; `500` se o serviço falhar ou o arquivo passar do limite (o
+    /// `RORS-STOR-*` vai para o log, não para a resposta).
+    pub async fn download(&self, key: &StorageKey, filename: &str) -> Result<rors_web::Download, rors_web::AppError> {
+        match self.open(key).await {
+            Ok(Some(file)) => Ok(rors_web::Download::stream(filename, file.len(), file.into_stream())),
+            Ok(None) => Err(rors_web::AppError::not_found("Arquivo não encontrado.")),
+            Err(e) => {
+                tracing::error!(error = %e, "não foi possível abrir o arquivo do `Storage::download`");
+                Err(rors_web::AppError::internal("não foi possível abrir o arquivo para download"))
+            }
         }
     }
 

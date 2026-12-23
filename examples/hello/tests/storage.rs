@@ -73,3 +73,29 @@ async fn a_request_body_streams_into_storage_within_the_limit() {
     assert!(err.to_string().contains("RORS-STOR-003"), "{err}");
     assert_eq!(storage.get(&key).await.expect("lê").as_deref(), Some("conteúdo enviado".as_bytes()));
 }
+
+#[tokio::test]
+async fn download_streams_a_stored_file_as_an_attachment() {
+    use rors::axum::http::{StatusCode, header};
+    use rors::axum::response::IntoResponse as _;
+
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let app = TestApp::new(hello::app().storage().set("storage.root", dir.path().to_string_lossy().as_ref()));
+    let storage = app.ctx().storage();
+    let key = StorageKey::new("relatorios/vendas.csv").expect("chave válida");
+    let csv = "mês,total\n".repeat(10_000);
+    storage.put(&key, csv.clone()).await.expect("grava");
+
+    let res = storage.download(&key, "vendas de março.csv").await.expect("existe").into_response();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CONTENT_LENGTH], csv.len().to_string().as_str());
+    let disposition = res.headers()[header::CONTENT_DISPOSITION].to_str().expect("ASCII");
+    assert!(disposition.contains("filename*=UTF-8''vendas%20de%20mar%C3%A7o.csv"), "{disposition}");
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    let body = rors::axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("corpo inteiro");
+    assert_eq!(body, csv.as_bytes());
+
+    let missing = StorageKey::new("relatorios/nao-existe.csv").expect("chave válida");
+    let res = storage.download(&missing, "x.csv").await.expect_err("404").into_response();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}

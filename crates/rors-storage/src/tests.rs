@@ -226,3 +226,81 @@ async fn put_stream_in_memory_honours_the_limit() {
     assert!(err.contains("RORS-STOR-003"), "{err}");
     assert_eq!(store.get(&k).await.unwrap().as_deref(), Some(&b"abcd"[..]), "o anterior fica");
 }
+
+/// Junta os pedaços de um `ObjectStream`, guardando o tamanho de cada um.
+async fn drain(mut stream: ObjectStream) -> (Vec<usize>, Vec<u8>, Option<std::io::ErrorKind>) {
+    let (mut sizes, mut all) = (Vec::new(), Vec::new());
+    loop {
+        let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut stream).poll_next(cx)).await;
+        match next {
+            None => return (sizes, all, None),
+            Some(Ok(chunk)) => {
+                sizes.push(chunk.len());
+                all.extend_from_slice(&chunk);
+            }
+            Some(Err(e)) => return (sizes, all, Some(e.kind())),
+        }
+    }
+}
+
+use futures_core::Stream as _;
+
+#[tokio::test]
+async fn open_reads_the_file_in_bounded_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let k = key("grande.bin");
+    let content: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
+    store.put(&k, content.clone()).await.unwrap();
+
+    let file = store.open(&k).await.unwrap().expect("existe");
+    assert_eq!(file.len(), 150_000);
+    let (sizes, all, err) = drain(file.into_stream()).await;
+    assert_eq!(err, None);
+    assert_eq!(sizes, [65_536, 65_536, 18_928], "pedaços de 64 KiB, nunca o arquivo inteiro");
+    assert_eq!(all, content);
+    assert!(store.open(&key("nao/existe")).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_put_during_a_read_does_not_change_what_the_read_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let k = key("a.txt");
+    store.put(&k, "versão antiga").await.unwrap();
+    let file = store.open(&k).await.unwrap().unwrap();
+    store.put(&k, "versão nova, mais longa").await.unwrap();
+    let (_, all, err) = drain(file.into_stream()).await;
+    assert_eq!((all.as_slice(), err), ("versão antiga".as_bytes(), None));
+}
+
+#[tokio::test]
+async fn a_file_cut_short_from_outside_ends_in_an_error_not_in_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let k = key("a.bin");
+    store.put(&k, vec![7u8; 100_000]).await.unwrap();
+    let file = store.open(&k).await.unwrap().unwrap();
+    std::fs::OpenOptions::new().write(true).open(dir.path().join("storage/a.bin")).unwrap().set_len(10).unwrap();
+    let (_, all, err) = drain(file.into_stream()).await;
+    assert_eq!(err, Some(std::io::ErrorKind::UnexpectedEof), "{} bytes lidos", all.len());
+}
+
+#[tokio::test]
+async fn open_honours_the_limit_and_works_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![("RORS__STORAGE__MAX_OBJECT_BYTES", "4".to_owned())]).unwrap();
+    std::fs::write(dir.path().join("storage/externo.bin"), "123456").unwrap();
+    let err = store.open(&key("externo.bin")).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-003"), "{err}");
+
+    let memory = storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap();
+    memory.put(&key("m"), "oi").await.unwrap();
+    let file = memory.open(&key("m")).await.unwrap().unwrap();
+    assert_eq!(file.len(), 2);
+    assert_eq!(drain(file.into_stream()).await.1, b"oi");
+    memory.put(&key("vazio"), "").await.unwrap();
+    let empty = memory.open(&key("vazio")).await.unwrap().unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(drain(empty.into_stream()).await.0, Vec::<usize>::new(), "sem pedaço vazio");
+}
