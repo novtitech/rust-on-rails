@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Fora de `development` e `test`, o boot registra no log de auditoria (`rors.audit`, `RORS-HOOK-005`) cada destino de webhook enviado com `allow_private_networks = true`, sem a URL (ADR 0429).
 - `rors generate monitoring`: painel "Webhooks enviados por segundo, por destino" no `jobs.json` e alerta `RorsWebhooksFailing` (mais de 5 falhas a um destino em 30 minutos, por motivo) (ADR 0428).
 - Contadores dos webhooks enviados no `/metrics`: `rors_webhooks_delivered_total{destination}` e `rors_webhooks_failed_total{destination,reason}`, com o motivo entre `private_address`, `dns`, `connect`, `tls`, `http`, `timeout`, `status` e `invalid` (ADR 0427).
 - Webhooks enviados: crate `rors-webhooks` (`rors::webhook::OutgoingWebhook`), com `deliver_later(&ctx, &mut tx)` pelo job `rors.DeliverWebhook`. Destinos em `[outgoing_webhooks.<nome>]` (`url` e `secret` pelo ambiente, `header`, `timeout`, `allow_private_networks`). O `POST` vai assinado com HMAC-SHA256 no formato que `Webhook<S>` confere, com `webhook-id` e `webhook-event`, e recusa hosts que resolvem para endereços que não são públicos (contra SSRF e *DNS rebinding*). Só 2xx conta como entrega, sem seguir redirecionamentos. Códigos `RORS-HOOK-001` a `RORS-HOOK-004` (ADR 0426).
