@@ -439,4 +439,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0434](0434-leitura-em-streaming-e-download-do-storage.md) | Leitura em *streaming* e download de arquivos do storage | Proposta |
 | [0435](0435-last-modified-no-download-do-storage.md) | `Last-Modified` no download do storage | Proposta |
 | [0436](0436-pedidos-parciais-no-download-do-storage.md) | Pedidos parciais (`Range`, `206`, `416`) no download do storage | Proposta |
+| [0437](0437-tipo-attachment-nos-geradores.md) | Tipo de campo `attachment` nos geradores | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

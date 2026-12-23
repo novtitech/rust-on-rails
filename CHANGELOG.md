@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Tipo de campo `attachment` nos geradores: `contract:attachment` cria a coluna `contract_key` (`string` de até 512 bytes) com a chave do arquivo no `rors-storage`, conferida no changeset por `StorageKey::check`; factory e teste do `generate api` usam chaves válidas, e o `scaffold` recusa o campo até existir upload de arquivos (ADR 0437).
 - Pedidos parciais para retomar downloads: o extrator `Option<ByteRange>` (`Range: bytes=…` e `If-Range`), `ByteRange::resolve`, `Download::partial` (`206`), `Download::range_not_satisfiable` (`416`), `Download::accept_ranges` e `Storage::download_range`, que lê do disco só o trecho pedido (ADR 0436).
 - `Storage::download` leva o `Last-Modified` da última gravação (`StoredFile::modified`), e `Download::last_modified` põe a data em qualquer download; com `.revalidate()`, a cópia do navegador recebe `304` enquanto o arquivo não muda (ADR 0435).
 - `Storage::open` lê um arquivo em pedaços de 64 KiB (`StoredFile`, `ObjectStream`), `Storage::download` responde o download em pedaços com `Content-Length` (ou `404`), e `Download::stream` envia qualquer `Stream` de tamanho conhecido como anexo (ADR 0434).

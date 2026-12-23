@@ -66,7 +66,7 @@ Todo o resto (uploads, variantes, S3) precisa antes de uma porta única, que é 
 - Upload multipart em actions: pede o crate `multer`, que precisa de aprovação.
 - Serviços S3, GCS e Azure, e URLs assinadas para download direto.
 - Variantes de imagem.
-- O tipo de campo `attachment` nos geradores.
+- O tipo de campo `attachment` nos geradores (chegou no [ADR 0437](0437-tipo-attachment-nos-geradores.md)).
 - O *claim check* da mensageria.
 - Leitura e escrita em *streaming* (a escrita chegou no [ADR 0433](0433-gravacao-em-streaming-no-storage.md), a leitura no [ADR 0434](0434-leitura-em-streaming-e-download-do-storage.md)).
 - Limpeza das sobras de `.rors-tmp/` no boot (chegou no [ADR 0432](0432-limpeza-das-sobras-do-storage.md)).
