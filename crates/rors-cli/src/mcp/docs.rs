@@ -483,6 +483,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0437-tipo-attachment-nos-geradores",
     "decisoes/0438-upload-multipart",
     "decisoes/0439-chave-do-attachment-presa-ao-campo",
+    "decisoes/0440-upload-no-scaffold",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

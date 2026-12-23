@@ -186,7 +186,9 @@ impl Storage {
     ///
     /// Valem os dois limites: o `body_limit` da action para o corpo inteiro e
     /// `storage.max_object_bytes` para o arquivo. O nome e o tipo informados pelo cliente vêm
-    /// no `Upload` só para mostrar; a chave nunca deriva deles.
+    /// no `Upload` só para mostrar. Do nome, a chave leva só a extensão, quando ela tem de 1 a 10
+    /// letras ou dígitos ASCII (`Contrato.PDF` dá `<prefix>/<uuid v7>.pdf`), para o download
+    /// sair com um nome útil (ADR 0440).
     ///
     /// ```ignore
     /// while let Some(part) = form.next_part().await? {
@@ -203,8 +205,8 @@ impl Storage {
     /// serviço falhar ou `prefix` não for um prefixo de chave válido (o `RORS-STOR-*` vai para
     /// o log). Em todos, nada é gravado.
     pub async fn put_upload(&self, prefix: &str, part: rors_web::Part<'_>) -> Result<Upload, rors_web::AppError> {
-        let key = StorageKey::generate(prefix).map_err(|e| upload_failed(&e))?;
         let file_name = part.file_name();
+        let key = upload_key(prefix, file_name.as_deref()).map_err(|e| upload_failed(&e))?;
         let content_type = part.content_type().map(str::to_owned);
         match self.put_stream(&key, part).await {
             Ok(size) => Ok(Upload { key, size, file_name, content_type }),
@@ -395,6 +397,23 @@ pub struct Upload {
     pub content_type: Option<String>,
 }
 
+/// Maior extensão do nome enviado que vai para a chave do upload.
+const MAX_UPLOAD_EXTENSION: usize = 10;
+
+/// A chave nova de um upload: `<prefix>/<uuid v7>`, com a extensão do nome enviado se ela tem
+/// de 1 a 10 letras ou dígitos ASCII, em minúsculas. Qualquer outra fica de fora.
+fn upload_key(prefix: &str, file_name: Option<&str>) -> Result<StorageKey, StorageError> {
+    let key = StorageKey::generate(prefix)?;
+    let extension = file_name.and_then(|name| name.rsplit_once('.')).and_then(|(stem, ext)| {
+        let fits = (1..=MAX_UPLOAD_EXTENSION).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric());
+        (fits && !stem.is_empty()).then_some(ext)
+    });
+    match extension {
+        Some(ext) => StorageKey::new(&format!("{key}.{}", ext.to_ascii_lowercase())),
+        None => Ok(key),
+    }
+}
+
 /// O `500` de um upload que falhou no serviço; o `RORS-STOR-*` vai para o log.
 fn upload_failed(e: &StorageError) -> rors_web::AppError {
     tracing::error!(error = %e, "não foi possível guardar o arquivo do `Storage::put_upload`");
@@ -465,3 +484,18 @@ const MISSING: &str = "[RORS-STOR-005] `ctx.storage()` sem o serviço: chame `.s
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod upload_key_tests {
+    #[test]
+    fn the_upload_key_keeps_only_a_short_alphanumeric_extension() {
+        let key = |name: Option<&str>| super::upload_key("leases/contract", name).unwrap().to_string();
+        let pdf = key(Some("Contrato Final.PDF"));
+        assert!(pdf.starts_with("leases/contract/") && pdf.ends_with(".pdf"), "{pdf}");
+        assert!(key(Some("backup.tar.gz")).ends_with(".gz"));
+        for name in [None, Some("semextensao"), Some("a.p$f"), Some("a.extensaolonga"), Some("a."), Some(".env")] {
+            let plain = key(name);
+            assert!(!plain.contains('.'), "{name:?} -> {plain}");
+        }
+    }
+}

@@ -67,6 +67,15 @@ impl StorageKey {
         if inside { Ok(()) } else { Err(format!("precisa ser um arquivo enviado em `{prefix}/`")) }
     }
 
+    /// A extensão do último segmento, sem o ponto (`pdf` em `leases/contract/0193.pdf`), ou
+    /// `None` se não tem. Serve para dar nome ao download de um upload (ADR 0440).
+    #[must_use]
+    pub fn extension(&self) -> Option<&str> {
+        let last = self.0.rsplit('/').next()?;
+        let (stem, ext) = last.rsplit_once('.')?;
+        (!stem.is_empty() && !ext.is_empty()).then_some(ext)
+    }
+
     /// Uma chave nova e única sob `prefix`: `<prefix>/<uuid v7>`. Sem prefixo (`""`), só o UUID.
     ///
     /// # Errors
@@ -130,6 +139,15 @@ impl fmt::Display for StorageKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_is_the_suffix_of_the_last_segment() {
+        let ext = |key: &str| StorageKey::new(key).unwrap().extension().map(str::to_owned);
+        assert_eq!(ext("leases/contract/0193.pdf").as_deref(), Some("pdf"));
+        assert_eq!(ext("a/b.tar.gz").as_deref(), Some("gz"));
+        assert_eq!(ext("a.d/semextensao"), None, "o ponto de uma pasta não conta");
+        assert_eq!(ext("a/fim."), None);
+    }
 
     #[test]
     fn check_in_confines_the_key_to_the_upload_prefix() {

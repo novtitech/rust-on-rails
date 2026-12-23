@@ -198,6 +198,7 @@ async fn a_form_upload_streams_the_file_into_storage_under_a_fresh_key() {
     let upload: serde_json::Value = res.json();
     let key = upload["key"].as_str().expect("chave");
     assert!(key.starts_with("uploads/") && !key.contains("etc"), "a chave não deriva do nome: {key}");
+    assert!(key.ends_with(".csv"), "só a extensão vem do nome, para o download (ADR 0440): {key}");
     assert_eq!(upload["size"], 16);
     assert_eq!(upload["file_name"], "vendas.csv", "o nome vem limpo");
     assert_eq!(upload["content_type"], "text/csv");

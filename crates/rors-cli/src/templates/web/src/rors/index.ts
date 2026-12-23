@@ -8,4 +8,5 @@ export { createBridgeApp, type BridgeAppOptions } from "./app";
 export { useForm, type Form, type FormErrors, type SubmitOptions } from "./form";
 export { csrfToken, type Route } from "./http";
 export { useShared } from "./shared";
+export { uploadFile, type Upload, type UploadResult } from "./upload";
 export { Deferred, Head, Link, router, usePage } from "@inertiajs/react";

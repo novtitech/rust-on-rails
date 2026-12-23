@@ -63,10 +63,10 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
              arquivo no storage com `attachment`"
         );
     }
-    if let Some(field) = opts.fields.iter().find(|f| f.split(':').nth(1) == Some("attachment")) {
+    if let Some(field) = opts.fields.iter().find(|f| f.split(':').take(2).eq(["edit", "attachment"])) {
         bail!(
-            "o campo `{field}` é `attachment`, cujo formulário depende do upload de arquivos, que ainda não existe; \
-             use `rors generate resource` (a action recebe a chave do arquivo já gravado no storage) ou gere sem ele"
+            "o campo `{field}` daria ao download a rota `/<recurso>/{{id}}/edit`, que é a do formulário de \
+             alteração; escolha outro nome para o arquivo"
         );
     }
     if let Some(field) = opts.fields.iter().find(|f| f.split(':').nth(1) == Some("json")) {
@@ -98,6 +98,15 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
         _ => fields.clone(),
     };
 
+    let attachments = form_fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    if attachments && access == Access::Owned {
+        bail!(
+            "o scaffold com dono (`--owner` ou policy que recebe o registro) ainda não gera o upload de um \
+             `attachment`; gere sem o campo, ou use `rors generate resource`, em que a action recebe a chave do \
+             arquivo já gravado no storage"
+        );
+    }
+
     let refs = match access {
         Access::Owned => super::owned::references(root, &names, &form_fields)?,
         _ => Vec::new(),
@@ -115,7 +124,15 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
                 super::owned::actions(&names, &form_fields, &refs, &functions(&names)),
             )
         }
-        _ => (action_imports(&names, access), actions(&names, access)),
+        _ => {
+            let mut imports = action_imports(&names, access);
+            let mut code = actions(&names, access);
+            if attachments {
+                imports.push("use rors::storage::Upload;".to_owned());
+                code.push_str(&attachment_actions(&names, &form_fields, access));
+            }
+            (imports, code)
+        }
     };
     let mut content = merge(current.as_deref(), &imports, &code);
     if current.is_none() {
@@ -134,6 +151,9 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     plan.create(root, &format!("{dir}/New.tsx"), new_page(&names))?;
     plan.create(root, &format!("{dir}/Edit.tsx"), edit_page(&names))?;
     plan.create(root, &form_rel(&names), form_component(&names, &form_fields, access))?;
+    if attachments {
+        plan_storage(&mut plan, root)?;
+    }
     let (label, route) = (names.table.to_title_case(), format!("routes.{}.index()", names.table));
     if let Some(nav) = plan.current(root, NAV_TS)?.and_then(|text| with_nav_link(&text, &label, &route)) {
         plan.put(root, NAV_TS, nav);
@@ -597,6 +617,96 @@ pub async fn {delete}(ctx: Ctx, {session}flash: Flash, Path(id): Path<{record}Id
     )
 }
 
+/// O que o upload de um `attachment` precisa no projeto (ADR 0440): `.storage()` no
+/// `App::builder()`, o serviço `memory` nos testes, `/storage` fora do Git e o `uploadFile`
+/// do `@rors/react` nos projetos gerados antes dele.
+fn plan_storage(plan: &mut Plan, root: &Path) -> Result<()> {
+    let lib = plan.current(root, super::auth::LIB_RS)?.unwrap_or_default();
+    let call = [(".storage()", Some("use rors::storage::StorageExt as _;"))];
+    if let Some(updated) = super::auth::with_builder_calls(&lib, &call, "o upload de arquivos")? {
+        plan.put(root, super::auth::LIB_RS, updated);
+    }
+    let test = plan.current(root, CONFIG_TEST)?.unwrap_or_default();
+    if !test.lines().any(|l| l.trim() == "[storage]") {
+        plan.put(root, CONFIG_TEST, format!("{}\n{STORAGE_TEST_CONFIG}", test.trim_end()).trim_start().to_owned());
+    }
+    let ignore = plan.current(root, ".gitignore")?.unwrap_or_default();
+    if !ignore.lines().any(|l| matches!(l.trim(), "/storage" | "storage" | "storage/" | "/storage/")) {
+        plan.put(
+            root,
+            ".gitignore",
+            format!("{ignore}{}/storage\n", if ignore.ends_with('\n') || ignore.is_empty() { "" } else { "\n" }),
+        );
+    }
+    if plan.current(root, RORS_UPLOAD)?.is_none() {
+        plan.create(root, RORS_UPLOAD, crate::templates::RORS_UPLOAD_TS.to_owned())?;
+    }
+    Ok(())
+}
+
+const CONFIG_TEST: &str = "config/test.toml";
+const RORS_UPLOAD: &str = "web/src/rors/upload.ts";
+
+const STORAGE_TEST_CONFIG: &str = r#"
+# Gerado por `rors generate scaffold` (campo `attachment`): nos testes, os arquivos enviados ficam
+# na memória. Fora dos testes vale o `disk` em storage/ (`storage.root`).
+[storage]
+service = "memory"
+"#;
+
+/// O upload e o download de cada `attachment` (ADR 0440). O upload exige a mesma policy das
+/// escritas e grava no prefixo que o changeset aceita; o download lê como a página de detalhe.
+fn attachment_actions(names: &Names, fields: &[Field], access: Access) -> String {
+    let Names { record, var, table, path, .. } = names;
+    let guard = access.guard(&policy_fn(names));
+    let session = access.session_param();
+    let mut out = String::new();
+    for field in fields {
+        let Kind::Attachment { prefix } = &field.kind else { continue };
+        let (name, column) = (&field.name, field.column());
+        let key = if field.nullable {
+            format!(
+                "let key = {var}.{column}.as_deref().ok_or_else(|| AppError::not_found(\"O registro não tem arquivo em `{name}`.\"))?;\n    \
+                 let key = StorageKey::new(key)"
+            )
+        } else {
+            format!("let key = StorageKey::new(&{var}.{column})")
+        };
+        out.push_str(&format!(
+            r#"
+/// Recebe o arquivo de `{name}` no campo `file` do formulário e devolve a chave a gravar em
+/// `{column}`. O arquivo fica em `{prefix}/`, o único prefixo que o changeset aceita, e o
+/// limite do corpo acompanha o `storage.max_object_bytes` padrão (25 MiB) com folga (ADR 0440).
+#[action(POST "/{path}/uploads/{name}", name = "{table}.upload_{name}", body_limit = "26MiB")]
+pub async fn upload_{table}_{name}(ctx: Ctx, {session}mut form: Multipart) -> Result<Json<Upload>> {{
+    {guard}
+    while let Some(part) = form.next_part().await? {{
+        if part.name() == Some("file") {{
+            return Ok(Json(ctx.storage().put_upload("{prefix}", part).await?));
+        }}
+        // Os outros campos são lidos (até 64 KiB cada) e descartados.
+        part.text().await?;
+    }}
+    Err(AppError::bad_request("Envie o arquivo no campo `file`."))
+}}
+
+/// O arquivo de `{name}`, com `Range` para retomar o download (ADR 0440).
+#[action(GET "/{path}/{{id}}/{name}", name = "{table}.download_{name}")]
+pub async fn download_{var}_{name}(ctx: Ctx, Path(id): Path<{record}Id>, range: Option<ByteRange>) -> Result<Download> {{
+    let {var} = {record}::find(id, &ctx.db()).await?;
+    {key}.map_err(|e| AppError::internal(e.to_string()))?;
+    let filename = match key.extension() {{
+        Some(ext) => format!("{name}-{{id}}.{{ext}}"),
+        None => format!("{name}-{{id}}"),
+    }};
+    ctx.storage().download_range(&key, &filename, range.as_ref()).await
+}}
+"#
+        ));
+    }
+    out
+}
+
 fn policy(names: &Names, access: Access) -> String {
     let Names { record, var, .. } = names;
     let function = policy_fn(names);
@@ -719,7 +829,11 @@ fn show_page(names: &Names, fields: &[Field]) -> String {
     let rows: String = fields
         .iter()
         .map(|f| {
-            format!("        <dt className=\"font-medium\">{}</dt>\n        <dd>{}</dd>\n", label(f), display(var, f))
+            let value = match &f.kind {
+                Kind::Attachment { .. } => download_link(names, f),
+                _ => display(var, f),
+            };
+            format!("        <dt className=\"font-medium\">{}</dt>\n        <dd>{value}</dd>\n", label(f))
         })
         .collect();
     format!(
@@ -757,6 +871,16 @@ export default function Show({{ {var} }}: {props}) {{
 }}
 "#
     )
+}
+
+/// O link de download de um `attachment` na página de detalhe (`—` sem arquivo).
+fn download_link(names: &Names, field: &Field) -> String {
+    let Names { var, table, .. } = names;
+    let link = format!(
+        "<a className=\"underline\" href={{routes.{table}.download_{name}({{ id: {var}.id }}).url}}>Baixar</a>",
+        name = field.name
+    );
+    if field.nullable { format!("{{{var}.{} === null ? \"—\" : {link}}}", field.column()) } else { link }
 }
 
 fn new_page(names: &Names) -> String {
@@ -898,8 +1022,8 @@ fn input(field: &Field) -> String {
             format!("({value} ?? \"\").slice(0, 16)"),
             "`${e.target.value}:00Z`".to_owned(),
         ),
-        // O scaffold recusa `binary`, `json` e `attachment` antes de chegar aqui; o `uuid` é texto de
-        // 36 caracteres.
+        // O scaffold recusa `binary` e `json` antes de chegar aqui, e o `attachment` vai para
+        // `attachment_input`; o `uuid` é texto de 36 caracteres.
         Kind::String | Kind::Binary | Kind::Json | Kind::Uuid | Kind::Attachment { .. } => {
             let limit = if field.kind == Kind::Uuid { Some(36) } else { field.limit };
             let max = limit.map(|n| format!("\n            maxLength={{{n}}}")).unwrap_or_default();
@@ -932,6 +1056,36 @@ fn input(field: &Field) -> String {
     )
 }
 
+/// O campo de arquivo de um `attachment`: ao escolher, envia o arquivo à action de upload e
+/// guarda a chave devolvida em `<nome>_key` (ADR 0440). Sem `required`: na alteração, o campo
+/// vazio mantém o arquivo atual, e o changeset recusa a chave vazia.
+fn attachment_input(names: &Names, field: &Field) -> String {
+    let (c, name, table) = (field.column(), &field.name, &names.table);
+    format!(
+        r#"        <label className="block">
+          <span className="text-sm font-medium">{label}</span>
+          <input
+            type="file"
+            className="mt-1 w-full rounded border p-2"
+            onChange={{(e) => {{
+              const file = e.target.files?.[0];
+              if (!file) return;
+              setUploading((n) => n + 1);
+              void uploadFile(routes.{table}.upload_{name}(), file).then((result) => {{
+                if ("upload" in result) form.setData("{c}", result.upload.key);
+                setUploadErrors((current) => ({{ ...current, {c}: "errors" in result ? result.errors : [] }}));
+                setUploading((n) => n - 1);
+              }});
+            }}}}
+          />
+          {{form.data.{c} ? <span className="text-xs text-gray-600">Arquivo enviado.</span> : null}}
+          <Errors messages={{uploadErrors.{c}?.length ? uploadErrors.{c} : form.errors.{c}}} />
+        </label>
+"#,
+        label = label(field)
+    )
+}
+
 fn form_component(names: &Names, fields: &[Field], access: Access) -> String {
     let Names { record, var, table, .. } = names;
     // Com dono, o corpo é o `<Record>Input`, sem o `user_id`.
@@ -941,12 +1095,28 @@ fn form_component(names: &Names, fields: &[Field], access: Access) -> String {
         .map(|f| format!("  {}: {},\n", f.column(), empty_enum(f).unwrap_or_else(|| empty_value(f).to_owned())))
         .collect();
     let from: String = fields.iter().map(|f| format!("    {0}: {var}.{0},\n", f.column())).collect();
-    let inputs: String = fields.iter().map(input).collect();
+    let inputs: String = fields
+        .iter()
+        .map(|f| if matches!(f.kind, Kind::Attachment { .. }) { attachment_input(names, f) } else { input(f) })
+        .collect();
+    let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    // Com arquivo: o estado do envio e os erros do upload, e o botão espera os envios.
+    let (react, upload, state, busy) = if files {
+        (
+            "import { useState } from \"react\";\n",
+            "import { uploadFile } from \"@/rors/upload\";\n",
+            "\n  const [uploading, setUploading] = useState(0);\n  \
+             const [uploadErrors, setUploadErrors] = useState<Record<string, string[]>>({});",
+            " || uploading > 0",
+        )
+    } else {
+        ("", "", "", "")
+    };
     format!(
-        r#"import {{ type Route, router, useForm }} from "@rors/react";
+        r#"{react}import {{ type Route, router, useForm }} from "@rors/react";
 import type {{ {record}, {record}{body} as {record}FormData }} from "@/generated/contracts";
 import {{ routes }} from "@/generated/routes";
-
+{upload}
 /** Formulário vazio de `{record}`. */
 export const empty{record}: {record}FormData = {{
 {empty}}};
@@ -965,7 +1135,7 @@ interface Props {{
 
 /** Formulário de `{record}` (gerado por `rors generate scaffold`): envia JSON e mostra os erros do `422`. */
 export function {record}Form({{ route, initial, submitLabel }}: Props) {{
-  const form = useForm(route, initial);
+  const form = useForm(route, initial);{state}
 
   return (
     <form
@@ -980,7 +1150,7 @@ export function {record}Form({{ route, initial, submitLabel }}: Props) {{
       <Errors messages={{form.errors._form}} />
 {inputs}      <button
         type="submit"
-        disabled={{form.processing}}
+        disabled={{form.processing{busy}}}
         className="rounded bg-black px-4 py-2 text-white disabled:opacity-50"
       >
         {{submitLabel}}
@@ -1098,6 +1268,12 @@ async fn {table}_are_created_shown_edited_and_deleted() {{
 "#
         ));
     }
+    let reference = fields.iter().any(Field::is_required_reference);
+    for field in fields {
+        if let Kind::Attachment { prefix } = &field.kind {
+            out.push_str(&attachment_test(names, field, prefix, setup, writer, reference));
+        }
+    }
     if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
         let name = &field.name;
         out.push_str(&format!(
@@ -1117,6 +1293,55 @@ async fn blank_{name}_is_a_422_with_the_field_error() {{
         ));
     }
     out
+}
+
+/// O teste do upload e do download de um `attachment` (ADR 0440). Com uma referência obrigatória,
+/// o registro não é criado (o `valid()` aponta para um id que não existe): só o upload é testado.
+fn attachment_test(names: &Names, field: &Field, prefix: &str, setup: &str, writer: &str, reference: bool) -> String {
+    let Names { path, .. } = names;
+    let (name, column) = (&field.name, field.column());
+    let download = if reference {
+        String::new()
+    } else {
+        format!(
+            r#"
+    let mut body = valid();
+    body["{column}"] = json!(key);
+    let created: Value = {writer}.post_json("/{path}", &body).await.assert_status(StatusCode::CREATED).json();
+    let id = created["id"].as_i64().expect("id numérico");
+    let res = app.get(&format!("/{path}/{{id}}/{name}")).await.assert_status(StatusCode::OK);
+    assert_eq!(res.text(), "conteúdo fictício");
+    let disposition = res.header("content-disposition").unwrap_or_default();
+    assert!(disposition.contains(&format!("{name}-{{id}}.pdf")), "{{disposition}}");
+
+    // Só vale a chave de um arquivo enviado a este campo.
+    body["{column}"] = json!("relatorios/mensal.csv");
+    {writer}.post_json("/{path}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+"#
+        )
+    };
+    format!(
+        r#"
+#[tokio::test]
+async fn the_{name}_upload_stores_the_file_that_the_download_serves() {{
+    let app = app().await;{setup}
+    let boundary = "rors-teste";
+    let form = format!(
+        "--{{boundary}}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"exemplo.pdf\"\r\n\
+         Content-Type: application/pdf\r\n\r\nconteúdo fictício\r\n--{{boundary}}--\r\n"
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri("/{path}/uploads/{name}")
+        .header("content-type", format!("multipart/form-data; boundary={{boundary}}"))
+        .body(Body::from(form))
+        .expect("requisição");
+    let upload: Value = {writer}.request(req).await.assert_status(StatusCode::OK).json();
+    let key = upload["key"].as_str().expect("a chave do arquivo").to_owned();
+    assert!(key.starts_with("{prefix}/") && key.ends_with(".pdf"), "{{key}}");
+{download}}}
+"#
+    )
 }
 
 /// O que muda nos testes gerados quando as escritas exigem login.

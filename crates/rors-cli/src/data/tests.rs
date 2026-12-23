@@ -2842,12 +2842,69 @@ fn attachment_fields_keep_a_checked_storage_key() {
     api(root, &api_opts("Lease", "v1")).unwrap().apply(root, false).unwrap();
     let test = read(root, "tests/api_v1_leases.rs");
     assert!(test.contains("\"contract_key\": \"leases/contract/exemplo.pdf\""), "{test}");
+}
 
+/// O scaffold com `attachment` gera o upload, o download, o campo de arquivo e o link, e liga
+/// o storage no projeto (ADR 0440).
+#[test]
+fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     let tmp = fullstack();
     let root = tmp.path();
-    let message = err(scaffold(root, &opts("Lease", &args(&["contract:attachment"]), None), NOW));
+    // Um projeto gerado antes do `uploadFile` ganha o arquivo.
+    std::fs::remove_file(root.join("web/src/rors/upload.ts")).unwrap();
+    let fields = args(&["title:string", "contract:attachment", "photo:attachment:null"]);
+    scaffold(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let actions = read(root, "src/features/leases/actions.rs");
+    assert!(actions.contains("use rors::storage::Upload;"), "{actions}");
     assert!(
-        message.contains("`contract:attachment` é `attachment`") && message.contains("rors generate resource"),
-        "{message}"
+        actions.contains(
+            "#[action(POST \"/leases/uploads/contract\", name = \"leases.upload_contract\", body_limit = \"26MiB\")]"
+        ),
+        "{actions}"
     );
+    assert!(actions.contains("ctx.storage().put_upload(\"leases/contract\", part).await?"), "{actions}");
+    assert!(
+        actions.contains("authorize!(manage_lease(&ctx))?;\n    while let Some(part)"),
+        "o upload exige a policy: {actions}"
+    );
+    assert!(
+        actions.contains("#[action(GET \"/leases/{id}/contract\", name = \"leases.download_contract\")]"),
+        "{actions}"
+    );
+    assert!(actions.contains("let key = StorageKey::new(&lease.contract_key)"), "{actions}");
+    assert!(actions.contains("lease.photo_key.as_deref().ok_or_else(|| AppError::not_found("), "{actions}");
+    assert!(actions.contains("download_range(&key, &filename, range.as_ref())"), "{actions}");
+
+    let lib = read(root, "src/lib.rs");
+    assert!(lib.contains(".storage()") && lib.contains("use rors::storage::StorageExt as _;"), "{lib}");
+    assert!(read(root, "config/test.toml").contains("[storage]\nservice = \"memory\""));
+    assert!(read(root, ".gitignore").lines().any(|l| l == "/storage"));
+    assert_eq!(read(root, "web/src/rors/upload.ts"), crate::templates::RORS_UPLOAD_TS);
+
+    let form = read(root, "web/src/components/leases/LeaseForm.tsx");
+    assert!(form.contains("import { uploadFile } from \"@/rors/upload\";"), "{form}");
+    assert!(form.contains("type=\"file\""), "{form}");
+    assert!(form.contains("uploadFile(routes.leases.upload_contract(), file)"), "{form}");
+    assert!(form.contains("form.setData(\"contract_key\", result.upload.key)"), "{form}");
+    assert!(form.contains("disabled={form.processing || uploading > 0}"), "{form}");
+    let show = read(root, "web/src/pages/leases/Show.tsx");
+    assert!(show.contains("href={routes.leases.download_contract({ id: lease.id }).url}"), "{show}");
+    assert!(show.contains("{lease.photo_key === null ? \"—\" : <a"), "{show}");
+    let test = read(root, "tests/leases.rs");
+    assert!(test.contains("async fn the_contract_upload_stores_the_file_that_the_download_serves()"), "{test}");
+    assert!(test.contains("key.starts_with(\"leases/contract/\")"), "{test}");
+
+    // Gerar de novo não duplica o `.storage()` nem a seção de teste.
+    let fields = args(&["name:string", "file:attachment"]);
+    scaffold(root, &opts("Document", &fields, None), NOW + 1).unwrap().apply(root, false).unwrap();
+    assert_eq!(read(root, "src/lib.rs").matches(".storage()").count(), 1);
+    assert_eq!(read(root, "config/test.toml").matches("[storage]").count(), 1);
+    assert_eq!(read(root, ".gitignore").matches("/storage").count(), 1);
+
+    let message = err(scaffold(root, &opts("Memo", &args(&["edit:attachment"]), None), NOW));
+    assert!(message.contains("/<recurso>/{id}/edit"), "{message}");
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let message = err(scaffold_with(root, &opts("Note", &args(&["file:attachment"]), None), NOW, Owner::SignedInUser));
+    assert!(message.contains("ainda não gera o upload"), "{message}");
 }

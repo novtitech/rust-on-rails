@@ -470,6 +470,10 @@ rors g resource Product name:string price_cents:integer   # tabela, Record, acti
 
 // --- Preset `fullstack`: frontend React/Vite/Tailwind em `web/` pelo Bridge (ADR 0017). ---
 
+/// `uploadFile` do `@rors/react` (ADR 0440): o `scaffold` com `attachment` o cria nos projetos
+/// gerados antes dele.
+pub const RORS_UPLOAD_TS: &str = include_str!("templates/web/src/rors/upload.ts");
+
 /// Arquivos de `web/` (caminho relativo à raiz do projeto, conteúdo).
 pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/package.json", include_str!("templates/web/package.json")),
@@ -483,6 +487,7 @@ pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/src/rors/form.ts", include_str!("templates/web/src/rors/form.ts")),
     ("web/src/rors/http.ts", include_str!("templates/web/src/rors/http.ts")),
     ("web/src/rors/shared.ts", include_str!("templates/web/src/rors/shared.ts")),
+    ("web/src/rors/upload.ts", RORS_UPLOAD_TS),
     ("web/src/pages/Home.tsx", include_str!("templates/web/src/pages/Home.tsx")),
     ("web/src/styles/app.css", include_str!("templates/web/src/styles/app.css")),
 ];
