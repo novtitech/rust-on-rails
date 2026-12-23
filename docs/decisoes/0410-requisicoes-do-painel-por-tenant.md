@@ -34,4 +34,4 @@ O painel é a camada mais externa da pilha. O tenant é resolvido lá dentro, na
 
 ## Fora deste incremento
 
-- Filtrar por tenant os logs do painel: as linhas de log não levam o tenant.
+- Filtrar por tenant os logs do painel: as linhas de log não levam o tenant (chegou no [ADR 0423](0423-logs-do-painel-por-tenant.md)).
