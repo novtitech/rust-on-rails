@@ -167,12 +167,24 @@ import AppLayout from "@/layouts/AppLayout";
 import "./styles/app.css";
 
 createBridgeApp({
-  // cada página é um chunk separado (code splitting automático por página)
-  pages: import.meta.glob("./pages/**/*.tsx"),
-  layout: (page) => page.layout ?? AppLayout,      // layouts persistentes: não remontam entre navegações
+  // cada página é um chunk separado (code splitting automático por página); os layouts não são páginas
+  pages: import.meta.glob(["./pages/**/*.tsx", "!./pages/**/layout.tsx"]),
+  // layouts por pasta: pages/admin/layout.tsx envolve as páginas de pages/admin/ (ADR 0447)
+  layouts: import.meta.glob("./pages/**/layout.tsx", { eager: true }),
+  layout: (page) => <AppLayout>{page}</AppLayout>,  // layout global persistente: não remonta entre navegações
   progress: { delay: 150 },                         // barra de progresso em navegações lentas
 });
 ```
+
+### Layouts
+
+> **Estado ([ADR 0447](decisoes/0447-layouts-por-pasta.md)):** existem o layout global e os layouts por pasta.
+
+- **Global:** `web/src/layouts/AppLayout.tsx` envolve toda página, com o menu de `nav.ts` e as props compartilhadas (`useShared<SharedProps>()`, [ADR 0260](decisoes/0260-props-compartilhadas.md)).
+- **Por pasta:** `web/src/pages/<pasta>/layout.tsx` envolve as páginas da pasta e das subpastas, de fora para dentro, dentro do `AppLayout`. A página `admin/reports/Index` fica em `AppLayout > admin/layout > admin/reports/layout`. A moldura não remonta entre as navegações dentro da pasta. `rors generate layout admin` cria o arquivo.
+- **Da página:** `Pagina.layout = ...` substitui a cadeia inteira daquela página.
+- Os layouts por pasta vão no pacote inicial (`eager`), sem pedaço próprio: mantenha-os leves e carregue o que for pesado sob demanda dentro deles.
+- **O layout é só visual.** Ele roda no navegador do usuário e não roda de novo a cada navegação; uma checagem de login ou de papel nele não protege nada. O acesso é decidido pela action no servidor (`Current<User>`, policy e `authorize!`), que nem envia a página sem autorização.
 
 ### Recursos do `@rors/react`
 

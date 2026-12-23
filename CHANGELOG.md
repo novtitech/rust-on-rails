@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Layouts por pasta no preset `fullstack`: `web/src/pages/<pasta>/layout.tsx` envolve as páginas da pasta e das subpastas dentro do `AppLayout`, sem remontar entre as navegações da pasta. `createBridgeApp` aceita `layouts`, o `@rors/react` exporta `layoutChain` e `layoutKeys` (`web/src/rors/layouts.ts`), o `web/AGENTS.md` lista os layouts à parte das páginas e `rors generate layout <pasta>` cria o arquivo. Projetos existentes: atualize `web/src/main.tsx` e traga `layouts.ts` e `app.tsx` de um projeto novo (ADR 0447).
 - `rors new --api` e `rors new --microservice`, atalhos dos presets, e o preset `microservice`: API sem `web/` com a fila de jobs já ligada (`.jobs()` e a migration `create_rors_jobs`), recusado sem banco (ADR 0446).
 - O `rors new` cria o `Dockerfile` e o `.dockerignore` e, com `--db postgres`, o `deploy/docker-compose.yml` de desenvolvimento; `--no-docker` deixa os três de fora. O `.dockerignore` gerado passa a excluir `storage` (ADR 0445).
 - O serviço `s3` do `rors-storage` lê os downloads aos pedaços: o `open` faz só um `HEAD` (tamanho, data, versão e o limite de `storage.max_object_bytes`), o corpo vem do `GET` sem ser juntado na memória, um `Range` pede ao bucket só o trecho (`206`), o `If-Match` recusa uma versão gravada no meio, e um corpo curto ou parado além de `storage.s3.timeout` sem dados vira erro (ADR 0444).
