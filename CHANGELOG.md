@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `<app> jobs retry --tenant <id>`: devolve à fila todos os jobs falhos de um tenant e diz quantos. A porta `JobsAdmin` ganha `retry_tenant`, com um padrão que recusa (ADR 0399).
 - `<app> jobs failed --tenant <id> [--json]`: só os jobs falhos de um tenant. A porta `JobsAdmin` ganha `failed_for_tenant`, com um padrão que recusa (ADR 0398).
 - `<app> jobs discard --tenant <id>`: apaga todos os jobs de um tenant removido e diz quantos; o `--tenant` só vale nessa forma. A porta `JobsAdmin` ganha `discard_tenant`, com um padrão que recusa (ADR 0397).
 - `rors::jobs::discard_tenant_jobs(tenant, exec)`: apaga da fila todos os jobs de um tenant removido (pendentes, agendados, falhos e o que está rodando, que não volta), na transação do chamador. Sem a coluna `tenant_id`, é `RORS-JOB-011` (ADR 0396).
