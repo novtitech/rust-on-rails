@@ -442,4 +442,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0437](0437-tipo-attachment-nos-geradores.md) | Tipo de campo `attachment` nos geradores | Proposta |
 | [0438](0438-upload-multipart.md) | Upload multipart (`Multipart`, `Part`, `Storage::put_upload`) | Proposta |
 | [0439](0439-chave-do-attachment-presa-ao-campo.md) | Chave do `attachment` presa ao prefixo `<tabela>/<campo>/` (`StorageKey::check_in`) | Proposta |
+| [0440](0440-upload-no-scaffold.md) | Upload e download de `attachment` no `scaffold` (`uploadFile`, extensão na chave do upload) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

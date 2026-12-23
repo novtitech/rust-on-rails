@@ -48,6 +48,6 @@ O comportamento do [ADR 0437](0437-tipo-attachment-nos-geradores.md) muda antes 
 
 ## Fora deste incremento
 
-- `scaffold` com campo de upload, action de upload e action de download geradas para o campo.
+- `scaffold` com campo de upload, action de upload e action de download geradas para o campo (chegou no [ADR 0440](0440-upload-no-scaffold.md)).
 - Tabela de anexos com o dono de cada arquivo.
 - Prefixo por tenant (`<tabela>/<org>/<campo>`) nos Records com `--tenant`.
