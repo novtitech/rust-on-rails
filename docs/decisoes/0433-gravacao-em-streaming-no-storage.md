@@ -46,5 +46,5 @@ O corpo de uma requisição no axum já é um `Stream` de pedaços (`Body::into_
 ## Fora deste incremento
 
 - Leitura em *streaming*, para download de arquivo grande (chegou no [ADR 0434](0434-leitura-em-streaming-e-download-do-storage.md)).
-- Extrator de upload multipart, que depende de aprovação do crate `multer`.
+- Extrator de upload multipart, que depende de aprovação do crate `multer` (chegou no [ADR 0438](0438-upload-multipart.md)).
 - Checksum calculado durante a gravação.

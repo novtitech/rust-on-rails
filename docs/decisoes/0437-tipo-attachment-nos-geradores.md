@@ -41,6 +41,6 @@ Um Record que referencia um arquivo precisa guardar a chave e garantir que ela Ã
 
 ## Fora deste incremento
 
-- Upload multipart nas actions, com o `multer` aprovado, e o `scaffold` com campo de upload.
+- Upload multipart nas actions, com o `multer` aprovado (chegou no [ADR 0438](0438-upload-multipart.md)), e o `scaffold` com campo de upload.
 - Apagar o arquivo do storage quando o Record Ã© apagado.
 - Action de download gerada para o campo.

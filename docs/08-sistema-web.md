@@ -134,6 +134,20 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 | `Load<Product, ProductPolicy>` | Record do `{id}` da rota, lido pelo escopo da `Policy<Product>` para o `Current` do `Subject` da policy (`401` sem login, `404` fora do escopo; [ADR 0374](decisoes/0374-extrator-load.md)) |
 | `Locale`, `Headers`, `Cookies`, `ClientIp`, `IdempotencyKey` | Contexto da requisição |
 
+> **Upload ([ADR 0438](decisoes/0438-upload-multipart.md)):** o `Multipart<T>` validado da tabela é planejado. Hoje existe o `Multipart` sem tipo, que lê as partes de um `multipart/form-data` em ordem com `form.next_part().await?`, sem juntar o corpo na memória. Cada `Part` tem:
+> - `name()`;
+> - `file_name()`, já limpo como o do `Download`;
+> - `content_type()`, o declarado pelo cliente, não conferido;
+> - `text()`, com até 64 KiB e só UTF-8;
+> - o conteúdo como `Stream`, para `ctx.storage().put_upload("prefixo", part).await?`. Ele guarda o arquivo numa chave nova e devolve um `Upload` com `key`, `size`, `file_name` e `content_type`.
+>
+> Os limites:
+> - o corpo inteiro segue o `body_limit` da action, que é de 2 MiB sem ele;
+> - o arquivo segue `storage.max_object_bytes`;
+> - o formulário tem até 64 partes.
+>
+> Acima de um limite, a resposta é `413` (`RORS-WEB-413`). Um corpo malformado ou interrompido dá `400` (`RORS-WEB-400`), e um corpo que não é multipart dá `415` (`RORS-WEB-415`).
+
 > **Estado:** dos extratores de contexto, existem o `Locale` ([ADR 0026](decisoes/0026-i18n-fluent.md)) e o `ClientIp` ([ADR 0169](decisoes/0169-client-ip.md)): o IP da conexão ou, só quando ela vem de um proxy de `security.rate_limit.trusted_proxies`, o primeiro endereço não confiável do `X-Forwarded-For` (ou do `Forwarded`, com `security.rate_limit.forwarded_header = "forwarded"`, [ADR 0176](decisoes/0176-cabecalho-forwarded.md)), lido da direita para a esquerda (a mesma regra do limite de requisições); sem o IP da conexão, `500`, e `Option<ClientIp>` dá `None`. Também existe o `Cookies` ([ADR 0173](decisoes/0173-cookies.md)): `get(nome)` lê só o cookie da aplicação `__Host-<nome>`, já decodificado, e `get_unprefixed` lê um cookie de terceiros; para gravar, `Cookie::new(nome, valor)?` sai com `__Host-`, `Path=/`, `Secure`, `HttpOnly` e `SameSite=Lax`, entra na resposta como parte (`(Cookie, NoContent)`) e tem `.max_age`, `.same_site_strict`, `.readable_by_scripts` e `Cookie::removal`. E o `IdempotencyKey` ([ADR 0174](decisoes/0174-extrator-idempotency-key.md)): a chave do cabeçalho `Idempotency-Key`, com `as_str()`; obrigatório, responde `428` (`RORS-WEB-008`) sem o cabeçalho, e `Option<IdempotencyKey>` dá `None`; fora do formato, `400`. E o flash ([ADR 0261](decisoes/0261-flash.md)): o extrator `Flash` grava `flash.notice(..)?` e `flash.alert(..)?` na sessão (cada um troca a mensagem anterior do mesmo tipo ainda não lida; com os outros valores da sessão, até 4 KiB, senão `RORS-AUTH-007`), e o extrator `FlashMessages` tira as mensagens da sessão ao ser extraído: cada uma aparece uma vez só. Ele serializa como `{ "notice": "…", "alert": "…" }`, sem as ausentes (`{ notice?: string; alert?: string }` no `contracts.ts`), e ler um flash vazio não cria sessão. O lugar natural do `FlashMessages` são as props compartilhadas do Bridge ([ADR 0260](decisoes/0260-props-compartilhadas.md)). E o `Headers` ([ADR 0184](decisoes/0184-extrator-headers.md)): `get(nome)` dá o primeiro valor como texto, `get_all(nome)` dá todos na ordem de chegada e `contains(nome)` diz se o cabeçalho veio; um valor fora do ASCII visível conta como ausente, e o `Debug` mostra `[oculto]` no lugar do valor de `Authorization`, `Proxy-Authorization`, `Cookie` e `X-Api-Key`.
 
 ### Respostas disponíveis
