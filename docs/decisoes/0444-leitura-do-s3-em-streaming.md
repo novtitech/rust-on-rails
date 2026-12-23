@@ -61,7 +61,7 @@ O `disk` já lê aos pedaços e posiciona o arquivo no começo do trecho ([ADR 0
 
 ## Fora deste incremento
 
-- Envio em partes (*multipart upload*) para gravar sem juntar na memória.
+- Envio em partes (*multipart upload*) para gravar sem juntar na memória (chegou no [ADR 0448](0448-envio-em-partes-do-s3.md)).
 - URLs pré-assinadas para download direto do bucket.
 - Reaproveitar conexões entre operações.
 - Repetir o `GET` sozinho depois de um `412`.
