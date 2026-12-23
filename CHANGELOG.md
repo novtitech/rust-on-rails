@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `#[action(.., compress = false)]`: as respostas da action, inclusive as de erro, saem sem gzip e sem `Vary: Accept-Encoding`, mesmo com `web.compression`; `"compress": false` no `rors routes --json` (ADR 0406).
 - `rors generate model .. --tenant` (e `tenant: true` no MCP): o Record de uma organização do `rors generate tenant`, com `organization_id` (FK e índice), `#[record(tenant = "organization_id")]`, o changeset sem a coluna, cada `:uniq` único dentro da organização e o teste gravando no escopo do tenant. O `rors generate tenant` passa a exportar `NewOrganization` (ADR 0405).
 - `rors generate tenant` (e `kind: "tenant"` no MCP), depois do `auth`: as tabelas `organizations` e `memberships`, `create_organization`, `add_member`, `remove_member`, o resolvedor `OrganizationTenant` pelo subdomínio (só membros entram; os demais recebem `404`), `GET /organization` e o teste (ADR 0404).
 - `rors::tenant_subdomain(ctx, parts)`: o subdomínio do tenant debaixo do domínio de `app.url`, para o `ResolveTenant` (um rótulo DNS só, em minúsculas, lido do `Host` e nunca do `X-Forwarded-Host`). Com `app.url` vazia ou com um IP, `500` com o novo `RORS-WEB-013` (ADR 0403).
