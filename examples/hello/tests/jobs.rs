@@ -896,3 +896,28 @@ async fn without_the_tenant_column_no_failed_job_belongs_to_a_tenant() {
     assert_eq!(jobs(&app).failed(10).await.unwrap().len(), 1);
     assert!(jobs(&app).failed_for_tenant(4, 10).await.unwrap().is_empty(), "sem a coluna, nenhum job tem tenant");
 }
+
+#[tokio::test]
+async fn the_failed_jobs_of_one_tenant_go_back_to_the_queue_together() {
+    use rors::record::tenant::with_tenant;
+    let app = app().await;
+    with_tenant(4_i64, enqueue(&app, "falhar")).await;
+    with_tenant(4_i64, enqueue(&app, "falhar")).await;
+    with_tenant(5_i64, enqueue(&app, "falhar")).await;
+    for _ in 0..3 {
+        app.perform_jobs().await;
+        time_passes(&app).await;
+    }
+    assert_eq!(queue(&app, "audit").await.failed, 3);
+
+    assert_eq!(jobs(&app).retry_tenant(4).await.unwrap(), 2, "os dois do tenant 4");
+    let audit = queue(&app, "audit").await;
+    assert_eq!((audit.ready, audit.failed), (2, 1), "o do tenant 5 continua falho");
+    assert!(jobs(&app).failed_for_tenant(4, 10).await.unwrap().is_empty());
+    assert_eq!(jobs(&app).retry_tenant(4).await.unwrap(), 0, "nada mais a devolver");
+
+    // As tentativas foram zeradas: o job volta a ter todas.
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (0, 2));
+    assert_eq!(queue(&app, "audit").await.failed, 1, "voltaram para a espera, não para os falhos");
+}

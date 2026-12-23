@@ -625,6 +625,18 @@ pub(crate) async fn failed_of_tenant(db: &Db, tenant: i64, limit: u32) -> Result
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// Devolve à fila, com as tentativas zeradas, os jobs falhos de um tenant (ADR 0399). Devolve
+/// quantos. Só numa tabela com a coluna `tenant_id`.
+pub(crate) async fn retry_tenant(db: &Db, tenant: i64) -> Result<u64, DbError> {
+    query(
+        "UPDATE rors_jobs SET failed_at = NULL, attempts = 0, run_at = ?, last_error = NULL, locked_at = NULL, locked_by = NULL WHERE tenant_id = ? AND failed_at IS NOT NULL",
+        "UPDATE rors_jobs SET failed_at = NULL, attempts = 0, run_at = $1, last_error = NULL, locked_at = NULL, locked_by = NULL WHERE tenant_id = $2 AND failed_at IS NOT NULL",
+        vec![param(&now_ms()), param(&tenant)],
+    )
+    .execute(db)
+    .await
+}
+
 pub(crate) async fn retry(db: &Db, id: i64) -> Result<bool, DbError> {
     let changed = query(
         "UPDATE rors_jobs SET failed_at = NULL, attempts = 0, run_at = ?, last_error = NULL, locked_at = NULL, locked_by = NULL WHERE id = ? AND failed_at IS NOT NULL",

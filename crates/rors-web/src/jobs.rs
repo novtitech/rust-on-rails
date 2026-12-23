@@ -171,15 +171,20 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
             }
             Err(e) => fail(&e),
         },
-        ["discard"] => {
-            // O parser só deixa `jobs discard` sozinho com `--tenant`.
+        [action @ ("retry" | "discard")] => {
+            // O parser só deixa `jobs retry` e `jobs discard` sozinhos com `--tenant`.
             let Some(tenant) = cli.tenant else {
-                eprintln!("`jobs discard` espera o id de um job falho, ou `--tenant <id>`");
+                eprintln!("`jobs {action}` espera o id de um job falho, ou `--tenant <id>`");
                 return ExitCode::from(2);
             };
-            match admin.discard_tenant(tenant).await {
+            let (result, line): (_, fn(i64, u64) -> String) = if *action == "retry" {
+                (admin.retry_tenant(tenant).await, retried_line)
+            } else {
+                (admin.discard_tenant(tenant).await, discarded_line)
+            };
+            match result {
                 Ok(n) => {
-                    println!("{}", discarded_line(tenant, n));
+                    println!("{}", line(tenant, n));
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(&e),
@@ -234,6 +239,15 @@ async fn failed_jobs(
     }
 }
 
+/// O resultado de `jobs retry --tenant N` (ADR 0399).
+fn retried_line(tenant: i64, n: u64) -> String {
+    match n {
+        0 => format!("✔ nenhum job falho do tenant {tenant}"),
+        1 => format!("✔ 1 job falho do tenant {tenant} de volta à fila"),
+        n => format!("✔ {n} jobs falhos do tenant {tenant} de volta à fila"),
+    }
+}
+
 /// O resultado de `jobs discard --tenant N` (ADR 0397).
 fn discarded_line(tenant: i64, n: u64) -> String {
     match n {
@@ -285,6 +299,13 @@ mod tests {
             failed_line(&job.with_tenant(Some(4))),
             "#7 RecordAudit (fila audit, tenant 4, 3 tentativas)\n  falha simulada"
         );
+    }
+
+    #[test]
+    fn retrying_a_tenant_says_how_many_jobs_went_back() {
+        assert_eq!(retried_line(4, 0), "✔ nenhum job falho do tenant 4");
+        assert_eq!(retried_line(4, 1), "✔ 1 job falho do tenant 4 de volta à fila");
+        assert_eq!(retried_line(4, 2), "✔ 2 jobs falhos do tenant 4 de volta à fila");
     }
 
     #[test]

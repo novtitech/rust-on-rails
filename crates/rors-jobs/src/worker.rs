@@ -404,6 +404,16 @@ impl JobsAdmin for Admin {
         Box::pin(async move { Ok(store::retry(&self.db, id).await?) })
     }
 
+    fn retry_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
+        Box::pin(async move {
+            // Sem a coluna, nenhum job foi gravado com tenant: não há o que devolver.
+            if !self.has_tenant_column().await? {
+                return Ok(0);
+            }
+            Ok(store::retry_tenant(&self.db, tenant).await?)
+        })
+    }
+
     fn discard_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
         Box::pin(async move { Ok(crate::discard_tenant_jobs(tenant, &self.db).await?) })
     }

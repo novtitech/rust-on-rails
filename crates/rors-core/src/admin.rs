@@ -354,6 +354,12 @@ pub trait JobsAdmin: Send + Sync {
     /// Devolve um job que falhou à fila, com as tentativas zeradas. `false` se não existe.
     fn retry(&self, id: i64) -> AdminFuture<'_, bool>;
 
+    /// Devolve à fila, com as tentativas zeradas, os jobs falhos gravados com o tenant (ADR 0399).
+    /// Devolve quantos. O padrão recusa, como o de [`JobsAdmin::discard_tenant`].
+    fn retry_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
+        Box::pin(async move { Err(format!("esta fila não devolve jobs por tenant (tenant {tenant})").into()) })
+    }
+
     /// Apaga um job que falhou. `false` se não existe.
     fn discard(&self, id: i64) -> AdminFuture<'_, bool>;
 
@@ -772,9 +778,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_queue_without_tenant_support_refuses_to_discard_or_list_by_tenant() {
+    async fn a_queue_without_tenant_support_refuses_to_act_by_tenant() {
         let err = NoTenants.discard_tenant(4).await.expect_err("não diz que apagou o que não apagou");
         assert!(err.to_string().contains("não apaga jobs por tenant (tenant 4)"), "{err}");
+        let err = NoTenants.retry_tenant(4).await.expect_err("não diz que devolveu o que não devolveu");
+        assert!(err.to_string().contains("não devolve jobs por tenant (tenant 4)"), "{err}");
         let err = NoTenants.failed_for_tenant(4, 10).await.expect_err("não devolve uma lista vazia falsa");
         assert!(err.to_string().contains("não lista jobs por tenant (tenant 4)"), "{err}");
     }
