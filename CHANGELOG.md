@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Db::transaction(async |tx| { … })`: roda o bloco numa transação, confirma com `Ok` e, com `Err`, desfaz e espera o rollback terminar antes de devolver o erro do bloco (qualquer `E: From<DbError>`, como `AppError`) ([ADR 0451](docs/decisoes/0451-transacao-com-rollback-esperado.md)).
 - No `scaffold`, a action de download de cada campo `attachment` redireciona para uma URL pré-assinada de 5 minutos quando o serviço é `s3`, e o navegador baixa direto do bucket; no `disk` e no `memory` continua servindo com `download_range`. `Response` entra no `rors::prelude` ([ADR 0450](docs/decisoes/0450-download-pre-assinado-no-scaffold.md)).
 - `Storage::presigned_download(&chave, nome, prazo)`: no serviço `s3`, uma URL assinada pela consulta (SigV4) para o navegador baixar direto do bucket, como anexo com o nome limpo e `no-store`. Devolve `None` no `disk` e no `memory`, para servir com `download_range`. O prazo vai de 1 segundo a 7 dias (`RORS-STOR-007`). `rors_web::Download::content_disposition` passa a ser público ([ADR 0449](docs/decisoes/0449-urls-pre-assinadas-do-s3.md)).
 - Envio em partes no serviço `s3` do `rors-storage`: `put_stream` e `put_upload` acima de `storage.s3.part_size` (nova chave, padrão 8 MiB, de 5 MiB a 512 MiB) gravam em partes, com uma parte na memória de cada vez; o objeto só aparece no fim, e uma falha ou uma gravação abandonada cancela o envio no bucket. Menor que uma parte, continua um `PUT` só (ADR 0448).

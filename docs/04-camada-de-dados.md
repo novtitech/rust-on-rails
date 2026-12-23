@@ -775,6 +775,16 @@ sp.rollback().await?;
 tx.commit().await?;                             // drop sem commit = rollback automático (RAII)
 ```
 
+Para o caso comum, `db.transaction(async |tx| { … })` confirma quando o bloco devolve `Ok` e, quando devolve `Err`, desfaz e espera o rollback terminar antes de devolver o erro, que é o do próprio bloco (`AppError` serve). Prefira-o a um `begin` com `?` no meio: a transação descartada também é desfeita, mas o `sqlx` deixa o rollback para depois, e até lá ela segura as travas. No SQLite em memória dos testes, a requisição seguinte podia receber `database table is locked`. As escritas que abrem a própria transação (as auditadas, `create_all`, `upsert` e as aninhadas) fazem o mesmo ([ADR 0451](decisoes/0451-transacao-com-rollback-esperado.md)):
+
+```rust
+let order = ctx.db().transaction(async |tx| {
+    let order = Order::create(form, &mut *tx).await?;
+    Stock::update(item_id, change, &mut *tx).await?;
+    Ok::<_, AppError>(order)
+}).await?;
+```
+
 A conexão fica na seção `[database]` da configuração em camadas ([ADR 0003](decisoes/0003-fundacao-da-camada-de-dados.md)), e não num arquivo separado. Implementado desde o M2.1:
 
 ```toml
