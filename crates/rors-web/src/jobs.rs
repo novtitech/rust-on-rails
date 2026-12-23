@@ -125,13 +125,16 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
             }
             Err(e) => fail(&e),
         },
-        ["failed"] => match admin.failed(FAILED_LIMIT).await {
+        ["failed"] => match failed_jobs(admin.as_ref(), cli.tenant).await {
             Ok(jobs) if cli.json => {
                 println!("{}", serde_json::to_string_pretty(&jobs).unwrap_or_default());
                 ExitCode::SUCCESS
             }
             Ok(jobs) if jobs.is_empty() => {
-                println!("nenhum job falho");
+                match cli.tenant {
+                    Some(tenant) => println!("nenhum job falho do tenant {tenant}"),
+                    None => println!("nenhum job falho"),
+                }
                 ExitCode::SUCCESS
             }
             Ok(jobs) => {
@@ -218,6 +221,17 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
 /// numa mensagem de erro) aparecem escapados em vez de serem interpretados.
 fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+/// Os jobs falhos de `jobs failed`: os de um tenant com `--tenant` (ADR 0398), ou todos.
+async fn failed_jobs(
+    admin: &dyn JobsAdmin,
+    tenant: Option<i64>,
+) -> Result<Vec<rors_core::FailedJob>, rors_core::admin::AdminError> {
+    match tenant {
+        Some(tenant) => admin.failed_for_tenant(tenant, FAILED_LIMIT).await,
+        None => admin.failed(FAILED_LIMIT).await,
+    }
 }
 
 /// O resultado de `jobs discard --tenant N` (ADR 0397).

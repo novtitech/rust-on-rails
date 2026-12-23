@@ -869,7 +869,7 @@ fn check_tenant_reports_no_tenant_records_in_hello() {
 }
 
 #[test]
-fn jobs_discard_tenant_empties_the_queue_of_one_tenant() {
+fn jobs_discard_and_failed_take_a_tenant() {
     use hello::features::audit::RecordTenant;
     use rors::jobs::Job as _;
     use rors::record::CtxDbExt as _;
@@ -895,12 +895,21 @@ fn jobs_discard_tenant_empties_the_queue_of_one_tenant() {
     assert_eq!(stdout(&out), "✔ nenhum job do tenant 4 na fila\n");
     let status: Value = serde_json::from_slice(&hello(&url, &["jobs", "status", "--json"]).stdout).unwrap();
     assert_eq!(status[0]["ready"], 1, "o job do tenant 5 fica: {status}");
+    // Nenhum falhou: o `jobs failed` de um tenant diz isso, e o JSON é a lista vazia.
+    assert_eq!(stdout(&hello(&url, &["jobs", "failed", "--tenant", "5"])), "nenhum job falho do tenant 5\n");
+    let failed = hello(&url, &["jobs", "failed", "--tenant", "5", "--json"]);
+    assert_eq!(serde_json::from_slice::<Value>(&failed.stdout).unwrap(), serde_json::json!([]));
 
     // O `--tenant` não sobra num comando que o ignoraria.
-    for args in [&["jobs", "discard", "5", "--tenant", "4"][..], &["jobs", "status", "--tenant", "4"]] {
+    for args in [
+        &["jobs", "discard", "5", "--tenant", "4"][..],
+        &["jobs", "status", "--tenant", "4"],
+        &["jobs", "failed", "3", "--tenant", "4"],
+    ] {
         let out = hello(&url, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(stderr(&out).contains("`--tenant` só vale em `jobs discard --tenant <id>`"), "{}", stderr(&out));
+        let e = stderr(&out);
+        assert!(e.contains("`--tenant` só vale em `jobs discard --tenant <id>` e `jobs failed --tenant <id>`"), "{e}");
     }
     for bad in ["0", "abc", "-3"] {
         let out = hello(&url, &["jobs", "discard", "--tenant", bad]);

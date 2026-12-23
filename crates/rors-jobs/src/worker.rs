@@ -390,6 +390,16 @@ impl JobsAdmin for Admin {
         Box::pin(async move { Ok(store::failed(&self.db, limit, self.has_tenant_column().await?).await?) })
     }
 
+    fn failed_for_tenant(&self, tenant: i64, limit: u32) -> AdminFuture<'_, Vec<FailedJob>> {
+        Box::pin(async move {
+            // Sem a coluna, nenhum job foi gravado com tenant: a lista vazia é a resposta certa.
+            if !self.has_tenant_column().await? {
+                return Ok(Vec::new());
+            }
+            Ok(store::failed_of_tenant(&self.db, tenant, limit).await?)
+        })
+    }
+
     fn retry(&self, id: i64) -> AdminFuture<'_, bool> {
         Box::pin(async move { Ok(store::retry(&self.db, id).await?) })
     }

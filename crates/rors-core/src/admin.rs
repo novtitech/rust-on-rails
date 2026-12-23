@@ -345,6 +345,12 @@ pub trait JobsAdmin: Send + Sync {
     /// Os jobs que esgotaram as tentativas, do mais recente ao mais antigo.
     fn failed(&self, limit: u32) -> AdminFuture<'_, Vec<FailedJob>>;
 
+    /// Os jobs falhos gravados com o tenant, do mais recente ao mais antigo (ADR 0398). O padrão
+    /// recusa, para que uma implementação sem suporte a tenant não devolva uma lista vazia falsa.
+    fn failed_for_tenant(&self, tenant: i64, _limit: u32) -> AdminFuture<'_, Vec<FailedJob>> {
+        Box::pin(async move { Err(format!("esta fila não lista jobs por tenant (tenant {tenant})").into()) })
+    }
+
     /// Devolve um job que falhou à fila, com as tentativas zeradas. `false` se não existe.
     fn retry(&self, id: i64) -> AdminFuture<'_, bool>;
 
@@ -766,8 +772,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_queue_without_tenant_support_refuses_to_discard_by_tenant() {
+    async fn a_queue_without_tenant_support_refuses_to_discard_or_list_by_tenant() {
         let err = NoTenants.discard_tenant(4).await.expect_err("não diz que apagou o que não apagou");
         assert!(err.to_string().contains("não apaga jobs por tenant (tenant 4)"), "{err}");
+        let err = NoTenants.failed_for_tenant(4, 10).await.expect_err("não devolve uma lista vazia falsa");
+        assert!(err.to_string().contains("não lista jobs por tenant (tenant 4)"), "{err}");
     }
 }

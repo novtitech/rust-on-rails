@@ -612,6 +612,19 @@ pub(crate) async fn failed(db: &Db, limit: u32, tenant_column: bool) -> Result<V
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// Os jobs falhos de um tenant, do mais recente ao mais antigo (ADR 0398). Só numa tabela com a
+/// coluna `tenant_id`.
+pub(crate) async fn failed_of_tenant(db: &Db, tenant: i64, limit: u32) -> Result<Vec<FailedJob>, DbError> {
+    let rows: Vec<FailedTenantRow> = query(
+        "SELECT id, queue, name, attempts, last_error, failed_at, tenant_id FROM rors_jobs WHERE failed_at IS NOT NULL AND tenant_id = ? ORDER BY failed_at DESC, id DESC LIMIT ?",
+        "SELECT id, queue, name, attempts, last_error, failed_at, tenant_id FROM rors_jobs WHERE failed_at IS NOT NULL AND tenant_id = $1 ORDER BY failed_at DESC, id DESC LIMIT $2",
+        vec![param(&tenant), param(&i64::from(limit))],
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
 pub(crate) async fn retry(db: &Db, id: i64) -> Result<bool, DbError> {
     let changed = query(
         "UPDATE rors_jobs SET failed_at = NULL, attempts = 0, run_at = ?, last_error = NULL, locked_at = NULL, locked_by = NULL WHERE id = ? AND failed_at IS NOT NULL",

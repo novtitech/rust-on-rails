@@ -854,3 +854,45 @@ async fn discarding_the_jobs_of_a_tenant_without_the_column_says_which_migration
     assert!(message.starts_with("[RORS-JOB-011]"), "{message}");
     assert!(message.contains("rors::jobs::add_job_tenant(m)"), "a mensagem diz como corrigir: {message}");
 }
+
+#[tokio::test]
+async fn the_failed_jobs_of_one_tenant_are_listed_alone() {
+    use rors::record::tenant::with_tenant;
+    let app = app().await;
+    let mine = [with_tenant(4_i64, enqueue(&app, "falhar")).await, with_tenant(4_i64, enqueue(&app, "falhar")).await];
+    with_tenant(5_i64, enqueue(&app, "falhar")).await;
+    enqueue(&app, "falhar").await;
+    for _ in 0..3 {
+        app.perform_jobs().await;
+        time_passes(&app).await;
+    }
+    assert_eq!(jobs(&app).failed(10).await.unwrap().len(), 4);
+
+    let listed = jobs(&app).failed_for_tenant(4, 10).await.unwrap();
+    let mut ids: Vec<i64> = listed.iter().map(|j| j.id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, mine, "só os do tenant 4");
+    assert!(listed.iter().all(|j| j.tenant == Some(4)));
+    assert_eq!(jobs(&app).failed_for_tenant(4, 1).await.unwrap().len(), 1, "o limite vale");
+    assert!(jobs(&app).failed_for_tenant(6, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn without_the_tenant_column_no_failed_job_belongs_to_a_tenant() {
+    let app = app().await;
+    enqueue(&app, "falhar").await;
+    let db = app.ctx().db();
+    let drop = || rors::record::sqlx::raw_sql("ALTER TABLE rors_jobs DROP COLUMN tenant_id");
+    match (db.as_sqlite(), db.as_postgres()) {
+        (Some(pool), _) => drop().execute(pool).await.map(|_| ()),
+        (_, Some(pool)) => drop().execute(pool).await.map(|_| ()),
+        (None, None) => panic!("banco sem dialeto"),
+    }
+    .expect("apaga a coluna");
+    for _ in 0..3 {
+        app.perform_jobs().await;
+        time_passes(&app).await;
+    }
+    assert_eq!(jobs(&app).failed(10).await.unwrap().len(), 1);
+    assert!(jobs(&app).failed_for_tenant(4, 10).await.unwrap().is_empty(), "sem a coluna, nenhum job tem tenant");
+}
