@@ -623,6 +623,18 @@ pub(crate) async fn retry(db: &Db, id: i64) -> Result<bool, DbError> {
     Ok(changed > 0)
 }
 
+/// Apaga todos os jobs gravados com `tenant` (ADR 0396): pendentes, agendados, falhos e em
+/// execução. Devolve quantos.
+pub(crate) async fn discard_tenant<'e>(exec: impl Executor<'e>, tenant: i64) -> Result<u64, DbError> {
+    query(
+        "DELETE FROM rors_jobs WHERE tenant_id = ?",
+        "DELETE FROM rors_jobs WHERE tenant_id = $1",
+        vec![param(&tenant)],
+    )
+    .execute(exec)
+    .await
+}
+
 pub(crate) async fn discard(db: &Db, id: i64) -> Result<bool, DbError> {
     let changed = query(
         "DELETE FROM rors_jobs WHERE id = ? AND failed_at IS NOT NULL",

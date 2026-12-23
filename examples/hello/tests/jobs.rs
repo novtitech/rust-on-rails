@@ -776,3 +776,81 @@ async fn a_failed_job_shows_the_tenant_it_ran_in() {
     assert_eq!(row(in_tenant)["tenant"], 4);
     assert!(row(plain).get("tenant").is_none(), "fora do JSON quando não há: {json}");
 }
+
+async fn jobs_of_tenant(app: &TestApp) -> Vec<(Option<i64>, i64)> {
+    #[derive(rors::record::Row)]
+    struct Count {
+        tenant_id: Option<i64>,
+        n: i64,
+    }
+    // Ordenado aqui: cada banco põe o `NULL` num lado do `ORDER BY`.
+    let mut counts: Vec<(Option<i64>, i64)> =
+        rors::sql!("SELECT tenant_id, COUNT(*) AS n FROM rors_jobs GROUP BY tenant_id")
+            .fetch_all::<Count>(&app.ctx().db())
+            .await
+            .expect("conta por tenant")
+            .into_iter()
+            .map(|c| (c.tenant_id, c.n))
+            .collect();
+    counts.sort();
+    counts
+}
+
+#[tokio::test]
+async fn the_jobs_of_a_removed_tenant_are_discarded_with_the_transaction() {
+    use rors::record::tenant::with_tenant;
+    let app = app().await;
+    let db = app.ctx().db();
+    // Do tenant 4: um pendente, um agendado e um falho; do 5 e sem tenant, um de cada.
+    with_tenant(4_i64, enqueue_tenant_probe(&app, "a")).await.unwrap();
+    with_tenant(4_i64, RecordTenant { label: "b".into() }.enqueue_in(Duration::from_secs(3600), &db)).await.unwrap();
+    let failed = with_tenant(4_i64, enqueue(&app, "falhar")).await;
+    rors::sql!("UPDATE rors_jobs SET failed_at = 1 WHERE id = {failed}").execute(&db).await.unwrap();
+    with_tenant(5_i64, enqueue_tenant_probe(&app, "c")).await.unwrap();
+    enqueue_tenant_probe(&app, "d").await.unwrap();
+    let before = jobs_of_tenant(&app).await;
+    assert_eq!(before, [(None, 1), (Some(4), 3), (Some(5), 1)], "{before:?}");
+
+    // Na transação desfeita, nada some.
+    let mut tx = db.begin().await.unwrap();
+    assert_eq!(rors::jobs::discard_tenant_jobs(4, &mut tx).await.unwrap(), 3);
+    tx.rollback().await.unwrap();
+    assert_eq!(jobs_of_tenant(&app).await, before, "o rollback mantém os jobs");
+
+    let mut tx = db.begin().await.unwrap();
+    assert_eq!(rors::jobs::discard_tenant_jobs(4, &mut tx).await.unwrap(), 3, "pendente, agendado e falho");
+    tx.commit().await.unwrap();
+    assert_eq!(jobs_of_tenant(&app).await, [(None, 1), (Some(5), 1)], "os outros ficam");
+    assert_eq!(rors::jobs::discard_tenant_jobs(4, &db).await.unwrap(), 0, "nada mais do tenant 4");
+}
+
+#[tokio::test]
+async fn a_running_job_of_a_removed_tenant_finishes_and_does_not_come_back() {
+    use rors::record::tenant::with_tenant;
+    let app = app().await;
+    let db = app.ctx().db();
+    let id = with_tenant(4_i64, enqueue(&app, "falhar")).await;
+    // Reservado por um worker, como se estivesse rodando.
+    rors::sql!("UPDATE rors_jobs SET locked_at = 1, locked_by = 'w1' WHERE id = {id}").execute(&db).await.unwrap();
+    assert_eq!(rors::jobs::discard_tenant_jobs(4, &db).await.unwrap(), 1, "o que está rodando também sai");
+    // A reserva expirada não o traz de volta, e não há falho para listar.
+    time_passes(&app).await;
+    assert_eq!(app.perform_jobs().await.failed, 0);
+    assert!(jobs(&app).failed(10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn discarding_the_jobs_of_a_tenant_without_the_column_says_which_migration_is_missing() {
+    let app = app().await;
+    let db = app.ctx().db();
+    let drop = || rors::record::sqlx::raw_sql("ALTER TABLE rors_jobs DROP COLUMN tenant_id");
+    match (db.as_sqlite(), db.as_postgres()) {
+        (Some(pool), _) => drop().execute(pool).await.map(|_| ()),
+        (_, Some(pool)) => drop().execute(pool).await.map(|_| ()),
+        (None, None) => panic!("banco sem dialeto"),
+    }
+    .expect("apaga a coluna");
+    let message = rors::jobs::discard_tenant_jobs(4, &db).await.unwrap_err().to_string();
+    assert!(message.starts_with("[RORS-JOB-011]"), "{message}");
+    assert!(message.contains("rors::jobs::add_job_tenant(m)"), "a mensagem diz como corrigir: {message}");
+}

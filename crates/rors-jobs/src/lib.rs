@@ -196,6 +196,41 @@ pub enum EnqueueError {
     Contended,
 }
 
+/// Falha ao apagar os jobs de um tenant (`RORS-JOB-011`, ADR 0396).
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "[RORS-JOB-011] não foi possível apagar os jobs do tenant: {0}. Se a tabela `rors_jobs` ainda não tem a coluna \
+     `tenant_id`, crie uma migration com `rors::jobs::add_job_tenant(m)` e rode `db migrate`"
+)]
+pub struct DiscardTenantError(#[from] DbError);
+
+/// Apaga da fila todos os jobs gravados com o tenant `tenant` (ADR 0396), para chamar quando o
+/// tenant é removido. Sem isso, os jobs pendentes dele rodariam depois, no escopo de um tenant
+/// que não existe mais. Devolve quantos apagou.
+///
+/// Recebe o executor, como o [`Job::enqueue`]: dentro da transação que apaga o tenant, os jobs
+/// só somem se ela for confirmada.
+///
+/// - Apaga os pendentes, os agendados, os falhos e os que estão rodando. Um job em execução
+///   termina a tentativa atual (não há como interrompê-lo), mas não volta à fila nem fica como
+///   falho, porque o worker só atualiza a linha que ainda existe.
+/// - Os jobs sem tenant e os de outros tenants ficam.
+///
+/// ```ignore
+/// let mut tx = db.begin().await?;
+/// Account::delete(account.id, &mut tx).await?;
+/// rors::jobs::discard_tenant_jobs(account.id.get(), &mut tx).await?;
+/// tx.commit().await?;
+/// ```
+///
+/// # Errors
+///
+/// `RORS-JOB-011`: falha do banco, inclusive a tabela `rors_jobs` sem a coluna `tenant_id`
+/// (crie-a com [`add_job_tenant`]).
+pub async fn discard_tenant_jobs<'e>(tenant: i64, exec: impl Executor<'e>) -> Result<u64, DiscardTenantError> {
+    Ok(store::discard_tenant(exec, tenant).await?)
+}
+
 fn encode<J: Serialize>(job: &J) -> Result<String, EnqueueError> {
     let payload = serde_json::to_string(job).map_err(|e| EnqueueError::Encode(e.to_string()))?;
     if payload.len() > MAX_PAYLOAD_BYTES {
