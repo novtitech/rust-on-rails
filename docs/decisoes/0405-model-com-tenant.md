@@ -47,4 +47,4 @@ O `rors g model` gerava o Record sem nada disso. O teste de persistência gerado
 
 ## Fora deste incremento
 
-- `--tenant` no `resource` e no `scaffold`.
+- `--tenant` no `resource` (chegou no ADR 0411) e no `scaffold`.
