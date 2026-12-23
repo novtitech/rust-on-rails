@@ -196,6 +196,14 @@ fn groups(app: &str) -> String {
         annotations:
           summary: "{app}: mais de 5 falhas de jobs em 30 minutos na fila {{{{ $labels.queue }}}}"
           description: "Veja os jobs que falharam com `<app> jobs failed` e o erro de cada um."
+      - alert: RorsWebhooksFailing
+        expr: sum by (job, destination, reason) (increase(rors_webhooks_failed_total{{{job}}}[30m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: mais de 5 falhas de webhooks enviados ao destino {{{{ $labels.destination }}}} em 30 minutos ({{{{ $labels.reason }}}})"
+          description: "Com reason=status, quem recebe responde fora de 2xx; com private_address, o host resolve para a rede interna (RORS-HOOK-002). Veja o erro com `<app> jobs failed`."
       - alert: RorsJobsQueueStuck
         expr: max by (job, queue) (rors_jobs_queue_latency_seconds{{{job}}}) > 300
         for: 10m
@@ -298,7 +306,9 @@ mod tests {
         let rules = file(RULES);
         assert!(rules.contains("  - name: minha-loja.alerts\n"), "{rules}");
         assert!(rules.contains("up{job=\"minha-loja\"} == 0"), "{rules}");
-        for alert in ["RorsHighErrorRate", "RorsHighLatency", "RorsJobsQueueStuck", "RorsDbPoolSaturated"] {
+        for alert in
+            ["RorsHighErrorRate", "RorsHighLatency", "RorsJobsQueueStuck", "RorsDbPoolSaturated", "RorsWebhooksFailing"]
+        {
             assert!(rules.contains(&format!("- alert: {alert}\n")), "{alert}");
         }
         // Só métricas que o `/metrics` publica.
@@ -310,9 +320,11 @@ mod tests {
             "db_client_connection_count",
             "db_client_connection_max",
             "rors_metrics_collector_success",
+            "rors_webhooks_failed_total",
         ] {
             assert!(rules.contains(metric), "{metric}");
         }
+        assert!(rules.contains("{{ $labels.destination }}"), "o destino do webhook chega ao alerta");
         assert!(rules.contains("{{ $labels.queue }}"), "o template do Alertmanager sobrevive ao format!");
 
         let monitor = file(SERVICE_MONITOR);

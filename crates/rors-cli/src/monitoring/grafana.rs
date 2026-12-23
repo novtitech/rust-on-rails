@@ -528,6 +528,22 @@ fn jobs(s: &Sel<'_>) -> Vec<Panel> {
                 ),
             ],
         ),
+        // Webhooks enviados (ADR 0427): entregas por destino e falhas por destino e motivo.
+        ts(
+            "Webhooks enviados por segundo, por destino",
+            "Respostas 2xx e tentativas que falharam, pelo motivo (`status`, `timeout`, `private_address`…); o alerta RorsWebhooksFailing dispara com mais de 5 falhas em 30 minutos.",
+            "ops",
+            vec![
+                (
+                    format!("sum by (destination) (rate({}{RATE}))", s.of("rors_webhooks_delivered_total")),
+                    "{{destination}}",
+                ),
+                (
+                    format!("sum by (destination, reason) (rate({}{RATE}))", s.of("rors_webhooks_failed_total")),
+                    "{{destination}} ({{reason}})",
+                ),
+            ],
+        ),
         Panel {
             title: "Coleta do /metrics",
             description: "1 quando o /metrics leu as filas no último scrape em todas as instâncias; 0 se alguma falhou.",
@@ -862,6 +878,22 @@ mod tests {
             [
                 "sum by (event, subscriber) (rate(rors_events_delivered_total{job=\"minha-loja\"}[$__rate_interval]))",
                 "sum by (event, subscriber) (rate(rors_events_failed_total{job=\"minha-loja\"}[$__rate_interval]))",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_jobs_dashboard_shows_outgoing_webhooks_by_destination_and_reason() {
+        let (_, jobs) = parsed("minha-loja").into_iter().find(|(p, _)| p.ends_with("jobs.json")).unwrap();
+        let title = "Webhooks enviados por segundo, por destino";
+        let panel = jobs["panels"].as_array().unwrap().iter().find(|p| p["title"] == title).expect(title);
+        let exprs: Vec<&str> =
+            panel["targets"].as_array().unwrap().iter().map(|t| t["expr"].as_str().unwrap()).collect();
+        assert_eq!(
+            exprs,
+            [
+                "sum by (destination) (rate(rors_webhooks_delivered_total{job=\"minha-loja\"}[$__rate_interval]))",
+                "sum by (destination, reason) (rate(rors_webhooks_failed_total{job=\"minha-loja\"}[$__rate_interval]))",
             ]
         );
     }
