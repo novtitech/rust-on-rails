@@ -30,12 +30,13 @@ pub(crate) struct Report {
 
 /// Etapas que `[verify] skip` pode desligar. A `protected` fica de fora: é ela que exige a
 /// aprovação humana, e pulá-la tiraria a garantia das zonas protegidas.
-const SKIPPABLE: [&str; 16] = [
+const SKIPPABLE: [&str; 17] = [
     "fmt",
     "clippy",
     "test",
     "config",
     "authz",
+    "tenant",
     "security",
     "crypto",
     "boundaries",
@@ -253,6 +254,15 @@ pub(crate) fn collect(root: &Path, progress: bool, impact: Option<&str>) -> Resu
         print_step(&authz);
     }
     steps.push(authz);
+
+    // Tenant (ADR 0402): Records com tenant sem `.tenant::<T>()` são sempre aviso, também no CI,
+    // porque abrir o escopo à mão com `with_tenant` é legítimo (ADR 0391).
+    let tenant = gate("tenant", &|| tenant_step(root));
+    failed |= tenant.status == "failed";
+    if !json {
+        print_step(&tenant);
+    }
+    steps.push(tenant);
 
     // Segurança (ADR 0192): o `rors check security` sem compilar. Regra que o boot recusaria
     // num ambiente estrito, ou `[[security.csrf.skip]]` sem motivo, é falha, também localmente.
@@ -524,6 +534,19 @@ pub(crate) fn authz_step(root: &Path) -> Step {
     };
     let (status, reason) = with_pending_policies(status, reason, &pending_policies(root));
     Step { name: "authz", status, seconds: rounded(start), reason, output }
+}
+
+/// `tenant`: `check tenant --json` (ADR 0402). Records com tenant sem resolvedor são aviso, com a
+/// dica de rodar `rors check tenant`; uma falha de compilação ou de boot é falha.
+fn tenant_step(root: &Path) -> Step {
+    let start = Instant::now();
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root).args(["run", "--quiet", "--", "check", "tenant", "--json"]);
+    let (status, reason, output) = match run_step(cmd) {
+        Ran::TimedOut(reason) | Ran::NotStarted(reason) => ("failed", Some(reason), None),
+        Ran::Done(ok, stdout, stderr) => classify_tenant(ok, &stdout, &stderr),
+    };
+    Step { name: "tenant", status, seconds: rounded(start), reason, output }
 }
 
 /// `security`: o `rors check security` sem compilar (ADR 0192). Os erros (`RORS-SEC-003`,
@@ -909,6 +932,30 @@ fn classify_authz(ok: bool, stdout: &str, stderr: &str, ci: bool) -> Outcome {
             None,
         ),
         (true, _, _) => ("warning", Some("saída de `check authz` não reconhecida".into()), None),
+        (false, _, _) => ("failed", None, Some(tail(&format!("{stdout}{stderr}"), 60))),
+    }
+}
+
+/// Interpreta a saída de `check tenant --json`; uma saída que não se entende nunca vira `passed`.
+fn classify_tenant(ok: bool, stdout: &str, stderr: &str) -> Outcome {
+    let report = stdout
+        .find('{')
+        .and_then(|i| stdout.get(i..))
+        .and_then(|j| serde_json::Deserializer::from_str(j).into_iter::<serde_json::Value>().next())
+        .and_then(Result::ok);
+    let status = report.as_ref().and_then(|r| r.get("status")).and_then(|v| v.as_str());
+    let records = report.as_ref().and_then(|r| r.get("records")).and_then(|v| v.as_array()).map(Vec::len);
+    match (ok, status, records) {
+        (true, Some("ok"), Some(_)) => ("passed", None, None),
+        (true, Some("warning"), Some(n)) => (
+            "warning",
+            Some(format!(
+                "[RORS-DB-046] {n} Record(s) com tenant e nenhum `.tenant::<T>()` em `App::builder()`: rode \
+                 `rors check tenant`"
+            )),
+            None,
+        ),
+        (true, _, _) => ("warning", Some("saída de `check tenant` não reconhecida".into()), None),
         (false, _, _) => ("failed", None, Some(tail(&format!("{stdout}{stderr}"), 60))),
     }
 }
@@ -1404,6 +1451,22 @@ mod tests {
         assert_eq!(classify_authz(false, missing, "", true).0, "failed", "no CI, falha");
         assert_eq!(classify_authz(false, "", "error[E0308]", false).0, "failed");
         assert_eq!(classify_authz(true, "", "", false).0, "warning");
+    }
+
+    #[test]
+    fn records_with_a_tenant_and_no_resolver_are_only_a_warning() {
+        let ok = "{\"command\": \"check tenant\", \"status\": \"ok\", \"resolver\": null, \"records\": []}";
+        assert_eq!(classify_tenant(true, ok, ""), ("passed", None, None));
+        let missing = "Compiling x\n{\"command\": \"check tenant\", \"status\": \"warning\", \"code\": \"RORS-DB-046\", \
+                       \"resolver\": null, \"records\": [{}, {}]}";
+        let (status, reason, _) = classify_tenant(true, missing, "");
+        assert_eq!(status, "warning");
+        let reason = reason.unwrap();
+        assert!(reason.contains("RORS-DB-046") && reason.contains("2 Record(s)"), "{reason}");
+        assert!(reason.contains("rors check tenant"), "{reason}");
+        assert_eq!(classify_tenant(false, "", "error[E0308]").0, "failed", "build quebrado falha");
+        assert_eq!(classify_tenant(true, "", "").0, "warning", "saída que não se entende não passa");
+        assert_eq!(classify_tenant(true, "{\"status\": \"ok\"}", "").0, "warning", "sem `records`, não passa");
     }
 
     #[test]

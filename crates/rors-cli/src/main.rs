@@ -700,6 +700,11 @@ enum CheckCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Lista os Records com `#[record(tenant = "..")]` e o resolvedor de `.tenant::<T>()`; avisa se faltar (RORS-DB-046)
+    Tenant {
+        #[arg(long)]
+        json: bool,
+    },
     /// Prepara no banco, sem executar, cada consulta `sql!` do app e falha se ele recusar alguma (RORS-SQL-008)
     Sql {
         #[arg(long)]
@@ -1012,6 +1017,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Check(CheckCmd::Authz { json }) => {
             let root = project_root()?;
             let mut args = vec!["check".to_owned(), "authz".to_owned()];
+            if json {
+                args.push("--json".into());
+            }
+            cargo_run(&root, &args, true)
+        }
+        Cmd::Check(CheckCmd::Tenant { json }) => {
+            let root = project_root()?;
+            let mut args = vec!["check".to_owned(), "tenant".to_owned()];
             if json {
                 args.push("--json".into());
             }
