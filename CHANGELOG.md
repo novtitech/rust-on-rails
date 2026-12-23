@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Storage::open` lê um arquivo em pedaços de 64 KiB (`StoredFile`, `ObjectStream`), `Storage::download` responde o download em pedaços com `Content-Length` (ou `404`), e `Download::stream` envia qualquer `Stream` de tamanho conhecido como anexo (ADR 0434).
 - `Storage::put_stream` grava um `Stream` de pedaços (como `body.into_data_stream()`) sem juntar o arquivo na memória do `disk`, com o limite conferido a cada pedaço, gravação atômica, limpeza do temporário quando a gravação para no meio e o código `RORS-STOR-006` para a origem que falha (ADR 0433).
 - No boot, o serviço `disk` do `rors-storage` apaga de `storage.root/.rors-tmp/` os arquivos de gravações interrompidas com mais de 24 horas, até 10 000 por boot (ADR 0432).
 - Crate `rors-storage` (`rors::storage`): `.storage()` no boot e `ctx.storage()` com `put`, `get`, `exists` e `delete` por `StorageKey` validada, serviços `disk` (gravação atômica sob `storage.root`) e `memory` (só em `development` e `test`), limite `storage.max_object_bytes` e os códigos `RORS-STOR-001` a `RORS-STOR-005` (ADR 0431).
