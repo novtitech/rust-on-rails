@@ -45,4 +45,4 @@ Cada app reescreveria essa leitura, e um agente copiaria o exemplo.
 
 ## Fora deste incremento
 
-- O `rors generate tenant`, com a tabela de contas, o vínculo com o usuário e o resolvedor gerado.
+- O `rors generate tenant`, com a tabela de contas, o vínculo com o usuário e o resolvedor gerado (chegou no [ADR 0404](0404-generate-tenant.md)).

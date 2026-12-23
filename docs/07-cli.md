@@ -294,6 +294,16 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 >
 > Na action: `authorize!(permissions_of(user.id, &ctx.db()).await?.require(Perm::OrdersRefund))?;`. Não há tela para os papéis: o gerador avisa para criá-los num seed ou numa action protegida por `Perm::RolesManage`. Também pela ferramenta MCP `generate` (`kind: "rbac"`).
 
+### `rors generate tenant`
+
+> **Estado ([ADR 0404](decisoes/0404-generate-tenant.md)):** `rors g tenant [--dry-run] [--json]`, num projeto com `rors g auth`, gera na fatia `accounts` as organizações como tenant ([multi-tenant por linha](04-camada-de-dados.md)):
+> - a migration `create_organizations`, com `organizations` (`name` e `slug` único, até 63 caracteres) e `memberships` (as organizações de cada conta, sem repetir, com `ON DELETE CASCADE` a partir das duas) e, quando a fila não tem, a coluna do tenant em `rors_jobs` (`add_job_tenant`);
+> - `accounts/organizations.rs` com os Records `Organization` e `Membership`, `create_organization(nome, slug, dono, &mut tx)` (o dono entra como membro; slug fora do formato de subdomínio, ou repetido, é `422`), `add_member`, `remove_member` e o resolvedor `OrganizationTenant`, ligado com `.tenant::<features::accounts::OrganizationTenant>()` no `App::builder()`;
+> - `GET /organization`, com login, que devolve a organização da requisição;
+> - `tests/organizations.rs`.
+>
+> O resolvedor lê o subdomínio com `rors::tenant_subdomain` ([ADR 0403](decisoes/0403-tenant-pelo-subdominio.md)). Sem subdomínio ou sem login, a requisição não tem tenant. Com login, só um membro entra; o subdomínio desconhecido e a organização de outra pessoa recebem o mesmo `404`. Marque os Records de cada organização com `#[record(tenant = "organization_id")]`. O gerador recusa, sem mudar nada, um app que já liga um `.tenant::<..>()`. Também pela ferramenta MCP `generate` (`kind: "tenant"`).
+
 ### `rors generate mailer accounts boas_vindas`
 
 > **Estado (M5.12, [ADR 0049](decisoes/0049-generate-mailer.md)):** `rors g mailer <fatia> <email>… [--dry-run] [--json]` gera, numa fatia que já existe, para cada e-mail (snake_case, até 20 por chamada):
