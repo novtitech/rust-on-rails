@@ -345,6 +345,12 @@ pub trait JobsAdmin: Send + Sync {
     /// Os jobs que esgotaram as tentativas, do mais recente ao mais antigo.
     fn failed(&self, limit: u32) -> AdminFuture<'_, Vec<FailedJob>>;
 
+    /// A contagem por fila só dos jobs gravados com o tenant (ADR 0400). O padrão recusa, como o
+    /// de [`JobsAdmin::failed_for_tenant`].
+    fn status_for_tenant(&self, tenant: i64) -> AdminFuture<'_, Vec<QueueStatus>> {
+        Box::pin(async move { Err(format!("esta fila não conta jobs por tenant (tenant {tenant})").into()) })
+    }
+
     /// Os jobs falhos gravados com o tenant, do mais recente ao mais antigo (ADR 0398). O padrão
     /// recusa, para que uma implementação sem suporte a tenant não devolva uma lista vazia falsa.
     fn failed_for_tenant(&self, tenant: i64, _limit: u32) -> AdminFuture<'_, Vec<FailedJob>> {
@@ -781,6 +787,8 @@ mod tests {
     async fn a_queue_without_tenant_support_refuses_to_act_by_tenant() {
         let err = NoTenants.discard_tenant(4).await.expect_err("não diz que apagou o que não apagou");
         assert!(err.to_string().contains("não apaga jobs por tenant (tenant 4)"), "{err}");
+        let err = NoTenants.status_for_tenant(4).await.expect_err("não devolve uma contagem vazia falsa");
+        assert!(err.to_string().contains("não conta jobs por tenant (tenant 4)"), "{err}");
         let err = NoTenants.retry_tenant(4).await.expect_err("não diz que devolveu o que não devolveu");
         assert!(err.to_string().contains("não devolve jobs por tenant (tenant 4)"), "{err}");
         let err = NoTenants.failed_for_tenant(4, 10).await.expect_err("não devolve uma lista vazia falsa");

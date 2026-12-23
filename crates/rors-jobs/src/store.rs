@@ -564,6 +564,32 @@ pub(crate) async fn status(db: &Db) -> Result<Vec<QueueStatus>, DbError> {
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// A contagem por fila só dos jobs de um tenant (ADR 0400). Só numa tabela com a coluna
+/// `tenant_id`.
+pub(crate) async fn status_of_tenant(db: &Db, tenant: i64) -> Result<Vec<QueueStatus>, DbError> {
+    let now = now_ms();
+    let rows: Vec<StatusRow> = query(
+        "SELECT queue, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= ? THEN 1 ELSE 0 END) AS ready, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at > ? THEN 1 ELSE 0 END) AS scheduled, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NOT NULL THEN 1 ELSE 0 END) AS running, \
+         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END) AS failed, \
+         MIN(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= ? THEN run_at END) AS oldest_ready \
+         FROM rors_jobs WHERE tenant_id = ? GROUP BY queue ORDER BY queue",
+        "SELECT queue, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= $1 THEN 1 ELSE 0 END)::BIGINT AS ready, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at > $2 THEN 1 ELSE 0 END)::BIGINT AS scheduled, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NOT NULL THEN 1 ELSE 0 END)::BIGINT AS running, \
+         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END)::BIGINT AS failed, \
+         MIN(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= $3 THEN run_at END) AS oldest_ready \
+         FROM rors_jobs WHERE tenant_id = $4 GROUP BY queue ORDER BY queue",
+        vec![param(&now), param(&now), param(&now), param(&tenant)],
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
 struct FailedRow(FailedJob);
 
 impl FromRow for FailedRow {

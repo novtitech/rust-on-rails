@@ -195,6 +195,7 @@ fn help_lists_the_worker_and_jobs_commands() {
         "jobs discard <id>",
         "jobs discard --tenant <id>",
         "jobs retry --tenant <id>",
+        "jobs status --tenant <id> [--json]",
     ] {
         assert!(stdout(&out).contains(cmd), "{cmd}: {}", stdout(&out));
     }
@@ -901,6 +902,10 @@ fn jobs_failed_retry_and_discard_take_a_tenant() {
     assert_eq!(stdout(&out), "✔ nenhum job do tenant 4 na fila\n");
     let status: Value = serde_json::from_slice(&hello(&url, &["jobs", "status", "--json"]).stdout).unwrap();
     assert_eq!(status[0]["ready"], 1, "o job do tenant 5 fica: {status}");
+    let status: Value =
+        serde_json::from_slice(&hello(&url, &["jobs", "status", "--tenant", "5", "--json"]).stdout).unwrap();
+    assert_eq!((status[0]["queue"].as_str(), status[0]["ready"].as_i64()), (Some("audit"), Some(1)), "{status}");
+    assert_eq!(stdout(&hello(&url, &["jobs", "status", "--tenant", "4"])), "nenhum job do tenant 4 na fila\n");
     // Nenhum falhou: o `jobs failed` de um tenant diz isso, e o JSON é a lista vazia.
     assert_eq!(stdout(&hello(&url, &["jobs", "failed", "--tenant", "5"])), "nenhum job falho do tenant 5\n");
     let failed = hello(&url, &["jobs", "failed", "--tenant", "5", "--json"]);
@@ -912,14 +917,14 @@ fn jobs_failed_retry_and_discard_take_a_tenant() {
     // O `--tenant` não sobra num comando que o ignoraria.
     for args in [
         &["jobs", "discard", "5", "--tenant", "4"][..],
-        &["jobs", "status", "--tenant", "4"],
+        &["jobs", "schedules", "--tenant", "4"],
         &["jobs", "failed", "3", "--tenant", "4"],
         &["jobs", "retry", "3", "--tenant", "4"],
     ] {
         let out = hello(&url, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         let e = stderr(&out);
-        assert!(e.contains("`--tenant` só vale em `jobs failed`, `jobs retry` e `jobs discard`"), "{e}");
+        assert!(e.contains("`--tenant` só vale em `jobs status`, `jobs failed`, `jobs retry` e `jobs discard`"), "{e}");
     }
     for bad in ["0", "abc", "-3"] {
         let out = hello(&url, &["jobs", "discard", "--tenant", bad]);

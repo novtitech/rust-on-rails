@@ -921,3 +921,23 @@ async fn the_failed_jobs_of_one_tenant_go_back_to_the_queue_together() {
     assert_eq!((run.performed, run.failed), (0, 2));
     assert_eq!(queue(&app, "audit").await.failed, 1, "voltaram para a espera, não para os falhos");
 }
+
+#[tokio::test]
+async fn the_status_of_one_tenant_counts_only_its_jobs() {
+    use rors::record::tenant::with_tenant;
+    let app = app().await;
+    let db = app.ctx().db();
+    with_tenant(4_i64, enqueue(&app, "agora")).await;
+    with_tenant(4_i64, RecordAudit { message: "depois".into() }.enqueue_in(Duration::from_secs(3600), &db))
+        .await
+        .unwrap();
+    with_tenant(5_i64, enqueue(&app, "outro")).await;
+    enqueue(&app, "sem tenant").await;
+    assert_eq!(queue(&app, "audit").await.ready, 3, "a fila inteira");
+
+    let mine = jobs(&app).status_for_tenant(4).await.unwrap();
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    let audit = mine.first().unwrap();
+    assert_eq!((audit.queue.as_str(), audit.ready, audit.scheduled, audit.failed), ("audit", 1, 1, 0));
+    assert!(jobs(&app).status_for_tenant(6).await.unwrap().is_empty(), "um tenant sem jobs não tem fila");
+}

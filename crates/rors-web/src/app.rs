@@ -1162,6 +1162,7 @@ Comandos:
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
   jobs discard --tenant <id>  apaga todos os jobs de um tenant removido (pendentes, falhos e em execução)
+  jobs status --tenant <id> [--json]  a contagem por fila só dos jobs de um tenant
   jobs failed --tenant <id> [--json]  os jobs falhos de um tenant
   jobs retry --tenant <id>  devolve à fila os jobs falhos de um tenant
   contracts [--check] [--allow-breaking]
@@ -1192,7 +1193,7 @@ pub(crate) struct Cli {
     pub(crate) steps: Option<u32>,
     write: bool,
     limit: Option<usize>,
-    /// `--tenant N`, de `jobs discard`, `jobs failed` e `jobs retry` (ADRs 0397 a 0399).
+    /// `--tenant N`, de `jobs status`, `jobs failed`, `jobs retry` e `jobs discard` (ADRs 0397 a 0400).
     pub(crate) tenant: Option<i64>,
 }
 
@@ -1260,11 +1261,11 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
     }
     // Apagar a fila de um tenant é destrutivo: o `--tenant` não pode sobrar num comando que o
     // ignoraria, como `jobs discard 5 --tenant 4`, que apagaria o job 5 (ADR 0397).
-    let scoped = matches!(positional.as_slice(), [jobs, verb] if jobs == "jobs" && ["discard", "failed", "retry"].contains(&verb.as_str()));
+    let scoped = matches!(positional.as_slice(), [jobs, verb] if jobs == "jobs" && ["status", "failed", "retry", "discard"].contains(&verb.as_str()));
     if tenant.is_some() && !scoped {
         return Err(
-            "`--tenant` só vale em `jobs failed`, `jobs retry` e `jobs discard` (`--tenant <id>`), sem outros \
-                    argumentos"
+            "`--tenant` só vale em `jobs status`, `jobs failed`, `jobs retry` e `jobs discard` (`--tenant <id>`), \
+             sem outros argumentos"
                 .into(),
         );
     }

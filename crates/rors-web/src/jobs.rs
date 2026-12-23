@@ -106,13 +106,16 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match args {
-        ["status"] => match admin.status().await {
+        ["status"] => match queue_status(admin.as_ref(), cli.tenant).await {
             Ok(queues) if cli.json => {
                 println!("{}", serde_json::to_string_pretty(&queues).unwrap_or_default());
                 ExitCode::SUCCESS
             }
             Ok(queues) if queues.is_empty() => {
-                println!("nenhum job na fila");
+                match cli.tenant {
+                    Some(tenant) => println!("nenhum job do tenant {tenant} na fila"),
+                    None => println!("nenhum job na fila"),
+                }
                 ExitCode::SUCCESS
             }
             Ok(queues) => {
@@ -226,6 +229,17 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
 /// numa mensagem de erro) aparecem escapados em vez de serem interpretados.
 fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+/// A contagem de `jobs status`: só os jobs de um tenant com `--tenant` (ADR 0400), ou todos.
+async fn queue_status(
+    admin: &dyn JobsAdmin,
+    tenant: Option<i64>,
+) -> Result<Vec<rors_core::QueueStatus>, rors_core::admin::AdminError> {
+    match tenant {
+        Some(tenant) => admin.status_for_tenant(tenant).await,
+        None => admin.status().await,
+    }
 }
 
 /// Os jobs falhos de `jobs failed`: os de um tenant com `--tenant` (ADR 0398), ou todos.
