@@ -12,6 +12,9 @@
 mod disk;
 mod key;
 mod object;
+// A base do serviço `s3` (ADR 0442): o serviço que a usa chega no próximo incremento.
+#[cfg_attr(not(test), expect(dead_code, reason = "o serviço `s3` do próximo incremento assina com ela"))]
+mod sigv4;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};

@@ -1,0 +1,243 @@
+//! Assinatura AWS Signature Version 4 (SigV4) das requisições ao serviço `s3` (ADR 0442).
+//!
+//! Só a montagem do texto assinado: a criptografia é o HMAC-SHA256 e o SHA-256 dos crates
+//! `hmac` e `sha2` (RustCrypto). A requisição chega já com o caminho, a consulta e os
+//! cabeçalhos que vão para a rede; daqui sai o valor do cabeçalho `Authorization`.
+
+use std::fmt::Write as _;
+
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::{Digest as _, Sha256};
+
+/// O algoritmo do cabeçalho `Authorization`.
+const ALGORITHM: &str = "AWS4-HMAC-SHA256";
+
+/// O SHA-256 de um corpo vazio, em hexadecimal: o `x-amz-content-sha256` de `GET`, `HEAD` e
+/// `DELETE`.
+pub(crate) const EMPTY_PAYLOAD_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// As credenciais que assinam: o id da chave de acesso e o segredo.
+pub(crate) struct Credentials<'a> {
+    pub access_key_id: &'a str,
+    pub secret_access_key: &'a str,
+}
+
+/// Onde a assinatura vale: a região (`us-east-1`) e o serviço (`s3`).
+pub(crate) struct Scope<'a> {
+    pub region: &'a str,
+    pub service: &'a str,
+}
+
+/// A requisição a assinar, como vai para a rede.
+pub(crate) struct SignedRequest<'a> {
+    /// `GET`, `PUT`, `HEAD`, `DELETE`…
+    pub method: &'a str,
+    /// O caminho sem a consulta: cada segmento é codificado aqui (`/test$file.text` vira
+    /// `/test%24file.text`), então ele chega cru.
+    pub path: &'a str,
+    /// Os parâmetros da consulta, crus; um sem valor (`?lifecycle`) tem valor vazio.
+    pub query: &'a [(&'a str, &'a str)],
+    /// Os cabeçalhos assinados (nome e valor); `host` e `x-amz-date` precisam estar aqui.
+    pub headers: &'a [(&'a str, &'a str)],
+    /// O SHA-256 do corpo em hexadecimal (`x-amz-content-sha256`).
+    pub payload_sha256: &'a str,
+}
+
+/// O valor do cabeçalho `Authorization` de `request`, assinada em `amz_date` (o mesmo
+/// `AAAAMMDDThhmmssZ` do cabeçalho `x-amz-date`).
+pub(crate) fn authorization(
+    credentials: &Credentials<'_>,
+    scope: &Scope<'_>,
+    amz_date: &str,
+    request: &SignedRequest<'_>,
+) -> String {
+    let date = amz_date.get(..8).unwrap_or(amz_date);
+    let credential_scope = format!("{date}/{}/{}/aws4_request", scope.region, scope.service);
+    let (canonical, signed_headers) = canonical_request(request);
+    let string_to_sign = format!("{ALGORITHM}\n{amz_date}\n{credential_scope}\n{}", sha256_hex(canonical.as_bytes()));
+
+    let secret = format!("AWS4{}", credentials.secret_access_key);
+    let key = hmac(secret.as_bytes(), date.as_bytes());
+    let key = hmac(&key, scope.region.as_bytes());
+    let key = hmac(&key, scope.service.as_bytes());
+    let key = hmac(&key, b"aws4_request");
+    let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
+    format!(
+        "{ALGORITHM} Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
+        credentials.access_key_id
+    )
+}
+
+/// O SHA-256 de `bytes` em hexadecimal minúsculo.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// A requisição canônica e a lista dos cabeçalhos assinados (`host;x-amz-date`).
+fn canonical_request(request: &SignedRequest<'_>) -> (String, String) {
+    let path = encode(request.path, Slash::Keep);
+    let path = if path.is_empty() { "/".to_owned() } else { path };
+
+    let mut query: Vec<(String, String)> =
+        request.query.iter().map(|(k, v)| (encode(k, Slash::Encode), encode(v, Slash::Encode))).collect();
+    query.sort();
+    let query: Vec<String> = query.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+
+    let mut headers: Vec<(String, String)> =
+        request.headers.iter().map(|(name, value)| (name.to_ascii_lowercase(), collapse(value))).collect();
+    headers.sort();
+    let canonical_headers: String = headers.iter().map(|(name, value)| format!("{name}:{value}\n")).collect();
+    let signed_headers = headers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(";");
+
+    let canonical = format!(
+        "{}\n{path}\n{}\n{canonical_headers}\n{signed_headers}\n{}",
+        request.method,
+        query.join("&"),
+        request.payload_sha256
+    );
+    (canonical, signed_headers)
+}
+
+/// Se a `/` do caminho fica como está (no caminho) ou é codificada (na consulta).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slash {
+    Keep,
+    Encode,
+}
+
+/// A codificação de URI da SigV4: só `A-Z a-z 0-9 - _ . ~` ficam como estão; o resto vira
+/// `%XX` em maiúsculas, byte a byte do UTF-8.
+fn encode(text: &str, slash: Slash) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'~')
+            || (byte == b'/' && slash == Slash::Keep)
+        {
+            out.push(char::from(byte));
+        } else {
+            // Escrever numa `String` não falha.
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// O valor do cabeçalho sem os espaços das pontas e com cada sequência de espaços reduzida a um.
+fn collapse(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
+    match Hmac::<Sha256>::new_from_slice(key) {
+        Ok(mut mac) => {
+            mac.update(data);
+            mac.finalize().into_bytes().to_vec()
+        }
+        // O HMAC aceita chave de qualquer tamanho: este ramo não acontece.
+        Err(_) => Vec::new(),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Escrever numa `String` não falha.
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    //! Os exemplos de "Signature Calculations for the Authorization Header" da documentação
+    //! do Amazon S3 (credenciais fictícias da própria AWS).
+
+    use super::*;
+
+    const CREDENTIALS: Credentials<'static> = Credentials {
+        access_key_id: "AKIAIOSFODNN7EXAMPLE",
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    };
+    const SCOPE: Scope<'static> = Scope { region: "us-east-1", service: "s3" };
+    const DATE: &str = "20130524T000000Z";
+    const HOST: &str = "examplebucket.s3.amazonaws.com";
+
+    fn signature(request: &SignedRequest<'_>) -> String {
+        let auth = authorization(&CREDENTIALS, &SCOPE, DATE, request);
+        auth.rsplit_once("Signature=").map(|(_, sig)| sig.to_owned()).unwrap_or_default()
+    }
+
+    #[test]
+    fn get_object_with_a_range() {
+        let request = SignedRequest {
+            method: "GET",
+            path: "/test.txt",
+            query: &[],
+            headers: &[
+                ("Host", HOST),
+                ("Range", "bytes=0-9"),
+                ("x-amz-content-sha256", EMPTY_PAYLOAD_SHA256),
+                ("x-amz-date", DATE),
+            ],
+            payload_sha256: EMPTY_PAYLOAD_SHA256,
+        };
+        assert_eq!(
+            authorization(&CREDENTIALS, &SCOPE, DATE, &request),
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+             SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, \
+             Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        );
+    }
+
+    #[test]
+    fn put_object_encodes_the_path_and_signs_the_payload_hash() {
+        let payload = sha256_hex(b"Welcome to Amazon S3.");
+        assert_eq!(payload, "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072");
+        let request = SignedRequest {
+            method: "PUT",
+            path: "/test$file.text",
+            query: &[],
+            headers: &[
+                ("Date", "Fri, 24 May 2013 00:00:00 GMT"),
+                ("Host", HOST),
+                ("x-amz-date", DATE),
+                ("x-amz-storage-class", "REDUCED_REDUNDANCY"),
+                ("x-amz-content-sha256", &payload),
+            ],
+            payload_sha256: &payload,
+        };
+        assert_eq!(signature(&request), "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd");
+    }
+
+    #[test]
+    fn a_query_parameter_without_value_is_signed_with_an_empty_value() {
+        let request = SignedRequest {
+            method: "GET",
+            path: "/",
+            query: &[("lifecycle", "")],
+            headers: &[("Host", HOST), ("x-amz-content-sha256", EMPTY_PAYLOAD_SHA256), ("x-amz-date", DATE)],
+            payload_sha256: EMPTY_PAYLOAD_SHA256,
+        };
+        assert_eq!(signature(&request), "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543");
+    }
+
+    #[test]
+    fn query_parameters_are_sorted_by_name() {
+        let request = SignedRequest {
+            method: "GET",
+            path: "",
+            query: &[("prefix", "J"), ("max-keys", "2")],
+            headers: &[("Host", HOST), ("x-amz-content-sha256", EMPTY_PAYLOAD_SHA256), ("x-amz-date", DATE)],
+            payload_sha256: EMPTY_PAYLOAD_SHA256,
+        };
+        assert_eq!(signature(&request), "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7");
+    }
+
+    #[test]
+    fn encoding_keeps_only_unreserved_bytes() {
+        assert_eq!(encode("a b/ç~.-_", Slash::Keep), "a%20b/%C3%A7~.-_");
+        assert_eq!(encode("a/b+c=", Slash::Encode), "a%2Fb%2Bc%3D");
+        assert_eq!(collapse("  a   b  "), "a b");
+    }
+}
