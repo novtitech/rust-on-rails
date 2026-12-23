@@ -15,6 +15,7 @@ mod object;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use rors_core::{Config, Ctx, Services};
@@ -67,7 +68,8 @@ pub struct Storage {
 
 enum Backend {
     Disk(disk::Disk),
-    Memory(Mutex<BTreeMap<StorageKey, Bytes>>),
+    /// O conteúdo e a hora do `put`, que faz as vezes da data de modificação do disco.
+    Memory(Mutex<BTreeMap<StorageKey, (Bytes, SystemTime)>>),
 }
 
 impl std::fmt::Debug for Storage {
@@ -133,7 +135,7 @@ impl Storage {
         match &self.backend {
             Backend::Disk(disk) => disk.put(key, &bytes).await?,
             Backend::Memory(map) => {
-                map.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), bytes);
+                map.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), (bytes, SystemTime::now()));
             }
         }
         Ok(size)
@@ -170,7 +172,9 @@ impl Storage {
                 while let Some(chunk) = source.next(chunks.as_mut()).await? {
                     whole.extend_from_slice(&chunk);
                 }
-                map.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), whole.freeze());
+                map.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(key.clone(), (whole.freeze(), SystemTime::now()));
                 Ok(source.received)
             }
         }
@@ -185,7 +189,9 @@ impl Storage {
     pub async fn get(&self, key: &StorageKey) -> Result<Option<Bytes>, StorageError> {
         match &self.backend {
             Backend::Disk(disk) => disk.get(key, self.max_object_bytes).await,
-            Backend::Memory(map) => Ok(map.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()),
+            Backend::Memory(map) => {
+                Ok(map.lock().unwrap_or_else(PoisonError::into_inner).get(key).map(|(bytes, _)| bytes.clone()))
+            }
         }
     }
 
@@ -200,13 +206,16 @@ impl Storage {
         match &self.backend {
             Backend::Disk(disk) => disk.open_file(key, self.max_object_bytes).await,
             Backend::Memory(map) => {
-                Ok(map.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned().map(StoredFile::memory))
+                let map = map.lock().unwrap_or_else(PoisonError::into_inner);
+                Ok(map.get(key).map(|(bytes, modified)| StoredFile::memory(bytes.clone(), *modified)))
             }
         }
     }
 
-    /// A resposta de download de `key`, enviada em pedaços com `Content-Length` e o nome
-    /// `filename` no `Content-Disposition` (limpo por [`Download`](rors_web::Download)).
+    /// A resposta de download de `key`, enviada em pedaços com `Content-Length`, o nome
+    /// `filename` no `Content-Disposition` (limpo por [`Download`](rors_web::Download)) e o
+    /// `Last-Modified` do arquivo (ADR 0435). O padrão é `no-store`; com `.revalidate()`, o
+    /// navegador guarda uma cópia e recebe `304` enquanto o arquivo não mudar.
     ///
     /// ```ignore
     /// #[action(GET "/relatorios/{id}/arquivo", name = "reports.file")]
@@ -222,7 +231,14 @@ impl Storage {
     /// `RORS-STOR-*` vai para o log, não para a resposta).
     pub async fn download(&self, key: &StorageKey, filename: &str) -> Result<rors_web::Download, rors_web::AppError> {
         match self.open(key).await {
-            Ok(Some(file)) => Ok(rors_web::Download::stream(filename, file.len(), file.into_stream())),
+            Ok(Some(file)) => {
+                let modified = file.modified().and_then(rors_web::LastModified::from_system_time);
+                let download = rors_web::Download::stream(filename, file.len(), file.into_stream());
+                Ok(match modified {
+                    Some(at) => download.last_modified(at),
+                    None => download,
+                })
+            }
             Ok(None) => Err(rors_web::AppError::not_found("Arquivo não encontrado.")),
             Err(e) => {
                 tracing::error!(error = %e, "não foi possível abrir o arquivo do `Storage::download`");

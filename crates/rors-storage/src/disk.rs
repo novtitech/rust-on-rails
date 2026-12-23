@@ -125,7 +125,7 @@ impl Disk {
         if meta.len() > limit {
             return Err(StorageError::TooLarge { key: key.to_string(), size: meta.len(), limit });
         }
-        Ok(Some(StoredFile::disk(file, meta.len())))
+        Ok(Some(StoredFile::disk(file, meta.len(), meta.modified().ok())))
     }
 
     pub(crate) async fn delete(&self, key: &StorageKey) -> Result<bool, StorageError> {

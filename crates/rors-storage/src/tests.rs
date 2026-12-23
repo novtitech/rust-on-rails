@@ -304,3 +304,18 @@ async fn open_honours_the_limit_and_works_in_memory() {
     assert!(empty.is_empty());
     assert_eq!(drain(empty.into_stream()).await.0, Vec::<usize>::new(), "sem pedaço vazio");
 }
+
+#[tokio::test]
+async fn open_reports_when_the_file_was_last_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    store.put(&key("a"), "x").await.unwrap();
+    let on_disk = std::fs::metadata(dir.path().join("storage/a")).unwrap().modified().unwrap();
+    assert_eq!(store.open(&key("a")).await.unwrap().unwrap().modified(), Some(on_disk));
+
+    let memory = storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap();
+    let before = std::time::SystemTime::now();
+    memory.put(&key("m"), "x").await.unwrap();
+    let modified = memory.open(&key("m")).await.unwrap().unwrap().modified().expect("hora do put");
+    assert!(modified >= before && modified <= std::time::SystemTime::now());
+}

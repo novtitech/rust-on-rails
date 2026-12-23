@@ -154,6 +154,15 @@ impl Download {
         self
     }
 
+    /// Põe o `Last-Modified` na resposta, como o [`Download::file`] faz com a data do arquivo.
+    /// Com [`revalidate`](Self::revalidate), a requisição seguinte com `If-Modified-Since` igual
+    /// ou posterior recebe `304` sem corpo (ADR 0435).
+    #[must_use]
+    pub fn last_modified(mut self, at: crate::LastModified) -> Self {
+        self.last_modified = HeaderValue::from_str(&at.to_string()).ok();
+        self
+    }
+
     /// Troca o `Content-Type` (`text/csv; charset=utf-8`). Um valor que não cabe num cabeçalho
     /// vira `500` na resposta.
     #[must_use]
@@ -287,6 +296,14 @@ mod tests {
         assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"id\n1\n");
+    }
+
+    #[test]
+    fn last_modified_goes_into_the_response() {
+        let at = crate::LastModified::from_unix_secs(784_111_777).unwrap();
+        let res = Download::new("a.txt", "x").last_modified(at).into_response();
+        assert_eq!(res.headers()[header::LAST_MODIFIED], "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert!(Download::new("a.txt", "x").into_response().headers().get(header::LAST_MODIFIED).is_none());
     }
 
     #[test]

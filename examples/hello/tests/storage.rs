@@ -1,8 +1,18 @@
 //! Contrato dos arquivos (ADR 0431): `.storage()` no boot, `ctx.storage()` e as recusas de
 //! configuração que impedem a aplicação de subir.
 
-use rors::storage::{CtxStorageExt as _, StorageExt as _, StorageKey};
+use rors::prelude::*;
 use rors::testing::TestApp;
+
+/// A chave que a action de teste serve.
+const REPORT: &str = "relatorios/mensal.csv";
+
+/// Baixa `REPORT` do storage deixando o navegador revalidar a cópia (ADR 0435).
+#[action(GET "/storage-test/report", name = "storage_test.report")]
+pub async fn report(ctx: Ctx) -> Result<Download> {
+    let key = StorageKey::new(REPORT).map_err(|e| AppError::internal(e.to_string()))?;
+    Ok(ctx.storage().download(&key, "mensal.csv").await?.revalidate())
+}
 
 #[tokio::test]
 async fn storage_boots_creates_the_root_and_round_trips_files() {
@@ -98,4 +108,39 @@ async fn download_streams_a_stored_file_as_an_attachment() {
     let missing = StorageKey::new("relatorios/nao-existe.csv").expect("chave válida");
     let res = storage.download(&missing, "x.csv").await.expect_err("404").into_response();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+/// `GET uri` com `If-Modified-Since: date`.
+#[expect(clippy::expect_used, reason = "auxiliar de teste: falhar cedo é a asserção")]
+async fn since(app: &TestApp, uri: &str, date: &str) -> rors::testing::TestResponse {
+    let req = rors::axum::http::Request::get(uri)
+        .header("if-modified-since", date)
+        .body(rors::axum::body::Body::empty())
+        .expect("requisição");
+    app.request(req).await
+}
+
+#[tokio::test]
+async fn a_revalidated_storage_download_answers_304_until_the_file_changes() {
+    use rors::axum::http::StatusCode;
+
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let app = TestApp::new(hello::app().storage().set("storage.root", dir.path().to_string_lossy().as_ref()));
+    let key = StorageKey::new(REPORT).expect("chave válida");
+    app.ctx().storage().put(&key, "mês,total\njan,3\n").await.expect("grava");
+    let modified = std::fs::metadata(dir.path().join(REPORT)).and_then(|m| m.modified()).expect("data");
+    let modified = rors::LastModified::from_system_time(modified).expect("data HTTP").to_string();
+
+    let res = app.get("/storage-test/report").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.header("last-modified"), Some(modified.as_str()));
+    assert_eq!(res.header("cache-control"), Some("private, no-cache"));
+    assert_eq!(res.text(), "mês,total\njan,3\n");
+
+    let res = since(&app, "/storage-test/report", &modified).await;
+    assert_eq!(res.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(res.text(), "");
+
+    let res = since(&app, "/storage-test/report", "Thu, 01 Jan 1970 00:00:00 GMT").await;
+    assert_eq!(res.status, StatusCode::OK, "o arquivo mudou depois dessa data");
 }

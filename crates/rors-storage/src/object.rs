@@ -14,22 +14,33 @@ const CHUNK_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct StoredFile {
     len: u64,
+    modified: Option<std::time::SystemTime>,
     chunks: ObjectStream,
 }
 
 impl StoredFile {
-    pub(crate) fn disk(file: tokio::fs::File, len: u64) -> Self {
-        Self { len, chunks: ObjectStream(Inner::Disk { file, remaining: len, buf: vec![0; CHUNK_BYTES] }) }
+    pub(crate) fn disk(file: tokio::fs::File, len: u64, modified: Option<std::time::SystemTime>) -> Self {
+        Self { len, modified, chunks: ObjectStream(Inner::Disk { file, remaining: len, buf: vec![0; CHUNK_BYTES] }) }
     }
 
-    pub(crate) fn memory(bytes: Bytes) -> Self {
+    pub(crate) fn memory(bytes: Bytes, modified: std::time::SystemTime) -> Self {
         let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        Self { len, chunks: ObjectStream(Inner::Memory(Some(bytes).filter(|b| !b.is_empty()))) }
+        Self {
+            len,
+            modified: Some(modified),
+            chunks: ObjectStream(Inner::Memory(Some(bytes).filter(|b| !b.is_empty()))),
+        }
     }
 
     /// O tamanho em bytes, conferido na abertura.
     pub fn len(&self) -> u64 {
         self.len
+    }
+
+    /// A data da última gravação: a de modificação do arquivo no `disk`, a do `put` no
+    /// `memory`. `None` se o sistema de arquivos não a informa.
+    pub fn modified(&self) -> Option<std::time::SystemTime> {
+        self.modified
     }
 
     /// Se o arquivo está vazio.
