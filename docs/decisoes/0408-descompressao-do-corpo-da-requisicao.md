@@ -38,4 +38,4 @@ Descomprimir na entrada tem um risco conhecido, a *decompression bomb*: poucos K
 ## Fora deste incremento
 
 - Brotli e zstd na entrada.
-- Ligar ou desligar por action.
+- Ligar ou desligar por action (chegou no ADR 0409).

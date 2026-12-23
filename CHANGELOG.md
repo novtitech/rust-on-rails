@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `#[action(.., decompress = true|false)]`: troca o `web.request_decompression` só na action, para descomprimir o gzip só numa importação em lote ou para receber o corpo comprimido com a chave ligada; `"decompress"` no `rors routes --json` (ADR 0409).
 - `web.request_decompression` (padrão `false`): o corpo com `Content-Encoding: gzip` chega descomprimido à idempotência, à sessão e à action. O `body_limit` da action (ou os 2 MiB) vale também para o tamanho descomprimido, com `413` acima dele (proteção contra *decompression bomb*). Outra codificação é `415` e um gzip corrompido é `400` (ADR 0408).
 - `#[action(.., compress = false)]`: as respostas da action, inclusive as de erro, saem sem gzip e sem `Vary: Accept-Encoding`, mesmo com `web.compression`; `"compress": false` no `rors routes --json` (ADR 0406).
 - `rors generate model .. --tenant` (e `tenant: true` no MCP): o Record de uma organização do `rors generate tenant`, com `organization_id` (FK e índice), `#[record(tenant = "organization_id")]`, o changeset sem a coluna, cada `:uniq` único dentro da organização e o teste gravando no escopo do tenant. O `rors generate tenant` passa a exportar `NewOrganization` (ADR 0405).

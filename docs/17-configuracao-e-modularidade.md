@@ -133,7 +133,7 @@ flowchart LR
 | Ambiente | `config/production.toml`, variáveis `RORS__*` | `telemetry.otel.ratio = 0.05` em produção |
 | Fatia | `slice.toml` | `[slice.overrides] web.timeout = "30s"` na fatia `reports` |
 | Escopo de rotas | `routes.rs` | `r.scope("/admin", …).layer(...)` |
-| Action | Atributo | `#[action(timeout = "60s", body_limit = "50MB", rate_limit = "5/min")]` |
+| Action | Atributo | `#[action(timeout = "60s", body_limit = "50MB", rate_limit = "5/min", decompress = true)]` |
 | Tenant / usuário (runtime) | Feature flags (§17.7) | Novo checkout só para 10% dos tenants |
 
 > **Estado:** os três atributos já existem: `body_limit` ([ADR 0139](decisoes/0139-body-limit-por-action.md)), `timeout` ([ADR 0140](decisoes/0140-timeout-por-action.md)) e `rate_limit` ([ADR 0141](decisoes/0141-rate-limit-por-action.md)). A ordem entre eles é livre, depois do método e do path.
