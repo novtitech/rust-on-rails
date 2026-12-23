@@ -2930,3 +2930,34 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     let message = err(scaffold_with(root, &opts("Note", &args(&["file:attachment"]), None), NOW, Owner::SignedInUser));
     assert!(message.contains("ainda não gera o upload"), "{message}");
 }
+
+#[test]
+fn layout_creates_the_folder_layout_that_the_new_boot_already_uses() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let main = read(root, "web/src/main.tsx");
+    assert!(main.contains(r#"layouts: import.meta.glob("./pages/**/layout.tsx", { eager: true })"#), "{main}");
+    assert!(main.contains(r#""!./pages/**/layout.tsx""#), "o layout não vira página: {main}");
+    assert!(read(root, "web/src/rors/layouts.ts").contains("export function layoutChain"));
+
+    let LayoutPlan { plan, warnings } = layout(root, "admin/reports/").unwrap();
+    plan.apply(root, false).unwrap();
+    let tsx = read(root, "web/src/pages/admin/reports/layout.tsx");
+    assert!(tsx.contains("export default function AdminReportsLayout({ children }"), "{tsx}");
+    assert!(tsx.contains("src/pages/admin/reports/") && tsx.contains("É só visual"), "{tsx}");
+    assert!(warnings.is_empty(), "o boot novo já passa os layouts: {warnings:?}");
+
+    assert!(err(layout(root, "admin/reports")).contains("já existe"));
+    for bad in ["", "/", "Admin", "admin/../x", "admin//x", "1admin", "admin/x y", "a/b/c/d/e/f/g/h/i"] {
+        assert!(err(layout(root, bad)).contains("pasta de páginas inválida"), "{bad:?}");
+    }
+
+    // Um projeto de antes do ADR 0447: o layout é criado, com o passo que falta no boot.
+    fs::write(root.join("web/src/main.tsx"), "createBridgeApp({ pages: import.meta.glob(\"./pages/**/*.tsx\") });\n")
+        .unwrap();
+    let LayoutPlan { warnings, .. } = layout(root, "conta").unwrap();
+    assert!(warnings.iter().any(|w| w.contains("import.meta.glob(\"./pages/**/layout.tsx\"")), "{warnings:?}");
+
+    let api = project(Database::Sqlite);
+    assert!(err(layout(api.path(), "admin")).contains("não tem frontend"));
+}

@@ -501,6 +501,17 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Layout de uma pasta de páginas: web/src/pages/<pasta>/layout.tsx, dentro do AppLayout
+    Layout {
+        /// Pasta em web/src/pages/, como `admin` ou `admin/reports`
+        dir: String,
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Porta de uma fatia: trait em ports.rs, adaptador e falso em src/infra/, registro no app e teste (nível 3)
     Port {
         /// Fatia existente, como `orders`
@@ -1915,6 +1926,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let plan = data::page(&root, &opts)?;
             let next = "rors contracts (os tipos das props) e escreva a página";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::PAGE_WARNING]);
+        }
+        GenerateCmd::Layout { dir, dry_run, json } => {
+            let data::LayoutPlan { plan, warnings } = data::layout(&root, &dir)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "escreva a moldura; as páginas da pasta já a usam (o acesso continua na action)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Port { slice, name, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
