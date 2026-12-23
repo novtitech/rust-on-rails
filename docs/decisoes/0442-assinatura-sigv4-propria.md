@@ -30,7 +30,7 @@ A pessoa mantenedora escolheu, em 2026-12-23, a assinatura própria.
    - `GET ?max-keys=2&prefix=J`, uma consulta fora de ordem.
 
    As quatro assinaturas batem byte a byte.
-3. **Interno por enquanto.** O módulo é `pub(crate)`, porque só o serviço `s3` o usa. Até o serviço chegar, o `dead_code` fica declarado com `expect` e motivo.
+3. **Interno.** O módulo é `pub(crate)`, porque só o serviço `s3` o usa ([ADR 0443](0443-servico-s3.md)).
 
 ## Alternativas consideradas
 
@@ -47,6 +47,6 @@ A pessoa mantenedora escolheu, em 2026-12-23, a assinatura própria.
 
 ## Fora deste incremento
 
-- O serviço `storage.service = "s3"`: configuração (`bucket`, `region`, `endpoint`, credenciais por variável de ambiente), cliente HTTPS e as operações do `Storage`.
+- O serviço `storage.service = "s3"`: configuração (`bucket`, `region`, `endpoint`, credenciais por variável de ambiente), cliente HTTPS e as operações do `Storage` (chegou no [ADR 0443](0443-servico-s3.md)).
 - URLs pré-assinadas para download direto.
 - Envio em partes (*multipart upload*) para arquivos grandes.

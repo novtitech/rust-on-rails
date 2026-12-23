@@ -160,7 +160,7 @@ O suporte de primeira classe ao **SQL Server / Azure SQL** torna o RoRs uma opç
 - `release_command = "./ecommerce migrate"`.
 - Os segredos ficam nos secrets do Fly, e os health checks usam `/up` e `/ready`.
 - Multirregião: réplicas de leitura próximas dos usuários com o roteamento de leitura do `rors-record` e escrita no primário.
-- Storage compatível com S3 (Tigris) configurado no `rors-storage`.
+- Storage compatível com S3 (Tigris) configurado no `rors-storage`: o serviço `s3` existe ([ADR 0443](decisoes/0443-servico-s3.md)); a geração da configuração pelo `rors deploy` é planejada.
 
 ### Railway
 
