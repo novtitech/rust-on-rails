@@ -68,6 +68,6 @@ Todo o resto (uploads, variantes, S3) precisa antes de uma porta única, que é 
 - Variantes de imagem.
 - O tipo de campo `attachment` nos geradores.
 - O *claim check* da mensageria.
-- Leitura e escrita em *streaming*.
+- Leitura e escrita em *streaming* (a escrita chegou no [ADR 0433](0433-gravacao-em-streaming-no-storage.md)).
 - Limpeza das sobras de `.rors-tmp/` no boot (chegou no [ADR 0432](0432-limpeza-das-sobras-do-storage.md)).
 - Metadados por arquivo: tipo de conteúdo e checksum.

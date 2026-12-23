@@ -435,4 +435,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0430](0430-check-security-lista-destino-aberto.md) | `rors check security` lista o destino de webhook aberto a redes privadas | Proposta |
 | [0431](0431-armazenamento-de-arquivos.md) | `rors-storage`: arquivos por chave validada, serviços `disk` e `memory` | Proposta |
 | [0432](0432-limpeza-das-sobras-do-storage.md) | O boot do `disk` limpa as sobras antigas de `.rors-tmp/` | Proposta |
+| [0433](0433-gravacao-em-streaming-no-storage.md) | `Storage::put_stream`: gravação em *streaming* com limite por pedaço | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
