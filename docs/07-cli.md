@@ -955,7 +955,7 @@ Detalhes no [ADR 0391](decisoes/0391-check-tenant.md).
 
 ### `rors check authz`
 
-`rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. As leituras (`GET`) com um segmento `{id}` no caminho que não usam `Load<R, P>`, `authorize!` nem `skip_authz` aparecem num aviso, sem mudar o código de saída ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)): são as candidatas a IDOR. As actions `#[action(.., sensitive)]`, cujo `authorize!` registra também o permitido ([ADR 0383](decisoes/0383-acoes-sensiveis.md)), aparecem no bloco "Sensíveis" e no campo `sensitive` do JSON, também sem mudar o código de saída; no `rors routes --json`, elas têm `"sensitive": true` ([ADR 0384](decisoes/0384-acoes-sensiveis-no-check-authz.md)). Uma action de comando com `Load` e sem `authorize!` continua falhando, porque ver não implica poder mudar. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
+`rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. As leituras (`GET`) com um segmento `{id}` no caminho que não usam `Load<R, P>`, `authorize!` nem `skip_authz` aparecem num aviso, sem mudar o código de saída ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)): são as candidatas a IDOR. Com `security.authz.reads_by_id = "deny"`, elas saem no stderr com `✗ [RORS-SEC-022]` e o código de saída é 1; com comandos sem autorização também, o `code` continua `RORS-SEC-020` ([ADR 0416](decisoes/0416-leituras-por-id-negadas-no-check-authz.md)). As actions `#[action(.., sensitive)]`, cujo `authorize!` registra também o permitido ([ADR 0383](decisoes/0383-acoes-sensiveis.md)), aparecem no bloco "Sensíveis" e no campo `sensitive` do JSON, também sem mudar o código de saída; no `rors routes --json`, elas têm `"sensitive": true` ([ADR 0384](decisoes/0384-acoes-sensiveis-no-check-authz.md)). Uma action de comando com `Load` e sem `authorize!` continua falhando, porque ver não implica poder mudar. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
 
 ```text
 $ rors check authz
@@ -976,12 +976,13 @@ O `--json` traz:
 |-------|----------|
 | `tool` | `"check.authz"` |
 | `status` | `"ok"` ou `"failed"` |
-| `code` | `"RORS-SEC-020"`, só quando falha |
+| `code` | `"RORS-SEC-020"` (comandos) ou `"RORS-SEC-022"` (só leituras, com `reads_by_id = "deny"`), só quando falha |
 | `commands`, `authorized` | quantas actions de comando há e quantas aplicam `authorize!` |
 | `skipped`, `unchecked` | listas de `{name, method, path, file, line}`; os itens de `skipped` têm também `reason` |
 | `queries_not_checked` | quantas actions de leitura há (a falha não depende delas) |
 | `reads_scoped` | quantas leituras com `{id}` usam `Load<R, P>` |
-| `reads_unchecked` | lista das leituras com `{id}` sem `Load`, `authorize!` nem `skip_authz` (aviso) |
+| `reads_unchecked` | lista das leituras com `{id}` sem `Load`, `authorize!` nem `skip_authz` (aviso, ou falha com `deny`) |
+| `reads_by_id` | `"warn"` ou `"deny"`, o valor de `security.authz.reads_by_id` |
 | `sensitive` | lista das actions `#[action(.., sensitive)]`, comandos e leituras (informativo) |
 | `scope` | o que o check não confere (as demais leituras e as rotas de `.routes(..)`) |
 
