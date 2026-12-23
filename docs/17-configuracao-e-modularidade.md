@@ -55,6 +55,8 @@ admin = false
 
 `rors new <nome> --preset <preset>` escolhe um conjunto inicial. Depois, qualquer item pode ser ligado ou desligado.
 
+> **Estado:** existem os presets `fullstack`, `api`, `minimal` e `microservice`, com os atalhos `--api` e `--microservice` ([ADR 0446](decisoes/0446-atalhos-api-e-microservice.md)). O `microservice` traz hoje a API sem `web/`, a fila de jobs, o `Dockerfile` e o compose com PostgreSQL ([ADR 0445](decisoes/0445-docker-no-rors-new.md)); o JWT de *resource server*, a mensageria e o i18n desligado da tabela abaixo são planejados. `enterprise` e `worker` também são planejados.
+
 | Módulo | `fullstack` (padrão) | `api` | `minimal` | `enterprise` | `microservice` | `worker` |
 |--------|:-:|:-:|:-:|:-:|:-:|:-:|
 | web / record / migrate | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ web |

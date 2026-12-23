@@ -44,6 +44,6 @@ O [docs/07](../07-cli.md) já previa o `rors new` criando os arquivos de contêi
 
 ## Fora deste incremento
 
-- Os atalhos `--api` e `--microservice` e o preset `microservice`.
+- Os atalhos `--api` e `--microservice` e o preset `microservice` (chegaram no [ADR 0446](0446-atalhos-api-e-microservice.md)).
 - Imagem multi-arquitetura e assinatura da imagem no `rors new`.
 - Redis e a stack de observabilidade no compose.

@@ -109,13 +109,14 @@ rors
 
 ### `rors new ecommerce`
 
-> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5). O preset `fullstack` (padrão) cria `web/` com React, Vite, Tailwind e `@inertiajs/react`; `--preset api` e `--preset minimal` não criam ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)). Com `web/package.json`, o `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; `web/src/generated` desatualizado é `warning`) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é `warning`, e `failed` com a variável `CI` definida). No CI, use também `rors contracts --check`, que falha. Todo projeto novo traz `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, um `build.rs` e `.i18n(rors::locales!())` ([ADR 0026](decisoes/0026-i18n-fluent.md)). Todo projeto novo também traz o `Dockerfile` e o `.dockerignore` na raiz e, com `--db postgres`, o `deploy/docker-compose.yml` de desenvolvimento; `--no-docker` deixa os três de fora ([ADR 0445](decisoes/0445-docker-no-rors-new.md)).
+> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5). O preset `fullstack` (padrão) cria `web/` com React, Vite, Tailwind e `@inertiajs/react`; `--preset api` e `--preset minimal` não criam ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)). Com `web/package.json`, o `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; `web/src/generated` desatualizado é `warning`) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é `warning`, e `failed` com a variável `CI` definida). No CI, use também `rors contracts --check`, que falha. Todo projeto novo traz `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, um `build.rs` e `.i18n(rors::locales!())` ([ADR 0026](decisoes/0026-i18n-fluent.md)). `--api` e `--microservice` são atalhos de `--preset api` e `--preset microservice`, e juntos com `--preset` são recusados. O preset `microservice` cria a API sem `web/` com a fila de jobs ligada (`.jobs()` e a migration `create_rors_jobs`) e exige banco; a autenticação JWT e a mensageria do docs/17 são planejadas ([ADR 0446](decisoes/0446-atalhos-api-e-microservice.md)). Todo projeto novo também traz o `Dockerfile` e o `.dockerignore` na raiz e, com `--db postgres`, o `deploy/docker-compose.yml` de desenvolvimento; `--no-docker` deixa os três de fora ([ADR 0445](decisoes/0445-docker-no-rors-new.md)).
 
 ```bash
 rors new ecommerce                                  # PostgreSQL + React + Bridge (padrão)
 rors new ecommerce --db mysql|mariadb|sqlite|sqlserver
 rors new ecommerce --frontend react|leptos|htmx|none
-rors new ecommerce --api                            # só API (sem web/, sem sessões/CSRF)
+rors new ecommerce --api                            # atalho de --preset api: só API, sem web/
+rors new pagamentos --microservice                  # atalho de --preset microservice: API com a fila de jobs
 rors new ecommerce --ssr --islands
 rors new ecommerce --jobs db|redis --cable pg|redis|nats
 rors new ecommerce --preset fullstack|api|minimal|enterprise|microservice|worker|@org/preset
