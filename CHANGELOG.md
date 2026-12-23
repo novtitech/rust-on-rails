@@ -77,6 +77,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O `rors db lint` aceita o `drop_column` de uma coluna marcada com `#[record(deprecated_column = "..")]`: é o contract do expand/contract. O achado continua na lista, com o Record no motivo; o `m.allow(..)` da migration vence (ADR 0412).
 - `link` e `unlink` da `many_to_many` conferem o tenant dos dois lados quando o Record tem `#[record(tenant = "..")]`. Antes, gravavam ou apagavam a linha da junção sem olhar o escopo. O lado de outro tenant é `404` (`RORS-DB-012`), como um id que não existe, e sem escopo é `RORS-DB-044` (ADR 0407).
 - O `CspNonce` guarda o nonce no próprio valor, sem `Arc`, e passa a ser `Copy`: uma alocação a menos por requisição; o teto do teste de fumaça do `rors-bench` cai para 33 ([ADR 0372](docs/decisoes/0372-nonce-da-csp-sem-alocacao.md)).
 - O limitador de taxa monta a chave da regra na pilha, sem alocar em toda requisição; o teto de alocações do teste de fumaça do `rors-bench` cai de 35 para 34, agora com o limitador ligado ([ADR 0371](docs/decisoes/0371-chave-do-limitador-na-pilha.md)).

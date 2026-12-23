@@ -35,7 +35,7 @@ Na fase "switch", o Record troca o campo da coluna antiga pela marca `#[record(d
 - **Migração e compatibilidade:**
   - aditiva. Só aparece com a marca.
 - **Fora deste incremento:**
-  - silenciar o aviso de `drop_column` ([ADR 0043](0043-lint-de-migrations.md)) quando a coluna apagada está marcada;
+  - silenciar o aviso de `drop_column` ([ADR 0043](0043-lint-de-migrations.md)) quando a coluna apagada está marcada (chegou no ADR 0412, como achado aceito);
   - o gerador das fases (`rors g migration --rename`).
 
 ## Verificação
