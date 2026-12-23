@@ -31,4 +31,4 @@ Um incidente que afeta um só cliente, como uma credencial dele expirada ou um d
 
 ## Fora deste incremento
 
-- O `jobs status` por tenant.
+- O `jobs status` por tenant (chegou no ADR 0400).
