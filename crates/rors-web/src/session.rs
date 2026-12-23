@@ -423,6 +423,8 @@ pub(crate) struct Sessions {
     /// A camada `Tenant` (ADR 0389): roda aqui, depois de a sessão ser carregada, sem uma
     /// camada própria (cada camada custa alocações em toda requisição, ADR 0062).
     tenant: Option<crate::tenant::TenantLayer>,
+    /// O limitador, se alguma regra usa `user` sem `tenant` na chave (ADR 0422).
+    limiter: Option<Arc<crate::rate_limit::RateLimiter>>,
 }
 
 #[derive(Debug, Clone)]
@@ -541,6 +543,7 @@ impl Sessions {
             csrf,
             body_timeout: Duration::from_secs(30),
             tenant: None,
+            limiter: None,
         })
     }
 
@@ -554,6 +557,13 @@ impl Sessions {
     /// O resolvedor de tenant do app (`.tenant::<T>()`), se houver.
     pub(crate) fn with_tenant(mut self, tenant: Option<crate::tenant::TenantLayer>) -> Self {
         self.tenant = tenant;
+        self
+    }
+
+    /// O limitador, para as regras com a parte `user` e sem `tenant` (ADR 0422); sem nenhuma, a
+    /// camada não o guarda.
+    pub(crate) fn with_limiter(mut self, limiter: Option<Arc<crate::rate_limit::RateLimiter>>) -> Self {
+        self.limiter = limiter.filter(|l| l.has_rules_in(crate::rate_limit::Phase::Session));
         self
     }
 
@@ -609,6 +619,12 @@ impl Sessions {
         let subject = state.data.as_ref().and_then(|d| d.subject.clone());
         let session = Session { inner: Arc::new(Handle { store: self.store.clone(), state: Mutex::new(state) }) };
         req.extensions_mut().insert(session.clone());
+        // As regras por usuário (ADR 0422), com a sessão carregada e antes do tenant e da action.
+        if let (Some(limiter), Some(user)) = (&self.limiter, subject.as_deref())
+            && let Some(denied) = limiter.check_session(&req, user)
+        {
+            return denied;
+        }
         // Quem faz a requisição, para a auditoria de Records (ADR 0352).
         // O tenant (ADR 0389) é resolvido com a sessão já carregada: o resolvedor lê o usuário.
         let work = async {

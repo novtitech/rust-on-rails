@@ -85,7 +85,7 @@ impl TenantResolver {
     /// Com `limiter`, as regras de `security.rate_limit.rules` com a parte `tenant` são
     /// conferidas aqui, com o tenant resolvido (ADR 0419).
     pub(crate) fn layer(self, ctx: &Ctx, panel: bool, limiter: Option<Arc<RateLimiter>>) -> TenantLayer {
-        let limiter = limiter.filter(|l| l.has_tenant_rules());
+        let limiter = limiter.filter(|l| l.has_rules_in(crate::rate_limit::Phase::Tenant));
         TenantLayer { type_name: self.type_name, resolve: self.resolve, ctx: ctx.clone(), panel, limiter }
     }
 }
@@ -122,8 +122,11 @@ impl TenantLayer {
         match tenant {
             Ok(Some(id)) => {
                 // Antes da action: a recusa não consome nada do tenant além da cota.
-                if let Some(denied) = self.limiter.as_ref().and_then(|l| l.check_tenant(&req, id)) {
-                    return denied;
+                if let Some(limiter) = &self.limiter {
+                    let user = req.extensions().get::<crate::Session>().and_then(crate::Session::subject);
+                    if let Some(denied) = limiter.check_tenant(&req, id, user.as_deref()) {
+                        return denied;
+                    }
                 }
                 let mut response = rors_core::tenant::with_tenant(id, next.run(req)).await;
                 if self.panel {

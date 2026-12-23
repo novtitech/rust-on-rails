@@ -194,6 +194,34 @@ enum KeyPart {
     /// O id do tenant resolvido pelo `ResolveTenant` do app (ADR 0419). A regra roda na camada
     /// `Tenant`, depois da resolução, e só nas requisições com tenant.
     Tenant,
+    /// O usuário da sessão (`Session::subject`, ADR 0422), guardado só como hash. A regra roda
+    /// na camada `Session`, com a sessão carregada, e só nas requisições com alguém logado.
+    User,
+}
+
+/// Onde uma regra é conferida (ADRs 0419 e 0422): as partes `user` e `tenant` só são conhecidas
+/// por dentro da pilha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// Na camada do limitador, antes da sessão.
+    Limiter,
+    /// Na camada `Session`, com o usuário da sessão.
+    Session,
+    /// Na camada `Tenant`, com o tenant resolvido e o usuário da sessão.
+    Tenant,
+}
+
+/// O momento da conferência e o que a requisição já sabe nele.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Late<'a> {
+    phase: Phase,
+    tenant: Option<i64>,
+    user: Option<&'a str>,
+}
+
+impl Late<'_> {
+    /// Na camada do limitador: sem tenant e sem usuário.
+    const LIMITER: Late<'static> = Late { phase: Phase::Limiter, tenant: None, user: None };
 }
 
 /// Maior nome aceito em `query:<nome>`.
@@ -509,11 +537,11 @@ impl RateLimiter {
         ip: Option<IpAddr>,
         headers: &HeaderMap,
     ) -> Result<(), Denied> {
-        self.check_phase(method, path, query, ip, headers, None)
+        self.check_phase(method, path, query, ip, headers, Late::LIMITER)
     }
 
-    /// [`RateLimiter::check`] numa das duas fases: sem `tenant`, as regras sem a parte `tenant`,
-    /// na camada do limitador; com ele, só as regras com a parte, na camada `Tenant` (ADR 0419).
+    /// [`RateLimiter::check`] num dos momentos de [`Phase`]: só as regras daquele momento, e
+    /// só as que têm o tenant e o usuário que a chave pede (ADRs 0419 e 0422).
     fn check_phase(
         &self,
         method: &Method,
@@ -521,7 +549,7 @@ impl RateLimiter {
         query: Option<&str>,
         ip: Option<IpAddr>,
         headers: &HeaderMap,
-        tenant: Option<i64>,
+        late: Late<'_>,
     ) -> Result<(), Denied> {
         if self.env.exempt_paths.iter().any(|p| p == path) {
             return Ok(());
@@ -530,18 +558,18 @@ impl RateLimiter {
         // Uma chave que não coubesse cairia em "desconhecido", que é compartilhada: mais restritiva.
         let ip =
             ip.and_then(|ip| write_ip_key(&mut ip_text, ip, self.ipv6_prefix).ok()).and_then(|()| ip_text.as_str());
-        let mut rules = self.rules.iter().filter(|r| r.matches(method, path) && r.uses_tenant() == tenant.is_some());
+        let mut rules = self.rules.iter().filter(|r| r.matches(method, path) && r.applies(late));
         let Some(first) = rules.next() else { return Ok(()) };
         // Caminho comum, uma regra só: sem as listas do caso geral (ADR 0062).
         if rules.clone().next().is_none() {
             // A chave é montada na pilha; só a que não cabe vai para uma `String` (ADR 0371).
             let mut inline = InlineStr::new();
             let owned: String;
-            let written = first.write_key_in(&mut inline, ip, path, query, headers, tenant);
+            let written = first.write_key_in(&mut inline, ip, path, query, headers, late);
             let key = match written.ok().and_then(|()| inline.as_str()) {
                 Some(key) => key,
                 None => {
-                    owned = first.key_for_in(ip, path, query, headers, tenant);
+                    owned = first.key_for_in(ip, path, query, headers, late);
                     owned.as_str()
                 }
             };
@@ -552,7 +580,7 @@ impl RateLimiter {
             return Ok(());
         }
         let matched: Vec<(&Rule, String)> =
-            std::iter::once(first).chain(rules).map(|r| (r, r.key_for_in(ip, path, query, headers, tenant))).collect();
+            std::iter::once(first).chain(rules).map(|r| (r, r.key_for_in(ip, path, query, headers, late))).collect();
         let now = self.now();
         let mut tables: Vec<MutexGuard<'_, Table>> = matched.iter().map(|(r, _)| lock(&r.table)).collect();
         let mut decided = Vec::with_capacity(matched.len());
@@ -565,9 +593,10 @@ impl RateLimiter {
         Ok(())
     }
 
-    /// Se alguma regra tem a parte `tenant` (ADR 0419): só então a camada `Tenant` confere.
-    pub(crate) fn has_tenant_rules(&self) -> bool {
-        self.rules.iter().any(Rule::uses_tenant)
+    /// Se alguma regra é conferida em `phase`: só então a camada `Session` ou a `Tenant` recebe
+    /// o limitador (ADRs 0419 e 0422).
+    pub(crate) fn has_rules_in(&self, phase: Phase) -> bool {
+        self.rules.iter().any(|r| r.phase() == phase)
     }
 
     /// Recusa no boot a regra com a parte `tenant` num app sem `.tenant::<T>()` (ADR 0419): ela
@@ -587,13 +616,22 @@ impl RateLimiter {
         }
     }
 
-    /// As regras com a parte `tenant`, na camada `Tenant`, com o id resolvido (ADR 0419): a
-    /// resposta `429 RORS-SEC-005` se alguma recusar.
-    pub(crate) fn check_tenant(&self, req: &Request, tenant: i64) -> Option<Response> {
+    /// As regras com a parte `tenant`, na camada `Tenant`, com o id resolvido e o usuário da
+    /// sessão (ADR 0419): a resposta `429 RORS-SEC-005` se alguma recusar.
+    pub(crate) fn check_tenant(&self, req: &Request, tenant: i64, user: Option<&str>) -> Option<Response> {
+        self.check_late(req, Late { phase: Phase::Tenant, tenant: Some(tenant), user })
+    }
+
+    /// As regras com a parte `user` e sem `tenant`, na camada `Session`, com o usuário logado
+    /// (ADR 0422): a resposta `429 RORS-SEC-005` se alguma recusar.
+    pub(crate) fn check_session(&self, req: &Request, user: &str) -> Option<Response> {
+        self.check_late(req, Late { phase: Phase::Session, tenant: None, user: Some(user) })
+    }
+
+    fn check_late(&self, req: &Request, late: Late<'_>) -> Option<Response> {
         let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
         let ip = self.client_ip(peer, req.headers());
-        let checked =
-            self.check_phase(req.method(), req.uri().path(), req.uri().query(), ip, req.headers(), Some(tenant));
+        let checked = self.check_phase(req.method(), req.uri().path(), req.uri().query(), ip, req.headers(), late);
         checked.err().map(IntoResponse::into_response)
     }
 
@@ -693,6 +731,7 @@ impl Rule {
                 "path" => KeyPart::Path,
                 "token" => KeyPart::Token,
                 "tenant" => KeyPart::Tenant,
+                "user" => KeyPart::User,
                 other => match (other.strip_prefix("header:"), other.strip_prefix("query:")) {
                     (Some(h), _) => KeyPart::Header(
                         HeaderName::from_bytes(h.trim().to_ascii_lowercase().as_bytes())
@@ -713,8 +752,8 @@ impl Rule {
                     }
                     (None, None) => {
                         return Err(field(format!(
-                            "`key` desconhecida `{other}`; use `ip`, `path`, `token`, `tenant`, `header:<nome>` \
-                             ou `query:<nome>`"
+                            "`key` desconhecida `{other}`; use `ip`, `path`, `token`, `user`, `tenant`, \
+                             `header:<nome>` ou `query:<nome>`"
                         )));
                     }
                 },
@@ -766,23 +805,24 @@ impl Rule {
 
     #[cfg(test)]
     fn key_for(&self, ip: Option<&str>, path: &str, query: Option<&str>, headers: &HeaderMap) -> String {
-        self.key_for_in(ip, path, query, headers, None)
+        self.key_for_in(ip, path, query, headers, Late::LIMITER)
     }
 
     /// Chave da requisição nesta regra. Cabeçalho, token ou parâmetro ausente vira `-`: a regra
     /// continua valendo (omitir o cabeçalho não escapa das outras partes da chave). Token,
-    /// cabeçalhos de credenciais e parâmetros entram como hash; o `tenant` é o id resolvido (ADR 0419).
+    /// cabeçalhos de credenciais, parâmetros e o usuário da sessão entram como hash; o `tenant` é o
+    /// id resolvido (ADRs 0419 e 0422).
     fn key_for_in(
         &self,
         ip: Option<&str>,
         path: &str,
         query: Option<&str>,
         headers: &HeaderMap,
-        tenant: Option<i64>,
+        late: Late<'_>,
     ) -> String {
         let mut key = String::with_capacity(48);
         // Escrever numa `String` não falha.
-        let _ = self.write_key_in(&mut key, ip, path, query, headers, tenant);
+        let _ = self.write_key_in(&mut key, ip, path, query, headers, late);
         key
     }
 
@@ -795,12 +835,31 @@ impl Rule {
         query: Option<&str>,
         headers: &HeaderMap,
     ) -> std::fmt::Result {
-        self.write_key_in(key, ip, path, query, headers, None)
+        self.write_key_in(key, ip, path, query, headers, Late::LIMITER)
     }
 
     /// Se a chave tem a parte `tenant`: a regra roda na camada `Tenant` (ADR 0419).
     fn uses_tenant(&self) -> bool {
         self.key.contains(&KeyPart::Tenant)
+    }
+
+    /// Onde a regra é conferida: com `tenant`, na camada `Tenant`; só com `user`, na `Session`.
+    fn phase(&self) -> Phase {
+        if self.uses_tenant() {
+            Phase::Tenant
+        } else if self.key.contains(&KeyPart::User) {
+            Phase::Session
+        } else {
+            Phase::Limiter
+        }
+    }
+
+    /// Se a regra vale neste momento: é dele, e a requisição tem o tenant e o usuário que a
+    /// chave pede. Sem eles, a regra não se aplica (a página pública fica com as regras por IP).
+    fn applies(&self, late: Late<'_>) -> bool {
+        self.phase() == late.phase
+            && (!self.uses_tenant() || late.tenant.is_some())
+            && (!self.key.contains(&KeyPart::User) || late.user.is_some())
     }
 
     /// Escreve a chave de [`Rule::key_for_in`] em `key`; o erro vem só de quem a recebe, como o
@@ -812,7 +871,7 @@ impl Rule {
         path: &str,
         query: Option<&str>,
         headers: &HeaderMap,
-        tenant: Option<i64>,
+        late: Late<'_>,
     ) -> std::fmt::Result {
         for (i, part) in self.key.iter().enumerate() {
             if i > 0 {
@@ -821,8 +880,15 @@ impl Rule {
             let value = match part {
                 KeyPart::Ip => std::borrow::Cow::Borrowed(ip.unwrap_or("desconhecido")),
                 KeyPart::Path => std::borrow::Cow::Borrowed(path),
+                KeyPart::User => {
+                    match late.user {
+                        Some(user) => push_digest(key, user.as_bytes())?,
+                        None => key.write_str(MISSING)?,
+                    }
+                    continue;
+                }
                 KeyPart::Tenant => {
-                    match tenant {
+                    match late.tenant {
                         Some(id) => write!(key, "{id}")?,
                         None => key.write_str(MISSING)?,
                     }
@@ -1195,12 +1261,47 @@ mod tests {
     }
 
     #[test]
+    fn a_user_rule_is_checked_in_the_session_phase_only_for_a_logged_in_user() {
+        let session = |user| Late { phase: Phase::Session, tenant: None, user };
+        let mut by_user = RateLimitRule::new("por_usuario", "1/min");
+        by_user.key = vec!["user".into()];
+        let mut both = RateLimitRule::new("usuario_no_tenant", "1/min");
+        both.key = vec!["tenant".into(), "user".into()];
+        let l = limiter(vec![by_user, both], &[], 10);
+        assert!(l.has_rules_in(Phase::Session) && l.has_rules_in(Phase::Tenant));
+        let h = HeaderMap::new();
+        // Na fase do limitador, nenhuma das duas.
+        for _ in 0..3 {
+            assert!(l.check(&Method::GET, "/", None, None, &h).is_ok());
+        }
+        assert!(l.check_phase(&Method::GET, "/", None, None, &h, session(Some("ana"))).is_ok());
+        let denied = l.check_phase(&Method::GET, "/", None, None, &h, session(Some("ana"))).unwrap_err();
+        assert_eq!(denied.rule, "por_usuario");
+        assert!(l.check_phase(&Method::GET, "/", None, None, &h, session(Some("bia"))).is_ok(), "outra cota");
+        for _ in 0..3 {
+            assert!(l.check_phase(&Method::GET, "/", None, None, &h, session(None)).is_ok(), "sem login, sem regra");
+        }
+        // Com `tenant` e `user`, a regra é da fase do tenant e pede os dois.
+        let in_tenant = |user| Late { phase: Phase::Tenant, tenant: Some(1), user };
+        assert!(l.check_phase(&Method::GET, "/", None, None, &h, in_tenant(Some("ana"))).is_ok());
+        let denied = l.check_phase(&Method::GET, "/", None, None, &h, in_tenant(Some("ana"))).unwrap_err();
+        assert_eq!(denied.rule, "usuario_no_tenant");
+        assert!(l.check_phase(&Method::GET, "/", None, None, &h, in_tenant(None)).is_ok());
+        // O usuário entra só como hash: o subject pode ser um e-mail.
+        let rule = &l.rules[0];
+        let key = rule.key_for_in(None, "/", None, &h, session(Some("ana@exemplo.com")));
+        assert_eq!(key.len(), 32);
+        assert!(!key.contains("ana"));
+    }
+
+    #[test]
     fn a_tenant_rule_is_checked_only_in_the_tenant_phase_with_the_resolved_id() {
+        let tenant = |id| Late { phase: Phase::Tenant, tenant: Some(id), user: None };
         let mut by_tenant = RateLimitRule::new("por_tenant", "1/min");
         by_tenant.key = vec!["tenant".into(), "ip".into()];
         let by_ip = RateLimitRule::new("por_ip", "2/min");
         let l = limiter(vec![by_tenant, by_ip], &[], 10);
-        assert!(l.has_tenant_rules());
+        assert!(l.has_rules_in(Phase::Tenant) && !l.has_rules_in(Phase::Session));
         let h = HeaderMap::new();
         let ip = Some("203.0.113.1".parse().unwrap());
         // A fase do limitador ignora a regra com `tenant`; só a por IP conta.
@@ -1208,24 +1309,24 @@ mod tests {
         assert!(l.check(&Method::GET, "/", None, ip, &h).is_ok());
         assert_eq!(l.check(&Method::GET, "/", None, ip, &h).unwrap_err().rule, "por_ip");
         // A fase do tenant confere só a regra com `tenant`, com o id na chave.
-        assert!(l.check_phase(&Method::GET, "/", None, ip, &h, Some(7)).is_ok());
-        assert_eq!(l.check_phase(&Method::GET, "/", None, ip, &h, Some(7)).unwrap_err().rule, "por_tenant");
-        assert!(l.check_phase(&Method::GET, "/", None, ip, &h, Some(8)).is_ok(), "outro tenant, outra cota");
-        assert!(l.check_phase(&Method::GET, "/up", None, ip, &h, Some(7)).is_ok(), "o health check é isento");
+        assert!(l.check_phase(&Method::GET, "/", None, ip, &h, tenant(7)).is_ok());
+        assert_eq!(l.check_phase(&Method::GET, "/", None, ip, &h, tenant(7)).unwrap_err().rule, "por_tenant");
+        assert!(l.check_phase(&Method::GET, "/", None, ip, &h, tenant(8)).is_ok(), "outro tenant, outra cota");
+        assert!(l.check_phase(&Method::GET, "/up", None, ip, &h, tenant(7)).is_ok(), "o health check é isento");
         let rule = Rule::from_config(&{
             let mut r = RateLimitRule::new("t", "1/min");
             r.key = vec!["tenant".into(), "path".into()];
             r
         })
         .unwrap();
-        assert_eq!(rule.key_for_in(None, "/a", None, &h, Some(42)), "42\u{1f}/a");
-        assert_eq!(rule.key_for_in(None, "/a", None, &h, None), "-\u{1f}/a");
+        assert_eq!(rule.key_for_in(None, "/a", None, &h, tenant(42)), "42\u{1f}/a");
+        assert_eq!(rule.key_for_in(None, "/a", None, &h, Late::LIMITER), "-\u{1f}/a");
 
         // Sem resolvedor de tenant, a regra nunca valeria: o boot recusa.
         assert_eq!(l.require_tenant_resolver(false).unwrap_err().code, "RORS-SEC-004");
         assert!(l.require_tenant_resolver(true).is_ok());
         let only_ip = limiter(vec![RateLimitRule::new("por_ip", "2/min")], &[], 10);
-        assert!(!only_ip.has_tenant_rules());
+        assert!(!only_ip.has_rules_in(Phase::Tenant));
         assert!(only_ip.require_tenant_resolver(false).is_ok());
     }
 

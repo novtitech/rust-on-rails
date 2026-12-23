@@ -585,7 +585,8 @@ impl AppBuilder {
             .with_state(ctx.clone());
         let rate_limiter = rate_limiter.map(Arc::new);
         let tenant = self.tenant.clone().map(|resolver| resolver.layer(&ctx, recorder.is_some(), rate_limiter.clone()));
-        let (security, sessions) = (Arc::new(security), Arc::new(sessions.with_tenant(tenant)));
+        let (security, sessions) =
+            (Arc::new(security), Arc::new(sessions.with_tenant(tenant).with_limiter(rate_limiter.clone())));
         let mut stack = crate::explain::Stack::new(
             &ctx,
             Arc::clone(&security),
