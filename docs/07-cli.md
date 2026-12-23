@@ -109,7 +109,7 @@ rors
 
 ### `rors new ecommerce`
 
-> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5). O preset `fullstack` (padrão) cria `web/` com React, Vite, Tailwind e `@inertiajs/react`; `--preset api` e `--preset minimal` não criam ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)). Com `web/package.json`, o `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; `web/src/generated` desatualizado é `warning`) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é `warning`, e `failed` com a variável `CI` definida). No CI, use também `rors contracts --check`, que falha. Todo projeto novo traz `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, um `build.rs` e `.i18n(rors::locales!())` ([ADR 0026](decisoes/0026-i18n-fluent.md)).
+> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5). O preset `fullstack` (padrão) cria `web/` com React, Vite, Tailwind e `@inertiajs/react`; `--preset api` e `--preset minimal` não criam ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)). Com `web/package.json`, o `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; `web/src/generated` desatualizado é `warning`) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é `warning`, e `failed` com a variável `CI` definida). No CI, use também `rors contracts --check`, que falha. Todo projeto novo traz `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, um `build.rs` e `.i18n(rors::locales!())` ([ADR 0026](decisoes/0026-i18n-fluent.md)). Todo projeto novo também traz o `Dockerfile` e o `.dockerignore` na raiz e, com `--db postgres`, o `deploy/docker-compose.yml` de desenvolvimento; `--no-docker` deixa os três de fora ([ADR 0445](decisoes/0445-docker-no-rors-new.md)).
 
 ```bash
 rors new ecommerce                                  # PostgreSQL + React + Bridge (padrão)
@@ -129,7 +129,8 @@ Saída:
   create  ecommerce/db/migrations/m20261205115800_create_rors_infra.rs
   create  ecommerce/config/{default,development,test,production,database,jobs,deploy}.toml
   create  ecommerce/web/ (vite + react + ts + tailwind)
-  create  ecommerce/deploy/{Dockerfile,docker-compose.yml}
+  create  ecommerce/{Dockerfile,.dockerignore}
+  create  ecommerce/deploy/docker-compose.yml   # com --db postgres
      run  cargo fetch
      run  pnpm install
      run  git init && git add -A
@@ -1089,7 +1090,7 @@ O `rors server` roda o worker embutido com `jobs.worker_in_server` e o desliga c
 
 ### `rors generate dockerfile`
 
-Cria o `Dockerfile` e o `.dockerignore` do projeto ([ADR 0030](decisoes/0030-dockerfile-gerado.md)). Se um dos dois existe, nada é gravado. `--dry-run` mostra o que seria criado e `--json` devolve o mesmo formato dos geradores de dados.
+Cria o `Dockerfile` e o `.dockerignore` do projeto ([ADR 0030](decisoes/0030-dockerfile-gerado.md)). O `rors new` já os cria; o comando serve para projetos criados antes do [ADR 0445](decisoes/0445-docker-no-rors-new.md) ou com `--no-docker`. Se um dos dois existe, nada é gravado. O `.dockerignore` deixa de fora, entre outros, `.env`, as chaves, os bancos SQLite e a pasta `storage` dos arquivos enviados. `--dry-run` mostra o que seria criado e `--json` devolve o mesmo formato dos geradores de dados.
 
 ```text
 $ rors generate dockerfile

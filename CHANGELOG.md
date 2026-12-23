@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `rors new` cria o `Dockerfile` e o `.dockerignore` e, com `--db postgres`, o `deploy/docker-compose.yml` de desenvolvimento; `--no-docker` deixa os três de fora. O `.dockerignore` gerado passa a excluir `storage` (ADR 0445).
 - O serviço `s3` do `rors-storage` lê os downloads aos pedaços: o `open` faz só um `HEAD` (tamanho, data, versão e o limite de `storage.max_object_bytes`), o corpo vem do `GET` sem ser juntado na memória, um `Range` pede ao bucket só o trecho (`206`), o `If-Match` recusa uma versão gravada no meio, e um corpo curto ou parado além de `storage.s3.timeout` sem dados vira erro (ADR 0444).
 - Serviço `s3` do `rors-storage` (`storage.service = "s3"`): um bucket do AWS S3 ou compatível (Cloudflare R2, MinIO, Tigris), configurado em `[storage.s3]` (`bucket`, `region`, `endpoint`, `path_style`, `timeout` e as credenciais sensíveis `access_key_id` e `secret_access_key`), conferido no boot (`https://` obrigatório fora de `development` e `test`) e acessado por HTTPS com a assinatura SigV4 própria. `LastModified::parse` e `LastModified::to_system_time` no `rors-web` (ADR 0443).
 - Base do futuro serviço `s3` do `rors-storage`: assinatura AWS SigV4 própria (interna), sobre o `hmac` e o `sha2` já usados pelos webhooks, conferida pelos exemplos oficiais da documentação do Amazon S3 (ADR 0442).

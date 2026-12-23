@@ -447,4 +447,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0442](0442-assinatura-sigv4-propria.md) | Assinatura SigV4 própria (`hmac` e `sha2`) como base do serviço `s3` | Proposta |
 | [0443](0443-servico-s3.md) | Serviço `s3` no `rors-storage` (`[storage.s3]`, AWS S3, R2, MinIO, Tigris) | Proposta |
 | [0444](0444-leitura-do-s3-em-streaming.md) | Leitura do `s3` em *streaming*, com o `Range` pedido ao bucket e `If-Match` | Proposta |
+| [0445](0445-docker-no-rors-new.md) | `rors new` cria o `Dockerfile`, o `.dockerignore` e, com PostgreSQL, o compose (`--no-docker` desliga) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
