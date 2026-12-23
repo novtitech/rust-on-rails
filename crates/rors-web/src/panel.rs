@@ -225,10 +225,51 @@ pub(crate) struct Panel {
 struct JobsView {
     /// `false` sem `.jobs()`.
     enabled: bool,
+    /// O tenant de `?tenant=`, quando a seção mostra só os jobs dele (ADR 0401).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tenant: Option<i64>,
     queues: Vec<QueueStatus>,
     failed: Vec<FailedJob>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+impl JobsView {
+    /// A seção sem filas nem falhas: jobs desligados ou uma leitura que falhou.
+    fn empty(enabled: bool, tenant: Option<i64>, error: Option<String>) -> Self {
+        Self { enabled, tenant, queues: Vec::new(), failed: Vec::new(), error }
+    }
+}
+
+/// O que `?tenant=` pede na seção de jobs (ADR 0401).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TenantFilter {
+    /// Sem parâmetro: os jobs de todos os tenants.
+    All,
+    /// Só os jobs gravados com o tenant.
+    Only(i64),
+    /// Um valor que não é um inteiro positivo.
+    Invalid,
+}
+
+impl TenantFilter {
+    fn parse(req: &Request) -> Self {
+        let Some(query) = req.uri().query() else { return Self::All };
+        match query.split('&').find_map(|pair| pair.strip_prefix("tenant=")) {
+            None => Self::All,
+            Some(value) => match value.parse::<i64>() {
+                Ok(tenant) if tenant > 0 => Self::Only(tenant),
+                _ => Self::Invalid,
+            },
+        }
+    }
+
+    fn tenant(self) -> Option<i64> {
+        match self {
+            Self::Only(tenant) => Some(tenant),
+            Self::All | Self::Invalid => None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -303,26 +344,30 @@ impl Panel {
         Self { recorder, routes, ctx, timeout, base: base.to_owned(), app: app.to_owned(), env }
     }
 
-    async fn jobs(&self) -> JobsView {
+    async fn jobs(&self, filter: TenantFilter) -> JobsView {
+        let tenant = filter.tenant();
         let Some(admin) = self.ctx.try_get::<dyn JobsAdmin>() else {
-            return JobsView { enabled: false, queues: Vec::new(), failed: Vec::new(), error: None };
+            return JobsView::empty(false, tenant, None);
         };
+        if filter == TenantFilter::Invalid {
+            let error = "`?tenant=` espera o id do tenant, um inteiro positivo (`?tenant=7`)";
+            return JobsView::empty(true, None, Some(error.to_owned()));
+        }
         let read = async {
-            let queues = admin.status().await?;
-            let failed = admin.failed(FAILED_SHOWN).await?;
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((queues, failed))
+            let read = match tenant {
+                Some(t) => (admin.status_for_tenant(t).await?, admin.failed_for_tenant(t, FAILED_SHOWN).await?),
+                None => (admin.status().await?, admin.failed(FAILED_SHOWN).await?),
+            };
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(read)
         };
         match tokio::time::timeout(self.timeout, read).await {
-            Ok(Ok((queues, failed))) => JobsView { enabled: true, queues, failed, error: None },
-            Ok(Err(e)) => {
-                JobsView { enabled: true, queues: Vec::new(), failed: Vec::new(), error: Some(e.to_string()) }
-            }
-            Err(_) => JobsView {
-                enabled: true,
-                queues: Vec::new(),
-                failed: Vec::new(),
-                error: Some(format!("a consulta passou de {}", rors_core::HumanDuration(self.timeout))),
-            },
+            Ok(Ok((queues, failed))) => JobsView { enabled: true, tenant, queues, failed, error: None },
+            Ok(Err(e)) => JobsView::empty(true, tenant, Some(e.to_string())),
+            Err(_) => JobsView::empty(
+                true,
+                tenant,
+                Some(format!("a consulta passou de {}", rors_core::HumanDuration(self.timeout))),
+            ),
         }
     }
 
@@ -492,7 +537,7 @@ impl Panel {
         let mut response = match view {
             View::Page => {
                 let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
-                let (jobs, migrations) = tokio::join!(self.jobs(), self.migrations());
+                let (jobs, migrations) = tokio::join!(self.jobs(TenantFilter::parse(&req)), self.migrations());
                 Html(self.page(nonce.as_deref(), &jobs, &migrations)).into_response()
             }
             View::Requests => axum::Json(serde_json::json!({
@@ -501,7 +546,7 @@ impl Panel {
             }))
             .into_response(),
             View::Routes => axum::Json(serde_json::json!({ "routes": self.routes })).into_response(),
-            View::Jobs => axum::Json(self.jobs().await).into_response(),
+            View::Jobs => axum::Json(self.jobs(TenantFilter::parse(&req)).await).into_response(),
             View::Migrations => axum::Json(self.migrations().await).into_response(),
             View::ApiMail => axum::Json(self.mails().await).into_response(),
             View::Logs => axum::Json(serde_json::json!({
@@ -826,58 +871,7 @@ impl Panel {
         }
         out.push_str("</section>");
 
-        let _ = write!(
-            out,
-            "<section id=\"jobs\"><h2>Jobs</h2><p class=\"hint\">JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
-            api = escape(&View::Jobs.path(&self.base)),
-        );
-        if !jobs.enabled {
-            out.push_str("<p class=\"empty\">Jobs não configurados (<code>.jobs()</code>).</p>");
-        } else if let Some(error) = &jobs.error {
-            let _ = write!(out, "<p class=\"error\">Falha ao ler as filas: {}</p>", escape(error));
-        } else if jobs.queues.is_empty() {
-            out.push_str("<p class=\"empty\">Nenhum job nas filas.</p>");
-        } else {
-            out.push_str(
-                "<table><thead><tr><th>Fila</th><th>Prontos</th><th>Agendados</th><th>Rodando</th><th>Falharam</th></tr></thead><tbody>",
-            );
-            for q in &jobs.queues {
-                let _ = write!(
-                    out,
-                    "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                    escape(&q.queue),
-                    q.ready,
-                    q.scheduled,
-                    q.running,
-                    q.failed
-                );
-            }
-            out.push_str("</tbody></table>");
-        }
-        if !jobs.failed.is_empty() {
-            // A coluna do tenant só aparece quando algum job o tem (ADR 0392).
-            let tenants = jobs.failed.iter().any(|f| f.tenant.is_some());
-            out.push_str("<h3>Últimos que falharam</h3><table><thead><tr><th>Id</th><th>Fila</th><th>Job</th>");
-            if tenants {
-                out.push_str("<th>Tenant</th>");
-            }
-            out.push_str("<th>Tentativas</th><th>Erro</th></tr></thead><tbody>");
-            for f in &jobs.failed {
-                let _ = write!(
-                    out,
-                    "<tr><td>{}</td><td><code>{}</code></td><td><code>{}</code></td>",
-                    f.id,
-                    escape(&f.queue),
-                    escape(&f.name)
-                );
-                if tenants {
-                    let _ = write!(out, "<td>{}</td>", f.tenant.map(|t| t.to_string()).unwrap_or_default());
-                }
-                let _ = write!(out, "<td>{}</td><td>{}</td></tr>", f.attempts, escape(&f.error));
-            }
-            out.push_str("</tbody></table><p class=\"hint\">Para tentar de novo: <code>jobs retry &lt;id&gt;</code> no binário do app.</p>");
-        }
-        out.push_str("</section>");
+        self.jobs_section(&mut out, jobs);
 
         let _ = write!(
             out,
@@ -913,6 +907,93 @@ impl Panel {
     }
 
     /// As últimas linhas de log (ADR 0152), da mais nova à mais antiga.
+    /// A seção de jobs: as filas e os últimos que falharam, de todos os tenants ou de um só
+    /// (`?tenant=`, ADR 0401).
+    fn jobs_section(&self, out: &mut String, jobs: &JobsView) {
+        let api = View::Jobs.path(&self.base);
+        match jobs.tenant {
+            Some(tenant) => {
+                let _ = write!(
+                    out,
+                    "<section id=\"jobs\"><h2>Jobs do tenant {tenant}</h2><p class=\"hint\">Só os jobs gravados \
+                     com o tenant {tenant}; <a href=\"{base}#jobs\">ver os de todos</a>. \
+                     JSON: <a href=\"{api}?tenant={tenant}\"><code>{api}?tenant={tenant}</code></a></p>",
+                    base = escape(&self.base),
+                    api = escape(&api),
+                );
+            }
+            None => {
+                let _ = write!(
+                    out,
+                    "<section id=\"jobs\"><h2>Jobs</h2><p class=\"hint\">Os de um tenant só: <code>?tenant=&lt;id&gt;</code>. \
+                     JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
+                    api = escape(&api),
+                );
+            }
+        }
+        if !jobs.enabled {
+            out.push_str("<p class=\"empty\">Jobs não configurados (<code>.jobs()</code>).</p>");
+        } else if let Some(error) = &jobs.error {
+            let _ = write!(out, "<p class=\"error\">Falha ao ler as filas: {}</p>", escape(error));
+        } else if jobs.queues.is_empty() {
+            match jobs.tenant {
+                Some(tenant) => {
+                    let _ = write!(out, "<p class=\"empty\">Nenhum job do tenant {tenant} nas filas.</p>");
+                }
+                None => out.push_str("<p class=\"empty\">Nenhum job nas filas.</p>"),
+            }
+        } else {
+            out.push_str(
+                "<table><thead><tr><th>Fila</th><th>Prontos</th><th>Agendados</th><th>Rodando</th><th>Falharam</th></tr></thead><tbody>",
+            );
+            for q in &jobs.queues {
+                let _ = write!(
+                    out,
+                    "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    escape(&q.queue),
+                    q.ready,
+                    q.scheduled,
+                    q.running,
+                    q.failed
+                );
+            }
+            out.push_str("</tbody></table>");
+        }
+        if !jobs.failed.is_empty() {
+            // A coluna do tenant só aparece quando algum job o tem (ADR 0392).
+            let tenants = jobs.failed.iter().any(|f| f.tenant.is_some());
+            out.push_str("<h3>Últimos que falharam</h3><table><thead><tr><th>Id</th><th>Fila</th><th>Job</th>");
+            if tenants {
+                out.push_str("<th>Tenant</th>");
+            }
+            out.push_str("<th>Tentativas</th><th>Erro</th></tr></thead><tbody>");
+            for f in &jobs.failed {
+                let _ = write!(
+                    out,
+                    "<tr><td>{}</td><td><code>{}</code></td><td><code>{}</code></td>",
+                    f.id,
+                    escape(&f.queue),
+                    escape(&f.name)
+                );
+                if tenants {
+                    match f.tenant {
+                        Some(t) => {
+                            let _ = write!(out, "<td><a href=\"{}?tenant={t}#jobs\">{t}</a></td>", escape(&self.base));
+                        }
+                        None => out.push_str("<td></td>"),
+                    }
+                }
+                let _ = write!(out, "<td>{}</td><td>{}</td></tr>", f.attempts, escape(&f.error));
+            }
+            let retry = jobs.tenant.map_or_else(|| "&lt;id&gt;".to_owned(), |t| format!("--tenant {t}"));
+            let _ = write!(
+                out,
+                "</tbody></table><p class=\"hint\">Para tentar de novo: <code>jobs retry {retry}</code> no binário do app.</p>"
+            );
+        }
+        out.push_str("</section>");
+    }
+
     fn logs_section(&self, out: &mut String) {
         let lines = crate::log_capture::snapshot();
         let _ = write!(
@@ -1161,5 +1242,20 @@ mod tests {
     fn clock_is_utc_time_of_day() {
         assert_eq!(clock(0), "00:00:00");
         assert_eq!(clock(((13 * 3600 + 5 * 60 + 9) * 1000) + 86_400_000), "13:05:09");
+    }
+
+    #[test]
+    fn the_tenant_filter_takes_only_a_positive_id() {
+        let filter = |uri: &str| {
+            let req = Request::builder().uri(uri).body(axum::body::Body::empty());
+            TenantFilter::parse(&req.unwrap_or_default())
+        };
+        assert_eq!(filter("/_rors"), TenantFilter::All);
+        assert_eq!(filter("/_rors?x=1"), TenantFilter::All);
+        assert_eq!(filter("/_rors?tenant=7"), TenantFilter::Only(7));
+        assert_eq!(filter("/_rors?x=1&tenant=7"), TenantFilter::Only(7));
+        for bad in ["0", "-3", "abc", "", "7%20", "9223372036854775808"] {
+            assert_eq!(filter(&format!("/_rors?tenant={bad}")), TenantFilter::Invalid, "{bad:?}");
+        }
     }
 }
