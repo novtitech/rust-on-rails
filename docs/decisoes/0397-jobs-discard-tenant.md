@@ -32,4 +32,4 @@ O [ADR 0396](0396-jobs-do-tenant-removido.md) deu ao código do app o `rors::job
 
 ## Fora deste incremento
 
-- `jobs failed --tenant N` e o `jobs status` por tenant.
+- `jobs failed --tenant N` (chegou no ADR 0398) e o `jobs status` por tenant.
