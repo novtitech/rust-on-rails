@@ -30,5 +30,5 @@ O `jobs failed` mostra o tenant de cada job falho ([ADR 0392](0392-tenant-nos-jo
 
 ## Fora deste incremento
 
-- O `jobs status` por tenant.
+- O `jobs status` por tenant (chegou no [ADR 0400](0400-jobs-status-tenant.md)).
 - `jobs retry --tenant N`, para devolver à fila os falhos de um tenant de uma vez (chegou no ADR 0399).

@@ -480,6 +480,7 @@ rors explain model Product               # colunas, associações, schema e SQL 
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
 rors check boundaries [--json]           # regras de fronteira entre fatias (M3.5; ADR 0055)
 rors check sql [--json] [--env <amb>]    # prepara cada `sql!` no banco, sem executar (RORS-SQL-008; ADR 0068)
+rors check tenant [--json]               # Records com tenant e o resolvedor da requisição (aviso RORS-DB-046; ADRs 0391 e 0402)
 rors check i18n [--json]                 # traduções que faltam (RORS-I18N-006) e chaves sem uso (aviso); ADR 0078
 rors test --slice catalog --watch        # testes de uma fatia em modo watch
 rors jobs status                         # filas, latência, falhas
@@ -922,6 +923,8 @@ O `--json` traz `tool`, `status` (`passed`, `warning` ou `failed`) e `steps`, co
 $ cargo run -p hello -- check tenant
 ✔ nenhum Record com `#[record(tenant = "..")]`
 ```
+
+O `rors check tenant [--json]` repassa ao binário do app. No `rors verify`, a etapa `tenant` roda o mesmo exame logo depois da `authz`: o aviso é `warning`, também no CI, e uma falha de compilação ou de boot é `failed` ([ADR 0402](decisoes/0402-etapa-tenant-no-verify.md)).
 
 Detalhes no [ADR 0391](decisoes/0391-check-tenant.md).
 

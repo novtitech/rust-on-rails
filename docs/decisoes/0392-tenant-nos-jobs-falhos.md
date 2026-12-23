@@ -31,5 +31,5 @@ Com o [ADR 0390](0390-tenant-nos-jobs.md), o job enfileirado num escopo de tenan
 
 ## Fora deste incremento
 
-- `jobs failed --tenant N` e o `jobs status` por tenant.
+- `jobs failed --tenant N` e o `jobs status` por tenant (chegaram nos ADRs [0398](0398-jobs-failed-tenant.md) e [0400](0400-jobs-status-tenant.md)).
 - Limpar os jobs pendentes de um tenant removido (chegou no ADR 0396).
