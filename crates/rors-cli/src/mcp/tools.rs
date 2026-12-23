@@ -511,7 +511,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "check",
         title: "Verificação estática parcial",
-        description: "Roda uma verificação rápida, sem compilar: `boundaries` (fronteiras entre fatias, RORS-ARCH-*), `i18n` (chaves de tradução faltando ou sem uso, RORS-I18N-*) `memory` (memórias obsoletas ou inválidas, RORS-AI-012/013) ou `security` (exceções de segurança com o motivo: `allow_insecure`, `csrf_skip`, `skip_authz`; isenção de CSRF sem motivo é RORS-SEC-004). Para o gate completo, use `verify`.",
+        description: "Roda uma verificação rápida, sem compilar: `boundaries` (fronteiras entre fatias, RORS-ARCH-*), `i18n` (chaves de tradução faltando ou sem uso, RORS-I18N-*) `memory` (memórias obsoletas ou inválidas, RORS-AI-012/013) ou `security` (exceções de segurança com o motivo: `allow_insecure`, `csrf_skip`, `skip_authz`, `allow_private_networks`; isenção de CSRF sem motivo é RORS-SEC-004). Para o gate completo, use `verify`.",
         read_only: true,
         runs_code: false,
         schema: || {
