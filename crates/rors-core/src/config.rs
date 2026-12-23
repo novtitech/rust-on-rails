@@ -38,6 +38,7 @@ pub const FRAMEWORK_SECTIONS: &[&str] = &[
     "panel",
     "webhooks",
     "outgoing_webhooks",
+    "storage",
 ];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
@@ -80,6 +81,27 @@ pub struct FrameworkConfig {
     pub webhooks: BTreeMap<String, WebhookSection>,
     /// Destinos de webhooks enviados (`[outgoing_webhooks.<nome>]`, ADR 0426), pelo nome.
     pub outgoing_webhooks: BTreeMap<String, OutgoingWebhookSection>,
+    /// Arquivos guardados pela aplicação (`[storage]`, ADR 0431).
+    pub storage: StorageSection,
+}
+
+/// Onde a aplicação guarda arquivos, `[storage]` (ADR 0431), conferida pelo `.storage()` no boot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct StorageSection {
+    /// `disk` (padrão) ou `memory` (só em `development` e `test`).
+    pub service: String,
+    /// Pasta dos arquivos do `disk`, relativa à raiz do projeto ou absoluta (padrão `storage`).
+    pub root: String,
+    /// Maior arquivo aceito, em bytes (padrão 25 MiB).
+    pub max_object_bytes: u64,
+}
+
+impl Default for StorageSection {
+    fn default() -> Self {
+        Self { service: "disk".into(), root: "storage".into(), max_object_bytes: 25 * 1024 * 1024 }
+    }
 }
 
 /// Um destino de webhooks enviados, `[outgoing_webhooks.<nome>]` (ADR 0426): a URL que recebe,
@@ -1747,6 +1769,30 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "storage.service",
+        description: "Onde o `.storage()` guarda os arquivos (ADR 0431): `disk` (padrão), na pasta `storage.root`, ou `memory`, que perde tudo ao reiniciar e só vale em `development` e `test`. Outro valor impede o boot (`RORS-STOR-001`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.root",
+        description: "Pasta dos arquivos do serviço `disk` (padrão `storage`), relativa à raiz do projeto ou absoluta, como um volume montado. Sem `..`; o boot cria a pasta e recusa uma que não consegue criar (`RORS-STOR-001`). Fica fora do controle de versão.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.max_object_bytes",
+        description: "Maior arquivo aceito por `put`, em bytes (padrão `26214400`, 25 MiB; de 1 a 5 GiB). Acima disso, `put` recusa com `RORS-STOR-003` antes de gravar, e `get` recusa um arquivo maior que o limite.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "mailer.delivery",
@@ -3745,6 +3791,29 @@ mod tests {
         assert_eq!(loader(&dir).load().unwrap().framework().frontend.budget.measure, BudgetMeasure::Gzip);
         let dir = project(&[("rors.toml", "[frontend.budget]\nmeasure = \"brotli\"\n")]);
         assert!(loader(&dir).load().is_err(), "uma medida desconhecida é recusada");
+    }
+
+    #[test]
+    fn storage_has_safe_defaults_and_takes_overrides() {
+        let dir = project(&[]);
+        let storage = loader(&dir).load().unwrap().framework().storage.clone();
+        assert_eq!(storage, StorageSection::default());
+        assert_eq!((storage.service.as_str(), storage.root.as_str()), ("disk", "storage"));
+        assert_eq!(storage.max_object_bytes, 25 * 1024 * 1024);
+
+        let dir = project(&[("rors.toml", "[storage]\nroot = \"/var/lib/loja/arquivos\"\n")]);
+        let vars = vec![("RORS__STORAGE__SERVICE", "memory"), ("RORS__STORAGE__MAX_OBJECT_BYTES", "1024")];
+        let storage = loader(&dir).env("test").env_vars(vars).load().unwrap().framework().storage.clone();
+        assert_eq!(storage.service, "memory");
+        assert_eq!(storage.root, "/var/lib/loja/arquivos");
+        assert_eq!(storage.max_object_bytes, 1024);
+        for key in ["storage.service", "storage.root", "storage.max_object_bytes"] {
+            assert!(Config::explain(key).is_some(), "{key}");
+            assert!(!Config::is_sensitive(key), "{key}");
+        }
+        let dir = project(&[("rors.toml", "[storage]\nbucket = \"x\"\n")]);
+        let err = loader(&dir).load().unwrap_err().to_string();
+        assert!(err.contains("bucket"), "um campo desconhecido é recusado: {err}");
     }
 
     #[test]

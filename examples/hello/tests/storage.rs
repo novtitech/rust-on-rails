@@ -1,0 +1,53 @@
+//! Contrato dos arquivos (ADR 0431): `.storage()` no boot, `ctx.storage()` e as recusas de
+//! configuração que impedem a aplicação de subir.
+
+use rors::storage::{CtxStorageExt as _, StorageExt as _, StorageKey};
+use rors::testing::TestApp;
+
+#[tokio::test]
+async fn storage_boots_creates_the_root_and_round_trips_files() {
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let root = dir.path().join("arquivos");
+    let app = TestApp::new(hello::app().storage().set("storage.root", root.to_string_lossy().as_ref()));
+    assert!(root.is_dir(), "o boot cria `storage.root`");
+
+    let storage = app.ctx().storage();
+    let key = StorageKey::generate("relatorios").expect("prefixo válido");
+    assert_eq!(storage.put(&key, "nome,total\nbia,3\n").await.expect("grava"), 17);
+    assert!(root.join(key.as_str()).is_file(), "um arquivo por chave sob a raiz");
+    assert_eq!(storage.get(&key).await.expect("lê").as_deref(), Some(&b"nome,total\nbia,3\n"[..]));
+    assert!(storage.delete(&key).await.expect("apaga"));
+    assert_eq!(storage.get(&key).await.expect("lê"), None);
+}
+
+#[tokio::test]
+async fn an_invalid_storage_section_stops_the_boot() {
+    let err = hello::app().storage().set("storage.service", "s3").env("test").build().expect_err("boot recusado");
+    let text = err.to_string();
+    assert!(text.contains("RORS-STOR-001") && text.contains("s3"), "{text}");
+
+    let err = hello::app().storage().set("storage.root", "../fora").env("test").build().expect_err("raiz recusada");
+    let text = err.to_string();
+    assert!(text.contains("RORS-STOR-001") && text.contains("`..`"), "{text}");
+}
+
+#[tokio::test]
+async fn the_memory_service_keeps_files_in_tests_without_touching_the_disk() {
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let root = dir.path().join("nao-usada");
+    let app = TestApp::new(
+        hello::app().storage().set("storage.service", "memory").set("storage.root", root.to_string_lossy().as_ref()),
+    );
+    let key = StorageKey::new("avatares/bia.png").expect("chave válida");
+    app.ctx().storage().put(&key, vec![0x89, b'P', b'N', b'G']).await.expect("grava");
+    assert!(app.ctx().storage().exists(&key).await.expect("consulta"));
+    assert!(!root.exists(), "a memória não cria a pasta");
+}
+
+#[test]
+fn keys_that_escape_the_root_are_refused_without_echoing_them() {
+    for raw in ["../segredo", "/etc/passwd", "a/../../b", ".rors-tmp/x", "a\\b"] {
+        let err = StorageKey::new(raw).expect_err("chave recusada").to_string();
+        assert!(err.contains("RORS-STOR-002") && !err.contains(raw), "{raw}: {err}");
+    }
+}

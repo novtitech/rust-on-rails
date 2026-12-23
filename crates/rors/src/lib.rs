@@ -447,6 +447,36 @@ pub mod mailer {
     }
 }
 
+/// Arquivos guardados pela aplicação (ADR 0431): `.storage()` no boot, `ctx.storage()` nas
+/// actions e nos jobs, chaves validadas e os serviços `disk` e `memory`.
+///
+/// ```ignore
+/// use rors::storage::{CtxStorageExt as _, StorageKey};
+///
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).storage()
+/// }
+///
+/// let key = StorageKey::generate("relatorios")?;
+/// ctx.storage().put(&key, csv.into_bytes()).await?;
+/// ```
+pub mod storage {
+    pub use rors_storage::{CtxStorageExt, MAX_KEY_BYTES, MAX_OBJECT_BYTES_LIMIT, Storage, StorageError, StorageKey};
+
+    /// `.storage()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de arquivos.
+    pub trait StorageExt: Sized {
+        /// Confere `[storage]` no boot, cria a pasta do `disk` e registra o [`Storage`] para
+        /// `ctx.storage()`. Configuração inválida impede o boot (`RORS-STOR-001`).
+        fn storage(self) -> Self;
+    }
+
+    impl StorageExt for crate::AppBuilder {
+        fn storage(self) -> Self {
+            self.on_boot(rors_storage::install)
+        }
+    }
+}
+
 /// I18n com [Project Fluent](https://projectfluent.org) (ADR 0026): mensagens em
 /// `config/locales/<idioma>/*.ftl`, embutidas no binário e conferidas na compilação.
 ///
@@ -522,6 +552,7 @@ pub mod prelude {
     pub use crate::policy::{Decision, Permission, Permissions};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::policy::{Load, Policy};
+    pub use crate::storage::{CtxStorageExt as _, StorageExt as _, StorageKey};
     pub use crate::t;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::webhook::WebhookTxExt as _;

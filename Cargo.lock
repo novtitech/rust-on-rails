@@ -1885,6 +1885,7 @@ dependencies = [
  "rors-macros",
  "rors-mailer",
  "rors-record",
+ "rors-storage",
  "rors-web",
  "rors-webhooks",
  "serde",
@@ -2085,6 +2086,20 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "rors-storage"
+version = "0.6.0"
+dependencies = [
+ "bytes",
+ "rors-core",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
  "tracing",
  "uuid",
 ]

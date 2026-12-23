@@ -9,6 +9,7 @@ members = [
     "crates/rors-jobs",
     "crates/rors-mailer",
     "crates/rors-webhooks",
+    "crates/rors-storage",
     "crates/rors-i18n",
     "crates/rors-contract",
     "crates/rors-macros",
@@ -39,6 +40,7 @@ rors-contract = { path = "crates/rors-contract", version = "0.6.0" }
 rors-jobs = { path = "crates/rors-jobs", version = "0.6.0" }
 rors-mailer = { path = "crates/rors-mailer", version = "0.6.0" }
 rors-webhooks = { path = "crates/rors-webhooks", version = "0.6.0" }
+rors-storage = { path = "crates/rors-storage", version = "0.6.0" }
 rors-i18n = { path = "crates/rors-i18n", version = "0.6.0" }
 rors-macros = { path = "crates/rors-macros", version = "0.6.0" }
 rors-record = { path = "crates/rors-record", version = "0.6.0", default-features = false }

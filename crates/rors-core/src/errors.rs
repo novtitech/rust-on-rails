@@ -337,6 +337,16 @@ catalog! {
         "Use o tipo de campo da coluna (Text → String/&str, Integer/BigInt → inteiros ou Id<T>, Timestamp…).";
     "RORS-SQL-008", "docs/04-camada-de-dados.md", "O banco recusou preparar uma consulta `sql!` (`check sql`): tabela ou coluna que não existem nele, função ou tipo que ele não conhece.",
         "Aplique as migrations (`rors db migrate`) no banco conferido e ajuste o SQL ao dialeto dele; a mensagem do banco diz o que faltou.";
+    "RORS-STOR-001", "docs/03-arquitetura-interna.md", "`[storage]` inválida: `service` fora de `disk` e `memory`, `memory` fora de `development` e `test`, `root` vazia ou com `..`, pasta que o boot não consegue criar ou `max_object_bytes` fora de 1 byte a 5 GiB; a aplicação não sobe.",
+        "Use `storage.service = \"disk\"` com `storage.root` apontando para uma pasta gravável (um volume em produção) e um `max_object_bytes` dentro da faixa.";
+    "RORS-STOR-002", "docs/03-arquitetura-interna.md", "Chave de arquivo inválida: vazia, acima de 512 bytes, com `/` no começo ou no fim, `//`, um segmento `.` ou `..`, o prefixo reservado `.rors` ou caracteres fora de letras ASCII, dígitos, `.`, `_` e `-`.",
+        "Monte a chave com `StorageKey::generate(\"avatars\")` ou com segmentos seguros (`avatars/42.png`); nunca use o nome de arquivo enviado pelo usuário como chave.";
+    "RORS-STOR-003", "docs/03-arquitetura-interna.md", "Arquivo maior que `storage.max_object_bytes`: o `put` recusou antes de gravar, ou o `get` achou um arquivo acima do limite.",
+        "Recuse o arquivo na action com uma mensagem ao usuário, ou aumente `storage.max_object_bytes` se o limite for baixo para o caso.";
+    "RORS-STOR-004", "docs/03-arquitetura-interna.md", "O serviço de arquivos falhou ao gravar, ler ou apagar (disco cheio, permissão, pasta removida).",
+        "Confira o espaço e as permissões da pasta `storage.root`; o erro diz a chave, nunca o caminho no disco.";
+    "RORS-STOR-005", "docs/03-arquitetura-interna.md", "`ctx.storage()` chamado numa aplicação sem o serviço de arquivos.",
+        "Chame `.storage()` em `App::builder()` (com `[storage]` na configuração, ou os padrões).";
     "RORS-TLS-001", "docs/09-seguranca.md", "Certificado ou chave de `[server.tls]` ilegível, sem conteúdo PEM válido ou que não combinam; a aplicação não sobe.",
         "Confira os caminhos de `server.tls.cert` e `server.tls.key` (relativos à raiz do projeto), se a cadeia está em PEM com o certificado do servidor primeiro e se a chave é a desse certificado (PKCS#8, PKCS#1 ou SEC1).";
     "RORS-TLS-002", "docs/09-seguranca.md", "`[server.tls]` definido, mas o binário foi compilado sem HTTPS; a aplicação não sobe.",
