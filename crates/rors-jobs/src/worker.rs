@@ -394,6 +394,10 @@ impl JobsAdmin for Admin {
         Box::pin(async move { Ok(store::retry(&self.db, id).await?) })
     }
 
+    fn discard_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
+        Box::pin(async move { Ok(crate::discard_tenant_jobs(tenant, &self.db).await?) })
+    }
+
     fn discard(&self, id: i64) -> AdminFuture<'_, bool> {
         Box::pin(async move { Ok(store::discard(&self.db, id).await?) })
     }

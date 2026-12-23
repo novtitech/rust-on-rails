@@ -168,6 +168,20 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
             }
             Err(e) => fail(&e),
         },
+        ["discard"] => {
+            // O parser só deixa `jobs discard` sozinho com `--tenant`.
+            let Some(tenant) = cli.tenant else {
+                eprintln!("`jobs discard` espera o id de um job falho, ou `--tenant <id>`");
+                return ExitCode::from(2);
+            };
+            match admin.discard_tenant(tenant).await {
+                Ok(n) => {
+                    println!("{}", discarded_line(tenant, n));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e),
+            }
+        }
         [action @ ("retry" | "discard"), raw] => {
             let Some(id) = parse_id(raw) else {
                 eprintln!("`jobs {action}` espera o id numérico de um job falho (veja `jobs failed`)");
@@ -192,7 +206,8 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
         }
         _ => {
             eprintln!(
-                "uso: jobs status [--json] | jobs failed [--json] | jobs schedules [--json] | jobs retry <id> | jobs discard <id>"
+                "uso: jobs status [--json] | jobs failed [--json] | jobs schedules [--json] | jobs retry <id> | jobs discard <id> | \
+                 jobs discard --tenant <id>"
             );
             ExitCode::from(2)
         }
@@ -203,6 +218,15 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
 /// numa mensagem de erro) aparecem escapados em vez de serem interpretados.
 fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+/// O resultado de `jobs discard --tenant N` (ADR 0397).
+fn discarded_line(tenant: i64, n: u64) -> String {
+    match n {
+        0 => format!("✔ nenhum job do tenant {tenant} na fila"),
+        1 => format!("✔ 1 job do tenant {tenant} apagado"),
+        n => format!("✔ {n} jobs do tenant {tenant} apagados"),
+    }
 }
 
 /// A linha de um job falho no `jobs failed`. O tenant só aparece em quem o tem (ADR 0392).
@@ -247,6 +271,13 @@ mod tests {
             failed_line(&job.with_tenant(Some(4))),
             "#7 RecordAudit (fila audit, tenant 4, 3 tentativas)\n  falha simulada"
         );
+    }
+
+    #[test]
+    fn discarding_a_tenant_says_how_many_jobs_left() {
+        assert_eq!(discarded_line(4, 0), "✔ nenhum job do tenant 4 na fila");
+        assert_eq!(discarded_line(4, 1), "✔ 1 job do tenant 4 apagado");
+        assert_eq!(discarded_line(4, 3), "✔ 3 jobs do tenant 4 apagados");
     }
 
     #[test]
