@@ -2,11 +2,22 @@
 
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::{StorageError, StorageKey};
 
 /// Pasta das gravações em andamento, dentro da raiz (a renomeação precisa do mesmo disco).
 const TMP_DIR: &str = ".rors-tmp";
+
+/// Idade a partir da qual uma sobra em `.rors-tmp/` não pode ser gravação em andamento: nem o
+/// maior arquivo aceito leva um dia para ser escrito. Outro processo com a mesma raiz (a troca
+/// blue/green do `rors-proxy`, várias instâncias num volume) pode estar gravando agora, por isso
+/// as recentes ficam.
+pub(crate) const STALE_TMP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Teto de entradas examinadas por boot, para uma pasta enorme não atrasar a subida; o que
+/// sobrar fica para o próximo boot.
+pub(crate) const MAX_TMP_SWEEP: usize = 10_000;
 
 pub(crate) struct Disk {
     root: PathBuf,
@@ -26,7 +37,33 @@ impl Disk {
         let root = if path.is_absolute() { path.to_path_buf() } else { project.join(path) };
         std::fs::create_dir_all(root.join(TMP_DIR))
             .map_err(|e| invalid(&format!("não pôde ser criada ({:?}); confira as permissões", e.kind())))?;
-        Ok(Self { root })
+        let disk = Self { root };
+        let removed = disk.sweep_stale_tmp(SystemTime::now());
+        if removed > 0 {
+            tracing::info!(removed, "storage: sobras de gravações interrompidas removidas de `.rors-tmp/`");
+        }
+        Ok(disk)
+    }
+
+    /// Apaga de `.rors-tmp/` os arquivos mais velhos que [`STALE_TMP_AFTER`], sobras de um
+    /// processo que caiu no meio de um `put`. Melhor esforço: o que não puder ser lido ou apagado
+    /// fica, sem impedir o boot. Devolve quantos apagou.
+    pub(crate) fn sweep_stale_tmp(&self, now: SystemTime) -> usize {
+        let Ok(entries) = std::fs::read_dir(self.root.join(TMP_DIR)) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.take(MAX_TMP_SWEEP).flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let age = meta.modified().ok().and_then(|at| now.duration_since(at).ok());
+            if meta.is_file()
+                && age.is_some_and(|age| age >= STALE_TMP_AFTER)
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn path(&self, key: &StorageKey) -> PathBuf {

@@ -475,6 +475,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0429-auditoria-de-destino-aberto-a-redes-privadas",
     "decisoes/0430-check-security-lista-destino-aberto",
     "decisoes/0431-armazenamento-de-arquivos",
+    "decisoes/0432-limpeza-das-sobras-do-storage",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

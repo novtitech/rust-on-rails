@@ -99,3 +99,23 @@ fn errors_name_the_key_never_the_path_on_disk() {
     assert!(text.contains("RORS-STOR-004") && text.contains("`a/b`") && text.contains("permission denied"), "{text}");
     assert!(!text.contains("storage/") && !text.contains(".rors-tmp"), "{text}");
 }
+
+#[test]
+fn the_boot_sweeps_only_stale_leftovers_of_interrupted_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path().join("storage/.rors-tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let day_ago = std::time::SystemTime::now() - disk::STALE_TMP_AFTER - std::time::Duration::from_secs(60);
+    let stale = std::fs::File::create(tmp.join("velha")).unwrap();
+    stale.set_modified(day_ago).unwrap();
+    std::fs::write(tmp.join("em-andamento"), "outro processo grava agora").unwrap();
+    std::fs::create_dir(tmp.join("pasta")).unwrap();
+    std::fs::write(dir.path().join("storage/guardado.txt"), "fica").unwrap();
+
+    storage(&dir, "production", vec![]).expect("boot");
+
+    assert!(!tmp.join("velha").exists(), "a sobra de mais de um dia sai");
+    assert!(tmp.join("em-andamento").exists(), "a recente pode ser de outro processo");
+    assert!(tmp.join("pasta").is_dir(), "só arquivos");
+    assert!(dir.path().join("storage/guardado.txt").exists(), "fora de `.rors-tmp/` nada muda");
+}
