@@ -466,6 +466,30 @@ pub(crate) fn dual_writes(migrations: &[MigrationDef], records: &[&RecordDef]) -
     findings
 }
 
+/// As colunas marcadas com `deprecated_column`, com o primeiro Record (pelo nome) que as marca.
+fn contracts<'a>(records: &[&'a RecordDef]) -> HashMap<(&'a str, &'a str), &'a RecordDef> {
+    let mut sorted: Vec<&RecordDef> = records.to_vec();
+    sorted.sort_by_key(|r| r.name);
+    let mut out = HashMap::new();
+    for record in sorted {
+        for column in record.deprecated_columns {
+            out.entry((record.table, *column)).or_insert(record);
+        }
+    }
+    out
+}
+
+/// O motivo do `drop_column` aceito no contract do expand/contract (ADR 0412).
+fn contract_reason(record: &RecordDef, table: &str, column: &str) -> String {
+    format!(
+        "contract do expand/contract: o Record `{}` ({}:{}) marca `{table}.{column}` como `deprecated_column`; \
+         a marca precisa ter ido num deploy anterior a este",
+        record.name,
+        tidy_path(record.file),
+        record.line
+    )
+}
+
 /// As `deprecated_column` dos Records cruzadas com as colunas do fim das migrations (ADR 0369).
 /// A coluna obrigatória faz falhar toda inserção do Record, que não a grava mais; a que nenhuma
 /// migration criou é erro de digitação. A coluna já apagada ou renomeada é o contract feito, e
@@ -809,7 +833,8 @@ fn identifiers(sql: &str) -> HashSet<String> {
 }
 
 /// Confere as migrations, na ordem das versões.
-pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<MigrationLint> {
+pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect, records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let contracts = contracts(records);
     let mut findings = Vec::new();
     for def in migrations {
         let migration = def.build();
@@ -891,6 +916,10 @@ pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<Migrati
                 let mut item = finding(lint.id(), LintSeverity::Warning, message, fix);
                 if let Some((_, reason)) = migration.allows.iter().find(|(l, r)| *l == lint && !r.trim().is_empty()) {
                     item = item.allowed(reason.trim());
+                } else if let Op::DropColumn { table, column } = op
+                    && let Some(record) = contracts.get(&(table.as_str(), column.as_str()))
+                {
+                    item = item.allowed(&contract_reason(record, table, column));
                 }
                 findings.push(item);
             }
@@ -926,7 +955,7 @@ mod tests {
 
     #[test]
     fn a_table_created_in_the_same_migration_is_safe_to_change() {
-        assert!(lint(&[def(1, "create_products", create)], Dialect::Sqlite).is_empty());
+        assert!(lint(&[def(1, "create_products", create)], Dialect::Sqlite, &[]).is_empty());
     }
 
     #[test]
@@ -943,7 +972,8 @@ mod tests {
             m.rename_table("products", "items");
             m.drop_table("legacy");
         }
-        let findings = lint(&[def(1, "create_products", create), def(2, "change_products", change)], Dialect::Postgres);
+        let findings =
+            lint(&[def(1, "create_products", create), def(2, "change_products", change)], Dialect::Postgres, &[]);
         assert_eq!(
             rules(&findings),
             [
@@ -1285,6 +1315,39 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_deprecated_column_is_the_accepted_contract() {
+        fn contract(m: &mut Migration) {
+            m.drop_column("products", "sku");
+            m.drop_column("products", "name");
+        }
+        fn explicit(m: &mut Migration) {
+            m.drop_column("products", "quantity");
+            m.allow(Lint::DropColumn, "motivo da migration");
+        }
+        let migrations =
+            [def(1, "create_products", create), def(2, "contract", contract), def(3, "explicit", explicit)];
+        let mut record = product(&[("id", "ProductId")]);
+        record.deprecated_columns = &["sku", "quantity"];
+        let mut other = product(&[("id", "ProductId")]);
+        other.table = "orders";
+        other.deprecated_columns = &["name"];
+        let findings = lint(&migrations, Dialect::Sqlite, &[&record, &other]);
+        let drops: Vec<_> = findings.iter().filter(|f| f.rule == "drop_column").collect();
+        assert_eq!(drops.len(), 3, "{findings:?}");
+        let reason = drops[0].allowed.as_deref().expect("a coluna marcada sai aceita");
+        assert!(reason.contains("contract do expand/contract"), "{reason}");
+        assert!(reason.contains("`Product` (src/catalog/records.rs:1) marca `products.sku`"), "{reason}");
+        assert!(drops[1].is_open(), "`products.name` só é marcada em outra tabela: {:?}", drops[1]);
+        assert_eq!(drops[2].allowed.as_deref(), Some("motivo da migration"), "o `allow` da migration vence");
+        assert!(
+            lint(&migrations, Dialect::Sqlite, &[])
+                .iter()
+                .filter(|f| f.rule == "drop_column")
+                .all(|f| { f.migration != "2_contract" || f.is_open() })
+        );
+    }
+
+    #[test]
     fn a_deprecated_column_must_accept_inserts_without_it_and_exist() {
         fn add_level(m: &mut Migration) {
             m.alter_table("products", |t| {
@@ -1338,9 +1401,10 @@ mod tests {
             m.add_index_concurrently("products", &["name"]);
             m.drop_column("products", "stock");
         }
-        let findings = lint(&[def(1, "create_products", create), def(2, "index_name", concurrent)], Dialect::Postgres);
+        let findings =
+            lint(&[def(1, "create_products", create), def(2, "index_name", concurrent)], Dialect::Postgres, &[]);
         assert!(findings.is_empty(), "{findings:?}");
-        let findings = lint(&[def(1, "create_products", create), def(2, "mixed", mixed)], Dialect::Postgres);
+        let findings = lint(&[def(1, "create_products", create), def(2, "mixed", mixed)], Dialect::Postgres, &[]);
         assert_eq!(rules(&findings).first().map(|r| r.1), Some("invalid_definition"));
         assert!(findings.first().unwrap().message.contains("sozinho"));
     }
@@ -1353,7 +1417,7 @@ mod tests {
             m.drop_column("products", "stock");
             m.rename_column("products", "name", "title");
         }
-        let findings = lint(&[def(1, "create_products", create), def(2, "cleanup", allowed)], Dialect::Sqlite);
+        let findings = lint(&[def(1, "create_products", create), def(2, "cleanup", allowed)], Dialect::Sqlite, &[]);
         assert_eq!(
             rules(&findings),
             [

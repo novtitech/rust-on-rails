@@ -455,6 +455,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0409-descompressao-por-action",
     "decisoes/0410-requisicoes-do-painel-por-tenant",
     "decisoes/0411-resource-com-tenant",
+    "decisoes/0412-contract-aceito-pela-marca",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

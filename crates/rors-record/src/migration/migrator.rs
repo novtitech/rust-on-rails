@@ -80,8 +80,8 @@ impl Migrator {
     /// Riscos das migrations declaradas, na ordem das versões, sem consultar o banco (ADR 0043).
     #[must_use]
     pub fn lint(&self) -> Vec<rors_core::admin::MigrationLint> {
-        let mut findings = super::lint::lint(&self.migrations, self.db.dialect());
         let records: Vec<&crate::registry::RecordDef> = crate::registry::RECORDS.iter().collect();
+        let mut findings = super::lint::lint(&self.migrations, self.db.dialect(), &records);
         findings.extend(super::lint::records(&self.migrations, &records));
         findings.extend(super::lint::dual_writes(&self.migrations, &records));
         findings.extend(super::lint::tenants(&self.migrations, &records));
