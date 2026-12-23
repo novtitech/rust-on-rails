@@ -427,4 +427,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0422](0422-rate-limit-por-usuario.md) | Chave `user` no limite de requisições, conferida na camada `Session` | Proposta |
 | [0423](0423-logs-do-painel-por-tenant.md) | Logs do painel por tenant: o campo `tenant` nas linhas, `?tenant=` e o `tenant` do `logs_tail` | Proposta |
 | [0424](0424-tenant-no-log-json.md) | O `tenant` na raiz de cada linha do log JSON | Proposta |
+| [0425](0425-lint-de-add-column-que-reescreve.md) | Lint do `ADD COLUMN` escrito à mão que reescreve a tabela (`Lint::AddColumnRewrite`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

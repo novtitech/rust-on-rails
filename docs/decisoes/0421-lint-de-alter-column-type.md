@@ -45,4 +45,4 @@ No PostgreSQL, a troca de tipo em geral reescreve a tabela e todos os índices d
 ## Fora deste incremento
 
 - O `change_column` na DSL.
-- O `ADD COLUMN .. DEFAULT` com função volátil escrito à mão, que também reescreve a tabela.
+- O `ADD COLUMN .. DEFAULT` com função volátil escrito à mão, que também reescreve a tabela (chegou no [ADR 0425](0425-lint-de-add-column-que-reescreve.md)).
