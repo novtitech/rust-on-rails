@@ -32,4 +32,4 @@ A CLI do app já opera a fila por tenant: `jobs status`, `failed`, `retry` e `di
 
 ## Fora deste incremento
 
-- Filtrar por tenant as requisições recentes e os logs do painel.
+- Filtrar por tenant as requisições recentes (chegou no ADR 0410) e os logs do painel.

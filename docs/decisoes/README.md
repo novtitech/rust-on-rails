@@ -412,4 +412,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0407](0407-vinculos-many-to-many-no-tenant.md) | `link` e `unlink` da `many_to_many` no escopo do tenant | Proposta |
 | [0408](0408-descompressao-do-corpo-da-requisicao.md) | Descompressão do corpo da requisição (`web.request_decompression`) | Proposta |
 | [0409](0409-descompressao-por-action.md) | `#[action(.., decompress = true\|false)]`: a descompressão de uma action só | Proposta |
+| [0410](0410-requisicoes-do-painel-por-tenant.md) | Requisições recentes do painel por tenant | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
