@@ -428,7 +428,9 @@ struct FakeBucket {
 }
 
 /// Um bucket S3 falso em `127.0.0.1`, em memória, que recalcula a assinatura SigV4 de cada
-/// requisição com o segredo fictício e recusa com `403` a que não bate, como o S3.
+/// requisição com o segredo fictício e recusa com `403` a que não bate, como o S3. Responde
+/// `ETag`, atende `Range` (`206`) e `If-Match` (`412`) e, para testes de falha, mente no
+/// tamanho de `/curto/…` e para no meio do corpo de `/pausa/…`.
 async fn fake_bucket() -> (String, FakeBucket) {
     use axum::body::Bytes as Body;
     use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
@@ -461,7 +463,9 @@ async fn fake_bucket() -> (String, FakeBucket) {
         if payload != crate::sigv4::sha256_hex(&body) {
             return StatusCode::BAD_REQUEST.into_response();
         }
-        bucket.requests.lock().unwrap().push(format!("{method} {}", uri.path()));
+        let range = text("range");
+        let seen = if range.is_empty() { String::new() } else { format!(" {range}") };
+        bucket.requests.lock().unwrap().push(format!("{method} {}{seen}", uri.path()));
         let path = uri.path().to_owned();
         if path.contains("/lento/") {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -474,8 +478,33 @@ async fn fake_bucket() -> (String, FakeBucket) {
             }
             Method::GET | Method::HEAD => match objects.get(&path) {
                 Some(bytes) => {
-                    let body = if method == Method::GET { bytes.clone() } else { Bytes::new() };
-                    ([(header::LAST_MODIFIED, "Fri, 24 May 2013 00:00:00 GMT")], body).into_response()
+                    let etag = format!("\"{}\"", crate::sigv4::sha256_hex(bytes).get(..16).unwrap());
+                    let if_match = text("if-match");
+                    if !if_match.is_empty() && if_match != etag {
+                        return StatusCode::PRECONDITION_FAILED.into_response();
+                    }
+                    let mut response = if method == Method::HEAD {
+                        // O tamanho do objeto, sem corpo; o de `/curto/` é maior que o real.
+                        let lie = if path.contains("/curto/") { 5 } else { 0 };
+                        let len = (bytes.len() + lie).to_string();
+                        ([(header::CONTENT_LENGTH, len)], axum::body::Body::empty()).into_response()
+                    } else if let Some(r) = range.strip_prefix("bytes=") {
+                        let (a, b) = r.split_once('-').unwrap();
+                        let part = bytes.slice(a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap());
+                        (StatusCode::PARTIAL_CONTENT, part).into_response()
+                    } else if path.contains("/pausa/") {
+                        // O primeiro pedaço e depois silêncio, com a conexão aberta.
+                        let len = bytes.len().to_string();
+                        let first = Ok(bytes.slice(..1));
+                        let body = Chunks { chunks: [first].into(), then_hang: true };
+                        ([(header::CONTENT_LENGTH, len)], axum::body::Body::from_stream(body)).into_response()
+                    } else {
+                        bytes.clone().into_response()
+                    };
+                    let headers = response.headers_mut();
+                    headers.insert(header::LAST_MODIFIED, "Fri, 24 May 2013 00:00:00 GMT".parse().unwrap());
+                    headers.insert(header::ETAG, etag.parse().unwrap());
+                    response
                 }
                 None => StatusCode::NOT_FOUND.into_response(),
             },
@@ -572,6 +601,76 @@ async fn s3_failures_become_storage_errors_without_leaking_the_secret() {
     // Ninguém escutando: falha de conexão, não pânico.
     let store = storage(&dir, "test", s3_vars("http://127.0.0.1:9")).unwrap();
     assert!(matches!(store.exists(&key("a.txt")).await, Err(StorageError::Io { .. })));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Leitura do `s3` aos pedaços (ADR 0444)
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn s3_reads_stream_from_the_bucket_and_a_range_asks_it_for_only_those_bytes() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_vars(&endpoint)).unwrap();
+    let content: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    store.put(&key("videos/aula.bin"), content.clone()).await.unwrap();
+    bucket.requests.lock().unwrap().clear();
+
+    // Abrir só consulta (`HEAD`); o `GET` sai na primeira leitura.
+    let file = store.open(&key("videos/aula.bin")).await.unwrap().unwrap();
+    assert_eq!(file.len(), 300_000);
+    assert_eq!(bucket.requests.lock().unwrap().clone(), ["HEAD /loja-arquivos/videos/aula.bin"]);
+    let (sizes, all, err) = drain(file.into_stream()).await;
+    assert_eq!(err, None);
+    assert_eq!(all, content);
+    assert!(sizes.len() > 1, "o corpo chega aos pedaços, não juntado: {sizes:?}");
+
+    // Um trecho é pedido ao bucket com `Range`: só ele atravessa a rede.
+    bucket.requests.lock().unwrap().clear();
+    let file = store.open(&key("videos/aula.bin")).await.unwrap().unwrap();
+    let (_, all, err) = drain(file.into_range(100_000..=100_009).await.unwrap()).await;
+    assert_eq!(err, None);
+    assert_eq!(all, content.get(100_000..=100_009).unwrap());
+    let requests = bucket.requests.lock().unwrap().clone();
+    assert_eq!(requests.last().unwrap(), "GET /loja-arquivos/videos/aula.bin bytes=100000-100009", "{requests:?}");
+
+    // O limite de `storage.max_object_bytes` vale já no `HEAD`, sem baixar nada.
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__MAX_OBJECT_BYTES", "4");
+    let small = storage(&dir, "test", vars).unwrap();
+    bucket.requests.lock().unwrap().clear();
+    let err = small.open(&key("videos/aula.bin")).await.unwrap_err();
+    assert!(matches!(err, StorageError::TooLarge { size: 300_000, limit: 4, .. }), "{err:?}");
+    assert_eq!(bucket.requests.lock().unwrap().clone(), ["HEAD /loja-arquivos/videos/aula.bin"]);
+}
+
+#[tokio::test]
+async fn s3_reads_fail_instead_of_serving_a_short_stale_or_stalled_body() {
+    let (endpoint, _bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__S3__TIMEOUT", "1s");
+    let store = storage(&dir, "test", vars).unwrap();
+
+    // O corpo termina antes do tamanho do `HEAD`: erro, nunca sucesso com menos bytes.
+    store.put(&key("curto/a.txt"), "abcdef").await.unwrap();
+    let file = store.open(&key("curto/a.txt")).await.unwrap().unwrap();
+    let (_, _, err) = drain(file.into_stream()).await;
+    assert_eq!(err, Some(std::io::ErrorKind::UnexpectedEof));
+
+    // Gravado de novo entre o `HEAD` e o `GET`: o `If-Match` recusa e a leitura falha, em vez
+    // de servir a versão nova com o tamanho e a data da antiga.
+    store.put(&key("doc.txt"), "versao-1").await.unwrap();
+    let file = store.open(&key("doc.txt")).await.unwrap().unwrap();
+    store.put(&key("doc.txt"), "versao-2-maior").await.unwrap();
+    let (_, all, err) = drain(file.into_stream()).await;
+    assert_eq!((all.len(), err), (0, Some(std::io::ErrorKind::Interrupted)));
+
+    // O bucket para no meio do corpo: o prazo de inatividade encerra a leitura.
+    store.put(&key("pausa/b.bin"), vec![7u8; 64]).await.unwrap();
+    let file = store.open(&key("pausa/b.bin")).await.unwrap().unwrap();
+    let started = std::time::Instant::now();
+    let (_, all, err) = drain(file.into_stream()).await;
+    assert_eq!((all, err), (vec![7u8], Some(std::io::ErrorKind::TimedOut)));
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
 }
 
 #[test]

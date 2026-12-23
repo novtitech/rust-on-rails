@@ -39,6 +39,29 @@ pub(crate) struct S3 {
     prefix: String,
 }
 
+/// Teto da conexão de um corpo lido aos pedaços. A leitura em si tem o prazo de inatividade
+/// por pedaço; este teto só solta uma conexão esquecida (ADR 0444).
+const STREAM_CONNECTION_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// O que o `HEAD` informa de um objeto.
+pub(crate) struct Head {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    pub etag: Option<String>,
+}
+
+fn content_length(headers: &header::HeaderMap) -> Option<u64> {
+    headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok())
+}
+
+fn last_modified(headers: &header::HeaderMap) -> Option<SystemTime> {
+    headers
+        .get(header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .and_then(rors_web::LastModified::parse)
+        .map(rors_web::LastModified::to_system_time)
+}
+
 /// O que uma operação recebeu do bucket.
 struct Reply {
     status: StatusCode,
@@ -147,17 +170,8 @@ impl S3 {
                 return Ok(Ok(None));
             }
             expect_success(&reply, key, "ler")?;
-            let modified = reply
-                .headers
-                .get(header::LAST_MODIFIED)
-                .and_then(|v| v.to_str().ok())
-                .and_then(rors_web::LastModified::parse)
-                .map(rors_web::LastModified::to_system_time);
-            let declared = reply
-                .headers
-                .get(header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok());
+            let modified = last_modified(&reply.headers);
+            let declared = content_length(&reply.headers);
             if let Some(size) = declared.filter(|size| *size > limit) {
                 return Ok(Err(StorageError::TooLarge { key: key.to_string(), size, limit }));
             }
@@ -177,15 +191,58 @@ impl S3 {
 
     /// Se `key` existe (`HEAD`).
     pub(crate) async fn exists(&self, key: &StorageKey) -> Result<bool, StorageError> {
+        Ok(self.head(key).await?.is_some())
+    }
+
+    /// O tamanho, a data e a versão de `key` (`HEAD`), ou `None` se não existe.
+    pub(crate) async fn head(&self, key: &StorageKey) -> Result<Option<Head>, StorageError> {
         let failed = |kind| StorageError::Io { action: "consultar", key: key.to_string(), kind };
         let reply =
             self.within(self.send(Method::HEAD, key, EMPTY_PAYLOAD_SHA256, Bytes::new())).await.map_err(failed)?;
         let reply = reply.map_err(failed)?;
         if reply.status == StatusCode::NOT_FOUND {
-            return Ok(false);
+            return Ok(None);
         }
         expect_success(&reply, key, "consultar").map_err(failed)?;
-        Ok(true)
+        let len = content_length(&reply.headers).ok_or_else(|| failed(ErrorKind::InvalidData))?;
+        let etag = reply.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        Ok(Some(Head { len, modified: last_modified(&reply.headers), etag }))
+    }
+
+    /// O corpo de `key` para ler aos pedaços (ADR 0444): o `GET` inteiro ou, com `range`, só o
+    /// trecho (`206`), na versão `etag` do `HEAD` (`If-Match`), para não juntar pedaços de duas
+    /// gravações. O prazo vale até os cabeçalhos; o corpo tem o prazo de inatividade de quem lê.
+    pub(crate) async fn fetch(
+        &self,
+        key: &StorageKey,
+        range: Option<(u64, u64)>,
+        etag: Option<&str>,
+    ) -> Result<Incoming, ErrorKind> {
+        let mut extra: Vec<(header::HeaderName, String)> = Vec::new();
+        if let Some((start, end)) = range {
+            extra.push((header::RANGE, format!("bytes={start}-{end}")));
+        }
+        if let Some(etag) = etag {
+            extra.push((header::IF_MATCH, etag.to_owned()));
+        }
+        let send =
+            self.send_with(Method::GET, key, EMPTY_PAYLOAD_SHA256, Bytes::new(), &extra, STREAM_CONNECTION_LIMIT);
+        let reply = self.within(send).await??;
+        let expected = if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
+        if reply.status == StatusCode::PRECONDITION_FAILED {
+            // Gravado de novo entre o `HEAD` e o `GET`: quem lê recomeça e recebe a versão nova.
+            return Err(ErrorKind::Interrupted);
+        }
+        expect_success(&reply, key, "ler")?;
+        if reply.status != expected {
+            return Err(ErrorKind::InvalidData);
+        }
+        Ok(reply.body)
+    }
+
+    /// O prazo de inatividade de quem lê um corpo aos pedaços: o mesmo `storage.s3.timeout`.
+    pub(crate) fn idle_timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// Apaga `key`; `false` se não existia. O S3 responde `204` nos dois casos, por isso a
@@ -209,6 +266,20 @@ impl S3 {
 
     /// Assina e envia uma requisição para `key`, devolvendo o status, os cabeçalhos e o corpo.
     async fn send(&self, method: Method, key: &StorageKey, payload: &str, body: Bytes) -> Result<Reply, ErrorKind> {
+        self.send_with(method, key, payload, body, &[], self.timeout).await
+    }
+
+    /// `send` com cabeçalhos a mais, fora da assinatura (`Range`, `If-Match`), e o prazo da
+    /// conexão: o da operação, ou mais longo para um corpo lido aos pedaços.
+    async fn send_with(
+        &self,
+        method: Method,
+        key: &StorageKey,
+        payload: &str,
+        body: Bytes,
+        extra: &[(header::HeaderName, String)],
+        connection_limit: Duration,
+    ) -> Result<Reply, ErrorKind> {
         let path = format!("{}/{}", self.prefix, key.as_str());
         let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let authorization = sigv4::authorization(
@@ -223,23 +294,25 @@ impl S3 {
                 payload_sha256: payload,
             },
         );
-        let request = Request::builder()
+        let mut request = Request::builder()
             .method(method)
             .uri(sigv4::encode_path(&path))
             .header(header::HOST, &self.authority)
             .header("x-amz-content-sha256", payload)
             .header("x-amz-date", &amz_date)
             .header(header::AUTHORIZATION, authorization)
-            .header(header::USER_AGENT, concat!("rors-storage/", env!("CARGO_PKG_VERSION")))
-            .body(Full::new(body))
-            .map_err(|_| ErrorKind::InvalidInput)?;
+            .header(header::USER_AGENT, concat!("rors-storage/", env!("CARGO_PKG_VERSION")));
+        for (name, value) in extra {
+            request = request.header(name, value);
+        }
+        let request = request.body(Full::new(body)).map_err(|_| ErrorKind::InvalidInput)?;
         let tcp = self.connect().await?;
         if self.tls {
             let name = self.server_name()?;
             let stream = connector()?.connect(name, tcp).await.map_err(|_| ErrorKind::ConnectionAborted)?;
-            exchange(stream, request, self.timeout).await
+            exchange(stream, request, connection_limit).await
         } else {
-            exchange(tcp, request, self.timeout).await
+            exchange(tcp, request, connection_limit).await
         }
     }
 

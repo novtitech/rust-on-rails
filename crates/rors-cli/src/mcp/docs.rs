@@ -487,6 +487,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0441-arquivo-unico-e-descartado",
     "decisoes/0442-assinatura-sigv4-propria",
     "decisoes/0443-servico-s3",
+    "decisoes/0444-leitura-do-s3-em-streaming",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

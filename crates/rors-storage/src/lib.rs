@@ -73,7 +73,7 @@ enum Backend {
     /// O conteúdo e a hora do `put`, que faz as vezes da data de modificação do disco.
     Memory(Mutex<BTreeMap<StorageKey, (Bytes, SystemTime)>>),
     /// Um bucket do AWS S3 ou compatível (ADR 0443).
-    S3(s3::S3),
+    S3(Arc<s3::S3>),
 }
 
 impl std::fmt::Debug for Storage {
@@ -108,7 +108,7 @@ impl Storage {
                 if let Some(warning) = s3_memory_warning(section.max_object_bytes) {
                     tracing::warn!("{warning}");
                 }
-                Backend::S3(s3::S3::from_section(&section.s3, config.env())?)
+                Backend::S3(Arc::new(s3::S3::from_section(&section.s3, config.env())?))
             }
             "memory" if matches!(config.env(), "development" | "test") => Backend::Memory(Mutex::default()),
             "memory" => {
@@ -289,11 +289,20 @@ impl Storage {
                 let map = map.lock().unwrap_or_else(PoisonError::into_inner);
                 Ok(map.get(key).map(|(bytes, modified)| StoredFile::memory(bytes.clone(), Some(*modified))))
             }
-            // Por enquanto, o objeto do S3 é lido inteiro, até `storage.max_object_bytes` (ADR 0443).
-            Backend::S3(s3) => Ok(s3
-                .get(key, self.max_object_bytes)
-                .await?
-                .map(|(bytes, modified)| StoredFile::memory(bytes, modified))),
+            // O `HEAD` dá o tamanho, a data e a versão; o `GET` sai na primeira leitura, aos
+            // pedaços e, num `Range`, só com o trecho (ADR 0444).
+            Backend::S3(s3) => {
+                let Some(head) = s3.head(key).await? else { return Ok(None) };
+                if head.len > self.max_object_bytes {
+                    return Err(StorageError::TooLarge {
+                        key: key.to_string(),
+                        size: head.len,
+                        limit: self.max_object_bytes,
+                    });
+                }
+                let fetch = object::Fetch { s3: Arc::clone(s3), key: key.clone(), etag: head.etag };
+                Ok(Some(StoredFile::remote(fetch, head.len, head.modified)))
+            }
         }
     }
 
@@ -333,7 +342,7 @@ impl Storage {
     /// na action) para retomar downloads (ADR 0436):
     /// - sem `range`, ou com `If-Range` que não é a data do arquivo: o arquivo inteiro (`200`);
     /// - com um trecho dentro do arquivo: só ele, em `206` com `Content-Range`, lendo do disco a
-    ///   partir do começo do trecho;
+    ///   partir do começo do trecho ou pedindo só o trecho ao bucket do `s3` (ADR 0444);
     /// - com um trecho que começa depois do fim: `416` com `Content-Range: bytes */tamanho`.
     ///
     /// Todas as respostas anunciam `Accept-Ranges: bytes`.
@@ -441,18 +450,19 @@ pub struct Upload {
     pub content_type: Option<String>,
 }
 
-/// Acima disto, o boot do serviço `s3` avisa do custo de memória de cada leitura.
+/// Acima disto, o boot do serviço `s3` avisa do custo de memória de cada gravação.
 const S3_MEMORY_WARNING_BYTES: u64 = 100 * 1024 * 1024;
 
-/// O aviso de memória do serviço `s3`: nesta versão, cada leitura e cada `put_stream` juntam o
-/// arquivo na memória, até `storage.max_object_bytes` (ADR 0443). Com um limite alto, poucos
-/// downloads simultâneos bastam para esgotar a memória do processo.
+/// O aviso de memória do serviço `s3`: nesta versão, cada gravação (`put_stream`, upload) e cada
+/// `get` juntam o arquivo na memória, até `storage.max_object_bytes` (ADR 0443); o `open` e os
+/// downloads leem aos pedaços (ADR 0444). Com um limite alto, poucos uploads simultâneos
+/// bastam para esgotar a memória do processo.
 fn s3_memory_warning(max_object_bytes: u64) -> Option<String> {
     (max_object_bytes > S3_MEMORY_WARNING_BYTES).then(|| {
         format!(
-            "`storage.max_object_bytes = {max_object_bytes}` com o serviço `s3`: cada leitura e cada gravação em \
-             streaming ocupam até esse tanto de memória enquanto duram; mantenha o limite em até 100 MiB ou \
-             dimensione a memória para os downloads simultâneos"
+            "`storage.max_object_bytes = {max_object_bytes}` com o serviço `s3`: cada gravação (upload, \
+             `put_stream`) e cada `get` ocupam até esse tanto de memória enquanto duram (os downloads, não); \
+             mantenha o limite em até 100 MiB ou dimensione a memória para os uploads simultâneos"
         )
     })
 }
