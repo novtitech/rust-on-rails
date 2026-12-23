@@ -131,6 +131,9 @@ pub struct S3Section {
     pub secret_access_key: String,
     /// Prazo de cada operação, da conexão ao fim do corpo (padrão `30s`).
     pub timeout: HumanDuration,
+    /// Tamanho de cada parte do envio em partes, em bytes (padrão 8 MiB, ADR 0448): um arquivo
+    /// gravado em *streaming* maior que isto vai em partes, e só uma fica na memória.
+    pub part_size: u64,
 }
 
 impl Default for S3Section {
@@ -143,6 +146,7 @@ impl Default for S3Section {
             access_key_id: String::new(),
             secret_access_key: String::new(),
             timeout: HumanDuration::from_secs(30),
+            part_size: 8 * 1024 * 1024,
         }
     }
 }
@@ -158,9 +162,14 @@ impl fmt::Debug for S3Section {
             .field("access_key_id", &masked(&self.access_key_id))
             .field("secret_access_key", &masked(&self.secret_access_key))
             .field("timeout", &self.timeout)
+            .field("part_size", &self.part_size)
             .finish()
     }
 }
+
+/// Menor e maior tamanho de parte aceitos em `storage.s3.part_size`: o S3 exige ao menos
+/// 5 MiB por parte (menos a última), e o teto limita a memória de cada gravação.
+pub const S3_PART_SIZE_RANGE: std::ops::RangeInclusive<u64> = 5 * 1024 * 1024..=512 * 1024 * 1024;
 
 /// Menor e maior prazo aceitos em `storage.s3.timeout`.
 pub const S3_TIMEOUT_RANGE: std::ops::RangeInclusive<std::time::Duration> =
@@ -1908,6 +1917,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "storage.s3.timeout",
         description: "Prazo de cada operação no bucket, da conexão ao fim do corpo (padrão `30s`, de `1s` a `10m`). Estourado, a operação falha com `RORS-STOR-004`.",
         kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.part_size",
+        description: "Tamanho de cada parte do envio em partes do serviço `s3`, em bytes (padrão `8388608`, 8 MiB; de 5 MiB a 512 MiB; ADR 0448). Uma gravação em *streaming* (`put_stream`, upload) maior que isto vai em partes, com só uma parte na memória de cada vez; menor, vai num `PUT` só. O prazo de cada parte é o maior entre `storage.s3.timeout` e o tempo de enviá-la a 1 MiB/s. Fora da faixa, o boot recusa (`RORS-STOR-001`).",
+        kind: "integer",
         reloadable: false,
         sensitive: false,
         since: "0.6",
@@ -3942,9 +3959,11 @@ mod tests {
         assert_eq!((s3.bucket.as_str(), s3.region.as_str(), s3.endpoint.as_str()), ("", "us-east-1", ""));
         assert!(!s3.path_style);
         assert_eq!(s3.timeout, HumanDuration::from_secs(30));
+        assert_eq!(s3.part_size, 8 * 1024 * 1024);
 
         let toml = "[storage]\nservice = \"s3\"\n[storage.s3]\nbucket = \"loja-arquivos\"\nregion = \"auto\"\n\
-                    endpoint = \"https://conta.r2.cloudflarestorage.com\"\npath_style = true\ntimeout = \"5s\"\n";
+                    endpoint = \"https://conta.r2.cloudflarestorage.com\"\npath_style = true\ntimeout = \"5s\"\n\
+                    part_size = 16777216\n";
         let dir = project(&[("rors.toml", toml)]);
         let vars = vec![
             ("RORS__STORAGE__S3__ACCESS_KEY_ID", "AKIDEXEMPLO"),
@@ -3955,6 +3974,7 @@ mod tests {
         assert_eq!(s3.endpoint, "https://conta.r2.cloudflarestorage.com");
         assert!(s3.path_style);
         assert_eq!(s3.timeout, HumanDuration::from_secs(5));
+        assert_eq!(s3.part_size, 16 * 1024 * 1024);
         assert_eq!((s3.access_key_id.as_str(), s3.secret_access_key.as_str()), ("AKIDEXEMPLO", "segredo-ficticio"));
         let debug = format!("{s3:?}");
         assert!(!debug.contains("AKIDEXEMPLO") && !debug.contains("segredo-ficticio"), "{debug}");
@@ -3968,6 +3988,7 @@ mod tests {
             "storage.s3.endpoint",
             "storage.s3.path_style",
             "storage.s3.timeout",
+            "storage.s3.part_size",
         ] {
             assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
         }

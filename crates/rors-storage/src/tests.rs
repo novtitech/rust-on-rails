@@ -425,6 +425,17 @@ const S3_SECRET: &str = "segredo-ficticio-do-teste";
 struct FakeBucket {
     objects: std::sync::Arc<Mutex<BTreeMap<String, Bytes>>>,
     requests: std::sync::Arc<Mutex<Vec<String>>>,
+    uploads: std::sync::Arc<Mutex<BTreeMap<String, OpenUpload>>>,
+}
+
+/// Um envio em partes aberto no bucket falso: o caminho e as partes (número → `ETag` e bytes).
+type OpenUpload = (String, BTreeMap<usize, (String, Bytes)>);
+
+impl FakeBucket {
+    /// As requisições recebidas que começam com `prefix`.
+    fn seen(&self, prefix: &str) -> Vec<String> {
+        self.requests.lock().unwrap().iter().filter(|r| r.starts_with(prefix)).cloned().collect()
+    }
 }
 
 /// Um bucket S3 falso em `127.0.0.1`, em memória, que recalcula a assinatura SigV4 de cada
@@ -445,6 +456,10 @@ async fn fake_bucket() -> (String, FakeBucket) {
         use axum::response::IntoResponse as _;
         let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
         let (host, date, payload) = (text("host"), text("x-amz-date"), text("x-amz-content-sha256"));
+        let raw_query = uri.query().unwrap_or_default().to_owned();
+        let query: Vec<(&str, &str)> =
+            raw_query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect();
+        let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned());
         let expected = crate::sigv4::authorization(
             &crate::sigv4::Credentials { access_key_id: S3_KEY_ID, secret_access_key: S3_SECRET },
             &crate::sigv4::Scope { region: "us-east-1", service: "s3" },
@@ -452,7 +467,7 @@ async fn fake_bucket() -> (String, FakeBucket) {
             &crate::sigv4::SignedRequest {
                 method: method.as_str(),
                 path: uri.path(),
-                query: &[],
+                query: &query,
                 headers: &[("host", &host), ("x-amz-content-sha256", &payload), ("x-amz-date", &date)],
                 payload_sha256: &payload,
             },
@@ -465,11 +480,64 @@ async fn fake_bucket() -> (String, FakeBucket) {
         }
         let range = text("range");
         let seen = if range.is_empty() { String::new() } else { format!(" {range}") };
-        bucket.requests.lock().unwrap().push(format!("{method} {}{seen}", uri.path()));
+        let shown_query = if raw_query.is_empty() { String::new() } else { format!("?{raw_query}") };
+        bucket.requests.lock().unwrap().push(format!("{method} {}{shown_query}{seen}", uri.path()));
         let path = uri.path().to_owned();
         if path.contains("/lento/") {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
+        // Um bucket que demora a juntar as partes, sem segurar a trava dos envios na espera.
+        if method == Method::POST && param("uploadId").is_some() && path.contains("/juntar-devagar/") {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            return "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>".into_response();
+        }
+        // O envio em partes: abrir, cada parte, juntar e cancelar.
+        let mut uploads = bucket.uploads.lock().unwrap();
+        match (&method, param("uploads"), param("uploadId"), param("partNumber")) {
+            (&Method::POST, Some(_), _, _) => {
+                let id = format!("envio{}", bucket.requests.lock().unwrap().len());
+                uploads.insert(id.clone(), (path, BTreeMap::new()));
+                let xml =
+                    format!("<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>");
+                return xml.into_response();
+            }
+            (&Method::PUT, None, Some(id), Some(number)) => {
+                let Some((_, parts)) = uploads.get_mut(&id) else { return StatusCode::NOT_FOUND.into_response() };
+                let number: usize = number.parse().unwrap();
+                let etag = format!("\"etag-{number}-{}\"", body.len());
+                parts.insert(number, (etag.clone(), body));
+                return ([(header::ETAG, etag)], ()).into_response();
+            }
+            (&Method::POST, None, Some(id), None) => {
+                let Some((target, parts)) = uploads.remove(&id) else { return StatusCode::NOT_FOUND.into_response() };
+                if target.contains("/erro-200/") {
+                    return "<Error><Code>InternalError</Code></Error>".into_response();
+                }
+                if target.contains("/resposta-cortada/") {
+                    return "<CompleteMultipartUploadResult><ETag>".into_response();
+                }
+
+                // As partes da lista, na ordem e com o `ETag` de cada uma, como o S3 confere.
+                let xml = std::str::from_utf8(&body).unwrap();
+                let mut whole = Vec::new();
+                for (i, (etag, bytes)) in parts.values().enumerate() {
+                    let expected = format!("<Part><ETag>{etag}</ETag><PartNumber>{}</PartNumber></Part>", i + 1);
+                    if !xml.contains(&expected) {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
+                    whole.extend_from_slice(bytes);
+                }
+                bucket.objects.lock().unwrap().insert(target, Bytes::from(whole));
+                return "<CompleteMultipartUploadResult><ETag>\"x\"</ETag></CompleteMultipartUploadResult>"
+                    .into_response();
+            }
+            (&Method::DELETE, None, Some(id), None) => {
+                uploads.remove(&id);
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            _ => {}
+        }
+        drop(uploads);
         let mut objects = bucket.objects.lock().unwrap();
         match method {
             Method::PUT => {
@@ -517,7 +585,11 @@ async fn fake_bucket() -> (String, FakeBucket) {
     }
 
     let bucket = FakeBucket::default();
-    let app = axum::Router::new().fallback(handle).with_state(bucket.clone());
+    // Partes de 5 MiB passam do limite padrão de corpo do axum (2 MiB).
+    let app = axum::Router::new()
+        .fallback(handle)
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
+        .with_state(bucket.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -673,6 +745,134 @@ async fn s3_reads_fail_instead_of_serving_a_short_stale_or_stalled_body() {
     assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
 }
 
+// ---------------------------------------------------------------------------------------------
+// Envio em partes do `s3` (ADR 0448)
+// ---------------------------------------------------------------------------------------------
+
+/// 5 MiB, a menor parte que o S3 aceita.
+const PART: usize = 5 * 1024 * 1024;
+
+/// `content` em pedaços de 64 KiB, seguidos de `tail` (um erro, ou nada) e, com `hang`, de uma
+/// espera sem fim.
+fn pieces(content: &[u8], tail: Option<std::io::Error>, hang: bool) -> Chunks {
+    let mut chunks: std::collections::VecDeque<_> =
+        content.chunks(64 * 1024).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
+    chunks.extend(tail.map(Err));
+    Chunks { chunks, then_hang: hang }
+}
+
+fn s3_parts_vars(endpoint: &str) -> Vec<(&'static str, String)> {
+    let vars = set(s3_vars(endpoint), "RORS__STORAGE__S3__PART_SIZE", &PART.to_string());
+    set(vars, "RORS__STORAGE__MAX_OBJECT_BYTES", &(64 * 1024 * 1024).to_string())
+}
+
+#[tokio::test]
+async fn s3_streams_big_writes_in_parts_and_small_ones_in_a_single_put() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_parts_vars(&endpoint)).unwrap();
+
+    // 11 MiB e 3 bytes: duas partes cheias e a última com o resto.
+    let content: Vec<u8> = (0..2 * PART + 1024 * 1024 + 3).map(|i| (i % 251) as u8).collect();
+    let written = store.put_stream(&key("videos/aula.bin"), pieces(&content, None, false)).await.unwrap();
+    assert_eq!(written, u64::try_from(content.len()).unwrap());
+    assert_eq!(bucket.objects.lock().unwrap().get("/loja-arquivos/videos/aula.bin").unwrap().as_ref(), &content[..]);
+    assert_eq!(bucket.seen("POST /loja-arquivos/videos/aula.bin?uploads=").len(), 1);
+    let parts = bucket.seen("PUT /loja-arquivos/videos/aula.bin?partNumber=");
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    assert_eq!(bucket.seen("POST /loja-arquivos/videos/aula.bin?uploadId=").len(), 1);
+    assert!(bucket.seen("PUT /loja-arquivos/videos/aula.bin ").is_empty(), "nenhum PUT do arquivo inteiro");
+    assert!(bucket.uploads.lock().unwrap().is_empty(), "nenhum envio aberto");
+
+    // Exatamente uma parte: um envio de uma parte só, concluído.
+    let exact: Vec<u8> = vec![9; PART];
+    store.put_stream(&key("exato.bin"), pieces(&exact, None, false)).await.unwrap();
+    assert_eq!(bucket.objects.lock().unwrap().get("/loja-arquivos/exato.bin").unwrap().len(), PART);
+
+    // Menor que uma parte: um `PUT` só, como antes.
+    bucket.requests.lock().unwrap().clear();
+    store.put_stream(&key("pequeno.txt"), Chunks::ok(&["a,b\n", "1,2\n"])).await.unwrap();
+    assert_eq!(bucket.requests.lock().unwrap().clone(), ["PUT /loja-arquivos/pequeno.txt"]);
+}
+
+#[tokio::test]
+async fn s3_failed_or_abandoned_part_uploads_are_aborted_and_keep_the_old_object() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_parts_vars(&endpoint)).unwrap();
+    let big: Vec<u8> = vec![1; PART + 1024 * 1024];
+
+    // A origem falha depois da primeira parte: o envio é cancelado e a versão antiga fica.
+    store.put(&key("doc.bin"), "versao-antiga").await.unwrap();
+    let failing = pieces(&big, Some(std::io::Error::other("conexão do cliente caiu")), false);
+    let err = store.put_stream(&key("doc.bin"), failing).await.unwrap_err();
+    assert!(matches!(err, StorageError::Source { .. }), "{err:?}");
+    assert_eq!(bucket.seen("DELETE /loja-arquivos/doc.bin?uploadId=").len(), 1);
+    assert_eq!(store.get(&key("doc.bin")).await.unwrap().as_deref(), Some(&b"versao-antiga"[..]));
+
+    // O bucket responde `200` com um erro no corpo ao juntar: é falha, e o envio é cancelado.
+    let err = store.put_stream(&key("erro-200/x.bin"), pieces(&big, None, false)).await.unwrap_err();
+    assert!(matches!(err, StorageError::Io { action: "gravar", .. }), "{err:?}");
+    assert!(!bucket.objects.lock().unwrap().contains_key("/loja-arquivos/erro-200/x.bin"));
+    assert_eq!(bucket.seen("DELETE /loja-arquivos/erro-200/x.bin?uploadId=").len(), 1, "a recusa cancela");
+
+    // A gravação abandonada no meio (o *future* descartado): o envio é cancelado em segundo plano.
+    let abandoned_key = key("abandonado.bin");
+    let abandoned = store.put_stream(&abandoned_key, pieces(&big, None, true));
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(2), abandoned).await.is_err());
+    for _ in 0..50 {
+        if !bucket.seen("DELETE /loja-arquivos/abandonado.bin?uploadId=").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(bucket.seen("DELETE /loja-arquivos/abandonado.bin?uploadId=").len(), 1);
+    assert!(bucket.uploads.lock().unwrap().is_empty(), "nenhuma parte esquecida no bucket");
+}
+
+#[tokio::test]
+async fn s3_an_unclear_completion_is_reported_as_uncertain_and_never_aborted() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_parts_vars(&endpoint)).unwrap();
+    let big: Vec<u8> = vec![2; PART + 1];
+
+    // Resposta cortada ao juntar: o bucket pode ter juntado. Cancelar agora poderia valer depois
+    // do objeto novo existir; o erro diz que o resultado é incerto.
+    let err = store.put_stream(&key("resposta-cortada/a.bin"), pieces(&big, None, false)).await.unwrap_err();
+    assert!(matches!(err, StorageError::Io { action: "confirmar se gravou", .. }), "{err:?}");
+    assert!(err.to_string().contains("RORS-STOR-004") && err.to_string().contains("confirmar se gravou"), "{err}");
+    assert!(bucket.seen("DELETE /loja-arquivos/resposta-cortada/").is_empty(), "nada cancelado");
+
+    // A gravação abandonada enquanto o bucket junta: o `Drop` também não cancela.
+    let slow_key = key("juntar-devagar/b.bin");
+    let slow = store.put_stream(&slow_key, pieces(&big, None, false));
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(1), slow).await.is_err());
+    assert_eq!(bucket.seen("POST /loja-arquivos/juntar-devagar/b.bin?uploadId=").len(), 1, "chegou a juntar");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert!(bucket.seen("DELETE /loja-arquivos/juntar-devagar/").is_empty(), "nada cancelado");
+}
+
+#[test]
+fn a_part_buffer_never_holds_more_than_one_part() {
+    let part = 5 * 1024 * 1024 + 7;
+    let mut buffer = PartBuffer::new(part);
+    let mut parts = Vec::new();
+    for _ in 0..200 {
+        let mut chunk = Bytes::from(vec![3u8; 64 * 1024 + 1]);
+        while !chunk.is_empty() {
+            chunk = buffer.fill(chunk);
+            assert!(buffer.bytes.capacity() <= part, "capacidade {} > parte {part}", buffer.bytes.capacity());
+            if buffer.is_full() {
+                parts.push(buffer.take().len());
+            }
+        }
+    }
+    assert_eq!(parts, [part, part], "duas partes cheias, do tamanho exato");
+    assert_eq!(buffer.take().len(), 200 * (64 * 1024 + 1) - 2 * part, "o resto fica para a última parte");
+    assert!(buffer.is_empty());
+}
+
 #[test]
 fn s3_configuration_is_checked_at_boot() {
     let dir = tempfile::tempdir().unwrap();
@@ -686,6 +886,7 @@ fn s3_configuration_is_checked_at_boot() {
         ("test", vec![("RORS__STORAGE__S3__REGION", "US East".into())], "não é uma região"),
         ("test", vec![("RORS__STORAGE__S3__SECRET_ACCESS_KEY", "".into())], "RORS__STORAGE__S3__SECRET_ACCESS_KEY"),
         ("test", vec![("RORS__STORAGE__S3__TIMEOUT", "20m".into())], "entre 1s e 10m"),
+        ("test", vec![("RORS__STORAGE__S3__PART_SIZE", "1048576".into())], "entre 5242880 (5 MiB"),
         ("production", vec![], "`http://` só vale em `development` e `test`"),
         ("test", vec![("RORS__STORAGE__S3__ENDPOINT", "ftp://bucket".into())], "precisa ser `https://`"),
         ("test", vec![("RORS__STORAGE__S3__ENDPOINT", "https://u:s3nh4@minio.local".into())], "usuário e senha"),

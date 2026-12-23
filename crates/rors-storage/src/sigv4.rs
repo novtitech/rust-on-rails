@@ -73,6 +73,15 @@ pub(crate) fn encode_path(path: &str) -> String {
     encode(path, Slash::Keep)
 }
 
+/// A consulta canônica (`partNumber=1&uploadId=abc`): cada nome e valor codificado e os pares
+/// em ordem. Serve também de consulta da URL, para a requisição enviada bater com a assinada.
+pub(crate) fn canonical_query(query: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<(String, String)> =
+        query.iter().map(|(k, v)| (encode(k, Slash::Encode), encode(v, Slash::Encode))).collect();
+    pairs.sort();
+    pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")
+}
+
 /// O `x-amz-date` (`AAAAMMDDThhmmssZ`, UTC) de `secs` segundos desde 1970.
 pub(crate) fn amz_date(secs: u64) -> String {
     let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
@@ -105,10 +114,7 @@ fn canonical_request(request: &SignedRequest<'_>) -> (String, String) {
     let path = encode(request.path, Slash::Keep);
     let path = if path.is_empty() { "/".to_owned() } else { path };
 
-    let mut query: Vec<(String, String)> =
-        request.query.iter().map(|(k, v)| (encode(k, Slash::Encode), encode(v, Slash::Encode))).collect();
-    query.sort();
-    let query: Vec<String> = query.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let query = canonical_query(request.query);
 
     let mut headers: Vec<(String, String)> =
         request.headers.iter().map(|(name, value)| (name.to_ascii_lowercase(), collapse(value))).collect();
@@ -117,10 +123,8 @@ fn canonical_request(request: &SignedRequest<'_>) -> (String, String) {
     let signed_headers = headers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(";");
 
     let canonical = format!(
-        "{}\n{path}\n{}\n{canonical_headers}\n{signed_headers}\n{}",
-        request.method,
-        query.join("&"),
-        request.payload_sha256
+        "{}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\n{}",
+        request.method, request.payload_sha256
     );
     (canonical, signed_headers)
 }

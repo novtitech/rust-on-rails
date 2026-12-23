@@ -12,7 +12,7 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode, header};
 use hyper_util::rt::TokioIo;
-use rors_core::config::{S3_TIMEOUT_RANGE, S3Section};
+use rors_core::config::{S3_PART_SIZE_RANGE, S3_TIMEOUT_RANGE, S3Section};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -37,11 +37,179 @@ pub(crate) struct S3 {
     authority: String,
     /// O caminho antes da chave: `/<bucket>` com `path_style`, vazio sem ele.
     prefix: String,
+    /// Tamanho de cada parte do envio em partes (`storage.s3.part_size`, ADR 0448).
+    part_size: usize,
+}
+
+/// Maior corpo de resposta lido nas operações do envio em partes: o S3 responde XMLs curtos, e
+/// um corpo maior que isto é tratado como resposta inválida.
+const MAX_XML_REPLY: usize = 64 * 1024;
+/// Maior número de partes de um envio, pelo S3.
+const MAX_PARTS: usize = 10_000;
+/// Prazo de juntar as partes: com muitas partes, o S3 pode levar minutos, mandando espaços em
+/// branco enquanto isso. Estourado, o resultado é incerto, e o envio não é cancelado (ADR 0448).
+const COMPLETE_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// Menor vazão esperada no envio de uma parte, em bytes por segundo: o prazo de cada parte é o
+/// maior entre `storage.s3.timeout` e o tempo de enviá-la nesta vazão.
+const MIN_PART_RATE: u64 = 1024 * 1024;
+
+/// O prazo do envio de uma parte de `part_size` bytes.
+fn part_timeout(timeout: Duration, part_size: usize) -> Duration {
+    let size = u64::try_from(part_size).unwrap_or(u64::MAX);
+    timeout.max(Duration::from_secs(size / MIN_PART_RATE))
+}
+
+/// Como terminou o pedido de juntar as partes.
+enum Completion {
+    Done,
+    /// O bucket respondeu que não juntou: o envio pode ser cancelado.
+    Refused(ErrorKind),
+    /// Sem resposta clara (prazo, conexão, corpo inválido): o bucket pode ter juntado.
+    Uncertain(ErrorKind),
 }
 
 /// Teto da conexão de um corpo lido aos pedaços. A leitura em si tem o prazo de inatividade
 /// por pedaço; este teto só solta uma conexão esquecida (ADR 0444).
 const STREAM_CONNECTION_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// As partes de uma requisição assinada.
+struct Signed<'a> {
+    method: Method,
+    key: &'a StorageKey,
+    /// A consulta, assinada e posta na URL.
+    query: &'a [(&'a str, &'a str)],
+    /// O SHA-256 do corpo (`x-amz-content-sha256`).
+    payload: &'a str,
+    body: Bytes,
+    /// Cabeçalhos fora da assinatura (`Range`, `If-Match`).
+    extra: &'a [(header::HeaderName, String)],
+    /// O prazo da conexão: o da operação, ou mais longo para um corpo lido aos pedaços.
+    connection_limit: Duration,
+}
+
+/// Um envio em partes aberto (ADR 0448). Concluído, o objeto aparece inteiro de uma vez; até
+/// lá, o que existia em `key` continua intacto. Descartado sem `complete` nem `abort` (o
+/// *future* da gravação cancelado no meio), cancela o envio no bucket em segundo plano, para
+/// não deixar partes guardadas e cobradas.
+pub(crate) struct MultipartUpload {
+    s3: Arc<S3>,
+    key: StorageKey,
+    id: String,
+    etags: Vec<String>,
+    open: bool,
+}
+
+impl MultipartUpload {
+    /// Abre o envio de `key`.
+    pub(crate) async fn start(s3: &Arc<S3>, key: &StorageKey) -> Result<Self, StorageError> {
+        let id = s3.create_multipart(key).await?;
+        Ok(Self { s3: Arc::clone(s3), key: key.clone(), id, etags: Vec::new(), open: true })
+    }
+
+    /// Envia a próxima parte.
+    pub(crate) async fn part(&mut self, bytes: Bytes) -> Result<(), StorageError> {
+        if self.etags.len() >= MAX_PARTS {
+            // Defensivo: com as faixas de `max_object_bytes` (até 5 GiB) e `part_size` (desde
+            // 5 MiB), um envio não passa de 1 024 partes.
+            let part = u64::try_from(self.s3.part_size).unwrap_or(u64::MAX);
+            let parts = u64::try_from(self.etags.len()).unwrap_or(u64::MAX);
+            let limit = part.saturating_mul(10_000);
+            let size = part.saturating_mul(parts).saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            return Err(StorageError::TooLarge { key: self.key.to_string(), size, limit });
+        }
+        let etag = self.s3.upload_part(&self.key, &self.id, self.etags.len() + 1, bytes).await?;
+        self.etags.push(etag);
+        Ok(())
+    }
+
+    /// Junta as partes no objeto. A partir daqui, nem o `Drop` nem o `abort` cancelam: o bucket
+    /// pode já estar juntando, e cancelar agora poderia valer depois de o objeto novo existir.
+    /// Só uma recusa explícita cancela; sem resposta clara, o erro diz que o resultado é incerto.
+    pub(crate) async fn complete(&mut self) -> Result<(), StorageError> {
+        self.open = false;
+        let key = self.key.to_string();
+        match self.s3.complete_multipart(&self.key, &self.id, &self.etags).await {
+            Completion::Done => Ok(()),
+            Completion::Refused(kind) => {
+                self.cancel().await;
+                Err(StorageError::Io { action: "gravar", key, kind })
+            }
+            Completion::Uncertain(kind) => {
+                tracing::warn!(key = %self.key, "sem resposta clara ao juntar as partes: o objeto pode ter sido gravado");
+                Err(StorageError::Io { action: "confirmar se gravou", key, kind })
+            }
+        }
+    }
+
+    /// Cancela o envio, se ainda está aberto. Uma falha só vai para o log: a gravação já falhou,
+    /// e a regra de ciclo de vida do bucket (`AbortIncompleteMultipartUpload`) apaga o que sobrar.
+    pub(crate) async fn abort(mut self) {
+        if self.open {
+            self.open = false;
+            self.cancel().await;
+        }
+    }
+
+    async fn cancel(&self) {
+        if let Err(e) = self.s3.abort_multipart(&self.key, &self.id).await {
+            tracing::warn!(error = %e, "não foi possível cancelar o envio em partes no bucket");
+        }
+    }
+}
+
+impl Drop for MultipartUpload {
+    fn drop(&mut self) {
+        if !self.open {
+            return;
+        }
+        let (s3, key, id) = (Arc::clone(&self.s3), self.key.clone(), std::mem::take(&mut self.id));
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    if let Err(e) = s3.abort_multipart(&key, &id).await {
+                        tracing::warn!(error = %e, "não foi possível cancelar o envio em partes interrompido");
+                    }
+                });
+            }
+            Err(_) => tracing::warn!(key = %key, "envio em partes interrompido fora do runtime: não foi cancelado"),
+        }
+    }
+}
+
+/// O corpo lido inteiro, até `MAX_XML_REPLY` bytes.
+async fn read_small(body: Incoming) -> Result<Bytes, ErrorKind> {
+    match Limited::new(body, MAX_XML_REPLY).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(_) => Err(ErrorKind::InvalidData),
+    }
+}
+
+/// O texto do primeiro `<tag>…</tag>` de um XML do S3, sem interpretar o resto.
+fn xml_text(xml: &[u8], tag: &str) -> Option<String> {
+    let xml = std::str::from_utf8(xml).ok()?;
+    let start = xml.find(&format!("<{tag}>"))?.checked_add(tag.len() + 2)?;
+    let rest = xml.get(start..)?;
+    let len = rest.find(&format!("</{tag}>"))?;
+    rest.get(..len).map(str::to_owned)
+}
+
+/// Um id ou `ETag` do bucket que pode ir para uma consulta e para um XML sem escape: de 1 a
+/// `max` caracteres ASCII visíveis, sem `<`, `>` e `&`.
+fn is_token(text: &str, max: usize) -> bool {
+    !text.is_empty() && text.len() <= max && text.bytes().all(|b| b.is_ascii_graphic() && !b"<>&".contains(&b))
+}
+
+/// O XML do `CompleteMultipartUpload`, com as partes na ordem.
+fn complete_body(etags: &[String]) -> String {
+    let parts: String = etags
+        .iter()
+        .enumerate()
+        .map(|(i, etag)| format!("<Part><ETag>{etag}</ETag><PartNumber>{}</PartNumber></Part>", i + 1))
+        .collect();
+    format!(
+        "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{parts}</CompleteMultipartUpload>"
+    )
+}
 
 /// O que o `HEAD` informa de um objeto.
 pub(crate) struct Head {
@@ -96,6 +264,16 @@ impl S3 {
                 section.timeout
             )));
         }
+        let part_size = usize::try_from(section.part_size)
+            .ok()
+            .filter(|_| S3_PART_SIZE_RANGE.contains(&section.part_size))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "`storage.s3.part_size = {}` precisa estar entre 5242880 (5 MiB, o mínimo do S3) e 536870912 \
+                     (512 MiB)",
+                    section.part_size
+                ))
+            })?;
 
         let endpoint = if section.endpoint.is_empty() {
             format!("https://s3.{}.amazonaws.com", section.region)
@@ -145,7 +323,105 @@ impl S3 {
             port,
             authority,
             prefix,
+            part_size,
         })
+    }
+
+    /// O tamanho de cada parte do envio em partes: até ele, uma gravação vai num `PUT` só.
+    pub(crate) fn part_size(&self) -> usize {
+        self.part_size
+    }
+
+    /// Abre o envio em partes de `key` (`POST ?uploads`) e devolve o id do envio.
+    async fn create_multipart(&self, key: &StorageKey) -> Result<String, StorageError> {
+        let failed = |kind| StorageError::Io { action: "gravar", key: key.to_string(), kind };
+        let exchange = async {
+            let send = self.send_with(Method::POST, key, &[("uploads", "")], EMPTY_PAYLOAD_SHA256, Bytes::new(), &[]);
+            let reply = send.await?;
+            expect_success(&reply, key, "gravar")?;
+            read_small(reply.body).await
+        };
+        let body = self.within(exchange).await.map_err(failed)?.map_err(failed)?;
+        xml_text(&body, "UploadId").filter(|id| is_token(id, 1024)).ok_or_else(|| failed(ErrorKind::InvalidData))
+    }
+
+    /// Envia a parte `number` (de 1 a 10 000) do envio `id` e devolve o `ETag` dela.
+    async fn upload_part(
+        &self,
+        key: &StorageKey,
+        id: &str,
+        number: usize,
+        bytes: Bytes,
+    ) -> Result<String, StorageError> {
+        let failed = |kind| StorageError::Io { action: "gravar", key: key.to_string(), kind };
+        let payload = sigv4::sha256_hex(&bytes);
+        let number = number.to_string();
+        let query = [("partNumber", number.as_str()), ("uploadId", id)];
+        let deadline = part_timeout(self.timeout, self.part_size);
+        let send = self.signed(Signed {
+            method: Method::PUT,
+            key,
+            query: &query,
+            payload: &payload,
+            body: bytes,
+            extra: &[],
+            connection_limit: deadline,
+        });
+        let reply =
+            tokio::time::timeout(deadline, send).await.map_err(|_| failed(ErrorKind::TimedOut))?.map_err(failed)?;
+        expect_success(&reply, key, "gravar").map_err(failed)?;
+        reply
+            .headers
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .filter(|etag| is_token(etag, 256))
+            .map(str::to_owned)
+            .ok_or_else(|| failed(ErrorKind::InvalidData))
+    }
+
+    /// Junta as partes no objeto (`POST ?uploadId`). Só uma recusa explícita do bucket (um status
+    /// de erro, ou o `200` com um erro no corpo, que o S3 pode responder) é `Refused`; prazo,
+    /// conexão ou corpo inválido deixam o resultado incerto.
+    async fn complete_multipart(&self, key: &StorageKey, id: &str, parts: &[String]) -> Completion {
+        let body = complete_body(parts);
+        let payload = sigv4::sha256_hex(body.as_bytes());
+        let query = [("uploadId", id)];
+        let send = self.signed(Signed {
+            method: Method::POST,
+            key,
+            query: &query,
+            payload: &payload,
+            body: Bytes::from(body),
+            extra: &[],
+            connection_limit: COMPLETE_LIMIT,
+        });
+        let exchange = async {
+            let reply = send.await.map_err(Completion::Uncertain)?;
+            expect_success(&reply, key, "gravar").map_err(Completion::Refused)?;
+            read_small(reply.body).await.map_err(Completion::Uncertain)
+        };
+        let reply = match tokio::time::timeout(COMPLETE_LIMIT, exchange).await {
+            Err(_) => return Completion::Uncertain(ErrorKind::TimedOut),
+            Ok(Err(completion)) => return completion,
+            Ok(Ok(reply)) => reply,
+        };
+        if xml_text(&reply, "Code").is_some() {
+            tracing::warn!(key = %key, "o bucket recusou juntar as partes do envio");
+            return Completion::Refused(ErrorKind::Other);
+        }
+        if !reply.windows(32).any(|w| w == b"</CompleteMultipartUploadResult>") {
+            return Completion::Uncertain(ErrorKind::InvalidData);
+        }
+        Completion::Done
+    }
+
+    /// Cancela o envio `id` (`DELETE ?uploadId`): o bucket apaga as partes já enviadas.
+    async fn abort_multipart(&self, key: &StorageKey, id: &str) -> Result<(), StorageError> {
+        let failed = |kind| StorageError::Io { action: "cancelar", key: key.to_string(), kind };
+        let query = [("uploadId", id)];
+        let send = self.send_with(Method::DELETE, key, &query, EMPTY_PAYLOAD_SHA256, Bytes::new(), &[]);
+        let reply = self.within(send).await.map_err(failed)?.map_err(failed)?;
+        expect_success(&reply, key, "cancelar").map_err(failed)
     }
 
     /// Grava `bytes` em `key`.
@@ -225,8 +501,7 @@ impl S3 {
         if let Some(etag) = etag {
             extra.push((header::IF_MATCH, etag.to_owned()));
         }
-        let send =
-            self.send_with(Method::GET, key, EMPTY_PAYLOAD_SHA256, Bytes::new(), &extra, STREAM_CONNECTION_LIMIT);
+        let send = self.send_streaming(key, &extra);
         let reply = self.within(send).await??;
         let expected = if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
         if reply.status == StatusCode::PRECONDITION_FAILED {
@@ -266,20 +541,44 @@ impl S3 {
 
     /// Assina e envia uma requisição para `key`, devolvendo o status, os cabeçalhos e o corpo.
     async fn send(&self, method: Method, key: &StorageKey, payload: &str, body: Bytes) -> Result<Reply, ErrorKind> {
-        self.send_with(method, key, payload, body, &[], self.timeout).await
+        self.send_with(method, key, &[], payload, body, &[]).await
     }
 
-    /// `send` com cabeçalhos a mais, fora da assinatura (`Range`, `If-Match`), e o prazo da
-    /// conexão: o da operação, ou mais longo para um corpo lido aos pedaços.
+    /// `send` com uma consulta assinada (`?uploadId=…`) e cabeçalhos a mais, fora da assinatura.
     async fn send_with(
         &self,
         method: Method,
         key: &StorageKey,
+        query: &[(&str, &str)],
         payload: &str,
         body: Bytes,
         extra: &[(header::HeaderName, String)],
-        connection_limit: Duration,
     ) -> Result<Reply, ErrorKind> {
+        self.signed(Signed { method, key, query, payload, body, extra, connection_limit: self.timeout }).await
+    }
+
+    /// O `GET` de um corpo lido aos pedaços, com cabeçalhos a mais (`Range`, `If-Match`) e o
+    /// teto de conexão mais longo (ADR 0444).
+    async fn send_streaming(
+        &self,
+        key: &StorageKey,
+        extra: &[(header::HeaderName, String)],
+    ) -> Result<Reply, ErrorKind> {
+        self.signed(Signed {
+            method: Method::GET,
+            key,
+            query: &[],
+            payload: EMPTY_PAYLOAD_SHA256,
+            body: Bytes::new(),
+            extra,
+            connection_limit: STREAM_CONNECTION_LIMIT,
+        })
+        .await
+    }
+
+    /// Assina e envia a requisição.
+    async fn signed(&self, request: Signed<'_>) -> Result<Reply, ErrorKind> {
+        let Signed { method, key, query, payload, body, extra, connection_limit } = request;
         let path = format!("{}/{}", self.prefix, key.as_str());
         let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let authorization = sigv4::authorization(
@@ -289,14 +588,19 @@ impl S3 {
             &SignedRequest {
                 method: method.as_str(),
                 path: &path,
-                query: &[],
+                query,
                 headers: &[("host", &self.authority), ("x-amz-content-sha256", payload), ("x-amz-date", &amz_date)],
                 payload_sha256: payload,
             },
         );
+        let mut uri = sigv4::encode_path(&path);
+        if !query.is_empty() {
+            uri.push('?');
+            uri.push_str(&sigv4::canonical_query(query));
+        }
         let mut request = Request::builder()
             .method(method)
-            .uri(sigv4::encode_path(&path))
+            .uri(uri)
             .header(header::HOST, &self.authority)
             .header("x-amz-content-sha256", payload)
             .header("x-amz-date", &amz_date)
@@ -414,6 +718,33 @@ fn connector() -> Result<tokio_rustls::TlsConnector, ErrorKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_part_gets_time_to_travel_at_one_mib_per_second() {
+        let thirty = Duration::from_secs(30);
+        assert_eq!(part_timeout(thirty, 8 * 1024 * 1024), thirty, "a parte padrão fica no prazo da operação");
+        assert_eq!(part_timeout(thirty, 512 * 1024 * 1024), Duration::from_secs(512));
+        assert_eq!(part_timeout(Duration::from_secs(600), 64 * 1024 * 1024), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn multipart_xml_is_read_and_written_without_trusting_the_bucket() {
+        let created = b"<?xml version=\"1.0\"?><InitiateMultipartUploadResult><Bucket>b</Bucket>\
+                        <UploadId>VXBsb2FkIElE.x-y_z</UploadId></InitiateMultipartUploadResult>";
+        assert_eq!(xml_text(created, "UploadId").as_deref(), Some("VXBsb2FkIElE.x-y_z"));
+        assert_eq!(xml_text(b"<UploadId>sem fim", "UploadId"), None);
+        assert_eq!(xml_text(&[0xff, 0xfe], "UploadId"), None, "corpo que não é UTF-8");
+
+        assert!(is_token("\"a54357aff0632cce46d942af68356b38\"", 256));
+        for bad in ["", "com espaço", "a<b", "a&b", "a>b", "linha\nnova"] {
+            assert!(!is_token(bad, 256), "{bad:?}");
+        }
+        assert!(!is_token(&"a".repeat(257), 256));
+
+        let body = complete_body(&["\"e1\"".to_owned(), "\"e2\"".to_owned()]);
+        assert!(body.starts_with("<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"));
+        assert!(body.contains("<Part><ETag>\"e1\"</ETag><PartNumber>1</PartNumber></Part><Part><ETag>\"e2\"</ETag><PartNumber>2</PartNumber></Part>"), "{body}");
+    }
 
     fn section(endpoint: &str, path_style: bool) -> S3Section {
         let mut s3 = S3Section::default();

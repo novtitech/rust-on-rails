@@ -189,14 +189,8 @@ impl Storage {
                     .insert(key.clone(), (whole.freeze(), SystemTime::now()));
                 Ok(source.received)
             }
-            // O `PUT` do S3 precisa do tamanho e do SHA-256 antes de enviar: o arquivo é juntado
-            // na memória, até `storage.max_object_bytes` (ADR 0443).
             Backend::S3(s3) => {
-                let mut whole = bytes::BytesMut::new();
-                while let Some(chunk) = source.next(chunks.as_mut()).await? {
-                    whole.extend_from_slice(&chunk);
-                }
-                s3.put(key, whole.freeze()).await?;
+                put_stream_s3(s3, key, &mut source, chunks.as_mut()).await?;
                 Ok(source.received)
             }
         }
@@ -450,19 +444,104 @@ pub struct Upload {
     pub content_type: Option<String>,
 }
 
-/// Acima disto, o boot do serviço `s3` avisa do custo de memória de cada gravação.
+/// O acúmulo de uma parte do envio em partes. A capacidade cresce em dobro, mas nunca passa do
+/// tamanho da parte: a memória de uma gravação fica em uma parte, sem a sobra do crescimento.
+struct PartBuffer {
+    bytes: Vec<u8>,
+    part_size: usize,
+}
+
+impl PartBuffer {
+    fn new(part_size: usize) -> Self {
+        Self { bytes: Vec::new(), part_size }
+    }
+
+    /// Guarda de `chunk` o que cabe na parte e devolve o resto, sem copiá-lo.
+    fn fill(&mut self, chunk: Bytes) -> Bytes {
+        let room = self.part_size.saturating_sub(self.bytes.len());
+        let take = room.min(chunk.len());
+        let needed = self.bytes.len().saturating_add(take);
+        if needed > self.bytes.capacity() {
+            let target = self.bytes.capacity().saturating_mul(2).max(needed).min(self.part_size);
+            self.bytes.reserve_exact(target.saturating_sub(self.bytes.len()));
+        }
+        self.bytes.extend_from_slice(chunk.get(..take).unwrap_or_default());
+        chunk.slice(take..)
+    }
+
+    fn is_full(&self) -> bool {
+        self.bytes.len() >= self.part_size
+    }
+
+    fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// A parte acumulada, sem cópia; o acúmulo recomeça vazio.
+    fn take(&mut self) -> Bytes {
+        Bytes::from(std::mem::take(&mut self.bytes))
+    }
+}
+
+/// A gravação em *streaming* no `s3` (ADR 0448): até `storage.s3.part_size`, um `PUT` só; acima,
+/// o envio em partes, com uma parte na memória de cada vez. O objeto só aparece no fim; uma falha
+/// no meio cancela o envio, e o que existia em `key` continua intacto.
+async fn put_stream_s3<S, E>(
+    s3: &Arc<s3::S3>,
+    key: &StorageKey,
+    source: &mut ChunkSource<'_>,
+    mut chunks: std::pin::Pin<&mut S>,
+) -> Result<(), StorageError>
+where
+    S: futures_core::Stream<Item = Result<Bytes, E>>,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let mut buffer = PartBuffer::new(s3.part_size());
+    let mut upload: Option<s3::MultipartUpload> = None;
+    let result = async {
+        while let Some(mut chunk) = source.next(chunks.as_mut()).await? {
+            while !chunk.is_empty() {
+                chunk = buffer.fill(chunk);
+                if buffer.is_full() {
+                    let open = match &mut upload {
+                        Some(open) => open,
+                        None => upload.insert(s3::MultipartUpload::start(s3, key).await?),
+                    };
+                    open.part(buffer.take()).await?;
+                }
+            }
+        }
+        match &mut upload {
+            None => s3.put(key, buffer.take()).await,
+            Some(open) => {
+                if !buffer.is_empty() {
+                    open.part(buffer.take()).await?;
+                }
+                open.complete().await
+            }
+        }
+    }
+    .await;
+    if result.is_err()
+        && let Some(open) = upload
+    {
+        open.abort().await;
+    }
+    result
+}
+
+/// Acima disto, o boot do serviço `s3` avisa do custo de memória de cada `get`.
 const S3_MEMORY_WARNING_BYTES: u64 = 100 * 1024 * 1024;
 
-/// O aviso de memória do serviço `s3`: nesta versão, cada gravação (`put_stream`, upload) e cada
-/// `get` juntam o arquivo na memória, até `storage.max_object_bytes` (ADR 0443); o `open` e os
-/// downloads leem aos pedaços (ADR 0444). Com um limite alto, poucos uploads simultâneos
-/// bastam para esgotar a memória do processo.
+/// O aviso de memória do serviço `s3`: o `get` junta o arquivo na memória, até
+/// `storage.max_object_bytes` (ADR 0443). O `open` e os downloads leem aos pedaços (ADR 0444), e
+/// as gravações em *streaming* guardam uma parte de cada vez (ADR 0448).
 fn s3_memory_warning(max_object_bytes: u64) -> Option<String> {
     (max_object_bytes > S3_MEMORY_WARNING_BYTES).then(|| {
         format!(
-            "`storage.max_object_bytes = {max_object_bytes}` com o serviço `s3`: cada gravação (upload, \
-             `put_stream`) e cada `get` ocupam até esse tanto de memória enquanto duram (os downloads, não); \
-             mantenha o limite em até 100 MiB ou dimensione a memória para os uploads simultâneos"
+            "`storage.max_object_bytes = {max_object_bytes}` com o serviço `s3`: cada `get` ocupa até esse \
+             tanto de memória enquanto dura (os downloads e as gravações em streaming, não); prefira `open` e \
+             `download` para arquivos grandes, ou mantenha o limite em até 100 MiB"
         )
     })
 }
