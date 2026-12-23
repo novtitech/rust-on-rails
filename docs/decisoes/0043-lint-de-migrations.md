@@ -45,7 +45,7 @@ O `Migrator` já recusa definições que não aplicam (`RORS-DB-009`), como uma 
 7. **Fora deste incremento:**
    - conferir uma coluna apagada contra os Records e o SQL do código;
    - `CREATE INDEX CONCURRENTLY`, que exige migration fora de transação;
-   - `NOT NULL` adicionado depois a uma coluna existente, porque a DSL ainda não tem `change_column`;
+   - `NOT NULL` adicionado depois a uma coluna existente, porque a DSL ainda não tem `change_column` (o escrito à mão chegou no [ADR 0420](0420-lint-de-set-not-null.md));
    - rodar o lint no próprio `db migrate`.
 
 ## Alternativas consideradas
