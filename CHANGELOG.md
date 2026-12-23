@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `kind: "rename_column"` na ferramenta `generate` do MCP (`name`, `field` e `column`) e a receita "Renomear uma coluna sem janela" no `AGENTS.md` gerado (ADR 0414).
 - `rors generate rename_column <Record> <campo> <coluna_nova>`: as fases "expand" e "migrate" de uma renomeação sem janela. Gera a coluna nova anulável, o `dual_write` no Record e a migration de dados que copia os valores em lotes com `rors db data` (ADR 0413).
 - `rors generate resource .. --tenant` (e `tenant: true` no MCP): o Record de uma organização e as cinco actions JSON com login e a organização do subdomínio (`require_organization()?`, `404` sem ela), e o teste HTTP com duas organizações (ADR 0411).
 - Painel `/_rors`: cada requisição recente traz o tenant em que rodou (campo `tenant` em `/_rors/api/requests` e coluna Tenant na página), e `?tenant=<id>` filtra as requisições junto com os jobs. A marca só existe com o painel ligado (ADR 0410).

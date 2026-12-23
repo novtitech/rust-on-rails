@@ -45,5 +45,5 @@ O gerador não existia. Cada renomeação pedia três passos à mão: a migratio
 ## Fora deste incremento
 
 - As fases "switch" (o campo trocado pela coluna nova e a marca `deprecated_column`) e "contract" (o `drop_column`).
-- O `kind: "rename_column"` na ferramenta `generate` do MCP e a linha no `AGENTS.md` gerado.
+- O `kind: "rename_column"` na ferramenta `generate` do MCP e a linha no `AGENTS.md` gerado (chegou no ADR 0414).
 - Renomear referências, enums e tabelas.

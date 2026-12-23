@@ -416,4 +416,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0411](0411-resource-com-tenant.md) | `rors generate resource --tenant`: as actions JSON de uma organização | Proposta |
 | [0412](0412-contract-aceito-pela-marca.md) | O `drop_column` de uma `deprecated_column` é o contract aceito | Proposta |
 | [0413](0413-generate-rename-column.md) | `rors generate rename_column`: as fases "expand" e "migrate" de uma renomeação | Proposta |
+| [0414](0414-rename-column-no-mcp.md) | `rename_column` no MCP e no `AGENTS.md` gerado | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

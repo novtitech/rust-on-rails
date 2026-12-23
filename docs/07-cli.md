@@ -203,7 +203,7 @@ Disponível desde o [ADR 0413](decisoes/0413-generate-rename-column.md). Gera as
 - `dual_write(stock = "quantity")` no `#[record(..)]` de `Product`, com o `records.rs` formatado;
 - a migration de dados `backfill_products_quantity`, já escrita, que copia `stock` para `quantity` em lotes de 500 com `rors db data`.
 
-Recusa um campo que não existe, a coluna nova que já é campo, o `id`, a coluna do tenant e uma fase "expand" já gerada. Também recusa referências, enums e newtypes, dizendo o passo a passo manual. Os índices da coluna antiga não são copiados: o aviso final pede para recriá-los. As fases "switch" e "contract" ficam à mão por enquanto. Aceita `--dry-run` e `--json`, e também `rors g rename-column`.
+Recusa um campo que não existe, a coluna nova que já é campo, o `id`, a coluna do tenant e uma fase "expand" já gerada. Também recusa referências, enums e newtypes, dizendo o passo a passo manual. Os índices da coluna antiga não são copiados: o aviso final pede para recriá-los. As fases "switch" e "contract" ficam à mão por enquanto. Aceita `--dry-run` e `--json`, e também `rors g rename-column`. No MCP, `kind: "rename_column"` com `name`, `field` e `column` ([ADR 0414](decisoes/0414-rename-column-no-mcp.md)), e a receita está no `AGENTS.md` gerado.
 
 ### `rors generate page orders/Checkout`
 
