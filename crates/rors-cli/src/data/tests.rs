@@ -1270,14 +1270,19 @@ fn rename_column_generates_the_expand_and_the_backfill() {
     let root = tmp.path();
     let fields = vec!["name:string".to_owned(), "stock:integer".to_owned(), "kind:enum{a,b}".to_owned()];
     model(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
-    let rename = |field: &'static str, column: &'static str| RenameOpts { record: "Product", field, column };
+    let rename = |field: &'static str, column: &'static str| RenameOpts {
+        record: "Product",
+        field,
+        column,
+        phase: RenamePhase::Expand,
+    };
     assert!(err(rename_column(root, &rename("stock", "stock"), NOW + 1).map(|p| p.plan)).contains("escolha outro"));
     assert!(err(rename_column(root, &rename("price", "cost"), NOW + 1).map(|p| p.plan)).contains("não tem o campo"));
     assert!(err(rename_column(root, &rename("stock", "name"), NOW + 1).map(|p| p.plan)).contains("já tem o campo"));
     assert!(
         err(rename_column(root, &rename("kind", "category"), NOW + 1).map(|p| p.plan)).contains("ainda não é gerado")
     );
-    let other = RenameOpts { record: "Order", field: "stock", column: "quantity" };
+    let other = RenameOpts { record: "Order", field: "stock", column: "quantity", phase: RenamePhase::Expand };
     assert!(err(rename_column(root, &other, NOW + 1).map(|p| p.plan)).contains("não está em"));
 
     let AuthPlan { plan, warnings } = rename_column(root, &rename("stock", "quantity"), NOW + 1).unwrap();
@@ -1310,6 +1315,26 @@ fn rename_column_generates_the_expand_and_the_backfill() {
     assert!(
         err(rename_column(root, &rename("stock", "amount"), NOW + 2).map(|p| p.plan)).contains("já tem `dual_write`")
     );
+
+    // A fase "switch" pede a "expand" desta mesma coluna nova.
+    let switch =
+        |column: &'static str| RenameOpts { record: "Product", field: "stock", column, phase: RenamePhase::Switch };
+    assert!(err(rename_column(root, &switch("amount"), NOW + 2).map(|p| p.plan)).contains("gere antes a fase"));
+    let migrations_before = fs::read_dir(root.join("db/migrations")).unwrap().count();
+    let AuthPlan { plan, warnings } = rename_column(root, &switch("quantity"), NOW + 2).unwrap();
+    plan.apply(root, false).unwrap();
+    let records = read(root, "src/features/products/records.rs");
+    assert!(records.contains("dual_write(quantity = \"stock\")"), "{records}");
+    assert!(!records.contains("dual_write(stock = "), "o `dual_write` se inverte: {records}");
+    assert!(records.contains("pub quantity: i32,") && !records.contains("pub stock:"), "Record e Changeset: {records}");
+    assert_eq!(fs::read_dir(root.join("db/migrations")).unwrap().count(), migrations_before, "sem migration nova");
+    assert!(warnings.iter().any(|w| w.contains("`.stock` por `.quantity`")), "{warnings:?}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(
+        factories.contains("quantity: 1,") && !factories.contains("stock:"),
+        "a factory monta o Changeset: {factories}"
+    );
+    assert!(err(rename_column(root, &switch("quantity"), NOW + 3).map(|p| p.plan)).contains("gere antes a fase"));
 }
 
 #[test]

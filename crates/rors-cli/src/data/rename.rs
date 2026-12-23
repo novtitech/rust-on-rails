@@ -4,6 +4,10 @@
 //! - a migration `add_<nova>_to_<tabela>` cria a coluna nova, anulável, com o tipo do campo;
 //! - o Record ganha `dual_write(<campo> = "<nova>")` e passa a gravar nas duas;
 //! - a migration de dados `backfill_<tabela>_<nova>` copia os valores antigos em lotes.
+//!
+//! Com `--phase switch` (ADR 0415), a fase seguinte, num deploy depois do `rors db data`: o campo
+//! passa a se chamar como a coluna nova e o `dual_write` se inverte (`<nova> = "<campo>"`), para a
+//! versão anterior, que ainda roda na troca blue/green, ler a coluna antiga em dia.
 
 use std::path::Path;
 
@@ -16,6 +20,26 @@ use super::{AuthPlan, Plan, fields, find_record, parse_fields, plan_migration, r
 /// Linhas copiadas por lote na migration de dados gerada.
 const BATCH: u32 = 500;
 
+/// A fase do expand/contract que o gerador produz (docs/04 §4.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenamePhase {
+    /// Fases 1 e 2: a coluna nova, o `dual_write` e a cópia em lotes (ADR 0413).
+    Expand,
+    /// Fase 3: o campo com o nome novo e o `dual_write` invertido (ADR 0415).
+    Switch,
+}
+
+impl RenamePhase {
+    /// A fase pelo nome da CLI e do MCP (`expand` ou `switch`).
+    pub fn parse(name: &str) -> Result<Self> {
+        match name {
+            "expand" => Ok(Self::Expand),
+            "switch" => Ok(Self::Switch),
+            other => bail!("fase `{other}` desconhecida; use `expand` (padrão) ou `switch`"),
+        }
+    }
+}
+
 /// O que renomear.
 #[derive(Debug, Clone, Copy)]
 pub struct RenameOpts<'a> {
@@ -25,6 +49,8 @@ pub struct RenameOpts<'a> {
     pub field: &'a str,
     /// A coluna nova.
     pub column: &'a str,
+    /// A fase a gerar.
+    pub phase: RenamePhase,
 }
 
 /// `rors generate rename_column`.
@@ -43,6 +69,9 @@ pub fn rename_column(root: &Path, opts: &RenameOpts<'_>, now: u64) -> Result<Aut
     let mut plan = Plan::default();
     let Some(content) = plan.current(root, &rel)? else { bail!("{rel} não encontrado") };
     let found = locate(&content, opts.record)?;
+    if opts.phase == RenamePhase::Switch {
+        return switch(root, plan, &rel, &content, &found, opts);
+    }
     if found.attribute.contains(&format!("{} = \"", opts.field)) && found.attribute.contains("dual_write(") {
         bail!("`{}.{}` já tem `dual_write`: a fase \"expand\" já foi gerada", opts.record, opts.field);
     }
@@ -92,6 +121,138 @@ pub fn rename_column(root: &Path, opts: &RenameOpts<'_>, now: u64) -> Result<Aut
         opts.field, opts.column
     ));
     Ok(AuthPlan { plan, warnings })
+}
+
+/// Fase "switch": o campo `<campo>` vira `<nova>`, e `dual_write(<campo> = "<nova>")` vira
+/// `dual_write(<nova> = "<campo>")`. Nenhuma migration: as duas colunas já existem e estão em dia.
+fn switch(
+    root: &Path,
+    mut plan: Plan,
+    rel: &str,
+    content: &str,
+    found: &Located,
+    opts: &RenameOpts<'_>,
+) -> Result<AuthPlan> {
+    let expand = format!("dual_write({} = \"{}\")", opts.field, opts.column);
+    if !found.attribute.contains(&expand) {
+        bail!(
+            "`{}` não tem `{expand}`: gere antes a fase \"expand\" (`rors g rename_column {} {} {}`), publique-a e \
+             rode `rors db data`",
+            opts.record,
+            opts.record,
+            opts.field,
+            opts.column
+        );
+    }
+    if found.fields.iter().any(|(name, _)| name == opts.column) {
+        bail!("o Record `{}` já tem o campo `{}`: a fase \"switch\" já foi gerada", opts.record, opts.column);
+    }
+    if !found.fields.iter().any(|(name, _)| name == opts.field) {
+        bail!("o Record `{}` não tem o campo `{}`", opts.record, opts.field);
+    }
+    let updated = switched(content, found, opts);
+    let updated = super::port::rustfmt(root, &updated).unwrap_or(updated);
+    plan.put(root, rel, updated);
+    // As factories (`rors g model`, ADR 0067) montam os Changesets do Record campo a campo.
+    if let Some(factories) = plan.current(root, super::factory::FACTORIES_REL)? {
+        let changesets = changeset_names(content, opts.record);
+        let renamed = in_literals(&factories, &changesets, opts);
+        if renamed != factories {
+            plan.put(root, super::factory::FACTORIES_REL, renamed);
+        }
+    }
+    let warnings = vec![format!(
+        "Fase \"switch\" gerada: o Record lê `{new}` e continua gravando `{old}` (`dual_write({new} = \"{old}\")`), \
+         para a versão anterior ler `{old}` em dia durante a troca. Troque `.{old}` por `.{new}` onde o `cargo check` \
+         apontar (actions, testes) e as consultas `sql!` que citam `{old}`. Os Changesets do Record em records.rs já \
+         usam `{new}`: a chave JSON muda nas respostas e nos corpos; para manter `{old}` na API, ponha \
+         `#[serde(rename = \"{old}\")]` no campo. A fase \"contract\" vem no deploy seguinte, quando nenhuma versão em \
+         produção ler `{old}`",
+        old = opts.field,
+        new = opts.column
+    )];
+    Ok(AuthPlan { plan, warnings })
+}
+
+/// `content` com o campo renomeado e o `dual_write` invertido no `#[record(..)]` do Record. O
+/// campo muda também nos Changesets do Record (`#[changeset(for = <Record>)]`) no mesmo arquivo,
+/// que só aceitam campos do Record.
+fn switched(content: &str, found: &Located, opts: &RenameOpts<'_>) -> String {
+    let expand = format!("dual_write({} = \"{}\")", opts.field, opts.column);
+    let inverted = format!("dual_write({} = \"{}\")", opts.column, opts.field);
+    let (start, end) = found.attribute_lines;
+    let old_field = format!("pub {}:", opts.field);
+    let record = format!("pub struct {} {{", opts.record);
+    let changeset = format!("#[changeset(for = {})]", opts.record);
+    let (mut in_struct, mut changeset_next) = (false, false);
+    let mut out: Vec<String> = Vec::new();
+    for (i, line) in content.lines().enumerate() {
+        if (start..=end).contains(&i) {
+            out.push(line.replace(&expand, &inverted));
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed == changeset {
+            changeset_next = true;
+        } else if !in_struct && trimmed.starts_with("pub struct ") && trimmed.ends_with('{') {
+            in_struct = trimmed == record || changeset_next;
+            changeset_next = false;
+        } else if in_struct && trimmed == "}" {
+            in_struct = false;
+        } else if in_struct && line.trim_start().starts_with(&old_field) {
+            out.push(line.replacen(&old_field, &format!("pub {}:", opts.column), 1));
+            continue;
+        }
+        out.push(line.to_owned());
+    }
+    let mut text = out.join("\n");
+    if content.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// Os Changesets do Record em `content`: as structs logo depois de `#[changeset(for = <Record>)]`.
+fn changeset_names(content: &str, record: &str) -> Vec<String> {
+    let marker = format!("#[changeset(for = {record})]");
+    let mut names = Vec::new();
+    let mut next = false;
+    for line in content.lines().map(str::trim) {
+        if line == marker {
+            next = true;
+        } else if next && let Some(name) = line.strip_prefix("pub struct ").and_then(|r| r.strip_suffix(" {")) {
+            names.push(name.to_owned());
+            next = false;
+        }
+    }
+    names
+}
+
+/// `content` com `<campo>: valor` trocado por `<nova>: valor` dentro dos literais `Changeset {..}`
+/// de `changesets`, como os das factories geradas.
+fn in_literals(content: &str, changesets: &[String], opts: &RenameOpts<'_>) -> String {
+    let old_field = format!("{}:", opts.field);
+    let mut depth: Option<usize> = None;
+    let mut out: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        match depth {
+            None if changesets.iter().any(|c| trimmed == format!("{c} {{")) => depth = Some(indent),
+            Some(at) if trimmed.starts_with('}') && indent == at => depth = None,
+            Some(at) if indent > at && trimmed.starts_with(&old_field) => {
+                out.push(line.replacen(&old_field, &format!("{}:", opts.column), 1));
+                continue;
+            }
+            _ => {}
+        }
+        out.push(line.to_owned());
+    }
+    let mut text = out.join("\n");
+    if content.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 /// O Record dentro de `records.rs`: o atributo `#[record(..)]` e os campos.
@@ -239,7 +400,7 @@ mod tests {
         let found = locate(one, "Product").unwrap();
         assert_eq!(found.table, "products");
         assert_eq!(found.fields, [("id".to_owned(), "ProductId".to_owned()), ("stock".to_owned(), "i32".to_owned())]);
-        let opts = RenameOpts { record: "Product", field: "stock", column: "quantity" };
+        let opts = RenameOpts { record: "Product", field: "stock", column: "quantity", phase: RenamePhase::Expand };
         let updated = with_dual_write(one, &found, &opts);
         assert!(updated.contains("#[record(table = \"products\", dual_write(stock = \"quantity\"))]"), "{updated}");
 
@@ -250,5 +411,30 @@ mod tests {
             updated.contains("    has_many(Review),\n    dual_write(stock = \"quantity\")\n)]\npub struct Product {"),
             "{updated}"
         );
+    }
+
+    #[test]
+    fn the_switch_renames_the_field_and_inverts_the_dual_write() {
+        let expanded = "#[derive(Record)]\n#[record(\n    table = \"products\",\n    dual_write(stock = \"quantity\")\n)]\npub struct Product {\n    pub id: ProductId,\n    /// Unidades.\n    pub stock: i32,\n}\n\n#[derive(Changeset)]\n#[changeset(for = Product)]\npub struct ProductForm {\n    #[validate(range(min = 0))]\n    pub stock: i32,\n}\n\npub struct StockReport {\n    pub stock: i32,\n}\n";
+        let found = locate(expanded, "Product").unwrap();
+        let opts = RenameOpts { record: "Product", field: "stock", column: "quantity", phase: RenamePhase::Switch };
+        let updated = switched(expanded, &found, &opts);
+        assert!(updated.contains("    dual_write(quantity = \"stock\")\n)]"), "{updated}");
+        assert!(updated.contains("    /// Unidades.\n    pub quantity: i32,\n}"), "{updated}");
+        assert!(
+            updated.contains("pub struct ProductForm {\n    #[validate(range(min = 0))]\n    pub quantity: i32,"),
+            "o Changeset do Record também muda: {updated}"
+        );
+        assert!(updated.contains("pub struct StockReport {\n    pub stock: i32,"), "as outras structs não: {updated}");
+        assert_eq!(changeset_names(expanded, "Product"), ["ProductForm"]);
+        let factory = "pub fn product_form(n: u32) -> ProductForm {\n    ProductForm {\n        name: format!(\"N {n}\"),\n        stock: 1,\n    }\n}\n\nfn report() -> StockReport {\n    StockReport {\n        stock: 1,\n    }\n}\n";
+        let renamed = in_literals(factory, &["ProductForm".to_owned()], &opts);
+        assert!(
+            renamed.contains("    ProductForm {\n        name: format!(\"N {n}\"),\n        quantity: 1,\n    }"),
+            "{renamed}"
+        );
+        assert!(renamed.contains("    StockReport {\n        stock: 1,"), "outros literais não: {renamed}");
+        assert_eq!(RenamePhase::parse("switch").unwrap(), RenamePhase::Switch);
+        assert!(RenamePhase::parse("contract").unwrap_err().to_string().contains("`expand` (padrão) ou `switch`"));
     }
 }

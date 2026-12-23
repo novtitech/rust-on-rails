@@ -244,7 +244,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens`, `email_confirmation`, `magic_link`, `rbac` e `tenant`, sem `name`; os cinco últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de páginas (`page`: `name` como `<fatia>/<Pagina>` e, opcional, `path`; exige o preset fullstack) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) de renomeação sem janela (`rename_column`: `name` do Record, `field` de hoje e `column` nova; gera a coluna nova, o `dual_write` e a cópia em lotes) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens`, `email_confirmation`, `magic_link`, `rbac` e `tenant`, sem `name`; os cinco últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de páginas (`page`: `name` como `<fatia>/<Pagina>` e, opcional, `path`; exige o preset fullstack) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) de renomeação sem janela (`rename_column`: `name` do Record, `field` de hoje e `column` nova; gera a coluna nova, o `dual_write` e a cópia em lotes, e com `phase: \"switch\"`, no deploy seguinte, troca o campo pelo nome novo) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
@@ -265,6 +265,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                     "tenant": { "type": "boolean", "default": false, "description": "Só em `model` e `resource`: o Record é de uma organização (`organization_id` e `#[record(tenant = \"organization_id\")]`; no `resource`, as actions pedem login e o subdomínio; exige `tenant`)" },
                     "field": { "type": "string", "maxLength": 63, "description": "Só em `rename_column`: o campo de hoje, que é a coluna a renomear, como `stock`" },
                     "column": { "type": "string", "maxLength": 63, "description": "Só em `rename_column`: o nome da coluna nova, como `quantity`" },
+                    "phase": { "type": "string", "enum": ["expand", "switch"], "default": "expand", "description": "Só em `rename_column`: `expand` (a coluna nova, o `dual_write` e a cópia) ou `switch` (o campo com o nome novo e o `dual_write` invertido, no deploy seguinte ao `rors db data`)" },
                     "apply": { "type": "boolean", "default": false }
                 },
                 "required": ["kind"],
@@ -1138,10 +1139,13 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             if !fields.is_empty() || slice.is_some() {
                 return Err(ToolError::args("`rename_column` não aceita `fields` nem `slice`"));
             }
+            let phase = args.optional_str("phase")?.unwrap_or("expand");
+            let phase = data::RenamePhase::parse(phase).map_err(|e| ToolError::args(e.to_string()))?;
             let opts = data::RenameOpts {
                 record: args.required_str("name")?,
                 field: args.required_str("field")?,
                 column: args.required_str("column")?,
+                phase,
             };
             let renamed = data::rename_column(root, &opts, now)?;
             warnings = renamed.warnings;
@@ -1849,6 +1853,11 @@ mod tests {
             changes.iter().find(|c| c["path"].as_str().is_some_and(|p| p.ends_with("_backfill_products_quantity.rs")));
         assert!(backfill.is_some(), "{sim}");
         assert!(!dir.path().join("db/data_migrations").exists(), "nada gravado");
+        let switch = json!({ "kind": "rename_column", "name": "Product", "field": "stock", "column": "quantity", "phase": "switch" });
+        let err = call(&read, "generate", &switch).unwrap_err();
+        assert!(err.message.contains("gere antes a fase \"expand\""), "{}", err.message);
+        let bad = json!({ "kind": "rename_column", "name": "Product", "field": "stock", "column": "quantity", "phase": "contract" });
+        assert_eq!(call(&read, "generate", &bad).unwrap_err().code, "RORS-AI-008");
         let missing = json!({ "kind": "rename_column", "name": "Product", "field": "stock" });
         assert_eq!(call(&read, "generate", &missing).unwrap_err().code, "RORS-AI-008", "sem `column`");
         let unknown = json!({ "kind": "rename_column", "name": "Product", "field": "price", "column": "cost" });

@@ -286,6 +286,9 @@ enum GenerateCmd {
         field: String,
         /// Nome da coluna nova, como quantity
         column: String,
+        /// Fase do expand/contract: expand (a coluna nova, o dual_write e a cópia) ou switch (o campo com o nome novo, no deploy seguinte)
+        #[arg(long, default_value = "expand")]
+        phase: String,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1717,6 +1720,9 @@ struct Output {
 
 const NEXT_MIGRATE: &str = "rors db migrate";
 
+/// Depois da fase "switch" de `rename_column` (ADR 0415): o compilador aponta os usos do campo antigo.
+const NEXT_CHECK: &str = "cargo check";
+
 fn cmd_data(root: &Path, plan: data::Plan, out: Output, warnings: &[&str]) -> Result<ExitCode> {
     let changes = plan.apply(root, out.dry_run)?;
     if !out.dry_run {
@@ -1794,11 +1800,13 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let next = "rors verify (e escreva a policy em policies.rs antes de publicar)";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
-        GenerateCmd::RenameColumn { record, field, column, dry_run, json } => {
-            let opts = data::RenameOpts { record: &record, field: &field, column: &column };
+        GenerateCmd::RenameColumn { record, field, column, phase, dry_run, json } => {
+            let phase = data::RenamePhase::parse(&phase)?;
+            let opts = data::RenameOpts { record: &record, field: &field, column: &column, phase };
             let data::AuthPlan { plan, warnings } = data::rename_column(&root, &opts, now_secs())?;
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
-            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+            let next = if phase == data::RenamePhase::Switch { NEXT_CHECK } else { NEXT_MIGRATE };
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Auth { dry_run, json } => {
             let krate = generate::crate_name(&root)?;
