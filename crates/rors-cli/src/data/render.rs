@@ -31,6 +31,37 @@ pub fn create_table(table: &str, fields: &[Field]) -> String {
     body
 }
 
+/// A coluna do tenant de um Record gerado com `--tenant` (ADR 0405): a organização do
+/// `rors generate tenant`.
+pub const TENANT_COLUMN: &str = "organization_id";
+
+/// `create_table` de um Record com tenant: a coluna da organização primeiro, indexada, e cada
+/// `uniq` como índice único com ela, porque o valor é único dentro de cada organização (ADR 0395).
+pub fn create_table_in_tenant(table: &str, fields: &[Field]) -> String {
+    let mut body = format!(
+        "    m.create_table(\"{table}\", |t| {{\n        \
+         // O tenant (`#[record(tenant = \"{TENANT_COLUMN}\")]`): apagar a organização apaga as linhas.\n        \
+         t.references(\"{TENANT_COLUMN}\", \"organizations\").on_delete(OnDelete::Cascade);\n"
+    );
+    for field in fields {
+        let plain = Field { unique: false, ..field.clone() };
+        body.push_str(&format!("        {};\n", plain.column_call()));
+    }
+    body.push_str("        t.timestamps();\n    });\n");
+    body.push_str(&format!("    m.add_index(\"{table}\", &[\"{TENANT_COLUMN}\"]);\n"));
+    for field in fields {
+        if field.unique {
+            body.push_str(&format!(
+                "    m.add_unique_index(\"{table}\", &[\"{TENANT_COLUMN}\", \"{}\"]);\n",
+                field.column()
+            ));
+        } else if field.needs_index() {
+            body.push_str(&format!("    m.add_index(\"{table}\", &[\"{}\"]);\n", field.column()));
+        }
+    }
+    body
+}
+
 /// `alter_table` com colunas novas. `uniq` vira índice único: o SQLite não adiciona coluna
 /// `UNIQUE`.
 pub fn add_columns(table: &str, fields: &[Field]) -> String {
@@ -60,10 +91,14 @@ pub fn record_imports(fields: &[Field]) -> Vec<String> {
     imports
 }
 
-/// Record e changeset.
-pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
+/// Record e changeset. Com `tenant`, o Record tem a coluna da organização, que o changeset não
+/// traz: o `create` a preenche com o tenant do escopo (ADR 0387).
+pub fn record(names: &Names, fields: &[Field], command: &str, tenant: bool) -> String {
     let Names { record, table, .. } = names;
     let mut attr = format!("table = \"{table}\", timestamps");
+    if tenant {
+        attr.push_str(&format!(", tenant = \"{TENANT_COLUMN}\", belongs_to(Organization)"));
+    }
     for field in fields {
         if let Kind::References { target, .. } = &field.kind {
             attr.push_str(&format!(", belongs_to({target})"));
@@ -89,6 +124,9 @@ pub fn record(names: &Names, fields: &[Field], command: &str) -> String {
         "/// `{record}` gravado na tabela `{table}` (gerado por `rors generate {command}`).\n\
          #[derive(Record, Debug, Clone, PartialEq, Serialize{contract})]\n{attr_block}\npub struct {record} {{\n    pub id: {record}Id,\n"
     ));
+    if tenant {
+        out.push_str(&format!("    /// A organização (o tenant), preenchida pelo escopo da requisição.\n    pub {TENANT_COLUMN}: OrganizationId,\n"));
+    }
     for field in fields {
         out.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
     }
@@ -318,6 +356,82 @@ async fn {table}_are_saved_found_and_deleted() {{
     assert_eq!({record}::count(&db).await.expect("conta"), 1);
     {var}.delete(&db).await.expect("apaga");
     assert_eq!({record}::count(&db).await.expect("conta"), 0);
+}}
+"#
+        ));
+    }
+    if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
+        let name = &field.name;
+        out.push_str(&format!(
+            r#"
+#[test]
+fn blank_{name}_is_rejected() {{
+    let mut form = form();
+    form.{name} = " ".to_owned();
+    assert!(form.validate().is_err());
+}}
+"#
+        ));
+    }
+    out
+}
+
+/// Teste de persistência do `generate model --tenant` (ADR 0405): grava e lê no tenant de uma
+/// organização, e confere que outra organização não vê a linha e que, sem tenant, é erro.
+pub fn model_test_in_tenant(names: &Names, fields: &[Field], crate_name: &str) -> String {
+    let Names { record, var, table, slice, .. } = names;
+    let mut out = format!(
+        "//! Persistência de `{record}` no tenant (gerado por `rors generate model --tenant`).\n\n\
+         use {crate_name}::features::accounts::{{NewOrganization, Organization}};\n\
+         use {crate_name}::features::{slice}::{{{record}, {record}Form}};\n\
+         use rors::prelude::*;\nuse rors::record::DatabaseAdmin;\nuse rors::record::tenant::with_tenant;\n\
+         use rors::testing::TestApp;\nuse serde_json::json;\n\n"
+    );
+    out.push_str(&TEST_APP.replace("__CRATE__", crate_name));
+    out.push_str(&format!(
+        "\n/// Dados de exemplo (fictícios).\nfn form() -> {record}Form {{\n    serde_json::from_value({}).expect(\"dados de exemplo válidos\")\n}}\n",
+        sample_body(fields)
+    ));
+    out.push_str(
+        r#"
+/// Uma organização (fictícia) para o tenant.
+async fn organization(app: &TestApp, slug: &str) -> Organization {
+    let new = NewOrganization { name: slug.to_owned(), slug: slug.to_owned() };
+    Organization::create(new, &app.ctx().db()).await.expect("organização")
+}
+"#,
+    );
+    if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_need_an_existing_{name}() {{
+    let app = app().await;
+    let db = app.ctx().db();
+    let acme = organization(&app, "acme").await.id.get();
+    assert!(with_tenant(acme, {record}::create(form(), &db)).await.is_err(), "o `{column}` 999 não existe");
+    assert_eq!(with_tenant(acme, {record}::count(&db)).await.expect("conta"), 0);
+}}
+"#,
+            name = reference.name,
+            column = reference.column(),
+        ));
+    } else {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_are_saved_found_and_deleted_in_their_organization() {{
+    let app = app().await;
+    let db = app.ctx().db();
+    let (acme, globex) = (organization(&app, "acme").await, organization(&app, "globex").await);
+    let {var} = with_tenant(acme.id.get(), {record}::create(form(), &db)).await.expect("grava no tenant");
+    assert_eq!({var}.{TENANT_COLUMN}, acme.id, "a organização vem do escopo");
+    let found = with_tenant(acme.id.get(), {record}::find({var}.id, &db)).await.expect("encontra");
+    assert_eq!(found, {var});
+    assert_eq!(with_tenant(globex.id.get(), {record}::count(&db)).await.expect("conta"), 0, "outra organização não vê");
+    assert!({record}::count(&db).await.is_err(), "sem tenant, erro em vez de dados");
+    with_tenant(acme.id.get(), {var}.delete(&db)).await.expect("apaga");
+    assert_eq!(with_tenant(acme.id.get(), {record}::count(&db)).await.expect("conta"), 0);
 }}
 "#
         ));

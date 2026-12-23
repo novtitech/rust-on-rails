@@ -69,7 +69,7 @@ pub fn tenant(root: &Path, crate_name: &str, now: u64) -> Result<AuthPlan> {
     let module = append_line(
         &module,
         // já no formato do rustfmt, que quebra a linha longa (o `rors verify` confere o fmt)
-        "pub use organizations::{\n    Organization, OrganizationId, OrganizationTenant, add_member, create_organization,\n    remove_member,\n};",
+        "pub use organizations::{\n    NewOrganization, Organization, OrganizationId, OrganizationTenant, add_member,\n    create_organization, remove_member,\n};",
         "pub use ",
     );
     plan.put(root, &mod_rel, module);

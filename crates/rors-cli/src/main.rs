@@ -310,6 +310,10 @@ enum GenerateCmd {
         /// Fatia de destino (padrão: a tabela, como `products`)
         #[arg(long = "in")]
         slice: Option<String>,
+        /// Record de uma organização (exige `generate tenant`): a coluna `organization_id` e
+        /// `#[record(tenant = "organization_id")]`
+        #[arg(long)]
+        tenant: bool,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1735,9 +1739,10 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let next = "escreva o Contexto, a Decisão e as Alternativas e abra o PR; o ADR entra no `memory_search`";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
-        GenerateCmd::Model { name, fields, slice, dry_run, json } => {
+        GenerateCmd::Model { name, fields, slice, tenant, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let opts =
+                data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate, tenant };
             return cmd_data(
                 &root,
                 data::model(&root, &opts, now_secs())?,
@@ -1747,7 +1752,13 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         }
         GenerateCmd::Resource { name, fields, slice, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let opts = data::DataOpts {
+                record: &name,
+                fields: &fields,
+                slice: slice.as_deref(),
+                crate_name: &krate,
+                tenant: false,
+            };
             let plan = data::resource(&root, &opts, now_secs())?;
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[PUBLIC_ROUTES_WARNING]);
         }
@@ -1855,7 +1866,13 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         }
         GenerateCmd::Scaffold { name, fields, slice, owner, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let opts = data::DataOpts {
+                record: &name,
+                fields: &fields,
+                slice: slice.as_deref(),
+                crate_name: &krate,
+                tenant: false,
+            };
             if owner {
                 let plan = data::scaffold_with(&root, &opts, now_secs(), data::Owner::SignedInUser)?;
                 let next = "rors db migrate && rors contracts";

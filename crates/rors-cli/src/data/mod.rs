@@ -433,6 +433,8 @@ pub struct DataOpts<'a> {
     pub fields: &'a [String],
     pub slice: Option<&'a str>,
     pub crate_name: &'a str,
+    /// `--tenant` (ADR 0405): o Record é de uma organização do `rors generate tenant`.
+    pub tenant: bool,
 }
 
 /// Nomes derivados do Record (ADR 0007, item 5).
@@ -501,8 +503,39 @@ fn plan_test(plan: &mut Plan, root: &Path, names: &Names, content: String) -> Re
 /// `generate model`: migration, Record, changeset e teste de persistência.
 pub fn model(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     let (mut plan, names, fields) = plan_record(root, opts, now, "model")?;
-    plan_test(&mut plan, root, &names, render::model_test(&names, &fields, opts.crate_name))?;
+    let test = if opts.tenant {
+        render::model_test_in_tenant(&names, &fields, opts.crate_name)
+    } else {
+        render::model_test(&names, &fields, opts.crate_name)
+    };
+    plan_test(&mut plan, root, &names, test)?;
     Ok(plan)
+}
+
+/// A fatia das organizações do `rors generate tenant`, exigida pelo `--tenant` (ADR 0405).
+const TENANT_SLICE: &str = "accounts";
+
+/// Confere o `--tenant`: só no `model`, depois do `rors generate tenant` e sem um campo com o
+/// nome da coluna do tenant.
+fn check_tenant(root: &Path, fields: &[Field], command: &str) -> Result<()> {
+    if command != "model" {
+        bail!(
+            "`--tenant` só vale em `rors generate model` por enquanto: as actions do `{command}` precisariam do \
+             subdomínio e do login. Gere o Record com `rors g model .. --tenant` e escreva as actions"
+        );
+    }
+    let module = fs::read_to_string(root.join(format!("src/features/{TENANT_SLICE}/mod.rs"))).unwrap_or_default();
+    if !module.contains("OrganizationTenant") {
+        bail!("`--tenant` grava o Record numa organização: rode `rors generate tenant` antes");
+    }
+    if let Some(field) = fields.iter().find(|f| f.column() == render::TENANT_COLUMN) {
+        bail!(
+            "o campo `{}` vira a coluna `{}`, que o `--tenant` já cria; tire-o da lista",
+            field.name,
+            render::TENANT_COLUMN
+        );
+    }
+    Ok(())
 }
 
 /// `generate resource`: o mesmo do `model`, mais as cinco actions JSON e o teste HTTP.
@@ -555,6 +588,9 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     if let Some(slice) = find_record(root, &names.record)? {
         bail!("o Record `{}` já existe em src/features/{slice}/records.rs", names.record);
     }
+    if opts.tenant {
+        check_tenant(root, &fields, command)?;
+    }
     // Alvos das referências: precisam existir (ADR 0007, item 4).
     let mut imports = Vec::new();
     let mut targets = Vec::new();
@@ -579,7 +615,14 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     }
 
     let mut plan = Plan::default();
-    let body = render::create_table(&names.table, &fields);
+    let body = if opts.tenant {
+        render::create_table_in_tenant(&names.table, &fields)
+    } else {
+        render::create_table(&names.table, &fields)
+    };
+    if opts.tenant {
+        imports.push(format!("use crate::features::{TENANT_SLICE}::{{Organization, OrganizationId}};"));
+    }
     let doc = format!("Tabela `{}` do Record `{}` (gerada por `rors generate {command}`).", names.table, names.record);
     plan_migration(&mut plan, root, &format!("create_{}", names.table), &body, &doc, now)?;
 
@@ -587,7 +630,11 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     let current = plan.current(root, &records_rel)?;
     let mut needed = render::record_imports(&fields);
     needed.extend(imports);
-    plan.put(root, &records_rel, merge(current.as_deref(), &needed, &render::record(&names, &fields, command)));
+    plan.put(
+        root,
+        &records_rel,
+        merge(current.as_deref(), &needed, &render::record(&names, &fields, command, opts.tenant)),
+    );
 
     let mod_rel = format!("src/features/{}/mod.rs", names.slice);
     let existing_module = plan.current(root, &mod_rel)?;

@@ -262,6 +262,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                     "defer": { "type": "string", "maxLength": 64, "description": "Só em `page`: prop adiada de exemplo, em snake_case, calculada só na recarga parcial do `<Deferred>`" },
                     "nav": { "type": "boolean", "default": false, "description": "Só em `page`: põe a página no menu do `AppLayout` (`web/src/layouts/nav.ts`, acima da marca `rors:nav`)" },
                     "owner": { "type": "boolean", "default": false, "description": "Só em `scaffold`: cada registro é do usuário logado (`user:references`, dono vindo da sessão, policy pelo dono; exige `auth`)" },
+                    "tenant": { "type": "boolean", "default": false, "description": "Só em `model`: o Record é de uma organização (`organization_id` e `#[record(tenant = \"organization_id\")]`; exige `tenant`)" },
                     "apply": { "type": "boolean", "default": false }
                 },
                 "required": ["kind"],
@@ -1209,9 +1210,13 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             if owner && kind != "scaffold" {
                 return Err(ToolError::args("`owner` só vale em `scaffold`"));
             }
+            let tenant = args.bool("tenant")?;
+            if tenant && kind != "model" {
+                return Err(ToolError::args("`tenant` só vale em `model`"));
+            }
             let name = args.required_str("name")?;
             let krate = generate::crate_name(root)?;
-            let opts = data::DataOpts { record: name, fields: &fields, slice, crate_name: &krate };
+            let opts = data::DataOpts { record: name, fields: &fields, slice, crate_name: &krate, tenant };
             match kind {
                 "model" => data::model(root, &opts, now)?,
                 "scaffold" if owner => {
@@ -1767,7 +1772,13 @@ mod tests {
         };
         crate::generate::new_project(dir.path(), &opts).unwrap();
         let fields = vec!["name:string".to_owned()];
-        let model = crate::data::DataOpts { record: "Product", fields: &fields, slice: None, crate_name: "loja" };
+        let model = crate::data::DataOpts {
+            record: "Product",
+            fields: &fields,
+            slice: None,
+            crate_name: "loja",
+            tenant: false,
+        };
         crate::data::model(dir.path(), &model, 1_796_558_400).unwrap().apply(dir.path(), false).unwrap();
 
         let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
@@ -1783,6 +1794,10 @@ mod tests {
         let err = call(&read, "generate", &owned).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008");
         assert!(err.message.contains("`owner` só vale em `scaffold`"), "{}", err.message);
+        let tenant = json!({ "kind": "scaffold", "name": "Note", "fields": ["title:string"], "tenant": true });
+        let err = call(&read, "generate", &tenant).unwrap_err();
+        assert_eq!(err.code, "RORS-AI-008");
+        assert!(err.message.contains("`tenant` só vale em `model`"), "{}", err.message);
     }
 
     #[test]

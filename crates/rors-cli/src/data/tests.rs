@@ -25,7 +25,7 @@ fn args(list: &[&str]) -> Vec<String> {
 }
 
 fn opts<'a>(record: &'a str, fields: &'a [String], slice: Option<&'a str>) -> DataOpts<'a> {
-    DataOpts { record, fields, slice, crate_name: "loja" }
+    DataOpts { record, fields, slice, crate_name: "loja", tenant: false }
 }
 
 fn read(root: &Path, rel: &str) -> String {
@@ -1133,8 +1133,8 @@ fn tenant_needs_the_accounts_slice_and_adds_the_tables_the_resolver_and_the_test
     assert!(module.contains("mod organizations;"), "{module}");
     assert!(
         module.contains(
-            "pub use organizations::{\n    Organization, OrganizationId, OrganizationTenant, add_member, \
-             create_organization,\n    remove_member,\n};"
+            "pub use organizations::{\n    NewOrganization, Organization, OrganizationId, OrganizationTenant, \
+             add_member,\n    create_organization, remove_member,\n};"
         ),
         "{module}"
     );
@@ -1181,6 +1181,51 @@ fn tenant_keeps_the_resolver_the_app_already_has_and_the_tenant_column_of_the_qu
         .map(|e| fs::read_to_string(e.path()).unwrap())
         .expect("migration create_organizations");
     assert!(!migration.contains("add_job_tenant"), "a coluna já existe: {migration}");
+}
+
+#[test]
+fn a_model_in_the_tenant_gets_the_organization_column_and_a_test_in_its_scope() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = vec!["title:string".to_owned(), "code:string:uniq".to_owned()];
+    let in_tenant = DataOpts { tenant: true, ..opts("Ticket", &fields, None) };
+    assert!(err(model(root, &in_tenant, NOW)).contains("rode `rors generate tenant` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    tenant(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let resource_in_tenant = DataOpts { tenant: true, ..opts("Ticket", &fields, None) };
+    assert!(err(resource(root, &resource_in_tenant, NOW + 2)).contains("só vale em `rors generate model`"));
+    let clash = vec!["organization:references".to_owned()];
+    assert!(err(model(root, &DataOpts { tenant: true, ..opts("Ticket", &clash, None) }, NOW + 2)).contains("tire-o"));
+
+    model(root, &in_tenant, NOW + 2).unwrap().apply(root, false).unwrap();
+    let records = read(root, "src/features/tickets/records.rs");
+    assert!(
+        records.contains("tenant = \"organization_id\", belongs_to(Organization)"),
+        "o atributo do tenant: {records}"
+    );
+    assert!(records.contains("use crate::features::accounts::{Organization, OrganizationId};"), "{records}");
+    assert!(records.contains("pub organization_id: OrganizationId,"), "{records}");
+    let form = records.split("pub struct TicketForm").nth(1).expect("changeset");
+    assert!(!form.contains("organization_id"), "o changeset não traz o tenant: {form}");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_tickets.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_tickets");
+    assert!(
+        migration.contains("t.references(\"organization_id\", \"organizations\").on_delete(OnDelete::Cascade);"),
+        "{migration}"
+    );
+    assert!(migration.contains("m.add_index(\"tickets\", &[\"organization_id\"]);"), "{migration}");
+    assert!(
+        migration.contains("m.add_unique_index(\"tickets\", &[\"organization_id\", \"code\"]);"),
+        "único dentro da organização: {migration}"
+    );
+    assert!(!migration.contains(".unique()"), "sem índice único entre organizações: {migration}");
+    let test = read(root, "tests/tickets.rs");
+    assert!(test.contains("with_tenant(acme.id.get(), Ticket::create(form(), &db))"), "{test}");
+    assert!(test.contains("assert!(Ticket::count(&db).await.is_err()"), "{test}");
 }
 
 #[test]
