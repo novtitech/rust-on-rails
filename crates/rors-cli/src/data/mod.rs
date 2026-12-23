@@ -513,15 +513,15 @@ pub fn model(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
 }
 
 /// A fatia das organizações do `rors generate tenant`, exigida pelo `--tenant` (ADR 0405).
-const TENANT_SLICE: &str = "accounts";
+use render::TENANT_SLICE;
 
 /// Confere o `--tenant`: só no `model`, depois do `rors generate tenant` e sem um campo com o
 /// nome da coluna do tenant.
 fn check_tenant(root: &Path, fields: &[Field], command: &str) -> Result<()> {
-    if command != "model" {
+    if !matches!(command, "model" | "resource") {
         bail!(
-            "`--tenant` só vale em `rors generate model` por enquanto: as actions do `{command}` precisariam do \
-             subdomínio e do login. Gere o Record com `rors g model .. --tenant` e escreva as actions"
+            "`--tenant` vale em `rors generate model` e `resource` por enquanto: as páginas do `{command}` \
+             ainda não pedem o subdomínio. Gere com `rors g resource .. --tenant` e escreva as páginas"
         );
     }
     let module = fs::read_to_string(root.join(format!("src/features/{TENANT_SLICE}/mod.rs"))).unwrap_or_default();
@@ -558,9 +558,16 @@ pub fn resource(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
             bail!("o struct `{}` já existe em {actions_rel}", render::page_struct(&names));
         }
     }
-    let mut content = merge(current.as_deref(), &render::action_imports(&names), &render::actions(&names));
+    let mut body = render::actions(&names, opts.tenant);
+    // A função que exige a organização entra uma vez por arquivo (ADR 0411).
+    let guard = format!("fn {}(", render::ORGANIZATION_GUARD);
+    if opts.tenant && !current.as_deref().is_some_and(|c| c.contains(&guard)) {
+        body = format!("{}\n{body}", render::ORGANIZATION_GUARD_FN);
+    }
+    let mut content = merge(current.as_deref(), &render::action_imports(&names, opts.tenant), &body);
     if current.is_none() {
-        content = format!("{}\n{content}", render::PUBLIC_ROUTES_NOTE);
+        let note = if opts.tenant { render::TENANT_ROUTES_NOTE } else { render::PUBLIC_ROUTES_NOTE };
+        content = format!("{note}\n{content}");
     }
     plan.put(root, &actions_rel, content);
     let mod_rel = format!("src/features/{}/mod.rs", names.slice);
@@ -568,7 +575,12 @@ pub fn resource(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     if !module.lines().any(|l| matches!(l.trim(), "mod actions;" | "pub mod actions;")) {
         plan.put(root, &mod_rel, append_line(&module, "mod actions;", "mod "));
     }
-    plan_test(&mut plan, root, &names, render::resource_test(&names, &fields, opts.crate_name))?;
+    let test = if opts.tenant {
+        render::resource_test_in_tenant(&names, &fields, opts.crate_name)
+    } else {
+        render::resource_test(&names, &fields, opts.crate_name)
+    };
+    plan_test(&mut plan, root, &names, test)?;
     Ok(plan)
 }
 

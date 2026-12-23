@@ -212,39 +212,80 @@ pub const PUBLIC_ROUTES_NOTE: &str = "//! Actions JSON geradas por `rors generat
 ";
 
 /// `use` de `actions.rs`.
-pub fn action_imports(names: &Names) -> Vec<String> {
-    vec![
+pub fn action_imports(names: &Names, tenant: bool) -> Vec<String> {
+    let mut out = vec![
         "use rors::prelude::*;".to_owned(),
         "use serde::Deserialize;".to_owned(),
         format!("use super::records::{{{0}, {0}Form, {0}Id, {1}}};", names.record, names.table),
-    ]
+    ];
+    if tenant {
+        out.push(format!("use crate::features::{TENANT_SLICE}::User;"));
+    }
+    out
 }
 
-/// As cinco actions JSON.
-pub fn actions(names: &Names) -> String {
+/// O cabeçalho do `actions.rs` com `--tenant` (ADR 0411): as rotas pedem login e a organização.
+pub const TENANT_ROUTES_NOTE: &str = "//! Actions JSON geradas por `rors generate resource --tenant`.
+//!
+//! Pedem login e a organização do subdomínio, que o `OrganizationTenant` só resolve para os
+//! membros. Dentro da organização, todo membro lê e altera; onde só alguns podem, chame
+//! `authorize!(sua_policy(..))?`.
+";
+
+/// A fatia do `rors generate tenant`, com `User`, `Organization` e o resolvedor.
+pub const TENANT_SLICE: &str = "accounts";
+
+/// O nome da função que, nas actions com `--tenant`, exige a organização do subdomínio.
+pub const ORGANIZATION_GUARD: &str = "require_organization";
+
+/// A função das actions com `--tenant` (ADR 0411): sem a organização do subdomínio no escopo,
+/// `404`, em vez do `RORS-DB-044` do Record com tenant fora de um escopo.
+pub const ORGANIZATION_GUARD_FN: &str = r#"/// A organização do subdomínio, resolvida pelo `OrganizationTenant` só para os membros
+/// (`rors generate tenant`). Sem ela, não há registros a mostrar: `404`.
+fn require_organization() -> Result<()> {
+    match rors::record::tenant::current() {
+        rors::record::tenant::TenantScope::One(_) => Ok(()),
+        _ => Err(AppError::not_found("Nenhuma organização neste endereço.")),
+    }
+}
+"#;
+
+/// A assinatura de uma action, com o login primeiro nas actions com `--tenant`.
+fn signature(function: &str, params: &[String], ret: &str, tenant: bool) -> String {
+    let mut all: Vec<String> = Vec::with_capacity(params.len() + 1);
+    all.push("ctx: Ctx".to_owned());
+    if tenant {
+        all.push("Current(_user): Current<User>".to_owned());
+    }
+    all.extend(params.iter().cloned());
+    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+    one_line_or_split(
+        &format!("pub async fn {function}({}) -> {ret} {{", refs.join(", ")),
+        &refs,
+        &format!("pub async fn {function}("),
+        &format!(") -> {ret} {{"),
+    )
+}
+
+/// As cinco actions JSON. Com `tenant` (ADR 0411), cada uma pede login e a organização do
+/// subdomínio; o Record com tenant filtra o resto.
+pub fn actions(names: &Names, tenant: bool) -> String {
     let Names { record, var, table, path, .. } = names;
     let page = page_struct(names);
     let [list, show, create, update, delete] = action_functions(names);
-    let index_sig = one_line_or_split(
-        &format!("pub async fn {list}(ctx: Ctx, Query(params): Query<{page}>) -> Result<Json<Paginated<{record}>>> {{"),
-        &["ctx: Ctx", &format!("Query(params): Query<{page}>")],
-        &format!("pub async fn {list}("),
-        &format!(") -> Result<Json<Paginated<{record}>>> {{"),
+    let id = format!("Path(id): Path<{record}Id>");
+    let form = format!("Json(form): Json<{record}Form>");
+    let index_sig = signature(
+        &list,
+        &[format!("Query(params): Query<{page}>")],
+        &format!("Result<Json<Paginated<{record}>>>"),
+        tenant,
     );
-    let create_sig = one_line_or_split(
-        &format!("pub async fn {create}(ctx: Ctx, Json(form): Json<{record}Form>) -> Result<Created<{record}>> {{"),
-        &["ctx: Ctx", &format!("Json(form): Json<{record}Form>")],
-        &format!("pub async fn {create}("),
-        &format!(") -> Result<Created<{record}>> {{"),
-    );
-    let update_sig = one_line_or_split(
-        &format!(
-            "pub async fn {update}(ctx: Ctx, Path(id): Path<{record}Id>, Json(form): Json<{record}Form>) -> Result<Json<{record}>> {{"
-        ),
-        &["ctx: Ctx", &format!("Path(id): Path<{record}Id>"), &format!("Json(form): Json<{record}Form>")],
-        &format!("pub async fn {update}("),
-        &format!(") -> Result<Json<{record}>> {{"),
-    );
+    let show_sig = signature(&show, std::slice::from_ref(&id), &format!("Result<Json<{record}>>"), tenant);
+    let create_sig = signature(&create, std::slice::from_ref(&form), &format!("Result<Created<{record}>>"), tenant);
+    let update_sig = signature(&update, &[id.clone(), form], &format!("Result<Json<{record}>>"), tenant);
+    let delete_sig = signature(&delete, &[id], "Result<NoContent>", tenant);
+    let guard = if tenant { format!("    {ORGANIZATION_GUARD}()?;\n") } else { String::new() };
     format!(
         r#"/// Página de `GET /{path}`: `?page=` (a partir de 1) e `?per_page=` (padrão 20).
 #[derive(Debug, Deserialize)]
@@ -256,7 +297,7 @@ pub struct {page} {{
 
 #[action(GET "/{path}", name = "{table}.index")]
 {index_sig}
-    let page = {record}::query()
+{guard}    let page = {record}::query()
         .order({table}::id.asc())
         .paginate(params.page.unwrap_or(1), params.per_page.unwrap_or(20), &ctx.db())
         .await?;
@@ -264,28 +305,28 @@ pub struct {page} {{
 }}
 
 #[action(GET "/{path}/{{id}}", name = "{table}.show")]
-pub async fn {show}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<Json<{record}>> {{
-    Ok(Json({record}::find(id, &ctx.db()).await?))
+{show_sig}
+{guard}    Ok(Json({record}::find(id, &ctx.db()).await?))
 }}
 
 #[action(POST "/{path}", name = "{table}.create")]
 {create_sig}
-    let {var} = {record}::create(form, &ctx.db()).await?;
+{guard}    let {var} = {record}::create(form, &ctx.db()).await?;
     let location = format!("/{path}/{{}}", {var}.id);
     Ok(Created::new({var}).at(location))
 }}
 
 #[action(PUT "/{path}/{{id}}", name = "{table}.update")]
 {update_sig}
-    let db = ctx.db();
+{guard}    let db = ctx.db();
     let mut {var} = {record}::find(id, &db).await?;
     {var}.update(form, &db).await?;
     Ok(Json({var}))
 }}
 
 #[action(DELETE "/{path}/{{id}}", name = "{table}.delete")]
-pub async fn {delete}(ctx: Ctx, Path(id): Path<{record}Id>) -> Result<NoContent> {{
-    let db = ctx.db();
+{delete_sig}
+{guard}    let db = ctx.db();
     {record}::find(id, &db).await?.delete(&db).await?;
     Ok(NoContent)
 }}
@@ -445,6 +486,134 @@ fn blank_{name}_is_rejected() {{
     let mut form = form();
     form.{name} = " ".to_owned();
     assert!(form.validate().is_err());
+}}
+"#
+        ));
+    }
+    out
+}
+
+/// Teste HTTP do `generate resource --tenant` (ADR 0411): dois membros de organizações
+/// diferentes, cada um no subdomínio da sua.
+pub fn resource_test_in_tenant(names: &Names, fields: &[Field], crate_name: &str) -> String {
+    let Names { record, table, path, .. } = names;
+    let mut out = format!(
+        "//! Contrato HTTP de `/{path}` na organização (gerado por `rors generate resource {record} --tenant`).\n\
+         //!\n\
+         //! Nos testes, `app.url` é `http://localhost:3000` (`config/test.toml`): a organização `acme`\n\
+         //! responde em `acme.localhost`.\n\n\
+         use {crate_name}::features::{TENANT_SLICE}::{{User, create_organization}};\n\
+         use rors::axum::body::Body;\nuse rors::axum::http::{{Method, Request, StatusCode, header}};\n\
+         use rors::prelude::*;\nuse rors::record::DatabaseAdmin;\n\
+         use rors::testing::{{TestApp, TestClient, TestResponse}};\nuse serde_json::{{Value, json}};\n\n"
+    );
+    out.push_str(&TEST_APP.replace("__CRATE__", crate_name));
+    out.push_str(&format!(
+        "\n/// Corpo válido de exemplo (fictício).\nfn valid() -> Value {{\n    {}\n}}\n",
+        sample_body(fields)
+    ));
+    out.push_str(
+        r#"
+const PASSWORD: &str = "cavalo correto bateria grampo";
+
+/// Um cliente logado numa conta nova (fictícia), dono de uma organização nova com o `slug`.
+async fn member_of<'a>(app: &'a TestApp, email: &str, slug: &str) -> TestClient<'a> {
+    let client = app.client();
+    let account = json!({ "email": email, "password": PASSWORD });
+    client.post_json("/registration", &account).await.assert_status(StatusCode::CREATED);
+    let db = app.ctx().db();
+    let users = User::query().all(&db).await.expect("contas");
+    let user = users.into_iter().find(|u| u.email == email).expect("a conta criada");
+    let mut tx = db.begin().await.expect("transação");
+    create_organization(slug, slug, user.id, &mut tx).await.expect("organização");
+    tx.commit().await.expect("commit");
+    client
+}
+
+/// Uma requisição no host dado, com corpo JSON se houver.
+async fn on(client: &TestClient<'_>, method: Method, host: &str, uri: &str, body: Option<&Value>) -> TestResponse {
+    let req = Request::builder().method(method).uri(uri).header(header::HOST, host);
+    let req = match body {
+        Some(body) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())),
+        None => req.body(Body::empty()),
+    };
+    client.request(req.expect("requisição")).await
+}
+"#,
+    );
+    if let Some(reference) = fields.iter().find(|f| f.is_required_reference()) {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_need_an_existing_{name}() {{
+    let app = app().await;
+    let ana = member_of(&app, "ana@example.com", "acme").await;
+    let res = on(&ana, Method::POST, "acme.localhost", "/{path}", Some(&valid())).await;
+    // 409 no SQLite; 422 no campo `{column}` no PostgreSQL, que informa a coluna
+    assert!(
+        matches!(res.status, StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY),
+        "o `{column}` 999 não existe: {{}}",
+        res.text()
+    );
+    let page: Value = on(&ana, Method::GET, "acme.localhost", "/{path}", None).await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 0);
+}}
+"#,
+            name = reference.name,
+            column = reference.column(),
+        ));
+    } else {
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn {table}_live_in_the_organization_of_the_subdomain() {{
+    let app = app().await;
+    let ana = member_of(&app, "ana@example.com", "acme").await;
+    let bia = member_of(&app, "bia@example.com", "globex").await;
+    let (acme, globex) = ("acme.localhost", "globex.localhost");
+
+    let res = on(&ana, Method::POST, acme, "/{path}", Some(&valid())).await.assert_status(StatusCode::CREATED);
+    let created: Value = res.json();
+    let id = created["id"].as_i64().expect("id numérico");
+    let item = format!("/{path}/{{id}}");
+    let shown: Value = on(&ana, Method::GET, acme, &item, None).await.assert_status(StatusCode::OK).json();
+    assert_eq!(shown, created);
+    let page: Value = on(&ana, Method::GET, acme, "/{path}", None).await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 1);
+
+    // A outra organização não vê nem altera: o mesmo 404 de um id que não existe.
+    let page: Value = on(&bia, Method::GET, globex, "/{path}", None).await.assert_status(StatusCode::OK).json();
+    assert_eq!(page["total"], 0);
+    on(&bia, Method::GET, globex, &item, None).await.assert_status(StatusCode::NOT_FOUND);
+    on(&bia, Method::PUT, globex, &item, Some(&valid())).await.assert_status(StatusCode::NOT_FOUND);
+    on(&bia, Method::DELETE, globex, &item, None).await.assert_status(StatusCode::NOT_FOUND);
+    // Quem não é membro não entra; sem subdomínio, não há organização; sem login, 401.
+    on(&bia, Method::GET, acme, "/{path}", None).await.assert_status(StatusCode::NOT_FOUND);
+    on(&ana, Method::GET, "localhost:3000", "/{path}", None).await.assert_status(StatusCode::NOT_FOUND);
+    on(&app.client(), Method::GET, acme, "/{path}", None).await.assert_status(StatusCode::UNAUTHORIZED);
+
+    on(&ana, Method::PUT, acme, &item, Some(&valid())).await.assert_status(StatusCode::OK);
+    on(&ana, Method::DELETE, acme, &item, None).await.assert_status(StatusCode::NO_CONTENT);
+    on(&ana, Method::GET, acme, &item, None).await.assert_status(StatusCode::NOT_FOUND);
+}}
+"#
+        ));
+    }
+    if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
+        let name = &field.name;
+        out.push_str(&format!(
+            r#"
+#[tokio::test]
+async fn blank_{name}_is_a_422_with_the_field_error() {{
+    let app = app().await;
+    let ana = member_of(&app, "ana@example.com", "acme").await;
+    let mut body = valid();
+    body["{name}"] = json!(" ");
+    let res = on(&ana, Method::POST, "acme.localhost", "/{path}", Some(&body)).await;
+    let res = res.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-VAL-001"));
+    let body: Value = res.json();
+    assert!(body["errors"]["{name}"].is_array(), "{{body}}");
 }}
 "#
         ));

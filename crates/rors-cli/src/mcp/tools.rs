@@ -262,7 +262,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                     "defer": { "type": "string", "maxLength": 64, "description": "Só em `page`: prop adiada de exemplo, em snake_case, calculada só na recarga parcial do `<Deferred>`" },
                     "nav": { "type": "boolean", "default": false, "description": "Só em `page`: põe a página no menu do `AppLayout` (`web/src/layouts/nav.ts`, acima da marca `rors:nav`)" },
                     "owner": { "type": "boolean", "default": false, "description": "Só em `scaffold`: cada registro é do usuário logado (`user:references`, dono vindo da sessão, policy pelo dono; exige `auth`)" },
-                    "tenant": { "type": "boolean", "default": false, "description": "Só em `model`: o Record é de uma organização (`organization_id` e `#[record(tenant = \"organization_id\")]`; exige `tenant`)" },
+                    "tenant": { "type": "boolean", "default": false, "description": "Só em `model` e `resource`: o Record é de uma organização (`organization_id` e `#[record(tenant = \"organization_id\")]`; no `resource`, as actions pedem login e o subdomínio; exige `tenant`)" },
                     "apply": { "type": "boolean", "default": false }
                 },
                 "required": ["kind"],
@@ -1211,8 +1211,8 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
                 return Err(ToolError::args("`owner` só vale em `scaffold`"));
             }
             let tenant = args.bool("tenant")?;
-            if tenant && kind != "model" {
-                return Err(ToolError::args("`tenant` só vale em `model`"));
+            if tenant && kind == "scaffold" {
+                return Err(ToolError::args("`tenant` só vale em `model` e `resource`"));
             }
             let name = args.required_str("name")?;
             let krate = generate::crate_name(root)?;
@@ -1228,7 +1228,7 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
                     data::scaffold(root, &opts, now)?
                 }
                 _ => {
-                    warnings.push(crate::PUBLIC_ROUTES_WARNING.to_owned());
+                    warnings.push(crate::resource_warning(tenant).to_owned());
                     data::resource(root, &opts, now)?
                 }
             }
@@ -1797,7 +1797,7 @@ mod tests {
         let tenant = json!({ "kind": "scaffold", "name": "Note", "fields": ["title:string"], "tenant": true });
         let err = call(&read, "generate", &tenant).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008");
-        assert!(err.message.contains("`tenant` só vale em `model`"), "{}", err.message);
+        assert!(err.message.contains("`tenant` só vale em `model` e `resource`"), "{}", err.message);
     }
 
     #[test]

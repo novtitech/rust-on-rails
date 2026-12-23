@@ -331,6 +331,10 @@ enum GenerateCmd {
         /// Fatia de destino (padrão: a tabela, como `products`)
         #[arg(long = "in")]
         slice: Option<String>,
+        /// Record de uma organização (exige `generate tenant`): as actions pedem login e o
+        /// subdomínio da organização
+        #[arg(long)]
+        tenant: bool,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1677,6 +1681,15 @@ const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive 
                                      exija login e chame `authorize!(sua_policy(..))?` nas que alteram dados; \
                                      `rors check authz` lista as que faltam.";
 
+/// O aviso do `resource --tenant` (ADR 0411): as rotas pedem login e a organização.
+const TENANT_ROUTES_WARNING: &str = "As rotas geradas pedem login e a organização do subdomínio: todo membro dela lê e \
+                                     altera. Onde só alguns podem, chame `authorize!(sua_policy(..))?`.";
+
+/// O aviso das rotas do `generate resource`.
+fn resource_warning(tenant: bool) -> &'static str {
+    if tenant { TENANT_ROUTES_WARNING } else { PUBLIC_ROUTES_WARNING }
+}
+
 /// Como os geradores de dados mostram o resultado.
 #[derive(Debug, Clone, Copy)]
 struct Output {
@@ -1750,17 +1763,13 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
                 &[],
             );
         }
-        GenerateCmd::Resource { name, fields, slice, dry_run, json } => {
+        GenerateCmd::Resource { name, fields, slice, tenant, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::DataOpts {
-                record: &name,
-                fields: &fields,
-                slice: slice.as_deref(),
-                crate_name: &krate,
-                tenant: false,
-            };
+            let opts =
+                data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate, tenant };
             let plan = data::resource(&root, &opts, now_secs())?;
-            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[PUBLIC_ROUTES_WARNING]);
+            let warning = resource_warning(tenant);
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[warning]);
         }
         GenerateCmd::Api { name, version, dry_run, json } => {
             let krate = generate::crate_name(&root)?;

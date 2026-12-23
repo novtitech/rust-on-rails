@@ -1192,8 +1192,8 @@ fn a_model_in_the_tenant_gets_the_organization_column_and_a_test_in_its_scope() 
     assert!(err(model(root, &in_tenant, NOW)).contains("rode `rors generate tenant` antes"));
     auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
     tenant(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
-    let resource_in_tenant = DataOpts { tenant: true, ..opts("Ticket", &fields, None) };
-    assert!(err(resource(root, &resource_in_tenant, NOW + 2)).contains("só vale em `rors generate model`"));
+    let refused = check_tenant(root, &parse_fields(&fields).unwrap(), "scaffold").unwrap_err().to_string();
+    assert!(refused.contains("vale em `rors generate model` e `resource`"), "{refused}");
     let clash = vec!["organization:references".to_owned()];
     assert!(err(model(root, &DataOpts { tenant: true, ..opts("Ticket", &clash, None) }, NOW + 2)).contains("tire-o"));
 
@@ -1226,6 +1226,42 @@ fn a_model_in_the_tenant_gets_the_organization_column_and_a_test_in_its_scope() 
     let test = read(root, "tests/tickets.rs");
     assert!(test.contains("with_tenant(acme.id.get(), Ticket::create(form(), &db))"), "{test}");
     assert!(test.contains("assert!(Ticket::count(&db).await.is_err()"), "{test}");
+}
+
+#[test]
+fn a_resource_in_the_tenant_asks_for_login_and_the_organization_in_every_action() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    tenant(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let fields = vec!["title:string".to_owned()];
+    resource(root, &DataOpts { tenant: true, ..opts("Ticket", &fields, None) }, NOW + 2)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+
+    let records = read(root, "src/features/tickets/records.rs");
+    assert!(records.contains("tenant = \"organization_id\""), "o Record é do tenant: {records}");
+    let actions = read(root, "src/features/tickets/actions.rs");
+    assert!(actions.starts_with("//! Actions JSON geradas por `rors generate resource --tenant`."), "{actions}");
+    assert!(!actions.contains("estas rotas são públicas"), "{actions}");
+    assert!(actions.contains("use crate::features::accounts::User;"), "{actions}");
+    assert_eq!(actions.matches("fn require_organization()").count(), 1, "{actions}");
+    assert_eq!(actions.matches("Current(_user): Current<User>").count(), 5, "o login em cada action: {actions}");
+    assert_eq!(actions.matches("    require_organization()?;").count(), 5, "a organização em cada action: {actions}");
+    let test = read(root, "tests/tickets.rs");
+    assert!(test.contains("use loja::features::accounts::{User, create_organization};"), "{test}");
+    assert!(test.contains("fn tickets_live_in_the_organization_of_the_subdomain()"), "{test}");
+    assert!(test.contains("on(&bia, Method::GET, globex, &item, None).await.assert_status(StatusCode::NOT_FOUND);"));
+    assert!(test.contains(".assert_status(StatusCode::UNAUTHORIZED);"), "{test}");
+
+    // Um segundo recurso na mesma fatia não repete a função.
+    let fields = vec!["body:text".to_owned()];
+    let second = DataOpts { tenant: true, ..opts("Reply", &fields, Some("tickets")) };
+    resource(root, &second, NOW + 3).unwrap().apply(root, false).unwrap();
+    let actions = read(root, "src/features/tickets/actions.rs");
+    assert_eq!(actions.matches("fn require_organization()").count(), 1, "{actions}");
+    assert_eq!(actions.matches("    require_organization()?;").count(), 10, "{actions}");
 }
 
 #[test]
