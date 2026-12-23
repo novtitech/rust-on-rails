@@ -49,7 +49,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-i18n` | Fluent com chaves e argumentos verificados na compilação, plural e ordinais, idioma por `?locale`, sessão e `Accept-Language` (M5.5); formatação de moeda e data por locale planejada | I18n |
 | `rors-telemetry` | Logs estruturados, traces, métricas Prometheus, exportação OTLP, `/up`, `/metrics` | Logger + Instrumentation |
 | `rors-cache` | Cache em memória (moka), Redis, DB, cache de fragmentos e de queries | Active Support Cache |
-| `rors-storage` | Uploads, variantes de imagem, S3/GCS/Azure/disco, URLs assinadas | Active Storage |
+| `rors-storage` | Arquivos da aplicação: `.storage()` e `ctx.storage()`, chaves validadas, serviços `disk` (gravação atômica) e `memory` ([ADR 0431](decisoes/0431-armazenamento-de-arquivos.md)); uploads, variantes de imagem, S3/GCS/Azure e URLs assinadas planejados | Active Storage |
 | `rors-flags` | Feature flags de runtime compatíveis com OpenFeature ([Configuração](17-configuracao-e-modularidade.md#177-feature-flags-da-aplicação-runtime)) | (Flipper) |
 | `rors-test` | `TestApp`, cliente HTTP, factories, transação por teste, fakes de portas, snapshot | Minitest/RSpec + FactoryBot |
 | `rors-contract` | `#[derive(Contract)]`, geração de TS, rotas tipadas, OpenAPI | (não existe no Rails) |
@@ -60,6 +60,23 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-ai` | IA em tempo de execução: provedores LLM, `#[action(tool)]`, MCP da aplicação, RAG, evals | (não existe no Rails) |
 | `rors-cli` | Binário `rors`: geradores, dev server, build, deploy | Rails CLI |
 | `rors-macros` | Macros procedurais (`#[action]`, `#[derive(Record)]`, `sql!`, `t!`...) | (metaprogramação Ruby) |
+
+> **Estado do `rors-storage` ([ADR 0431](decisoes/0431-armazenamento-de-arquivos.md)):** `.storage()` em `App::builder()` confere `[storage]` no boot e registra o serviço; nas actions e nos jobs, `ctx.storage()` grava, lê, consulta e apaga arquivos por chave:
+>
+> ```rust
+> use rors::storage::{CtxStorageExt as _, StorageKey};
+>
+> let key = StorageKey::generate("relatorios")?; // relatorios/<uuid v7>
+> ctx.storage().put(&key, csv.into_bytes()).await?;
+> let csv = ctx.storage().get(&key).await?; // Option<Bytes>
+> ```
+>
+> A chave é o único endereço: segmentos de letras ASCII, dígitos, `.`, `_` e `-` separados por `/`, até 512 bytes, sem `.`, `..`, segmento vazio, `/` no começo ou no fim, nem o prefixo reservado `.rors`. Fora disso é `RORS-STOR-002`, e a mensagem não repete a chave recusada. As chaves de configuração:
+> - `storage.service`, com padrão `disk`. O `memory` guarda em memória e só vale em `development` e `test`;
+> - `storage.root`, com padrão `storage`: relativa à raiz do projeto ou absoluta, sem `..`. O boot cria a pasta;
+> - `storage.max_object_bytes`, com padrão 25 MiB e faixa de 1 byte a 5 GiB.
+>
+> Configuração inválida impede o boot (`RORS-STOR-001`). O arquivo acima do limite é recusado antes de gravar e ao ler (`RORS-STOR-003`). O `disk` grava em `<root>/.rors-tmp/` e renomeia, de modo que quem lê vê o arquivo inteiro antigo ou o novo. A falha de disco é `RORS-STOR-004` e leva a chave, nunca o caminho. `ctx.storage()` sem `.storage()` é bug do app e entra em pânico com `RORS-STOR-005`.
 
 ## 3.3 Fluxo de uma requisição
 

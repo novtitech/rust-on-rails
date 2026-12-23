@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Crate `rors-storage` (`rors::storage`): `.storage()` no boot e `ctx.storage()` com `put`, `get`, `exists` e `delete` por `StorageKey` validada, serviços `disk` (gravação atômica sob `storage.root`) e `memory` (só em `development` e `test`), limite `storage.max_object_bytes` e os códigos `RORS-STOR-001` a `RORS-STOR-005` (ADR 0431).
 - `rors check security` (e a etapa `security` do `rors verify`) lista como exceção `allow_private_networks` cada destino de webhook enviado aberto a redes privadas no `rors.toml` e em `config/*.toml`, menos os arquivos de `development` e `test` (ADR 0430).
 - Fora de `development` e `test`, o boot registra no log de auditoria (`rors.audit`, `RORS-HOOK-005`) cada destino de webhook enviado com `allow_private_networks = true`, sem a URL (ADR 0429).
 - `rors generate monitoring`: painel "Webhooks enviados por segundo, por destino" no `jobs.json` e alerta `RorsWebhooksFailing` (mais de 5 falhas a um destino em 30 minutos, por motivo) (ADR 0428).
