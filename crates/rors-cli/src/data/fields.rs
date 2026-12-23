@@ -22,8 +22,11 @@ pub enum Kind {
     /// `rors::record::Uuid`: `UUID` no PostgreSQL e 16 bytes no SQLite (ADR 0417, ADR 0418).
     Uuid,
     /// Um arquivo do `rors-storage`: a coluna `<nome>_key` guarda a `StorageKey` em texto, com
-    /// até 512 bytes, conferida no changeset (ADR 0437).
-    Attachment,
+    /// até 512 bytes, conferida no changeset (ADR 0437) e presa a `prefix/` (`<tabela>/<campo>`,
+    /// preenchido por `name_attachments`, ADR 0439).
+    Attachment {
+        prefix: String,
+    },
     /// Chave estrangeira para o Record `target` (tabela `table`).
     References {
         target: String,
@@ -227,7 +230,7 @@ fn parse_default(kind: &Kind, value: &str, arg: &str) -> Result<DefaultLit> {
         | Kind::Binary
         | Kind::Json
         | Kind::Uuid
-        | Kind::Attachment
+        | Kind::Attachment { .. }
         | Kind::References { .. } => bail!(
             "`default=` (em `{arg}`) vale para string, text, integer, bigint, float e boolean; para os outros \
              tipos, use `.nullable()` ou acrescente o padrão à mão na migration"
@@ -240,7 +243,7 @@ impl Field {
     pub fn column(&self) -> String {
         match self.kind {
             Kind::References { .. } => format!("{}_id", self.name),
-            Kind::Attachment => format!("{}_key", self.name),
+            Kind::Attachment { .. } => format!("{}_key", self.name),
             _ => self.name.clone(),
         }
     }
@@ -248,7 +251,7 @@ impl Field {
     /// Tipo Rust do campo no Record e no changeset.
     pub fn rust_type(&self) -> String {
         let ty = match &self.kind {
-            Kind::String | Kind::Text | Kind::Attachment => "String".to_owned(),
+            Kind::String | Kind::Text | Kind::Attachment { .. } => "String".to_owned(),
             Kind::Integer => "i32".to_owned(),
             Kind::BigInt => "i64".to_owned(),
             Kind::Float => "f64".to_owned(),
@@ -311,7 +314,7 @@ impl Field {
             Kind::Binary => "[1, 2, 3]".to_owned(),
             Kind::Json => "{\"chave\": \"valor\"}".to_owned(),
             Kind::Uuid => format!("\"{SAMPLE_UUID}\""),
-            Kind::Attachment => "\"arquivos/exemplo.pdf\"".to_owned(),
+            Kind::Attachment { prefix } => format!("\"{prefix}/exemplo.pdf\""),
             Kind::References { .. } if self.nullable => "null".to_owned(),
             Kind::References { .. } => "999".to_owned(),
             Kind::Enum { values, .. } => format!("\"{}\"", values.first().map_or("", String::as_str)),
@@ -348,7 +351,7 @@ fn dsl_method(kind: &Kind) -> &'static str {
         Kind::Json => "json",
         Kind::Uuid => "uuid",
         // A chave em texto; o limite vem de `MAX_ATTACHMENT_KEY`.
-        Kind::Attachment => "string",
+        Kind::Attachment { .. } => "string",
         Kind::References { .. } => "references",
         // O enum é texto; o `DbEnum` confere o valor.
         Kind::Enum { .. } => "string",
@@ -465,12 +468,12 @@ fn parse_field(arg: &str) -> Result<Field> {
         "binary" => Kind::Binary,
         "json" => Kind::Json,
         "uuid" => Kind::Uuid,
-        "attachment" => Kind::Attachment,
+        "attachment" => Kind::Attachment { prefix: String::new() },
         "references" => references(name)?,
         other if other.starts_with("enum{") => enum_kind(name, other, arg)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
     };
-    let limit = (kind == Kind::Attachment).then_some(MAX_ATTACHMENT_KEY);
+    let limit = matches!(kind, Kind::Attachment { .. }).then_some(MAX_ATTACHMENT_KEY);
     let mut field =
         Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None, limit };
     for modifier in parts {
@@ -560,6 +563,26 @@ pub fn name_enums(fields: &mut [Field], record: &str) {
             *type_name = format!("{record}{}", field.name.to_upper_camel_case());
         }
     }
+}
+
+/// Prende cada `attachment` ao prefixo `<tabela>/<campo>`: a coluna só aceita os arquivos
+/// enviados ao upload daquele campo (ADR 0439).
+pub fn name_attachments(fields: &mut [Field], table: &str) {
+    for field in fields {
+        if let Kind::Attachment { prefix } = &mut field.kind {
+            *prefix = attachment_prefix(table, &field.name);
+        }
+    }
+}
+
+/// `<tabela>/<campo>`: onde ficam os arquivos de um `attachment`.
+pub fn attachment_prefix(table: &str, field: &str) -> String {
+    format!("{table}/{field}")
+}
+
+/// A função do changeset que prende a chave de `field` ao seu prefixo (`contract_key_is_an_upload`).
+pub fn attachment_check(field: &str) -> String {
+    format!("{field}_key_is_an_upload")
 }
 
 fn references(name: &str) -> Result<Kind> {

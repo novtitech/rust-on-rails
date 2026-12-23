@@ -52,6 +52,21 @@ impl StorageKey {
         problem(key).map_or(Ok(()), |problem| Err(format!("não é uma chave de arquivo válida: {problem}")))
     }
 
+    /// Confere `key` e exige que fique sob `prefix/`: a validação da coluna de um `attachment`,
+    /// que só aceita os arquivos enviados ao upload daquele campo (`<tabela>/<campo>/`, ADR 0439).
+    /// Sem ela, quem altera o registro poderia apontar a coluna para outro arquivo do app e
+    /// baixá-lo pela action de download. O erro diz o prefixo esperado, nunca a chave recebida.
+    ///
+    /// # Errors
+    ///
+    /// A mensagem do campo para uma chave fora do formato ou fora de `prefix/`.
+    pub fn check_in(key: &str, prefix: &str) -> Result<(), String> {
+        Self::check(key)?;
+        let inside =
+            key.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/')).is_some_and(|rest| !rest.is_empty());
+        if inside { Ok(()) } else { Err(format!("precisa ser um arquivo enviado em `{prefix}/`")) }
+    }
+
     /// Uma chave nova e única sob `prefix`: `<prefix>/<uuid v7>`. Sem prefixo (`""`), só o UUID.
     ///
     /// # Errors
@@ -115,6 +130,18 @@ impl fmt::Display for StorageKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_in_confines_the_key_to_the_upload_prefix() {
+        assert_eq!(StorageKey::check_in("leases/contract/0193-a.pdf", "leases/contract"), Ok(()));
+        assert_eq!(StorageKey::check_in("leases/contract/2026/a.pdf", "leases/contract"), Ok(()));
+        for outside in ["relatorios/mensal.csv", "leases/contract", "leases/contractx/a.pdf", "leases/photo/a.png"] {
+            let err = StorageKey::check_in(outside, "leases/contract").unwrap_err();
+            assert_eq!(err, "precisa ser um arquivo enviado em `leases/contract/`", "{outside}");
+        }
+        let err = StorageKey::check_in("leases/contract/../segredo", "leases/contract").unwrap_err();
+        assert!(err.contains("não é uma chave de arquivo válida") && !err.contains("segredo"), "{err}");
+    }
 
     #[test]
     fn check_validates_a_changeset_field_without_echoing_the_key() {

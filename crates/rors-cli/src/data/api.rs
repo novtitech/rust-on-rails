@@ -35,7 +35,7 @@ struct RustField {
     not_blank: bool,
     /// `length(max = N)` no `#[validate(..)]` logo acima.
     max_len: Option<u32>,
-    /// `custom = rors::storage::StorageKey::check` logo acima: a coluna de um `attachment`.
+    /// `custom = <campo>_key_is_an_upload` logo acima: a coluna de um `attachment` (ADR 0439).
     storage_key: bool,
 }
 
@@ -91,7 +91,7 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
             names.record
         )
     })?;
-    let body_fields = form_fields.iter().map(|f| to_field(f, &records)).collect::<Result<Vec<_>>>()?;
+    let body_fields = form_fields.iter().map(|f| to_field(f, &records, &names.table)).collect::<Result<Vec<_>>>()?;
 
     let mut plan = Plan::default();
     let access = access(&plan, root, &names)?;
@@ -333,7 +333,7 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
             if line.starts_with("#[validate(") {
                 not_blank |= line.contains("not_blank");
                 max_len = max_len.or_else(|| length_max(line));
-                storage_key |= line.contains("StorageKey::check");
+                storage_key |= line.contains("_key_is_an_upload)");
             }
             continue;
         }
@@ -385,14 +385,14 @@ fn enum_values(records: &str, name: &str) -> Option<Vec<String>> {
     None
 }
 
-fn to_field(field: &RustField, records: &str) -> Result<Field> {
+fn to_field(field: &RustField, records: &str, table: &str) -> Result<Field> {
     let (ty, nullable) = match field.ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
         Some(inner) => (inner.trim(), true),
         None => (field.ty.as_str(), false),
     };
     let kind = match ty {
         // A chave de um arquivo: o teste gerado manda uma chave válida.
-        "String" if field.storage_key => Kind::Attachment,
+        "String" if field.storage_key => Kind::Attachment { prefix: String::new() },
         "String" => Kind::String,
         "i32" => Kind::Integer,
         "i64" => Kind::BigInt,
@@ -425,10 +425,15 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
     };
     let name = match kind {
         Kind::References { .. } => field.name.trim_end_matches("_id").to_owned(),
-        Kind::Attachment => field.name.strip_suffix("_key").unwrap_or(&field.name).to_owned(),
+        Kind::Attachment { .. } => field.name.strip_suffix("_key").unwrap_or(&field.name).to_owned(),
         _ => field.name.clone(),
     };
     let limit = if kind == Kind::String { field.max_len } else { None };
+    // A chave de exemplo do teste fica no prefixo que a validação gerada exige.
+    let kind = match kind {
+        Kind::Attachment { .. } => Kind::Attachment { prefix: super::fields::attachment_prefix(table, &name) },
+        other => other,
+    };
     Ok(Field { name, kind, nullable, unique: false, index: false, default: None, limit })
 }
 
@@ -923,6 +928,7 @@ mod tests {
             to_field(
                 &RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None, storage_key: false },
                 "",
+                "products",
             )
         };
         let reference = field("category_id", "CategoryId").unwrap();

@@ -141,8 +141,8 @@ pub fn record(names: &Names, fields: &[Field], command: &str, tenant: bool) -> S
             out.push_str(&format!("    #[validate(not_blank, length(max = {}))]\n", field.max_len()));
         } else if field.kind == Kind::String {
             out.push_str(&format!("    #[validate(length(max = {}))]\n", field.max_len()));
-        } else if field.kind == Kind::Attachment {
-            out.push_str("    #[validate(custom = rors::storage::StorageKey::check)]\n");
+        } else if matches!(field.kind, Kind::Attachment { .. }) {
+            out.push_str(&format!("    #[validate(custom = {})]\n", super::fields::attachment_check(&field.name)));
         }
         if field.nullable {
             out.push_str("    #[serde(default)]\n");
@@ -150,6 +150,18 @@ pub fn record(names: &Names, fields: &[Field], command: &str, tenant: bool) -> S
         out.push_str(&format!("    pub {}: {},\n", field.column(), field.rust_type()));
     }
     out.push_str("}\n");
+    for field in fields {
+        if let Kind::Attachment { prefix } = &field.kind {
+            out.push_str(&format!(
+                "\n/// `{name}` só aceita arquivos enviados em `{prefix}/`: outra chave levaria o\n\
+                 /// download a um arquivo que não é deste campo (ADR 0439).\n\
+                 fn {check}(key: &str) -> Result<(), String> {{\n    \
+                 rors::storage::StorageKey::check_in(key, \"{prefix}\")\n}}\n",
+                name = field.column(),
+                check = super::fields::attachment_check(&field.name),
+            ));
+        }
+    }
     out
 }
 

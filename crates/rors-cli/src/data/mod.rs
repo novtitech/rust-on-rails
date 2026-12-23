@@ -596,6 +596,7 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     let names = Names::new(opts.record, opts.slice)?;
     let mut fields = parse_fields(opts.fields)?;
     fields::name_enums(&mut fields, &names.record);
+    fields::name_attachments(&mut fields, &names.table);
     if fields.is_empty() {
         bail!("informe ao menos um campo: `rors g {command} {} name:string`", names.record);
     }

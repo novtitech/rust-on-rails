@@ -2818,21 +2818,30 @@ fn attachment_fields_keep_a_checked_storage_key() {
     model(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
     let records = read(root, "src/features/leases/records.rs");
     assert!(
-        records.contains("    #[validate(custom = rors::storage::StorageKey::check)]\n    pub contract_key: String,\n"),
+        records.contains("    #[validate(custom = contract_key_is_an_upload)]\n    pub contract_key: String,\n"),
         "o changeset confere a chave: {records}"
     );
     assert!(
-        records.contains("    #[validate(custom = rors::storage::StorageKey::check)]\n    #[serde(default)]\n    pub photo_key: Option<String>,\n"),
+        records.contains("    #[validate(custom = photo_key_is_an_upload)]\n    #[serde(default)]\n    pub photo_key: Option<String>,\n"),
         "{records}"
     );
+    // A chave fica presa ao prefixo do upload do campo (ADR 0439).
+    assert!(
+        records.contains(
+            "fn contract_key_is_an_upload(key: &str) -> Result<(), String> {\n    \
+             rors::storage::StorageKey::check_in(key, \"leases/contract\")\n}\n"
+        ),
+        "{records}"
+    );
+    assert!(records.contains("StorageKey::check_in(key, \"leases/photo\")"), "{records}");
     let factories = read(root, "db/seeds/factories.rs");
     assert!(
-        factories.contains("contract_key: format!(\"contract/{n}.bin\"),"),
-        "uma chave válida por linha: {factories}"
+        factories.contains("contract_key: format!(\"leases/contract/{n}.bin\"),"),
+        "uma chave válida por linha, no prefixo do campo: {factories}"
     );
     api(root, &api_opts("Lease", "v1")).unwrap().apply(root, false).unwrap();
     let test = read(root, "tests/api_v1_leases.rs");
-    assert!(test.contains("\"contract_key\": \"arquivos/exemplo.pdf\""), "{test}");
+    assert!(test.contains("\"contract_key\": \"leases/contract/exemplo.pdf\""), "{test}");
 
     let tmp = fullstack();
     let root = tmp.path();

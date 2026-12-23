@@ -482,6 +482,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0436-pedidos-parciais-no-download-do-storage",
     "decisoes/0437-tipo-attachment-nos-geradores",
     "decisoes/0438-upload-multipart",
+    "decisoes/0439-chave-do-attachment-presa-ao-campo",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

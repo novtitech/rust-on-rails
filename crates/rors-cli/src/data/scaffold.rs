@@ -900,7 +900,7 @@ fn input(field: &Field) -> String {
         ),
         // O scaffold recusa `binary`, `json` e `attachment` antes de chegar aqui; o `uuid` é texto de
         // 36 caracteres.
-        Kind::String | Kind::Binary | Kind::Json | Kind::Uuid | Kind::Attachment => {
+        Kind::String | Kind::Binary | Kind::Json | Kind::Uuid | Kind::Attachment { .. } => {
             let limit = if field.kind == Kind::Uuid { Some(36) } else { field.limit };
             let max = limit.map(|n| format!("\n            maxLength={{{n}}}")).unwrap_or_default();
             (
