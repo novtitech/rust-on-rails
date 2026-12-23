@@ -727,16 +727,25 @@ pub async fn upload_{table}_{name}(ctx: Ctx, {session}mut form: Multipart) -> Re
     Err(AppError::bad_request("Envie o arquivo no campo `file`."))
 }}
 
-/// O arquivo de `{name}`, com `Range` para retomar o download (ADR 0440).
+/// O arquivo de `{name}`. No serviço `s3`, redireciona para uma URL pré-assinada que vale 5
+/// minutos, e o navegador baixa direto do bucket (ADR 0450); no `disk` e no `memory`, serve
+/// daqui, com `Range` para retomar o download (ADR 0440).
 #[action(GET "/{path}/{{id}}/{name}", name = "{table}.download_{name}")]
-pub async fn download_{var}_{name}(ctx: Ctx, Path(id): Path<{record}Id>, range: Option<ByteRange>) -> Result<Download> {{
+pub async fn download_{var}_{name}(ctx: Ctx, Path(id): Path<{record}Id>, range: Option<ByteRange>) -> Result<Response> {{
     let {var} = {record}::find(id, &ctx.db()).await?;
     {key}.map_err(|e| AppError::internal(e.to_string()))?;
     let filename = match key.extension() {{
         Some(ext) => format!("{name}-{{id}}.{{ext}}"),
         None => format!("{name}-{{id}}"),
     }};
-    ctx.storage().download_range(&key, &filename, range.as_ref()).await
+    let storage = ctx.storage();
+    let link = storage
+        .presigned_download(&key, &filename, std::time::Duration::from_secs(300))
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    if let Some(url) = link {{
+        return Ok(Redirect::to(&url).into_response());
+    }}
+    Ok(storage.download_range(&key, &filename, range.as_ref()).await?.into_response())
 }}
 "#
         ));

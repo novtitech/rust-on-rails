@@ -2879,6 +2879,21 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     assert!(actions.contains("let key = StorageKey::new(&lease.contract_key)"), "{actions}");
     assert!(actions.contains("lease.photo_key.as_deref().ok_or_else(|| AppError::not_found("), "{actions}");
     assert!(actions.contains("download_range(&key, &filename, range.as_ref())"), "{actions}");
+    // No `s3`, o download redireciona para uma URL pré-assinada de 5 minutos (ADR 0450).
+    assert!(
+        actions.contains(
+            "-> Result<Response> {\n    let lease = Lease::find(id, &ctx.db()).await?;\n    let key = StorageKey::new(&lease.contract_key)"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains(
+            ".presigned_download(&key, &filename, std::time::Duration::from_secs(300))\n        \
+             .map_err(|e| AppError::internal(e.to_string()))?;\n    \
+             if let Some(url) = link {\n        return Ok(Redirect::to(&url).into_response());\n    }"
+        ),
+        "{actions}"
+    );
     // O arquivo que sai do registro é descartado (ADR 0441).
     assert!(
         actions.contains(

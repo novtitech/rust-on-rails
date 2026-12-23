@@ -577,7 +577,7 @@ pub mod prelude {
         sql,
     };
     pub use axum::http::StatusCode;
-    pub use axum::response::{Html, IntoResponse, Redirect};
+    pub use axum::response::{Html, IntoResponse, Redirect, Response};
     pub use std::sync::Arc;
 }
 
