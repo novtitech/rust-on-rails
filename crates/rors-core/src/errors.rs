@@ -303,6 +303,8 @@ catalog! {
         "Aplique `authorize!(sua_policy(..))?;` no corpo da action; se ela não decide acesso a dados de terceiros (login, cadastro, contato), declare `#[action(POST \"/caminho\", skip_authz = \"motivo\")]`.";
     "RORS-SEC-021", "docs/09-seguranca.md", "Acesso negado por uma policy (`403`).",
         "A policy chamada por `authorize!` negou o acesso; o motivo está no log (alvo `rors.policy`). Confira quem está logado e a regra da policy.";
+    "RORS-SEC-022", "docs/09-seguranca.md", "Leitura por `{id}` sem decisão de acesso (`check authz` com `security.authz.reads_by_id = \"deny\"`): a action não usa `Load<R, P>` nem `authorize!(..)?;` e não declarou `skip_authz`.",
+        "Leia o registro pelo escopo da policy com `Load<Record, Policy>`, aplique `authorize!(..)?;` ou, se o registro é público, declare `#[action(GET \"/caminho/{id}\", skip_authz = \"motivo\")]`.";
     "RORS-SEC-030", "docs/09-seguranca.md", "Algoritmo depreciado no código do app (`check crypto`): SHA-1, MD5 ou AES-CBC sem MAC.",
         "Use SHA-256 ou mais para hash, HMAC-SHA-256 para MAC e um AEAD (AES-GCM, ChaCha20-Poly1305) para cifrar; se um parceiro exige o legado, escreva `// rors:allow-crypto: <motivo>` na linha.";
     "RORS-SEC-031", "docs/09-seguranca.md", "Geração de uma chave RSA ou ECDSA nova no código do app (`check crypto`): vulnerável a um computador quântico.",

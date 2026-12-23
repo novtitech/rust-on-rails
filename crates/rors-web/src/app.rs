@@ -1024,10 +1024,28 @@ fn reads_by_id(infos: &[RouteInfo]) -> (usize, Vec<&RouteInfo>) {
     (scoped, unchecked)
 }
 
+/// O código com que o `check authz` falha, se falha: os comandos sem autorização vêm antes
+/// (`RORS-SEC-020`); as leituras por `{id}` sem decisão só falham com `reads_by_id = "deny"`
+/// (`RORS-SEC-022`, ADR 0416).
+fn authz_failure(
+    commands_unchecked: usize,
+    reads_unchecked: usize,
+    reads: rors_core::config::ReadsById,
+) -> Option<&'static str> {
+    if commands_unchecked > 0 {
+        Some("RORS-SEC-020")
+    } else if reads_unchecked > 0 && reads == rors_core::config::ReadsById::Deny {
+        Some("RORS-SEC-022")
+    } else {
+        None
+    }
+}
+
 /// `check authz` (ADR 0025): actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a
 /// instrução `authorize!(..)?;` nem `skip_authz`. Falha (`RORS-SEC-020`) se houver alguma; as
-/// `skip_authz` aparecem com o motivo, para revisão.
-fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
+/// `skip_authz` aparecem com o motivo, para revisão. Com `security.authz.reads_by_id = "deny"`
+/// (ADR 0416), falha também (`RORS-SEC-022`) por uma leitura por `{id}` que não decide acesso.
+fn check_authz(infos: &[RouteInfo], reads: rors_core::config::ReadsById, json: bool) -> ExitCode {
     use crate::policy::Authz;
     let commands: Vec<&RouteInfo> = infos.iter().filter(|r| r.kind == crate::ActionKind::Command).collect();
     fn item<'a>(r: &&'a RouteInfo) -> AuthzItem<'a> {
@@ -1050,7 +1068,10 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
     let reads_unchecked: Vec<AuthzItem<'_>> = reads_unchecked.iter().map(item).collect();
     // Todas as rotas (comandos e leituras): o "permitido" delas vai para a auditoria (ADR 0383).
     let sensitive: Vec<AuthzItem<'_>> = infos.iter().filter(|r| r.sensitive).map(|r| item(&r)).collect();
-    let ok = unchecked.is_empty();
+    let reads_denied = reads == rors_core::config::ReadsById::Deny && !reads_unchecked.is_empty();
+    let failure = authz_failure(unchecked.len(), reads_unchecked.len(), reads);
+    let ok = failure.is_none();
+    let code = failure.unwrap_or_default();
     if json {
         let mut report = serde_json::json!({
             "tool": "check.authz",
@@ -1062,15 +1083,16 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
             "queries_not_checked": queries,
             "reads_scoped": reads_scoped,
             "reads_unchecked": reads_unchecked,
+            "reads_by_id": reads.as_str(),
             "sensitive": sensitive,
             "scope": AUTHZ_SCOPE,
         });
         if !ok && let Some(map) = report.as_object_mut() {
-            map.insert("code".into(), "RORS-SEC-020".into());
+            map.insert("code".into(), code.into());
         }
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     } else {
-        if ok {
+        if unchecked.is_empty() {
             println!(
                 "✔ {} action(s) de comando: {authorized} com `authorize!`, {} com `skip_authz`",
                 commands.len(),
@@ -1092,7 +1114,19 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
                 println!("    {} {}  {}  \"{}\"", r.method, r.path, r.name, r.reason.unwrap_or_default());
             }
         }
-        if !reads_unchecked.is_empty() {
+        if reads_denied {
+            eprintln!(
+                "✗ [RORS-SEC-022] {} leitura(s) por `{{id}}` sem `Load` nem `authorize!` (`security.authz.reads_by_id = \"deny\"`):",
+                reads_unchecked.len()
+            );
+            for r in &reads_unchecked {
+                eprintln!("  {} {}  {}  ({}:{})", r.method, r.path, r.name, r.file, r.line);
+            }
+            eprintln!(
+                "  Leia pelo escopo da policy com `Load<Record, Policy>` ou, se o registro é público, declare \
+                 `#[action(.., skip_authz = \"motivo\")]`."
+            );
+        } else if !reads_unchecked.is_empty() {
             println!(
                 "  ⚠ {} leitura(s) por `{{id}}` sem `Load` nem `authorize!` (aviso; confira se o registro é de terceiros):",
                 reads_unchecked.len()
@@ -1102,7 +1136,7 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
             }
             println!(
                 "    Leia pelo escopo da policy com `Load<Record, Policy>` ou, se o registro é público, declare \
-                 `#[action(.., skip_authz = \"motivo\")]`."
+                 `#[action(.., skip_authz = \"motivo\")]`. Para falhar por elas: `security.authz.reads_by_id = \"deny\"`."
             );
         }
         if !sensitive.is_empty() {
@@ -1803,7 +1837,10 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        ["check", "authz"] => check_authz(&app.routes().infos(), cli.json),
+        ["check", "authz"] => {
+            let reads = app.ctx().config().framework().security.authz.reads_by_id;
+            check_authz(&app.routes().infos(), reads, cli.json)
+        }
         ["check", "sql"] => run_check_sql(&app, cli.json).await,
         ["check", "tenant"] => check_tenant(&app, cli.json),
         ["explain", "action", target] => crate::explain::run_action(&app, target, cli.json),
@@ -1902,6 +1939,16 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_by_id_fail_the_check_only_when_denied_and_commands_come_first() {
+        use rors_core::config::ReadsById::{Deny, Warn};
+        assert_eq!(super::authz_failure(0, 3, Warn), None, "padrão: aviso");
+        assert_eq!(super::authz_failure(0, 3, Deny), Some("RORS-SEC-022"));
+        assert_eq!(super::authz_failure(0, 0, Deny), None);
+        assert_eq!(super::authz_failure(2, 3, Deny), Some("RORS-SEC-020"), "os comandos vêm antes");
+        assert_eq!(super::authz_failure(2, 0, Warn), Some("RORS-SEC-020"));
+    }
+
     #[test]
     fn reads_by_id_count_the_scoped_and_list_the_ones_that_decide_nothing() {
         use crate::action::{ActionKind, RouteInfo};

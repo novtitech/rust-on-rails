@@ -439,6 +439,8 @@ pub struct SecuritySection {
     /// CORS (ADR 0143): outras origens que o navegador deixa ler as respostas. Sem `origins`,
     /// nenhum cabeçalho CORS é enviado.
     pub cors: CorsSection,
+    /// O que o `check authz` exige das actions (ADR 0416).
+    pub authz: AuthzSection,
     /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
     pub allow_insecure: AllowInsecureSection,
 }
@@ -809,6 +811,39 @@ impl Default for SessionSection {
             idle_timeout: HumanDuration::from_secs(12 * 3600),
             max_age: HumanDuration::from_secs(7 * 86_400),
             max_memory_sessions: 50_000,
+        }
+    }
+}
+
+/// `[security.authz]` (ADR 0416): o que o `rors check authz` exige das actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct AuthzSection {
+    /// As leituras com `{id}` no caminho que não decidem acesso (sem `Load`, `authorize!` nem
+    /// `skip_authz`, ADR 0376).
+    pub reads_by_id: ReadsById,
+}
+
+/// O que o `check authz` faz com uma leitura por `{id}` que não decide acesso (ADR 0416).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ReadsById {
+    /// Lista como aviso; o `check authz` passa.
+    #[default]
+    Warn,
+    /// Falha com `RORS-SEC-022`, como uma action de comando sem autorização.
+    Deny,
+}
+
+impl ReadsById {
+    /// O nome na configuração (`warn` ou `deny`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Deny => "deny",
         }
     }
 }
@@ -2347,6 +2382,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "security.authz.reads_by_id",
+        description: "O que o `rors check authz` faz com as leituras (`GET`) com `{id}` no caminho que não decidem acesso: sem `Load<R, P>`, `authorize!(..)?;` nem `skip_authz`. `warn` (padrão) as lista como aviso; `deny` faz o `check authz` falhar com `RORS-SEC-022`, e o `rors verify` também, no CI.",
+        kind: "string (`warn`, `deny`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "security.rate_limit.enabled",
         description: "Limita requisições por GCRA em memória local; acima do limite, `429 RORS-SEC-005` com `Retry-After`, `RateLimit-Policy` e `RateLimit`. Desligar fora de `development` e `test` exige `security.allow_insecure.rate_limit`.",
         kind: "boolean",
@@ -3870,6 +3913,20 @@ mod tests {
             let err = loader(&dir).load().expect_err(toml).to_string();
             assert!(err.contains("n_plus_one"), "{toml}: {err}");
         }
+    }
+
+    #[test]
+    fn reads_by_id_only_warn_by_default_and_can_be_denied() {
+        assert_eq!(SecuritySection::default().authz.reads_by_id, ReadsById::Warn);
+        let dir = project(&[("rors.toml", "[security.authz]\nreads_by_id = \"deny\"\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().security.authz.reads_by_id, ReadsById::Deny);
+        assert_eq!(ReadsById::Deny.as_str(), "deny");
+        let cfg = loader(&dir).env_vars([("RORS__SECURITY__AUTHZ__READS_BY_ID", "warn")]).load().unwrap();
+        assert_eq!(cfg.framework().security.authz.reads_by_id, ReadsById::Warn);
+        let dir = project(&[("rors.toml", "[security.authz]\nreads_by_id = \"strict\"\n")]);
+        let err = loader(&dir).load().expect_err("valor desconhecido").to_string();
+        assert!(err.contains("reads_by_id"), "{err}");
     }
 
     #[test]

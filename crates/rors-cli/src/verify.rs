@@ -923,9 +923,19 @@ fn classify_authz(ok: bool, stdout: &str, stderr: &str, ci: bool) -> Outcome {
         .and_then(|j| serde_json::Deserializer::from_str(j).into_iter::<serde_json::Value>().next())
         .and_then(Result::ok);
     let status = report.as_ref().and_then(|r| r.get("status")).and_then(|v| v.as_str());
-    let unchecked = report.as_ref().and_then(|r| r.get("unchecked")).and_then(|v| v.as_array()).map(Vec::len);
-    match (ok, status, unchecked) {
+    let count = |key: &str| report.as_ref().and_then(|r| r.get(key)).and_then(|v| v.as_array()).map(Vec::len);
+    let code = report.as_ref().and_then(|r| r.get("code")).and_then(|v| v.as_str());
+    match (ok, status, count("unchecked")) {
         (true, Some("ok"), _) => ("passed", None, None),
+        // `security.authz.reads_by_id = "deny"` (ADR 0416): as leituras por `{id}` sem decisão.
+        (false, Some("failed"), Some(0)) if code == Some("RORS-SEC-022") => (
+            if ci { "failed" } else { "warning" },
+            Some(format!(
+                "{} leitura(s) por `{{id}}` sem `Load` nem `authorize!` (RORS-SEC-022): rode `rors check authz`",
+                count("reads_unchecked").unwrap_or(0)
+            )),
+            None,
+        ),
         (false, Some("failed"), Some(n)) => (
             if ci { "failed" } else { "warning" },
             Some(format!("{n} action(s) de comando sem `authorize!(..)?;` nem `skip_authz`: rode `rors check authz`")),
@@ -1449,6 +1459,12 @@ mod tests {
         assert_eq!(status, "warning");
         assert!(reason.unwrap().contains("2 action(s)"));
         assert_eq!(classify_authz(false, missing, "", true).0, "failed", "no CI, falha");
+        let reads =
+            "{\"status\": \"failed\", \"code\": \"RORS-SEC-022\", \"unchecked\": [], \"reads_unchecked\": [{}]}";
+        let (status, reason, _) = classify_authz(false, reads, "", false);
+        assert_eq!(status, "warning");
+        assert!(reason.unwrap().contains("1 leitura(s) por `{id}`"));
+        assert_eq!(classify_authz(false, reads, "", true).0, "failed", "no CI, falha");
         assert_eq!(classify_authz(false, "", "error[E0308]", false).0, "failed");
         assert_eq!(classify_authz(true, "", "", false).0, "warning");
     }

@@ -255,6 +255,7 @@ fn check_authz_lists_command_actions_without_authorization() {
     reads.sort_unstable();
     assert_eq!(reads, ["categories.children", "categories.show", "products.show"], "{report}");
     assert_eq!(report["reads_scoped"], 0);
+    assert_eq!(report["reads_by_id"], "warn", "padrão (ADR 0416)");
     // as actions `sensitive`, para a revisão do que vai para a auditoria (ADR 0384)
     let sensitive: Vec<&str> =
         report["sensitive"].as_array().expect("lista").iter().filter_map(|r| r["name"].as_str()).collect();
@@ -268,6 +269,23 @@ fn check_authz_lists_command_actions_without_authorization() {
     assert!(out.contains("formulário de contato") && out.contains("leitura"), "{out}");
     assert!(out.contains("⚠ 3 leitura(s) por `{id}`") && out.contains("GET /products/{id}  products.show"), "{out}");
     assert!(out.contains("Sensíveis") && out.contains("DELETE /products/{id}  products.delete"), "{out}");
+    assert!(out.contains("`security.authz.reads_by_id = \"deny\"`"), "o aviso diz como falhar: {out}");
+    assert!(!err.contains("RORS-SEC-022"), "{err}");
+
+    // `security.authz.reads_by_id = "deny"` (ADR 0416): as leituras também falham, listadas no stderr
+    let deny = [("RORS__SECURITY__AUTHZ__READS_BY_ID", "deny")];
+    let json = hello_with(&url, &deny, &["check", "authz", "--json"]);
+    let report: Value = serde_json::from_str(&stdout(&json)).expect("JSON");
+    assert_eq!((report["reads_by_id"].as_str(), report["code"].as_str()), (Some("deny"), Some("RORS-SEC-020")));
+    let text = hello_with(&url, &deny, &["check", "authz"]);
+    assert!(!text.status.success());
+    let err = stderr(&text);
+    assert!(err.contains("[RORS-SEC-020]"), "os comandos continuam: {err}");
+    assert!(
+        err.contains("✗ [RORS-SEC-022] 3 leitura(s) por `{id}`") && err.contains("GET /products/{id}  products.show"),
+        "{err}"
+    );
+    assert!(!stdout(&text).contains("⚠ 3 leitura(s)"), "não repete como aviso: {}", stdout(&text));
 }
 
 #[test]
