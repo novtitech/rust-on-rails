@@ -50,9 +50,9 @@ pub(crate) struct DefaultStack {
     pub(crate) etag: bool,
     /// `web.compression` (ADR 0388).
     pub(crate) compression: bool,
-    /// `web.request_decompression` (ADR 0408), com os limites de corpo das actions; `None`
-    /// quando desligada.
-    pub(crate) decompression: Option<Arc<RouteBodyLimits>>,
+    /// `web.request_decompression` (ADR 0408) e o `decompress` das actions (ADR 0409), com os
+    /// limites de corpo; `None` quando nenhuma rota descomprime.
+    pub(crate) decompression: Option<Arc<crate::decompression::Decompression>>,
     /// `web.idempotency` (ADR 0167); `None` quando desligado.
     pub(crate) idempotency: Option<Arc<crate::idempotency::Idempotency>>,
     /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
@@ -326,9 +326,14 @@ impl<T: Copy + Ord> PerRoute<T> {
 
     /// O valor da action que casou com `req`. O `Router::layer` envolve cada rota já casada: o
     /// path modelo está nas extensões.
-    fn of(&self, req: &Request) -> Option<T> {
+    pub(crate) fn of(&self, req: &Request) -> Option<T> {
         let matched = req.extensions().get::<axum::extract::MatchedPath>()?;
         self.get(matched.as_str(), req.method().as_str())
+    }
+
+    /// Se algum valor declarado passa em `test`.
+    pub(crate) fn any(&self, test: impl Fn(T) -> bool) -> bool {
+        self.0.values().flatten().any(|(_, t)| test(*t))
     }
 
     /// O maior valor declarado por uma action, se algum foi.
@@ -352,7 +357,7 @@ struct TimeoutLayer {
     compression: bool,
     /// `web.request_decompression` (ADR 0408). Por dentro do prazo e antes da idempotência e da
     /// sessão: o hash da chave, o token do formulário e a action veem o corpo descomprimido.
-    decompression: Option<Arc<RouteBodyLimits>>,
+    decompression: Option<Arc<crate::decompression::Decompression>>,
     /// `Idempotency-Key` (ADR 0167). Por dentro do prazo: a leitura do corpo tem o mesmo prazo, e
     /// a requisição cortada libera a chave.
     idempotency: Option<Arc<crate::idempotency::Idempotency>>,
@@ -361,12 +366,8 @@ struct TimeoutLayer {
 impl Middleware for TimeoutLayer {
     fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
         let timeout = self.routes.of(&req).unwrap_or(self.timeout);
-        // Só a requisição com `Content-Encoding` paga a consulta ao limite da rota.
-        let decompress = self
-            .decompression
-            .as_deref()
-            .filter(|_| crate::decompression::applies(req.headers()))
-            .map(|limits| limits.of(&req).unwrap_or(crate::decompression::DEFAULT_BODY_LIMIT));
+        // Só a requisição com `Content-Encoding` paga a consulta à rota.
+        let decompress = self.decompression.as_deref().and_then(|d| d.limit(&req));
         let permit = match &self.concurrency {
             Some(limit) => limit.acquire(req.uri().path()),
             None => Ok(None),

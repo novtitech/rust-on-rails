@@ -452,6 +452,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0406-compressao-por-action",
     "decisoes/0407-vinculos-many-to-many-no-tenant",
     "decisoes/0408-descompressao-do-corpo-da-requisicao",
+    "decisoes/0409-descompressao-por-action",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

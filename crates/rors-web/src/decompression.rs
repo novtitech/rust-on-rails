@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use crate::error::AppError;
+use crate::middleware::{PerRoute, RouteBodyLimits};
 
 /// O limite de corpo de uma rota sem `body_limit`, o mesmo do `DefaultBodyLimit` do axum.
 pub(crate) const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
@@ -44,9 +45,34 @@ fn encoding(headers: &HeaderMap) -> Encoding {
     found
 }
 
-/// Se a requisição traz `Content-Encoding` (o caminho comum não paga nada além disso).
-pub(crate) fn applies(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::CONTENT_ENCODING)
+/// Onde a descompressão vale: `web.request_decompression` e o `decompress` de cada action
+/// (ADR 0409), com o limite de corpo de cada rota.
+#[derive(Debug)]
+pub(crate) struct Decompression {
+    /// `web.request_decompression`.
+    default: bool,
+    /// `#[action(.., decompress = ..)]`, que vence o padrão.
+    actions: PerRoute<bool>,
+    /// `#[action(.., body_limit = ..)]`; sem ele, [`DEFAULT_BODY_LIMIT`].
+    limits: RouteBodyLimits,
+}
+
+impl Decompression {
+    /// `None` quando nenhuma rota descomprime: a pilha nem olha o `Content-Encoding`.
+    pub(crate) fn new(default: bool, actions: PerRoute<bool>, limits: RouteBodyLimits) -> Option<Self> {
+        (default || actions.any(|on| on)).then_some(Self { default, actions, limits })
+    }
+
+    /// O limite de corpo para descomprimir `req`, ou `None` se ela passa como veio: sem
+    /// `Content-Encoding` (o caminho comum não paga nada além disso) ou numa rota que não
+    /// descomprime.
+    pub(crate) fn limit(&self, req: &Request) -> Option<usize> {
+        if !req.headers().contains_key(header::CONTENT_ENCODING) {
+            return None;
+        }
+        let on = self.actions.of(req).unwrap_or(self.default);
+        on.then(|| self.limits.of(req).unwrap_or(DEFAULT_BODY_LIMIT))
+    }
 }
 
 /// Descomprime o corpo em gzip até `limit` bytes, tira o `Content-Encoding` e acerta o

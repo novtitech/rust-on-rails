@@ -15,6 +15,24 @@ pub async fn echo(body: Bytes) -> Vec<u8> {
     body.to_vec()
 }
 
+/// Só esta action descomprime com a chave desligada (ADR 0409).
+#[action(
+    POST "/decompression/bulk",
+    name = "decompression.bulk",
+    skip_authz = "eco de teste",
+    body_limit = "1KiB",
+    decompress = true
+)]
+pub async fn bulk(body: Bytes) -> Vec<u8> {
+    body.to_vec()
+}
+
+/// Esta action recebe o corpo como veio, mesmo com a chave ligada (ADR 0409).
+#[action(POST "/decompression/raw", name = "decompression.raw", skip_authz = "eco de teste", decompress = false)]
+pub async fn raw(body: Bytes) -> Vec<u8> {
+    body.to_vec()
+}
+
 fn gzip(data: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(data).expect("comprime");
@@ -22,7 +40,11 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 }
 
 fn post(encoding: Option<&str>, body: Vec<u8>) -> Request<Body> {
-    let mut req = Request::post("/decompression/echo").header(header::CONTENT_TYPE, "application/json");
+    post_to("/decompression/echo", encoding, body)
+}
+
+fn post_to(path: &str, encoding: Option<&str>, body: Vec<u8>) -> Request<Body> {
+    let mut req = Request::post(path).header(header::CONTENT_TYPE, "application/json");
     if let Some(encoding) = encoding {
         req = req.header(header::CONTENT_ENCODING, encoding);
     }
@@ -79,4 +101,24 @@ async fn without_the_key_the_body_reaches_the_action_as_it_came() {
     assert_eq!(echoed.body.to_vec(), packed, "desligada por padrão: o corpo comprimido chega à action");
     let other = app.request(post(Some("br"), b"{}".to_vec())).await.assert_status(StatusCode::OK);
     assert_eq!(other.body.to_vec(), b"{}");
+}
+
+#[tokio::test]
+async fn an_action_can_turn_decompression_on_or_off_for_itself() {
+    let packed = gzip(br#"{"lote":[1,2,3]}"#);
+    // Chave desligada: só a action com `decompress = true` descomprime, com o limite dela.
+    let app = TestApp::new(hello::app());
+    let bulk = app.request(post_to("/decompression/bulk", Some("gzip"), packed.clone())).await;
+    assert_eq!(bulk.assert_status(StatusCode::OK).body.to_vec(), br#"{"lote":[1,2,3]}"#);
+    let bomb = app.request(post_to("/decompression/bulk", Some("gzip"), gzip(&[b'a'; 4096]))).await;
+    assert_eq!(bomb.assert_status(StatusCode::PAYLOAD_TOO_LARGE).problem_code().as_deref(), Some("RORS-WEB-413"));
+    let echo = app.request(post(Some("gzip"), packed.clone())).await.assert_status(StatusCode::OK);
+    assert_eq!(echo.body.to_vec(), packed, "as outras seguem a chave");
+
+    // Chave ligada: a action com `decompress = false` recebe o corpo como veio.
+    let app = on();
+    let raw = app.request(post_to("/decompression/raw", Some("gzip"), packed.clone())).await;
+    assert_eq!(raw.assert_status(StatusCode::OK).body.to_vec(), packed);
+    let echo = app.request(post(Some("gzip"), packed)).await.assert_status(StatusCode::OK);
+    assert_eq!(echo.body.to_vec(), br#"{"lote":[1,2,3]}"#);
 }

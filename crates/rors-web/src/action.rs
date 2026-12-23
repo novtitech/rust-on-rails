@@ -125,6 +125,9 @@ pub struct ActionDef {
     /// `false` com `#[action(.., compress = false)]` (ADR 0406): as respostas desta action saem
     /// sem gzip, mesmo com `web.compression` ligada.
     pub compress: bool,
+    /// `Some` com `#[action(.., decompress = true|false)]` (ADR 0409): troca
+    /// `web.request_decompression` só nesta action.
+    pub decompress: Option<bool>,
     /// Depreciação de `#[action(.., deprecated = "AAAA-MM-DD")]` (ADR 0334), com as datas já
     /// conferidas pela macro; vale sobre a de um prefixo de `[[web.deprecations]]`.
     pub deprecated: Option<ActionDeprecation>,
@@ -195,6 +198,9 @@ pub struct RouteInfo {
     /// `false` quando a action declara `compress = false` (ADR 0406); ausente no JSON quando não.
     #[serde(skip_serializing_if = "is_true")]
     pub compress: bool,
+    /// O `decompress` declarado pela action (ADR 0409); ausente no JSON quando não.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decompress: Option<bool>,
     /// A depreciação de `[[web.deprecations]]` que cobre o path (ADR 0328).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<RouteDeprecation>,
@@ -228,6 +234,7 @@ impl From<&ActionDef> for RouteInfo {
             timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
             rate_limit: def.rate_limit,
             compress: def.compress,
+            decompress: def.decompress,
             deprecated: def.deprecated.as_ref().and_then(ActionDeprecation::notice).map(|n| n.dates),
         }
     }
@@ -354,6 +361,18 @@ impl RouteTable {
         for def in &self.actions {
             if let Some(limit) = def.body_limit {
                 out.insert(def.path, def.method.as_str(), limit);
+            }
+        }
+        out
+    }
+
+    /// O `decompress` declarado por `#[action(.., decompress = ..)]`, por path modelo e método
+    /// (ADR 0409).
+    pub(crate) fn decompressions(&self) -> crate::middleware::PerRoute<bool> {
+        let mut out = crate::middleware::PerRoute::default();
+        for def in &self.actions {
+            if let Some(on) = def.decompress {
+                out.insert(def.path, def.method.as_str(), on);
             }
         }
         out
@@ -495,6 +514,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn routes_json_shows_decompress_only_when_the_action_declares_it() {
+        let unset = RouteInfo::from(def("imports.create", HttpMethod::Post, "/imports"));
+        assert!(serde_json::to_value(&unset).expect("JSON").get("decompress").is_none(), "ausente sem declarar");
+        let on = leak(ActionDef { decompress: Some(true), ..*def("imports.bulk", HttpMethod::Post, "/imports/bulk") });
+        assert_eq!(serde_json::to_value(RouteInfo::from(on)).expect("JSON")["decompress"], true);
+    }
+
+    #[test]
     fn routes_json_shows_compress_only_when_the_action_turns_it_off() {
         let on = RouteInfo::from(def("reports.show", HttpMethod::Get, "/reports"));
         assert!(serde_json::to_value(&on).expect("JSON").get("compress").is_none(), "ausente quando comprime");
@@ -523,6 +550,7 @@ pub(crate) mod tests {
             timeout: None,
             rate_limit: None,
             compress: true,
+            decompress: None,
             deprecated,
             webhook: None,
             api: rors_contract::openapi::Shape::EMPTY,

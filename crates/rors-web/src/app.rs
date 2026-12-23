@@ -619,7 +619,12 @@ impl AppBuilder {
                 timeout: web.timeout.as_duration(),
                 etag: web.etag,
                 compression: web.compression,
-                decompression: web.request_decompression.then(|| Arc::new(table.body_limits())),
+                decompression: crate::decompression::Decompression::new(
+                    web.request_decompression,
+                    table.decompressions(),
+                    table.body_limits(),
+                )
+                .map(Arc::new),
                 idempotency: crate::idempotency::Idempotency::from_config(
                     &web.idempotency,
                     &ctx.config().framework().security.session.cookie_name,
