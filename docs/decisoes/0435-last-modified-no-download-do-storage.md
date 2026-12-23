@@ -36,4 +36,4 @@ O `Storage::download` do [ADR 0434](0434-leitura-em-streaming-e-download-do-stor
 ## Fora deste incremento
 
 - `ETag` por checksum guardado por arquivo, que resolve as gravações no mesmo segundo.
-- Pedidos parciais (`Range` e `206`).
+- Pedidos parciais (`Range` e `206`) (chegaram no [ADR 0436](0436-pedidos-parciais-no-download-do-storage.md)).

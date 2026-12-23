@@ -50,6 +50,6 @@ A resposta `Download` do `rors-web` já tem dois construtores: `Download::new`, 
 
 ## Fora deste incremento
 
-- Pedidos parciais (`Range` e `206`) para retomar downloads.
+- Pedidos parciais (`Range` e `206`) para retomar downloads (chegaram no [ADR 0436](0436-pedidos-parciais-no-download-do-storage.md)).
 - `ETag` e `Last-Modified` no download do storage. O `Last-Modified` chegou no [ADR 0435](0435-last-modified-no-download-do-storage.md); o `ETag` precisa do checksum por arquivo.
 - URLs assinadas para download direto, sem passar pela action.
