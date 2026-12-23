@@ -31,4 +31,4 @@ O [ADR 0393](0393-indice-do-tenant-no-db-lint.md) já confere a existência e o 
 
 ## Fora deste incremento
 
-- Conferir os índices únicos que deveriam incluir o tenant (um `code` único por tenant, e não global).
+- Conferir os índices únicos que deveriam incluir o tenant (um `code` único por tenant, e não global) (chegou no ADR 0395).

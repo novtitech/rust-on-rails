@@ -397,4 +397,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0392](0392-tenant-nos-jobs-falhos.md) | O tenant nos jobs falhos (`jobs failed` e painel) | Proposta |
 | [0393](0393-indice-do-tenant-no-db-lint.md) | A coluna do tenant e o índice dela no `db lint` | Proposta |
 | [0394](0394-coluna-do-tenant-obrigatoria.md) | A coluna do tenant que aceita `NULL` no `db lint` | Proposta |
+| [0395](0395-indice-unico-por-tenant.md) | O índice único que não inclui o tenant no `db lint` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

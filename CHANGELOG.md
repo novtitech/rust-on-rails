@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- O `db lint` avisa quando um índice único de um Record com tenant não inclui a coluna do tenant (`tenant_global_unique_index`): o valor ficaria único entre todos os tenants, e o erro de unicidade revelaria a um tenant que outro já o usa (ADR 0395).
 - O `db lint` avisa quando a coluna do tenant de um Record aceita `NULL` (`tenant_column_nullable`): uma linha sem tenant não aparece para nenhum tenant (ADR 0394).
 - O `db lint` confere a coluna do tenant de cada Record com `#[record(tenant = "..")]`: sem a coluna nas migrations, é erro `tenant_column_missing`; sem um índice que comece por ela, é aviso `tenant_column_without_index`, com a migration que corrige (ADR 0393).
 - O tenant nos jobs falhos: o `<app> jobs failed` mostra `tenant N` e o campo `tenant` no `--json` nos jobs gravados com tenant, e o painel `/_rors` ganha a coluna Tenant quando algum job a tem. Sem a coluna `tenant_id` na `rors_jobs`, a listagem é a de antes (ADR 0392).
