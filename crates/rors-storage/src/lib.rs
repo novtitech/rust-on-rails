@@ -240,11 +240,58 @@ impl Storage {
                 })
             }
             Ok(None) => Err(rors_web::AppError::not_found("Arquivo não encontrado.")),
-            Err(e) => {
-                tracing::error!(error = %e, "não foi possível abrir o arquivo do `Storage::download`");
-                Err(rors_web::AppError::internal("não foi possível abrir o arquivo para download"))
-            }
+            Err(e) => Err(download_failed(&e)),
         }
+    }
+
+    /// Como [`download`](Self::download), atendendo ao `Range` da requisição (`Option<ByteRange>`
+    /// na action) para retomar downloads (ADR 0436):
+    /// - sem `range`, ou com `If-Range` que não é a data do arquivo: o arquivo inteiro (`200`);
+    /// - com um trecho dentro do arquivo: só ele, em `206` com `Content-Range`, lendo do disco a
+    ///   partir do começo do trecho;
+    /// - com um trecho que começa depois do fim: `416` com `Content-Range: bytes */tamanho`.
+    ///
+    /// Todas as respostas anunciam `Accept-Ranges: bytes`.
+    ///
+    /// ```ignore
+    /// #[action(GET "/relatorios/{id}/arquivo", name = "reports.file")]
+    /// pub async fn file(ctx: Ctx, Path(id): Path<ReportId>, range: Option<ByteRange>) -> Result<Download> {
+    ///     let report = Report::find(id, &ctx.db()).await?; // a policy confere o dono antes
+    ///     ctx.storage().download_range(&report.file_key()?, &report.file_name, range.as_ref()).await
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de [`download`](Self::download).
+    pub async fn download_range(
+        &self,
+        key: &StorageKey,
+        filename: &str,
+        range: Option<&rors_web::ByteRange>,
+    ) -> Result<rors_web::Download, rors_web::AppError> {
+        let file = match self.open(key).await {
+            Ok(Some(file)) => file,
+            Ok(None) => return Err(rors_web::AppError::not_found("Arquivo não encontrado.")),
+            Err(e) => return Err(download_failed(&e)),
+        };
+        let modified = file.modified().and_then(rors_web::LastModified::from_system_time);
+        let total = file.len();
+        let resolution = range.map_or(rors_web::RangeResolution::Full, |r| r.resolve(total, modified));
+        let download = match resolution {
+            rors_web::RangeResolution::Partial(part) => {
+                let chunks = file.into_range(part.clone()).await.map_err(|e| {
+                    download_failed(&StorageError::Io { action: "ler", key: key.to_string(), kind: e.kind() })
+                })?;
+                rors_web::Download::partial(filename, total, part, chunks)
+            }
+            rors_web::RangeResolution::Unsatisfiable => rors_web::Download::range_not_satisfiable(filename, total),
+            _ => rors_web::Download::stream(filename, total, file.into_stream()).accept_ranges(),
+        };
+        Ok(match modified {
+            Some(at) => download.last_modified(at),
+            None => download,
+        })
     }
 
     /// Apaga `key`. Devolve `false` se não existia.
@@ -277,6 +324,12 @@ impl Storage {
         }
         Ok(())
     }
+}
+
+/// O `500` de um download que falhou; o `RORS-STOR-*` vai para o log, não para a resposta.
+fn download_failed(e: &StorageError) -> rors_web::AppError {
+    tracing::error!(error = %e, "não foi possível abrir o arquivo do `Storage::download`");
+    rors_web::AppError::internal("não foi possível abrir o arquivo para download")
 }
 
 /// Lê os pedaços de um `put_stream`, conferindo o limite e convertendo o erro da origem.

@@ -48,6 +48,26 @@ impl StoredFile {
         self.len == 0
     }
 
+    /// Só os bytes de `part` (inclusive nas duas pontas, já dentro do tamanho): o `disk`
+    /// posiciona o arquivo no começo do trecho, sem ler o que vem antes.
+    pub(crate) async fn into_range(self, part: std::ops::RangeInclusive<u64>) -> std::io::Result<ObjectStream> {
+        let (start, end) = part.into_inner();
+        let count = end.saturating_sub(start).saturating_add(1);
+        match self.chunks.0 {
+            Inner::Disk { mut file, buf, .. } => {
+                use tokio::io::AsyncSeekExt as _;
+                file.seek(std::io::SeekFrom::Start(start)).await?;
+                Ok(ObjectStream(Inner::Disk { file, remaining: count, buf }))
+            }
+            Inner::Memory(bytes) => {
+                let bytes = bytes.unwrap_or_default();
+                let from = usize::try_from(start).unwrap_or(usize::MAX).min(bytes.len());
+                let to = usize::try_from(end).map_or(bytes.len(), |e| e.saturating_add(1).min(bytes.len()));
+                Ok(ObjectStream(Inner::Memory(Some(bytes.slice(from..to.max(from))).filter(|b| !b.is_empty()))))
+            }
+        }
+    }
+
     /// Os pedaços do arquivo, para um corpo de resposta ou outro `Stream`.
     pub fn into_stream(self) -> ObjectStream {
         self.chunks

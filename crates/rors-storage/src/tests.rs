@@ -319,3 +319,21 @@ async fn open_reports_when_the_file_was_last_written() {
     let modified = memory.open(&key("m")).await.unwrap().unwrap().modified().expect("hora do put");
     assert!(modified >= before && modified <= std::time::SystemTime::now());
 }
+
+#[tokio::test]
+async fn a_range_reads_only_its_bytes_on_disk_and_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let disk = storage(&dir, "production", vec![]).unwrap();
+    let memory = storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap();
+    for store in [&disk, &memory] {
+        store.put(&key("a.bin"), content.clone()).await.unwrap();
+        for (start, end) in [(0u64, 0u64), (150_000, 199_999), (65_530, 65_545), (7, 131_080)] {
+            let file = store.open(&key("a.bin")).await.unwrap().unwrap();
+            let (_, all, err) = drain(file.into_range(start..=end).await.unwrap()).await;
+            assert_eq!(err, None);
+            let expected = content.get(usize::try_from(start).unwrap()..=usize::try_from(end).unwrap()).unwrap();
+            assert_eq!(all, expected, "{start}..={end}");
+        }
+    }
+}

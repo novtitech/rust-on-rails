@@ -4,6 +4,7 @@
 pub mod action;
 mod app;
 mod bridge;
+mod byte_range;
 mod client_ip;
 mod compression;
 mod contracts;
@@ -61,6 +62,7 @@ pub mod webhook;
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteDeprecation, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
 pub use bridge::{Page, PartialReload};
+pub use byte_range::{ByteRange, RangeResolution};
 pub use client_ip::ClientIp;
 pub use contracts::TypeScriptFile;
 pub use cookies::{Cookie, Cookies};

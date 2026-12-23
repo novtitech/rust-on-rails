@@ -41,6 +41,8 @@ pub struct Download {
     last_modified: Option<HeaderValue>,
     /// `Cache-Control: private, no-cache` em vez de `no-store` ([`Download::revalidate`]).
     revalidate: bool,
+    /// `Accept-Ranges: bytes` ([`Download::accept_ranges`]).
+    accept_ranges: bool,
 }
 
 /// O conteúdo: em memória ou lido do disco em blocos.
@@ -49,6 +51,10 @@ enum Content {
     Memory(Bytes),
     /// O corpo do arquivo aberto e o `Content-Length` dele.
     File(Body, Option<HeaderValue>),
+    /// `206`: o corpo de um trecho, as pontas (inclusive) e o tamanho total.
+    Partial(Body, u64, u64, u64),
+    /// `416`: o trecho começa depois do fim de um conteúdo deste tamanho.
+    Unsatisfiable(u64),
 }
 
 impl Download {
@@ -126,6 +132,37 @@ impl Download {
         Self::with(filename, Content::File(Body::from_stream(stream), Some(HeaderValue::from(len))))
     }
 
+    /// O trecho `part` (inclusive nas duas pontas) de um arquivo de `total` bytes, em `206`
+    /// com `Content-Range` e `Accept-Ranges: bytes`. `stream` entrega só os bytes do trecho.
+    /// Para chegar aqui a partir do `Range` da requisição, use [`ByteRange::resolve`](crate::ByteRange::resolve);
+    /// do storage, `ctx.storage().download_range(..)` faz tudo (ADR 0436).
+    pub fn partial<S, E>(filename: &str, total: u64, part: std::ops::RangeInclusive<u64>, stream: S) -> Self
+    where
+        S: futures_core::Stream<Item = Result<Bytes, E>> + Send + 'static,
+        E: Into<axum::BoxError>,
+    {
+        let (start, end) = part.into_inner();
+        let mut download = Self::with(filename, Content::Partial(Body::from_stream(stream), start, end, total));
+        download.accept_ranges = true;
+        download
+    }
+
+    /// `416` para um trecho que começa depois do fim de um arquivo de `total` bytes, com
+    /// `Content-Range: bytes */total` para o cliente saber o tamanho.
+    pub fn range_not_satisfiable(filename: &str, total: u64) -> Self {
+        let mut download = Self::with(filename, Content::Unsatisfiable(total));
+        download.accept_ranges = true;
+        download
+    }
+
+    /// Anuncia `Accept-Ranges: bytes`: o cliente pode pedir trechos desta URL para retomar o
+    /// download. Use só quando a action de fato responde ao `Range` (ADR 0436).
+    #[must_use]
+    pub fn accept_ranges(mut self) -> Self {
+        self.accept_ranges = true;
+        self
+    }
+
     fn with(filename: &str, content: Content) -> Self {
         Self {
             filename: clean(filename),
@@ -133,6 +170,7 @@ impl Download {
             content,
             last_modified: None,
             revalidate: false,
+            accept_ranges: false,
         }
     }
 
@@ -221,12 +259,33 @@ impl IntoResponse for Download {
                 }
                 response
             }
+            Content::Partial(body, start, end, total) => {
+                let mut response = Response::new(body);
+                *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+                let length = end.saturating_sub(start).saturating_add(1);
+                let headers = response.headers_mut();
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+                if let Ok(range) = HeaderValue::try_from(format!("bytes {start}-{end}/{total}")) {
+                    headers.insert(header::CONTENT_RANGE, range);
+                }
+                response
+            }
+            Content::Unsatisfiable(total) => {
+                let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                if let Ok(range) = HeaderValue::try_from(format!("bytes */{total}")) {
+                    response.headers_mut().insert(header::CONTENT_RANGE, range);
+                }
+                response
+            }
         };
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, content_type);
         headers.insert(header::CONTENT_DISPOSITION, disposition);
         if let Some(last_modified) = self.last_modified {
             headers.insert(header::LAST_MODIFIED, last_modified);
+        }
+        if self.accept_ranges {
+            headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         }
         let cache = if self.revalidate { "private, no-cache" } else { "no-store" };
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
@@ -296,6 +355,36 @@ mod tests {
         assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"id\n1\n");
+    }
+
+    #[tokio::test]
+    async fn partial_and_unsatisfiable_answers_carry_content_range() {
+        struct One(Option<Bytes>);
+        impl futures_core::Stream for One {
+            type Item = Result<Bytes, std::io::Error>;
+            fn poll_next(
+                mut self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Self::Item>> {
+                std::task::Poll::Ready(self.0.take().map(Ok))
+            }
+        }
+        let res = Download::partial("a.bin", 100, 10..=14, One(Some(Bytes::from_static(b"abcde")))).into_response();
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes 10-14/100");
+        assert_eq!(res.headers()[header::CONTENT_LENGTH], "5");
+        assert_eq!(res.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(&axum::body::to_bytes(res.into_body(), 64).await.unwrap()[..], b"abcde");
+
+        let res = Download::range_not_satisfiable("a.bin", 100).into_response();
+        assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes */100");
+        assert!(axum::body::to_bytes(res.into_body(), 64).await.unwrap().is_empty());
+
+        let plain = Download::new("a.txt", "x").into_response();
+        assert!(plain.headers().get(header::ACCEPT_RANGES).is_none(), "só quem atende ao `Range` anuncia");
+        let announced = Download::new("a.txt", "x").accept_ranges().into_response();
+        assert_eq!(announced.headers()[header::ACCEPT_RANGES], "bytes");
     }
 
     #[test]

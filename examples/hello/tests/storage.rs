@@ -110,6 +110,62 @@ async fn download_streams_a_stored_file_as_an_attachment() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
+/// Baixa `REPORT` atendendo ao `Range` da requisição (ADR 0436).
+#[action(GET "/storage-test/ranged", name = "storage_test.ranged")]
+pub async fn ranged(ctx: Ctx, range: Option<ByteRange>) -> Result<Download> {
+    let key = StorageKey::new(REPORT).map_err(|e| AppError::internal(e.to_string()))?;
+    ctx.storage().download_range(&key, "mensal.csv", range.as_ref()).await
+}
+
+/// `GET uri` com os cabeçalhos dados.
+#[expect(clippy::expect_used, reason = "auxiliar de teste: falhar cedo é a asserção")]
+async fn get_with(app: &TestApp, uri: &str, headers: &[(&str, &str)]) -> rors::testing::TestResponse {
+    let mut req = rors::axum::http::Request::get(uri);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    app.request(req.body(rors::axum::body::Body::empty()).expect("requisição")).await
+}
+
+#[tokio::test]
+async fn a_range_request_resumes_a_storage_download() {
+    use rors::axum::http::StatusCode;
+
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let app = TestApp::new(hello::app().storage().set("storage.root", dir.path().to_string_lossy().as_ref()));
+    let content = "0123456789abcdefghij";
+    app.ctx().storage().put(&StorageKey::new(REPORT).expect("chave"), content).await.expect("grava");
+    let modified = std::fs::metadata(dir.path().join(REPORT)).and_then(|m| m.modified()).expect("data");
+    let modified = rors::LastModified::from_system_time(modified).expect("data HTTP").to_string();
+
+    let res = app.get("/storage-test/ranged").await;
+    assert_eq!((res.status, res.header("accept-ranges")), (StatusCode::OK, Some("bytes")));
+    assert_eq!(res.text(), content);
+
+    let res = get_with(&app, "/storage-test/ranged", &[("range", "bytes=5-9")]).await;
+    assert_eq!(res.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.header("content-range"), Some("bytes 5-9/20"));
+    assert_eq!(res.text(), "56789");
+
+    let res = get_with(&app, "/storage-test/ranged", &[("range", "bytes=-3")]).await;
+    assert_eq!((res.status, res.text().as_str()), (StatusCode::PARTIAL_CONTENT, "hij"));
+
+    let res = get_with(&app, "/storage-test/ranged", &[("range", "bytes=20-")]).await;
+    assert_eq!(res.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(res.header("content-range"), Some("bytes */20"));
+
+    let resume = [("range", "bytes=15-"), ("if-range", modified.as_str())];
+    let res = get_with(&app, "/storage-test/ranged", &resume).await;
+    assert_eq!((res.status, res.text().as_str()), (StatusCode::PARTIAL_CONTENT, "fghij"), "mesma data: retoma");
+
+    let stale = [("range", "bytes=15-"), ("if-range", "Thu, 01 Jan 1970 00:00:00 GMT")];
+    let res = get_with(&app, "/storage-test/ranged", &stale).await;
+    assert_eq!((res.status, res.text().as_str()), (StatusCode::OK, content), "o arquivo mudou: vai inteiro");
+
+    let res = get_with(&app, "/storage-test/ranged", &[("range", "bytes=0-1,5-6")]).await;
+    assert_eq!((res.status, res.text().as_str()), (StatusCode::OK, content), "vários trechos: ignorado");
+}
+
 /// `GET uri` com `If-Modified-Since: date`.
 #[expect(clippy::expect_used, reason = "auxiliar de teste: falhar cedo é a asserção")]
 async fn since(app: &TestApp, uri: &str, date: &str) -> rors::testing::TestResponse {
