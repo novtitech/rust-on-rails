@@ -650,6 +650,8 @@ mod tests {
         "rors_events_emitted_total",
         "rors_events_delivered_total",
         "rors_events_failed_total",
+        "rors_webhooks_delivered_total",
+        "rors_webhooks_failed_total",
         "rors_metrics_collector_success",
         "process_resident_memory_bytes",
         "process_cpu_seconds_total",

@@ -259,6 +259,15 @@ fn outgoing_receiver() -> (String, std::thread::JoinHandle<Option<(String, Strin
     (url, handle)
 }
 
+const METRICS_TOKEN: &str = "token-de-metricas-com-mais-de-32-caracteres";
+
+/// O valor de uma série no `/metrics` do app, ou 0 sem a série.
+async fn metric(app: &TestApp, series: &str) -> f64 {
+    let req = Request::get("/metrics").header("authorization", format!("Bearer {METRICS_TOKEN}"));
+    let text = app.request(req.body(Body::empty()).expect("requisição")).await.text();
+    text.lines().find_map(|l| l.strip_prefix(series)?.strip_prefix(' ')?.parse().ok()).unwrap_or(0.0)
+}
+
 /// O app com o destino `payments` e a fila `rors_jobs` criada pelas migrations.
 async fn sender_app(url: &str, allow_private_networks: bool) -> TestApp {
     let app = TestApp::new(
@@ -266,7 +275,8 @@ async fn sender_app(url: &str, allow_private_networks: bool) -> TestApp {
             .set("webhooks.payments.secret", SECRET.as_str())
             .set("outgoing_webhooks.payments.url", url)
             .set("outgoing_webhooks.payments.secret", SECRET.as_str())
-            .set("outgoing_webhooks.payments.allow_private_networks", allow_private_networks),
+            .set("outgoing_webhooks.payments.allow_private_networks", allow_private_networks)
+            .set("metrics.token", METRICS_TOKEN),
     );
     let admin = app.ctx().try_get::<dyn rors::record::DatabaseAdmin>().expect("`.database()` registra a administração");
     admin.migrate().await.expect("migrations do exemplo aplicam");
@@ -283,8 +293,11 @@ async fn an_outgoing_webhook_is_delivered_by_the_job_and_verifies_on_the_receivi
     let hook = rors::webhook::OutgoingWebhook::new("payments", "payment.paid", &payload).expect("válido");
     hook.deliver_later(app.ctx(), &app.ctx().db()).await.expect("enfileirado");
 
+    let delivered = r#"rors_webhooks_delivered_total{destination="payments"}"#;
+    let before = metric(&app, delivered).await;
     let run = app.perform_jobs().await;
     assert_eq!((run.performed, run.failed), (1, 0));
+    assert!(metric(&app, delivered).await - before >= 1.0, "a entrega conta no `/metrics` (ADR 0427)");
     let (signature, body) = receiver.join().expect("receptor").expect("requisição recebida");
     assert_eq!(body, r#"{"amount":700,"id":"evt_saida"}"#);
     let res = deliver(&app, Some(signature), &body).await;
@@ -299,8 +312,11 @@ async fn an_outgoing_webhook_to_a_private_address_fails_the_job_without_connecti
     let hook = rors::webhook::OutgoingWebhook::new("payments", "payment.paid", &1).expect("válido");
     hook.deliver_later(app.ctx(), &app.ctx().db()).await.expect("enfileirado");
 
+    let refused = r#"rors_webhooks_failed_total{destination="payments",reason="private_address"}"#;
+    let before = metric(&app, refused).await;
     let run = app.perform_jobs().await;
     assert_eq!((run.performed, run.failed), (0, 1), "o loopback é recusado (RORS-HOOK-002)");
+    assert!(metric(&app, refused).await - before >= 1.0, "a recusa conta pelo motivo (ADR 0427)");
     assert!(receiver.join().expect("receptor").is_none(), "nenhuma conexão chegou");
 
     // Sem `[outgoing_webhooks.payments]`, nada é enfileirado.

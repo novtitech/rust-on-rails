@@ -16,7 +16,30 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use url::{Host, Url};
 
+use rors_core::webhook_metrics::Failure;
+
 use crate::WebhookError;
+
+/// Uma tentativa que falhou: o erro e o motivo, o rótulo `reason` das métricas (ADR 0427).
+#[derive(Debug)]
+pub(crate) struct Failed {
+    pub(crate) reason: Failure,
+    pub(crate) error: WebhookError,
+}
+
+impl Failed {
+    fn delivery(reason: Failure, detail: impl Into<String>) -> Self {
+        Self { reason, error: WebhookError::Delivery(detail.into()) }
+    }
+
+    fn invalid(detail: impl Into<String>) -> Self {
+        Self { reason: Failure::Invalid, error: WebhookError::Invalid(detail.into()) }
+    }
+
+    fn private_address() -> Self {
+        Self { reason: Failure::PrivateAddress, error: WebhookError::PrivateAddress }
+    }
+}
 
 /// Quantos endereços resolvidos a entrega confere e tenta, no máximo.
 const MAX_ADDRESSES: usize = 16;
@@ -29,15 +52,15 @@ pub(crate) struct Attempt<'a> {
 }
 
 /// Faz uma tentativa de entrega dentro do prazo do destino. `Ok` com o status 2xx.
-pub(crate) async fn deliver(dest: &OutgoingWebhookSection, attempt: &Attempt<'_>) -> Result<u16, WebhookError> {
+pub(crate) async fn deliver(dest: &OutgoingWebhookSection, attempt: &Attempt<'_>) -> Result<u16, Failed> {
     let timeout = dest.timeout.as_duration();
     match tokio::time::timeout(timeout, send(dest, attempt)).await {
         Ok(result) => result,
-        Err(_) => Err(WebhookError::Delivery(format!("o prazo de {} estourou", dest.timeout))),
+        Err(_) => Err(Failed::delivery(Failure::Timeout, format!("o prazo de {} estourou", dest.timeout))),
     }
 }
 
-async fn send(dest: &OutgoingWebhookSection, attempt: &Attempt<'_>) -> Result<u16, WebhookError> {
+async fn send(dest: &OutgoingWebhookSection, attempt: &Attempt<'_>) -> Result<u16, Failed> {
     let target = Target::parse(&dest.url)?;
     let addresses = target.resolve().await?;
     // Link-local (os metadados de nuvem) é recusado sempre; o resto que não é público, só sem
@@ -47,7 +70,7 @@ async fn send(dest: &OutgoingWebhookSection, attempt: &Attempt<'_>) -> Result<u1
         false => !crate::net::is_public(ip),
     };
     if addresses.iter().any(|a| refused(a.ip())) {
-        return Err(WebhookError::PrivateAddress);
+        return Err(Failed::private_address());
     }
     let tcp = connect(&addresses).await?;
     let request = target.request(dest, attempt)?;
@@ -57,7 +80,7 @@ async fn send(dest: &OutgoingWebhookSection, attempt: &Attempt<'_>) -> Result<u1
         let stream = connector()?
             .connect(name, tcp)
             .await
-            .map_err(|_| WebhookError::Delivery("o TLS com quem recebe falhou".into()))?;
+            .map_err(|_| Failed::delivery(Failure::Tls, "o TLS com quem recebe falhou"))?;
         exchange(stream, request, deadline).await
     } else {
         exchange(tcp, request, deadline).await
@@ -74,9 +97,9 @@ struct Target {
 }
 
 impl Target {
-    fn parse(raw: &str) -> Result<Self, WebhookError> {
+    fn parse(raw: &str) -> Result<Self, Failed> {
         // As mensagens não repetem a URL: ela pode levar um token.
-        let invalid = |what: &str| WebhookError::Invalid(format!("a URL do destino {what}"));
+        let invalid = |what: &str| Failed::invalid(format!("a URL do destino {what}"));
         let url = Url::parse(raw).map_err(|_| invalid("não é válida"))?;
         let tls = match url.scheme() {
             "https" => true,
@@ -100,17 +123,17 @@ impl Target {
         Ok(Self { tls, host, port, authority, path })
     }
 
-    async fn resolve(&self) -> Result<Vec<SocketAddr>, WebhookError> {
+    async fn resolve(&self) -> Result<Vec<SocketAddr>, Failed> {
         let ip = match &self.host {
             Host::Ipv4(ip) => IpAddr::V4(*ip),
             Host::Ipv6(ip) => IpAddr::V6(*ip),
             Host::Domain(name) => {
                 let found = tokio::net::lookup_host((name.as_str(), self.port))
                     .await
-                    .map_err(|_| WebhookError::Delivery("o host do destino não resolveu".into()))?;
+                    .map_err(|_| Failed::delivery(Failure::Dns, "o host do destino não resolveu"))?;
                 let addresses: Vec<SocketAddr> = found.take(MAX_ADDRESSES).collect();
                 if addresses.is_empty() {
-                    return Err(WebhookError::Delivery("o host do destino não resolveu".into()));
+                    return Err(Failed::delivery(Failure::Dns, "o host do destino não resolveu"));
                 }
                 return Ok(addresses);
             }
@@ -118,26 +141,25 @@ impl Target {
         Ok(vec![SocketAddr::new(ip, self.port)])
     }
 
-    fn server_name(&self) -> Result<ServerName<'static>, WebhookError> {
+    fn server_name(&self) -> Result<ServerName<'static>, Failed> {
         let name = match &self.host {
             Host::Domain(name) => ServerName::try_from(name.clone()).ok(),
             Host::Ipv4(ip) => Some(ServerName::from(IpAddr::V4(*ip))),
             Host::Ipv6(ip) => Some(ServerName::from(IpAddr::V6(*ip))),
         };
-        name.ok_or_else(|| WebhookError::Invalid("o host da URL do destino não serve para o TLS".into()))
+        name.ok_or_else(|| Failed::invalid("o host da URL do destino não serve para o TLS"))
     }
 
     fn request(
         &self,
         dest: &OutgoingWebhookSection,
         attempt: &Attempt<'_>,
-    ) -> Result<hyper::Request<Full<Bytes>>, WebhookError> {
+    ) -> Result<hyper::Request<Full<Bytes>>, Failed> {
         let header = HeaderName::from_bytes(dest.header.as_bytes())
-            .map_err(|_| WebhookError::Invalid("o cabeçalho de assinatura não é um nome HTTP válido".into()))?;
+            .map_err(|_| Failed::invalid("o cabeçalho de assinatura não é um nome HTTP válido"))?;
         let signature = sign(dest.secret.as_bytes(), unix_now(), attempt.body.as_bytes());
-        let value = |text: &str| {
-            HeaderValue::from_str(text).map_err(|_| WebhookError::Invalid("valor de cabeçalho inválido".into()))
-        };
+        let value =
+            |text: &str| HeaderValue::from_str(text).map_err(|_| Failed::invalid("valor de cabeçalho inválido"));
         hyper::Request::post(self.path.as_str())
             .header(HOST, value(&self.authority)?)
             .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
@@ -146,49 +168,49 @@ impl Target {
             .header("webhook-event", value(attempt.event)?)
             .header(header, value(&signature)?)
             .body(Full::new(Bytes::copy_from_slice(attempt.body.as_bytes())))
-            .map_err(|_| WebhookError::Invalid("a requisição do webhook não pôde ser montada".into()))
+            .map_err(|_| Failed::invalid("a requisição do webhook não pôde ser montada"))
     }
 }
 
 /// Conecta no primeiro endereço que aceitar, sempre um dos já conferidos.
-async fn connect(addresses: &[SocketAddr]) -> Result<TcpStream, WebhookError> {
+async fn connect(addresses: &[SocketAddr]) -> Result<TcpStream, Failed> {
     for address in addresses {
         if let Ok(stream) = TcpStream::connect(address).await {
             return Ok(stream);
         }
     }
-    Err(WebhookError::Delivery("a conexão com quem recebe falhou".into()))
+    Err(Failed::delivery(Failure::Connect, "a conexão com quem recebe falhou"))
 }
 
 async fn exchange<S>(
     stream: S,
     request: hyper::Request<Full<Bytes>>,
     deadline: std::time::Duration,
-) -> Result<u16, WebhookError>
+) -> Result<u16, Failed>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
-        .map_err(|_| WebhookError::Delivery("a conversa HTTP com quem recebe falhou".into()))?;
+        .map_err(|_| Failed::delivery(Failure::Http, "a conversa HTTP com quem recebe falhou"))?;
     tokio::spawn(async move {
         // A conexão termina com a resposta; um erro dela já aparece no `send_request`. O prazo
         // solta a conexão de quem nunca lê, para a task não ficar presa no fechamento.
         let _ = tokio::time::timeout(deadline, conn).await;
     });
     let response =
-        sender.send_request(request).await.map_err(|_| WebhookError::Delivery("quem recebe não respondeu".into()))?;
+        sender.send_request(request).await.map_err(|_| Failed::delivery(Failure::Http, "quem recebe não respondeu"))?;
     // Redirecionamentos não são seguidos: o destino é só a URL configurada.
     let status = response.status();
     if status.is_success() {
         Ok(status.as_u16())
     } else {
-        Err(WebhookError::Delivery(format!("quem recebe respondeu {}", status.as_u16())))
+        Err(Failed::delivery(Failure::Status, format!("quem recebe respondeu {}", status.as_u16())))
     }
 }
 
 /// O cliente TLS com as raízes públicas embutidas, montado uma vez.
-fn connector() -> Result<tokio_rustls::TlsConnector, WebhookError> {
+fn connector() -> Result<tokio_rustls::TlsConnector, Failed> {
     static CONNECTOR: OnceLock<Option<tokio_rustls::TlsConnector>> = OnceLock::new();
     CONNECTOR
         .get_or_init(|| {
@@ -203,7 +225,7 @@ fn connector() -> Result<tokio_rustls::TlsConnector, WebhookError> {
             Some(tokio_rustls::TlsConnector::from(Arc::new(config)))
         })
         .clone()
-        .ok_or_else(|| WebhookError::Delivery("o cliente TLS não pôde ser montado".into()))
+        .ok_or_else(|| Failed::delivery(Failure::Tls, "o cliente TLS não pôde ser montado"))
 }
 
 fn unix_now() -> i64 {

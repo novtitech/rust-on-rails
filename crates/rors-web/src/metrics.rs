@@ -413,6 +413,7 @@ pub(crate) async fn collect(ctx: &Ctx, timeout: Duration) -> String {
         render_job_counters(&mut out, &rors_core::job_metrics::snapshot());
         let (events, subscribers) = rors_core::event_metrics::snapshot();
         render_event_counters(&mut out, &events, &subscribers);
+        render_webhook_counters(&mut out, &rors_core::webhook_metrics::snapshot());
     }
     out
 }
@@ -481,6 +482,34 @@ fn render_event_counters(
     let _ = writeln!(out, "# TYPE rors_events_failed_total counter");
     for s in subscribers {
         let _ = writeln!(out, "rors_events_failed_total{{{}}} {}", label(s), s.failed);
+    }
+}
+
+/// Os contadores dos webhooks enviados deste processo (ADR 0427): entregas por destino e falhas
+/// por destino e motivo. Um destino só aparece depois da primeira tentativa.
+fn render_webhook_counters(out: &mut String, series: &[rors_core::webhook_metrics::WebhookStats]) {
+    if series.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "# HELP rors_webhooks_delivered_total Webhooks enviados com resposta 2xx por este processo.");
+    let _ = writeln!(out, "# TYPE rors_webhooks_delivered_total counter");
+    for s in series.iter().filter(|s| s.failure.is_none()) {
+        let _ =
+            writeln!(out, "rors_webhooks_delivered_total{{destination=\"{}\"}} {}", escape(&s.destination), s.count);
+    }
+    let _ =
+        writeln!(out, "# HELP rors_webhooks_failed_total Tentativas de envio de webhook que falharam neste processo.");
+    let _ = writeln!(out, "# TYPE rors_webhooks_failed_total counter");
+    for s in series {
+        if let Some(failure) = s.failure {
+            let destination = escape(&s.destination);
+            let _ = writeln!(
+                out,
+                "rors_webhooks_failed_total{{destination=\"{destination}\",reason=\"{}\"}} {}",
+                failure.as_str(),
+                s.count
+            );
+        }
     }
 }
 

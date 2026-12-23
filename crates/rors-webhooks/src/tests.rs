@@ -56,6 +56,11 @@ fn destination(url: &str, allow_private_networks: bool) -> OutgoingWebhookSectio
     dest
 }
 
+/// Uma tentativa, com o erro sem o motivo.
+async fn try_deliver(dest: &OutgoingWebhookSection, attempt: &deliver::Attempt<'_>) -> Result<u16, WebhookError> {
+    deliver::deliver(dest, attempt).await.map_err(|failed| failed.error)
+}
+
 fn attempt() -> deliver::Attempt<'static> {
     deliver::Attempt { id: "0193f0a4-0000-7000-8000-000000000001", event: "order.paid", body: r#"{"id":42}"# }
 }
@@ -65,7 +70,7 @@ const NO_CONTENT: &str = "HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n";
 #[tokio::test]
 async fn a_webhook_reaches_the_receiver_signed_with_the_destination_secret() {
     let (url, task) = receiver(NO_CONTENT).await;
-    let status = deliver::deliver(&destination(&url, true), &attempt()).await.expect("entregue");
+    let status = try_deliver(&destination(&url, true), &attempt()).await.expect("entregue");
     assert_eq!(status, 204);
 
     let request = task.await.expect("receptor").expect("requisição");
@@ -91,7 +96,7 @@ async fn a_webhook_reaches_the_receiver_signed_with_the_destination_secret() {
 #[tokio::test]
 async fn a_loopback_destination_is_refused_without_connecting() {
     let (url, task) = receiver(NO_CONTENT).await;
-    let err = deliver::deliver(&destination(&url, false), &attempt()).await.unwrap_err();
+    let err = try_deliver(&destination(&url, false), &attempt()).await.unwrap_err();
     assert!(matches!(err, WebhookError::PrivateAddress), "{err}");
     assert!(err.to_string().contains("RORS-HOOK-002"), "{err}");
     task.abort();
@@ -105,7 +110,7 @@ async fn an_answer_outside_2xx_is_a_delivery_error_and_redirects_are_not_followe
         ("HTTP/1.1 302 Found\r\nlocation: http://169.254.169.254/\r\ncontent-length: 0\r\n\r\n", "302"),
     ] {
         let (url, _task) = receiver(answer).await;
-        let err = deliver::deliver(&destination(&url, true), &attempt()).await.unwrap_err();
+        let err = try_deliver(&destination(&url, true), &attempt()).await.unwrap_err();
         let text = err.to_string();
         assert!(text.contains("RORS-HOOK-003") && text.contains(status), "{text}");
         assert!(!text.contains("127.0.0.1") && !text.contains("/hooks"), "a mensagem não repete a URL: {text}");
@@ -117,14 +122,14 @@ async fn a_receiver_that_never_answers_runs_into_the_timeout() {
     let (url, _task) = receiver("").await;
     let mut dest = destination(&url, true);
     dest.timeout = HumanDuration(Duration::from_millis(200));
-    let err = deliver::deliver(&dest, &attempt()).await.unwrap_err();
+    let err = try_deliver(&dest, &attempt()).await.unwrap_err();
     assert!(err.to_string().contains("RORS-HOOK-003") && err.to_string().contains("prazo"), "{err}");
 }
 
 #[tokio::test]
 async fn a_url_with_credentials_or_another_scheme_is_refused_before_resolving() {
     for url in ["https://user:pass@exemplo.com/h", "ftp://exemplo.com/h", "não é url"] {
-        let err = deliver::deliver(&destination(url, true), &attempt()).await.unwrap_err();
+        let err = try_deliver(&destination(url, true), &attempt()).await.unwrap_err();
         assert!(matches!(err, WebhookError::Invalid(_)), "{url}: {err}");
         assert!(!err.to_string().contains("pass"), "{err}");
     }
@@ -187,7 +192,55 @@ async fn cloud_metadata_is_refused_even_with_private_networks_allowed() {
     for url in
         ["http://169.254.169.254/latest/meta-data/", "http://[::ffff:169.254.169.254]/", "http://[fe80::1]:8080/"]
     {
-        let err = deliver::deliver(&destination(url, true), &attempt()).await.unwrap_err();
+        let err = try_deliver(&destination(url, true), &attempt()).await.unwrap_err();
         assert!(matches!(err, WebhookError::PrivateAddress), "{url}: {err}");
     }
+}
+
+#[tokio::test]
+async fn each_failure_carries_the_reason_used_as_the_metric_label() {
+    use rors_core::webhook_metrics::Failure;
+
+    let reason = |result: Result<u16, deliver::Failed>| result.map(|_| ()).unwrap_err().reason;
+    let (url, _task) = receiver("HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n").await;
+    assert_eq!(reason(deliver::deliver(&destination(&url, true), &attempt()).await), Failure::Status);
+    let (url, _task) = receiver(NO_CONTENT).await;
+    assert_eq!(reason(deliver::deliver(&destination(&url, false), &attempt()).await), Failure::PrivateAddress);
+    let (url, _task) = receiver("").await;
+    let mut slow = destination(&url, true);
+    slow.timeout = HumanDuration(Duration::from_millis(200));
+    assert_eq!(reason(deliver::deliver(&slow, &attempt()).await), Failure::Timeout);
+    assert_eq!(reason(deliver::deliver(&destination("ftp://x", true), &attempt()).await), Failure::Invalid);
+}
+
+#[tokio::test]
+async fn the_job_counts_each_attempt_by_destination_and_reason() {
+    use rors_core::webhook_metrics::{Failure, snapshot};
+
+    let (url, _task) = receiver(NO_CONTENT).await;
+    let (_dir, ctx) = ctx_with(vec![
+        ("RORS__OUTGOING_WEBHOOKS__METRICAS_OK__URL", url.clone()),
+        ("RORS__OUTGOING_WEBHOOKS__METRICAS_OK__SECRET", SECRET.into()),
+        ("RORS__OUTGOING_WEBHOOKS__METRICAS_OK__ALLOW_PRIVATE_NETWORKS", "true".into()),
+        ("RORS__OUTGOING_WEBHOOKS__METRICAS_PRIVADO__URL", url),
+        ("RORS__OUTGOING_WEBHOOKS__METRICAS_PRIVADO__SECRET", SECRET.into()),
+    ]);
+    let job = |destination: &str| DeliverWebhook {
+        destination: destination.into(),
+        id: "0193f0a4-0000-7000-8000-000000000003".into(),
+        event: "order.paid".into(),
+        body: "{}".into(),
+    };
+    job("metricas_ok").perform(ctx.clone()).await.expect("entregue");
+    job("metricas_privado").perform(ctx.clone()).await.expect_err("loopback recusado");
+    job("metricas_sumiu").perform(ctx).await.expect_err("destino desconhecido");
+
+    let seen: Vec<_> = snapshot()
+        .into_iter()
+        .filter(|s| s.destination.starts_with("metricas_"))
+        .map(|s| (s.destination, s.failure, s.count))
+        .collect();
+    let expected =
+        [("metricas_ok".to_owned(), None, 1), ("metricas_privado".to_owned(), Some(Failure::PrivateAddress), 1)];
+    assert_eq!(seen, expected, "o destino desconhecido não vira série");
 }

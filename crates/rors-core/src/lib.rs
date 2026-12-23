@@ -16,6 +16,7 @@ pub mod query_log;
 pub mod read_routing;
 mod sort;
 pub mod tenant;
+pub mod webhook_metrics;
 
 pub use admin::{
     CapturedMail, DatabaseAdmin, FailedJob, I18nTypeScript, JobSchedule, JobsAdmin, JobsRun, LintSeverity, MailOutbox,

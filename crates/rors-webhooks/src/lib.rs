@@ -18,6 +18,7 @@ mod net;
 use std::future::Future;
 
 use rors_core::Ctx;
+use rors_core::webhook_metrics::{self, Outcome};
 use rors_jobs::{EnqueueError, Job, JobDef, JobError, Perform};
 use rors_record::Executor;
 use serde::{Deserialize, Serialize};
@@ -172,9 +173,17 @@ impl Perform for DeliverWebhook {
             return Err(WebhookError::UnknownDestination(self.destination).into());
         };
         let attempt = deliver::Attempt { id: &self.id, event: &self.event, body: &self.body };
-        let status = deliver::deliver(dest, &attempt).await?;
-        tracing::info!(destination = %self.destination, event = %self.event, status, "webhook entregue");
-        Ok(())
+        match deliver::deliver(dest, &attempt).await {
+            Ok(status) => {
+                webhook_metrics::record(&self.destination, Outcome::Delivered);
+                tracing::info!(destination = %self.destination, event = %self.event, status, "webhook entregue");
+                Ok(())
+            }
+            Err(failed) => {
+                webhook_metrics::record(&self.destination, Outcome::Failed(failed.reason));
+                Err(failed.error.into())
+            }
+        }
     }
 }
 
