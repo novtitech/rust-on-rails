@@ -63,4 +63,4 @@ Faltava juntar tudo num app: a tabela dos tenants, quem pertence a cada um e o r
 ## Fora deste incremento
 
 - Telas de organizações e convites por e-mail.
-- `rors g model --tenant`, para criar o Record já com a coluna e o atributo.
+- `rors g model --tenant`, para criar o Record já com a coluna e o atributo (chegou no [ADR 0405](0405-model-com-tenant.md)).

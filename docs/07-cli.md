@@ -154,6 +154,8 @@ rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
 | `db/seeds/factories.rs` | `product_form(n)` e `create_product(n, exec)` com dados fictícios válidos ([ADR 0067](decisoes/0067-factories-geradas.md)) |
 | `app/src/features/catalog/tests/product_test.rs` | Teste de persistência e validações |
 
+**Com `--tenant`** ([ADR 0405](decisoes/0405-model-com-tenant.md)), depois do `rors g tenant`, o Record é de uma organização: a coluna `organization_id` (FK com `ON DELETE CASCADE` e índice), `#[record(.., tenant = "organization_id", belongs_to(Organization))]`, o changeset sem a coluna (o `create` a preenche com o tenant do escopo), cada `:uniq` como índice único com a organização e o teste gravando dentro de `with_tenant`. Só no `model`: o `resource` e o `scaffold` recusam o `--tenant`.
+
 **Convenções:** sem `--in`, a fatia se chama `products` (plural do record). `references` cria `category_id` + FK + índice + associação. A CLI pergunta se deve rodar `rors db migrate`.
 
 **Tipos de campo:** `string[:limite]`, `text`, `integer`, `bigint`, `decimal{p,s}`, `money`, `boolean`, `date`, `datetime`, `uuid`, `json<Tipo>`, `enum{a,b,c}` (gera enum Rust + tipo no banco), `references`, `attachment` (rors-storage). Modificadores: `:uniq`, `:index`, `:null`, `:default=x`.
@@ -302,7 +304,7 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 > - `GET /organization`, com login, que devolve a organização da requisição;
 > - `tests/organizations.rs`.
 >
-> O resolvedor lê o subdomínio com `rors::tenant_subdomain` ([ADR 0403](decisoes/0403-tenant-pelo-subdominio.md)). Sem subdomínio ou sem login, a requisição não tem tenant. Com login, só um membro entra; o subdomínio desconhecido e a organização de outra pessoa recebem o mesmo `404`. Marque os Records de cada organização com `#[record(tenant = "organization_id")]`. O gerador recusa, sem mudar nada, um app que já liga um `.tenant::<..>()`. Também pela ferramenta MCP `generate` (`kind: "tenant"`).
+> O resolvedor lê o subdomínio com `rors::tenant_subdomain` ([ADR 0403](decisoes/0403-tenant-pelo-subdominio.md)). Sem subdomínio ou sem login, a requisição não tem tenant. Com login, só um membro entra; o subdomínio desconhecido e a organização de outra pessoa recebem o mesmo `404`. Marque os Records de cada organização com `#[record(tenant = "organization_id")]`, ou gere-os com `rors g model .. --tenant` ([ADR 0405](decisoes/0405-model-com-tenant.md)). O módulo exporta também `NewOrganization`. O gerador recusa, sem mudar nada, um app que já liga um `.tenant::<..>()`. Também pela ferramenta MCP `generate` (`kind: "tenant"`).
 
 ### `rors generate mailer accounts boas_vindas`
 
@@ -535,7 +537,7 @@ Em produção, a URL vem de `RORS__DATABASE__URL`, e sem ela o boot falha (`RORS
 | Comando | Gera |
 |---------|------|
 | `rors g migration <NomeEmCamel> [campos…]` | uma migration em `db/migrations/`, registrada no `mod.rs` |
-| `rors g model <Record> [campos…] [--in <fatia>]` | migration `create_<tabela>`, Record, changeset `<Record>Form` e teste de persistência em `tests/<tabela>.rs` |
+| `rors g model <Record> [campos…] [--in <fatia>] [--tenant]` | migration `create_<tabela>`, Record, changeset `<Record>Form` e teste de persistência em `tests/<tabela>.rs`; com `--tenant`, o Record de uma organização (ADR 0405) |
 | `rors g resource <Record> [campos…] [--in <fatia>]` | o mesmo do `model`, mais as cinco actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP |
 | `rors g api <Record> [--version v1]` | para um Record existente: `api/<versão>/<tabela>.rs` na fatia dele, com o `<Record>Resource` e as cinco actions em `/api/<versão>/<tabela>`, a policy da fatia e o teste HTTP ([ADR 0044](decisoes/0044-generate-api.md)) |
 | `rors g scaffold <Record> [campos…] [--in <fatia>] [--owner]` | só no preset `fullstack`: o mesmo do `resource`, mas com as 7 actions REST (as páginas `index`, `new`, `show` e `edit` pelo Bridge; `create`, `update` por `PATCH` e `delete` em JSON), as páginas em `web/src/pages/<tabela>/`, o formulário `web/src/components/<tabela>/<Record>Form.tsx`, a policy `manage_<record>` em `policies.rs` e o teste HTTP ([ADR 0042](decisoes/0042-generate-scaffold.md)); o `create`, o `update` e o `delete` gravam o flash ("Registro criado.", "Registro atualizado.", "Registro apagado.") que o `AppLayout` mostra na página seguinte ([ADR 0263](decisoes/0263-flash-no-scaffold.md)); o link da lista entra no menu de `web/src/layouts/nav.ts`, acima da marca `// rors:nav`, que o `AppLayout` mostra; sem a marca, o scaffold não mexe no menu ([ADR 0316](decisoes/0316-menu-de-navegacao-do-scaffold.md)) |

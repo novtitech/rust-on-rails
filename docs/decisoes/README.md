@@ -407,4 +407,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0402](0402-etapa-tenant-no-verify.md) | `rors check tenant` e a etapa `tenant` no `rors verify` | Proposta |
 | [0403](0403-tenant-pelo-subdominio.md) | `rors::tenant_subdomain`: o tenant pelo subdomínio de `app.url` | Proposta |
 | [0404](0404-generate-tenant.md) | `rors generate tenant`: organizações, membros e o tenant pelo subdomínio | Proposta |
+| [0405](0405-model-com-tenant.md) | `rors generate model --tenant`: o Record de uma organização | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
