@@ -347,6 +347,18 @@ impl RouteTable {
         out
     }
 
+    /// Os limites de corpo declarados por `#[action(.., body_limit = "…")]`, por path modelo e
+    /// método (ADR 0408).
+    pub(crate) fn body_limits(&self) -> crate::middleware::RouteBodyLimits {
+        let mut out = crate::middleware::RouteBodyLimits::default();
+        for def in &self.actions {
+            if let Some(limit) = def.body_limit {
+                out.insert(def.path, def.method.as_str(), limit);
+            }
+        }
+        out
+    }
+
     /// Monta o roteador agrupando os métodos de cada path.
     pub fn router(&self) -> Router<Ctx> {
         let mut grouped: BTreeMap<&str, ActionRoute> = BTreeMap::new();

@@ -13,6 +13,7 @@ mod current;
 mod db_console;
 mod db_lifecycle;
 mod db_query;
+mod decompression;
 mod deprecation;
 mod download;
 mod error;

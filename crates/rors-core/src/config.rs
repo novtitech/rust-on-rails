@@ -962,6 +962,9 @@ pub struct WebSection {
     pub etag: bool,
     /// Gzip nas respostas de texto quando o `Accept-Encoding` aceita (ADR 0388).
     pub compression: bool,
+    /// Corpo da requisição com `Content-Encoding: gzip` descomprimido antes da action, até o
+    /// limite de corpo da rota (ADR 0408).
+    pub request_decompression: bool,
     /// Prefixos depreciados (`[[web.deprecations]]`), com `Deprecation`, `Sunset` e `Link`
     /// nas respostas (ADR 0164).
     pub deprecations: Vec<Deprecation>,
@@ -1077,6 +1080,7 @@ impl Default for WebSection {
             max_concurrent_requests: 1024,
             etag: true,
             compression: true,
+            request_decompression: false,
             deprecations: Vec::new(),
             idempotency: IdempotencySection::default(),
             webhook_deliveries: "memory".into(),
@@ -1544,6 +1548,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     KeyDoc {
         key: "web.compression",
         description: "Gzip (nível 6) nas respostas `200` de texto (HTML, JSON, XML, JavaScript, SVG) de 1 KiB a 8 MiB quando o `Accept-Encoding` da requisição aceita, com `Vary: Accept-Encoding` (padrão `true`). Stream, SSE, `HEAD`, respostas com `Content-Encoding` próprio ou `Cache-Control: no-transform` passam intactas, e o `ETag` continua o do corpo sem compressão. `false` desliga, como quando a compressão fica num proxy ou CDN.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "web.request_decompression",
+        description: "Descomprime o corpo das requisições com `Content-Encoding: gzip` antes da sessão, da idempotência e da action, que recebem o corpo já sem compressão (padrão `false`). O corpo comprimido e o descomprimido respeitam o limite de corpo da rota (`body_limit` da action, ou 2 MiB): acima dele, `413` (`RORS-WEB-413`), sem descomprimir o resto. Outra codificação é `415` (`RORS-WEB-415`) e um gzip corrompido é `400` (`RORS-WEB-400`). Desligada, o corpo chega à action como veio, com o `Content-Encoding`.",
         kind: "booleano",
         reloadable: false,
         sensitive: false,
@@ -4193,6 +4205,14 @@ mod tests {
         assert!(loader(&dir).load().unwrap().framework().web.traceparent);
         let off = loader(&dir).set("web.traceparent", false).load().unwrap();
         assert!(!off.framework().web.traceparent);
+    }
+
+    #[test]
+    fn request_decompression_is_off_by_default_and_can_be_turned_on() {
+        let dir = project(&[]);
+        assert!(!loader(&dir).load().unwrap().framework().web.request_decompression);
+        let on = loader(&dir).set("web.request_decompression", true).load().unwrap();
+        assert!(on.framework().web.request_decompression);
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //!    segurança a toda resposta, inclusive às de erro
 //! 5. `rate_limit`: `429 RORS-SEC-005` acima do limite (GCRA), antes de qualquer trabalho
 //! 6. `timeout`: recusa com 503 acima de `web.max_concurrent_requests` simultâneas e responde
-//!    503 em problem+json quando o prazo (da action ou `web.timeout`) estoura
+//!    503 em problem+json quando o prazo (da action ou `web.timeout`) estoura; dentro dele, o
+//!    corpo em gzip é descomprimido (`web.request_decompression`)
 //! 7. `etag`: `ETag` nas respostas `200` de `GET` e `304` com `If-None-Match` (`web.etag`); depois
 //!    dele, o gzip por `Accept-Encoding` (`web.compression`)
 //! 8. sessão: carrega antes e grava depois, inclusive depois de um pânico
@@ -49,6 +50,9 @@ pub(crate) struct DefaultStack {
     pub(crate) etag: bool,
     /// `web.compression` (ADR 0388).
     pub(crate) compression: bool,
+    /// `web.request_decompression` (ADR 0408), com os limites de corpo das actions; `None`
+    /// quando desligada.
+    pub(crate) decompression: Option<Arc<RouteBodyLimits>>,
     /// `web.idempotency` (ADR 0167); `None` quando desligado.
     pub(crate) idempotency: Option<Arc<crate::idempotency::Idempotency>>,
     /// Prazos por action (ADR 0140), que trocam `timeout` na rota delas.
@@ -83,6 +87,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
         timeout,
         etag,
         compression,
+        decompression,
         idempotency,
         route_timeouts,
         request_id_header,
@@ -123,6 +128,7 @@ pub(crate) fn apply_default_stack(router: Router, stack: DefaultStack) -> Router
             concurrency: concurrency.map(|(max, exempt)| Concurrency::new(max, exempt)),
             etag,
             compression,
+            decompression,
             idempotency,
         }))
         // A sessão fica por fora do `CatchPanic` (grava mesmo depois de um pânico virar `500`) e
@@ -288,25 +294,45 @@ impl Middleware for RequestIdLayer {
     }
 }
 
-/// Prazos de `#[action(.., timeout = "…")]` por path modelo (o `MatchedPath`) e método.
-#[derive(Debug, Default)]
-pub(crate) struct RouteTimeouts(std::collections::HashMap<&'static str, Vec<(&'static str, Duration)>>);
+/// Um valor declarado pela action (prazo, limite de corpo) por path modelo (o `MatchedPath`) e
+/// método.
+#[derive(Debug)]
+pub(crate) struct PerRoute<T>(std::collections::HashMap<&'static str, Vec<(&'static str, T)>>);
 
-impl RouteTimeouts {
-    pub(crate) fn insert(&mut self, path: &'static str, method: &'static str, timeout: Duration) {
-        self.0.entry(path).or_default().push((method, timeout));
+impl<T> Default for PerRoute<T> {
+    fn default() -> Self {
+        Self(std::collections::HashMap::new())
+    }
+}
+
+/// Prazos de `#[action(.., timeout = "…")]` (ADR 0140).
+pub(crate) type RouteTimeouts = PerRoute<Duration>;
+
+/// Limites de `#[action(.., body_limit = "…")]`, para a descompressão (ADR 0408).
+pub(crate) type RouteBodyLimits = PerRoute<usize>;
+
+impl<T: Copy + Ord> PerRoute<T> {
+    pub(crate) fn insert(&mut self, path: &'static str, method: &'static str, value: T) {
+        self.0.entry(path).or_default().push((method, value));
     }
 
-    /// O prazo da action de `method` em `path`, se ela declarou um.
-    /// `HEAD` sem action própria usa o prazo do `GET`, como o roteador.
-    pub(crate) fn get(&self, path: &str, method: &str) -> Option<Duration> {
+    /// O valor da action de `method` em `path`, se ela declarou um.
+    /// `HEAD` sem action própria usa o do `GET`, como o roteador.
+    pub(crate) fn get(&self, path: &str, method: &str) -> Option<T> {
         let routes = self.0.get(path)?;
         let find = |wanted: &str| routes.iter().find(|(m, _)| *m == wanted).map(|(_, t)| *t);
         find(method).or_else(|| if method == "HEAD" { find("GET") } else { None })
     }
 
-    /// O maior prazo declarado por uma action, se algum foi.
-    pub(crate) fn max(&self) -> Option<Duration> {
+    /// O valor da action que casou com `req`. O `Router::layer` envolve cada rota já casada: o
+    /// path modelo está nas extensões.
+    fn of(&self, req: &Request) -> Option<T> {
+        let matched = req.extensions().get::<axum::extract::MatchedPath>()?;
+        self.get(matched.as_str(), req.method().as_str())
+    }
+
+    /// O maior valor declarado por uma action, se algum foi.
+    pub(crate) fn max(&self) -> Option<T> {
         self.0.values().flatten().map(|(_, t)| *t).max()
     }
 }
@@ -324,6 +350,9 @@ struct TimeoutLayer {
     /// `web.compression` (ADR 0388): o gzip vem depois do `ETag`, que fica o do corpo sem
     /// compressão; a resposta guardada pela idempotência também é a sem compressão.
     compression: bool,
+    /// `web.request_decompression` (ADR 0408). Por dentro do prazo e antes da idempotência e da
+    /// sessão: o hash da chave, o token do formulário e a action veem o corpo descomprimido.
+    decompression: Option<Arc<RouteBodyLimits>>,
     /// `Idempotency-Key` (ADR 0167). Por dentro do prazo: a leitura do corpo tem o mesmo prazo, e
     /// a requisição cortada libera a chave.
     idempotency: Option<Arc<crate::idempotency::Idempotency>>,
@@ -331,12 +360,13 @@ struct TimeoutLayer {
 
 impl Middleware for TimeoutLayer {
     fn call<S: Inner>(&self, req: Request, next: Next<S>) -> impl Future<Output = Response> + Send + 'static {
-        // O `Router::layer` envolve cada rota já casada: o path modelo está nas extensões.
-        let timeout = req
-            .extensions()
-            .get::<axum::extract::MatchedPath>()
-            .and_then(|matched| self.routes.get(matched.as_str(), req.method().as_str()))
-            .unwrap_or(self.timeout);
+        let timeout = self.routes.of(&req).unwrap_or(self.timeout);
+        // Só a requisição com `Content-Encoding` paga a consulta ao limite da rota.
+        let decompress = self
+            .decompression
+            .as_deref()
+            .filter(|_| crate::decompression::applies(req.headers()))
+            .map(|limits| limits.of(&req).unwrap_or(crate::decompression::DEFAULT_BODY_LIMIT));
         let permit = match &self.concurrency {
             Some(limit) => limit.acquire(req.uri().path()),
             None => Ok(None),
@@ -353,6 +383,13 @@ impl Middleware for TimeoutLayer {
                 Err(overloaded) => return overloaded,
             };
             let work = async move {
+                let req = match decompress {
+                    Some(limit) => match crate::decompression::decompress(req, limit).await {
+                        Ok(req) => req,
+                        Err(refused) => return refused,
+                    },
+                    None => req,
+                };
                 let Some(store) = idempotency else { return next.run(req).await };
                 match store.begin(req).await {
                     crate::idempotency::Begin::Respond(response) => response,
