@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Storage::download` leva o `Last-Modified` da última gravação (`StoredFile::modified`), e `Download::last_modified` põe a data em qualquer download; com `.revalidate()`, a cópia do navegador recebe `304` enquanto o arquivo não muda (ADR 0435).
 - `Storage::open` lê um arquivo em pedaços de 64 KiB (`StoredFile`, `ObjectStream`), `Storage::download` responde o download em pedaços com `Content-Length` (ou `404`), e `Download::stream` envia qualquer `Stream` de tamanho conhecido como anexo (ADR 0434).
 - `Storage::put_stream` grava um `Stream` de pedaços (como `body.into_data_stream()`) sem juntar o arquivo na memória do `disk`, com o limite conferido a cada pedaço, gravação atômica, limpeza do temporário quando a gravação para no meio e o código `RORS-STOR-006` para a origem que falha (ADR 0433).
 - No boot, o serviço `disk` do `rors-storage` apaga de `storage.root/.rors-tmp/` os arquivos de gravações interrompidas com mais de 24 horas, até 10 000 por boot (ADR 0432).
