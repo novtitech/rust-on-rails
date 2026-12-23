@@ -39,5 +39,5 @@ O limitador roda numa camada de fora da pilha, antes da sessão. O tenant só é
 
 ## Fora deste incremento
 
-- A chave por usuário autenticado: o login é conferido na action, depois das duas fases.
+- A chave por usuário autenticado: o login é conferido na action, depois das duas fases (o usuário da sessão chegou no [ADR 0422](0422-rate-limit-por-usuario.md)).
 - As quotas por dia ou mês, que ficam com o `rors-billing` (docs/09 §9.6).

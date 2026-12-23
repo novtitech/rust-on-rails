@@ -424,4 +424,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0419](0419-rate-limit-por-tenant.md) | Chave `tenant` no limite de requisições, conferida na camada `Tenant` | Proposta |
 | [0420](0420-lint-de-set-not-null.md) | Lint do `SET NOT NULL` escrito à mão (`Lint::SetNotNull`) | Proposta |
 | [0421](0421-lint-de-alter-column-type.md) | Lint da troca de tipo de coluna escrita à mão (`Lint::AlterColumnType`) | Proposta |
+| [0422](0422-rate-limit-por-usuario.md) | Chave `user` no limite de requisições, conferida na camada `Session` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
