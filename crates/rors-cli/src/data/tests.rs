@@ -1121,6 +1121,69 @@ fn rbac_needs_the_accounts_slice_and_adds_the_module_the_tables_and_the_test() {
 }
 
 #[test]
+fn tenant_needs_the_accounts_slice_and_adds_the_tables_the_resolver_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(tenant(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = tenant(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(module.contains("mod organizations;"), "{module}");
+    assert!(
+        module.contains(
+            "pub use organizations::{\n    Organization, OrganizationId, OrganizationTenant, add_member, \
+             create_organization,\n    remove_member,\n};"
+        ),
+        "{module}"
+    );
+    let lib = read(root, "src/lib.rs");
+    assert_eq!(lib.matches(".tenant::<features::accounts::OrganizationTenant>()").count(), 1, "{lib}");
+    let code = read(root, "src/features/accounts/organizations.rs");
+    assert!(code.contains("impl ResolveTenant for OrganizationTenant"), "{code}");
+    assert!(code.contains("rors::tenant_subdomain(ctx, parts)?"), "{code}");
+    assert!(code.contains("#[action(GET \"/organization\", name = \"accounts.organization\")]"), "{code}");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_organizations.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_organizations");
+    assert!(migration.contains("t.string(\"slug\").limit(63).unique();"), "{migration}");
+    assert!(migration.contains("m.add_unique_index(\"memberships\", &[\"user_id\", \"organization_id\"]);"));
+    assert!(migration.contains("rors::jobs::add_job_tenant(m);"), "a fila do auth ganha o tenant: {migration}");
+    let test = read(root, "tests/organizations.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("#[record(tenant = \"organization_id\")]")), "{warnings:?}");
+
+    assert!(err(tenant(root, "loja", NOW + 2)).contains("já tem `mod organizations;`"));
+}
+
+#[test]
+fn tenant_keeps_the_resolver_the_app_already_has_and_the_tenant_column_of_the_queue() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let lib = read(root, "src/lib.rs").replace(".database()", ".database()\n        .tenant::<features::x::Mine>()");
+    fs::write(root.join("src/lib.rs"), &lib).unwrap();
+    assert!(err(tenant(root, "loja", NOW + 1)).contains("já liga um resolvedor de tenant"));
+    assert!(!root.join("src/features/accounts/organizations.rs").exists(), "nada foi gravado");
+
+    let lib = lib.replace("\n        .tenant::<features::x::Mine>()", "");
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    fs::write(root.join("db/migrations/m99_add_tenant.rs"), "    rors::jobs::add_job_tenant(m);\n").unwrap();
+    tenant(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_organizations.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_organizations");
+    assert!(!migration.contains("add_job_tenant"), "a coluna já existe: {migration}");
+}
+
+#[test]
 fn magic_link_adds_the_global_rule_only_when_there_are_no_rules_and_a_page_in_a_fullstack_project() {
     let tmp = project(Database::Sqlite);
     let root = tmp.path();

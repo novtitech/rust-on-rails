@@ -20,6 +20,7 @@ mod port;
 mod rbac;
 mod render;
 mod scaffold;
+mod tenant;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +51,7 @@ pub use rbac::rbac;
 pub use scaffold::{
     OWNER_WARNING as SCAFFOLD_OWNER_WARNING, Owner, WARNING as SCAFFOLD_WARNING, scaffold, scaffold_with,
 };
+pub use tenant::tenant;
 
 use crate::generate::Change;
 
