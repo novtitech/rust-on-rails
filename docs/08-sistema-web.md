@@ -214,7 +214,7 @@ pub async fn index(ctx: Ctx, Query(q): Query<ApiQuery<ProductFilter>>) -> Result
 > - assina o corpo no formato que o `Webhook<S>` confere na entrada e manda `webhook-id` (o mesmo em todas as tentativas) e `webhook-event`;
 > - aceita só 2xx, sem seguir redirecionamentos.
 >
-> Qualquer outra falha é `RORS-HOOK-003`, e o job tenta de novo. As mensagens não levam a URL nem o segredo. Destinos por cliente em tabela, o histórico de entregas no painel e a assinatura pós-quântica são planejados.
+> Qualquer outra falha é `RORS-HOOK-003`, e o job tenta de novo. As mensagens não levam a URL nem o segredo. O `/metrics` conta as entregas e as falhas por destino e motivo ([ADR 0427](decisoes/0427-metricas-dos-webhooks-enviados.md), em [docs/10](10-observabilidade.md)). Destinos por cliente em tabela, o histórico de entregas no painel e a assinatura pós-quântica são planejados.
 
 ## 8.6 GraphQL (`rors-graphql`, opcional)
 

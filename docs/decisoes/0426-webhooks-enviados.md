@@ -71,7 +71,7 @@ O SSRF é o risco principal. A URL de destino costuma vir de configuração ou, 
 ## Fora deste incremento
 
 - Destinos cadastrados por cliente em tabela (endpoints por tenant), com a URL conferida no cadastro.
-- Histórico de entregas, painel em `/_rors` e reenvio manual.
+- Histórico de entregas, painel em `/_rors` e reenvio manual. As métricas por destino chegaram no [ADR 0427](0427-metricas-dos-webhooks-enviados.md).
 - Assinatura pós-quântica (ML-DSA) como opção do destino.
 - Fila própria configurável para os webhooks.
 - Lista de CIDRs permitidos no lugar de `allow_private_networks`, e um aviso no boot quando a opção estiver ligada em produção.

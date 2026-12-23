@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Contadores dos webhooks enviados no `/metrics`: `rors_webhooks_delivered_total{destination}` e `rors_webhooks_failed_total{destination,reason}`, com o motivo entre `private_address`, `dns`, `connect`, `tls`, `http`, `timeout`, `status` e `invalid` (ADR 0427).
 - Webhooks enviados: crate `rors-webhooks` (`rors::webhook::OutgoingWebhook`), com `deliver_later(&ctx, &mut tx)` pelo job `rors.DeliverWebhook`. Destinos em `[outgoing_webhooks.<nome>]` (`url` e `secret` pelo ambiente, `header`, `timeout`, `allow_private_networks`). O `POST` vai assinado com HMAC-SHA256 no formato que `Webhook<S>` confere, com `webhook-id` e `webhook-event`, e recusa hosts que resolvem para endereços que não são públicos (contra SSRF e *DNS rebinding*). Só 2xx conta como entrega, sem seguir redirecionamentos. Códigos `RORS-HOOK-001` a `RORS-HOOK-004` (ADR 0426).
 - Regra `add_column_rewrite` (`Lint::AddColumnRewrite`) no `rors db lint`: aviso para `ADD COLUMN` escrito à mão com padrão volátil, `serial`, `IDENTITY` ou `GENERATED .. STORED` sobre uma tabela existente, que reescreve a tabela no PostgreSQL (ADR 0425).
 - No formato de log `json`, cada linha emitida no escopo de um tenant (action com `.tenant::<T>()` ou job com tenant) leva `tenant` na raiz (ADR 0424).

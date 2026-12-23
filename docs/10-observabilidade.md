@@ -167,6 +167,12 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > );
 > ```
 > Os eventos de domínio ([ADR 0346](decisoes/0346-eventos-de-dominio-pela-fila-de-jobs.md)) têm contadores do processo, com `.jobs()` ([ADR 0356](decisoes/0356-metricas-dos-eventos-de-dominio.md)): `rors_events_emitted_total{event}` (as publicações, também numa transação desfeita depois), `rors_events_delivered_total{event,subscriber}` e `rors_events_failed_total{event,subscriber}` (as entregas concluídas e as tentativas que falharam, no worker que as executou). Os rótulos são o `Event::NAME` e o nome do assinante, nunca os dados do evento. O `#[metric]` com rótulos tirados dos campos do evento é planejado; até lá, um `rors::metrics::Counter` chamado num assinante cobre esses rótulos.
+>
+> Os webhooks enviados ([ADR 0426](decisoes/0426-webhooks-enviados.md)) também têm contadores do processo, com `.jobs()` ([ADR 0427](decisoes/0427-metricas-dos-webhooks-enviados.md)), contados no worker que fez a tentativa:
+> - `rors_webhooks_delivered_total{destination}` conta as respostas 2xx;
+> - `rors_webhooks_failed_total{destination,reason}` conta as tentativas que falharam, com `reason` entre `private_address`, `dns`, `connect`, `tls`, `http`, `timeout`, `status` e `invalid`.
+>
+> O `destination` é o nome em `[outgoing_webhooks.<nome>]`, e a URL, o evento e o corpo nunca viram rótulo. O destino que sumiu da configuração conta só no `rors_jobs_failed_total` do `rors.DeliverWebhook`. O teto é de 1024 séries.
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
