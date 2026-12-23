@@ -27,23 +27,22 @@ impl StorageKey {
     ///
     /// `RORS-STOR-002` para uma chave fora do formato.
     pub fn new(key: &str) -> Result<Self, StorageError> {
-        let problem = if key.is_empty() {
-            Some("vazia")
-        } else if key.len() > MAX_KEY_BYTES {
-            Some("acima de 512 bytes")
-        } else if key.starts_with('/') || key.ends_with('/') {
-            Some("começa ou termina com `/`")
-        } else if key.starts_with(".rors") {
-            // O `disk` grava os arquivos em andamento em `.rors-tmp/`.
-            Some("começa com o prefixo reservado `.rors`")
-        } else {
-            key.split('/').find_map(segment_problem)
-        };
-        match problem {
+        match problem(key) {
             // A chave inválida não vai para a mensagem: pode ser o nome enviado pelo usuário.
             Some(problem) => Err(StorageError::InvalidKey(problem.into())),
             None => Ok(Self(key.to_owned())),
         }
+    }
+
+    /// Confere `key` sem criar a chave: a validação `custom` de um changeset com uma coluna de
+    /// arquivo (`#[validate(custom = rors::storage::StorageKey::check)]`, que o tipo de campo
+    /// `attachment` dos geradores escreve, ADR 0437). O erro diz o problema sem repetir a chave.
+    ///
+    /// # Errors
+    ///
+    /// A mensagem do campo para uma chave fora do formato.
+    pub fn check(key: &str) -> Result<(), String> {
+        problem(key).map_or(Ok(()), |problem| Err(format!("não é uma chave de arquivo válida: {problem}")))
     }
 
     /// Uma chave nova e única sob `prefix`: `<prefix>/<uuid v7>`. Sem prefixo (`""`), só o UUID.
@@ -64,6 +63,22 @@ impl StorageKey {
     /// Os segmentos da chave.
     pub(crate) fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('/')
+    }
+}
+
+/// O que há de errado com `key`, ou `None` se é uma chave válida.
+fn problem(key: &str) -> Option<&'static str> {
+    if key.is_empty() {
+        Some("vazia")
+    } else if key.len() > MAX_KEY_BYTES {
+        Some("acima de 512 bytes")
+    } else if key.starts_with('/') || key.ends_with('/') {
+        Some("começa ou termina com `/`")
+    } else if key.starts_with(".rors") {
+        // O `disk` grava os arquivos em andamento em `.rors-tmp/`.
+        Some("começa com o prefixo reservado `.rors`")
+    } else {
+        key.split('/').find_map(segment_problem)
     }
 }
 
@@ -93,6 +108,14 @@ impl fmt::Display for StorageKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_validates_a_changeset_field_without_echoing_the_key() {
+        assert_eq!(StorageKey::check("contratos/2026/a.pdf"), Ok(()));
+        let err = StorageKey::check("../segredo").unwrap_err();
+        assert!(err.contains("não é uma chave de arquivo válida") && !err.contains("segredo"), "{err}");
+        assert!(StorageKey::check("").unwrap_err().contains("vazia"));
+    }
 
     #[test]
     fn safe_keys_are_accepted() {

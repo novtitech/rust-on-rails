@@ -2796,3 +2796,49 @@ fn auth_flashes_after_sign_in_sign_out_and_password_changes_only_with_pages() {
     assert!(actions.contains("pub async fn sign_out(session: Session) -> StatusCode {"), "{actions}");
     assert!(!read(root, "src/features/accounts/password_reset.rs").contains("flash"));
 }
+
+#[test]
+fn attachment_fields_keep_a_checked_storage_key() {
+    let fields = parse_fields(&args(&["contract:attachment", "photo:attachment:null"])).unwrap();
+    let shape: Vec<(String, String, String)> =
+        fields.iter().map(|f| (f.column(), f.rust_type(), f.column_call())).collect();
+    let expected = [
+        ("contract_key", "String", "t.string(\"contract_key\").limit(512)"),
+        ("photo_key", "Option<String>", "t.string(\"photo_key\").nullable().limit(512)"),
+    ];
+    let expected: Vec<(String, String, String)> =
+        expected.iter().map(|(a, b, c)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned())).collect();
+    assert_eq!(shape, expected);
+    let message = err(parse_fields(&args(&["contract:attachment:default=x"])));
+    assert!(message.contains("`default=` (em `contract:attachment:default=x`) vale para"), "{message}");
+
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "contract:attachment", "photo:attachment:null"]);
+    model(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let records = read(root, "src/features/leases/records.rs");
+    assert!(
+        records.contains("    #[validate(custom = rors::storage::StorageKey::check)]\n    pub contract_key: String,\n"),
+        "o changeset confere a chave: {records}"
+    );
+    assert!(
+        records.contains("    #[validate(custom = rors::storage::StorageKey::check)]\n    #[serde(default)]\n    pub photo_key: Option<String>,\n"),
+        "{records}"
+    );
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(
+        factories.contains("contract_key: format!(\"contract/{n}.bin\"),"),
+        "uma chave válida por linha: {factories}"
+    );
+    api(root, &api_opts("Lease", "v1")).unwrap().apply(root, false).unwrap();
+    let test = read(root, "tests/api_v1_leases.rs");
+    assert!(test.contains("\"contract_key\": \"arquivos/exemplo.pdf\""), "{test}");
+
+    let tmp = fullstack();
+    let root = tmp.path();
+    let message = err(scaffold(root, &opts("Lease", &args(&["contract:attachment"]), None), NOW));
+    assert!(
+        message.contains("`contract:attachment` é `attachment`") && message.contains("rors generate resource"),
+        "{message}"
+    );
+}

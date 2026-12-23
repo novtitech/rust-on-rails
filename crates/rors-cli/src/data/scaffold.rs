@@ -60,7 +60,13 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     if let Some(field) = opts.fields.iter().find(|f| f.split(':').nth(1) == Some("binary")) {
         bail!(
             "o campo `{field}` é `binary`, que não tem campo de formulário; use `rors generate resource` ou guarde o \
-             caminho do arquivo em `string`"
+             arquivo no storage com `attachment`"
+        );
+    }
+    if let Some(field) = opts.fields.iter().find(|f| f.split(':').nth(1) == Some("attachment")) {
+        bail!(
+            "o campo `{field}` é `attachment`, cujo formulário depende do upload de arquivos, que ainda não existe; \
+             use `rors generate resource` (a action recebe a chave do arquivo já gravado no storage) ou gere sem ele"
         );
     }
     if let Some(field) = opts.fields.iter().find(|f| f.split(':').nth(1) == Some("json")) {
@@ -892,8 +898,9 @@ fn input(field: &Field) -> String {
             format!("({value} ?? \"\").slice(0, 16)"),
             "`${e.target.value}:00Z`".to_owned(),
         ),
-        // O scaffold recusa `binary` e `json` antes de chegar aqui; o `uuid` é texto de 36 caracteres.
-        Kind::String | Kind::Binary | Kind::Json | Kind::Uuid => {
+        // O scaffold recusa `binary`, `json` e `attachment` antes de chegar aqui; o `uuid` é texto de
+        // 36 caracteres.
+        Kind::String | Kind::Binary | Kind::Json | Kind::Uuid | Kind::Attachment => {
             let limit = if field.kind == Kind::Uuid { Some(36) } else { field.limit };
             let max = limit.map(|n| format!("\n            maxLength={{{n}}}")).unwrap_or_default();
             (

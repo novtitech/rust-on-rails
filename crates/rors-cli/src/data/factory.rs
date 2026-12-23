@@ -141,6 +141,8 @@ fn value(field: &Field) -> String {
         Kind::Binary => "vec![1, 2, 3]".to_owned(),
         // Um valor novo por linha: cabe num campo `:uniq`.
         Kind::Uuid => "rors::record::Uuid::now_v7()".to_owned(),
+        // Uma chave válida e única por linha; o arquivo em si não é criado.
+        Kind::Attachment => format!("format!(\"{}/{{n}}.bin\")", field.name),
         Kind::Json => "rors::record::Json(rors::serde_json::json!({ \"chave\": \"valor\" }))".to_owned(),
         Kind::References { .. } => field.column(),
         Kind::Enum { type_name, values } => {

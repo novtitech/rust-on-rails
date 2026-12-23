@@ -35,6 +35,8 @@ struct RustField {
     not_blank: bool,
     /// `length(max = N)` no `#[validate(..)]` logo acima.
     max_len: Option<u32>,
+    /// `custom = rors::storage::StorageKey::check` logo acima: a coluna de um `attachment`.
+    storage_key: bool,
 }
 
 /// Aviso da CLI sobre a ordenação da lista (ADR 0193).
@@ -321,6 +323,7 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
     let mut fields = Vec::new();
     let mut not_blank = false;
     let mut max_len = None;
+    let mut storage_key = false;
     for line in lines {
         let line = line.trim();
         if line.starts_with('}') {
@@ -330,6 +333,7 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
             if line.starts_with("#[validate(") {
                 not_blank |= line.contains("not_blank");
                 max_len = max_len.or_else(|| length_max(line));
+                storage_key |= line.contains("StorageKey::check");
             }
             continue;
         }
@@ -337,9 +341,10 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
             continue;
         };
         let ty = ty.trim().trim_end_matches(',').trim();
-        fields.push(RustField { name: field.trim().to_owned(), ty: ty.to_owned(), not_blank, max_len });
+        fields.push(RustField { name: field.trim().to_owned(), ty: ty.to_owned(), not_blank, max_len, storage_key });
         not_blank = false;
         max_len = None;
+        storage_key = false;
     }
     None
 }
@@ -386,6 +391,8 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
         None => (field.ty.as_str(), false),
     };
     let kind = match ty {
+        // A chave de um arquivo: o teste gerado manda uma chave válida.
+        "String" if field.storage_key => Kind::Attachment,
         "String" => Kind::String,
         "i32" => Kind::Integer,
         "i64" => Kind::BigInt,
@@ -418,6 +425,7 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
     };
     let name = match kind {
         Kind::References { .. } => field.name.trim_end_matches("_id").to_owned(),
+        Kind::Attachment => field.name.strip_suffix("_key").unwrap_or(&field.name).to_owned(),
         _ => field.name.clone(),
     };
     let limit = if kind == Kind::String { field.max_len } else { None };
@@ -879,8 +887,20 @@ mod tests {
         assert_eq!(
             fields,
             [
-                RustField { name: "name".into(), ty: "String".into(), not_blank: true, max_len: Some(255) },
-                RustField { name: "notes".into(), ty: "Option<String>".into(), not_blank: false, max_len: None },
+                RustField {
+                    name: "name".into(),
+                    ty: "String".into(),
+                    not_blank: true,
+                    max_len: Some(255),
+                    storage_key: false,
+                },
+                RustField {
+                    name: "notes".into(),
+                    ty: "Option<String>".into(),
+                    not_blank: false,
+                    max_len: None,
+                    storage_key: false,
+                },
             ]
         );
         assert!(struct_fields(content, "Product").is_none(), "prefixo não basta");
@@ -900,7 +920,10 @@ mod tests {
     #[test]
     fn rust_types_map_back_to_generator_fields() {
         let field = |name: &str, ty: &str| {
-            to_field(&RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None }, "")
+            to_field(
+                &RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None, storage_key: false },
+                "",
+            )
         };
         let reference = field("category_id", "CategoryId").unwrap();
         assert_eq!(reference.name, "category");

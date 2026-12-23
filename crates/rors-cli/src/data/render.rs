@@ -141,6 +141,8 @@ pub fn record(names: &Names, fields: &[Field], command: &str, tenant: bool) -> S
             out.push_str(&format!("    #[validate(not_blank, length(max = {}))]\n", field.max_len()));
         } else if field.kind == Kind::String {
             out.push_str(&format!("    #[validate(length(max = {}))]\n", field.max_len()));
+        } else if field.kind == Kind::Attachment {
+            out.push_str("    #[validate(custom = rors::storage::StorageKey::check)]\n");
         }
         if field.nullable {
             out.push_str("    #[serde(default)]\n");

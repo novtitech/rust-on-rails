@@ -21,6 +21,9 @@ pub enum Kind {
     Json,
     /// `rors::record::Uuid`: `UUID` no PostgreSQL e 16 bytes no SQLite (ADR 0417, ADR 0418).
     Uuid,
+    /// Um arquivo do `rors-storage`: a coluna `<nome>_key` guarda a `StorageKey` em texto, com
+    /// até 512 bytes, conferida no changeset (ADR 0437).
+    Attachment,
     /// Chave estrangeira para o Record `target` (tabela `table`).
     References {
         target: String,
@@ -34,18 +37,20 @@ pub enum Kind {
     },
 }
 
+/// Tamanho da coluna de um `attachment`: o `MAX_KEY_BYTES` da `StorageKey`.
+pub const MAX_ATTACHMENT_KEY: u32 = 512;
+
 /// Mais valores num `enum{…}`.
 const MAX_ENUM_VALUES: usize = 64;
 
 /// Tipos aceitos, na ordem mostrada nas mensagens.
-const KINDS: &str =
-    "string, text, integer, bigint, float, boolean, date, datetime, binary, json, uuid, references, enum{a,b}";
+const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, json, uuid, attachment, references, \
+     enum{a,b}";
 
 /// Tipos previstos no docs/07 que ainda não existem, com a alternativa de hoje.
 const PLANNED_KINDS: &[(&str, &str)] = &[
     ("decimal", "use `integer` com centavos (`price_cents:integer`)"),
     ("money", "use `integer` com centavos (`price_cents:integer`)"),
-    ("attachment", "guarde o caminho do arquivo em `string`"),
 ];
 
 /// Nomes de associação reservados pelo `#[derive(Record)]` (ADR 0006).
@@ -217,7 +222,13 @@ fn parse_default(kind: &Kind, value: &str, arg: &str) -> Result<DefaultLit> {
             }
             DefaultLit::Text(value.to_owned())
         }
-        Kind::Date | Kind::DateTime | Kind::Binary | Kind::Json | Kind::Uuid | Kind::References { .. } => bail!(
+        Kind::Date
+        | Kind::DateTime
+        | Kind::Binary
+        | Kind::Json
+        | Kind::Uuid
+        | Kind::Attachment
+        | Kind::References { .. } => bail!(
             "`default=` (em `{arg}`) vale para string, text, integer, bigint, float e boolean; para os outros \
              tipos, use `.nullable()` ou acrescente o padrão à mão na migration"
         ),
@@ -225,10 +236,11 @@ fn parse_default(kind: &Kind, value: &str, arg: &str) -> Result<DefaultLit> {
 }
 
 impl Field {
-    /// Nome da coluna: o do campo, ou `<nome>_id` numa referência.
+    /// Nome da coluna: o do campo, `<nome>_id` numa referência ou `<nome>_key` num arquivo.
     pub fn column(&self) -> String {
         match self.kind {
             Kind::References { .. } => format!("{}_id", self.name),
+            Kind::Attachment => format!("{}_key", self.name),
             _ => self.name.clone(),
         }
     }
@@ -236,7 +248,7 @@ impl Field {
     /// Tipo Rust do campo no Record e no changeset.
     pub fn rust_type(&self) -> String {
         let ty = match &self.kind {
-            Kind::String | Kind::Text => "String".to_owned(),
+            Kind::String | Kind::Text | Kind::Attachment => "String".to_owned(),
             Kind::Integer => "i32".to_owned(),
             Kind::BigInt => "i64".to_owned(),
             Kind::Float => "f64".to_owned(),
@@ -299,6 +311,7 @@ impl Field {
             Kind::Binary => "[1, 2, 3]".to_owned(),
             Kind::Json => "{\"chave\": \"valor\"}".to_owned(),
             Kind::Uuid => format!("\"{SAMPLE_UUID}\""),
+            Kind::Attachment => "\"arquivos/exemplo.pdf\"".to_owned(),
             Kind::References { .. } if self.nullable => "null".to_owned(),
             Kind::References { .. } => "999".to_owned(),
             Kind::Enum { values, .. } => format!("\"{}\"", values.first().map_or("", String::as_str)),
@@ -334,6 +347,8 @@ fn dsl_method(kind: &Kind) -> &'static str {
         Kind::Binary => "binary",
         Kind::Json => "json",
         Kind::Uuid => "uuid",
+        // A chave em texto; o limite vem de `MAX_ATTACHMENT_KEY`.
+        Kind::Attachment => "string",
         Kind::References { .. } => "references",
         // O enum é texto; o `DbEnum` confere o valor.
         Kind::Enum { .. } => "string",
@@ -450,12 +465,14 @@ fn parse_field(arg: &str) -> Result<Field> {
         "binary" => Kind::Binary,
         "json" => Kind::Json,
         "uuid" => Kind::Uuid,
+        "attachment" => Kind::Attachment,
         "references" => references(name)?,
         other if other.starts_with("enum{") => enum_kind(name, other, arg)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
     };
+    let limit = (kind == Kind::Attachment).then_some(MAX_ATTACHMENT_KEY);
     let mut field =
-        Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None, limit: None };
+        Field { name: name.to_owned(), kind, nullable: false, unique: false, index: false, default: None, limit };
     for modifier in parts {
         match modifier {
             "null" => field.nullable = true,
