@@ -457,6 +457,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0411-resource-com-tenant",
     "decisoes/0412-contract-aceito-pela-marca",
     "decisoes/0413-generate-rename-column",
+    "decisoes/0414-rename-column-no-mcp",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

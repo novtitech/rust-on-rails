@@ -244,14 +244,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "generate",
         title: "Geradores",
-        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens`, `email_confirmation`, `magic_link`, `rbac` e `tenant`, sem `name`; os cinco últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de páginas (`page`: `name` como `<fatia>/<Pagina>` e, opcional, `path`; exige o preset fullstack) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
+        description: "Geradores de dados (`migration`, `model`, `resource`, `scaffold` com páginas e policy no preset fullstack, `api` versionada sobre um Record existente) de autenticação (`auth`, `api_tokens`, `email_confirmation`, `magic_link`, `rbac` e `tenant`, sem `name`; os cinco últimos exigem `auth`) de e-mail (`mailer`: `slice` existente e `name` do e-mail em snake_case) e de jobs (`job`: `slice` existente, `name` em CamelCase e, opcionais, `queue` e `cron`) de páginas (`page`: `name` como `<fatia>/<Pagina>` e, opcional, `path`; exige o preset fullstack) de portas (`port`: `slice` existente e `name` da trait em CamelCase; cria o adaptador e o falso em `src/infra/` e os registra no app) de renomeação sem janela (`rename_column`: `name` do Record, `field` de hoje e `column` nova; gera a coluna nova, o `dual_write` e a cópia em lotes) e de ADRs (`decision`: `name` é o título; cria `docs/decisions/NNNN-<título>.md` com o número seguinte). Simulação por padrão: devolve os arquivos e o conteúdo, sem gravar. `apply: true` grava e exige o perfil `develop`.",
         read_only: false,
         runs_code: false,
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["migration", "data_migration", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "magic_link", "rbac", "tenant", "mailer", "job", "page", "port", "decision"] },
+                    "kind": { "type": "string", "enum": ["migration", "data_migration", "rename_column", "model", "resource", "scaffold", "api", "auth", "api_tokens", "email_confirmation", "magic_link", "rbac", "tenant", "mailer", "job", "page", "port", "decision"] },
                     "name": { "type": "string", "description": "CamelCase: `CreateProducts`, `Product` (não use com `auth`); em `mailer`, o e-mail em snake_case, como `boas_vindas`" },
                     "fields": { "type": "array", "items": { "type": "string" }, "description": "`nome:tipo[:null|uniq|index|default=<valor>]`, ex.: `price_cents:integer`" },
                     "slice": { "type": "string", "description": "Fatia (padrão: plural do Record)" },
@@ -263,6 +263,8 @@ pub(crate) const TOOLS: &[Tool] = &[
                     "nav": { "type": "boolean", "default": false, "description": "Só em `page`: põe a página no menu do `AppLayout` (`web/src/layouts/nav.ts`, acima da marca `rors:nav`)" },
                     "owner": { "type": "boolean", "default": false, "description": "Só em `scaffold`: cada registro é do usuário logado (`user:references`, dono vindo da sessão, policy pelo dono; exige `auth`)" },
                     "tenant": { "type": "boolean", "default": false, "description": "Só em `model` e `resource`: o Record é de uma organização (`organization_id` e `#[record(tenant = \"organization_id\")]`; no `resource`, as actions pedem login e o subdomínio; exige `tenant`)" },
+                    "field": { "type": "string", "maxLength": 63, "description": "Só em `rename_column`: o campo de hoje, que é a coluna a renomear, como `stock`" },
+                    "column": { "type": "string", "maxLength": 63, "description": "Só em `rename_column`: o nome da coluna nova, como `quantity`" },
                     "apply": { "type": "boolean", "default": false }
                 },
                 "required": ["kind"],
@@ -1132,6 +1134,19 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             }
             data::decision(root, args.required_str("name")?, now)?
         }
+        "rename_column" => {
+            if !fields.is_empty() || slice.is_some() {
+                return Err(ToolError::args("`rename_column` não aceita `fields` nem `slice`"));
+            }
+            let opts = data::RenameOpts {
+                record: args.required_str("name")?,
+                field: args.required_str("field")?,
+                column: args.required_str("column")?,
+            };
+            let renamed = data::rename_column(root, &opts, now)?;
+            warnings = renamed.warnings;
+            renamed.plan
+        }
         "data_migration" => {
             if !fields.is_empty() || slice.is_some() {
                 return Err(ToolError::args("`data_migration` não aceita `fields` nem `slice`"));
@@ -1798,6 +1813,47 @@ mod tests {
         let err = call(&read, "generate", &tenant).unwrap_err();
         assert_eq!(err.code, "RORS-AI-008");
         assert!(err.message.contains("`tenant` só vale em `model` e `resource`"), "{}", err.message);
+    }
+
+    #[test]
+    fn generate_rename_column_simulates_the_expand_and_the_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = crate::generate::NewProject {
+            name: "loja",
+            preset: "api",
+            rors_dep: crate::generate::rors_dependency(None, crate::generate::Database::Sqlite),
+            rors_dev_dep: crate::generate::rors_dev_dependency(None, crate::generate::Database::Sqlite),
+            database: crate::generate::Database::Sqlite,
+        };
+        crate::generate::new_project(dir.path(), &opts).unwrap();
+        let fields = vec!["stock:integer".to_owned()];
+        let model = crate::data::DataOpts {
+            record: "Product",
+            fields: &fields,
+            slice: None,
+            crate_name: "loja",
+            tenant: false,
+        };
+        crate::data::model(dir.path(), &model, 1_796_558_400).unwrap().apply(dir.path(), false).unwrap();
+
+        let read = Env { root: Some(dir.path().to_path_buf()), profile: Profile::Read, client: String::new() };
+        let args = json!({ "kind": "rename_column", "name": "Product", "field": "stock", "column": "quantity" });
+        let sim = call(&read, "generate", &args).unwrap();
+        let changes = sim["changes"].as_array().unwrap();
+        let records = changes.iter().find(|c| c["path"] == "src/features/products/records.rs").expect("records.rs");
+        assert!(
+            records["content"].as_str().is_some_and(|t| t.contains("dual_write(stock = \"quantity\")")),
+            "{records}"
+        );
+        let backfill =
+            changes.iter().find(|c| c["path"].as_str().is_some_and(|p| p.ends_with("_backfill_products_quantity.rs")));
+        assert!(backfill.is_some(), "{sim}");
+        assert!(!dir.path().join("db/data_migrations").exists(), "nada gravado");
+        let missing = json!({ "kind": "rename_column", "name": "Product", "field": "stock" });
+        assert_eq!(call(&read, "generate", &missing).unwrap_err().code, "RORS-AI-008", "sem `column`");
+        let unknown = json!({ "kind": "rename_column", "name": "Product", "field": "price", "column": "cost" });
+        let err = call(&read, "generate", &unknown).unwrap_err();
+        assert!(err.message.contains("não tem o campo `price`"), "{}", err.message);
     }
 
     #[test]
