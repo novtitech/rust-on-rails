@@ -1038,6 +1038,7 @@ Com `.jobs()` em `App::builder()` e a tabela criada por `rors::jobs::create_jobs
 | `<app> jobs failed [--json]` | os 50 jobs falhos mais recentes, com o último erro e, nos que têm, o tenant (`tenant N` no texto, campo `tenant` no JSON; [ADR 0392](decisoes/0392-tenant-nos-jobs-falhos.md)) |
 | `<app> jobs retry <id>` | devolve um job falho à fila com as tentativas zeradas |
 | `<app> jobs discard <id>` | apaga um job falho |
+| `<app> jobs discard --tenant <id>` | apaga todos os jobs de um tenant removido: pendentes, agendados, falhos e em execução, que terminam a tentativa e não voltam. Diz quantos apagou; o `--tenant` não vale em outro comando ([ADR 0397](decisoes/0397-jobs-discard-tenant.md)) |
 
 Com `jobs.worker_in_server = true`, o `serve` também roda um worker no mesmo processo. Sem `.jobs()`, esses comandos saem com `RORS-JOB-003`.
 

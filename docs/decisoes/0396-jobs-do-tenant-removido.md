@@ -32,5 +32,5 @@ Com o [ADR 0390](0390-tenant-nos-jobs.md), o job enfileirado num escopo de tenan
 
 ## Fora deste incremento
 
-- `jobs discard --tenant N` na CLI do app.
+- `jobs discard --tenant N` na CLI do app (chegou no ADR 0397).
 - Apagar as entregas de eventos e os agendamentos (`cron`), que não têm tenant.
