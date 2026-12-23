@@ -47,4 +47,4 @@ No PostgreSQL, esse comando pega o lock mais forte da tabela e confere todas as 
 ## Fora deste incremento
 
 - O `change_column` na DSL.
-- Outras mudanças de coluna escritas à mão que travam a tabela, como a troca de tipo (`ALTER COLUMN .. TYPE`).
+- Outras mudanças de coluna escritas à mão que travam a tabela, como a troca de tipo (`ALTER COLUMN .. TYPE`; chegou no [ADR 0421](0421-lint-de-alter-column-type.md)).

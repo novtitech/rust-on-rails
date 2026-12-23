@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Regra `alter_column_type` (`Lint::AlterColumnType`) no `rors db lint`: aviso para `ALTER COLUMN .. TYPE` (e `SET DATA TYPE`) escrito à mão sobre uma tabela existente, que em geral reescreve a tabela travada no PostgreSQL, com o expand/contract como correção (ADR 0421).
 - Regra `set_not_null` (`Lint::SetNotNull`) no `rors db lint`: aviso para `ALTER TABLE .. SET NOT NULL` escrito à mão sobre uma tabela existente, que trava a tabela no PostgreSQL, com a sequência `CHECK .. NOT VALID` + `VALIDATE CONSTRAINT` como correção (ADR 0420).
 - Chave `tenant` nas regras de `[[security.rate_limit.rules]]`: limita cada tenant resolvido pelo `ResolveTenant` do app, conferida na camada `Tenant` antes da action; sem tenant, a regra não se aplica, e uma regra com `tenant` num app sem `.tenant::<T>()` impede o boot com `RORS-SEC-004` (ADR 0419).
 - `campo:uuid` nos geradores de dados (`migration`, `model`, `resource`, `scaffold`) e no `rors g api`: o campo `rors::record::Uuid`, a coluna `t.uuid(..)`, um UUID fixo nos testes gerados e `Uuid::now_v7()` na factory (ADR 0418).
