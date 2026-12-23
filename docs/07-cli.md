@@ -44,6 +44,7 @@ rors
 │   ├── document   <Nome>              documento MongoDB · `wide_row` Cassandra · `kv` Redis
 │   ├── rbac                           papéis, permissões e enum Permission
 │   ├── data_migration <Nome>          backfill em lotes, retomável
+│   ├── rename_column <Record> <campo> <nova>  expand e migrate de uma renomeação (ADR 0413)
 │   ├── decision   "<título>"          ADR em docs/decisions/ com o número seguinte (ADR 0214)
 │   ├── monitoring [--grafana --prometheus --slo]  dashboards, alertas, ServiceMonitor, SLOs (ADRs 0217 a 0219)
 │   ├── otel-collector                 configuração do Collector
@@ -193,6 +194,16 @@ O nome é interpretado por convenção, como no Rails. A tabela abaixo é o plan
 ### `rors generate data_migration BackfillProductSlugs`
 
 Disponível desde o [ADR 0104](decisoes/0104-generate-data-migration.md). Cria `db/data_migrations/d<carimbo>_backfill_product_slugs.rs` com a função `#[rors::data_migration]` e o exemplo de lote no comentário, registra o módulo em `db/data_migrations/mod.rs` (criado na primeira vez) e, na primeira vez, declara `mod data_migrations;` em `src/lib.rs`, logo depois de `mod migrations;`. Até ser escrita, a função gerada devolve `RORS-DB-035`: o `rors db data` para nela sem gravar nada, e ela nunca fica marcada como concluída vazia. Aceita `--dry-run` e `--json`, e também `rors g data-migration`; no MCP, `kind: "data_migration"`.
+
+### `rors generate rename_column Product stock quantity`
+
+Disponível desde o [ADR 0413](decisoes/0413-generate-rename-column.md). Gera as fases "expand" e "migrate" do expand/contract ([docs/04 §4.11](04-camada-de-dados.md#411-migrations)):
+
+- a migration `add_quantity_to_products`, com a coluna nova anulável e o tipo do campo (`String` vira `text`);
+- `dual_write(stock = "quantity")` no `#[record(..)]` de `Product`, com o `records.rs` formatado;
+- a migration de dados `backfill_products_quantity`, já escrita, que copia `stock` para `quantity` em lotes de 500 com `rors db data`.
+
+Recusa um campo que não existe, a coluna nova que já é campo, o `id`, a coluna do tenant e uma fase "expand" já gerada. Também recusa referências, enums e newtypes, dizendo o passo a passo manual. Os índices da coluna antiga não são copiados: o aviso final pede para recriá-los. As fases "switch" e "contract" ficam à mão por enquanto. Aceita `--dry-run` e `--json`, e também `rors g rename-column`.
 
 ### `rors generate page orders/Checkout`
 

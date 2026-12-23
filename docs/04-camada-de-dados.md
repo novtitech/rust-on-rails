@@ -949,7 +949,7 @@ async fn score_authors(tx: &mut rors::record::Tx, after: Option<i64>) -> Result<
 - `rors db data status [--json]` mostra o cursor de cada uma.
 - `rors g data_migration BackfillProductSlugs` cria o arquivo em `db/data_migrations/` e liga o módulo ([ADR 0104](decisoes/0104-generate-data-migration.md)); até ser escrita, a função devolve `RORS-DB-035`, e o `db data` para nela sem marcá-la como concluída.
 
-**Zero downtime (expand/contract).** Mudanças destrutivas são divididas em fases que o gerador produz e o lint verifica:
+**Zero downtime (expand/contract).** Mudanças destrutivas são divididas em fases que o gerador produz e o lint verifica. As fases 1 e 2 de uma renomeação saem de `rors g rename_column Product stock quantity` ([ADR 0413](decisoes/0413-generate-rename-column.md)):
 
 | Fase | Deploy | Exemplo: renomear `stock` → `quantity` |
 |------|--------|----------------------------------------|

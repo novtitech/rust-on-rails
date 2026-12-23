@@ -34,4 +34,4 @@ O `rors db lint` avisava sobre esse `drop_column` como sobre qualquer outro ([AD
 
 ## Fora deste incremento
 
-- O gerador das fases (`rors g migration --rename`).
+- O gerador das fases (`rors g migration --rename`) (as fases "expand" e "migrate" chegaram no ADR 0413, como `rors g rename_column`).

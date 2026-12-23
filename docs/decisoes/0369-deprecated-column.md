@@ -49,7 +49,7 @@ Tirar o campo tem uma armadilha. Se `stock` é `NOT NULL` e não tem padrão, to
 - **Fora deste incremento:**
   - silenciar o aviso de `drop_column` ([ADR 0043](0043-lint-de-migrations.md)) quando a coluna apagada está marcada (chegou no ADR 0412, como achado aceito);
   - avisar sobre consultas `sql!` que ainda citam a coluna marcada (chegou no ADR 0370);
-  - o gerador das fases (`rors g migration --rename`).
+  - o gerador das fases (`rors g migration --rename`) (as fases "expand" e "migrate" chegaram no ADR 0413, como `rors g rename_column`).
 
 ## Verificação
 
