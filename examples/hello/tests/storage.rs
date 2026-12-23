@@ -32,9 +32,12 @@ async fn storage_boots_creates_the_root_and_round_trips_files() {
 
 #[tokio::test]
 async fn an_invalid_storage_section_stops_the_boot() {
+    // O serviço `s3` sem bucket nem credenciais não sobe (ADR 0443).
     let err = hello::app().storage().set("storage.service", "s3").env("test").build().expect_err("boot recusado");
     let text = err.to_string();
-    assert!(text.contains("RORS-STOR-001") && text.contains("s3"), "{text}");
+    assert!(text.contains("RORS-STOR-001") && text.contains("storage.s3.bucket"), "{text}");
+    let err = hello::app().storage().set("storage.service", "gcs").env("test").build().expect_err("boot recusado");
+    assert!(err.to_string().contains("use `disk`, `s3` ou `memory`"), "{err}");
 
     let err = hello::app().storage().set("storage.root", "../fora").env("test").build().expect_err("raiz recusada");
     let text = err.to_string();

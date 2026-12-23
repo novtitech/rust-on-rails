@@ -81,7 +81,7 @@ async fn memory_works_only_in_local_environments() {
 fn invalid_settings_stop_the_boot() {
     let dir = tempfile::tempdir().unwrap();
     for (key, value, expected) in [
-        ("RORS__STORAGE__SERVICE", "s3", "não existe"),
+        ("RORS__STORAGE__SERVICE", "gcs", "use `disk`, `s3` ou `memory`"),
         ("RORS__STORAGE__ROOT", "", "vazia"),
         ("RORS__STORAGE__ROOT", "../fora", "`..`"),
         ("RORS__STORAGE__MAX_OBJECT_BYTES", "0", "entre 1"),
@@ -410,4 +410,194 @@ async fn discard_removes_the_file_and_never_fails() {
     store.discard("../fora").await;
     store.discard("").await;
     assert!(dir.path().join("storage").is_dir(), "a raiz continua lá");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Serviço `s3` (ADR 0443)
+// ---------------------------------------------------------------------------------------------
+
+/// Credenciais fictícias do bucket falso.
+const S3_KEY_ID: &str = "AKIDEXEMPLO";
+const S3_SECRET: &str = "segredo-ficticio-do-teste";
+
+/// O que o bucket falso guarda e o que recebeu: método e caminho de cada requisição.
+#[derive(Clone, Default)]
+struct FakeBucket {
+    objects: std::sync::Arc<Mutex<BTreeMap<String, Bytes>>>,
+    requests: std::sync::Arc<Mutex<Vec<String>>>,
+}
+
+/// Um bucket S3 falso em `127.0.0.1`, em memória, que recalcula a assinatura SigV4 de cada
+/// requisição com o segredo fictício e recusa com `403` a que não bate, como o S3.
+async fn fake_bucket() -> (String, FakeBucket) {
+    use axum::body::Bytes as Body;
+    use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+
+    async fn handle(
+        axum::extract::State(bucket): axum::extract::State<FakeBucket>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Body,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+        let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+        let (host, date, payload) = (text("host"), text("x-amz-date"), text("x-amz-content-sha256"));
+        let expected = crate::sigv4::authorization(
+            &crate::sigv4::Credentials { access_key_id: S3_KEY_ID, secret_access_key: S3_SECRET },
+            &crate::sigv4::Scope { region: "us-east-1", service: "s3" },
+            &date,
+            &crate::sigv4::SignedRequest {
+                method: method.as_str(),
+                path: uri.path(),
+                query: &[],
+                headers: &[("host", &host), ("x-amz-content-sha256", &payload), ("x-amz-date", &date)],
+                payload_sha256: &payload,
+            },
+        );
+        if text("authorization") != expected {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        if payload != crate::sigv4::sha256_hex(&body) {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        bucket.requests.lock().unwrap().push(format!("{method} {}", uri.path()));
+        let path = uri.path().to_owned();
+        if path.contains("/lento/") {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+        let mut objects = bucket.objects.lock().unwrap();
+        match method {
+            Method::PUT => {
+                objects.insert(path, body);
+                StatusCode::OK.into_response()
+            }
+            Method::GET | Method::HEAD => match objects.get(&path) {
+                Some(bytes) => {
+                    let body = if method == Method::GET { bytes.clone() } else { Bytes::new() };
+                    ([(header::LAST_MODIFIED, "Fri, 24 May 2013 00:00:00 GMT")], body).into_response()
+                }
+                None => StatusCode::NOT_FOUND.into_response(),
+            },
+            Method::DELETE => {
+                objects.remove(&path);
+                StatusCode::NO_CONTENT.into_response()
+            }
+            _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        }
+    }
+
+    let bucket = FakeBucket::default();
+    let app = axum::Router::new().fallback(handle).with_state(bucket.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (endpoint, bucket)
+}
+
+/// `vars` com `name` trocado por `value` (a primeira ocorrência de uma variável é a que vale).
+fn set(mut vars: Vec<(&'static str, String)>, name: &'static str, value: &str) -> Vec<(&'static str, String)> {
+    vars.retain(|(n, _)| *n != name);
+    vars.push((name, value.to_owned()));
+    vars
+}
+
+/// As variáveis de um `Storage` no serviço `s3` apontado para `endpoint`, com o bucket no caminho.
+fn s3_vars(endpoint: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("RORS__STORAGE__SERVICE", "s3".into()),
+        ("RORS__STORAGE__S3__BUCKET", "loja-arquivos".into()),
+        ("RORS__STORAGE__S3__ENDPOINT", endpoint.into()),
+        ("RORS__STORAGE__S3__PATH_STYLE", "true".into()),
+        ("RORS__STORAGE__S3__ACCESS_KEY_ID", S3_KEY_ID.into()),
+        ("RORS__STORAGE__S3__SECRET_ACCESS_KEY", S3_SECRET.into()),
+    ]
+}
+
+#[tokio::test]
+async fn s3_round_trips_objects_through_signed_requests() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_vars(&endpoint)).expect("serviço s3");
+    assert!(format!("{store:?}").contains("\"s3\""), "{store:?}");
+    let k = key("relatorios/2026/vendas.csv");
+    assert!(!store.exists(&k).await.unwrap());
+    assert_eq!(store.get(&k).await.unwrap(), None);
+
+    assert_eq!(store.put(&k, "a,b\n1,2\n").await.unwrap(), 8);
+    assert!(store.exists(&k).await.unwrap());
+    assert_eq!(store.get(&k).await.unwrap().as_deref(), Some(&b"a,b\n1,2\n"[..]));
+    let file = store.open(&k).await.unwrap().expect("o objeto existe");
+    assert_eq!(file.len(), 8);
+    let modified = file.modified().expect("o `Last-Modified` do bucket");
+    assert_eq!(modified, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_369_353_600));
+
+    assert_eq!(store.put_stream(&key("uploads/b.txt"), Chunks::ok(&["par", "tes"])).await.unwrap(), 6);
+    assert_eq!(store.get(&key("uploads/b.txt")).await.unwrap().as_deref(), Some(&b"partes"[..]));
+
+    assert!(store.delete(&k).await.unwrap());
+    assert!(!store.delete(&k).await.unwrap(), "apagar de novo devolve `false`");
+    store.discard("uploads/b.txt").await;
+    assert!(bucket.objects.lock().unwrap().is_empty(), "o bucket ficou vazio");
+    let requests = bucket.requests.lock().unwrap().clone();
+    assert!(requests.contains(&"PUT /loja-arquivos/relatorios/2026/vendas.csv".to_owned()), "{requests:?}");
+    assert!(requests.contains(&"DELETE /loja-arquivos/uploads/b.txt".to_owned()), "{requests:?}");
+}
+
+#[tokio::test]
+async fn s3_failures_become_storage_errors_without_leaking_the_secret() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+
+    // Outro segredo: o bucket recusa a assinatura com `403`.
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__S3__SECRET_ACCESS_KEY", "outro-segredo");
+    let store = storage(&dir, "test", vars).unwrap();
+    let err = store.put(&key("a.txt"), "x").await.unwrap_err();
+    assert!(matches!(err, StorageError::Io { kind: std::io::ErrorKind::PermissionDenied, .. }), "{err:?}");
+    assert!(err.to_string().contains("RORS-STOR-004") && !err.to_string().contains("outro-segredo"), "{err}");
+
+    // Um objeto acima do limite não é lido.
+    bucket.objects.lock().unwrap().insert("/loja-arquivos/grande.bin".into(), Bytes::from(vec![0; 10]));
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__MAX_OBJECT_BYTES", "4");
+    let store = storage(&dir, "test", vars).unwrap();
+    let err = store.get(&key("grande.bin")).await.unwrap_err();
+    assert!(matches!(err, StorageError::TooLarge { size: 10, limit: 4, .. }), "{err:?}");
+
+    // O prazo vale para a operação inteira.
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__S3__TIMEOUT", "1s");
+    let store = storage(&dir, "test", vars).unwrap();
+    let err = store.get(&key("lento/a.txt")).await.unwrap_err();
+    assert!(matches!(err, StorageError::Io { kind: std::io::ErrorKind::TimedOut, .. }), "{err:?}");
+
+    // Ninguém escutando: falha de conexão, não pânico.
+    let store = storage(&dir, "test", s3_vars("http://127.0.0.1:9")).unwrap();
+    assert!(matches!(store.exists(&key("a.txt")).await, Err(StorageError::Io { .. })));
+}
+
+#[test]
+fn s3_configuration_is_checked_at_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = |env: &str, extra: Vec<(&'static str, String)>| {
+        let vars = extra.into_iter().fold(s3_vars("http://127.0.0.1:9000"), |vars, (n, v)| set(vars, n, &v));
+        storage(&dir, env, vars).unwrap_err()
+    };
+    let cases = [
+        ("test", vec![("RORS__STORAGE__S3__BUCKET", "Loja_Arquivos".into())], "não é um nome de bucket"),
+        ("test", vec![("RORS__STORAGE__S3__BUCKET", "".into())], "não é um nome de bucket"),
+        ("test", vec![("RORS__STORAGE__S3__REGION", "US East".into())], "não é uma região"),
+        ("test", vec![("RORS__STORAGE__S3__SECRET_ACCESS_KEY", "".into())], "RORS__STORAGE__S3__SECRET_ACCESS_KEY"),
+        ("test", vec![("RORS__STORAGE__S3__TIMEOUT", "20m".into())], "entre 1s e 10m"),
+        ("production", vec![], "`http://` só vale em `development` e `test`"),
+        ("test", vec![("RORS__STORAGE__S3__ENDPOINT", "ftp://bucket".into())], "precisa ser `https://`"),
+        ("test", vec![("RORS__STORAGE__S3__ENDPOINT", "https://u:s3nh4@minio.local".into())], "usuário e senha"),
+        ("test", vec![("RORS__STORAGE__S3__ENDPOINT", "https://minio.local/base".into())], "caminho"),
+        ("test", vec![("RORS__STORAGE__S3__PATH_STYLE", "false".into())], "ligue `storage.s3.path_style`"),
+    ];
+    for (env, extra, expected) in cases {
+        let err = refused(env, extra);
+        assert!(err.contains("RORS-STOR-001") && err.contains(expected), "{expected}: {err}");
+        assert!(!err.contains(S3_SECRET) && !err.contains("s3nh4"), "a mensagem não repete credenciais: {err}");
+    }
+    let vars = set(s3_vars("https://minio.local"), "RORS__STORAGE__S3__ENDPOINT", "");
+    assert!(storage(&dir, "production", vars).is_ok(), "sem endpoint, o do AWS S3 com HTTPS");
 }

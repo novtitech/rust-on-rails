@@ -96,13 +96,75 @@ pub struct StorageSection {
     pub root: String,
     /// Maior arquivo aceito, em bytes (padrão 25 MiB).
     pub max_object_bytes: u64,
+    /// O serviço `s3`, `[storage.s3]` (ADR 0443).
+    pub s3: S3Section,
 }
 
 impl Default for StorageSection {
     fn default() -> Self {
-        Self { service: "disk".into(), root: "storage".into(), max_object_bytes: 25 * 1024 * 1024 }
+        Self {
+            service: "disk".into(),
+            root: "storage".into(),
+            max_object_bytes: 25 * 1024 * 1024,
+            s3: S3Section::default(),
+        }
     }
 }
+
+/// O serviço `s3` do `.storage()`, `[storage.s3]` (ADR 0443): o AWS S3 ou um compatível
+/// (Cloudflare R2, MinIO, Tigris).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct S3Section {
+    /// O bucket dos arquivos (obrigatório com `storage.service = "s3"`).
+    pub bucket: String,
+    /// A região da assinatura (padrão `us-east-1`).
+    pub region: String,
+    /// O endereço do serviço; vazio usa `https://s3.<region>.amazonaws.com`.
+    pub endpoint: String,
+    /// O bucket no caminho (`<endpoint>/<bucket>/<chave>`), não no host (padrão `false`).
+    pub path_style: bool,
+    /// O id da chave de acesso; sensível, defina por `RORS__STORAGE__S3__ACCESS_KEY_ID`.
+    pub access_key_id: String,
+    /// O segredo da chave de acesso; sensível, defina por `RORS__STORAGE__S3__SECRET_ACCESS_KEY`.
+    pub secret_access_key: String,
+    /// Prazo de cada operação, da conexão ao fim do corpo (padrão `30s`).
+    pub timeout: HumanDuration,
+}
+
+impl Default for S3Section {
+    fn default() -> Self {
+        Self {
+            bucket: String::new(),
+            region: "us-east-1".into(),
+            endpoint: String::new(),
+            path_style: false,
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            timeout: HumanDuration::from_secs(30),
+        }
+    }
+}
+
+impl fmt::Debug for S3Section {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked = |v: &str| if v.is_empty() { "" } else { "****" };
+        f.debug_struct("S3Section")
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("endpoint", &self.endpoint)
+            .field("path_style", &self.path_style)
+            .field("access_key_id", &masked(&self.access_key_id))
+            .field("secret_access_key", &masked(&self.secret_access_key))
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+/// Menor e maior prazo aceitos em `storage.s3.timeout`.
+pub const S3_TIMEOUT_RANGE: std::ops::RangeInclusive<std::time::Duration> =
+    std::time::Duration::from_secs(1)..=std::time::Duration::from_secs(600);
 
 /// Um destino de webhooks enviados, `[outgoing_webhooks.<nome>]` (ADR 0426): a URL que recebe,
 /// o segredo da assinatura, o cabeçalho, o prazo e se a URL pode apontar para uma rede privada.
@@ -1772,7 +1834,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "storage.service",
-        description: "Onde o `.storage()` guarda os arquivos (ADR 0431): `disk` (padrão), na pasta `storage.root`, ou `memory`, que perde tudo ao reiniciar e só vale em `development` e `test`. Outro valor impede o boot (`RORS-STOR-001`).",
+        description: "Onde o `.storage()` guarda os arquivos (ADR 0431): `disk` (padrão), na pasta `storage.root`; `s3`, num bucket do AWS S3 ou compatível, configurado em `[storage.s3]` (ADR 0443); ou `memory`, que perde tudo ao reiniciar e só vale em `development` e `test`. Outro valor impede o boot (`RORS-STOR-001`).",
         kind: "string",
         reloadable: false,
         sensitive: false,
@@ -1790,6 +1852,62 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "storage.max_object_bytes",
         description: "Maior arquivo aceito por `put`, em bytes (padrão `26214400`, 25 MiB; de 1 a 5 GiB). Acima disso, `put` recusa com `RORS-STOR-003` antes de gravar, e `get` recusa um arquivo maior que o limite.",
         kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.bucket",
+        description: "Bucket dos arquivos do serviço `s3` (ADR 0443). Obrigatório com `storage.service = \"s3\"`: de 3 a 63 caracteres entre letras minúsculas, dígitos, `.` e `-`, começando e terminando em letra ou dígito. Inválido ou vazio impede o boot (`RORS-STOR-001`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.region",
+        description: "Região do bucket, usada na assinatura SigV4 e no endereço padrão (padrão `us-east-1`). O R2 usa `auto`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.endpoint",
+        description: "Endereço do serviço compatível com S3 (`https://<conta>.r2.cloudflarestorage.com`, `https://fly.storage.tigris.dev`). Vazio usa `https://s3.<region>.amazonaws.com`. Precisa ser `https://`; `http://` só em `development` e `test`, como um MinIO local. Sem usuário, senha, consulta nem fragmento.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.path_style",
+        description: "Põe o bucket no caminho (`<endpoint>/<bucket>/<chave>`) em vez do host (`<bucket>.<host>`), padrão `false`. Ligue para o MinIO e para buckets com `.` no nome, cujo host não bate com o certificado.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.access_key_id",
+        description: "Id da chave de acesso ao bucket. Obrigatório com o serviço `s3`; defina por `RORS__STORAGE__S3__ACCESS_KEY_ID`, nunca no `rors.toml` versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.secret_access_key",
+        description: "Segredo da chave de acesso, que assina as requisições (SigV4, ADR 0442). Obrigatório com o serviço `s3`; defina por `RORS__STORAGE__S3__SECRET_ACCESS_KEY`, nunca no `rors.toml` versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.timeout",
+        description: "Prazo de cada operação no bucket, da conexão ao fim do corpo (padrão `30s`, de `1s` a `10m`). Estourado, a operação falha com `RORS-STOR-004`.",
+        kind: "duration",
         reloadable: false,
         sensitive: false,
         since: "0.6",
@@ -3814,6 +3932,45 @@ mod tests {
         let dir = project(&[("rors.toml", "[storage]\nbucket = \"x\"\n")]);
         let err = loader(&dir).load().unwrap_err().to_string();
         assert!(err.contains("bucket"), "um campo desconhecido é recusado: {err}");
+    }
+
+    #[test]
+    fn storage_s3_has_safe_defaults_takes_credentials_from_the_environment_and_masks_them() {
+        let dir = project(&[]);
+        let s3 = loader(&dir).load().unwrap().framework().storage.s3.clone();
+        assert_eq!(s3, S3Section::default());
+        assert_eq!((s3.bucket.as_str(), s3.region.as_str(), s3.endpoint.as_str()), ("", "us-east-1", ""));
+        assert!(!s3.path_style);
+        assert_eq!(s3.timeout, HumanDuration::from_secs(30));
+
+        let toml = "[storage]\nservice = \"s3\"\n[storage.s3]\nbucket = \"loja-arquivos\"\nregion = \"auto\"\n\
+                    endpoint = \"https://conta.r2.cloudflarestorage.com\"\npath_style = true\ntimeout = \"5s\"\n";
+        let dir = project(&[("rors.toml", toml)]);
+        let vars = vec![
+            ("RORS__STORAGE__S3__ACCESS_KEY_ID", "AKIDEXEMPLO"),
+            ("RORS__STORAGE__S3__SECRET_ACCESS_KEY", "segredo-ficticio"),
+        ];
+        let s3 = loader(&dir).env_vars(vars).load().unwrap().framework().storage.s3.clone();
+        assert_eq!((s3.bucket.as_str(), s3.region.as_str()), ("loja-arquivos", "auto"));
+        assert_eq!(s3.endpoint, "https://conta.r2.cloudflarestorage.com");
+        assert!(s3.path_style);
+        assert_eq!(s3.timeout, HumanDuration::from_secs(5));
+        assert_eq!((s3.access_key_id.as_str(), s3.secret_access_key.as_str()), ("AKIDEXEMPLO", "segredo-ficticio"));
+        let debug = format!("{s3:?}");
+        assert!(!debug.contains("AKIDEXEMPLO") && !debug.contains("segredo-ficticio"), "{debug}");
+
+        for key in ["storage.s3.access_key_id", "storage.s3.secret_access_key"] {
+            assert!(Config::is_sensitive(key), "{key}");
+        }
+        for key in [
+            "storage.s3.bucket",
+            "storage.s3.region",
+            "storage.s3.endpoint",
+            "storage.s3.path_style",
+            "storage.s3.timeout",
+        ] {
+            assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
+        }
     }
 
     #[test]

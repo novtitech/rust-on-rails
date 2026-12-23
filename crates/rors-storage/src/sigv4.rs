@@ -68,6 +68,33 @@ pub(crate) fn authorization(
     )
 }
 
+/// O caminho como vai para a rede: cada segmento codificado como a SigV4 o assina.
+pub(crate) fn encode_path(path: &str) -> String {
+    encode(path, Slash::Keep)
+}
+
+/// O `x-amz-date` (`AAAAMMDDThhmmssZ`, UTC) de `secs` segundos desde 1970.
+pub(crate) fn amz_date(secs: u64) -> String {
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
+    let time = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z", time / 3600, time % 3600 / 60, time % 60)
+}
+
+/// Ano, mês e dia do dia `days` desde 1970-01-01, pelo algoritmo de Howard Hinnant.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days.saturating_add(719_468);
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
 /// O SHA-256 de `bytes` em hexadecimal minúsculo.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
@@ -232,6 +259,14 @@ mod tests {
             payload_sha256: EMPTY_PAYLOAD_SHA256,
         };
         assert_eq!(signature(&request), "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7");
+    }
+
+    #[test]
+    fn amz_date_is_the_utc_basic_format() {
+        assert_eq!(amz_date(1_369_353_600), DATE);
+        assert_eq!(amz_date(0), "19700101T000000Z");
+        assert_eq!(amz_date(951_825_599), "20000229T115959Z", "29 de fevereiro de um ano bissexto");
+        assert_eq!(amz_date(1_798_761_599), "20261231T235959Z");
     }
 
     #[test]

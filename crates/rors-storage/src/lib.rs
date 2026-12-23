@@ -12,8 +12,7 @@
 mod disk;
 mod key;
 mod object;
-// A base do serviço `s3` (ADR 0442): o serviço que a usa chega no próximo incremento.
-#[cfg_attr(not(test), expect(dead_code, reason = "o serviço `s3` do próximo incremento assina com ela"))]
+mod s3;
 mod sigv4;
 
 use std::collections::BTreeMap;
@@ -73,6 +72,8 @@ enum Backend {
     Disk(disk::Disk),
     /// O conteúdo e a hora do `put`, que faz as vezes da data de modificação do disco.
     Memory(Mutex<BTreeMap<StorageKey, (Bytes, SystemTime)>>),
+    /// Um bucket do AWS S3 ou compatível (ADR 0443).
+    S3(s3::S3),
 }
 
 impl std::fmt::Debug for Storage {
@@ -80,6 +81,7 @@ impl std::fmt::Debug for Storage {
         let service = match self.backend {
             Backend::Disk(_) => "disk",
             Backend::Memory(_) => "memory",
+            Backend::S3(_) => "s3",
         };
         f.debug_struct("Storage").field("service", &service).field("max_object_bytes", &self.max_object_bytes).finish()
     }
@@ -102,6 +104,12 @@ impl Storage {
         }
         let backend = match section.service.as_str() {
             "disk" => Backend::Disk(disk::Disk::open(config.root(), &section.root)?),
+            "s3" => {
+                if let Some(warning) = s3_memory_warning(section.max_object_bytes) {
+                    tracing::warn!("{warning}");
+                }
+                Backend::S3(s3::S3::from_section(&section.s3, config.env())?)
+            }
             "memory" if matches!(config.env(), "development" | "test") => Backend::Memory(Mutex::default()),
             "memory" => {
                 return Err(StorageError::Config(format!(
@@ -112,7 +120,7 @@ impl Storage {
             }
             other => {
                 return Err(StorageError::Config(format!(
-                    "`storage.service = \"{other}\"` não existe; use `disk` ou `memory`"
+                    "`storage.service = \"{other}\"` não existe; use `disk`, `s3` ou `memory`"
                 )));
             }
         };
@@ -140,6 +148,7 @@ impl Storage {
             Backend::Memory(map) => {
                 map.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), (bytes, SystemTime::now()));
             }
+            Backend::S3(s3) => s3.put(key, bytes).await?,
         }
         Ok(size)
     }
@@ -178,6 +187,16 @@ impl Storage {
                 map.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(key.clone(), (whole.freeze(), SystemTime::now()));
+                Ok(source.received)
+            }
+            // O `PUT` do S3 precisa do tamanho e do SHA-256 antes de enviar: o arquivo é juntado
+            // na memória, até `storage.max_object_bytes` (ADR 0443).
+            Backend::S3(s3) => {
+                let mut whole = bytes::BytesMut::new();
+                while let Some(chunk) = source.next(chunks.as_mut()).await? {
+                    whole.extend_from_slice(&chunk);
+                }
+                s3.put(key, whole.freeze()).await?;
                 Ok(source.received)
             }
         }
@@ -252,6 +271,7 @@ impl Storage {
             Backend::Memory(map) => {
                 Ok(map.lock().unwrap_or_else(PoisonError::into_inner).get(key).map(|(bytes, _)| bytes.clone()))
             }
+            Backend::S3(s3) => Ok(s3.get(key, self.max_object_bytes).await?.map(|(bytes, _)| bytes)),
         }
     }
 
@@ -267,8 +287,13 @@ impl Storage {
             Backend::Disk(disk) => disk.open_file(key, self.max_object_bytes).await,
             Backend::Memory(map) => {
                 let map = map.lock().unwrap_or_else(PoisonError::into_inner);
-                Ok(map.get(key).map(|(bytes, modified)| StoredFile::memory(bytes.clone(), *modified)))
+                Ok(map.get(key).map(|(bytes, modified)| StoredFile::memory(bytes.clone(), Some(*modified))))
             }
+            // Por enquanto, o objeto do S3 é lido inteiro, até `storage.max_object_bytes` (ADR 0443).
+            Backend::S3(s3) => Ok(s3
+                .get(key, self.max_object_bytes)
+                .await?
+                .map(|(bytes, modified)| StoredFile::memory(bytes, modified))),
         }
     }
 
@@ -363,6 +388,7 @@ impl Storage {
         match &self.backend {
             Backend::Disk(disk) => disk.delete(key).await,
             Backend::Memory(map) => Ok(map.lock().unwrap_or_else(PoisonError::into_inner).remove(key).is_some()),
+            Backend::S3(s3) => s3.delete(key).await,
         }
     }
 
@@ -389,6 +415,7 @@ impl Storage {
         match &self.backend {
             Backend::Disk(disk) => disk.exists(key).await,
             Backend::Memory(map) => Ok(map.lock().unwrap_or_else(PoisonError::into_inner).contains_key(key)),
+            Backend::S3(s3) => s3.exists(key).await,
         }
     }
 
@@ -412,6 +439,22 @@ pub struct Upload {
     pub file_name: Option<String>,
     /// O `Content-Type` declarado pelo cliente, não conferido contra o conteúdo.
     pub content_type: Option<String>,
+}
+
+/// Acima disto, o boot do serviço `s3` avisa do custo de memória de cada leitura.
+const S3_MEMORY_WARNING_BYTES: u64 = 100 * 1024 * 1024;
+
+/// O aviso de memória do serviço `s3`: nesta versão, cada leitura e cada `put_stream` juntam o
+/// arquivo na memória, até `storage.max_object_bytes` (ADR 0443). Com um limite alto, poucos
+/// downloads simultâneos bastam para esgotar a memória do processo.
+fn s3_memory_warning(max_object_bytes: u64) -> Option<String> {
+    (max_object_bytes > S3_MEMORY_WARNING_BYTES).then(|| {
+        format!(
+            "`storage.max_object_bytes = {max_object_bytes}` com o serviço `s3`: cada leitura e cada gravação em \
+             streaming ocupam até esse tanto de memória enquanto duram; mantenha o limite em até 100 MiB ou \
+             dimensione a memória para os downloads simultâneos"
+        )
+    })
 }
 
 /// Maior extensão do nome enviado que vai para a chave do upload.
@@ -504,6 +547,14 @@ mod tests;
 
 #[cfg(test)]
 mod upload_key_tests {
+    #[test]
+    fn s3_warns_about_memory_above_100_mib() {
+        assert_eq!(super::s3_memory_warning(25 * 1024 * 1024), None, "o padrão não avisa");
+        assert_eq!(super::s3_memory_warning(100 * 1024 * 1024), None);
+        let warning = super::s3_memory_warning(5 * 1024 * 1024 * 1024).expect("5 GiB avisa");
+        assert!(warning.contains("5368709120") && warning.contains("memória"), "{warning}");
+    }
+
     #[test]
     fn the_upload_key_keeps_only_a_short_alphanumeric_extension() {
         let key = |name: Option<&str>| super::upload_key("leases/contract", name).unwrap().to_string();

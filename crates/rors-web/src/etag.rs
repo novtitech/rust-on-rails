@@ -102,9 +102,24 @@ impl LastModified {
         Self::from_unix_secs(i64::try_from(secs).ok()?)
     }
 
+    /// A data de um cabeçalho HTTP em qualquer dos três formatos da RFC 9110 (IMF-fixdate,
+    /// RFC 850 e asctime), como o `Last-Modified` de um serviço de arquivos; `None` se não é
+    /// uma data.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::from_unix_secs(crate::http_date::parse(text)?)
+    }
+
     /// Os segundos desde 1970-01-01 UTC.
     pub fn unix_secs(self) -> i64 {
         self.0
+    }
+
+    /// A data como `SystemTime`.
+    #[must_use]
+    pub fn to_system_time(self) -> std::time::SystemTime {
+        // `from_unix_secs` só aceita de 0 a 9999: a conversão não falha.
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(u64::try_from(self.0).unwrap_or_default())
     }
 }
 
@@ -413,6 +428,15 @@ mod tests {
 
     fn value(s: &str) -> HeaderValue {
         HeaderValue::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn last_modified_parses_an_http_date_and_converts_to_system_time() {
+        let date = LastModified::parse("Fri, 24 May 2013 00:00:00 GMT").expect("IMF-fixdate");
+        assert_eq!(date.unix_secs(), 1_369_353_600);
+        assert_eq!(date.to_system_time(), std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_369_353_600));
+        assert_eq!(LastModified::parse("Friday, 24-May-13 00:00:00 GMT"), Some(date), "RFC 850");
+        assert_eq!(LastModified::parse("ontem"), None);
     }
 
     #[test]

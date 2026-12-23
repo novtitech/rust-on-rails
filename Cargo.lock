@@ -2143,16 +2143,23 @@ dependencies = [
  "bytes",
  "futures-core",
  "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "rors-core",
  "rors-web",
+ "rustls",
  "serde",
  "sha2",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "toml",
  "tracing",
+ "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]

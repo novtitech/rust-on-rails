@@ -23,13 +23,10 @@ impl StoredFile {
         Self { len, modified, chunks: ObjectStream(Inner::Disk { file, remaining: len, buf: vec![0; CHUNK_BYTES] }) }
     }
 
-    pub(crate) fn memory(bytes: Bytes, modified: std::time::SystemTime) -> Self {
+    /// O arquivo já inteiro na memória: o do serviço `memory` ou o lido do `s3`.
+    pub(crate) fn memory(bytes: Bytes, modified: Option<std::time::SystemTime>) -> Self {
         let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        Self {
-            len,
-            modified: Some(modified),
-            chunks: ObjectStream(Inner::Memory(Some(bytes).filter(|b| !b.is_empty()))),
-        }
+        Self { len, modified, chunks: ObjectStream(Inner::Memory(Some(bytes).filter(|b| !b.is_empty()))) }
     }
 
     /// O tamanho em bytes, conferido na abertura.
