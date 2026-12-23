@@ -56,6 +56,7 @@ mod tenant;
 pub mod testing;
 mod tls;
 mod trace_context;
+mod upload;
 mod vary;
 pub mod webhook;
 
@@ -93,4 +94,5 @@ pub use stream_body::{
 };
 pub use tenant::{ResolveTenant, tenant_subdomain};
 pub use trace_context::TraceContext;
+pub use upload::{MAX_PARTS, MAX_TEXT_PART_BYTES, Multipart, Part};
 pub use webhook::{Webhook, WebhookDeliveries, WebhookSource};

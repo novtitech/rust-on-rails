@@ -12,6 +12,7 @@ serde.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+futures-core.workspace = true
 # Descompressão das respostas em gzip (`tests/compression.rs`).
 flate2.workspace = true
 # Segredos aleatórios dos testes de webhook (`tests/webhooks.rs`).

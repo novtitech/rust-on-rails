@@ -337,3 +337,62 @@ async fn a_range_reads_only_its_bytes_on_disk_and_in_memory() {
         }
     }
 }
+
+/// Pedaços que chegam um de cada vez, com uma espera (`Pending`) antes de cada um, como na
+/// rede: o `multer` lê adiante só o que já chegou.
+struct Trickle {
+    chunks: std::collections::VecDeque<Bytes>,
+    waited: bool,
+}
+
+impl futures_core::Stream for Trickle {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        if !self.waited {
+            self.waited = true;
+            cx.waker().wake_by_ref();
+            return std::task::Poll::Pending;
+        }
+        self.waited = false;
+        std::task::Poll::Ready(self.chunks.pop_front().map(Ok))
+    }
+}
+
+/// Um formulário com o campo `file` de `size` bytes, em pedaços de 64 KiB que chegam aos
+/// poucos e sem `Content-Length`: o limite de corpo só aparece no meio do arquivo.
+async fn streamed_form(size: usize) -> rors_web::Multipart {
+    use axum::extract::FromRequest as _;
+    let mut body = b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n".to_vec();
+    body.extend(std::iter::repeat_n(b'x', size));
+    body.extend_from_slice(b"\r\n--b--\r\n");
+    let chunks = Trickle { chunks: body.chunks(64 * 1024).map(Bytes::copy_from_slice).collect(), waited: false };
+    let req = axum::http::Request::post("/")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(axum::body::Body::from_stream(chunks))
+        .unwrap();
+    rors_web::Multipart::from_request(req, &()).await.unwrap()
+}
+
+#[tokio::test]
+async fn put_upload_turns_a_body_over_the_limit_mid_file_into_413() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    // 2,2 MB: acima dos 2 MiB padrão do corpo, abaixo dos 25 MiB de `storage.max_object_bytes`.
+    let mut form = streamed_form(2_200_000).await;
+    let part = form.next_part().await.unwrap().expect("a parte do arquivo");
+    let err = store.put_upload("uploads", part).await.unwrap_err();
+    assert_eq!((err.status().as_u16(), err.code()), (413, "RORS-WEB-413"));
+    assert!(err.detail().contains("corpo"), "{}", err.detail());
+    let stored = std::fs::read_dir(dir.path().join("storage/uploads")).map_or(0, Iterator::count);
+    assert_eq!(stored, 0, "nada foi gravado");
+    assert_eq!(tmp_entries_settle(&dir).await, 0, "nem sobra em `.rors-tmp/`");
+
+    let mut small = streamed_form(10).await;
+    let upload = store.put_upload("uploads", small.next_part().await.unwrap().unwrap()).await.unwrap();
+    assert_eq!((upload.size, upload.file_name.as_deref()), (10, Some("a.bin")));
+    assert!(upload.key.as_str().starts_with("uploads/"));
+}

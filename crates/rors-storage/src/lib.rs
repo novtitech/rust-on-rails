@@ -180,6 +180,61 @@ impl Storage {
         }
     }
 
+    /// Guarda uma parte de formulário (`Multipart`) numa chave nova sob `prefix`
+    /// (`<prefix>/<uuid v7>`), em *streaming*, e devolve o [`Upload`] com a chave para gravar
+    /// no Record (ADR 0438).
+    ///
+    /// Valem os dois limites: o `body_limit` da action para o corpo inteiro e
+    /// `storage.max_object_bytes` para o arquivo. O nome e o tipo informados pelo cliente vêm
+    /// no `Upload` só para mostrar; a chave nunca deriva deles.
+    ///
+    /// ```ignore
+    /// while let Some(part) = form.next_part().await? {
+    ///     if part.name() == Some("contract") {
+    ///         let upload = ctx.storage().put_upload("contratos", part).await?;
+    ///         lease.contract_key = upload.key.to_string();
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `413` acima de um dos limites; `400` para upload interrompido ou malformado; `500` se o
+    /// serviço falhar ou `prefix` não for um prefixo de chave válido (o `RORS-STOR-*` vai para
+    /// o log). Em todos, nada é gravado.
+    pub async fn put_upload(&self, prefix: &str, part: rors_web::Part<'_>) -> Result<Upload, rors_web::AppError> {
+        let key = StorageKey::generate(prefix).map_err(|e| upload_failed(&e))?;
+        let file_name = part.file_name();
+        let content_type = part.content_type().map(str::to_owned);
+        match self.put_stream(&key, part).await {
+            Ok(size) => Ok(Upload { key, size, file_name, content_type }),
+            Err(StorageError::TooLarge { limit, .. }) => Err(rors_web::AppError::new(
+                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                "RORS-WEB-413",
+                format!("O arquivo passa do limite de {limit} bytes."),
+            )),
+            Err(StorageError::Source { source, .. }) => {
+                let body_limit = source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::FileTooLarge);
+                Err(if body_limit {
+                    rors_web::AppError::new(
+                        axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                        "RORS-WEB-413",
+                        "O corpo passa do limite da action.",
+                    )
+                } else {
+                    rors_web::AppError::new(
+                        axum::http::StatusCode::BAD_REQUEST,
+                        "RORS-WEB-400",
+                        "O upload foi interrompido ou está malformado.",
+                    )
+                })
+            }
+            Err(e) => Err(upload_failed(&e)),
+        }
+    }
+
     /// O conteúdo de `key`, ou `None` se não existe.
     ///
     /// # Errors
@@ -324,6 +379,26 @@ impl Storage {
         }
         Ok(())
     }
+}
+
+/// Um arquivo recebido de um formulário e guardado por [`Storage::put_upload`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct Upload {
+    /// A chave nova do arquivo, para gravar no Record (`<campo>_key`).
+    pub key: StorageKey,
+    /// O tamanho gravado, em bytes.
+    pub size: u64,
+    /// O nome informado pelo cliente, limpo (sem diretórios nem controles); só para mostrar.
+    pub file_name: Option<String>,
+    /// O `Content-Type` declarado pelo cliente, não conferido contra o conteúdo.
+    pub content_type: Option<String>,
+}
+
+/// O `500` de um upload que falhou no serviço; o `RORS-STOR-*` vai para o log.
+fn upload_failed(e: &StorageError) -> rors_web::AppError {
+    tracing::error!(error = %e, "não foi possível guardar o arquivo do `Storage::put_upload`");
+    rors_web::AppError::internal("não foi possível guardar o arquivo enviado")
 }
 
 /// O `500` de um download que falhou; o `RORS-STOR-*` vai para o log, não para a resposta.

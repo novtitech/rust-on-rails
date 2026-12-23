@@ -117,6 +117,136 @@ pub async fn ranged(ctx: Ctx, range: Option<ByteRange>) -> Result<Download> {
     ctx.storage().download_range(&key, "mensal.csv", range.as_ref()).await
 }
 
+/// Guarda o campo `file` de um formulário com até 8 KiB (ADR 0438).
+#[action(POST "/storage-test/upload", name = "storage_test.upload", skip_authz = "upload de teste", body_limit = "8KiB")]
+pub async fn upload(ctx: Ctx, mut form: Multipart) -> Result<Json<rors::storage::Upload>> {
+    while let Some(part) = form.next_part().await? {
+        if part.name() == Some("file") {
+            return Ok(Json(ctx.storage().put_upload("uploads", part).await?));
+        }
+        // Os campos de texto são lidos (e limitados) e descartados.
+        part.text().await?;
+    }
+    Err(AppError::bad_request("Envie o arquivo no campo `file`."))
+}
+
+/// Corpo `multipart/form-data` com as partes `(nome, arquivo, conteúdo)`.
+fn multipart(parts: &[(&str, Option<&str>, &[u8])]) -> (String, Vec<u8>) {
+    const BOUNDARY: &str = "rors-teste-boundary";
+    let mut body = Vec::new();
+    for (name, file, content) in parts {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"").as_bytes());
+        if let Some(file) = file {
+            body.extend_from_slice(format!("; filename=\"{file}\"\r\nContent-Type: text/csv").as_bytes());
+        }
+        body.extend_from_slice(b"\r\n\r\n");
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+}
+
+/// `POST /storage-test/upload` com o corpo e o `Content-Type` dados.
+#[expect(clippy::expect_used, reason = "auxiliar de teste: falhar cedo é a asserção")]
+async fn post_form(app: &TestApp, content_type: &str, body: Vec<u8>) -> rors::testing::TestResponse {
+    let req = rors::axum::http::Request::post("/storage-test/upload")
+        .header("content-type", content_type)
+        .body(rors::axum::body::Body::from(body))
+        .expect("requisição");
+    app.request(req).await
+}
+
+/// Como [`post_form`], com o corpo em pedaços de 1 KiB e sem `Content-Length` (*chunked*).
+#[expect(clippy::expect_used, reason = "auxiliar de teste: falhar cedo é a asserção")]
+async fn post_chunked(app: &TestApp, content_type: &str, body: Vec<u8>) -> rors::testing::TestResponse {
+    struct Chunks(Vec<Vec<u8>>);
+    impl futures_core::Stream for Chunks {
+        type Item = Result<rors::axum::body::Bytes, std::io::Error>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready((!self.0.is_empty()).then(|| Ok(self.0.remove(0).into())))
+        }
+    }
+    let chunks = Chunks(body.chunks(1024).map(<[u8]>::to_vec).collect());
+    let req = rors::axum::http::Request::post("/storage-test/upload")
+        .header("content-type", content_type)
+        .body(rors::axum::body::Body::from_stream(chunks))
+        .expect("requisição");
+    app.request(req).await
+}
+
+/// Os arquivos guardados sob `root`, fora de `.rors-tmp/`.
+fn stored_files(root: &std::path::Path) -> usize {
+    std::fs::read_dir(root.join("uploads")).map(|d| d.count()).unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_form_upload_streams_the_file_into_storage_under_a_fresh_key() {
+    use rors::axum::http::StatusCode;
+
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let app = TestApp::new(hello::app().storage().set("storage.root", dir.path().to_string_lossy().as_ref()));
+    let (content_type, body) = multipart(&[
+        ("note", None, b"contrato assinado"),
+        ("file", Some("../../etc/vendas.csv"), b"mes,total\njan,3\n"),
+    ]);
+    let res = post_form(&app, &content_type, body).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let upload: serde_json::Value = res.json();
+    let key = upload["key"].as_str().expect("chave");
+    assert!(key.starts_with("uploads/") && !key.contains("etc"), "a chave não deriva do nome: {key}");
+    assert_eq!(upload["size"], 16);
+    assert_eq!(upload["file_name"], "vendas.csv", "o nome vem limpo");
+    assert_eq!(upload["content_type"], "text/csv");
+    let stored = app.ctx().storage().get(&StorageKey::new(key).expect("chave válida")).await.expect("lê");
+    assert_eq!(stored.as_deref(), Some(&b"mes,total\njan,3\n"[..]));
+}
+
+#[tokio::test]
+async fn uploads_above_a_limit_or_malformed_are_refused_and_store_nothing() {
+    use rors::axum::http::StatusCode;
+
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let app = TestApp::new(
+        hello::app()
+            .storage()
+            .set("storage.root", dir.path().to_string_lossy().as_ref())
+            .set("storage.max_object_bytes", 64),
+    );
+
+    let (content_type, body) = multipart(&[("file", Some("a.bin"), &[b'x'; 65])]);
+    let res = post_form(&app, &content_type, body).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "acima de `storage.max_object_bytes`");
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-413"));
+
+    let (content_type, body) = multipart(&[("file", Some("a.bin"), &[b'x'; 9000])]);
+    let res = post_form(&app, &content_type, body.clone()).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "acima do `body_limit`, recusado pelo `Content-Length`");
+    let res = post_chunked(&app, &content_type, body).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "acima do `body_limit` no meio do arquivo: {}", res.text());
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-413"));
+
+    let res = post_form(&app, "application/json", b"{}".to_vec()).await;
+    assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-415"));
+
+    let many: Vec<(&str, Option<&str>, &[u8])> = (0..65).map(|_| ("n", None, &b"1"[..])).collect();
+    let (content_type, body) = multipart(&many);
+    let res = post_form(&app, &content_type, body).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "mais de `MAX_PARTS` partes: {}", res.text());
+    assert!(res.text().contains("mais de 64 partes"), "{}", res.text());
+
+    let (content_type, mut body) = multipart(&[("file", Some("a.bin"), b"comeco")]);
+    body.truncate(body.len() - 30);
+    let res = post_form(&app, &content_type, body).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "corpo cortado no meio: {}", res.text());
+
+    assert_eq!(stored_files(dir.path()), 0, "nada foi gravado");
+}
+
 /// `GET uri` com os cabeçalhos dados.
 #[expect(clippy::expect_used, reason = "auxiliar de teste: falhar cedo é a asserção")]
 async fn get_with(app: &TestApp, uri: &str, headers: &[(&str, &str)]) -> rors::testing::TestResponse {

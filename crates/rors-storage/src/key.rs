@@ -20,6 +20,13 @@ pub const MAX_KEY_BYTES: usize = 512;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StorageKey(String);
 
+/// Em JSON, a chave vai como texto (`"contratos/0190…"`).
+impl serde::Serialize for StorageKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
 impl StorageKey {
     /// Confere `key` e a guarda.
     ///

@@ -25,10 +25,10 @@ pub use rors_web::{
     BootHookError, ByteRange, ClientIp, Cookie, Cookies, Created, CspNonce, CsrfField, Current, Download, ETag,
     EventReceiver, EventSender, EventStream, FieldErrors, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
     HttpMethod, IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
-    MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query,
-    RangeResolution, RequestId, ResolveTenant, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session,
-    Sorting, Sparse, SseEvent, TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, tenant_subdomain,
-    testing,
+    MAX_LAST_EVENT_ID_BYTES, MAX_PARTS, MAX_TEXT_PART_BYTES, MaybeCurrent, Multipart, Negotiate, NoContent, Page,
+    PageLinks, Part, PartialReload, Path, Query, RangeResolution, RequestId, ResolveTenant, Result, RouteDeprecation,
+    RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, SseEvent, TraceContext, TypeScriptFile, Validation,
+    Webhook, WebhookSource, run, tenant_subdomain, testing,
 };
 pub use rors_web::{ChunkReceiver, ChunkSender, StreamBody};
 
@@ -464,7 +464,7 @@ pub mod mailer {
 pub mod storage {
     pub use rors_storage::{
         CtxStorageExt, MAX_KEY_BYTES, MAX_OBJECT_BYTES_LIMIT, ObjectStream, Storage, StorageError, StorageKey,
-        StoredFile,
+        StoredFile, Upload,
     };
 
     /// `.storage()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de arquivos.
@@ -563,9 +563,9 @@ pub mod prelude {
     pub use crate::{
         Accept, Accepted, App, AppError, Authenticated, BearerToken, Body, ByteRange, ClientIp, Contract, Cookie,
         Cookies, Created, Ctx, Current, Download, ETag, EventStream, Fields, Filter, FilterList, Flash, FlashMessages,
-        Headers, IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Negotiate,
-        NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, ResolveTenant, Result,
-        Session, Sorting, Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
+        Headers, IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Multipart,
+        Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, ResolveTenant,
+        Result, Session, Sorting, Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
