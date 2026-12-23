@@ -394,6 +394,7 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
         "Date" => Kind::Date,
         "Timestamp" => Kind::DateTime,
         "Vec<u8>" => Kind::Binary,
+        "Uuid" | "rors::record::Uuid" => Kind::Uuid,
         // O teste gerado manda um objeto qualquer: só cabe num `Json` de `serde_json::Value`.
         "Json<Value>"
         | "Json<serde_json::Value>"
@@ -409,7 +410,7 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
             }
             _ => bail!(
                 "o campo `{}: {}` do changeset não tem um tipo que o teste gerado saiba preencher; use os tipos \
-                 dos geradores (String, i32, i64, f64, bool, Date, Timestamp, Json<serde_json::Value>, <Record>Id)",
+                 dos geradores (String, i32, i64, f64, bool, Date, Timestamp, Uuid, Json<serde_json::Value>, <Record>Id)",
                 field.name,
                 field.ty
             ),

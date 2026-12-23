@@ -19,6 +19,8 @@ pub enum Kind {
     /// Um valor JSON qualquer: `rors::record::Json<serde_json::Value>`, em `JSONB` no PostgreSQL
     /// e `TEXT` no SQLite (ADR 0359).
     Json,
+    /// `rors::record::Uuid`: `UUID` no PostgreSQL e 16 bytes no SQLite (ADR 0417, ADR 0418).
+    Uuid,
     /// Chave estrangeira para o Record `target` (tabela `table`).
     References {
         target: String,
@@ -37,13 +39,12 @@ const MAX_ENUM_VALUES: usize = 64;
 
 /// Tipos aceitos, na ordem mostrada nas mensagens.
 const KINDS: &str =
-    "string, text, integer, bigint, float, boolean, date, datetime, binary, json, references, enum{a,b}";
+    "string, text, integer, bigint, float, boolean, date, datetime, binary, json, uuid, references, enum{a,b}";
 
 /// Tipos previstos no docs/07 que ainda não existem, com a alternativa de hoje.
 const PLANNED_KINDS: &[(&str, &str)] = &[
     ("decimal", "use `integer` com centavos (`price_cents:integer`)"),
     ("money", "use `integer` com centavos (`price_cents:integer`)"),
-    ("uuid", "use `string`"),
     ("attachment", "guarde o caminho do arquivo em `string`"),
 ];
 
@@ -139,6 +140,9 @@ pub struct Field {
     pub limit: Option<u32>,
 }
 
+/// UUID de exemplo dos testes gerados (fictício, versão 7).
+pub const SAMPLE_UUID: &str = "0190b3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b";
+
 /// Tamanho padrão de um `string` (`VARCHAR(255)`).
 pub const STRING_LIMIT: u32 = 255;
 
@@ -213,7 +217,7 @@ fn parse_default(kind: &Kind, value: &str, arg: &str) -> Result<DefaultLit> {
             }
             DefaultLit::Text(value.to_owned())
         }
-        Kind::Date | Kind::DateTime | Kind::Binary | Kind::Json | Kind::References { .. } => bail!(
+        Kind::Date | Kind::DateTime | Kind::Binary | Kind::Json | Kind::Uuid | Kind::References { .. } => bail!(
             "`default=` (em `{arg}`) vale para string, text, integer, bigint, float e boolean; para os outros \
              tipos, use `.nullable()` ou acrescente o padrão à mão na migration"
         ),
@@ -242,6 +246,8 @@ impl Field {
             Kind::Binary => "Vec<u8>".to_owned(),
             // Caminho completo: o `Json` do prelude é o extrator da web.
             Kind::Json => "rors::record::Json<rors::serde_json::Value>".to_owned(),
+            // Caminho completo: o `Uuid` não está no prelude, para não colidir com o da crate `uuid`.
+            Kind::Uuid => "rors::record::Uuid".to_owned(),
             Kind::References { target, .. } => format!("{target}Id"),
             Kind::Enum { type_name, .. } => type_name.clone(),
         };
@@ -292,6 +298,7 @@ impl Field {
             Kind::DateTime => "\"2026-01-15T10:00:00Z\"".to_owned(),
             Kind::Binary => "[1, 2, 3]".to_owned(),
             Kind::Json => "{\"chave\": \"valor\"}".to_owned(),
+            Kind::Uuid => format!("\"{SAMPLE_UUID}\""),
             Kind::References { .. } if self.nullable => "null".to_owned(),
             Kind::References { .. } => "999".to_owned(),
             Kind::Enum { values, .. } => format!("\"{}\"", values.first().map_or("", String::as_str)),
@@ -326,6 +333,7 @@ fn dsl_method(kind: &Kind) -> &'static str {
         Kind::DateTime => "timestamp",
         Kind::Binary => "binary",
         Kind::Json => "json",
+        Kind::Uuid => "uuid",
         Kind::References { .. } => "references",
         // O enum é texto; o `DbEnum` confere o valor.
         Kind::Enum { .. } => "string",
@@ -441,6 +449,7 @@ fn parse_field(arg: &str) -> Result<Field> {
         "datetime" | "timestamp" => Kind::DateTime,
         "binary" => Kind::Binary,
         "json" => Kind::Json,
+        "uuid" => Kind::Uuid,
         "references" => references(name)?,
         other if other.starts_with("enum{") => enum_kind(name, other, arg)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),

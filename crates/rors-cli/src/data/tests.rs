@@ -105,6 +105,7 @@ fn fields_map_to_columns_and_rust_types() {
         "seen_at:datetime:null",
         "avatar:binary:null",
         "settings:json",
+        "public_id:uuid:uniq",
         "category:references",
         "main_brand:references:null",
     ]))
@@ -122,6 +123,7 @@ fn fields_map_to_columns_and_rust_types() {
         ("seen_at", "Option<Timestamp>", "t.timestamp(\"seen_at\").nullable()"),
         ("avatar", "Option<Vec<u8>>", "t.binary(\"avatar\").nullable()"),
         ("settings", "rors::record::Json<rors::serde_json::Value>", "t.json(\"settings\")"),
+        ("public_id", "rors::record::Uuid", "t.uuid(\"public_id\").unique()"),
         ("category_id", "CategoryId", "t.references(\"category_id\", \"categories\")"),
         (
             "main_brand_id",
@@ -144,6 +146,7 @@ fn field_mistakes_say_how_to_fix_them() {
         ("price:decimal", "ainda não está disponível; por ora, use `integer` com centavos"),
         ("price:decimal{12,2}", "ainda não está disponível"),
         ("data:json:default={}", "`default=` (em `data:json:default={}`) vale para"),
+        ("code:uuid:default=x", "`default=` (em `code:uuid:default=x`) vale para"),
         ("stock:integer:10", "vale só para `string`"),
         ("name:string:0", "vai de 1 a 10485760"),
         ("status:enumdraft", "ponha o campo entre aspas"),
@@ -658,6 +661,7 @@ fn sample_json_covers_every_kind() {
         "h:datetime",
         "i:binary",
         "j:json",
+        "k:uuid",
         "category:references",
         "brand:references:null",
     ]))
@@ -676,6 +680,7 @@ fn sample_json_covers_every_kind() {
             "\"2026-01-15T10:00:00Z\"",
             "[1, 2, 3]",
             "{\"chave\": \"valor\"}",
+            "\"0190b3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b\"",
             "999",
             "null"
         ]
@@ -1922,6 +1927,28 @@ fn api_fills_a_json_field_of_a_generated_record_with_an_object() {
     assert!(code.contains("    pub specs: rors::record::Json<rors::serde_json::Value>,\n"), "{code}");
     let test = read(root, "tests/api_v1_gadgets.rs");
     assert!(test.contains("\"specs\": {\"chave\": \"valor\"}"), "{test}");
+}
+
+#[test]
+fn uuid_fields_reach_the_record_the_factory_the_api_and_the_scaffold_form() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "public_id:uuid:uniq", "parent:uuid:null"]);
+    model(root, &opts("Gadget", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let records = read(root, "src/features/gadgets/records.rs");
+    assert!(records.contains("    pub public_id: rors::record::Uuid,\n"), "{records}");
+    assert!(records.contains("    pub parent: Option<rors::record::Uuid>,\n"), "{records}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("public_id: rors::record::Uuid::now_v7(),"), "um valor por linha: {factories}");
+    api(root, &api_opts("Gadget", "v1")).unwrap().apply(root, false).unwrap();
+    let test = read(root, "tests/api_v1_gadgets.rs");
+    assert!(test.contains("\"public_id\": \"0190b3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b\""), "{test}");
+
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Coupon", &args(&["code:uuid:uniq"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let form = read(root, "web/src/components/coupons/CouponForm.tsx");
+    assert!(form.contains("type=\"text\"\n            maxLength={36}"), "{form}");
 }
 
 #[test]

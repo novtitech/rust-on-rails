@@ -139,6 +139,8 @@ fn value(field: &Field) -> String {
         Kind::Date => "rors::record::Date::today()".to_owned(),
         Kind::DateTime => "rors::record::Timestamp::now()".to_owned(),
         Kind::Binary => "vec![1, 2, 3]".to_owned(),
+        // Um valor novo por linha: cabe num campo `:uniq`.
+        Kind::Uuid => "rors::record::Uuid::now_v7()".to_owned(),
         Kind::Json => "rors::record::Json(rors::serde_json::json!({ \"chave\": \"valor\" }))".to_owned(),
         Kind::References { .. } => field.column(),
         Kind::Enum { type_name, values } => {

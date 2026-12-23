@@ -237,7 +237,8 @@ enum Cmd {
 const FIELDS_HELP: &str = "Campos `nome:tipo[:modificador…]`.
 
 Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, json (um valor JSON
-qualquer, rors::record::Json<serde_json::Value>; fora do scaffold), references, enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
+qualquer, rors::record::Json<serde_json::Value>; fora do scaffold), uuid (rors::record::Uuid, na forma
+8-4-4-4-12; a factory usa Uuid::now_v7()), references, enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
 no shell: 'status:enum{draft,published}').
 Modificadores: um número depois de string (limite de caracteres: name:string:120; padrão 255),
 null (aceita NULL; campo Option), uniq (único), index (índice),

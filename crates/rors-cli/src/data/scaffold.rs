@@ -892,9 +892,10 @@ fn input(field: &Field) -> String {
             format!("({value} ?? \"\").slice(0, 16)"),
             "`${e.target.value}:00Z`".to_owned(),
         ),
-        // O scaffold recusa `binary` e `json` antes de chegar aqui.
-        Kind::String | Kind::Binary | Kind::Json => {
-            let max = field.limit.map(|n| format!("\n            maxLength={{{n}}}")).unwrap_or_default();
+        // O scaffold recusa `binary` e `json` antes de chegar aqui; o `uuid` é texto de 36 caracteres.
+        Kind::String | Kind::Binary | Kind::Json | Kind::Uuid => {
+            let limit = if field.kind == Kind::Uuid { Some(36) } else { field.limit };
+            let max = limit.map(|n| format!("\n            maxLength={{{n}}}")).unwrap_or_default();
             (
                 "input",
                 format!("\n            type=\"text\"{max}"),
