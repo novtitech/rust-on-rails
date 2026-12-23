@@ -549,3 +549,66 @@ async fn a_failed_audited_write_frees_the_table_before_returning() {
         assert!(read.is_ok(), "rodada {round}: a tabela continuou presa: {read:?}");
     }
 }
+
+/// `Db::transaction` confirma o que `work` gravou quando ele devolve `Ok` e desfaz quando
+/// devolve `Err`, devolvendo o próprio erro de `work` (ADR 0451).
+#[tokio::test]
+async fn a_transaction_commits_on_ok_and_rolls_back_on_err() {
+    use hello::features::categories::{Category, CategoryForm};
+    use rors::prelude::AppError;
+    use rors::record::CtxDbExt as _;
+
+    let app = app().await;
+    let db = app.ctx().db();
+    let form = |name: &str| -> CategoryForm { serde_json::from_value(json!({ "name": name })).expect("form") };
+    let count =
+        async || rors::sql!("SELECT count(*) FROM categories").fetch_scalar::<i64>(&db).await.expect("contagem");
+
+    let created = db
+        .transaction(async |tx| {
+            let first = Category::create(form("Livros"), &mut *tx).await?;
+            Category::create(form("Revistas"), &mut *tx).await?;
+            Ok::<_, AppError>(first)
+        })
+        .await
+        .expect("confirmada");
+    assert_eq!(created.name, "Livros");
+    assert_eq!(count().await, 2);
+
+    let refused = db
+        .transaction(async |tx| {
+            Category::create(form("Discos"), &mut *tx).await?;
+            Err::<(), _>(AppError::bad_request("desistiu"))
+        })
+        .await
+        .expect_err("o erro de `work` volta");
+    assert!(refused.to_string().contains("desistiu"), "{refused}");
+    assert_eq!(count().await, 2, "o que `work` gravou antes do erro foi desfeito");
+}
+
+/// Um erro dentro de `Db::transaction` desfaz a transação antes de voltar: outra conexão lê a
+/// tabela logo em seguida, sem `database table is locked` no SQLite em memória (ADR 0451).
+#[tokio::test]
+async fn a_failed_transaction_frees_the_table_before_returning() {
+    use hello::features::categories::{Category, CategoryForm};
+    use rors::record::sqlx::{self, ConnectOptions as _};
+    use rors::record::{CtxDbExt as _, DbError};
+
+    let app = app().await;
+    let db = app.ctx().db();
+    let pool = db.as_sqlite().expect("o ambiente `test` usa SQLite");
+    let mut other = pool.connect_options().connect().await.expect("segunda conexão");
+    for round in 0..3000 {
+        let result = db
+            .transaction(async |tx| {
+                let orphan: CategoryForm =
+                    serde_json::from_value(json!({ "name": "Órfã", "parent_id": 999 })).expect("form");
+                Category::create(orphan, &mut *tx).await?;
+                Ok::<_, DbError>(())
+            })
+            .await;
+        assert!(result.is_err(), "a mãe não existe");
+        let read = sqlx::query("SELECT count(*) FROM categories").execute(&mut other).await;
+        assert!(read.is_ok(), "rodada {round}: a tabela continuou presa: {read:?}");
+    }
+}

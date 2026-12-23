@@ -263,6 +263,47 @@ impl Db {
         Ok(Tx { inner })
     }
 
+    /// Roda `work` numa transação: com `Ok`, confirma; com `Err`, desfaz e espera o rollback
+    /// terminar antes de devolver o erro (ADR 0451). Prefira a um `begin` com `?` no meio: a
+    /// transação descartada também é desfeita, mas o `sqlx` deixa o rollback para depois, e até
+    /// lá ela segura as travas do banco.
+    ///
+    /// ```ignore
+    /// let order = ctx.db().transaction(async |tx| {
+    ///     let order = Order::create(form, &mut *tx).await?;
+    ///     Stock::update(item_id, StockChange::take(1), &mut *tx).await?;
+    ///     Ok::<_, AppError>(order)
+    /// }).await?;
+    /// ```
+    ///
+    /// O erro é o de `work`, que só precisa aceitar um [`DbError`] (`AppError` aceita). Se a tarefa
+    /// for cancelada no meio (o *future* descartado, como num timeout), a transação é desfeita ao
+    /// ser descartada, sem esperar.
+    ///
+    /// # Errors
+    ///
+    /// O erro de `work`, ou `RORS-DB-003` se não for possível abrir ou confirmar a transação.
+    pub async fn transaction<T, E>(&self, work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<DbError>,
+    {
+        let mut tx = self.begin().await?;
+        match work(&mut tx).await {
+            Ok(value) => {
+                tx.commit().await?;
+                Ok(value)
+            }
+            Err(e) => {
+                // Se o rollback falhar, a conexão está com problema e o `sqlx` a fecha; o erro de
+                // `work` é o que importa a quem chamou.
+                if let Err(rollback) = tx.rollback().await {
+                    tracing::warn!(error = %rollback, "rollback da transação falhou; a conexão é descartada");
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// Fecha o pool, esperando as conexões em uso serem devolvidas.
     pub async fn close(&self) {
         match &self.pool {
