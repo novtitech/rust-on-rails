@@ -371,6 +371,8 @@ catalog! {
         "Declare a fonte com `[webhooks.<nome>]` no `rors.toml` e o segredo em `RORS__WEBHOOKS__<NOME>__SECRET`, com o mesmo `<nome>` do `WebhookSource::NAME`.";
     "RORS-WEB-012", "docs/08-sistema-web.md", "O registro das entregas de webhook já recebidas (`web.webhook_deliveries`) não respondeu em `Webhook::first_delivery` (`503`).",
         "Quem envia tenta de novo. No servidor, confira o log (`rors.webhook`), a conexão com o banco e se a migration com `rors::webhook::create_webhook_deliveries_table` foi aplicada.";
+    "RORS-WEB-013", "docs/04-camada-de-dados.md", "`rors::tenant_subdomain` com `app.url` vazia ou com um IP como host: não há domínio para ler o subdomínio do tenant (`500`).",
+        "Defina `app.url` com o domínio da aplicação (`RORS__APP__URL=https://loja.com`); em desenvolvimento, `http://localhost:3000` aceita `acme.localhost:3000`.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",

@@ -27,7 +27,7 @@ pub use rors_web::{
     IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
     MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query,
     RequestId, ResolveTenant, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse,
-    SseEvent, TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing,
+    SseEvent, TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, tenant_subdomain, testing,
 };
 pub use rors_web::{ChunkReceiver, ChunkSender, StreamBody};
 

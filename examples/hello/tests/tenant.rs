@@ -79,3 +79,49 @@ async fn without_a_resolver_no_request_has_a_tenant() {
     let app = TestApp::new(hello::app());
     assert_eq!(app.request(get(Some("7"), None)).await.assert_status(StatusCode::OK).text(), "Missing");
 }
+
+/// Tenant pelo subdomínio (ADR 0403): `acme` é o tenant 3; outro subdomínio é `404`, e o
+/// domínio de `app.url` sem subdomínio não tem tenant. Num app, o slug vem do banco.
+#[derive(Debug)]
+pub struct SubdomainTenant;
+
+impl ResolveTenant for SubdomainTenant {
+    async fn resolve(ctx: &Ctx, parts: &mut Parts) -> Result<Option<i64>> {
+        match rors::tenant_subdomain(ctx, parts)?.as_deref() {
+            None => Ok(None),
+            Some("acme") => Ok(Some(3)),
+            Some(_) => Err(AppError::not_found("Conta não encontrada.")),
+        }
+    }
+}
+
+fn on_host(host: &str) -> Request<Body> {
+    Request::get("/tenant/current").header(header::HOST, host).body(Body::empty()).expect("requisição válida")
+}
+
+#[tokio::test]
+async fn the_tenant_can_come_from_the_subdomain_of_app_url() {
+    let app = TestApp::new(hello::app().set("app.url", "https://loja.test").tenant::<SubdomainTenant>());
+    for host in ["acme.loja.test", "ACME.loja.test:8443"] {
+        assert_eq!(app.request(on_host(host)).await.assert_status(StatusCode::OK).text(), "One(3)", "{host}");
+    }
+    for host in ["loja.test", "acme.outra.test", "loja.test.acme.test", "a.acme.loja.test"] {
+        assert_eq!(app.request(on_host(host)).await.assert_status(StatusCode::OK).text(), "Missing", "{host}");
+    }
+    let other = app.request(on_host("globex.loja.test")).await.assert_status(StatusCode::NOT_FOUND);
+    assert!(other.text().contains("Conta não encontrada."), "{}", other.text());
+    // O cabeçalho do proxy não muda o host: o cliente o escolhe.
+    let forwarded = Request::get("/tenant/current")
+        .header(header::HOST, "loja.test")
+        .header("x-forwarded-host", "acme.loja.test")
+        .body(Body::empty())
+        .expect("requisição válida");
+    assert_eq!(app.request(forwarded).await.text(), "Missing");
+}
+
+#[tokio::test]
+async fn the_subdomain_needs_the_domain_of_app_url() {
+    let app = TestApp::new(hello::app().set("app.url", "").tenant::<SubdomainTenant>());
+    let res = app.request(on_host("acme.loja.test")).await.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-013"));
+}

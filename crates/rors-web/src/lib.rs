@@ -88,6 +88,6 @@ pub use sse::{
 pub use stream_body::{
     ChunkReceiver, ChunkSender, ClientGone, MAX_STREAM_CHANNEL_CAPACITY, Ndjson, StreamAborted, StreamBody,
 };
-pub use tenant::ResolveTenant;
+pub use tenant::{ResolveTenant, tenant_subdomain};
 pub use trace_context::TraceContext;
 pub use webhook::{Webhook, WebhookDeliveries, WebhookSource};
