@@ -37,4 +37,4 @@ Os casos que pedem uma action sem compressão:
 ## Fora deste incremento
 
 - Brotli e zstd, e os arquivos pré-comprimidos no build.
-- A descompressão do corpo da requisição.
+- A descompressão do corpo da requisição (chegou no ADR 0408).
