@@ -122,6 +122,9 @@ pub struct ActionDef {
     /// Taxa de `#[action(.., rate_limit = "5/min")]` (ADR 0141): vira a regra `action.<nome>`,
     /// por IP, só nesta rota.
     pub rate_limit: Option<&'static str>,
+    /// `false` com `#[action(.., compress = false)]` (ADR 0406): as respostas desta action saem
+    /// sem gzip, mesmo com `web.compression` ligada.
+    pub compress: bool,
     /// Depreciação de `#[action(.., deprecated = "AAAA-MM-DD")]` (ADR 0334), com as datas já
     /// conferidas pela macro; vale sobre a de um prefixo de `[[web.deprecations]]`.
     pub deprecated: Option<ActionDeprecation>,
@@ -189,6 +192,9 @@ pub struct RouteInfo {
     /// Taxa por IP, quando a action declara `rate_limit`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<&'static str>,
+    /// `false` quando a action declara `compress = false` (ADR 0406); ausente no JSON quando não.
+    #[serde(skip_serializing_if = "is_true")]
+    pub compress: bool,
     /// A depreciação de `[[web.deprecations]]` que cobre o path (ADR 0328).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<RouteDeprecation>,
@@ -221,9 +227,16 @@ impl From<&ActionDef> for RouteInfo {
             body_limit: def.body_limit,
             timeout_ms: def.timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
             rate_limit: def.rate_limit,
+            compress: def.compress,
             deprecated: def.deprecated.as_ref().and_then(ActionDeprecation::notice).map(|n| n.dates),
         }
     }
+}
+
+/// Para o `skip_serializing_if` de um campo que só aparece quando é `false`.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "assinatura exigida pelo serde")]
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Problema encontrado ao montar a tabela de rotas.
@@ -343,6 +356,15 @@ impl RouteTable {
             if let Some(limit) = def.body_limit {
                 route = route.layer(axum::extract::DefaultBodyLimit::max(limit));
             }
+            // A marca vai na resposta, inclusive nas de erro da action, e a camada do prazo a lê
+            // depois do `ETag` (ADR 0406).
+            if !def.compress {
+                route =
+                    route.layer(axum::middleware::map_response(|mut response: axum::response::Response| async move {
+                        response.extensions_mut().insert(crate::compression::Uncompressed);
+                        response
+                    }));
+            }
             // Também só neste método, e nas respostas de erro da action (ADR 0334).
             if let Some(notice) = def.deprecated.as_ref().and_then(ActionDeprecation::notice) {
                 route = route.layer(axum::middleware::map_response(move |mut response: axum::response::Response| {
@@ -460,6 +482,14 @@ pub(crate) mod tests {
         def_with(name, method, path, None)
     }
 
+    #[test]
+    fn routes_json_shows_compress_only_when_the_action_turns_it_off() {
+        let on = RouteInfo::from(def("reports.show", HttpMethod::Get, "/reports"));
+        assert!(serde_json::to_value(&on).expect("JSON").get("compress").is_none(), "ausente quando comprime");
+        let off = leak(ActionDef { compress: false, ..*def("reports.raw", HttpMethod::Get, "/reports/raw") });
+        assert_eq!(serde_json::to_value(RouteInfo::from(off)).expect("JSON")["compress"], false);
+    }
+
     /// Uma action de teste, com a depreciação do `#[action]` (ADR 0334).
     pub(crate) fn def_with(
         name: &'static str,
@@ -480,6 +510,7 @@ pub(crate) mod tests {
             body_limit: None,
             timeout: None,
             rate_limit: None,
+            compress: true,
             deprecated,
             webhook: None,
             api: rors_contract::openapi::Shape::EMPTY,

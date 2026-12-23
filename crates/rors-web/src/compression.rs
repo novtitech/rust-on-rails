@@ -24,6 +24,11 @@ pub(crate) const MAX_BODY: u64 = 8 * 1024 * 1024;
 /// Maior `Accept-Encoding` lido; acima disso, a resposta sai sem compressão.
 const MAX_ACCEPT_ENCODING: usize = 512;
 
+/// Marca, nas extensões da resposta, a action com `#[action(.., compress = false)]` (ADR 0406):
+/// a resposta sai sem compressão e sem `Vary: Accept-Encoding`, como as não elegíveis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Uncompressed;
+
 /// O que a requisição permite, lido antes de ela seguir adiante.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Negotiated {
@@ -84,6 +89,7 @@ fn eligible(response: &Response) -> Option<u64> {
     let len = response.body().size_hint().exact().filter(|len| (MIN_BODY..=MAX_BODY).contains(len))?;
     let headers = response.headers();
     let eligible = response.status() == StatusCode::OK
+        && response.extensions().get::<Uncompressed>().is_none()
         && !headers.contains_key(header::CONTENT_ENCODING)
         && !no_transform(headers)
         && compressible(headers.get(header::CONTENT_TYPE));
