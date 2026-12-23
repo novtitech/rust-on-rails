@@ -420,4 +420,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0415](0415-fase-switch-do-rename-column.md) | A fase "switch" do `rename_column`: o campo novo e o `dual_write` invertido | Proposta |
 | [0416](0416-leituras-por-id-negadas-no-check-authz.md) | `security.authz.reads_by_id`: as leituras por `{id}` sem decisão podem falhar o `check authz` | Proposta |
 | [0417](0417-uuid-como-campo-de-record.md) | `Uuid` como tipo de campo dos Records | Proposta |
+| [0418](0418-tipo-uuid-nos-geradores.md) | O tipo `uuid` nos geradores de dados | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

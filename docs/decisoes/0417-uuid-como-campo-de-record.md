@@ -40,5 +40,5 @@ O DSL das migrations cria colunas `t.uuid(..)` desde o M2.1: `UUID` no PostgreSQ
 
 ## Fora deste incremento
 
-- `campo:uuid` nos geradores (`model`, `resource`, `scaffold`, `migration`) e no `rors g api`.
+- `campo:uuid` nos geradores (`model`, `resource`, `scaffold`, `migration`) e no `rors g api` (chegou no ADR 0418).
 - O `Uuid` como chave primária.
