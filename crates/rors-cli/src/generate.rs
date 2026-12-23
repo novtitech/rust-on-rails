@@ -8,7 +8,7 @@ use heck::{ToKebabCase, ToSnakeCase, ToTitleCase};
 
 use crate::templates as t;
 
-pub const PRESETS: &[&str] = &["fullstack", "api", "minimal"];
+pub const PRESETS: &[&str] = &["fullstack", "api", "minimal", "microservice"];
 pub const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 const RESERVED_NAMES: &[&str] =
@@ -124,6 +124,10 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
             PRESETS.join(", ")
         );
     }
+    // O microservice nasce com a fila de jobs, que mora no banco (ADR 0446).
+    if opts.preset == "microservice" && opts.database == Database::None {
+        bail!("o preset `microservice` usa a fila de jobs, que fica no banco: use `--db sqlite` ou `--db postgres`");
+    }
     if dir.exists() && fs::read_dir(dir)?.next().is_some() {
         bail!("o diretório {} já existe e não está vazio", dir.display());
     }
@@ -237,6 +241,12 @@ pub fn new_project(dir: &Path, opts: &NewProject<'_>) -> Result<Vec<Change>> {
     if web {
         // Gerado depois das páginas, que ele lista (ADR 0128).
         write_new(dir, "web/AGENTS.md", &crate::slice_agents::new_web_file(dir), &mut changes)?;
+    }
+    if opts.preset == "microservice" {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let queue = crate::data::job_queue(dir, now)?.apply(dir, false)?;
+        // `src/lib.rs` já está na lista como criado; só a migration é nova.
+        changes.extend(queue.into_iter().filter(|c| c.action == "create"));
     }
     // Skills oficiais e o registro do que foi instalado (para o `rors ai sync` atualizar depois).
     let (synced, _) = crate::skills::sync(dir, false)?;
@@ -631,6 +641,40 @@ mod tests {
         // diretório não vazio
         fs::write(tmp.path().join("arquivo"), "x").unwrap();
         assert!(new_project(tmp.path(), &opts("loja", "api")).is_err());
+    }
+
+    #[test]
+    fn the_microservice_preset_starts_with_the_job_queue_and_no_frontend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opts = |database| NewProject {
+            name: "pagamentos",
+            preset: "microservice",
+            rors_dep: rors_dependency(None, database),
+            rors_dev_dep: String::new(),
+            database,
+        };
+        let dir = tmp.path().join("pagamentos");
+        let changes = new_project(&dir, &opts(Database::Sqlite)).unwrap();
+        let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        assert!(lib.contains(".jobs()") && lib.contains("use rors::jobs::JobsExt as _;"), "{lib}");
+        let migrations: Vec<_> = fs::read_dir(dir.join("db/migrations"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with("_create_rors_jobs.rs"))
+            .collect();
+        assert_eq!(migrations.len(), 1, "a migration da fila");
+        let migration = format!("db/migrations/{}", migrations.first().unwrap());
+        assert!(changes.iter().any(|c| c.path == Path::new(&migration) && c.action == "create"), "{changes:?}");
+        assert_eq!(changes.iter().filter(|c| c.path == Path::new("src/lib.rs")).count(), 1, "lib.rs aparece uma vez");
+        assert!(fs::read_to_string(dir.join("db/migrations/mod.rs")).unwrap().contains("create_rors_jobs"));
+        assert!(!dir.join("web").exists(), "microservice não tem frontend");
+        assert!(fs::read_to_string(dir.join("rors.toml")).unwrap().contains("preset = \"microservice\""));
+
+        // Sem banco não há onde a fila morar: recusa antes de criar qualquer arquivo.
+        let none = tmp.path().join("sem-banco");
+        let err = new_project(&none, &opts(Database::None)).unwrap_err().to_string();
+        assert!(err.contains("--db sqlite"), "{err}");
+        assert!(!none.exists());
     }
 
     #[test]

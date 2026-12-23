@@ -43,7 +43,7 @@ pub use email_confirmation::email_confirmation;
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,
 };
-pub use job::{JobOpts, JobPlan, job};
+pub use job::{JobOpts, JobPlan, job, job_queue};
 pub use magic_link::magic_link;
 pub use mailer::{MailerPlan, mailer};
 pub use page::{PageOpts, WARNING as PAGE_WARNING, page};

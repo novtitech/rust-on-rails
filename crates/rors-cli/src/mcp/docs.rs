@@ -489,6 +489,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0443-servico-s3",
     "decisoes/0444-leitura-do-s3-em-streaming",
     "decisoes/0445-docker-no-rors-new",
+    "decisoes/0446-atalhos-api-e-microservice",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

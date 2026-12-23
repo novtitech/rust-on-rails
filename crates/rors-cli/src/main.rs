@@ -59,9 +59,15 @@ enum Cmd {
     New {
         /// Nome do projeto (vira o nome do crate em snake_case)
         name: String,
-        /// fullstack | api | minimal | @org/preset
+        /// fullstack | api | minimal | microservice | @org/preset
         #[arg(long, default_value = "fullstack")]
         preset: String,
+        /// Atalho para `--preset api`: só API, sem `web/`
+        #[arg(long, conflicts_with_all = ["preset", "microservice"])]
+        api: bool,
+        /// Atalho para `--preset microservice`: API sem `web/`, com a fila de jobs ligada
+        #[arg(long, conflicts_with = "preset")]
+        microservice: bool,
         /// Diretório de destino (padrão: ./<nome>)
         #[arg(long)]
         path: Option<PathBuf>,
@@ -1008,7 +1014,12 @@ fn cli_main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Cmd::New { name, preset, path, rors_path, no_git, no_docker, database } => {
+        Cmd::New { name, preset, api, microservice, path, rors_path, no_git, no_docker, database } => {
+            let preset = match (api, microservice) {
+                (true, _) => "api".to_owned(),
+                (_, true) => "microservice".to_owned(),
+                _ => preset,
+            };
             let docker = if no_docker { Docker::Skip } else { Docker::Create };
             cmd_new(&name, &preset, path, rors_path, NewFlags { no_git, docker }, generate::Database::parse(&database)?)
         }
@@ -1647,6 +1658,9 @@ fn cmd_new(
         "\n  ✔ Pronto! Próximos passos:\n      cd {}{migrate}{web}\n      rors server\n      rors verify",
         dir.display().to_string().replace('\\', "/")
     );
+    if preset == "microservice" {
+        println!("\n  A fila de jobs está ligada: em produção, rode também o worker (`<app> worker`).");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -45,6 +45,32 @@ fn new_projects_come_with_a_dockerfile_and_postgres_ones_with_compose() {
 }
 
 #[test]
+fn api_and_microservice_are_shortcuts_for_their_presets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let preset = |dir: &Path| std::fs::read_to_string(dir.join("rors.toml")).unwrap();
+
+    let api = tmp.path().join("api");
+    rors_new(&api, &["--api", "--no-docker"]);
+    assert!(preset(&api).contains("preset = \"api\"") && !api.join("web").exists());
+
+    let micro = tmp.path().join("micro");
+    let out = rors_new(&micro, &["--microservice"]);
+    assert!(preset(&micro).contains("preset = \"microservice\""));
+    assert!(std::fs::read_to_string(micro.join("src/lib.rs")).unwrap().contains(".jobs()"));
+    assert!(micro.join("Dockerfile").is_file(), "o microservice também nasce com o Dockerfile");
+    assert!(out.contains("_create_rors_jobs.rs") && out.contains("worker"), "{out}");
+
+    // Um atalho e um `--preset` ao mesmo tempo é ambíguo: recusado.
+    let out = Command::new(env!("CARGO_BIN_EXE_rors"))
+        .args(["new", "x", "--path"])
+        .arg(tmp.path().join("x"))
+        .args(["--api", "--preset", "fullstack"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && !tmp.path().join("x").exists());
+}
+
+#[test]
 fn no_docker_leaves_the_container_files_out() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("loja");
