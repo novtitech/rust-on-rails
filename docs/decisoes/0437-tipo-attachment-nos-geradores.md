@@ -18,10 +18,10 @@ Um Record que referencia um arquivo precisa guardar a chave e garantir que ela �
    - No Record e no changeset, o campo é `String`, ou `Option<String>` com `:null`.
    - O sufixo `_key` segue o `_id` das referências: o nome da coluna diz o que ela guarda.
    - `default=` não vale para `attachment`.
-2. **O changeset confere a chave.** O campo recebe `#[validate(custom = rors::storage::StorageKey::check)]`. A função nova `StorageKey::check(&str) -> Result<(), String>` usa as mesmas regras de `StorageKey::new`, e a mensagem diz o problema sem repetir a chave. Uma chave inválida dá `422` no campo e nunca chega ao banco.
+2. **O changeset confere a chave.** O campo recebe `#[validate(custom = rors::storage::StorageKey::check)]`. A função nova `StorageKey::check(&str) -> Result<(), String>` usa as mesmas regras de `StorageKey::new`, e a mensagem diz o problema sem repetir a chave. Uma chave inválida dá `422` no campo e nunca chega ao banco. O [ADR 0439](0439-chave-do-attachment-presa-ao-campo.md) troca essa conferência por `StorageKey::check_in`, que também prende a chave ao prefixo `<tabela>/<campo>/`.
 3. **Factory e testes gerados usam chaves válidas.**
    - A factory gera `"<nome>/{n}.bin"`, uma chave única por linha. Ela não cria o arquivo no storage.
-   - O teste do `generate api` manda `"arquivos/exemplo.pdf"`. O `generate api` reconhece a coluna pelo `StorageKey::check` no changeset.
+   - O teste do `generate api` manda `"arquivos/exemplo.pdf"`. O `generate api` reconhece a coluna pelo `StorageKey::check` no changeset. Desde o [ADR 0439](0439-chave-do-attachment-presa-ao-campo.md), as chaves ficam em `<tabela>/<campo>/`.
 4. **O `scaffold` recusa `attachment` por enquanto.** O formulário de um arquivo é um campo de upload, e o upload multipart ainda não existe. Uma caixa de texto pedindo a chave seria inútil numa tela. A mensagem indica `rors generate resource`, em que a action recebe a chave de um arquivo já gravado, ou gerar sem o campo. A recusa sai quando o upload chegar.
 
 ## Alternativas consideradas
