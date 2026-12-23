@@ -34,4 +34,4 @@ O tenant vive num valor *task-local*, aberto por `with_tenant` na camada `Tenant
 
 ## Fora deste incremento
 
-- O `tenant` nos logs em produção (o formato JSON do `log.format`), que entra no contrato dos coletores.
+- O `tenant` nos logs em produção (o formato JSON do `log.format`), que entra no contrato dos coletores (chegou no [ADR 0424](0424-tenant-no-log-json.md)).
