@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Chave `tenant` nas regras de `[[security.rate_limit.rules]]`: limita cada tenant resolvido pelo `ResolveTenant` do app, conferida na camada `Tenant` antes da action; sem tenant, a regra não se aplica, e uma regra com `tenant` num app sem `.tenant::<T>()` impede o boot com `RORS-SEC-004` (ADR 0419).
 - `campo:uuid` nos geradores de dados (`migration`, `model`, `resource`, `scaffold`) e no `rors g api`: o campo `rors::record::Uuid`, a coluna `t.uuid(..)`, um UUID fixo nos testes gerados e `Uuid::now_v7()` na factory (ADR 0418).
 - `rors::record::Uuid`, tipo de campo dos Records para colunas `t.uuid(..)` (`UUID` no PostgreSQL, 16 bytes no SQLite), com `Uuid::now_v7()`, a forma canônica no texto e no JSON, o parâmetro conferido no `sql!`, `format: "uuid"` nos contratos e o lint do `dual_write` (ADR 0417).
 - `security.authz.reads_by_id` (`warn`, o padrão, ou `deny`): com `deny`, as leituras por `{id}` sem `Load`, `authorize!` nem `skip_authz` fazem o `rors check authz` falhar com `RORS-SEC-022`, e o `rors verify` também, no CI (ADR 0416).

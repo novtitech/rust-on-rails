@@ -17,7 +17,7 @@ O ADR 0013 deixou planejadas as chaves por usuário, token, tenant e parâmetro,
 
 ## Alternativas consideradas
 
-- **Chave por usuário autenticado:** exigiria que o limitador rodasse depois da autenticação, que acontece na action. Continua planejada, junto com tenant e parâmetro.
+- **Chave por usuário autenticado:** exigiria que o limitador rodasse depois da autenticação, que acontece na action. Continua planejada, junto com tenant e parâmetro (o tenant chegou no ADR 0419).
 - **Conferir o token no limitador:** acoplaria o `rors-web` ao armazenamento de tokens do app e faria uma consulta ao banco antes do limite, justamente o recurso que o limite protege.
 - **HMAC com chave secreta em vez de SHA-256:** os tokens do framework têm entropia alta, então o hash não é reversível por força bruta. O hash serve para tirar o segredo da memória, não para resistir a um atacante que já lê a memória do processo.
 - **Recusar `header:authorization` no boot:** seria uma mudança incompatível sem ganho, já que o hash resolve o problema sem mudar a configuração.
@@ -26,4 +26,4 @@ O ADR 0013 deixou planejadas as chaves por usuário, token, tenant e parâmetro,
 
 - Um dump de memória do processo deixa de expor os tokens e cookies guardados pelo limitador.
 - O hash custa um SHA-256 por requisição nas regras com essas chaves; as demais regras não mudam.
-- Usuário, tenant e `param:` continuam planejados.
+- Usuário, tenant e `param:` continuam planejados (o `param:` chegou como `query:<nome>` no [ADR 0160](0160-rate-limit-por-parametro.md), e o tenant no [ADR 0419](0419-rate-limit-por-tenant.md)).
