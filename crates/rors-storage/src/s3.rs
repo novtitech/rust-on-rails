@@ -424,6 +424,21 @@ impl S3 {
         expect_success(&reply, key, "cancelar").map_err(failed)
     }
 
+    /// A URL pré-assinada de um `GET` de `key`, válida por `expires_secs` (ADR 0449), com os
+    /// cabeçalhos da resposta pedidos em `response` (`response-content-disposition`…).
+    pub(crate) fn presigned_get(&self, key: &StorageKey, expires_secs: u64, response: &[(&str, &str)]) -> String {
+        let path = format!("{}/{}", self.prefix, key.as_str());
+        let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+        let path_and_query = sigv4::presign(
+            &Credentials { access_key_id: &self.access_key_id, secret_access_key: &self.secret_access_key },
+            &Scope { region: &self.region, service: "s3" },
+            &amz_date,
+            &sigv4::Presigned { method: "GET", host: &self.authority, path: &path, expires_secs, extra: response },
+        );
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://{}{path_and_query}", self.authority)
+    }
+
     /// Grava `bytes` em `key`.
     pub(crate) async fn put(&self, key: &StorageKey, bytes: Bytes) -> Result<(), StorageError> {
         let failed = |kind| StorageError::Io { action: "gravar", key: key.to_string(), kind };

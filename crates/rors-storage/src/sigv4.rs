@@ -51,8 +51,74 @@ pub(crate) fn authorization(
     amz_date: &str,
     request: &SignedRequest<'_>,
 ) -> String {
+    let credential_scope = credential_scope(scope, amz_date);
+    let (signature, signed_headers) = sign(credentials, scope, amz_date, request);
+    format!(
+        "{ALGORITHM} Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
+        credentials.access_key_id
+    )
+}
+
+/// O corpo de uma URL pré-assinada: não é conhecido na assinatura.
+pub(crate) const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
+
+/// Uma URL pré-assinada (SigV4 pela consulta, ADR 0449): o caminho e a consulta, com os
+/// parâmetros `X-Amz-*`, só o `host` assinado, o corpo `UNSIGNED-PAYLOAD` e a assinatura no
+/// fim. `extra` são parâmetros a mais, assinados também (`response-content-disposition`).
+pub(crate) fn presign(
+    credentials: &Credentials<'_>,
+    scope: &Scope<'_>,
+    amz_date: &str,
+    request: &Presigned<'_>,
+) -> String {
+    let credential = format!("{}/{}", credentials.access_key_id, credential_scope(scope, amz_date));
+    let expires = request.expires_secs.to_string();
+    let mut query: Vec<(&str, &str)> = vec![
+        ("X-Amz-Algorithm", ALGORITHM),
+        ("X-Amz-Credential", &credential),
+        ("X-Amz-Date", amz_date),
+        ("X-Amz-Expires", &expires),
+        ("X-Amz-SignedHeaders", "host"),
+    ];
+    query.extend_from_slice(request.extra);
+    let signed = SignedRequest {
+        method: request.method,
+        path: request.path,
+        query: &query,
+        headers: &[("host", request.host)],
+        payload_sha256: UNSIGNED_PAYLOAD,
+    };
+    let (signature, _) = sign(credentials, scope, amz_date, &signed);
+    format!("{}?{}&X-Amz-Signature={signature}", encode_path(request.path), canonical_query(&query))
+}
+
+/// O que uma URL pré-assinada autoriza.
+pub(crate) struct Presigned<'a> {
+    pub method: &'a str,
+    /// O valor do `Host` que o navegador vai mandar.
+    pub host: &'a str,
+    /// O caminho sem a consulta, cru.
+    pub path: &'a str,
+    /// Por quantos segundos a URL vale, de 1 a 604 800 (7 dias).
+    pub expires_secs: u64,
+    pub extra: &'a [(&'a str, &'a str)],
+}
+
+/// `AAAAMMDD/<região>/<serviço>/aws4_request`.
+fn credential_scope(scope: &Scope<'_>, amz_date: &str) -> String {
     let date = amz_date.get(..8).unwrap_or(amz_date);
-    let credential_scope = format!("{date}/{}/{}/aws4_request", scope.region, scope.service);
+    format!("{date}/{}/{}/aws4_request", scope.region, scope.service)
+}
+
+/// A assinatura de `request` e a lista dos cabeçalhos assinados.
+fn sign(
+    credentials: &Credentials<'_>,
+    scope: &Scope<'_>,
+    amz_date: &str,
+    request: &SignedRequest<'_>,
+) -> (String, String) {
+    let date = amz_date.get(..8).unwrap_or(amz_date);
+    let credential_scope = credential_scope(scope, amz_date);
     let (canonical, signed_headers) = canonical_request(request);
     let string_to_sign = format!("{ALGORITHM}\n{amz_date}\n{credential_scope}\n{}", sha256_hex(canonical.as_bytes()));
 
@@ -61,11 +127,7 @@ pub(crate) fn authorization(
     let key = hmac(&key, scope.region.as_bytes());
     let key = hmac(&key, scope.service.as_bytes());
     let key = hmac(&key, b"aws4_request");
-    let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
-    format!(
-        "{ALGORITHM} Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
-        credentials.access_key_id
-    )
+    (hex(&hmac(&key, string_to_sign.as_bytes())), signed_headers)
 }
 
 /// O caminho como vai para a rede: cada segmento codificado como a SigV4 o assina.
@@ -197,6 +259,54 @@ mod tests {
     fn signature(request: &SignedRequest<'_>) -> String {
         let auth = authorization(&CREDENTIALS, &SCOPE, DATE, request);
         auth.rsplit_once("Signature=").map(|(_, sig)| sig.to_owned()).unwrap_or_default()
+    }
+
+    /// O exemplo de "Authenticating Requests: Using Query Parameters" da documentação do S3.
+    #[test]
+    fn presigned_get_matches_the_aws_example() {
+        let url = presign(
+            &CREDENTIALS,
+            &SCOPE,
+            DATE,
+            &Presigned { method: "GET", host: HOST, path: "/test.txt", expires_secs: 86_400, extra: &[] },
+        );
+        assert_eq!(
+            url,
+            "/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256\
+             &X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request\
+             &X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host\
+             &X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+        );
+    }
+
+    /// Com parâmetros `response-*` (aspas, `;`, `%`, `'` e `*` no valor). O exemplo da AWS não
+    /// tem nenhum; este vetor saiu de uma implementação independente da SigV4 em Python, só com a
+    /// biblioteca padrão (`hmac`, `hashlib` e `urllib.parse.quote(v, safe="-_.~")`).
+    #[test]
+    fn presigned_get_signs_and_encodes_the_response_parameters() {
+        let disposition = "attachment; filename=\"relat_rio 100%.csv\"; filename*=UTF-8''relat%C3%B3rio%20100%25.csv";
+        let url = presign(
+            &CREDENTIALS,
+            &SCOPE,
+            DATE,
+            &Presigned {
+                method: "GET",
+                host: HOST,
+                path: "/relatorios/2026.csv",
+                expires_secs: 300,
+                extra: &[("response-content-disposition", disposition), ("response-cache-control", "no-store")],
+            },
+        );
+        assert_eq!(
+            url,
+            "/relatorios/2026.csv?X-Amz-Algorithm=AWS4-HMAC-SHA256\
+             &X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request\
+             &X-Amz-Date=20130524T000000Z&X-Amz-Expires=300&X-Amz-SignedHeaders=host\
+             &response-cache-control=no-store\
+             &response-content-disposition=attachment%3B%20filename%3D%22relat_rio%20100%25.csv%22%3B%20\
+             filename%2A%3DUTF-8%27%27relat%25C3%25B3rio%2520100%2525.csv\
+             &X-Amz-Signature=0263515e99d7bd439be367dc008289df215015ec4df04e87f0d78b621a203665"
+        );
     }
 
     #[test]

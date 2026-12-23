@@ -209,6 +209,13 @@ impl Download {
         self
     }
 
+    /// O `Content-Disposition: attachment` de `filename`, limpo como o de um `Download`: sem
+    /// diretórios, sem controles e com o nome não ASCII também no `filename*`. Serve para quem
+    /// pede o cabeçalho a outro servidor, como numa URL pré-assinada do bucket (ADR 0449).
+    pub fn content_disposition(filename: &str) -> String {
+        attachment_disposition(&clean(filename))
+    }
+
     /// O nome do arquivo, já limpo.
     pub fn filename(&self) -> &str {
         &self.filename

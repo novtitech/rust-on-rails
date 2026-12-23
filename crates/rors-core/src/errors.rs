@@ -337,8 +337,8 @@ catalog! {
         "Use o tipo de campo da coluna (Text → String/&str, Integer/BigInt → inteiros ou Id<T>, Timestamp…).";
     "RORS-SQL-008", "docs/04-camada-de-dados.md", "O banco recusou preparar uma consulta `sql!` (`check sql`): tabela ou coluna que não existem nele, função ou tipo que ele não conhece.",
         "Aplique as migrations (`rors db migrate`) no banco conferido e ajuste o SQL ao dialeto dele; a mensagem do banco diz o que faltou.";
-    "RORS-STOR-001", "docs/03-arquitetura-interna.md", "`[storage]` inválida: `service` fora de `disk` e `memory`, `memory` fora de `development` e `test`, `root` vazia ou com `..`, pasta que o boot não consegue criar ou `max_object_bytes` fora de 1 byte a 5 GiB; a aplicação não sobe.",
-        "Use `storage.service = \"disk\"` com `storage.root` apontando para uma pasta gravável (um volume em produção) e um `max_object_bytes` dentro da faixa.";
+    "RORS-STOR-001", "docs/03-arquitetura-interna.md", "`[storage]` inválida: `service` fora de `disk`, `s3` e `memory`, `memory` fora de `development` e `test`, `root` vazia ou com `..`, pasta que o boot não consegue criar, `max_object_bytes` fora de 1 byte a 5 GiB ou `[storage.s3]` inválida (bucket, região, credenciais, endpoint, `timeout` ou `part_size`); a aplicação não sobe.",
+        "Use `storage.service = \"disk\"` com `storage.root` apontando para uma pasta gravável (um volume em produção) e um `max_object_bytes` dentro da faixa. No `s3`, confira `storage.s3.bucket`, `region`, as credenciais por `RORS__STORAGE__S3__…`, o `endpoint` (`https://`, sem caminho nem usuário), o `timeout` e o `part_size`; a mensagem diz qual está errada.";
     "RORS-STOR-002", "docs/03-arquitetura-interna.md", "Chave de arquivo inválida: vazia, acima de 512 bytes, com `/` no começo ou no fim, `//`, um segmento `.` ou `..`, o prefixo reservado `.rors` ou caracteres fora de letras ASCII, dígitos, `.`, `_` e `-`.",
         "Monte a chave com `StorageKey::generate(\"avatars\")` ou com segmentos seguros (`avatars/42.png`); nunca use o nome de arquivo enviado pelo usuário como chave.";
     "RORS-STOR-003", "docs/03-arquitetura-interna.md", "Arquivo maior que `storage.max_object_bytes`: o `put` recusou antes de gravar, o `put_stream` parou no pedaço que passou do limite sem gravar nada, ou o `get` achou um arquivo acima do limite.",
@@ -349,6 +349,8 @@ catalog! {
         "Chame `.storage()` em `App::builder()` (com `[storage]` na configuração, ou os padrões).";
     "RORS-STOR-006", "docs/03-arquitetura-interna.md", "A origem dos pedaços de `put_stream` falhou antes do fim (por exemplo, o cliente desconectou no meio do upload); nada foi gravado e o arquivo anterior continua.",
         "Peça ao cliente para reenviar; a causa fica em `Error::source` para o log, fora da mensagem.";
+    "RORS-STOR-007", "docs/03-arquitetura-interna.md", "`Storage::presigned_download` pedido com um prazo fora de 1 segundo a 7 dias, o máximo da assinatura do S3 pela consulta.",
+        "Use o menor prazo que funciona (minutos, para um download); para um link mais longo, sirva o arquivo pela action com `download` ou `download_range`.";
     "RORS-TLS-001", "docs/09-seguranca.md", "Certificado ou chave de `[server.tls]` ilegível, sem conteúdo PEM válido ou que não combinam; a aplicação não sobe.",
         "Confira os caminhos de `server.tls.cert` e `server.tls.key` (relativos à raiz do projeto), se a cadeia está em PEM com o certificado do servidor primeiro e se a chave é a desse certificado (PKCS#8, PKCS#1 ou SEC1).";
     "RORS-TLS-002", "docs/09-seguranca.md", "`[server.tls]` definido, mas o binário foi compilado sem HTTPS; a aplicação não sobe.",

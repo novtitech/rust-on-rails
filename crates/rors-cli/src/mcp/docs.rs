@@ -492,6 +492,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0446-atalhos-api-e-microservice",
     "decisoes/0447-layouts-por-pasta",
     "decisoes/0448-envio-em-partes-do-s3",
+    "decisoes/0449-urls-pre-assinadas-do-s3",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

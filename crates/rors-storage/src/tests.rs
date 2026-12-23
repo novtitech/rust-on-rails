@@ -460,6 +460,9 @@ async fn fake_bucket() -> (String, FakeBucket) {
         let query: Vec<(&str, &str)> =
             raw_query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect();
         let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned());
+        if param("X-Amz-Signature").is_some() {
+            return presigned(&bucket, &method, &uri, &host);
+        }
         let expected = crate::sigv4::authorization(
             &crate::sigv4::Credentials { access_key_id: S3_KEY_ID, secret_access_key: S3_SECRET },
             &crate::sigv4::Scope { region: "us-east-1", service: "s3" },
@@ -584,6 +587,50 @@ async fn fake_bucket() -> (String, FakeBucket) {
         }
     }
 
+    /// Uma URL pré-assinada: refaz a URL inteira com o segredo fictício e os parâmetros que não
+    /// são `X-Amz-*` e recusa com `403` a que não bate; atende com os cabeçalhos `response-*`.
+    fn presigned(bucket: &FakeBucket, method: &Method, uri: &Uri, host: &str) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+        let raw_query = uri.query().unwrap_or_default();
+        let decoded: Vec<(String, String)> = raw_query
+            .split('&')
+            .map(|p| p.split_once('=').unwrap_or((p, "")))
+            .map(|(k, v)| (percent_decode(k), percent_decode(v)))
+            .collect();
+        let value = |name: &str| decoded.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
+        let extra: Vec<(&str, &str)> =
+            decoded.iter().filter(|(k, _)| !k.starts_with("X-Amz-")).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let expected = crate::sigv4::presign(
+            &crate::sigv4::Credentials { access_key_id: S3_KEY_ID, secret_access_key: S3_SECRET },
+            &crate::sigv4::Scope { region: "us-east-1", service: "s3" },
+            &value("X-Amz-Date"),
+            &crate::sigv4::Presigned {
+                method: method.as_str(),
+                host,
+                path: uri.path(),
+                expires_secs: value("X-Amz-Expires").parse().unwrap_or(0),
+                extra: &extra,
+            },
+        );
+        if expected != format!("{}?{raw_query}", uri.path()) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        bucket.requests.lock().unwrap().push(format!("{method} {} pré-assinada", uri.path()));
+        let Some(bytes) = bucket.objects.lock().unwrap().get(uri.path()).cloned() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let mut response = bytes.into_response();
+        for (param, name) in [
+            ("response-content-disposition", header::CONTENT_DISPOSITION),
+            ("response-cache-control", header::CACHE_CONTROL),
+        ] {
+            if let Ok(v) = value(param).parse() {
+                response.headers_mut().insert(name, v);
+            }
+        }
+        response
+    }
+
     let bucket = FakeBucket::default();
     // Partes de 5 MiB passam do limite padrão de corpo do axum (2 MiB).
     let app = axum::Router::new()
@@ -594,6 +641,40 @@ async fn fake_bucket() -> (String, FakeBucket) {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (endpoint, bucket)
+}
+
+/// `%XX` de volta para os bytes (a consulta que o bucket falso recebe).
+fn percent_decode(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex: String = bytes.by_ref().take(2).map(char::from).collect();
+            out.push(u8::from_str_radix(&hex, 16).unwrap());
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// Um `GET` cru de `url` (`http://host/caminho?consulta`), com o caminho e a consulta enviados
+/// exatamente como vieram: o status, os cabeçalhos (nomes em minúsculas) e o corpo.
+async fn raw_get(url: &str) -> (u16, Vec<(String, String)>, String) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let rest = url.strip_prefix("http://").unwrap();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap());
+    let mut stream = tokio::net::TcpStream::connect(authority).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    let mut lines = head.lines();
+    let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+    let headers =
+        lines.filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_ascii_lowercase(), v.to_owned())).collect();
+    (status, headers, body.to_owned())
 }
 
 /// `vars` com `name` trocado por `value` (a primeira ocorrência de uma variável é a que vale).
@@ -764,6 +845,68 @@ fn pieces(content: &[u8], tail: Option<std::io::Error>, hang: bool) -> Chunks {
 fn s3_parts_vars(endpoint: &str) -> Vec<(&'static str, String)> {
     let vars = set(s3_vars(endpoint), "RORS__STORAGE__S3__PART_SIZE", &PART.to_string());
     set(vars, "RORS__STORAGE__MAX_OBJECT_BYTES", &(64 * 1024 * 1024).to_string())
+}
+
+#[tokio::test]
+async fn s3_presigned_downloads_are_accepted_by_the_bucket_and_name_the_file() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_vars(&endpoint)).unwrap();
+    store.put(&key("relatorios/2026.csv"), "a,b\n1,2\n").await.unwrap();
+
+    let five_minutes = std::time::Duration::from_secs(300);
+    let url =
+        store.presigned_download(&key("relatorios/2026.csv"), "relatório 2026.csv", five_minutes).unwrap().unwrap();
+    assert!(url.starts_with(&format!("{endpoint}/loja-arquivos/relatorios/2026.csv?X-Amz-Algorithm=")), "{url}");
+    assert!(url.contains("&X-Amz-Expires=300&") && !url.contains(S3_SECRET), "{url}");
+    let (status, headers, body) = raw_get(&url).await;
+    assert_eq!((status, body.as_str()), (200, "a,b\n1,2\n"), "o bucket aceita a assinatura");
+    let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    assert_eq!(
+        header("content-disposition"),
+        Some("attachment; filename=\"relat_rio 2026.csv\"; filename*=UTF-8''relat%C3%B3rio%202026.csv")
+    );
+    assert_eq!(header("cache-control"), Some("no-store"));
+    assert_eq!(bucket.seen("GET /loja-arquivos/relatorios/2026.csv pré-assinada").len(), 1);
+
+    // Trocar o arquivo na URL derruba a assinatura.
+    let other = url.replace("/2026.csv?", "/2025.csv?");
+    assert_eq!(raw_get(&other).await.0, 403);
+
+    // Um nome hostil não injeta parâmetros nem caminhos no cabeçalho que o bucket devolve.
+    let url = store
+        .presigned_download(&key("relatorios/2026.csv"), "../../x\"; filename=y.exe\r\nSet-Cookie: a=b", five_minutes)
+        .unwrap()
+        .unwrap();
+    let (status, headers, _) = raw_get(&url).await;
+    assert_eq!(status, 200);
+    let disposition = headers.iter().find(|(k, _)| k == "content-disposition").map(|(_, v)| v.clone()).unwrap();
+    assert!(disposition.starts_with("attachment; filename=\"x_; filename=y.exeSet-Cookie: a=b\""), "{disposition}");
+    assert!(!headers.iter().any(|(k, _)| k == "set-cookie"), "{headers:?}");
+}
+
+#[tokio::test]
+async fn presigned_downloads_need_a_bucket_and_a_bounded_expiry() {
+    let (endpoint, _bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s3 = storage(&dir, "test", s3_vars(&endpoint)).unwrap();
+    let k = key("a.txt");
+    let secs = std::time::Duration::from_secs;
+    for expires in [secs(0), std::time::Duration::from_millis(999), secs(7 * 86_400 + 1)] {
+        let err = s3.presigned_download(&k, "a.txt", expires).unwrap_err().to_string();
+        assert!(err.contains("RORS-STOR-007") && err.contains("entre 1 segundo e 7 dias"), "{expires:?}: {err}");
+    }
+    assert!(s3.presigned_download(&k, "a.txt", secs(1)).unwrap().is_some());
+    let week = s3.presigned_download(&k, "a.txt", secs(7 * 86_400)).unwrap().unwrap();
+    assert!(week.contains("&X-Amz-Expires=604800&"), "{week}");
+
+    // Sem bucket não há endereço próprio: `None`, e a action serve com `download_range`.
+    let disk = storage(&dir, "test", vec![]).unwrap();
+    let memory = storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap();
+    for store in [disk, memory] {
+        assert_eq!(store.presigned_download(&k, "a.txt", secs(60)).unwrap(), None);
+        assert!(store.presigned_download(&k, "a.txt", secs(0)).is_err(), "o prazo vale para todo serviço");
+    }
 }
 
 #[tokio::test]

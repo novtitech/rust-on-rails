@@ -60,6 +60,12 @@ pub enum StorageError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+    /// Prazo de URL pré-assinada fora de 1 segundo a 7 dias (`RORS-STOR-007`).
+    #[error(
+        "[RORS-STOR-007] o prazo da URL pré-assinada precisa estar entre 1 segundo e 7 dias (o máximo da assinatura \
+         do S3): {secs} s; para links mais longos, sirva o arquivo pela action com `download`"
+    )]
+    UrlExpiry { secs: u64 },
 }
 
 /// O serviço de arquivos registrado por `.storage()`.
@@ -382,6 +388,55 @@ impl Storage {
         })
     }
 
+    /// Uma URL temporária e assinada para o navegador baixar `key` direto do bucket do `s3`, sem
+    /// o arquivo passar pela aplicação (ADR 0449). A resposta do bucket vem como anexo com o nome
+    /// `filename` (limpo como o de um [`Download`](rors_web::Download)) e `no-store`. Devolve
+    /// `None` nos serviços `disk` e `memory`, que não têm um endereço próprio: sirva com
+    /// [`download_range`](Self::download_range).
+    ///
+    /// Quem tem a URL baixa o arquivo até ela vencer, sem login. Ela não pode ser revogada antes
+    /// do prazo (só trocando as credenciais do bucket), continua valendo se o acesso for retirado
+    /// depois, fica no histórico do navegador e mostra ao cliente o id da chave de acesso, a região
+    /// e o bucket. Confira o acesso na action antes de gerá-la, use o menor prazo que funciona e
+    /// não a guarde nem a registre em log.
+    ///
+    /// ```ignore
+    /// #[action(GET "/relatorios/{id}/arquivo", name = "reports.file")]
+    /// pub async fn file(ctx: Ctx, Path(id): Path<ReportId>, range: Option<ByteRange>) -> Result<Response> {
+    ///     let report = Report::find(id, &ctx.db()).await?; // a policy confere o dono antes
+    ///     let key = report.file_key()?;
+    ///     let storage = ctx.storage();
+    ///     match storage.presigned_download(&key, &report.file_name, Duration::from_secs(300))? {
+    ///         Some(url) => Ok(Redirect::to(&url).into_response()),
+    ///         None => Ok(storage.download_range(&key, &report.file_name, range.as_ref()).await?.into_response()),
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `RORS-STOR-007` para um prazo fora de 1 segundo a 7 dias.
+    pub fn presigned_download(
+        &self,
+        key: &StorageKey,
+        filename: &str,
+        expires: std::time::Duration,
+    ) -> Result<Option<String>, StorageError> {
+        let secs = expires.as_secs();
+        if expires < std::time::Duration::from_secs(1) || expires > std::time::Duration::from_secs(MAX_PRESIGNED_SECS) {
+            return Err(StorageError::UrlExpiry { secs });
+        }
+        match &self.backend {
+            Backend::Disk(_) | Backend::Memory(_) => Ok(None),
+            Backend::S3(s3) => {
+                let disposition = rors_web::Download::content_disposition(filename);
+                let response =
+                    [("response-cache-control", "no-store"), ("response-content-disposition", disposition.as_str())];
+                Ok(Some(s3.presigned_get(key, secs, &response)))
+            }
+        }
+    }
+
     /// Apaga `key`. Devolve `false` se não existia.
     ///
     /// # Errors
@@ -545,6 +600,9 @@ fn s3_memory_warning(max_object_bytes: u64) -> Option<String> {
         )
     })
 }
+
+/// Maior prazo de uma URL pré-assinada: 7 dias, o máximo da SigV4 pela consulta.
+const MAX_PRESIGNED_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// Maior extensão do nome enviado que vai para a chave do upload.
 const MAX_UPLOAD_EXTENSION: usize = 10;
