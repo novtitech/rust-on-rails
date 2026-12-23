@@ -71,6 +71,9 @@ enum Cmd {
         /// Não inicializa um repositório git
         #[arg(long)]
         no_git: bool,
+        /// Não cria o Dockerfile, o .dockerignore nem o deploy/docker-compose.yml
+        #[arg(long)]
+        no_docker: bool,
         /// Banco: sqlite (padrão), postgres (desenvolvimento; testes em SQLite) ou none
         #[arg(long = "db", default_value = "sqlite", value_parser = clap::builder::PossibleValuesParser::new(generate::Database::NAMES))]
         database: String,
@@ -1005,8 +1008,9 @@ fn cli_main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Cmd::New { name, preset, path, rors_path, no_git, database } => {
-            cmd_new(&name, &preset, path, rors_path, no_git, generate::Database::parse(&database)?)
+        Cmd::New { name, preset, path, rors_path, no_git, no_docker, database } => {
+            let docker = if no_docker { Docker::Skip } else { Docker::Create };
+            cmd_new(&name, &preset, path, rors_path, NewFlags { no_git, docker }, generate::Database::parse(&database)?)
         }
         Cmd::Generate(g) => cmd_generate(g),
         Cmd::Server { port, env, no_watch, no_worker } => {
@@ -1579,22 +1583,46 @@ fn print_changes(root: &Path, changes: &[generate::Change]) {
     }
 }
 
+/// Se o `rors new` cria os arquivos de contêiner (ADR 0445).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Docker {
+    Create,
+    Skip,
+}
+
+/// As escolhas do `rors new` além do nome, do preset e do banco.
+#[derive(Debug, Clone, Copy)]
+struct NewFlags {
+    no_git: bool,
+    docker: Docker,
+}
+
 fn cmd_new(
     name: &str,
     preset: &str,
     path: Option<PathBuf>,
     rors_path: Option<PathBuf>,
-    no_git: bool,
+    flags: NewFlags,
     database: generate::Database,
 ) -> Result<ExitCode> {
+    let NewFlags { no_git, docker } = flags;
     let (name, dir) = project_name_and_dir(name, path)?;
     let name = name.as_str();
     let rors_path = rors_path.or_else(local_rors_path);
     let rors_dep = generate::rors_dependency(rors_path.as_deref(), database);
     let rors_dev_dep = generate::rors_dev_dependency(rors_path.as_deref(), database);
     let opts = generate::NewProject { name, preset, rors_dep, rors_dev_dep, database };
-    let changes = generate::new_project(&dir, &opts)?;
+    let mut changes = generate::new_project(&dir, &opts)?;
+    let mut docker_warnings = Vec::new();
+    if docker == Docker::Create {
+        let (files, warnings) = deploy::new_project_files(&dir)?;
+        changes.extend(files);
+        docker_warnings = warnings;
+    }
     print_changes(&dir, &changes);
+    for warning in &docker_warnings {
+        println!("  ⚠ Dockerfile: {warning}");
+    }
 
     if !no_git && !dir.join(".git").exists() {
         let ok = Command::new("git").current_dir(&dir).args(["init", "--quiet"]).status().is_ok_and(|s| s.success());

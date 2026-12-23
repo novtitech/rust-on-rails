@@ -728,6 +728,7 @@ config/credentials/*.key
 db/*.sqlite3*
 web/node_modules
 public/build
+storage
 .rors
 .claude
 Dockerfile
