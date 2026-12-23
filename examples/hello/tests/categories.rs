@@ -200,7 +200,7 @@ async fn subcategories_navigate_load_and_filter_by_the_parent() {
     let res = app.post_json("/categories", &json!({ "name": "Órfã", "parent_id": 999 })).await;
     let res = res.assert_status(StatusCode::CONFLICT);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-DB-014"));
-    let none: Value = app.get("/categories?parent=nao-existe").await.json();
+    let none: Value = app.get("/categories?parent=nao-existe").await.assert_status(StatusCode::OK).json();
     assert_eq!(none["total"], 0);
 
     // apagar a mãe solta as filhas (ON DELETE SET NULL)
@@ -526,4 +526,26 @@ async fn an_audited_change_is_signed_by_whoever_is_logged_in() {
     assert_eq!(lines.first().map(|l| (l.action, l.actor.as_deref())), Some((AuditAction::Create, Some("ana"))));
     let lines = trail::<hello::features::categories::Category>(id(&anonymous), &db).await.expect("trilha");
     assert_eq!(lines.first().map(|l| l.actor.clone()), Some(None), "sem sessão não há ator");
+}
+
+/// Uma escrita auditada que falha desfaz a transação dela antes de devolver o erro. No SQLite em
+/// memória (cache compartilhado), uma transação que ficou aberta segura a tabela, e a requisição
+/// seguinte, em outra conexão, recebia `database table is locked` (`500`) de vez em quando.
+#[tokio::test]
+async fn a_failed_audited_write_frees_the_table_before_returning() {
+    use hello::features::categories::{Category, CategoryForm};
+    use rors::record::CtxDbExt as _;
+    use rors::record::sqlx::{self, ConnectOptions as _};
+
+    let app = app().await;
+    let db = app.ctx().db();
+    let pool = db.as_sqlite().expect("o ambiente `test` usa SQLite");
+    // Outra conexão com o mesmo banco em memória, fora do pool.
+    let mut other = pool.connect_options().connect().await.expect("segunda conexão");
+    for round in 0..3000 {
+        let orphan: CategoryForm = serde_json::from_value(json!({ "name": "Órfã", "parent_id": 999 })).expect("form");
+        Category::create(orphan, &db).await.expect_err("a mãe não existe");
+        let read = sqlx::query("SELECT count(*) FROM categories").execute(&mut other).await;
+        assert!(read.is_ok(), "rodada {round}: a tabela continuou presa: {read:?}");
+    }
 }

@@ -1992,15 +1992,18 @@ impl Trail {
         }
         query.push(" RETURNING ");
         query.column("id");
-        let rows = scope
-            .conn()
-            .fetch_all(query.text, query.params)
-            .await
-            .map_err(|e| write_error(write, R::TABLE, &[], &[], e))?;
-        let ids = rows.iter().map(|row| row.get::<i64>(R::TABLE, "id")).collect::<Result<Vec<_>, _>>()?;
-        audit::write_many(scope.conn(), R::TABLE, &ids, action, columns).await?;
-        scope.commit().await?;
-        Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
+        let result = async {
+            let rows = scope
+                .conn()
+                .fetch_all(query.text, query.params)
+                .await
+                .map_err(|e| write_error(write, R::TABLE, &[], &[], e))?;
+            let ids = rows.iter().map(|row| row.get::<i64>(R::TABLE, "id")).collect::<Result<Vec<_>, _>>()?;
+            audit::write_many(scope.conn(), R::TABLE, &ids, action, columns).await?;
+            Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
+        }
+        .await;
+        scope.finish(result).await
     }
 }
 
