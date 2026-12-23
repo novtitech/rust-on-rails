@@ -76,7 +76,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 > - `storage.root`, com padrão `storage`: relativa à raiz do projeto ou absoluta, sem `..`. O boot cria a pasta;
 > - `storage.max_object_bytes`, com padrão 25 MiB e faixa de 1 byte a 5 GiB.
 >
-> Configuração inválida impede o boot (`RORS-STOR-001`). O arquivo acima do limite é recusado antes de gravar e ao ler (`RORS-STOR-003`). O `disk` grava em `<root>/.rors-tmp/` e renomeia, de modo que quem lê vê o arquivo inteiro antigo ou o novo. A falha de disco é `RORS-STOR-004` e leva a chave, nunca o caminho. `ctx.storage()` sem `.storage()` é bug do app e entra em pânico com `RORS-STOR-005`.
+> Configuração inválida impede o boot (`RORS-STOR-001`). O arquivo acima do limite é recusado antes de gravar e ao ler (`RORS-STOR-003`). O `disk` grava em `<root>/.rors-tmp/` e renomeia, de modo que quem lê vê o arquivo inteiro antigo ou o novo. No boot, o `disk` apaga de `.rors-tmp/` as sobras de gravações interrompidas com mais de 24 horas; as recentes ficam, porque outro processo com a mesma raiz pode estar gravando ([ADR 0432](decisoes/0432-limpeza-das-sobras-do-storage.md)). A falha de disco é `RORS-STOR-004` e leva a chave, nunca o caminho. `ctx.storage()` sem `.storage()` é bug do app e entra em pânico com `RORS-STOR-005`.
 
 ## 3.3 Fluxo de uma requisição
 

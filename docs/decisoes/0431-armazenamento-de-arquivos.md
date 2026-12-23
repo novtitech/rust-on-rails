@@ -58,7 +58,7 @@ Todo o resto (uploads, variantes, S3) precisa antes de uma porta única, que é 
 - Gravar, ler e apagar arquivos passa a ter uma porta segura por padrão. Uploads, variantes e serviços remotos entram por trás dela.
 - O `get` carrega o arquivo inteiro na memória, limitado por `storage.max_object_bytes`. Leitura em *streaming* fica para quando houver download grande.
 - O `disk` não faz `fsync`. A renomeação garante que o arquivo nunca aparece pela metade, mas uma queda de energia logo após o `put` pode perder a gravação. Isso basta para arquivos de aplicação, e a durabilidade forte fica para os serviços remotos.
-- Uma gravação interrompida por queda do processo pode deixar sobra em `.rors-tmp/`. Essa sobra não é visível por chave nenhuma.
+- Uma gravação interrompida por queda do processo pode deixar sobra em `.rors-tmp/`. Essa sobra não é visível por chave nenhuma. O boot passou a limpá-la depois de 24 horas ([ADR 0432](0432-limpeza-das-sobras-do-storage.md)).
 - O hello não liga `.storage()`. Os testes de contrato ligam o serviço no próprio teste, com a raiz num diretório temporário.
 
 ## Fora deste incremento
@@ -69,5 +69,5 @@ Todo o resto (uploads, variantes, S3) precisa antes de uma porta única, que é 
 - O tipo de campo `attachment` nos geradores.
 - O *claim check* da mensageria.
 - Leitura e escrita em *streaming*.
-- Limpeza das sobras de `.rors-tmp/` no boot.
+- Limpeza das sobras de `.rors-tmp/` no boot (chegou no [ADR 0432](0432-limpeza-das-sobras-do-storage.md)).
 - Metadados por arquivo: tipo de conteúdo e checksum.

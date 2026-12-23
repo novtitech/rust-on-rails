@@ -434,4 +434,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0429](0429-auditoria-de-destino-aberto-a-redes-privadas.md) | Auditoria no boot do destino de webhook aberto a redes privadas (`RORS-HOOK-005`) | Proposta |
 | [0430](0430-check-security-lista-destino-aberto.md) | `rors check security` lista o destino de webhook aberto a redes privadas | Proposta |
 | [0431](0431-armazenamento-de-arquivos.md) | `rors-storage`: arquivos por chave validada, serviços `disk` e `memory` | Proposta |
+| [0432](0432-limpeza-das-sobras-do-storage.md) | O boot do `disk` limpa as sobras antigas de `.rors-tmp/` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
