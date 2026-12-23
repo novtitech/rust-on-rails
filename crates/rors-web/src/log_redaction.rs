@@ -10,7 +10,8 @@
 //! No `json`, a mesma passada põe na raiz de cada linha os campos do processo ([`Stamp`]): a
 //! versão do app e o commit do build (ADR 0283), com os nomes do `rors_build_info`, e o nome
 //! do app, o ambiente e o papel (ADR 0285). O `trace_id` e o `request_id` do span mais interno
-//! também sobem para a raiz (ADR 0286).
+//! também sobem para a raiz (ADR 0286), e o tenant em cujo escopo o evento foi emitido entra
+//! como `tenant` (ADR 0424).
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -214,13 +215,19 @@ where
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
         let mut line = String::new();
         self.inner.format_event(ctx, Writer::new(&mut line), event)?;
-        writer.write_str(&redact_json_line(&line, &self.redaction, &self.stamp))
+        // O evento é formatado na task que o emitiu: o escopo de tenant dela está visível aqui.
+        let tenant = match rors_core::tenant::current() {
+            rors_core::tenant::TenantScope::One(id) => Some(id),
+            _ => None,
+        };
+        writer.write_str(&redact_json_line(&line, &self.redaction, &self.stamp, tenant))
     }
 }
 
-/// A linha JSON com os campos filtrados e a [`Stamp`] na raiz. Uma linha que não é um objeto JSON (o formatador do
-/// `tracing-subscriber` nunca produz isso) não sai: sairia sem filtro.
-fn redact_json_line(line: &str, redaction: &Redaction, stamp: &Stamp) -> String {
+/// A linha JSON com os campos filtrados e a [`Stamp`] na raiz, mais o `tenant` do escopo, se
+/// houver (ADR 0424). Uma linha que não é um objeto JSON (o formatador do `tracing-subscriber`
+/// nunca produz isso) não sai: sairia sem filtro.
+fn redact_json_line(line: &str, redaction: &Redaction, stamp: &Stamp, tenant: Option<i64>) -> String {
     let Ok(serde_json::Value::Object(mut object)) = serde_json::from_str::<serde_json::Value>(line) else {
         return "{\"level\":\"ERROR\",\"fields\":{\"message\":\"linha de log descartada: o formato json não gerou um objeto\"}}\n".to_owned();
     };
@@ -239,6 +246,10 @@ fn redact_json_line(line: &str, redaction: &Redaction, stamp: &Stamp) -> String 
     }
     stamp.apply(&mut object);
     lift_correlation(&mut object);
+    if let Some(tenant) = tenant {
+        // Como os campos de correlação: uma chave que a raiz já tem não é trocada.
+        object.entry("tenant").or_insert(serde_json::Value::from(tenant));
+    }
     let mut out = serde_json::Value::Object(object).to_string();
     out.push('\n');
     out
@@ -473,6 +484,29 @@ mod tests {
     }
 
     #[test]
+    fn the_tenant_of_the_scope_goes_to_the_root_of_the_json_line() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let out = json_with(Redaction::new(&DEFAULT_FILTER_FIELDS), Stamp::default(), || {
+            runtime.block_on(async {
+                rors_core::tenant::with_tenant(7_i64, async { tracing::info!("no tenant") }).await;
+                rors_core::tenant::across_tenants(async { tracing::info!("em todos") }).await;
+                rors_core::tenant::with_tenant(8_i64, async { tracing::info!(tenant = "campo", "com campo") }).await;
+            });
+            tracing::info!("fora de escopo");
+        });
+        let lines = lines(&out);
+        assert_eq!(lines[0]["tenant"], 7, "{out}");
+        assert!(lines[1].get("tenant").is_none(), "`across_tenants` não é um tenant: {out}");
+        assert_eq!(lines[2]["tenant"], 8, "o campo do evento fica em `fields`: {out}");
+        assert_eq!(lines[2]["fields"]["tenant"], "campo");
+        assert!(lines[3].get("tenant").is_none(), "{out}");
+        // Uma raiz que já tem a chave não é trocada.
+        let kept =
+            redact_json_line("{\"tenant\":\"x\"}", &Redaction::new(&DEFAULT_FILTER_FIELDS), &Stamp::default(), Some(9));
+        assert!(kept.contains("\"tenant\":\"x\""), "{kept}");
+    }
+
+    #[test]
     fn the_trace_and_request_ids_of_the_innermost_span_go_to_the_root() {
         let out = json_with(Redaction::new(&DEFAULT_FILTER_FIELDS), Stamp::default(), || {
             let request =
@@ -504,7 +538,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_a_json_object_is_dropped() {
-        let out = redact_json_line("password=hunter2\n", &Redaction::new(&["password"]), &Stamp::default());
+        let out = redact_json_line("password=hunter2\n", &Redaction::new(&["password"]), &Stamp::default(), None);
         assert!(!out.contains("hunter2") && out.contains("descartada"), "{out}");
     }
 }

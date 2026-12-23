@@ -467,6 +467,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0421-lint-de-alter-column-type",
     "decisoes/0422-rate-limit-por-usuario",
     "decisoes/0423-logs-do-painel-por-tenant",
+    "decisoes/0424-tenant-no-log-json",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
