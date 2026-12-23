@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- No `scaffold`, a action de download de cada campo `attachment` redireciona para uma URL pré-assinada de 5 minutos quando o serviço é `s3`, e o navegador baixa direto do bucket; no `disk` e no `memory` continua servindo com `download_range`. `Response` entra no `rors::prelude` ([ADR 0450](docs/decisoes/0450-download-pre-assinado-no-scaffold.md)).
 - `Storage::presigned_download(&chave, nome, prazo)`: no serviço `s3`, uma URL assinada pela consulta (SigV4) para o navegador baixar direto do bucket, como anexo com o nome limpo e `no-store`. Devolve `None` no `disk` e no `memory`, para servir com `download_range`. O prazo vai de 1 segundo a 7 dias (`RORS-STOR-007`). `rors_web::Download::content_disposition` passa a ser público ([ADR 0449](docs/decisoes/0449-urls-pre-assinadas-do-s3.md)).
 - Envio em partes no serviço `s3` do `rors-storage`: `put_stream` e `put_upload` acima de `storage.s3.part_size` (nova chave, padrão 8 MiB, de 5 MiB a 512 MiB) gravam em partes, com uma parte na memória de cada vez; o objeto só aparece no fim, e uma falha ou uma gravação abandonada cancela o envio no bucket. Menor que uma parte, continua um `PUT` só (ADR 0448).
 - Layouts por pasta no preset `fullstack`: `web/src/pages/<pasta>/layout.tsx` envolve as páginas da pasta e das subpastas dentro do `AppLayout`, sem remontar entre as navegações da pasta. `createBridgeApp` aceita `layouts`, o `@rors/react` exporta `layoutChain` e `layoutKeys` (`web/src/rors/layouts.ts`), o `web/AGENTS.md` lista os layouts à parte das páginas e `rors generate layout <pasta>` cria o arquivo. Projetos existentes: atualize `web/src/main.tsx` e traga `layouts.ts` e `app.tsx` de um projeto novo (ADR 0447).
@@ -121,6 +122,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- `rors-record`: as escritas que abrem a própria transação (auditadas, `create_all` e os aninhados) desfazem essa transação no erro e esperam o rollback antes de devolver o erro. Antes, a transação era só descartada, e o `sqlx` deixava o rollback para depois. No SQLite em memória dos testes, a requisição seguinte, em outra conexão, recebia de vez em quando `500` com `database table is locked`.
 - O worker de jobs não deixa mais um job preso como "em execução" até `jobs.lock_timeout` quando o desligamento chega no instante em que a reserva do job volta do banco: a reserva não é mais cancelada pelo desligamento, e o worker devolve à fila, ao parar, todo job que ainda esteja reservado por ele, não só quando `jobs.shutdown_timeout` estoura.
 
 ## [0.6.0] - 2026-12-11
