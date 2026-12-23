@@ -404,6 +404,7 @@ impl AppBuilder {
         )
         .map_err(|e| BootError::Security(e.to_string()))?;
         Security::audit_insecure(&security_cfg, config.env());
+        Security::audit_outgoing_webhooks(&config.framework().outgoing_webhooks, config.env());
 
         let mut services = std::mem::take(&mut self.services);
         for hook in self.hooks.drain(..) {

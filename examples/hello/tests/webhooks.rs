@@ -328,3 +328,49 @@ async fn an_outgoing_webhook_to_a_private_address_fails_the_job_without_connecti
         .expect_err("destino desconhecido");
     assert!(err.to_string().contains("RORS-HOOK-001"), "{err}");
 }
+
+/// Escritor em memória para o log capturado.
+#[derive(Clone, Default)]
+struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log capturado").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// ADR 0429: fora dos ambientes locais, o destino aberto a redes privadas vai ao log de auditoria
+/// no boot, sem a URL.
+#[tokio::test]
+async fn a_destination_open_to_private_networks_is_audited_at_boot_outside_local_envs() {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber =
+        tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).with_target(true).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let vars = [
+        ("RORS__DATABASE__URL", "sqlite::memory:"),
+        ("RORS__MAILER__DELIVERY", "smtp"),
+        ("RORS__MAILER__SMTP__HOST", "smtp.exemplo.invalid"),
+    ];
+    let builder = hello::app()
+        .env_vars(vars)
+        .set("webhooks.payments.secret", SECRET.as_str())
+        .set("outgoing_webhooks.interno.url", "https://interno.exemplo.com/hooks/t0k3n")
+        .set("outgoing_webhooks.interno.secret", SECRET.as_str())
+        .set("outgoing_webhooks.interno.allow_private_networks", true);
+    let app = TestApp::in_env(builder, "staging");
+    assert_eq!(app.ctx().env(), "staging");
+
+    let text = String::from_utf8(captured.0.lock().expect("log capturado").clone()).expect("UTF-8");
+    let line = text.lines().find(|l| l.contains("RORS-HOOK-005")).unwrap_or_else(|| panic!("sem aviso: {text}"));
+    for expected in ["rors.audit", "event=\"webhooks.private_networks\"", "destination=\"interno\"", "env=\"staging\""]
+    {
+        assert!(line.contains(expected), "falta {expected}: {line}");
+    }
+    assert!(!text.contains("t0k3n"), "a URL não vai ao log: {text}");
+}

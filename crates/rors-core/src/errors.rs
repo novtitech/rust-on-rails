@@ -227,6 +227,8 @@ catalog! {
         "O job tenta de novo sozinho. Confira se quem recebe está no ar e responde 2xx, e veja o status no erro do job (`jobs failed` ou o painel `/_rors`).";
     "RORS-HOOK-004", "docs/08-sistema-web.md", "Webhook inválido: evento fora de `[a-z0-9_.-]` (até 64), destino com nome inválido ou corpo JSON acima de 32 KiB.",
         "Use um evento como `order.paid` e mande no corpo só o necessário (ids e o estado), não arquivos inteiros.";
+    "RORS-HOOK-005", "docs/08-sistema-web.md", "Aviso no boot, fora de `development` e `test`: um destino de webhook enviado tem `allow_private_networks = true`, e por isso aceita loopback e redes privadas. O registro vai ao log de auditoria (`rors.audit`) com o nome do destino, sem a URL.",
+        "Confirme que o destino é um serviço interno conhecido. Se não for, desligue `outgoing_webhooks.<nome>.allow_private_networks` e use a URL pública de quem recebe. Link-local e os metadados de nuvem continuam recusados de qualquer forma.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",
         "Crie `config/locales/<idioma>/app.ftl` (por exemplo, `config/locales/pt-BR/app.ftl`) e use em `i18n.default_locale` um dos idiomas que existem.";
     "RORS-I18N-002", "docs/03-arquitetura-interna.md", "Arquivo `.ftl` com erro de sintaxe Fluent, ou mensagem definida duas vezes no mesmo idioma.",

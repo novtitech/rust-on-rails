@@ -1902,7 +1902,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "outgoing_webhooks.<nome>.allow_private_networks",
-        description: "Aceita uma URL cujo host resolve para loopback, rede privada ou outro endereço que não é público (padrão `false`). Desligado, a entrega recusa o destino (`RORS-HOOK-002`), contra SSRF. Ligado, link-local e os metadados de nuvem (`169.254.169.254`) continuam recusados. Ligue só para um destino interno conhecido, ou nos testes com um servidor local.",
+        description: "Aceita uma URL cujo host resolve para loopback, rede privada ou outro endereço que não é público (padrão `false`). Desligado, a entrega recusa o destino (`RORS-HOOK-002`), contra SSRF. Ligado, link-local e os metadados de nuvem (`169.254.169.254`) continuam recusados. Fora de `development` e `test`, o boot registra o destino no log de auditoria (`RORS-HOOK-005`). Ligue só para um destino interno conhecido, ou nos testes com um servidor local.",
         kind: "boolean",
         reloadable: false,
         sensitive: false,

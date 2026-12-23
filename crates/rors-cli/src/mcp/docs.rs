@@ -472,6 +472,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0426-webhooks-enviados",
     "decisoes/0427-metricas-dos-webhooks-enviados",
     "decisoes/0428-painel-e-alerta-dos-webhooks-enviados",
+    "decisoes/0429-auditoria-de-destino-aberto-a-redes-privadas",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
