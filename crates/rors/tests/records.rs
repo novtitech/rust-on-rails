@@ -1351,6 +1351,21 @@ async fn db_lint_warns_about_a_tenant_column_without_an_index() {
 }
 
 #[tokio::test]
+async fn db_lint_warns_about_a_unique_index_that_spans_every_tenant() {
+    let test_db = sqlite().await;
+    let found: Vec<String> = Migrator::with_migrations(test_db.db.clone(), [SCHEMA])
+        .unwrap()
+        .lint()
+        .into_iter()
+        .filter(|f| f.rule == "tenant_global_unique_index")
+        .inspect(|f| assert_eq!(f.severity, rors::record::LintSeverity::Warning, "{f:?}"))
+        .map(|f| f.message)
+        .collect();
+    assert_eq!(found.len(), 1, "só `issues.code` é único sem o tenant: {found:?}");
+    assert!(found[0].contains("`Issue`") && found[0].contains("(code)"), "{found:?}");
+}
+
+#[tokio::test]
 async fn db_lint_reports_a_dual_write_whose_new_column_no_migration_creates() {
     let test_db = sqlite().await;
     let db = test_db.db.clone();

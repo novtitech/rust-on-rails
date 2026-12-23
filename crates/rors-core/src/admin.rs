@@ -345,11 +345,36 @@ pub trait JobsAdmin: Send + Sync {
     /// Os jobs que esgotaram as tentativas, do mais recente ao mais antigo.
     fn failed(&self, limit: u32) -> AdminFuture<'_, Vec<FailedJob>>;
 
+    /// A contagem por fila só dos jobs gravados com o tenant (ADR 0400). O padrão recusa, como o
+    /// de [`JobsAdmin::failed_for_tenant`].
+    fn status_for_tenant(&self, tenant: i64) -> AdminFuture<'_, Vec<QueueStatus>> {
+        Box::pin(async move { Err(format!("esta fila não conta jobs por tenant (tenant {tenant})").into()) })
+    }
+
+    /// Os jobs falhos gravados com o tenant, do mais recente ao mais antigo (ADR 0398). O padrão
+    /// recusa, para que uma implementação sem suporte a tenant não devolva uma lista vazia falsa.
+    fn failed_for_tenant(&self, tenant: i64, _limit: u32) -> AdminFuture<'_, Vec<FailedJob>> {
+        Box::pin(async move { Err(format!("esta fila não lista jobs por tenant (tenant {tenant})").into()) })
+    }
+
     /// Devolve um job que falhou à fila, com as tentativas zeradas. `false` se não existe.
     fn retry(&self, id: i64) -> AdminFuture<'_, bool>;
 
+    /// Devolve à fila, com as tentativas zeradas, os jobs falhos gravados com o tenant (ADR 0399).
+    /// Devolve quantos. O padrão recusa, como o de [`JobsAdmin::discard_tenant`].
+    fn retry_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
+        Box::pin(async move { Err(format!("esta fila não devolve jobs por tenant (tenant {tenant})").into()) })
+    }
+
     /// Apaga um job que falhou. `false` se não existe.
     fn discard(&self, id: i64) -> AdminFuture<'_, bool>;
+
+    /// Apaga todos os jobs gravados com o tenant (ADR 0396 e 0397): pendentes, agendados, falhos
+    /// e em execução. Devolve quantos. O padrão recusa, para que uma implementação sem suporte a
+    /// tenant não diga que apagou o que não apagou.
+    fn discard_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
+        Box::pin(async move { Err(format!("esta fila não apaga jobs por tenant (tenant {tenant})").into()) })
+    }
 
     /// Roda o agendador dos jobs com `cron` (ADR 0046) até `shutdown` terminar: a cada minuto,
     /// enfileira os jobs cujo horário chegou. Volta na hora se nenhum job tem `cron`.
@@ -718,5 +743,55 @@ impl RecordQuery {
     /// Cria a descrição de uma operação.
     pub fn new(operation: impl Into<String>, sql: impl Into<String>) -> Self {
         Self { operation: operation.into(), sql: sql.into() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Uma fila sem suporte a tenant: só o que o teste usa.
+    struct NoTenants;
+
+    impl JobsAdmin for NoTenants {
+        fn work(&self, _: crate::Ctx, _: Shutdown) -> AdminFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn run_due(&self, _: crate::Ctx, _: usize) -> AdminFuture<'_, JobsRun> {
+            Box::pin(async { Ok(JobsRun::new(0, 0)) })
+        }
+        fn status(&self) -> AdminFuture<'_, Vec<QueueStatus>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn failed(&self, _: u32) -> AdminFuture<'_, Vec<FailedJob>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn retry(&self, _: i64) -> AdminFuture<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+        fn discard(&self, _: i64) -> AdminFuture<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+        fn schedule(&self, _: Shutdown) -> AdminFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn enqueue_scheduled_at(&self, _: i64) -> AdminFuture<'_, usize> {
+            Box::pin(async { Ok(0) })
+        }
+        fn schedules(&self) -> AdminFuture<'_, Vec<JobSchedule>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queue_without_tenant_support_refuses_to_act_by_tenant() {
+        let err = NoTenants.discard_tenant(4).await.expect_err("não diz que apagou o que não apagou");
+        assert!(err.to_string().contains("não apaga jobs por tenant (tenant 4)"), "{err}");
+        let err = NoTenants.status_for_tenant(4).await.expect_err("não devolve uma contagem vazia falsa");
+        assert!(err.to_string().contains("não conta jobs por tenant (tenant 4)"), "{err}");
+        let err = NoTenants.retry_tenant(4).await.expect_err("não diz que devolveu o que não devolveu");
+        assert!(err.to_string().contains("não devolve jobs por tenant (tenant 4)"), "{err}");
+        let err = NoTenants.failed_for_tenant(4, 10).await.expect_err("não devolve uma lista vazia falsa");
+        assert!(err.to_string().contains("não lista jobs por tenant (tenant 4)"), "{err}");
     }
 }

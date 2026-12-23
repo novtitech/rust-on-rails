@@ -188,7 +188,15 @@ fn jobs_commands_report_and_manage_the_queue() {
 #[test]
 fn help_lists_the_worker_and_jobs_commands() {
     let out = hello("sqlite::memory:", &["help"]);
-    for cmd in ["worker", "jobs status [--json]", "jobs retry <id>", "jobs discard <id>"] {
+    for cmd in [
+        "worker",
+        "jobs status [--json]",
+        "jobs retry <id>",
+        "jobs discard <id>",
+        "jobs discard --tenant <id>",
+        "jobs retry --tenant <id>",
+        "jobs status --tenant <id> [--json]",
+    ] {
         assert!(stdout(&out).contains(cmd), "{cmd}: {}", stdout(&out));
     }
 }
@@ -865,4 +873,65 @@ fn check_tenant_reports_no_tenant_records_in_hello() {
     assert_eq!(report["status"], "ok");
     assert_eq!(report["records"], serde_json::json!([]));
     assert!(report["resolver"].is_null(), "o hello não liga `.tenant::<T>()`");
+}
+
+#[test]
+fn jobs_failed_retry_and_discard_take_a_tenant() {
+    use hello::features::audit::RecordTenant;
+    use rors::jobs::Job as _;
+    use rors::record::CtxDbExt as _;
+    use rors::record::tenant::with_tenant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    assert!(hello(&url, &["db", "migrate"]).status.success());
+    // Dois jobs do tenant 4 e um do 5, gravados no arquivo que o binário vai ler.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let app = rors::testing::TestApp::new(hello::app().set("database.url", url.as_str()));
+        let db = app.ctx().db();
+        for (tenant, label) in [(4_i64, "a"), (4, "b"), (5, "c")] {
+            with_tenant(tenant, RecordTenant { label: label.into() }.enqueue(&db)).await.expect("enfileira");
+        }
+    });
+
+    let out = hello(&url, &["jobs", "discard", "--tenant", "4"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "✔ 2 jobs do tenant 4 apagados\n");
+    let out = hello(&url, &["jobs", "discard", "--tenant", "4"]);
+    assert_eq!(stdout(&out), "✔ nenhum job do tenant 4 na fila\n");
+    let status: Value = serde_json::from_slice(&hello(&url, &["jobs", "status", "--json"]).stdout).unwrap();
+    assert_eq!(status[0]["ready"], 1, "o job do tenant 5 fica: {status}");
+    let status: Value =
+        serde_json::from_slice(&hello(&url, &["jobs", "status", "--tenant", "5", "--json"]).stdout).unwrap();
+    assert_eq!((status[0]["queue"].as_str(), status[0]["ready"].as_i64()), (Some("audit"), Some(1)), "{status}");
+    assert_eq!(stdout(&hello(&url, &["jobs", "status", "--tenant", "4"])), "nenhum job do tenant 4 na fila\n");
+    // Nenhum falhou: o `jobs failed` de um tenant diz isso, e o JSON é a lista vazia.
+    assert_eq!(stdout(&hello(&url, &["jobs", "failed", "--tenant", "5"])), "nenhum job falho do tenant 5\n");
+    let failed = hello(&url, &["jobs", "failed", "--tenant", "5", "--json"]);
+    assert_eq!(serde_json::from_slice::<Value>(&failed.stdout).unwrap(), serde_json::json!([]));
+    let out = hello(&url, &["jobs", "retry", "--tenant", "5"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "✔ nenhum job falho do tenant 5\n");
+
+    // O `--tenant` não sobra num comando que o ignoraria.
+    for args in [
+        &["jobs", "discard", "5", "--tenant", "4"][..],
+        &["jobs", "schedules", "--tenant", "4"],
+        &["jobs", "failed", "3", "--tenant", "4"],
+        &["jobs", "retry", "3", "--tenant", "4"],
+    ] {
+        let out = hello(&url, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let e = stderr(&out);
+        assert!(e.contains("`--tenant` só vale em `jobs status`, `jobs failed`, `jobs retry` e `jobs discard`"), "{e}");
+    }
+    for bad in ["0", "abc", "-3"] {
+        let out = hello(&url, &["jobs", "discard", "--tenant", bad]);
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+        assert!(stderr(&out).contains("--tenant precisa ser o id do tenant"), "{bad}: {}", stderr(&out));
+    }
+    let out = hello(&url, &["jobs", "discard"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("ou `--tenant <id>`"), "{}", stderr(&out));
 }

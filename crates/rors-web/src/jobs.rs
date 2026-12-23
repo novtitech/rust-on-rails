@@ -106,13 +106,16 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match args {
-        ["status"] => match admin.status().await {
+        ["status"] => match queue_status(admin.as_ref(), cli.tenant).await {
             Ok(queues) if cli.json => {
                 println!("{}", serde_json::to_string_pretty(&queues).unwrap_or_default());
                 ExitCode::SUCCESS
             }
             Ok(queues) if queues.is_empty() => {
-                println!("nenhum job na fila");
+                match cli.tenant {
+                    Some(tenant) => println!("nenhum job do tenant {tenant} na fila"),
+                    None => println!("nenhum job na fila"),
+                }
                 ExitCode::SUCCESS
             }
             Ok(queues) => {
@@ -125,13 +128,16 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
             }
             Err(e) => fail(&e),
         },
-        ["failed"] => match admin.failed(FAILED_LIMIT).await {
+        ["failed"] => match failed_jobs(admin.as_ref(), cli.tenant).await {
             Ok(jobs) if cli.json => {
                 println!("{}", serde_json::to_string_pretty(&jobs).unwrap_or_default());
                 ExitCode::SUCCESS
             }
             Ok(jobs) if jobs.is_empty() => {
-                println!("nenhum job falho");
+                match cli.tenant {
+                    Some(tenant) => println!("nenhum job falho do tenant {tenant}"),
+                    None => println!("nenhum job falho"),
+                }
                 ExitCode::SUCCESS
             }
             Ok(jobs) => {
@@ -168,6 +174,25 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
             }
             Err(e) => fail(&e),
         },
+        [action @ ("retry" | "discard")] => {
+            // O parser só deixa `jobs retry` e `jobs discard` sozinhos com `--tenant`.
+            let Some(tenant) = cli.tenant else {
+                eprintln!("`jobs {action}` espera o id de um job falho, ou `--tenant <id>`");
+                return ExitCode::from(2);
+            };
+            let (result, line): (_, fn(i64, u64) -> String) = if *action == "retry" {
+                (admin.retry_tenant(tenant).await, retried_line)
+            } else {
+                (admin.discard_tenant(tenant).await, discarded_line)
+            };
+            match result {
+                Ok(n) => {
+                    println!("{}", line(tenant, n));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e),
+            }
+        }
         [action @ ("retry" | "discard"), raw] => {
             let Some(id) = parse_id(raw) else {
                 eprintln!("`jobs {action}` espera o id numérico de um job falho (veja `jobs failed`)");
@@ -192,7 +217,8 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
         }
         _ => {
             eprintln!(
-                "uso: jobs status [--json] | jobs failed [--json] | jobs schedules [--json] | jobs retry <id> | jobs discard <id>"
+                "uso: jobs status [--json] | jobs failed [--json] | jobs schedules [--json] | jobs retry <id> | jobs discard <id> | \
+                 jobs discard --tenant <id>"
             );
             ExitCode::from(2)
         }
@@ -203,6 +229,46 @@ pub(crate) async fn run_jobs(app: &App, args: &[&str], cli: &Cli) -> ExitCode {
 /// numa mensagem de erro) aparecem escapados em vez de serem interpretados.
 fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+/// A contagem de `jobs status`: só os jobs de um tenant com `--tenant` (ADR 0400), ou todos.
+async fn queue_status(
+    admin: &dyn JobsAdmin,
+    tenant: Option<i64>,
+) -> Result<Vec<rors_core::QueueStatus>, rors_core::admin::AdminError> {
+    match tenant {
+        Some(tenant) => admin.status_for_tenant(tenant).await,
+        None => admin.status().await,
+    }
+}
+
+/// Os jobs falhos de `jobs failed`: os de um tenant com `--tenant` (ADR 0398), ou todos.
+async fn failed_jobs(
+    admin: &dyn JobsAdmin,
+    tenant: Option<i64>,
+) -> Result<Vec<rors_core::FailedJob>, rors_core::admin::AdminError> {
+    match tenant {
+        Some(tenant) => admin.failed_for_tenant(tenant, FAILED_LIMIT).await,
+        None => admin.failed(FAILED_LIMIT).await,
+    }
+}
+
+/// O resultado de `jobs retry --tenant N` (ADR 0399).
+fn retried_line(tenant: i64, n: u64) -> String {
+    match n {
+        0 => format!("✔ nenhum job falho do tenant {tenant}"),
+        1 => format!("✔ 1 job falho do tenant {tenant} de volta à fila"),
+        n => format!("✔ {n} jobs falhos do tenant {tenant} de volta à fila"),
+    }
+}
+
+/// O resultado de `jobs discard --tenant N` (ADR 0397).
+fn discarded_line(tenant: i64, n: u64) -> String {
+    match n {
+        0 => format!("✔ nenhum job do tenant {tenant} na fila"),
+        1 => format!("✔ 1 job do tenant {tenant} apagado"),
+        n => format!("✔ {n} jobs do tenant {tenant} apagados"),
+    }
 }
 
 /// A linha de um job falho no `jobs failed`. O tenant só aparece em quem o tem (ADR 0392).
@@ -247,6 +313,20 @@ mod tests {
             failed_line(&job.with_tenant(Some(4))),
             "#7 RecordAudit (fila audit, tenant 4, 3 tentativas)\n  falha simulada"
         );
+    }
+
+    #[test]
+    fn retrying_a_tenant_says_how_many_jobs_went_back() {
+        assert_eq!(retried_line(4, 0), "✔ nenhum job falho do tenant 4");
+        assert_eq!(retried_line(4, 1), "✔ 1 job falho do tenant 4 de volta à fila");
+        assert_eq!(retried_line(4, 2), "✔ 2 jobs falhos do tenant 4 de volta à fila");
+    }
+
+    #[test]
+    fn discarding_a_tenant_says_how_many_jobs_left() {
+        assert_eq!(discarded_line(4, 0), "✔ nenhum job do tenant 4 na fila");
+        assert_eq!(discarded_line(4, 1), "✔ 1 job do tenant 4 apagado");
+        assert_eq!(discarded_line(4, 3), "✔ 3 jobs do tenant 4 apagados");
     }
 
     #[test]

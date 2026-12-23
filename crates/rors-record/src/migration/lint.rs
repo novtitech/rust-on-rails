@@ -79,6 +79,9 @@ const TENANT_MISSING: &str = "tenant_column_missing";
 /// Regra do Record com tenant cuja coluna aceita `NULL` (ADR 0394).
 const TENANT_NULLABLE: &str = "tenant_column_nullable";
 
+/// Regra do Record com tenant e um índice único que não inclui a coluna do tenant (ADR 0395).
+const TENANT_GLOBAL_UNIQUE: &str = "tenant_global_unique_index";
+
 /// Regra do Record com tenant sem índice que comece pela coluna do tenant (ADR 0393).
 const TENANT_WITHOUT_INDEX: &str = "tenant_column_without_index";
 
@@ -256,12 +259,22 @@ fn final_columns(migrations: &[MigrationDef]) -> (HashMap<String, Columns>, Hash
     (tables, by_hand)
 }
 
+/// Um índice no fim das migrations: as colunas, em ordem, e se é único.
+struct FinalIndex {
+    columns: Vec<String>,
+    unique: bool,
+}
+
 /// As colunas de cada índice de cada tabela depois de todas as migrations: os de `add_index` e
 /// `.index()` e as colunas `.unique()`. Renomear acompanha; apagar a coluna leva os índices dela.
-fn final_indexes(migrations: &[MigrationDef]) -> HashMap<String, Vec<Vec<String>>> {
-    let mut tables: HashMap<String, Vec<Vec<String>>> = HashMap::new();
-    let unique = |columns: &[Column]| -> Vec<Vec<String>> {
-        columns.iter().filter(|c| c.unique).map(|c| vec![c.name.clone()]).collect()
+fn final_indexes(migrations: &[MigrationDef]) -> HashMap<String, Vec<FinalIndex>> {
+    let mut tables: HashMap<String, Vec<FinalIndex>> = HashMap::new();
+    let unique = |columns: &[Column]| -> Vec<FinalIndex> {
+        columns
+            .iter()
+            .filter(|c| c.unique)
+            .map(|c| FinalIndex { columns: vec![c.name.clone()], unique: true })
+            .collect()
     };
     for migration in migrations.iter().map(MigrationDef::build) {
         for op in &migration.ops {
@@ -272,10 +285,13 @@ fn final_indexes(migrations: &[MigrationDef]) -> HashMap<String, Vec<Vec<String>
                 Op::AddColumn { table, column } => {
                     tables.entry(table.clone()).or_default().extend(unique(std::slice::from_ref(column)));
                 }
-                Op::AddIndex(index) => tables.entry(index.table.clone()).or_default().push(index.columns.clone()),
+                Op::AddIndex(index) => tables
+                    .entry(index.table.clone())
+                    .or_default()
+                    .push(FinalIndex { columns: index.columns.clone(), unique: index.unique }),
                 Op::DropIndex(index) => {
                     if let Some(indexes) = tables.get_mut(&index.table) {
-                        indexes.retain(|columns| *columns != index.columns);
+                        indexes.retain(|i| i.columns != index.columns);
                     }
                 }
                 Op::DropTable { name } => {
@@ -288,11 +304,12 @@ fn final_indexes(migrations: &[MigrationDef]) -> HashMap<String, Vec<Vec<String>
                 }
                 Op::DropColumn { table, column } => {
                     if let Some(indexes) = tables.get_mut(table) {
-                        indexes.retain(|columns| !columns.contains(column));
+                        indexes.retain(|i| !i.columns.contains(column));
                     }
                 }
                 Op::RenameColumn { table, from, to } => {
-                    for name in tables.get_mut(table).into_iter().flatten().flatten() {
+                    let indexes = tables.get_mut(table).into_iter().flatten();
+                    for name in indexes.flat_map(|i| i.columns.iter_mut()) {
                         if name == from {
                             to.clone_into(name);
                         }
@@ -357,8 +374,30 @@ pub(crate) fn tenants(migrations: &[MigrationDef], records: &[&RecordDef]) -> Ve
                 ),
             ));
         }
-        let leads = |columns: &Vec<String>| columns.first().is_some_and(|first| first == tenant);
-        if !indexes.get(table).is_some_and(|all| all.iter().any(leads)) {
+        let table_indexes = indexes.get(table).map(Vec::as_slice).unwrap_or_default();
+        // Um índice único sem a coluna do tenant vale entre todos os tenants (ADR 0395).
+        for global in table_indexes.iter().filter(|i| i.unique && !i.columns.iter().any(|c| c == tenant)) {
+            let columns = global.columns.join(", ");
+            let quoted = global.columns.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+            findings.push(MigrationLint::new(
+                last.id(),
+                tidy_path(last.file),
+                TENANT_GLOBAL_UNIQUE,
+                LintSeverity::Warning,
+                format!(
+                    "{place} separa as linhas por `{table}.{tenant}` (`tenant`), mas o índice único de `{table}` \
+                     ({columns}) não inclui essa coluna: o mesmo valor não pode existir em dois tenants, e o erro de \
+                     unicidade revela a um tenant que outro já o usa"
+                ),
+                format!(
+                    "troque-o por um índice único que comece pelo tenant (`m.add_unique_index(\"{table}\", \
+                     &[\"{tenant}\", {quoted}])`, com `add_unique_index_concurrently` numa tabela com dados) e apague \
+                     o global; se a unicidade entre tenants for intencional, aceite o aviso"
+                ),
+            ));
+        }
+        let leads = |i: &FinalIndex| i.columns.first().is_some_and(|first| first == tenant);
+        if !table_indexes.iter().any(leads) {
             findings.push(MigrationLint::new(
                 last.id(),
                 tidy_path(last.file),
@@ -1030,6 +1069,57 @@ mod tests {
         let finding = tenants(&[def(1, "create_products", no_index)], &[&record]).remove(0);
         assert!(finding.message.contains("`Product`") && finding.message.contains("`products.org_id`"), "{finding:?}");
         assert!(finding.fix.contains("m.add_index_concurrently(\"products\", &[\"org_id\"])"), "{finding:?}");
+    }
+
+    #[test]
+    fn a_unique_index_of_a_tenant_record_must_include_the_tenant() {
+        fn global_column(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("org_id", "orgs").index();
+                t.string("sku").unique();
+            });
+        }
+        fn global_index(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("org_id", "orgs").index();
+                t.string("sku");
+            });
+            m.add_unique_index("products", &["sku"]);
+        }
+        fn per_tenant(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("org_id", "orgs");
+                t.string("sku");
+            });
+            m.add_unique_index("products", &["org_id", "sku"]);
+        }
+        fn tenant_second(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("org_id", "orgs").index();
+                t.string("sku");
+            });
+            m.add_unique_index("products", &["sku", "org_id"]);
+        }
+        fn plain_index(m: &mut Migration) {
+            m.create_table("products", |t| {
+                t.references("org_id", "orgs").index();
+                t.string("sku").index();
+            });
+        }
+
+        let global = [(TENANT_GLOBAL_UNIQUE.to_owned(), LintSeverity::Warning)];
+        assert_eq!(findings_for(global_column, "org_id"), global, "`.unique()` sem o tenant vale entre tenants");
+        assert_eq!(findings_for(global_index, "org_id"), global, "`add_unique_index` sem o tenant também");
+        for ok in [per_tenant, tenant_second, plain_index] {
+            assert_eq!(findings_for(ok, "org_id"), [], "único por tenant, ou índice não único: nada");
+        }
+        let plain = product(&[("id", "ProductId")]);
+        assert!(tenants(&[def(1, "create_products", global_column)], &[&plain]).is_empty(), "sem tenant, nada");
+
+        let record = tenant_product("org_id");
+        let finding = tenants(&[def(1, "create_products", global_index)], &[&record]).remove(0);
+        assert!(finding.message.contains("(sku)") && finding.message.contains("revela"), "{finding:?}");
+        assert!(finding.fix.contains("m.add_unique_index(\"products\", &[\"org_id\", \"sku\"])"), "{finding:?}");
     }
 
     #[test]

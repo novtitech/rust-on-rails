@@ -253,6 +253,8 @@ catalog! {
         "Dê um nome único a um deles com `#[subscriber(name = \"…\")]`. O nome fica gravado nas entregas pendentes: troque-o só com a fila vazia.";
     "RORS-JOB-010", "docs/16-mensageria.md", "Um job foi enfileirado (ou um evento publicado) dentro de um escopo de tenant, mas a tabela `rors_jobs` não tem a coluna `tenant_id`; o job não foi gravado.",
         "Crie uma migration com `rors::jobs::add_job_tenant(m)` e rode `db migrate`. Sem a coluna, o job rodaria sem o tenant da requisição.";
+    "RORS-JOB-011", "docs/16-mensageria.md", "`rors::jobs::discard_tenant_jobs` não apagou os jobs do tenant: o banco recusou o comando, em geral porque a tabela `rors_jobs` não tem a coluna `tenant_id`.",
+        "Crie uma migration com `rors::jobs::add_job_tenant(m)` e rode `db migrate`. Sem a coluna, nenhum job foi gravado com tenant.";
     "RORS-MAIL-001", "docs/03-arquitetura-interna.md", "Configuração `[mailer]` inválida (sem `mailer.from`, entrega local ou SMTP sem TLS fora de `development`/`test`, SMTP sem servidor); a aplicação não sobe.",
         "Defina `mailer.from`. Em produção, use `mailer.delivery = \"smtp\"` com `mailer.smtp.host` e TLS (`starttls` ou `tls`), e a senha em `RORS__MAILER__SMTP__PASSWORD`. `rors config explain mailer.<chave>` detalha cada chave.";
     "RORS-MAIL-002", "docs/03-arquitetura-interna.md", "E-mail inválido: endereço malformado, quebra de linha em cabeçalho, assunto vazio ou longo, sem corpo em texto ou corpo acima do limite.",

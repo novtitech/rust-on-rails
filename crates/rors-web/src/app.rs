@@ -1161,6 +1161,10 @@ Comandos:
   jobs schedules [--json]   jobs com `cron`, o último e o próximo horário (UTC)
   jobs retry <id>           devolve um job falho à fila
   jobs discard <id>         apaga um job falho
+  jobs discard --tenant <id>  apaga todos os jobs de um tenant removido (pendentes, falhos e em execução)
+  jobs status --tenant <id> [--json]  a contagem por fila só dos jobs de um tenant
+  jobs failed --tenant <id> [--json]  os jobs falhos de um tenant
+  jobs retry --tenant <id>  devolve à fila os jobs falhos de um tenant
   contracts [--check] [--allow-breaking]
                             grava contracts.ts, routes.ts, i18n.ts, openapi.json e api-client.ts em frontend.generated_dir (--check: só confere;
                             uma quebra de compatibilidade no openapi.json é recusada sem --allow-breaking)
@@ -1189,12 +1193,15 @@ pub(crate) struct Cli {
     pub(crate) steps: Option<u32>,
     write: bool,
     limit: Option<usize>,
+    /// `--tenant N`, de `jobs status`, `jobs failed`, `jobs retry` e `jobs discard` (ADRs 0397 a 0400).
+    pub(crate) tenant: Option<i64>,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
     let mut positional = Vec::new();
     let (mut json, mut origin, mut check, mut steps, mut write) = (false, false, false, None, false);
     let mut limit = None;
+    let mut tenant = None;
     let mut allow_breaking = false;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -1222,6 +1229,16 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
                     .map_err(|_| "--limit precisa ser um número inteiro")?;
                 limit = Some(n);
             }
+            "--tenant" => {
+                let id: i64 = it
+                    .next()
+                    .ok_or("--tenant exige o id do tenant")?
+                    .parse()
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or("--tenant precisa ser o id do tenant, um número inteiro maior que zero")?;
+                tenant = Some(id);
+            }
             "--env" => builder = builder.env(it.next().ok_or("--env exige um valor")?),
             "--port" => {
                 let port: i64 =
@@ -1242,7 +1259,17 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             other => positional.push(other.to_owned()),
         }
     }
-    Ok((builder, Cli { positional, json, origin, check, allow_breaking, steps, write, limit }))
+    // Apagar a fila de um tenant é destrutivo: o `--tenant` não pode sobrar num comando que o
+    // ignoraria, como `jobs discard 5 --tenant 4`, que apagaria o job 5 (ADR 0397).
+    let scoped = matches!(positional.as_slice(), [jobs, verb] if jobs == "jobs" && ["status", "failed", "retry", "discard"].contains(&verb.as_str()));
+    if tenant.is_some() && !scoped {
+        return Err(
+            "`--tenant` só vale em `jobs status`, `jobs failed`, `jobs retry` e `jobs discard` (`--tenant <id>`), \
+             sem outros argumentos"
+                .into(),
+        );
+    }
+    Ok((builder, Cli { positional, json, origin, check, allow_breaking, steps, write, limit, tenant }))
 }
 
 /// Valor de configuração pronto para exibir, com segredos mascarados.

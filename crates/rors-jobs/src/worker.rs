@@ -390,8 +390,42 @@ impl JobsAdmin for Admin {
         Box::pin(async move { Ok(store::failed(&self.db, limit, self.has_tenant_column().await?).await?) })
     }
 
+    fn status_for_tenant(&self, tenant: i64) -> AdminFuture<'_, Vec<QueueStatus>> {
+        Box::pin(async move {
+            // Sem a coluna, nenhum job foi gravado com tenant: nenhuma fila tem jobs dele.
+            if !self.has_tenant_column().await? {
+                return Ok(Vec::new());
+            }
+            Ok(store::status_of_tenant(&self.db, tenant).await?)
+        })
+    }
+
+    fn failed_for_tenant(&self, tenant: i64, limit: u32) -> AdminFuture<'_, Vec<FailedJob>> {
+        Box::pin(async move {
+            // Sem a coluna, nenhum job foi gravado com tenant: a lista vazia é a resposta certa.
+            if !self.has_tenant_column().await? {
+                return Ok(Vec::new());
+            }
+            Ok(store::failed_of_tenant(&self.db, tenant, limit).await?)
+        })
+    }
+
     fn retry(&self, id: i64) -> AdminFuture<'_, bool> {
         Box::pin(async move { Ok(store::retry(&self.db, id).await?) })
+    }
+
+    fn retry_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
+        Box::pin(async move {
+            // Sem a coluna, nenhum job foi gravado com tenant: não há o que devolver.
+            if !self.has_tenant_column().await? {
+                return Ok(0);
+            }
+            Ok(store::retry_tenant(&self.db, tenant).await?)
+        })
+    }
+
+    fn discard_tenant(&self, tenant: i64) -> AdminFuture<'_, u64> {
+        Box::pin(async move { Ok(crate::discard_tenant_jobs(tenant, &self.db).await?) })
     }
 
     fn discard(&self, id: i64) -> AdminFuture<'_, bool> {

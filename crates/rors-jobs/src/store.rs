@@ -564,6 +564,32 @@ pub(crate) async fn status(db: &Db) -> Result<Vec<QueueStatus>, DbError> {
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// A contagem por fila só dos jobs de um tenant (ADR 0400). Só numa tabela com a coluna
+/// `tenant_id`.
+pub(crate) async fn status_of_tenant(db: &Db, tenant: i64) -> Result<Vec<QueueStatus>, DbError> {
+    let now = now_ms();
+    let rows: Vec<StatusRow> = query(
+        "SELECT queue, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= ? THEN 1 ELSE 0 END) AS ready, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at > ? THEN 1 ELSE 0 END) AS scheduled, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NOT NULL THEN 1 ELSE 0 END) AS running, \
+         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END) AS failed, \
+         MIN(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= ? THEN run_at END) AS oldest_ready \
+         FROM rors_jobs WHERE tenant_id = ? GROUP BY queue ORDER BY queue",
+        "SELECT queue, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= $1 THEN 1 ELSE 0 END)::BIGINT AS ready, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at > $2 THEN 1 ELSE 0 END)::BIGINT AS scheduled, \
+         SUM(CASE WHEN failed_at IS NULL AND locked_at IS NOT NULL THEN 1 ELSE 0 END)::BIGINT AS running, \
+         SUM(CASE WHEN failed_at IS NOT NULL THEN 1 ELSE 0 END)::BIGINT AS failed, \
+         MIN(CASE WHEN failed_at IS NULL AND locked_at IS NULL AND run_at <= $3 THEN run_at END) AS oldest_ready \
+         FROM rors_jobs WHERE tenant_id = $4 GROUP BY queue ORDER BY queue",
+        vec![param(&now), param(&now), param(&now), param(&tenant)],
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
 struct FailedRow(FailedJob);
 
 impl FromRow for FailedRow {
@@ -612,6 +638,31 @@ pub(crate) async fn failed(db: &Db, limit: u32, tenant_column: bool) -> Result<V
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// Os jobs falhos de um tenant, do mais recente ao mais antigo (ADR 0398). Só numa tabela com a
+/// coluna `tenant_id`.
+pub(crate) async fn failed_of_tenant(db: &Db, tenant: i64, limit: u32) -> Result<Vec<FailedJob>, DbError> {
+    let rows: Vec<FailedTenantRow> = query(
+        "SELECT id, queue, name, attempts, last_error, failed_at, tenant_id FROM rors_jobs WHERE failed_at IS NOT NULL AND tenant_id = ? ORDER BY failed_at DESC, id DESC LIMIT ?",
+        "SELECT id, queue, name, attempts, last_error, failed_at, tenant_id FROM rors_jobs WHERE failed_at IS NOT NULL AND tenant_id = $1 ORDER BY failed_at DESC, id DESC LIMIT $2",
+        vec![param(&tenant), param(&i64::from(limit))],
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Devolve à fila, com as tentativas zeradas, os jobs falhos de um tenant (ADR 0399). Devolve
+/// quantos. Só numa tabela com a coluna `tenant_id`.
+pub(crate) async fn retry_tenant(db: &Db, tenant: i64) -> Result<u64, DbError> {
+    query(
+        "UPDATE rors_jobs SET failed_at = NULL, attempts = 0, run_at = ?, last_error = NULL, locked_at = NULL, locked_by = NULL WHERE tenant_id = ? AND failed_at IS NOT NULL",
+        "UPDATE rors_jobs SET failed_at = NULL, attempts = 0, run_at = $1, last_error = NULL, locked_at = NULL, locked_by = NULL WHERE tenant_id = $2 AND failed_at IS NOT NULL",
+        vec![param(&now_ms()), param(&tenant)],
+    )
+    .execute(db)
+    .await
+}
+
 pub(crate) async fn retry(db: &Db, id: i64) -> Result<bool, DbError> {
     let changed = query(
         "UPDATE rors_jobs SET failed_at = NULL, attempts = 0, run_at = ?, last_error = NULL, locked_at = NULL, locked_by = NULL WHERE id = ? AND failed_at IS NOT NULL",
@@ -621,6 +672,18 @@ pub(crate) async fn retry(db: &Db, id: i64) -> Result<bool, DbError> {
     .execute(db)
     .await?;
     Ok(changed > 0)
+}
+
+/// Apaga todos os jobs gravados com `tenant` (ADR 0396): pendentes, agendados, falhos e em
+/// execução. Devolve quantos.
+pub(crate) async fn discard_tenant<'e>(exec: impl Executor<'e>, tenant: i64) -> Result<u64, DbError> {
+    query(
+        "DELETE FROM rors_jobs WHERE tenant_id = ?",
+        "DELETE FROM rors_jobs WHERE tenant_id = $1",
+        vec![param(&tenant)],
+    )
+    .execute(exec)
+    .await
 }
 
 pub(crate) async fn discard(db: &Db, id: i64) -> Result<bool, DbError> {
