@@ -577,10 +577,23 @@ impl Panel {
             View::Jobs => axum::Json(self.jobs(TenantFilter::parse(&req)).await).into_response(),
             View::Migrations => axum::Json(self.migrations().await).into_response(),
             View::ApiMail => axum::Json(self.mails().await).into_response(),
-            View::Logs => axum::Json(serde_json::json!({
-                "max": crate::log_capture::MAX_LINES,
-                "logs": crate::log_capture::snapshot(),
-            }))
+            View::Logs => axum::Json(match TenantFilter::parse(&req) {
+                // Como nas requisições (ADR 0423): o erro no corpo, sem cair na lista de todos.
+                TenantFilter::Invalid => serde_json::json!({
+                    "max": crate::log_capture::MAX_LINES,
+                    "logs": [],
+                    "error": TENANT_PARAM_ERROR,
+                }),
+                TenantFilter::Only(tenant) => serde_json::json!({
+                    "max": crate::log_capture::MAX_LINES,
+                    "tenant": tenant,
+                    "logs": crate::log_capture::snapshot_of(Some(tenant)),
+                }),
+                TenantFilter::All => serde_json::json!({
+                    "max": crate::log_capture::MAX_LINES,
+                    "logs": crate::log_capture::snapshot(),
+                }),
+            })
             .into_response(),
             View::Mail => {
                 let nonce = req.extensions().get::<CspNonce>().map(|n| n.as_str().to_owned());
@@ -897,7 +910,7 @@ impl Panel {
             out.push_str("</tbody></table>");
         }
         out.push_str("</section>");
-        self.logs_section(&mut out);
+        self.logs_section(&mut out, filter);
         out.push_str("</main></body></html>\n");
         out
     }
@@ -1065,35 +1078,74 @@ impl Panel {
         out.push_str("</section>");
     }
 
-    fn logs_section(&self, out: &mut String) {
-        let lines = crate::log_capture::snapshot();
-        let _ = write!(
-            out,
-            "<section id=\"logs\"><h2>Logs</h2><p class=\"hint\">As {shown} mais recentes de até {max} guardadas, \
-             já filtradas por <code>log.level</code>. JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
-            shown = LOGS_SHOWN,
-            max = crate::log_capture::MAX_LINES,
-            api = escape(&View::Logs.path(&self.base)),
-        );
-        if lines.is_empty() {
-            out.push_str("<p class=\"empty\">Nenhuma linha de log ainda.</p></section>");
+    /// A seção de logs: de todos os tenants ou de um só (`?tenant=`, ADR 0423).
+    fn logs_section(&self, out: &mut String, filter: TenantFilter) {
+        let base = escape(&self.base);
+        let api = escape(&View::Logs.path(&self.base));
+        match filter {
+            TenantFilter::Only(tenant) => {
+                let _ = write!(
+                    out,
+                    "<section id=\"logs\"><h2>Logs do tenant {tenant}</h2><p class=\"hint\">As {shown} mais \
+                     recentes emitidas no tenant {tenant}; <a href=\"{base}#logs\">ver as de todos</a>. JSON: \
+                     <a href=\"{api}?tenant={tenant}\"><code>{api}?tenant={tenant}</code></a></p>",
+                    shown = LOGS_SHOWN,
+                );
+            }
+            TenantFilter::All | TenantFilter::Invalid => {
+                let _ = write!(
+                    out,
+                    "<section id=\"logs\"><h2>Logs</h2><p class=\"hint\">As {shown} mais recentes de até {max} \
+                     guardadas, já filtradas por <code>log.level</code>. JSON: <a href=\"{api}\"><code>{api}</code></a></p>",
+                    shown = LOGS_SHOWN,
+                    max = crate::log_capture::MAX_LINES,
+                );
+            }
+        }
+        if filter == TenantFilter::Invalid {
+            let _ = write!(out, "<p class=\"error\">{}</p></section>", escape(TENANT_PARAM_ERROR));
             return;
         }
+        let lines = crate::log_capture::snapshot_of(filter.tenant());
+        if lines.is_empty() {
+            match filter.tenant() {
+                Some(tenant) => {
+                    let _ = write!(out, "<p class=\"empty\">Nenhuma linha de log do tenant {tenant}.</p></section>");
+                }
+                None => out.push_str("<p class=\"empty\">Nenhuma linha de log ainda.</p></section>"),
+            }
+            return;
+        }
+        // A coluna do tenant só aparece quando alguma linha o tem, como nas requisições.
+        let tenants = lines.iter().take(LOGS_SHOWN).any(|l| l.tenant.is_some());
         out.push_str(
-            "<table><thead><tr><th>Hora (UTC)</th><th>Nível</th><th>Alvo</th><th>Mensagem</th><th>Campos</th></tr></thead><tbody>",
+            "<table><thead><tr><th>Hora (UTC)</th><th>Nível</th><th>Alvo</th><th>Mensagem</th><th>Campos</th>",
         );
+        if tenants {
+            out.push_str("<th>Tenant</th>");
+        }
+        out.push_str("</tr></thead><tbody>");
         for line in lines.iter().take(LOGS_SHOWN) {
             let fields: Vec<String> = line.fields.iter().map(|(k, v)| format!("{}={}", escape(k), escape(v))).collect();
             let _ = write!(
                 out,
                 "<tr><td>{at}</td><td class=\"l{level}\">{level}</td><td><code>{target}</code></td><td>{message}</td>\
-                 <td><code>{fields}</code></td></tr>",
+                 <td><code>{fields}</code></td>",
                 at = clock(line.at_ms),
                 level = line.level,
                 target = escape(&line.target),
                 message = escape(&line.message),
                 fields = fields.join(" "),
             );
+            if tenants {
+                match line.tenant {
+                    Some(t) => {
+                        let _ = write!(out, "<td><a href=\"{base}?tenant={t}#logs\">{t}</a></td>");
+                    }
+                    None => out.push_str("<td>—</td>"),
+                }
+            }
+            out.push_str("</tr>");
         }
         out.push_str("</tbody></table></section>");
     }
@@ -1271,6 +1323,7 @@ mod tests {
             message: message.into(),
             fields: std::collections::BTreeMap::new(),
             request_id: id.map(str::to_owned),
+            tenant: None,
         }
     }
 

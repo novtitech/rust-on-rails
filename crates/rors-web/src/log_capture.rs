@@ -47,6 +47,9 @@ pub(crate) struct LogLine {
     /// O `request_id` do span `request` em que a linha foi emitida, se houver (ADR 0153).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) request_id: Option<String>,
+    /// O tenant em cujo escopo a linha foi emitida (`with_tenant`), se houver (ADR 0423).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant: Option<i64>,
 }
 
 /// O `request_id` guardado nas extensões de um span `request`.
@@ -62,6 +65,11 @@ pub(crate) fn snapshot() -> Vec<LogLine> {
     GLOBAL.snapshot()
 }
 
+/// As linhas emitidas no escopo de um tenant, ou todas com `None` (ADR 0423).
+pub(crate) fn snapshot_of(tenant: Option<i64>) -> Vec<LogLine> {
+    GLOBAL.snapshot_of(tenant)
+}
+
 impl Buffer {
     pub(crate) const fn new() -> Self {
         Self { enabled: AtomicBool::new(false), lines: Mutex::new(VecDeque::new()) }
@@ -73,7 +81,11 @@ impl Buffer {
     }
 
     fn snapshot(&self) -> Vec<LogLine> {
-        self.lock().iter().rev().cloned().collect()
+        self.snapshot_of(None)
+    }
+
+    fn snapshot_of(&self, tenant: Option<i64>) -> Vec<LogLine> {
+        self.lock().iter().rev().filter(|l| tenant.is_none() || l.tenant == tenant).cloned().collect()
     }
 
     fn push(&self, line: LogLine) {
@@ -137,6 +149,11 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
             message: visitor.message,
             fields: visitor.fields,
             request_id,
+            // O evento roda na task que o emitiu: o escopo de tenant da action é visível aqui.
+            tenant: match rors_core::tenant::current() {
+                rors_core::tenant::TenantScope::One(id) => Some(id),
+                _ => None,
+            },
         });
     }
 }

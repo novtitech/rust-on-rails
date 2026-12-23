@@ -2186,6 +2186,70 @@ mod tests {
         assert!(bare.service.is_none() && bare.env.is_none() && bare.role.is_none() && bare.service_version.is_none());
     }
 
+    /// Tenant pelo cabeçalho fictício `x-t` (um número), para o teste dos logs por tenant.
+    struct LogTenant;
+
+    impl crate::ResolveTenant for LogTenant {
+        async fn resolve(_ctx: &Ctx, parts: &mut axum::http::request::Parts) -> Result<Option<i64>, AppError> {
+            Ok(parts.headers.get("x-t").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()))
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_logs_carry_and_filter_the_tenant_they_were_emitted_in() {
+        use axum::extract::ConnectInfo;
+        let dir = tempfile::tempdir().unwrap();
+        init_tracing("info", LogFormat::Pretty);
+        let builder = App::builder().root(dir.path()).env("development").tenant::<LogTenant>().routes(|r| {
+            r.route(
+                "/eco-tenant",
+                axum::routing::get(|| async {
+                    tracing::warn!(marker = "logs-tenant", "linha por tenant");
+                    "ok"
+                }),
+            )
+        });
+        let app = crate::testing::TestApp::new(builder);
+        for tenant in [Some("31"), Some("32"), None] {
+            let mut req = axum::http::Request::builder().uri("/eco-tenant");
+            if let Some(t) = tenant {
+                req = req.header("x-t", t);
+            }
+            let res = app.request(req.body(axum::body::Body::empty()).unwrap()).await;
+            assert_eq!(res.status, axum::http::StatusCode::OK);
+        }
+        let get = |uri: &str| {
+            let mut req = axum::http::Request::builder().uri(uri).body(axum::body::Body::empty()).unwrap();
+            req.extensions_mut().insert(ConnectInfo("127.0.0.1:50000".parse::<std::net::SocketAddr>().unwrap()));
+            req
+        };
+        let marked = |body: &serde_json::Value| -> Vec<Option<i64>> {
+            body["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|l| l["fields"]["marker"] == "logs-tenant")
+                .map(|l| l["tenant"].as_i64())
+                .collect()
+        };
+        let all: serde_json::Value = app.request(get("/_rors/api/logs")).await.json();
+        assert_eq!(marked(&all), [None, Some(32), Some(31)], "sem tenant, o campo fica de fora: {all}");
+        let only: serde_json::Value = app.request(get("/_rors/api/logs?tenant=31")).await.json();
+        assert_eq!(only["tenant"], 31);
+        assert_eq!(marked(&only), [Some(31)], "{only}");
+        assert!(only["logs"].as_array().unwrap().iter().all(|l| l["tenant"] == 31), "só as do tenant: {only}");
+        let bad: serde_json::Value = app.request(get("/_rors/api/logs?tenant=0")).await.json();
+        assert!(bad["error"].as_str().is_some_and(|e| e.contains("?tenant=")), "{bad}");
+        assert_eq!(bad["logs"], serde_json::json!([]));
+
+        let page = app.request(get("/_rors?tenant=32")).await.text();
+        assert!(page.contains("<h2>Logs do tenant 32</h2>"), "{page}");
+        assert!(page.contains("<a href=\"/_rors?tenant=32#logs\">32</a>"), "a coluna leva ao filtro: {page}");
+        assert!(!page.contains("?tenant=31#logs"), "sem as linhas do outro tenant: {page}");
+        let page = app.request(get("/_rors?tenant=99")).await.text();
+        assert!(page.contains("Nenhuma linha de log do tenant 99."), "{page}");
+    }
+
     #[tokio::test]
     async fn panel_lists_the_latest_log_lines_only_to_loopback() {
         use axum::extract::ConnectInfo;
