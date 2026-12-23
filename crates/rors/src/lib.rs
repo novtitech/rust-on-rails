@@ -257,7 +257,7 @@ pub mod record {
         MAX_PAGE_SIZE, ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order,
         Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema,
         SelectOrder, Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn,
-        Upsert, Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star,
+        Upsert, Uuid, Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star,
         create_audits_table, dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx, sum,
         tenant,
     };

@@ -463,6 +463,36 @@ pub struct MemoWithItems {
     pub items: Vec<NewMemoItem>,
 }
 
+/// Colunas UUID (ADR 0417): uma obrigatória e única, outra anulável.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "tokens")]
+pub struct Token {
+    pub id: TokenId,
+    pub public_id: rors::record::Uuid,
+    pub parent: Option<rors::record::Uuid>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Token)]
+pub struct NewToken {
+    pub public_id: rors::record::Uuid,
+    pub parent: Option<rors::record::Uuid>,
+}
+
+/// A mesma tabela lida como texto, para gravar no `BLOB` do SQLite um valor que não é UUID.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "tokens", columns = "raw_tokens")]
+pub struct RawToken {
+    pub id: RawTokenId,
+    pub public_id: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = RawToken)]
+pub struct NewRawToken {
+    pub public_id: String,
+}
+
 /// Coluna JSON (ADR 0359): um tipo próprio e um documento livre opcional.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Specs {
@@ -669,6 +699,10 @@ fn schema(m: &mut Migration) {
     m.create_table("gadgets", |t| {
         t.json("specs");
         t.json("extra").nullable();
+    });
+    m.create_table("tokens", |t| {
+        t.uuid("public_id").unique();
+        t.uuid("parent").nullable();
     });
     m.create_table("memos", |t| {
         t.string("title");
@@ -1346,6 +1380,52 @@ async fn a_json_column_round_trips_a_typed_value_and_refuses_what_does_not_fit()
         assert!(message.starts_with("[RORS-DB-003]") && message.contains("gadgets.specs"), "{message}");
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_uuid_column_round_trips_and_is_compared_in_the_canonical_form() {
+    both("uuid_column", |db| async move {
+        use rors::record::Uuid;
+        let first: Uuid = "0190B3C4-5D6E-7F80-9A1B-2C3D4E5F6A7B".parse().unwrap();
+        let saved = Token::create(NewToken { public_id: first, parent: None }, &db).await.unwrap();
+        assert_eq!(Token::find(saved.id, &db).await.unwrap(), saved, "o UUID volta igual");
+        assert_eq!(saved.parent, None, "a coluna anulável guarda `NULL`");
+
+        let child = Token::create(NewToken { public_id: Uuid::now_v7(), parent: Some(first) }, &db).await.unwrap();
+        let found = Token::query().filter(tokens::parent.eq(first)).all(&db).await.unwrap();
+        assert_eq!(found.iter().map(|t| t.id).collect::<Vec<_>>(), [child.id], "a comparação usa o mesmo valor");
+        let by_id = Token::find_by(tokens::public_id.eq(first), &db).await.unwrap();
+        assert_eq!(by_id.id, saved.id);
+        let roots = Token::query().filter(tokens::parent.is_null()).count(&db).await.unwrap();
+        assert_eq!(roots, 1);
+        assert!(first < child.public_id, "0190… (2024) vem antes de um v7 de agora");
+
+        // A ordem do banco é a do valor: a versão 7 segue o tempo, nos dois dialetos.
+        let later = Token::create(NewToken { public_id: Uuid::now_v7(), parent: None }, &db).await.unwrap();
+        let ordered = Token::query().order(tokens::public_id.desc()).first(&db).await.unwrap().unwrap();
+        assert_eq!(ordered.id, later.id, "o mais novo vem primeiro");
+        // `sql!` aceita o `Uuid` como parâmetro.
+        let n = rors::sql!(unchecked: "SELECT COUNT(*) FROM tokens WHERE parent = {first}")
+            .fetch_scalar::<i64>(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        // A chave única vale para o valor, não para a grafia.
+        let err = Token::create(NewToken { public_id: first, parent: None }, &db).await.unwrap_err();
+        assert!(err.to_string().contains("public_id: já está em uso"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_uuid_column_with_something_else_is_a_read_error_in_sqlite() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap().migrate().await.unwrap();
+    let raw = RawToken::create(NewRawToken { public_id: "não-é-uuid".into() }, &db).await.unwrap();
+    let err = Token::find(Id::new(raw.id.get()), &db).await.unwrap_err();
+    let message = err.to_string();
+    assert!(message.starts_with("[RORS-DB-003]") && message.contains("tokens.public_id"), "{message}");
 }
 
 #[tokio::test]

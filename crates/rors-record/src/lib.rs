@@ -60,7 +60,7 @@ pub use record::{
     JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinSelectOrder, JoinVia, JoinWithQuery, Joined, Joined2,
     Joined2Select, JoinedSelect, Json, LimitPer, Load, MAX_PAGE_SIZE, ManyToMany, Nest, Numeric, OnBase, OnJoined,
     OnSecond, Operand, Order, Ordered, Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, QueryOrder,
-    Ranking, Record, References, SelectOrder, Selected, Sort, Sql, Then, Timestamp, ToParam, TypedColumn, Upsert,
+    Ranking, Record, References, SelectOrder, Selected, Sort, Sql, Then, Timestamp, ToParam, TypedColumn, Upsert, Uuid,
     Window, With, WithQuery, WritesNested, avg, count, count_distinct, count_star, dense_rank, max, min, order_by,
     partition_by, preload, rank, row_number, sum,
 };

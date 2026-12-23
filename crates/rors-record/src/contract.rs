@@ -3,7 +3,7 @@
 use rors_contract::serde_json::{Value, json};
 use rors_contract::{TsType, array_of, schema};
 
-use crate::{CursorPage, Date, Id, Json, Paginated, Timestamp};
+use crate::{CursorPage, Date, Id, Json, Paginated, Timestamp, Uuid};
 
 impl<T> TsType for Id<T> {
     /// O id é escrito como número.
@@ -35,6 +35,17 @@ impl TsType for Date {
 
     fn json_schema() -> Value {
         json!({ "type": "string", "format": "date" })
+    }
+}
+
+impl TsType for Uuid {
+    /// A forma canônica, com hífens (ADR 0417).
+    fn ts_type() -> String {
+        "string".to_owned()
+    }
+
+    fn json_schema() -> Value {
+        json!({ "type": "string", "format": "uuid" })
     }
 }
 
@@ -115,6 +126,10 @@ mod tests {
         assert_eq!(<Id<String>>::json_schema(), json!({ "type": "integer", "format": "int64" }));
         assert_eq!(Timestamp::json_schema()["format"], "date-time");
         assert_eq!(<Option<Date>>::json_schema(), json!({ "type": ["string", "null"], "format": "date" }));
+        assert_eq!(
+            (Uuid::ts_type(), Uuid::json_schema()),
+            ("string".to_owned(), json!({ "type": "string", "format": "uuid" }))
+        );
         let page = <CursorPage<Id<String>>>::json_schema();
         assert_eq!(page["required"], json!(["items", "limit", "next_cursor"]));
         assert_eq!(page["properties"]["items"]["items"]["type"], "integer");

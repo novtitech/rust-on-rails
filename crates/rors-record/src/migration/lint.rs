@@ -562,6 +562,7 @@ enum FieldKind {
     Timestamp,
     Bytes,
     Json,
+    Uuid,
 }
 
 impl FieldKind {
@@ -583,6 +584,7 @@ impl FieldKind {
             "Date" => Self::Date,
             "Timestamp" => Self::Timestamp,
             "Json" => Self::Json,
+            "Uuid" => Self::Uuid,
             // `Id<T>` e os ids gerados pelo `#[derive(Record)]` (`CategoryId`) são `i64`.
             "Id" => Self::Int64,
             other if other.len() > 2 && other.ends_with("Id") && other.starts_with(char::is_uppercase) => Self::Int64,
@@ -602,7 +604,8 @@ impl FieldKind {
             | (Self::Date, C::Date)
             | (Self::Timestamp, C::Timestamp)
             | (Self::Bytes, C::Binary)
-            | (Self::Json, C::Json) => Fit::Fits,
+            | (Self::Json, C::Json)
+            | (Self::Uuid, C::Uuid) => Fit::Fits,
             (Self::Int64, C::Integer) => Fit::Narrows,
             _ => Fit::Mismatch,
         }
@@ -620,6 +623,7 @@ impl FieldKind {
             Self::Timestamp => "t.timestamp(..)",
             Self::Bytes => "t.binary(..)",
             Self::Json => "t.json(..)",
+            Self::Uuid => "t.uuid(..)",
         }
     }
 }
@@ -1238,6 +1242,13 @@ mod tests {
         assert!(dual_writes(&sql, &[&record]).is_empty(), "SQL à mão que cita a tabela e a coluna fica de fora");
         let unknown = [def(5, "others", others)];
         assert!(dual_writes(&unknown, &[&record]).is_empty(), "tabela que o DSL não criou fica de fora");
+    }
+
+    #[test]
+    fn a_uuid_field_fits_only_a_uuid_column() {
+        let kind = FieldKind::of("Option<rors::record::Uuid>").expect("o lint conhece o `Uuid` (ADR 0417)");
+        assert_eq!((kind.fit(ColumnType::Uuid), kind.fit(ColumnType::String)), (Fit::Fits, Fit::Mismatch));
+        assert_eq!(kind.dsl(), "t.uuid(..)");
     }
 
     #[test]

@@ -41,7 +41,8 @@ impl ColType {
             ColType::Date => "Date",
             ColType::Timestamp => "Timestamp",
             ColType::Binary => "Binary",
-            ColType::Decimal(..) | ColType::Uuid | ColType::Other(_) => return None,
+            ColType::Uuid => "Uuid",
+            ColType::Decimal(..) | ColType::Other(_) => return None,
         })
     }
 }
@@ -284,6 +285,9 @@ rors::schema! {
         assert_eq!(t.column("name").unwrap().ty, ColType::Varchar(255));
         assert_eq!(t.column("price").unwrap().ty, ColType::Decimal(12, 2));
         assert_eq!(t.column("doc").unwrap().ty, ColType::Other("tsvector".into()));
+        // `Uuid` confere o parâmetro do `sql!` (ADR 0417); `Decimal` e `Other` ainda não têm tipo de campo.
+        assert_eq!(ColType::Uuid.marker(), Some("Uuid"));
+        assert_eq!(ColType::Decimal(12, 2).marker(), None);
         assert!(parse_file("rors::schema! {}").unwrap().tables.is_empty());
         // palavras-chave do Rust são nomes comuns de coluna e de tabela
         let kw = parse_file("rors::schema! { type { type -> Text, ref -> BigInt [references match(in)] } }").unwrap();

@@ -21,12 +21,14 @@ rors-contract.workspace = true
 rors-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# `json`: colunas JSON como campo de Record (`Json<T>`, ADR 0359).
-sqlx = { workspace = true, features = ["time", "json"] }
+# `json`: colunas JSON como campo de Record (`Json<T>`, ADR 0359); `uuid`: o tipo `Uuid` (ADR 0417).
+sqlx = { workspace = true, features = ["time", "json", "uuid"] }
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+# Já no workspace (`rors-web`, `rors-jobs`): só por trás do `Uuid` dos Records (ADR 0417).
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
