@@ -58,7 +58,7 @@ O `rors-storage` tinha o `disk` e o `memory` ([ADR 0431](0431-armazenamento-de-a
 
 ## Fora deste incremento
 
-- Leitura em *streaming* do `GET`, com o `Range` pedido ao bucket.
+- Leitura em *streaming* do `GET`, com o `Range` pedido ao bucket (chegou no [ADR 0444](0444-leitura-do-s3-em-streaming.md)).
 - Envio em partes (*multipart upload*) para arquivos grandes, sem juntar na memória.
 - URLs pré-assinadas para download direto do bucket.
 - Reaproveitar conexões entre operações.
