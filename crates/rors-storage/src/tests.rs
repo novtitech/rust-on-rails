@@ -119,3 +119,110 @@ fn the_boot_sweeps_only_stale_leftovers_of_interrupted_writes() {
     assert!(tmp.join("pasta").is_dir(), "só arquivos");
     assert!(dir.path().join("storage/guardado.txt").exists(), "fora de `.rors-tmp/` nada muda");
 }
+
+/// Uma origem de pedaços para `put_stream`: entrega `chunks` em ordem e, com `then_hang`,
+/// fica pendente para sempre depois deles (cliente que parou de mandar).
+struct Chunks {
+    chunks: std::collections::VecDeque<Result<Bytes, std::io::Error>>,
+    then_hang: bool,
+}
+
+impl Chunks {
+    fn ok(parts: &[&'static str]) -> Self {
+        Self { chunks: parts.iter().map(|p| Ok(Bytes::from_static(p.as_bytes()))).collect(), then_hang: false }
+    }
+}
+
+impl futures_core::Stream for Chunks {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        match self.chunks.pop_front() {
+            Some(item) => std::task::Poll::Ready(Some(item)),
+            None if self.then_hang => std::task::Poll::Pending,
+            None => std::task::Poll::Ready(None),
+        }
+    }
+}
+
+/// Espera o `spawn_blocking` da guarda apagar o temporário, com teto de 2 s.
+async fn tmp_entries_settle(dir: &tempfile::TempDir) -> usize {
+    let tmp = dir.path().join("storage/.rors-tmp");
+    for _ in 0..200 {
+        if std::fs::read_dir(&tmp).unwrap().count() == 0 {
+            return 0;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    std::fs::read_dir(&tmp).unwrap().count()
+}
+
+#[tokio::test]
+async fn put_stream_writes_the_chunks_in_order_and_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let k = key("uploads/a.csv");
+    assert_eq!(store.put_stream(&k, Chunks::ok(&["nome,", "total\n", "bia,3\n"])).await.unwrap(), 17);
+    assert_eq!(store.get(&k).await.unwrap().as_deref(), Some(&b"nome,total\nbia,3\n"[..]));
+    assert_eq!(tmp_entries_settle(&dir).await, 0);
+}
+
+#[tokio::test]
+async fn put_stream_stops_at_the_limit_and_keeps_the_previous_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![("RORS__STORAGE__MAX_OBJECT_BYTES", "8".to_owned())]).unwrap();
+    let k = key("a.bin");
+    store.put(&k, "antigo").await.unwrap();
+
+    let err = store.put_stream(&k, Chunks::ok(&["12345", "6789", "nunca lido"])).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-003") && err.contains("9 bytes"), "para no pedaço que estoura: {err}");
+    assert_eq!(store.get(&k).await.unwrap().as_deref(), Some(&b"antigo"[..]), "o arquivo anterior fica");
+    assert_eq!(tmp_entries_settle(&dir).await, 0, "o temporário sai");
+}
+
+#[tokio::test]
+async fn a_failing_source_writes_nothing_and_keeps_its_error_out_of_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let k = key("a.bin");
+    let source = Chunks {
+        chunks: [Ok(Bytes::from_static(b"meio")), Err(std::io::Error::other("detalhe interno 10.0.0.7"))].into(),
+        then_hang: false,
+    };
+    let err = store.put_stream(&k, source).await.unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("RORS-STOR-006") && !text.contains("10.0.0.7"), "{text}");
+    let cause = std::error::Error::source(&err).map(ToString::to_string);
+    assert_eq!(cause.as_deref(), Some("detalhe interno 10.0.0.7"), "a causa fica para o log");
+    assert!(!store.exists(&k).await.unwrap());
+    assert_eq!(tmp_entries_settle(&dir).await, 0);
+}
+
+#[tokio::test]
+async fn a_put_stream_dropped_midway_leaves_no_leftover() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let k = key("a.bin");
+    let hanging = Chunks { chunks: [Ok(Bytes::from_static(b"metade"))].into(), then_hang: true };
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(50), store.put_stream(&k, hanging)).await;
+    assert!(cut.is_err(), "a origem nunca termina");
+    assert!(!store.exists(&k).await.unwrap());
+    assert_eq!(tmp_entries_settle(&dir).await, 0, "a guarda apaga o temporário do future descartado");
+}
+
+#[tokio::test]
+async fn put_stream_in_memory_honours_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars =
+        vec![("RORS__STORAGE__SERVICE", "memory".to_owned()), ("RORS__STORAGE__MAX_OBJECT_BYTES", "4".to_owned())];
+    let store = storage(&dir, "test", vars).unwrap();
+    let k = key("a");
+    assert_eq!(store.put_stream(&k, Chunks::ok(&["ab", "cd"])).await.unwrap(), 4);
+    assert_eq!(store.get(&k).await.unwrap().as_deref(), Some(&b"abcd"[..]));
+    let err = store.put_stream(&k, Chunks::ok(&["abc", "de"])).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-003"), "{err}");
+    assert_eq!(store.get(&k).await.unwrap().as_deref(), Some(&b"abcd"[..]), "o anterior fica");
+}

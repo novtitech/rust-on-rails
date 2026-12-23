@@ -37,11 +37,24 @@ pub enum StorageError {
     )]
     InvalidKey(String),
     /// Arquivo acima de `storage.max_object_bytes` (`RORS-STOR-003`).
-    #[error("[RORS-STOR-003] o arquivo `{key}` tem {size} bytes, acima de `storage.max_object_bytes` ({limit})")]
+    /// Em [`Storage::put_stream`], `size` é o que já tinha chegado quando o limite estourou.
+    #[error(
+        "[RORS-STOR-003] o arquivo `{key}` passa de `storage.max_object_bytes` ({limit} bytes): {size} bytes; \
+         nada foi gravado"
+    )]
     TooLarge { key: String, size: u64, limit: u64 },
     /// O serviço falhou (`RORS-STOR-004`). A mensagem leva a chave, nunca o caminho no disco.
     #[error("[RORS-STOR-004] não foi possível {action} o arquivo `{key}`: {kind}")]
     Io { action: &'static str, key: String, kind: std::io::ErrorKind },
+    /// A origem de [`Storage::put_stream`] falhou antes do fim, por exemplo o cliente que
+    /// desconectou no meio do upload (`RORS-STOR-006`). Nada foi gravado; o erro da origem fica
+    /// em [`std::error::Error::source`], fora da mensagem.
+    #[error("[RORS-STOR-006] a origem do arquivo `{key}` falhou antes do fim; nada foi gravado")]
+    Source {
+        key: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 /// O serviço de arquivos registrado por `.storage()`.
@@ -124,6 +137,43 @@ impl Storage {
         Ok(size)
     }
 
+    /// Guarda em `key` os pedaços de `chunks` à medida que chegam, sem juntar o arquivo inteiro
+    /// na memória do `disk`: serve para gravar o corpo de uma requisição
+    /// (`body.into_data_stream()`). O limite é conferido a cada pedaço, e a gravação é atômica
+    /// como a de [`put`](Self::put). Devolve o tamanho gravado.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-STOR-003` ao passar de `storage.max_object_bytes`, `RORS-STOR-006` se a origem
+    /// falhar e `RORS-STOR-004` se o serviço falhar. Em todos, nada é gravado e o arquivo que já
+    /// existia em `key` continua intacto.
+    pub async fn put_stream<S, E>(&self, key: &StorageKey, chunks: S) -> Result<u64, StorageError>
+    where
+        S: futures_core::Stream<Item = Result<Bytes, E>> + Send,
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let mut chunks = std::pin::pin!(chunks);
+        let mut source = ChunkSource { key, limit: self.max_object_bytes, received: 0 };
+        match &self.backend {
+            Backend::Disk(disk) => {
+                let mut pending = disk.begin(key).await?;
+                while let Some(chunk) = source.next(chunks.as_mut()).await? {
+                    pending.write(&chunk).await?;
+                }
+                pending.commit().await?;
+                Ok(source.received)
+            }
+            Backend::Memory(map) => {
+                let mut whole = bytes::BytesMut::new();
+                while let Some(chunk) = source.next(chunks.as_mut()).await? {
+                    whole.extend_from_slice(&chunk);
+                }
+                map.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), whole.freeze());
+                Ok(source.received)
+            }
+        }
+    }
+
     /// O conteúdo de `key`, ou `None` se não existe.
     ///
     /// # Errors
@@ -166,6 +216,33 @@ impl Storage {
             return Err(StorageError::TooLarge { key: key.to_string(), size, limit: self.max_object_bytes });
         }
         Ok(())
+    }
+}
+
+/// Lê os pedaços de um `put_stream`, conferindo o limite e convertendo o erro da origem.
+struct ChunkSource<'a> {
+    key: &'a StorageKey,
+    limit: u64,
+    received: u64,
+}
+
+impl ChunkSource<'_> {
+    async fn next<S, E>(&mut self, mut chunks: std::pin::Pin<&mut S>) -> Result<Option<Bytes>, StorageError>
+    where
+        S: futures_core::Stream<Item = Result<Bytes, E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let next = std::future::poll_fn(|cx| chunks.as_mut().poll_next(cx)).await;
+        let chunk = match next {
+            None => return Ok(None),
+            Some(Err(e)) => return Err(StorageError::Source { key: self.key.to_string(), source: e.into() }),
+            Some(Ok(chunk)) => chunk,
+        };
+        self.received = self.received.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if self.received > self.limit {
+            return Err(StorageError::TooLarge { key: self.key.to_string(), size: self.received, limit: self.limit });
+        }
+        Ok(Some(chunk))
     }
 }
 

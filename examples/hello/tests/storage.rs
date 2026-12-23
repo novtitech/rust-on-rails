@@ -51,3 +51,25 @@ fn keys_that_escape_the_root_are_refused_without_echoing_them() {
         assert!(err.contains("RORS-STOR-002") && !err.contains(raw), "{raw}: {err}");
     }
 }
+
+#[tokio::test]
+async fn a_request_body_streams_into_storage_within_the_limit() {
+    use rors::axum::body::Body;
+
+    let dir = tempfile::tempdir().expect("pasta temporária");
+    let app = TestApp::new(
+        hello::app()
+            .storage()
+            .set("storage.root", dir.path().to_string_lossy().as_ref())
+            .set("storage.max_object_bytes", 17),
+    );
+    let storage = app.ctx().storage();
+    let key = StorageKey::new("uploads/nota.txt").expect("chave válida");
+
+    let body = Body::from("conteúdo enviado");
+    assert_eq!(storage.put_stream(&key, body.into_data_stream()).await.expect("cabe no limite"), 17);
+
+    let err = storage.put_stream(&key, Body::from("x".repeat(18)).into_data_stream()).await.expect_err("passa");
+    assert!(err.to_string().contains("RORS-STOR-003"), "{err}");
+    assert_eq!(storage.get(&key).await.expect("lê").as_deref(), Some("conteúdo enviado".as_bytes()));
+}

@@ -73,22 +73,21 @@ impl Disk {
     }
 
     pub(crate) async fn put(&self, key: &StorageKey, bytes: &[u8]) -> Result<(), StorageError> {
-        let io = |kind| StorageError::Io { action: "gravar", key: key.to_string(), kind };
+        let mut pending = self.begin(key).await?;
+        pending.write(bytes).await?;
+        pending.commit().await
+    }
+
+    /// Abre a gravação de `key` num arquivo de `.rors-tmp/`; nada aparece em `key` até o
+    /// [`Pending::commit`].
+    pub(crate) async fn begin<'k>(&self, key: &'k StorageKey) -> Result<Pending<'k>, StorageError> {
         let target = self.path(key);
         if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| io(e.kind()))?;
+            tokio::fs::create_dir_all(parent).await.map_err(|e| write_error(key, &e))?;
         }
         let tmp = self.root.join(TMP_DIR).join(uuid::Uuid::now_v7().to_string());
-        if let Err(e) = tokio::fs::write(&tmp, bytes).await {
-            // Sem o arquivo temporário, nada a desfazer além de tentar apagá-lo.
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(io(e.kind()));
-        }
-        if let Err(e) = tokio::fs::rename(&tmp, &target).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(io(e.kind()));
-        }
-        Ok(())
+        let file = tokio::fs::File::create(&tmp).await.map_err(|e| write_error(key, &e))?;
+        Ok(Pending { key, target, file, tmp: TmpGuard(Some(tmp)) })
     }
 
     pub(crate) async fn get(&self, key: &StorageKey, limit: u64) -> Result<Option<bytes::Bytes>, StorageError> {
@@ -123,6 +122,54 @@ impl Disk {
             Ok(meta) => Ok(meta.is_file()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(StorageError::Io { action: "consultar", key: key.to_string(), kind: e.kind() }),
+        }
+    }
+}
+
+fn write_error(key: &StorageKey, e: &std::io::Error) -> StorageError {
+    StorageError::Io { action: "gravar", key: key.to_string(), kind: e.kind() }
+}
+
+/// Uma gravação aberta por [`Disk::begin`].
+pub(crate) struct Pending<'k> {
+    key: &'k StorageKey,
+    target: PathBuf,
+    file: tokio::fs::File,
+    tmp: TmpGuard,
+}
+
+impl Pending<'_> {
+    pub(crate) async fn write(&mut self, chunk: &[u8]) -> Result<(), StorageError> {
+        use tokio::io::AsyncWriteExt as _;
+        self.file.write_all(chunk).await.map_err(|e| write_error(self.key, &e))
+    }
+
+    /// Fecha o arquivo e o renomeia para o destino: só aqui ele passa a existir em `key`.
+    pub(crate) async fn commit(mut self) -> Result<(), StorageError> {
+        use tokio::io::AsyncWriteExt as _;
+        self.file.flush().await.map_err(|e| write_error(self.key, &e))?;
+        let Some(tmp) = self.tmp.0.as_deref() else {
+            return Ok(());
+        };
+        tokio::fs::rename(tmp, &self.target).await.map_err(|e| write_error(self.key, &e))?;
+        self.tmp.0 = None;
+        Ok(())
+    }
+}
+
+/// Apaga o arquivo temporário de uma gravação que não chegou ao `commit`: erro, limite
+/// estourado, origem que falhou ou o future descartado no meio (timeout, cliente que saiu).
+struct TmpGuard(Option<PathBuf>);
+
+impl Drop for TmpGuard {
+    fn drop(&mut self) {
+        let Some(tmp) = self.0.take() else { return };
+        // Fora de um runtime Tokio não há onde apagar sem bloquear; a sobra sai na limpeza do
+        // boot (ADR 0432).
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            // Melhor esforço: o arquivo pode já ter sumido, e uma falha aqui também cai na
+            // limpeza do boot.
+            drop(runtime.spawn_blocking(move || std::fs::remove_file(tmp)));
         }
     }
 }

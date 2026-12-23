@@ -2095,6 +2095,7 @@ name = "rors-storage"
 version = "0.6.0"
 dependencies = [
  "bytes",
+ "futures-core",
  "rors-core",
  "tempfile",
  "thiserror",

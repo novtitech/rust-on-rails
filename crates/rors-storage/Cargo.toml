@@ -9,9 +9,10 @@ rust-version.workspace = true
 
 [dependencies]
 bytes.workspace = true
+futures-core.workspace = true
 rors-core.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util"] }
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 tracing.workspace = true
 uuid.workspace = true
 
