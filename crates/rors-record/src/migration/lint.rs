@@ -28,6 +28,9 @@ pub enum Lint {
     DropColumn,
     /// Índice numa tabela existente: no PostgreSQL, bloqueia as escritas na tabela até terminar.
     IndexOnExistingTable,
+    /// `SET NOT NULL` no SQL à mão sobre uma tabela existente (ADR 0420): no PostgreSQL, trava a
+    /// tabela inteira enquanto confere todas as linhas, e falha se alguma tiver `NULL`.
+    SetNotNull,
 }
 
 impl Lint {
@@ -40,6 +43,7 @@ impl Lint {
             Lint::DropTable => "drop_table",
             Lint::DropColumn => "drop_column",
             Lint::IndexOnExistingTable => "index_on_existing_table",
+            Lint::SetNotNull => "set_not_null",
         }
     }
 }
@@ -781,7 +785,27 @@ pub(crate) fn deprecated_in_queries(
 /// Os identificadores do SQL, em minúsculas: palavras e nomes entre aspas duplas, fora de
 /// textos (`'...'`) e comentários (`--` e `/* */`).
 fn identifiers(sql: &str) -> HashSet<String> {
-    let mut names = HashSet::new();
+    tokens(sql)
+        .into_iter()
+        .filter_map(|t| match t {
+            Token::Word(name) => Some(name),
+            Token::Punct(_) => None,
+        })
+        .collect()
+}
+
+/// Uma peça do SQL lida por [`tokens`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    /// Palavra ou nome entre aspas duplas, em minúsculas.
+    Word(String),
+    /// `.` ou `;`, que separam o schema da tabela e um comando do outro.
+    Punct(char),
+}
+
+/// As palavras do SQL em ordem, com `.` e `;`, fora de textos e comentários.
+fn tokens(sql: &str) -> Vec<Token> {
+    let mut names = Vec::new();
     let mut chars = sql.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -801,7 +825,7 @@ fn identifiers(sql: &str) -> HashSet<String> {
                     }
                     name.push(inner);
                 }
-                names.insert(name.to_lowercase());
+                names.push(Token::Word(name.to_lowercase()));
             }
             '-' if chars.next_if_eq(&'-').is_some() => {
                 for inner in chars.by_ref() {
@@ -824,16 +848,55 @@ fn identifiers(sql: &str) -> HashSet<String> {
                 while let Some(inner) = chars.next_if(|n| n.is_alphanumeric() || *n == '_' || *n == '$') {
                     name.push(inner);
                 }
-                names.insert(name.to_lowercase());
+                names.push(Token::Word(name.to_lowercase()));
             }
             // números e `$1`: o resto da palavra não é identificador
             c if c.is_ascii_digit() || c == '$' => {
                 while chars.next_if(|n| n.is_alphanumeric() || *n == '_').is_some() {}
             }
+            '.' | ';' => names.push(Token::Punct(c)),
             _ => {}
         }
     }
     names
+}
+
+/// As tabelas em que o SQL faz `ALTER TABLE .. SET NOT NULL`, como o SQL as escreve (com o
+/// schema, se houver), em minúsculas (ADR 0420).
+fn tables_set_not_null(sql: &str) -> Vec<String> {
+    let tokens = tokens(sql);
+    let mut found = Vec::new();
+    for statement in tokens.split(|t| *t == Token::Punct(';')) {
+        let word = |i: usize| match statement.get(i) {
+            Some(Token::Word(w)) => Some(w.as_str()),
+            _ => None,
+        };
+        if word(0) != Some("alter") || word(1) != Some("table") {
+            continue;
+        }
+        let sets_not_null = statement.windows(3).any(|w| {
+            matches!(w, [Token::Word(a), Token::Word(b), Token::Word(c)] if a == "set" && b == "not" && c == "null")
+        });
+        if !sets_not_null {
+            continue;
+        }
+        // `ALTER TABLE [IF EXISTS] [ONLY] [schema.]tabela`
+        let mut at = 2;
+        if word(at) == Some("if") && word(at + 1) == Some("exists") {
+            at += 2;
+        }
+        if word(at) == Some("only") {
+            at += 1;
+        }
+        let Some(mut table) = word(at).map(str::to_owned) else { continue };
+        while statement.get(at + 1) == Some(&Token::Punct('.')) {
+            let Some(next) = word(at + 2) else { break };
+            table = format!("{table}.{next}");
+            at += 2;
+        }
+        found.push(table);
+    }
+    found
 }
 
 /// Confere as migrations, na ordem das versões.
@@ -916,7 +979,30 @@ pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect, records: &[&Re
                 )),
                 _ => None,
             };
-            if let Some((lint, message, fix)) = found {
+            // `SET NOT NULL` só existe à mão: o DSL não muda colunas (ADR 0420). O SQLite não o
+            // tem, então o `sql_for(Sqlite, ..)` fica de fora.
+            let by_hand: Vec<(Lint, String, String)> = match op {
+                Op::Sql { up, only, .. } if *only != Some(Dialect::Sqlite) => tables_set_not_null(up)
+                    .into_iter()
+                    .filter(|table| !new_tables.contains(table.rsplit('.').next().unwrap_or(table)))
+                    .map(|table| {
+                        (
+                            Lint::SetNotNull,
+                            format!(
+                                "`SET NOT NULL` em `{table}` trava a tabela no PostgreSQL enquanto confere todas as \
+                                 linhas (leituras e escritas esperam), e a migration falha se alguma tiver `NULL`"
+                            ),
+                            "no PostgreSQL 12 ou mais novo, em migrations separadas: `ADD CONSTRAINT .. CHECK (coluna \
+                             IS NOT NULL) NOT VALID`, depois `VALIDATE CONSTRAINT ..`, que confere as linhas sem \
+                             travar as escritas, e só então o `SET NOT NULL`, que usa a restrição validada sem varrer \
+                             a tabela; aceite esse último com `m.allow(rors::record::Lint::SetNotNull, \"motivo\")`"
+                                .to_owned(),
+                        )
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (lint, message, fix) in found.into_iter().chain(by_hand) {
                 let mut item = finding(lint.id(), LintSeverity::Warning, message, fix);
                 if let Some((_, reason)) = migration.allows.iter().find(|(l, r)| *l == lint && !r.trim().is_empty()) {
                     item = item.allowed(reason.trim());
@@ -955,6 +1041,54 @@ mod tests {
             t.string("sku").nullable();
         });
         m.rename_column("products", "stock", "quantity");
+    }
+
+    #[test]
+    fn set_not_null_by_hand_on_an_existing_table_is_reported() {
+        fn tighten(m: &mut Migration) {
+            m.sql(
+                "-- SET NOT NULL num comentário não conta\n\
+                 ALTER TABLE products ALTER COLUMN name SET NOT NULL; \
+                 UPDATE products SET note = 'set not null'; \
+                 alter table if exists only public.\"Orders\" alter column total set  not\n null",
+                "ALTER TABLE products ALTER COLUMN name DROP NOT NULL",
+            );
+        }
+        fn accepted(m: &mut Migration) {
+            m.sql("ALTER TABLE products ALTER COLUMN name SET NOT NULL", "SELECT 1");
+            m.allow(Lint::SetNotNull, "o CHECK foi validado na migration 3");
+        }
+        fn same_table(m: &mut Migration) {
+            m.create_table("tags", |t| {
+                t.string("name").nullable();
+            });
+            m.sql("ALTER TABLE tags ALTER COLUMN name SET NOT NULL", "SELECT 1");
+            m.sql_for(Dialect::Sqlite, "ALTER TABLE products ALTER COLUMN name SET NOT NULL", "SELECT 1");
+            m.sql("ALTER TABLE products DROP CONSTRAINT x; SELECT 'ALTER TABLE products SET NOT NULL'", "SELECT 1");
+        }
+        let findings = lint(
+            &[
+                def(1, "create_products", create),
+                def(2, "tighten", tighten),
+                def(3, "accepted", accepted),
+                def(4, "same_table", same_table),
+            ],
+            Dialect::Postgres,
+            &[],
+        );
+        assert_eq!(
+            rules(&findings),
+            [
+                ("2_tighten", "set_not_null", false),
+                ("2_tighten", "set_not_null", false),
+                ("3_accepted", "set_not_null", true)
+            ]
+        );
+        assert!(findings[0].message.contains("`SET NOT NULL` em `products` trava a tabela"), "{}", findings[0].message);
+        assert!(findings[1].message.contains("em `public.orders`"), "{}", findings[1].message);
+        assert!(findings[0].fix.contains("NOT VALID") && findings[0].fix.contains("VALIDATE CONSTRAINT"));
+        assert_eq!(findings[0].severity, LintSeverity::Warning);
+        assert_eq!(Lint::SetNotNull.id(), "set_not_null");
     }
 
     #[test]
