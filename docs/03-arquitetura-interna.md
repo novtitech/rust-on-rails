@@ -40,6 +40,7 @@ O framework é publicado como uma *crate fachada* (`rors`) que reexporta as crat
 | `rors-jobs` | Filas no banco (`SKIP LOCKED`) e tentativas (M5.1), unicidade com `unique_for` (M5.8), cron com o agendador (M5.9), prioridade com `priority` ([ADR 0080](decisoes/0080-prioridade-de-jobs.md)); adaptador Redis opcional planejado | Active Job + Solid Queue |
 | `rors-cron` | Expressões cron sem dependências: leitura, conferência na compilação de `#[job(cron = "…")]` e próximos horários em UTC (M5.9) | Tarefas recorrentes do Solid Queue (`fugit`) |
 | `rors-mailer` | `Mail` validado, envio via job e SMTP com TLS (M5.2); corpos em templates Askama com `#[derive(MailTemplate)]` (M5.11); `#[mailer]` e SES/SendGrid planejados | Action Mailer |
+| `rors-webhooks` | Webhooks enviados: `OutgoingWebhook` e `deliver_later` pelo job `rors.DeliverWebhook`, `POST` assinado com HMAC-SHA256 e recusa de endereços que não são públicos ([ADR 0426](decisoes/0426-webhooks-enviados.md)); destinos por cliente e painel de entregas planejados | Webhooks de saída |
 | `rors-cable` | Canais WebSocket e SSE, presença, pub/sub (PG `LISTEN/NOTIFY` → Redis/NATS) | Action Cable |
 | `rors-view` | Protocolo **Bridge** (páginas React), SSR opcional, templates Askama, islands | Action View |
 | `rors-assets` | Integração com Vite, manifest, fingerprint, embutir assets no binário | Asset Pipeline / Propshaft |

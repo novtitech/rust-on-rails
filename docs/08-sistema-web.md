@@ -191,7 +191,30 @@ pub async fn index(ctx: Ctx, Query(q): Query<ApiQuery<ProductFilter>>) -> Result
 > - `header`, com padrão `webhook-signature`;
 > - `tolerance`, com padrão `5m` e faixa de `1s` a `1h`.
 >
-> Quem envia manda `t=<segundos unix>,v1=<hex>`, o HMAC-SHA256 de `<t>.<corpo>`; vários `v1=` valem durante a troca do segredo. Antes da action, a entrega sem assinatura, malformada, com o `t` fora da tolerância ou com o MAC errado é `401` (`RORS-WEB-010`). A comparação é em tempo constante. A action lê `hook.json::<T>()?`, `hook.body()` e `hook.signed_at()`. O boot recusa a action de uma fonte sem a seção (`RORS-WEB-011`). `rors::webhook::sign(segredo, t, corpo)` monta o cabeçalho para os testes. O CSRF não pede isenção, porque quem envia não manda `Origin` nem cookie. A nova tentativa de quem envia é reconhecida pelo id do evento ([ADR 0362](decisoes/0362-entregas-de-webhook-repetidas.md)): `hook.first_delivery(&event.id).await?` devolve `false` para um id já recebido da fonte dentro de `webhooks.<nome>.remember` (padrão `72h`). Os ids ficam em memória por processo (`web.webhook_deliveries = "memory"`, padrão, até 100 000) ou na tabela `rors_webhook_deliveries`, compartilhada entre instâncias (`"database"`, com `.database()` e uma migration com `rors::webhook::create_webhook_deliveries_table(m)`). A falha do armazenamento é `503` (`RORS-WEB-012`). Para o id e o efeito entrarem juntos, `hook.first_delivery_in(&mut tx, &event.id).await?` (trait `WebhookTxExt`, no prelude) grava o id na transação da action, sempre na tabela: o job enfileirado com `enqueue(&mut tx)` e o id fazem commit juntos, e uma falha antes do commit deixa a nova tentativa de quem envia ser processada ([ADR 0366](decisoes/0366-entrega-de-webhook-na-transacao.md)). Com isso, o job com `200` imediato é a action enfileirando na mesma transação. Ainda são planejados o `#[webhook(provider = ..)]` e a saída inteira.
+> Quem envia manda `t=<segundos unix>,v1=<hex>`, o HMAC-SHA256 de `<t>.<corpo>`; vários `v1=` valem durante a troca do segredo. Antes da action, a entrega sem assinatura, malformada, com o `t` fora da tolerância ou com o MAC errado é `401` (`RORS-WEB-010`). A comparação é em tempo constante. A action lê `hook.json::<T>()?`, `hook.body()` e `hook.signed_at()`. O boot recusa a action de uma fonte sem a seção (`RORS-WEB-011`). `rors::webhook::sign(segredo, t, corpo)` monta o cabeçalho para os testes. O CSRF não pede isenção, porque quem envia não manda `Origin` nem cookie. A nova tentativa de quem envia é reconhecida pelo id do evento ([ADR 0362](decisoes/0362-entregas-de-webhook-repetidas.md)): `hook.first_delivery(&event.id).await?` devolve `false` para um id já recebido da fonte dentro de `webhooks.<nome>.remember` (padrão `72h`). Os ids ficam em memória por processo (`web.webhook_deliveries = "memory"`, padrão, até 100 000) ou na tabela `rors_webhook_deliveries`, compartilhada entre instâncias (`"database"`, com `.database()` e uma migration com `rors::webhook::create_webhook_deliveries_table(m)`). A falha do armazenamento é `503` (`RORS-WEB-012`). Para o id e o efeito entrarem juntos, `hook.first_delivery_in(&mut tx, &event.id).await?` (trait `WebhookTxExt`, no prelude) grava o id na transação da action, sempre na tabela: o job enfileirado com `enqueue(&mut tx)` e o id fazem commit juntos, e uma falha antes do commit deixa a nova tentativa de quem envia ser processada ([ADR 0366](decisoes/0366-entrega-de-webhook-na-transacao.md)). Com isso, o job com `200` imediato é a action enfileirando na mesma transação. O `#[webhook(provider = ..)]` ainda é planejado.
+
+> **Estado da saída ([ADR 0426](decisoes/0426-webhooks-enviados.md)):** a crate `rors-webhooks` (`rors::webhook`, com `sqlite` ou `postgres`) envia um `POST` JSON assinado para um destino nomeado:
+>
+> ```rust
+> let hook = rors::webhook::OutgoingWebhook::new("payments", "payment.paid", &payload)?;
+> hook.deliver_later(&ctx, &mut tx).await?; // só sai se a transação fizer commit
+> ```
+>
+> Cada destino é uma seção `[outgoing_webhooks.<nome>]`:
+> - `url`, obrigatória, `https://` (o `http://` só vale em `development` e `test`), sensível e definida por `RORS__OUTGOING_WEBHOOKS__<NOME>__URL`;
+> - `secret`, com pelo menos 32 bytes, definido por `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`;
+> - `header`, com padrão `webhook-signature`;
+> - `timeout`, com padrão `10s` e faixa de `1s` a `1m`;
+> - `allow_private_networks`, com padrão `false`; ligado, link-local e os metadados de nuvem (`169.254.169.254`) continuam recusados.
+>
+> O `header` não pode ser um cabeçalho que a entrega já manda ou que muda o enquadramento (`host`, `content-length`, `transfer-encoding` e afins). O `config show`, o painel e o MCP mostram da URL só `esquema://host/****`. O destino ausente é `RORS-HOOK-001`, e o evento (`[a-z0-9_.-]`, até 64) ou corpo acima de 32 KiB inválido é `RORS-HOOK-004`. O job `rors.DeliverWebhook` (fila `default`, até 8 tentativas) faz cada tentativa assim:
+> - resolve o host uma vez;
+> - recusa sem conectar (`RORS-HOOK-002`) se algum endereço não for público: loopback, redes privadas, link-local e `169.254.169.254`, CGNAT, ULA, multicast e faixas reservadas, inclusive dentro de IPv4 mapeado, NAT64 e 6to4;
+> - conecta só num endereço conferido, sem resolver de novo (contra *DNS rebinding*), com TLS pelas raízes públicas;
+> - assina o corpo no formato que o `Webhook<S>` confere na entrada e manda `webhook-id` (o mesmo em todas as tentativas) e `webhook-event`;
+> - aceita só 2xx, sem seguir redirecionamentos.
+>
+> Qualquer outra falha é `RORS-HOOK-003`, e o job tenta de novo. As mensagens não levam a URL nem o segredo. Destinos por cliente em tabela, o histórico de entregas no painel e a assinatura pós-quântica são planejados.
 
 ## 8.6 GraphQL (`rors-graphql`, opcional)
 
