@@ -64,7 +64,7 @@ Todo o resto (uploads, variantes, S3) precisa antes de uma porta única, que é 
 ## Fora deste incremento
 
 - Upload multipart em actions: pede o crate `multer`, que precisa de aprovação (aprovado em 2026-12-23; chegou no [ADR 0438](0438-upload-multipart.md)).
-- Serviços S3, GCS e Azure, e URLs assinadas para download direto.
+- Serviços S3, GCS e Azure, e URLs assinadas para download direto (a assinatura SigV4, base do S3, chegou no [ADR 0442](0442-assinatura-sigv4-propria.md)).
 - Variantes de imagem.
 - O tipo de campo `attachment` nos geradores (chegou no [ADR 0437](0437-tipo-attachment-nos-geradores.md)).
 - O *claim check* da mensageria.
