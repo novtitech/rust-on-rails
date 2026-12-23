@@ -46,5 +46,5 @@ A pilha padrão do docs/08 §8.2 planeja a camada `Tenant` (linha 13): resolver 
 ## Fora deste incremento
 
 - O tenant gravado no job enfileirado e restaurado no worker (chegou no ADR 0390).
-- Resolvedores prontos (subdomínio, cabeçalho) e o `rors generate tenant`.
+- Resolvedores prontos (subdomínio, cabeçalho) e o `rors generate tenant` (o subdomínio chegou no [ADR 0403](0403-tenant-pelo-subdominio.md), como `rors::tenant_subdomain`; o cabeçalho foi recusado lá, porque o cliente escolheria o tenant).
 - A checagem no `rors check` de Records com tenant num app sem `.tenant::<T>()` (chegou no ADR 0391, como `<app> check tenant`).

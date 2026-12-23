@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors::tenant_subdomain(ctx, parts)`: o subdomínio do tenant debaixo do domínio de `app.url`, para o `ResolveTenant` (um rótulo DNS só, em minúsculas, lido do `Host` e nunca do `X-Forwarded-Host`). Com `app.url` vazia ou com um IP, `500` com o novo `RORS-WEB-013` (ADR 0403).
 - `rors check tenant [--json]`, que repassa ao binário do app, e a etapa `tenant` no `rors verify`: Records com tenant sem `.tenant::<T>()` são aviso `RORS-DB-046`, também no CI; `[verify] skip` aceita `tenant` (ADR 0402).
 - Painel `/_rors`: `?tenant=<id>` mostra na seção de jobs, e em `/_rors/api/jobs`, só as filas e os falhos de um tenant; na tabela de falhos, o tenant vira link para esse filtro (ADR 0401).
 - `<app> jobs status --tenant <id> [--json]`: a contagem por fila só dos jobs de um tenant. A porta `JobsAdmin` ganha `status_for_tenant`, com um padrão que recusa (ADR 0400).
