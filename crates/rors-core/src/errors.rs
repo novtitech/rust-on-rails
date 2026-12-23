@@ -219,6 +219,14 @@ catalog! {
         "Implemente `ResolveTenant` e ligue-o com `.tenant::<T>()` em `App::builder()`. Se o app abre o escopo à mão (`rors::record::tenant::with_tenant`), o aviso pode ser ignorado.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
+    "RORS-HOOK-001", "docs/08-sistema-web.md", "Webhook enviado a um destino sem `[outgoing_webhooks.<nome>]` na configuração: o `deliver_later` não enfileirou, ou o job `rors.DeliverWebhook` não achou o destino.",
+        "Declare o destino com `RORS__OUTGOING_WEBHOOKS__<NOME>__URL` e `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`, ou use o nome de um destino que existe.";
+    "RORS-HOOK-002", "docs/08-sistema-web.md", "O host da URL do destino resolve para loopback, rede privada, link-local ou outro endereço que não é público; a entrega foi recusada sem conectar (contra SSRF).",
+        "Use a URL pública de quem recebe. Para um destino interno conhecido, ou um servidor local nos testes, ligue `outgoing_webhooks.<nome>.allow_private_networks = true`; link-local e os metadados de nuvem (`169.254.169.254`) são recusados mesmo assim.";
+    "RORS-HOOK-003", "docs/08-sistema-web.md", "A tentativa de entrega do webhook falhou: o host não resolveu, a conexão ou o TLS falharam, o prazo (`outgoing_webhooks.<nome>.timeout`) estourou ou quem recebe respondeu fora de 2xx (redirecionamentos não são seguidos).",
+        "O job tenta de novo sozinho. Confira se quem recebe está no ar e responde 2xx, e veja o status no erro do job (`jobs failed` ou o painel `/_rors`).";
+    "RORS-HOOK-004", "docs/08-sistema-web.md", "Webhook inválido: evento fora de `[a-z0-9_.-]` (até 64), destino com nome inválido ou corpo JSON acima de 32 KiB.",
+        "Use um evento como `order.paid` e mande no corpo só o necessário (ids e o estado), não arquivos inteiros.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",
         "Crie `config/locales/<idioma>/app.ftl` (por exemplo, `config/locales/pt-BR/app.ftl`) e use em `i18n.default_locale` um dos idiomas que existem.";
     "RORS-I18N-002", "docs/03-arquitetura-interna.md", "Arquivo `.ftl` com erro de sintaxe Fluent, ou mensagem definida duas vezes no mesmo idioma.",

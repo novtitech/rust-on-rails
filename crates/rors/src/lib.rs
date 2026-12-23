@@ -61,6 +61,11 @@ pub mod idempotency {
 /// assinatura, e os ids das entregas ficam num [`WebhookDeliveries`](webhook::WebhookDeliveries):
 /// em memória por padrão, ou na tabela `rors_webhook_deliveries` com `.database()` e
 /// `web.webhook_deliveries = "database"`.
+///
+/// Webhooks enviados (ADR 0426): [`OutgoingWebhook`](webhook::OutgoingWebhook) com
+/// `deliver_later` enfileira um `POST` assinado para um destino de `[outgoing_webhooks.<nome>]`,
+/// entregue pelo job [`DeliverWebhook`](webhook::DeliverWebhook) com novas tentativas e recusa de
+/// endereços que não são públicos.
 pub mod webhook {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_auth::{DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, WebhookTxExt, create_webhook_deliveries_table};
@@ -68,6 +73,8 @@ pub mod webhook {
         DeliveriesFuture, MAX_EVENT_ID_BYTES, MAX_REMEMBERED_DELIVERIES, MAX_SIGNATURE_HEADER_BYTES, MAX_SIGNATURES,
         MemoryDeliveries, WebhookDeliveries, WebhookDeliveriesError, check_event_id, sign,
     };
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_webhooks::{DeliverWebhook, MAX_BODY_BYTES as MAX_OUTGOING_BODY_BYTES, OutgoingWebhook, WebhookError};
 }
 
 pub use axum;

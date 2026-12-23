@@ -214,3 +214,101 @@ async fn the_boot_refuses_an_action_whose_webhook_source_is_not_configured() {
     assert!(err.contains("RORS-WEB-011") && err.contains("test.payment_webhook"), "{err}");
     assert!(err.contains("RORS__WEBHOOKS__PAYMENTS__SECRET"), "a mensagem diz como corrigir: {err}");
 }
+
+/// Um receptor HTTP local, numa thread: aceita uma conexão (ou nenhuma, em até 3s), lê a
+/// requisição, responde `204` e devolve o cabeçalho de assinatura e o corpo recebidos.
+fn outgoing_receiver() -> (String, std::thread::JoinHandle<Option<(String, String)>>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("porta local");
+    let url = format!("http://{}/entrada", listener.local_addr().expect("endereço"));
+    listener.set_nonblocking(true).expect("aceite sem bloquear");
+    let handle = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => return None,
+            }
+        };
+        socket.set_nonblocking(false).ok()?;
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(3))).ok()?;
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        let (head, body) = loop {
+            let n = socket.read(&mut buf).ok()?;
+            raw.extend_from_slice(buf.get(..n)?);
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length: ")?.parse::<usize>().ok());
+                if body.len() >= length.unwrap_or(0) {
+                    break (head.to_owned(), body.to_owned());
+                }
+            }
+            if n == 0 {
+                return None;
+            }
+        };
+        socket.write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n").ok()?;
+        let signature = head.lines().find_map(|l| l.strip_prefix("webhook-signature: "))?.to_owned();
+        Some((signature, body))
+    });
+    (url, handle)
+}
+
+/// O app com o destino `payments` e a fila `rors_jobs` criada pelas migrations.
+async fn sender_app(url: &str, allow_private_networks: bool) -> TestApp {
+    let app = TestApp::new(
+        hello::app()
+            .set("webhooks.payments.secret", SECRET.as_str())
+            .set("outgoing_webhooks.payments.url", url)
+            .set("outgoing_webhooks.payments.secret", SECRET.as_str())
+            .set("outgoing_webhooks.payments.allow_private_networks", allow_private_networks),
+    );
+    let admin = app.ctx().try_get::<dyn rors::record::DatabaseAdmin>().expect("`.database()` registra a administração");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    app
+}
+
+/// Webhooks enviados (ADR 0426): o job entrega o `POST` assinado, e a assinatura de saída é a
+/// que `Webhook<S>` confere na entrada.
+#[tokio::test]
+async fn an_outgoing_webhook_is_delivered_by_the_job_and_verifies_on_the_receiving_side() {
+    let (url, receiver) = outgoing_receiver();
+    let app = sender_app(&url, true).await;
+    let payload = serde_json::json!({ "id": "evt_saida", "amount": 700 });
+    let hook = rors::webhook::OutgoingWebhook::new("payments", "payment.paid", &payload).expect("válido");
+    hook.deliver_later(app.ctx(), &app.ctx().db()).await.expect("enfileirado");
+
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (1, 0));
+    let (signature, body) = receiver.join().expect("receptor").expect("requisição recebida");
+    assert_eq!(body, r#"{"amount":700,"id":"evt_saida"}"#);
+    let res = deliver(&app, Some(signature), &body).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.text(), r#""evt_saida:700""#);
+}
+
+#[tokio::test]
+async fn an_outgoing_webhook_to_a_private_address_fails_the_job_without_connecting() {
+    let (url, receiver) = outgoing_receiver();
+    let app = sender_app(&url, false).await;
+    let hook = rors::webhook::OutgoingWebhook::new("payments", "payment.paid", &1).expect("válido");
+    hook.deliver_later(app.ctx(), &app.ctx().db()).await.expect("enfileirado");
+
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (0, 1), "o loopback é recusado (RORS-HOOK-002)");
+    assert!(receiver.join().expect("receptor").is_none(), "nenhuma conexão chegou");
+
+    // Sem `[outgoing_webhooks.payments]`, nada é enfileirado.
+    let without = self::app();
+    let err = rors::webhook::OutgoingWebhook::new("payments", "payment.paid", &1)
+        .expect("válido")
+        .deliver_later(without.ctx(), &app.ctx().db())
+        .await
+        .expect_err("destino desconhecido");
+    assert!(err.to_string().contains("RORS-HOOK-001"), "{err}");
+}

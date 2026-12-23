@@ -24,8 +24,20 @@ use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
 pub const FRAMEWORK_SECTIONS: &[&str] = &[
-    "app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics", "panel",
+    "app",
+    "server",
+    "web",
+    "log",
+    "database",
+    "security",
+    "frontend",
+    "jobs",
+    "mailer",
+    "i18n",
+    "metrics",
+    "panel",
     "webhooks",
+    "outgoing_webhooks",
 ];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
@@ -66,7 +78,57 @@ pub struct FrameworkConfig {
     pub panel: PanelSection,
     /// Fontes de webhooks recebidos (`[webhooks.<nome>]`, ADR 0361), pelo nome.
     pub webhooks: BTreeMap<String, WebhookSection>,
+    /// Destinos de webhooks enviados (`[outgoing_webhooks.<nome>]`, ADR 0426), pelo nome.
+    pub outgoing_webhooks: BTreeMap<String, OutgoingWebhookSection>,
 }
+
+/// Um destino de webhooks enviados, `[outgoing_webhooks.<nome>]` (ADR 0426): a URL que recebe,
+/// o segredo da assinatura, o cabeçalho, o prazo e se a URL pode apontar para uma rede privada.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OutgoingWebhookSection {
+    /// URL `https://` que recebe o `POST`; sensível, porque muitas URLs de webhook levam um
+    /// token no caminho.
+    pub url: String,
+    /// Segredo do HMAC-SHA256; sensível, defina por `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`.
+    pub secret: String,
+    /// Cabeçalho com `t=<segundos>,v1=<hex>` (padrão `webhook-signature`).
+    pub header: String,
+    /// Prazo de cada tentativa, da conexão aos cabeçalhos da resposta (padrão `10s`).
+    pub timeout: HumanDuration,
+    /// Aceita uma URL que resolve para loopback, rede privada ou link-local (padrão `false`).
+    pub allow_private_networks: bool,
+}
+
+impl Default for OutgoingWebhookSection {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            secret: String::new(),
+            header: "webhook-signature".into(),
+            timeout: HumanDuration::from_secs(10),
+            allow_private_networks: false,
+        }
+    }
+}
+
+impl fmt::Debug for OutgoingWebhookSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked = |v: &str| if v.is_empty() { "" } else { "****" };
+        f.debug_struct("OutgoingWebhookSection")
+            .field("url", &masked(&self.url))
+            .field("secret", &masked(&self.secret))
+            .field("header", &self.header)
+            .field("timeout", &self.timeout)
+            .field("allow_private_networks", &self.allow_private_networks)
+            .finish()
+    }
+}
+
+/// Menor e maior prazo aceitos em `outgoing_webhooks.<nome>.timeout`.
+pub const OUTGOING_WEBHOOK_TIMEOUT_RANGE: std::ops::RangeInclusive<std::time::Duration> =
+    std::time::Duration::from_secs(1)..=std::time::Duration::from_secs(60);
 
 /// Uma fonte de webhooks recebidos, `[webhooks.<nome>]` (ADR 0361): o segredo compartilhado
 /// com quem envia, o cabeçalho da assinatura e a tolerância do horário.
@@ -1807,6 +1869,46 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.6",
     },
     KeyDoc {
+        key: "outgoing_webhooks.<nome>.url",
+        description: "URL que recebe os webhooks enviados ao destino `<nome>` (ADR 0426), por `POST` com o corpo JSON. Obrigatória, `https://` (o `http://` só vale em `development` e `test`), sem usuário e senha. Sensível, porque muitas URLs de webhook levam um token: defina por `RORS__OUTGOING_WEBHOOKS__<NOME>__URL`. A entrega recusa um host que resolve para loopback, rede privada, link-local ou outro endereço que não é público (`RORS-HOOK-002`), salvo com `allow_private_networks`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.secret",
+        description: "Segredo combinado com quem recebe os webhooks do destino `<nome>` (ADR 0426), a chave do HMAC-SHA256 da assinatura. Obrigatório, com pelo menos 32 bytes; defina por `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`, nunca no `rors.toml` versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.header",
+        description: "Cabeçalho com a assinatura `t=<segundos unix>,v1=<hex>`, o HMAC-SHA256 de `<t>.<corpo>` (padrão `webhook-signature`), o mesmo formato que `Webhook<S>` confere na entrada. Cada tentativa assina de novo, com o horário dela. Cabeçalhos que a entrega já manda ou que mudam o enquadramento (`host`, `content-length`, `content-type`, `transfer-encoding`, `connection`, `user-agent`, `webhook-id`, `webhook-event` e afins) são recusados.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.timeout",
+        description: "Prazo de cada tentativa de entrega, da resolução do host aos cabeçalhos da resposta (padrão `10s`, de `1s` a `1m`). Estourado, a tentativa falha (`RORS-HOOK-003`) e o job tenta de novo.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.allow_private_networks",
+        description: "Aceita uma URL cujo host resolve para loopback, rede privada ou outro endereço que não é público (padrão `false`). Desligado, a entrega recusa o destino (`RORS-HOOK-002`), contra SSRF. Ligado, link-local e os metadados de nuvem (`169.254.169.254`) continuam recusados. Ligue só para um destino interno conhecido, ou nos testes com um servidor local.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "panel.enabled",
         description: "Liga o painel de desenvolvimento (padrão `true`). Mesmo ligado, ele só existe em `development` e `test`, e só responde a conexões diretas do loopback; nos demais casos o caminho responde `404`.",
         kind: "boolean",
@@ -2839,7 +2941,108 @@ fn validate_webhooks(sources: &BTreeMap<String, WebhookSection>) -> Result<(), C
     Ok(())
 }
 
+/// `[outgoing_webhooks.<nome>]` (ADR 0426): nome, URL, segredo, cabeçalho e prazo utilizáveis.
+/// Uma URL `http://` só vale em `development` e `test`.
+fn validate_outgoing_webhooks(
+    destinations: &BTreeMap<String, OutgoingWebhookSection>,
+    env: &str,
+) -> Result<(), ConfigError> {
+    for (name, dest) in destinations {
+        let invalid = |msg: String| ConfigError::Invalid(format!("`outgoing_webhooks.{name}`: {msg}"));
+        let valid_name = !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !valid_name {
+            return Err(invalid("o nome do destino usa só letras minúsculas, dígitos e `_` (até 64)".into()));
+        }
+        let upper = name.to_ascii_uppercase();
+        if let Err(problem) = outgoing_url_problem(&dest.url, env) {
+            return Err(invalid(format!("`url` {problem}; defina-a por `RORS__OUTGOING_WEBHOOKS__{upper}__URL`")));
+        }
+        if dest.secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+            return Err(invalid(format!(
+                "`secret` precisa de pelo menos {MIN_WEBHOOK_SECRET_BYTES} bytes; defina-o por \
+                 `RORS__OUTGOING_WEBHOOKS__{upper}__SECRET` com o segredo combinado com quem recebe"
+            )));
+        }
+        match header_token(&dest.header) {
+            None => {
+                return Err(invalid(format!("`header = \"{}\"` não é um nome de cabeçalho HTTP válido", dest.header)));
+            }
+            Some(name) if RESERVED_OUTGOING_HEADERS.contains(&name.as_str()) => {
+                return Err(invalid(format!(
+                    "`header = \"{}\"` é um cabeçalho que a entrega já manda ou que muda o enquadramento \
+                     da requisição; use outro nome, como `webhook-signature`",
+                    dest.header
+                )));
+            }
+            Some(_) => {}
+        }
+        if !OUTGOING_WEBHOOK_TIMEOUT_RANGE.contains(&dest.timeout.as_duration()) {
+            return Err(invalid(format!("`timeout = \"{}\"` precisa ficar entre 1s e 1m", dest.timeout)));
+        }
+    }
+    Ok(())
+}
+
+/// O que impede a URL de um destino de webhooks enviados (ADR 0426): vazia, sem `https://`
+/// (o `http://` vale em `development` e `test`), com usuário e senha, sem host, longa ou com
+/// espaços. A forma completa é conferida de novo na entrega.
+fn outgoing_url_problem(url: &str, env: &str) -> Result<(), String> {
+    if url.is_empty() {
+        return Err("é obrigatória".into());
+    }
+    if url.len() > 2048 || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("precisa ter até 2048 caracteres ASCII, sem espaços".into());
+    }
+    let rest = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => rest,
+        (None, Some(rest)) if matches!(env, "development" | "test") => rest,
+        (None, Some(_)) => {
+            return Err(format!("usa `http://`, que só vale em development e test (ambiente `{env}`); use `https://`"));
+        }
+        (None, None) => return Err("precisa começar com `https://`".into()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err("não pode levar usuário nem senha (`usuario:senha@`); autentique pela assinatura".into());
+    }
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err("não tem host".into());
+    }
+    Ok(())
+}
+
 /// O nome do cabeçalho em minúsculas, se for um `token` do HTTP (RFC 9110 §5.6.2).
+/// Cabeçalhos que a entrega de webhooks já manda ou que mudam o enquadramento da requisição:
+/// não servem para a assinatura (ADR 0426).
+const RESERVED_OUTGOING_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "content-type",
+    "transfer-encoding",
+    "connection",
+    "te",
+    "trailer",
+    "upgrade",
+    "keep-alive",
+    "proxy-connection",
+    "user-agent",
+    "webhook-id",
+    "webhook-event",
+];
+
+/// `esquema://host[:porta]` de uma URL, sem caminho, query nem usuário: o que dá para mostrar
+/// de uma URL de webhook, que costuma levar token.
+fn url_origin(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return if url.is_empty() { String::new() } else { "****".into() };
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}/****")
+}
+
 fn header_token(name: &str) -> Option<String> {
     let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     (!name.is_empty() && name.len() <= 64 && name.bytes().all(token)).then(|| name.to_ascii_lowercase())
@@ -2949,6 +3152,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
     validate_webhooks(&framework.webhooks)?;
+    validate_outgoing_webhooks(&framework.outgoing_webhooks, env)?;
     if !matches!(framework.web.webhook_deliveries.as_str(), "memory" | "database") {
         return Err(ConfigError::Invalid(format!(
             "`web.webhook_deliveries = \"{}\"` não existe; use `memory` ou `database`",
@@ -3310,9 +3514,9 @@ fn validate_keys(merged: &Table, defaults: &Table, origins: &BTreeMap<String, Ve
         FRAMEWORK_SECTIONS.iter().chain(RESERVED_SECTIONS).copied().chain([SETTINGS_SECTION]).collect();
 
     for (key, value) in merged {
-        // `[webhooks.<nome>]` tem nomes livres: os campos de cada fonte são conferidos pelo
-        // `deny_unknown_fields` da `WebhookSection`.
-        if key == "webhooks" {
+        // `[webhooks.<nome>]` e `[outgoing_webhooks.<nome>]` têm nomes livres: os campos de
+        // cada um são conferidos pelo `deny_unknown_fields` da seção.
+        if key == "webhooks" || key == "outgoing_webhooks" {
             continue;
         }
         if FRAMEWORK_SECTIONS.contains(&key.as_str()) {
@@ -3425,11 +3629,16 @@ impl Config {
 
     /// Documentação de uma chave do framework.
     pub fn explain(key: &str) -> Option<&'static KeyDoc> {
-        // `webhooks.payments.secret` é documentada como `webhooks.<nome>.secret`.
+        // `webhooks.payments.secret` é documentada como `webhooks.<nome>.secret`, e o mesmo
+        // vale para `outgoing_webhooks.<nome>` (ADR 0426).
         let generic;
-        let key = match key.strip_prefix("webhooks.").and_then(|rest| rest.split_once('.')) {
-            Some((_, field)) => {
-                generic = format!("webhooks.<nome>.{field}");
+        let named = ["webhooks", "outgoing_webhooks"].into_iter().find_map(|section| {
+            let field = key.strip_prefix(section)?.strip_prefix('.')?.split_once('.')?.1;
+            Some((section, field))
+        });
+        let key = match named {
+            Some((section, field)) => {
+                generic = format!("{section}.<nome>.{field}");
                 generic.as_str()
             }
             None => key,
@@ -3452,6 +3661,11 @@ impl Config {
                 Value::Table(table.iter().map(|(k, v)| (k.clone(), Self::display_value(&join(key, k), v))).collect())
             }
             _ if !Self::is_sensitive(key) => value.clone(),
+            // A URL de um webhook enviado leva o token no caminho ou na query: só o esquema e o
+            // host aparecem (ADR 0426).
+            Value::String(s) if key.starts_with("outgoing_webhooks.") && key.ends_with(".url") => {
+                Value::String(url_origin(s))
+            }
             // URLs de conexão continuam úteis no diagnóstico; outros segredos somem por inteiro.
             Value::String(s) if key.ends_with("url") => Value::String(mask_url(s)),
             Value::String(s) if s.is_empty() => Value::String(String::new()),
@@ -3531,6 +3745,75 @@ mod tests {
         assert_eq!(loader(&dir).load().unwrap().framework().frontend.budget.measure, BudgetMeasure::Gzip);
         let dir = project(&[("rors.toml", "[frontend.budget]\nmeasure = \"brotli\"\n")]);
         assert!(loader(&dir).load().is_err(), "uma medida desconhecida é recusada");
+    }
+
+    #[test]
+    fn outgoing_webhooks_take_url_and_secret_from_the_environment_and_refuse_unsafe_settings() {
+        let secret = "s".repeat(MIN_WEBHOOK_SECRET_BYTES);
+        let url = "https://parceiro.exemplo.com/hooks/t0k3n";
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().outgoing_webhooks.is_empty(), "nenhum destino por padrão");
+
+        let vars = |url: &'static str| {
+            vec![("RORS__OUTGOING_WEBHOOKS__PARCEIRO__URL", url), ("RORS__OUTGOING_WEBHOOKS__PARCEIRO__SECRET", "")]
+        };
+        let dir = project(&[("rors.toml", "[outgoing_webhooks.parceiro]\ntimeout = \"3s\"\n")]);
+        let mut with = vars(url);
+        with[1].1 = secret.as_str();
+        let cfg = loader(&dir).env("production").env_vars(with.clone()).load().unwrap();
+        let dest = &cfg.framework().outgoing_webhooks["parceiro"];
+        assert_eq!((dest.url.as_str(), dest.secret.as_str()), (url, secret.as_str()));
+        assert_eq!(dest.header, "webhook-signature");
+        assert_eq!(dest.timeout.as_duration(), std::time::Duration::from_secs(3));
+        assert!(!dest.allow_private_networks, "redes privadas recusadas por padrão");
+        let debug = format!("{dest:?}");
+        assert!(!debug.contains(&secret) && !debug.contains("t0k3n"), "o Debug esconde a URL e o segredo: {debug}");
+        for key in ["outgoing_webhooks.parceiro.url", "outgoing_webhooks.parceiro.secret"] {
+            assert!(Config::is_sensitive(key), "{key}");
+        }
+        assert!(!Config::is_sensitive("outgoing_webhooks.parceiro.timeout"));
+        assert!(Config::explain("outgoing_webhooks.parceiro.allow_private_networks").is_some());
+        // `config show`, o painel e o MCP mostram só a origem: o token do caminho e da query some.
+        let shown = Config::display_value("outgoing_webhooks.parceiro.url", &Value::String(format!("{url}?token=abc")));
+        assert_eq!(shown, Value::String("https://parceiro.exemplo.com/****".into()));
+        let shown = Config::display_value("outgoing_webhooks.parceiro.url", &Value::String("lixo".into()));
+        assert_eq!(shown, Value::String("****".into()));
+        let defaults = OutgoingWebhookSection::default();
+        assert_eq!(defaults.timeout.as_duration(), std::time::Duration::from_secs(10));
+
+        let refused = |env: &str, toml: &str, vars: Vec<(&str, &str)>| {
+            let dir = project(&[("rors.toml", toml)]);
+            loader(&dir).env(env).env_vars(vars).load().unwrap_err().to_string()
+        };
+        let base = "[outgoing_webhooks.parceiro]\n";
+        let err = refused("production", base, vec![]);
+        assert!(err.contains("`url` é obrigatória") && err.contains("RORS__OUTGOING_WEBHOOKS__PARCEIRO__URL"), "{err}");
+        let err = refused("production", base, vars(url));
+        assert!(err.contains("32 bytes") && err.contains("RORS__OUTGOING_WEBHOOKS__PARCEIRO__SECRET"), "{err}");
+        let mut http = vars("http://parceiro.exemplo.com/hooks");
+        http[1].1 = secret.as_str();
+        let err = refused("production", base, http.clone());
+        assert!(err.contains("`http://`") && err.contains("production"), "{err}");
+        let dir = project(&[("rors.toml", base)]);
+        assert!(loader(&dir).env("test").env_vars(http).load().is_ok(), "o `http://` vale nos testes");
+        for bad in ["ftp://x", "https://usuario:senha@x.com/h", "https:///h", "https://x .com"] {
+            let mut v = vars("");
+            v[0].1 = bad;
+            v[1].1 = secret.as_str();
+            let err = refused("production", base, v);
+            assert!(err.contains("`url`"), "{bad}: {err}");
+        }
+        let err = refused("production", "[outgoing_webhooks.parceiro]\ntimeout = \"2m\"\n", with.clone());
+        assert!(err.contains("timeout"), "{err}");
+        let err = refused("production", "[outgoing_webhooks.parceiro]\nheader = \"x y\"\n", with.clone());
+        assert!(err.contains("header"), "{err}");
+        for reserved in ["Host", "content-length", "transfer-encoding", "webhook-id"] {
+            let toml = format!("[outgoing_webhooks.parceiro]\nheader = \"{reserved}\"\n");
+            let err = refused("production", &toml, with.clone());
+            assert!(err.contains("enquadramento"), "{reserved}: {err}");
+        }
+        let err = refused("production", "[outgoing_webhooks.parceiro]\nurls = \"x\"\n", with);
+        assert!(err.contains("urls"), "um campo desconhecido é recusado: {err}");
     }
 
     #[test]

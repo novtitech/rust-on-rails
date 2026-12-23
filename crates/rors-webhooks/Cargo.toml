@@ -1,0 +1,45 @@
+[package]
+name = "rors-webhooks"
+description = "Webhooks enviados do Rust on Rails: POST assinado com HMAC-SHA256, por job, com proteção contra SSRF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytes.workspace = true
+hmac.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+linkme.workspace = true
+rors-core.workspace = true
+rors-jobs.workspace = true
+rors-record.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time", "io-util"] }
+tokio-rustls.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+rors-record = { workspace = true, features = ["sqlite"] }
+# A assinatura de saída precisa bater com a que `rors::webhook::verify` confere na entrada.
+rors-web.workspace = true
+tempfile.workspace = true
+
+[features]
+default = []
+# O dialeto da fila vem da aplicação (`rors` com `sqlite` ou `postgres`).
+sqlite = ["rors-jobs/sqlite", "rors-record/sqlite"]
+postgres = ["rors-jobs/postgres", "rors-record/postgres"]
+
+[lints]
+workspace = true

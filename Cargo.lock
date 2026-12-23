@@ -1886,6 +1886,7 @@ dependencies = [
  "rors-mailer",
  "rors-record",
  "rors-web",
+ "rors-webhooks",
  "serde",
  "serde_json",
  "tempfile",
@@ -2118,6 +2119,34 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "rors-webhooks"
+version = "0.6.0"
+dependencies = [
+ "bytes",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "linkme",
+ "rors-core",
+ "rors-jobs",
+ "rors-record",
+ "rors-web",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "url",
+ "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
