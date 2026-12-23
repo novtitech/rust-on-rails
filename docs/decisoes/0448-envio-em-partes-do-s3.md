@@ -76,7 +76,7 @@ Cada parte tem tamanho e SHA-256 conhecidos, então continua sendo assinada como
 
 ## Fora deste incremento
 
-- URLs pré-assinadas para download e envio direto do navegador ao bucket.
+- URLs pré-assinadas para download (chegou no [ADR 0449](0449-urls-pre-assinadas-do-s3.md)) e envio direto do navegador ao bucket.
 - Reaproveitar conexões entre as operações (e entre as partes).
 - Partes em paralelo.
 - Ler o `get` aos pedaços.

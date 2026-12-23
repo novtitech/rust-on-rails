@@ -48,5 +48,5 @@ A pessoa mantenedora escolheu, em 2026-12-23, a assinatura própria.
 ## Fora deste incremento
 
 - O serviço `storage.service = "s3"`: configuração (`bucket`, `region`, `endpoint`, credenciais por variável de ambiente), cliente HTTPS e as operações do `Storage` (chegou no [ADR 0443](0443-servico-s3.md)).
-- URLs pré-assinadas para download direto.
+- URLs pré-assinadas para download direto (chegou no [ADR 0449](0449-urls-pre-assinadas-do-s3.md)).
 - Envio em partes (*multipart upload*) para arquivos grandes.

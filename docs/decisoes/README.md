@@ -451,4 +451,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0446](0446-atalhos-api-e-microservice.md) | Atalhos `--api` e `--microservice` e o preset `microservice` (API com a fila de jobs) | Proposta |
 | [0447](0447-layouts-por-pasta.md) | Layouts por pasta de páginas (`pages/<pasta>/layout.tsx`, `rors generate layout`), só visuais | Proposta |
 | [0448](0448-envio-em-partes-do-s3.md) | Envio em partes no serviço `s3` (`storage.s3.part_size`), cancelado na falha e no abandono | Proposta |
+| [0449](0449-urls-pre-assinadas-do-s3.md) | URLs pré-assinadas para download do `s3` (`presigned_download`, prazo de 1 s a 7 dias, `RORS-STOR-007`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
