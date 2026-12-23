@@ -574,7 +574,7 @@ pub struct NewOrg {
 }
 
 #[derive(Record, Debug, Clone, PartialEq)]
-#[record(table = "issues", tenant = "account_id", has_many(Remark))]
+#[record(table = "issues", tenant = "account_id", has_many(Remark), many_to_many(Label, join_table = "issue_labels"))]
 pub struct Issue {
     pub id: IssueId,
     pub account_id: OrgId,
@@ -621,6 +621,21 @@ pub struct NewRemark {
     pub body: String,
 }
 
+/// Etiqueta de um tenant, ligada aos tickets pela junção `issue_labels` (ADR 0407).
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "labels", tenant = "account_id")]
+pub struct Label {
+    pub id: LabelId,
+    pub account_id: OrgId,
+    pub name: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Label)]
+pub struct NewLabel {
+    pub name: String,
+}
+
 fn schema(m: &mut Migration) {
     m.create_table("orgs", |t| {
         t.string("name");
@@ -635,6 +650,16 @@ fn schema(m: &mut Migration) {
         t.references("account_id", "orgs");
         t.string("body");
     });
+    m.create_table("labels", |t| {
+        t.references("account_id", "orgs");
+        t.string("name");
+    });
+    m.add_index("labels", &["account_id"]);
+    m.create_table("issue_labels", |t| {
+        t.references("issue_id", "issues");
+        t.references("label_id", "labels");
+    });
+    m.add_unique_index("issue_labels", &["issue_id", "label_id"]);
     m.create_table("bins", |t| {
         t.string("label").unique();
         t.integer("stock");
@@ -1934,6 +1959,51 @@ async fn a_policy_scope_limits_reads_and_bulk_writes_to_what_the_subject_may_see
         assert_eq!(Post::find(ids[1], &db).await.unwrap().author_id, bia.id, "o post da Bia não muda");
         assert_eq!(scoped().delete_all_rows(&db).await.unwrap(), 2);
         assert_eq!(Post::query().count(&db).await.unwrap(), 1, "só o post da Bia fica");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn many_to_many_links_only_records_of_the_tenant_in_scope() {
+    use rors::record::tenant::with_tenant;
+
+    both("tenant_links", |db| async move {
+        let a = Org::create(NewOrg { name: "A".into() }, &db).await.unwrap();
+        let b = Org::create(NewOrg { name: "B".into() }, &db).await.unwrap();
+        let issue = |code: &str| NewIssue { code: code.into(), title: "x".into() };
+        let label = |name: &str| NewLabel { name: name.into() };
+        let ta = with_tenant(a.id, Issue::create(issue("A-1"), &db)).await.unwrap();
+        let la = with_tenant(a.id, Label::create(label("urgente"), &db)).await.unwrap();
+        let tb = with_tenant(b.id, Issue::create(issue("B-1"), &db)).await.unwrap();
+        let lb = with_tenant(b.id, Label::create(label("rede"), &db)).await.unwrap();
+
+        // Sem escopo, erro em vez de um vínculo sem conferência (ADR 0407).
+        let err = issues::labels.link(ta.id, la.id, &db).await.unwrap_err();
+        assert!(matches!(err, DbError::TenantMissing { .. }), "{err}");
+
+        with_tenant(a.id, async {
+            assert!(issues::labels.link(ta.id, la.id, &db).await.unwrap());
+            // O alvo ou a origem de outro tenant: o mesmo 404 de um id que não existe.
+            for err in [
+                issues::labels.link(ta.id, lb.id, &db).await.unwrap_err(),
+                issues::labels.link(tb.id, la.id, &db).await.unwrap_err(),
+                issues::labels.unlink(tb.id, lb.id, &db).await.unwrap_err(),
+            ] {
+                assert!(matches!(err, DbError::NotFound { .. }), "{err}");
+                assert_eq!(AppError::from(err).code(), "RORS-DB-012");
+            }
+            assert!(issues::labels.unlink(ta.id, la.id, &db).await.unwrap());
+        })
+        .await;
+
+        with_tenant(b.id, async {
+            assert!(issues::labels.link(tb.id, lb.id, &db).await.unwrap());
+            assert_eq!(tb.labels().all(&db).await.unwrap(), std::slice::from_ref(&lb));
+        })
+        .await;
+        // Nenhum vínculo atravessou os tenants: a junção só tem o do tenant B.
+        let links: i64 = rors::sql!(unchecked: "SELECT COUNT(*) FROM issue_labels").fetch_scalar(&db).await.unwrap();
+        assert_eq!(links, 1);
     })
     .await;
 }
