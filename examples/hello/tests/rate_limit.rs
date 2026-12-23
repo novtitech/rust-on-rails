@@ -270,7 +270,8 @@ async fn unknown_rate_limit_key_lists_token_among_the_options() {
     let err = hello::app().set("security.rate_limit.rules", vec![bad]).build().expect_err("chave desconhecida");
     let err = err.to_string();
     assert!(
-        err.contains("RORS-SEC-004") && err.contains("`ip`, `path`, `token`, `header:<nome>` ou `query:<nome>`"),
+        err.contains("RORS-SEC-004")
+            && err.contains("`ip`, `path`, `token`, `tenant`, `header:<nome>` ou `query:<nome>`"),
         "{err}"
     );
 }

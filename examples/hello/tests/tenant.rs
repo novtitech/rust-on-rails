@@ -125,3 +125,42 @@ async fn the_subdomain_needs_the_domain_of_app_url() {
     let res = app.request(on_host("acme.loja.test")).await.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(res.problem_code().as_deref(), Some("RORS-WEB-013"));
 }
+
+/// Regra de `security.rate_limit.rules` com `key = ["tenant"]` em `/tenant/current`.
+fn tenant_rule(limit: &str) -> toml::Value {
+    let mut t = toml::Table::new();
+    t.insert("name".into(), "por_tenant".into());
+    t.insert("path".into(), "/tenant/current".into());
+    t.insert("limit".into(), limit.into());
+    t.insert("key".into(), toml::Value::Array(vec!["tenant".into()]));
+    toml::Value::Table(t)
+}
+
+#[tokio::test]
+async fn a_rate_limit_rule_can_key_on_the_resolved_tenant() {
+    let app =
+        TestApp::new(hello::app().tenant::<DemoTenant>().set("security.rate_limit.rules", vec![tenant_rule("2/min")]));
+    for _ in 0..2 {
+        app.request(get(Some("7"), None)).await.assert_status(StatusCode::OK);
+    }
+    // O tenant 7 esgotou a cota, venha de onde vier: a sessão de `ana` (tenant 1) não conta.
+    let res = app.request(get(Some("7"), None)).await.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-005"));
+    assert_eq!(res.header("ratelimit-policy"), Some("\"por_tenant\";q=2;w=60"));
+    assert!(!res.text().contains("One(7)"), "a action não roda");
+    // Cada tenant tem a própria cota; o tenant vem do resolvedor, até pela sessão.
+    app.request(get(Some("8"), None)).await.assert_status(StatusCode::OK);
+    let ana = session_of(&app, "ana").await;
+    assert_eq!(app.request(get(None, Some(&ana))).await.assert_status(StatusCode::OK).text(), "One(1)");
+    // Sem tenant, a regra não se aplica (a página pública fica com as regras por IP).
+    for _ in 0..3 {
+        assert_eq!(app.request(get(None, None)).await.assert_status(StatusCode::OK).text(), "Missing");
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_rate_limit_rule_without_a_resolver_fails_the_boot() {
+    let err = hello::app().set("security.rate_limit.rules", vec![tenant_rule("2/min")]).build().unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("RORS-SEC-004") && text.contains("por_tenant") && text.contains(".tenant::<T>()"), "{text}");
+}

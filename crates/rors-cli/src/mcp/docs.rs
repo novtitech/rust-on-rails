@@ -462,6 +462,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0416-leituras-por-id-negadas-no-check-authz",
     "decisoes/0417-uuid-como-campo-de-record",
     "decisoes/0418-tipo-uuid-nos-geradores",
+    "decisoes/0419-rate-limit-por-tenant",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

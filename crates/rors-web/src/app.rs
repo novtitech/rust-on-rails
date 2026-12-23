@@ -460,6 +460,7 @@ impl AppBuilder {
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
         if let Some(limiter) = &mut rate_limiter {
             limiter.resolve_actions(table.actions()).map_err(|e| BootError::Security(e.to_string()))?;
+            limiter.require_tenant_resolver(self.tenant.is_some()).map_err(|e| BootError::Security(e.to_string()))?;
         }
         let exposed = crate::security::csrf_exemption_problems(&security_cfg.csrf, table.actions());
         if !exposed.is_empty() {
@@ -582,13 +583,9 @@ impl AppBuilder {
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
             .with_state(ctx.clone());
-        let (security, rate_limiter, sessions) = (
-            Arc::new(security),
-            rate_limiter.map(Arc::new),
-            Arc::new(
-                sessions.with_tenant(self.tenant.clone().map(|resolver| resolver.layer(&ctx, recorder.is_some()))),
-            ),
-        );
+        let rate_limiter = rate_limiter.map(Arc::new);
+        let tenant = self.tenant.clone().map(|resolver| resolver.layer(&ctx, recorder.is_some(), rate_limiter.clone()));
+        let (security, sessions) = (Arc::new(security), Arc::new(sessions.with_tenant(tenant)));
         let mut stack = crate::explain::Stack::new(
             &ctx,
             Arc::clone(&security),

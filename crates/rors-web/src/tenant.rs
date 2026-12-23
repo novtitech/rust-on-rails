@@ -16,6 +16,7 @@ use rors_core::Ctx;
 
 use crate::AppError;
 use crate::middleware::{Inner, Next};
+use crate::rate_limit::RateLimiter;
 
 /// Descobre o tenant da requisição: pelo subdomínio, por um cabeçalho ou pelo usuário da sessão.
 ///
@@ -80,8 +81,12 @@ impl TenantResolver {
 
     /// A camada, com o `Ctx` do boot. Com `panel`, a resposta leva o tenant resolvido para as
     /// requisições recentes do painel (ADR 0410).
-    pub(crate) fn layer(self, ctx: &Ctx, panel: bool) -> TenantLayer {
-        TenantLayer { type_name: self.type_name, resolve: self.resolve, ctx: ctx.clone(), panel }
+    ///
+    /// Com `limiter`, as regras de `security.rate_limit.rules` com a parte `tenant` são
+    /// conferidas aqui, com o tenant resolvido (ADR 0419).
+    pub(crate) fn layer(self, ctx: &Ctx, panel: bool, limiter: Option<Arc<RateLimiter>>) -> TenantLayer {
+        let limiter = limiter.filter(|l| l.has_tenant_rules());
+        TenantLayer { type_name: self.type_name, resolve: self.resolve, ctx: ctx.clone(), panel, limiter }
     }
 }
 
@@ -98,6 +103,8 @@ pub(crate) struct TenantLayer {
     /// O painel está ligado: só então a resposta leva o [`RequestTenant`], que custa uma
     /// alocação.
     panel: bool,
+    /// O limitador, se alguma regra usa `tenant` na chave (ADR 0419).
+    limiter: Option<Arc<RateLimiter>>,
 }
 
 impl fmt::Debug for TenantLayer {
@@ -114,6 +121,10 @@ impl TenantLayer {
         let req = Request::from_parts(parts, body);
         match tenant {
             Ok(Some(id)) => {
+                // Antes da action: a recusa não consome nada do tenant além da cota.
+                if let Some(denied) = self.limiter.as_ref().and_then(|l| l.check_tenant(&req, id)) {
+                    return denied;
+                }
                 let mut response = rors_core::tenant::with_tenant(id, next.run(req)).await;
                 if self.panel {
                     response.extensions_mut().insert(RequestTenant(id));
