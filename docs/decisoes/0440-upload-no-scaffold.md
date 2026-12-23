@@ -59,12 +59,12 @@ As escritas do `scaffold` mandam JSON (`useForm`). O arquivo não cabe nesse cor
 
 - `rors g scaffold Lease title:string contract:attachment photo:attachment:null` gera um CRUD com upload e download que passa no `rors verify` sem edição. O teste de ponta a ponta (`rors new`, `generate scaffold`, `db migrate`, `cargo test`, `rors verify` e o `npm run typecheck` do `web/`) está no PR.
 - `StorageKey::extension` e `uploadFile` entram na API pública.
-- Arquivos substituídos ou de registros apagados ficam no storage até haver limpeza.
+- Arquivos substituídos ou de registros apagados ficam no storage até haver limpeza (o [ADR 0441](0441-arquivo-unico-e-descartado.md) passa a descartá-los).
 - O `/storage` do `.gitignore` corresponde ao `storage.root` padrão. Ao trocar a raiz, ajuste o `.gitignore`, ou os arquivos enviados podem ir para o Git.
 
 ## Fora deste incremento
 
 - Upload no scaffold com dono (`--owner`).
-- Apagar do storage o arquivo antigo quando o registro é alterado ou apagado.
+- Apagar do storage o arquivo antigo quando o registro é alterado ou apagado (chegou no [ADR 0441](0441-arquivo-unico-e-descartado.md)).
 - Coluna com o nome original e o tipo informado do arquivo.
 - Conferir o tipo do arquivo pelos primeiros bytes.

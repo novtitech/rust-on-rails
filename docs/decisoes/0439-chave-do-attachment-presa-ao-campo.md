@@ -44,7 +44,7 @@ O comportamento do [ADR 0437](0437-tipo-attachment-nos-geradores.md) muda antes 
 - A coluna só aceita arquivos enviados ao upload do próprio campo. Uma chave de outro lugar dá `422` no campo e não chega ao banco.
 - O teste de ponta a ponta com `rors new --preset api`, `generate resource` com dois `attachment`, `generate api`, `db migrate`, `cargo test` (com um teste à mão que manda `relatorios/mensal.csv` e recebe `422`) e `rors verify` está no PR.
 - `StorageKey::check_in` entra na API pública.
-- Limitação: dentro do mesmo campo, quem conhece a chave do arquivo de outro registro pode apontá-la no seu. A chave tem um UUID v7, com 74 bits aleatórios, e não aparece para quem não pode ver o registro. A tabela de anexos acima fecha esse caso.
+- Limitação: dentro do mesmo campo, quem conhece a chave do arquivo de outro registro pode apontá-la no seu. A chave tem um UUID v7, com 74 bits aleatórios, e não aparece para quem não pode ver o registro. A tabela de anexos acima fecha esse caso. O [ADR 0441](0441-arquivo-unico-e-descartado.md) o fecha antes, com a coluna única.
 
 ## Fora deste incremento
 
