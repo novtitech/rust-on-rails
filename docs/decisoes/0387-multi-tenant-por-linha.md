@@ -46,5 +46,5 @@ Esquecer o filtro numa consulta vaza dados de um cliente para outro. Esse é o e
 
 - Middleware que resolve o tenant da requisição (subdomínio, cabeçalho ou usuário da sessão) (chegou no ADR 0389) e a checagem no `rors check` (chegou no ADR 0391, como `<app> check tenant`).
 - SQL bruto (`sql!`): não é filtrado, porque o framework não reescreve SQL escrito à mão.
-- Na `many_to_many`, `link`, `unlink` e a leitura dos vínculos não filtram a tabela de junção. Os alvos são filtrados.
+- Na `many_to_many`, `link`, `unlink` e a leitura dos vínculos não filtram a tabela de junção. Os alvos são filtrados. (`link` e `unlink` conferem os dois lados no escopo: chegou no ADR 0407.)
 - Multi-tenant por schema e por banco.

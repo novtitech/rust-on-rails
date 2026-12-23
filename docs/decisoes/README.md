@@ -409,4 +409,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0404](0404-generate-tenant.md) | `rors generate tenant`: organizações, membros e o tenant pelo subdomínio | Proposta |
 | [0405](0405-model-com-tenant.md) | `rors generate model --tenant`: o Record de uma organização | Proposta |
 | [0406](0406-compressao-por-action.md) | `#[action(.., compress = false)]`: a action que não quer gzip | Proposta |
+| [0407](0407-vinculos-many-to-many-no-tenant.md) | `link` e `unlink` da `many_to_many` no escopo do tenant | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
