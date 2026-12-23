@@ -35,6 +35,10 @@ pub enum Lint {
     /// em geral reescreve a tabela e os índices com ela travada, e a release anterior lê o tipo
     /// antigo.
     AlterColumnType,
+    /// `ADD COLUMN` no SQL à mão que preenche cada linha existente (ADR 0425): um padrão volátil
+    /// (`gen_random_uuid()`), `serial`, `IDENTITY` ou `GENERATED .. STORED`. No PostgreSQL,
+    /// reescreve a tabela com ela travada.
+    AddColumnRewrite,
 }
 
 impl Lint {
@@ -49,6 +53,7 @@ impl Lint {
             Lint::IndexOnExistingTable => "index_on_existing_table",
             Lint::SetNotNull => "set_not_null",
             Lint::AlterColumnType => "alter_column_type",
+            Lint::AddColumnRewrite => "add_column_rewrite",
         }
     }
 }
@@ -804,11 +809,13 @@ fn identifiers(sql: &str) -> HashSet<String> {
 enum Token {
     /// Palavra ou nome entre aspas duplas, em minúsculas.
     Word(String),
-    /// `.` ou `;`, que separam o schema da tabela e um comando do outro.
+    /// `.`, `;`, `,`, `(` ou `)`: separam o schema da tabela, um comando do outro e as
+    /// cláusulas de um `ALTER TABLE`.
     Punct(char),
 }
 
-/// As palavras do SQL em ordem, com `.` e `;`, fora de textos e comentários.
+/// As palavras do SQL em ordem, com a pontuação de [`Token::Punct`], fora de textos e
+/// comentários.
 fn tokens(sql: &str) -> Vec<Token> {
     let mut names = Vec::new();
     let mut chars = sql.chars().peekable();
@@ -859,11 +866,85 @@ fn tokens(sql: &str) -> Vec<Token> {
             c if c.is_ascii_digit() || c == '$' => {
                 while chars.next_if(|n| n.is_alphanumeric() || *n == '_').is_some() {}
             }
-            '.' | ';' => names.push(Token::Punct(c)),
+            '.' | ';' | ',' | '(' | ')' => names.push(Token::Punct(c)),
             _ => {}
         }
     }
     names
+}
+
+/// Funções que o PostgreSQL avalia de novo a cada linha: num `ADD COLUMN .. DEFAULT`, obrigam
+/// a reescrever a tabela (ADR 0425).
+const VOLATILE_DEFAULTS: [&str; 12] = [
+    "gen_random_uuid",
+    "uuidv4",
+    "uuidv7",
+    "uuid_generate_v1",
+    "uuid_generate_v1mc",
+    "uuid_generate_v4",
+    "random",
+    "clock_timestamp",
+    "timeofday",
+    "nextval",
+    "txid_current",
+    "gen_random_bytes",
+];
+
+/// Os tipos `serial`, que são um `DEFAULT nextval(..)`.
+const SERIAL_TYPES: [&str; 6] = ["serial", "bigserial", "smallserial", "serial2", "serial4", "serial8"];
+
+/// As cláusulas de um `ALTER TABLE` (o que vem depois de `ALTER TABLE`), separadas pelas
+/// vírgulas fora de parênteses.
+fn clauses(rest: &[Token]) -> Vec<&[Token]> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    for (i, token) in rest.iter().enumerate() {
+        match token {
+            Token::Punct('(') => depth = depth.saturating_add(1),
+            Token::Punct(')') => depth = depth.saturating_sub(1),
+            Token::Punct(',') if depth == 0 => {
+                out.extend(rest.get(start..i));
+                start = i.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    out.extend(rest.get(start..));
+    out
+}
+
+/// Se a cláusula adiciona uma coluna que o PostgreSQL preenche linha a linha (ADR 0425).
+fn adds_rewriting_column(clause: &[Token]) -> bool {
+    let words: Vec<&str> = clause
+        .iter()
+        .filter_map(|t| match t {
+            Token::Word(w) => Some(w.as_str()),
+            Token::Punct(_) => None,
+        })
+        .collect();
+    // Na primeira cláusula, o nome da tabela vem antes do `ADD`.
+    let Some(add) = words.iter().position(|w| *w == "add") else { return false };
+    let mut at = add.saturating_add(1);
+    if words.get(at) == Some(&"column") {
+        at += 1;
+    }
+    if words.get(at..at.saturating_add(3)) == Some(&["if", "not", "exists"][..]) {
+        at += 3;
+    }
+    let constraint = ["constraint", "primary", "unique", "foreign", "check", "exclude", "index"];
+    if words.get(add.saturating_add(1)).is_none_or(|w| constraint.contains(w)) {
+        return false;
+    }
+    // `at` é o nome da coluna; o tipo vem logo depois.
+    let after = words.get(at.saturating_add(1)..).unwrap_or_default();
+    let serial = after.first().is_some_and(|ty| SERIAL_TYPES.contains(ty));
+    let identity = after.windows(2).any(|w| w == ["as", "identity"]);
+    let stored = after.contains(&"generated") && after.contains(&"stored");
+    let volatile = after
+        .iter()
+        .position(|w| *w == "default")
+        .is_some_and(|d| after.get(d..).unwrap_or_default().iter().any(|w| VOLATILE_DEFAULTS.contains(w)));
+    serial || identity || stored || volatile
 }
 
 /// Os riscos de cada `ALTER TABLE` do SQL e a tabela, como o SQL a escreve (com o schema, se
@@ -896,7 +977,8 @@ fn risky_alters(sql: &str) -> Vec<(Lint, String)> {
                     if a == "alter" && b == "column" && d == "type")
             })
         });
-        if !sets_not_null && !changes_type {
+        let rewrites = statement.get(2..).is_some_and(|rest| clauses(rest).into_iter().any(adds_rewriting_column));
+        if !sets_not_null && !changes_type && !rewrites {
             continue;
         }
         // `ALTER TABLE [IF EXISTS] [ONLY] [schema.]tabela`
@@ -917,7 +999,10 @@ fn risky_alters(sql: &str) -> Vec<(Lint, String)> {
             found.push((Lint::SetNotNull, table.clone()));
         }
         if changes_type {
-            found.push((Lint::AlterColumnType, table));
+            found.push((Lint::AlterColumnType, table.clone()));
+        }
+        if rewrites {
+            found.push((Lint::AddColumnRewrite, table));
         }
     }
     found
@@ -1010,6 +1095,20 @@ pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect, records: &[&Re
                     .into_iter()
                     .filter(|(_, table)| !new_tables.contains(table.rsplit('.').next().unwrap_or(table)))
                     .map(|(lint, table)| match lint {
+                        Lint::AddColumnRewrite => (
+                            lint,
+                            format!(
+                                "adicionar a `{table}` uma coluna com padrão volátil (como `gen_random_uuid()`), \
+                                 `serial`, `IDENTITY` ou `GENERATED .. STORED` reescreve a tabela inteira no \
+                                 PostgreSQL com ela travada (leituras e escritas esperam)"
+                            ),
+                            "adicione a coluna anulável, sem padrão ou com um padrão constante, que não reescreve; \
+                             preencha as linhas em lotes com uma migration de dados (`rors g data_migration`); e só \
+                             então ponha o padrão (`ALTER COLUMN .. SET DEFAULT`, que vale para as linhas novas) e o \
+                             `NOT NULL`; numa tabela pequena, aceite com \
+                             `m.allow(rors::record::Lint::AddColumnRewrite, \"motivo\")`"
+                                .to_owned(),
+                        ),
                         Lint::AlterColumnType => (
                             lint,
                             format!(
@@ -1178,6 +1277,60 @@ mod tests {
         assert!(findings[2].message.contains("em `carts`"), "{}", findings[2].message);
         assert!(findings[0].fix.contains("dual_write") && findings[0].fix.contains("Lint::AlterColumnType"));
         assert_eq!(Lint::AlterColumnType.id(), "alter_column_type");
+    }
+
+    #[test]
+    fn adding_a_column_that_fills_every_row_is_reported() {
+        fn rewrites(m: &mut Migration) {
+            m.sql("ALTER TABLE products ADD COLUMN public_id uuid NOT NULL DEFAULT gen_random_uuid()", "SELECT 1");
+            m.sql("alter table orders add column if not exists seq bigserial", "SELECT 1");
+            m.sql("ALTER TABLE carts ADD n int GENERATED ALWAYS AS IDENTITY", "SELECT 1");
+            m.sql("ALTER TABLE lines ADD total numeric GENERATED ALWAYS AS (qty * price) STORED", "SELECT 1");
+            m.sql("ALTER TABLE tags ADD COLUMN a int, ADD COLUMN at timestamptz DEFAULT clock_timestamp()", "SELECT 1");
+        }
+        fn safe(m: &mut Migration) {
+            m.sql(
+                "ALTER TABLE products ADD COLUMN note text DEFAULT 'random()'; \
+                 ALTER TABLE products ADD COLUMN created timestamptz NOT NULL DEFAULT now(); \
+                 ALTER TABLE products ADD COLUMN serial_number text; \
+                 ALTER TABLE products ADD CONSTRAINT c CHECK (random() > 0); \
+                 ALTER TABLE products ADD COLUMN a int, ALTER COLUMN b SET DEFAULT gen_random_uuid(); \
+                 ALTER TABLE products ALTER COLUMN id SET DEFAULT nextval('s')",
+                "SELECT 1",
+            );
+        }
+        fn accepted(m: &mut Migration) {
+            m.sql("ALTER TABLE products ADD COLUMN token uuid DEFAULT gen_random_uuid()", "SELECT 1");
+            m.allow(Lint::AddColumnRewrite, "a tabela tem 200 linhas");
+        }
+        let findings = lint(
+            &[
+                def(1, "create_products", create),
+                def(2, "rewrites", rewrites),
+                def(3, "safe", safe),
+                def(4, "accepted", accepted),
+            ],
+            Dialect::Postgres,
+            &[],
+        );
+        let tables: Vec<_> = findings.iter().map(|f| (f.rule.as_str(), f.allowed.is_some())).collect();
+        assert_eq!(
+            tables,
+            [
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", true),
+            ],
+            "{findings:#?}"
+        );
+        for (finding, table) in findings.iter().zip(["products", "orders", "carts", "lines", "tags"]) {
+            assert!(finding.message.contains(&format!("adicionar a `{table}`")), "{}", finding.message);
+        }
+        assert!(findings[0].fix.contains("data_migration") && findings[0].fix.contains("Lint::AddColumnRewrite"));
+        assert_eq!(Lint::AddColumnRewrite.id(), "add_column_rewrite");
     }
 
     #[test]
