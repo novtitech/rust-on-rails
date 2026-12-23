@@ -430,4 +430,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0425](0425-lint-de-add-column-que-reescreve.md) | Lint do `ADD COLUMN` escrito à mão que reescreve a tabela (`Lint::AddColumnRewrite`) | Proposta |
 | [0426](0426-webhooks-enviados.md) | Webhooks enviados: `POST` assinado por job, com proteção contra SSRF (`rors-webhooks`) | Proposta |
 | [0427](0427-metricas-dos-webhooks-enviados.md) | Métricas dos webhooks enviados: entregas e falhas por destino e motivo no `/metrics` | Proposta |
+| [0428](0428-painel-e-alerta-dos-webhooks-enviados.md) | Painel e alerta dos webhooks enviados no `rors generate monitoring` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

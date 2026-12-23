@@ -1136,12 +1136,12 @@ error while interpolating services.postgres.environment.POSTGRES_USER: required 
 ### `rors generate monitoring`
 
 Com `--prometheus`, cria as regras do Prometheus e os objetos do Prometheus Operator sobre as métricas do `/metrics` ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)). Um arquivo que já existe impede a gravação de todos. `--dry-run` e `--json` funcionam como nos demais geradores.
-- **`deploy/monitoring/prometheus/rules.yml`:** regras de gravação (taxa, fração de `5xx` e p50, p95 e p99 por rota modelo) e os alertas `RorsTargetDown`, `RorsHighErrorRate`, `RorsHighLatency`, `RorsJobsFailing`, `RorsJobsQueueStuck`, `RorsDbPoolSaturated` e `RorsMetricsCollectorFailing`, com limites de partida.
+- **`deploy/monitoring/prometheus/rules.yml`:** regras de gravação (taxa, fração de `5xx` e p50, p95 e p99 por rota modelo) e os alertas `RorsTargetDown`, `RorsHighErrorRate`, `RorsHighLatency`, `RorsJobsFailing`, `RorsWebhooksFailing` (mais de 5 falhas de webhooks enviados a um destino em 30 minutos, por motivo, [ADR 0428](decisoes/0428-painel-e-alerta-dos-webhooks-enviados.md)), `RorsJobsQueueStuck`, `RorsDbPoolSaturated` e `RorsMetricsCollectorFailing`, com limites de partida.
 - **`deploy/monitoring/kubernetes/service-monitor.yaml`:** coleta o `/metrics` da porta `http` do Service `app.kubernetes.io/name: <app>`, com o token lido do Secret `<app>-metrics`, nunca escrito no arquivo.
 - **`deploy/monitoring/kubernetes/prometheus-rule.yaml`:** as mesmas regras, para o Prometheus Operator.
 
 Com `--grafana` ([ADR 0218](decisoes/0218-generate-monitoring-grafana.md)), o comando cria os dashboards do Grafana como código:
-- **`deploy/monitoring/grafana/dashboards/`:** `overview.json` (taxa, `5xx` e latência por rota), `database.json` (pool, operações e N+1), `jobs.json` (filas, falhas, duração e os eventos de domínio) e `runtime.json` (processo e Tokio). Cada painel usa a fonte de dados da variável `datasource`, e o `uid` é `<app>-<dashboard>`.
+- **`deploy/monitoring/grafana/dashboards/`:** `overview.json` (taxa, `5xx` e latência por rota), `database.json` (pool, operações e N+1), `jobs.json` (filas, falhas, duração, os eventos de domínio e os webhooks enviados por destino e motivo) e `runtime.json` (processo e Tokio). Cada painel usa a fonte de dados da variável `datasource`, e o `uid` é `<app>-<dashboard>`.
 - **`deploy/monitoring/grafana/provisioning/dashboards.yaml`:** o provisionamento por arquivo, com edição pela interface desligada: o JSON do repositório é a fonte da verdade.
 - **`deploy/monitoring/grafana/kustomization.yaml`:** no Kubernetes, um `ConfigMap` por dashboard, gerado dos mesmos JSON, com o rótulo `grafana_dashboard: "1"` que o sidecar do Grafana carrega (`kubectl apply -k deploy/monitoring/grafana -n <namespace>`); o `slo.json` entra quando existe, e um `--slo` depois do `--grafana` avisa o que acrescentar ([ADR 0226](decisoes/0226-dashboards-como-configmap.md)).
 

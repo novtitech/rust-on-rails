@@ -48,5 +48,5 @@ Os webhooks enviados do [ADR 0426](0426-webhooks-enviados.md) já aparecem no `/
 
 ## Fora deste incremento
 
-- Painel e alerta gerados pelo `rors monitoring` para os webhooks.
+- Painel e alerta gerados pelo `rors monitoring` para os webhooks. (chegou no [ADR 0428](0428-painel-e-alerta-dos-webhooks-enviados.md))
 - Histograma de duração por destino.

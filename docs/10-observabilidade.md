@@ -172,7 +172,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > - `rors_webhooks_delivered_total{destination}` conta as respostas 2xx;
 > - `rors_webhooks_failed_total{destination,reason}` conta as tentativas que falharam, com `reason` entre `private_address`, `dns`, `connect`, `tls`, `http`, `timeout`, `status` e `invalid`.
 >
-> O `destination` é o nome em `[outgoing_webhooks.<nome>]`, e a URL, o evento e o corpo nunca viram rótulo. O destino que sumiu da configuração conta só no `rors_jobs_failed_total` do `rors.DeliverWebhook`. O teto é de 1024 séries.
+> O `destination` é o nome em `[outgoing_webhooks.<nome>]`, e a URL, o evento e o corpo nunca viram rótulo. O destino que sumiu da configuração conta só no `rors_jobs_failed_total` do `rors.DeliverWebhook`. O teto é de 1024 séries. O `rors g monitoring` gera o painel no `jobs.json` e o alerta `RorsWebhooksFailing` ([ADR 0428](decisoes/0428-painel-e-alerta-dos-webhooks-enviados.md)).
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
