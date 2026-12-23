@@ -42,4 +42,4 @@ O docs/17 §17.6 diz que desligar uma proteção é permitido, mas nunca silenci
 ## Fora deste incremento
 
 - Lista de CIDRs permitidos por destino no lugar do booleano.
-- Aviso do `rors verify` para a opção ligada num arquivo de produção.
+- Aviso do `rors verify` para a opção ligada num arquivo de produção. (chegou no [ADR 0430](0430-check-security-lista-destino-aberto.md), no inventário do `rors check security`, que o `rors verify` também roda)

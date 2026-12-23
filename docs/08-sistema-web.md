@@ -205,7 +205,7 @@ pub async fn index(ctx: Ctx, Query(q): Query<ApiQuery<ProductFilter>>) -> Result
 > - `secret`, com pelo menos 32 bytes, definido por `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`;
 > - `header`, com padrão `webhook-signature`;
 > - `timeout`, com padrão `10s` e faixa de `1s` a `1m`;
-> - `allow_private_networks`, com padrão `false`; ligado, link-local e os metadados de nuvem (`169.254.169.254`) continuam recusados, e fora de `development` e `test` o boot registra o destino no log de auditoria (`RORS-HOOK-005`, [ADR 0429](decisoes/0429-auditoria-de-destino-aberto-a-redes-privadas.md)).
+> - `allow_private_networks`, com padrão `false`; ligado, link-local e os metadados de nuvem (`169.254.169.254`) continuam recusados, e fora de `development` e `test` o boot registra o destino no log de auditoria (`RORS-HOOK-005`, [ADR 0429](decisoes/0429-auditoria-de-destino-aberto-a-redes-privadas.md)); o `rors check security` o lista entre as exceções ([ADR 0430](decisoes/0430-check-security-lista-destino-aberto.md)).
 >
 > O `header` não pode ser um cabeçalho que a entrega já manda ou que muda o enquadramento (`host`, `content-length`, `transfer-encoding` e afins). O `config show`, o painel e o MCP mostram da URL só `esquema://host/****`. O destino ausente é `RORS-HOOK-001`, e o evento (`[a-z0-9_.-]`, até 64) ou corpo acima de 32 KiB inválido é `RORS-HOOK-004`. O job `rors.DeliverWebhook` (fila `default`, até 8 tentativas) faz cada tentativa assim:
 > - resolve o host uma vez;
