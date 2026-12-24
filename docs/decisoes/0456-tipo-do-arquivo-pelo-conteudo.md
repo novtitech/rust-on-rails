@@ -53,6 +53,6 @@ O nome e o `Content-Type` são escolhidos por quem envia. Um formulário de "fot
 
 ## Fora deste incremento
 
-- Conferir o tipo na confirmação do envio direto, lendo os primeiros bytes do pendente no bucket antes da cópia.
+- Conferir o tipo na confirmação do envio direto, lendo os primeiros bytes do pendente no bucket antes da cópia (chegou no [ADR 0457](0457-tipo-do-arquivo-no-envio-direto.md)).
 - O tipo aceito no campo `attachment` dos geradores (`foto:attachment{png,jpeg}`) e o uso do `put_upload_as` no `scaffold`.
 - Outros tipos com assinatura fixa (MP4, WebM, GZIP, AVIF), quando um caso de uso pedir.

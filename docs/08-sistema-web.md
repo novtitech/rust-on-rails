@@ -139,7 +139,7 @@ O RoRs **não tem controllers**. A justificativa está em [Análise Arquitetural
 > - `file_name()`, já limpo como o do `Download`;
 > - `content_type()`, o declarado pelo cliente, não conferido;
 > - `text()`, com até 64 KiB e só UTF-8;
-> - o conteúdo como `Stream`, para `ctx.storage().put_upload("prefixo", part).await?`. Ele guarda o arquivo numa chave nova e devolve um `Upload` com `key`, `size`, `file_name`, `content_type` e `kind`, o tipo reconhecido pelos primeiros bytes. Para aceitar só alguns tipos, use `put_upload_as("prefixo", part, &[FileKind::Pdf])`, que recusa o resto com `415` antes de gravar ([ADR 0456](decisoes/0456-tipo-do-arquivo-pelo-conteudo.md)).
+> - o conteúdo como `Stream`, para `ctx.storage().put_upload("prefixo", part).await?`. Ele guarda o arquivo numa chave nova e devolve um `Upload` com `key`, `size`, `file_name`, `content_type` e `kind`, o tipo reconhecido pelos primeiros bytes. Para aceitar só alguns tipos, use `put_upload_as("prefixo", part, &[FileKind::Pdf])`, que recusa o resto com `415` antes de gravar ([ADR 0456](decisoes/0456-tipo-do-arquivo-pelo-conteudo.md)); no envio direto ao bucket, `start_direct_upload_as` e `finish_direct_upload_as` fazem o mesmo ([ADR 0457](decisoes/0457-tipo-do-arquivo-no-envio-direto.md)).
 >
 > Os limites:
 > - o corpo inteiro segue o `body_limit` da action, que é de 2 MiB sem ele;
