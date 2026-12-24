@@ -508,6 +508,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0462-cache-em-memoria",
     "decisoes/0463-cache-no-banco",
     "decisoes/0464-fetch-com-calculo-unico",
+    "decisoes/0465-teste-do-s3-num-bucket-real",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

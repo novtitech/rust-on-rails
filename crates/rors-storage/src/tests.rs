@@ -1708,3 +1708,172 @@ fn s3_configuration_is_checked_at_boot() {
     let vars = set(s3_vars("https://minio.local"), "RORS__STORAGE__S3__ENDPOINT", "");
     assert!(storage(&dir, "production", vars).is_ok(), "sem endpoint, o do AWS S3 com HTTPS");
 }
+
+// O serviço `s3` contra um bucket de verdade (ADR 0465): roda só com `RORS_TEST_S3_ENDPOINT`
+// e as demais `RORS_TEST_S3_*`, e é obrigatório com `RORS_TEST_REQUIRE_S3=1`. Grava num prefixo
+// único por execução e apaga tudo no fim. Nenhuma mensagem mostra as chaves de acesso.
+
+/// As variáveis do `Storage` no bucket de `RORS_TEST_S3_*`, ou `None` sem elas.
+fn real_s3_vars() -> Option<Vec<(&'static str, String)>> {
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let Some(endpoint) = var("RORS_TEST_S3_ENDPOINT") else {
+        assert!(
+            std::env::var_os("RORS_TEST_REQUIRE_S3").is_none(),
+            "RORS_TEST_REQUIRE_S3 está definida, mas RORS_TEST_S3_ENDPOINT não"
+        );
+        return None;
+    };
+    let required = |name: &str| var(name).unwrap_or_else(|| panic!("{name} é obrigatória com RORS_TEST_S3_ENDPOINT"));
+    Some(vec![
+        ("RORS__STORAGE__SERVICE", "s3".into()),
+        ("RORS__STORAGE__S3__ENDPOINT", endpoint),
+        ("RORS__STORAGE__S3__BUCKET", required("RORS_TEST_S3_BUCKET")),
+        ("RORS__STORAGE__S3__REGION", var("RORS_TEST_S3_REGION").unwrap_or_else(|| "us-east-1".into())),
+        ("RORS__STORAGE__S3__PATH_STYLE", var("RORS_TEST_S3_PATH_STYLE").unwrap_or_else(|| "true".into())),
+        ("RORS__STORAGE__S3__ACCESS_KEY_ID", required("RORS_TEST_S3_ACCESS_KEY_ID")),
+        ("RORS__STORAGE__S3__SECRET_ACCESS_KEY", required("RORS_TEST_S3_SECRET_ACCESS_KEY")),
+        ("RORS__STORAGE__S3__PART_SIZE", PART.to_string()),
+        ("RORS__STORAGE__MAX_OBJECT_BYTES", (64 * 1024 * 1024).to_string()),
+    ])
+}
+
+/// Uma requisição HTTP/1.1 simples a `url` (só `http://`), para as URLs pré-assinadas.
+async fn http_request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &'static [u8],
+) -> (u16, Vec<(String, String)>, Bytes) {
+    use http_body_util::BodyExt as _;
+    let parsed = url::Url::parse(url).expect("URL pré-assinada");
+    assert_eq!(parsed.scheme(), "http", "o teste das URLs pré-assinadas fala só `http://`");
+    let authority = format!("{}:{}", parsed.host_str().unwrap(), parsed.port_or_known_default().unwrap());
+    let stream = tokio::net::TcpStream::connect(&authority).await.expect("conecta ao bucket");
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.unwrap();
+    tokio::spawn(connection);
+    let path = &url[url.find(parsed.path()).unwrap()..];
+    let mut request = hyper::Request::builder().method(method).uri(path).header("host", &authority);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    if method != "GET" {
+        request = request.header("content-length", body.len());
+    }
+    let response = sender.send_request(request.body(http_body_util::Full::new(Bytes::from_static(body))).unwrap());
+    let response = response.await.expect("o bucket responde");
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or_default().to_owned()))
+        .collect();
+    (status, headers, response.into_body().collect().await.unwrap().to_bytes())
+}
+
+#[tokio::test]
+async fn the_s3_service_works_against_a_real_bucket() {
+    let Some(vars) = real_s3_vars() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", vars).expect("serviço s3 do bucket real");
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    bucket_contract(&store, &format!("rors-teste/{}-{nanos}", std::process::id())).await;
+}
+
+#[tokio::test]
+async fn the_real_bucket_contract_passes_on_the_fake_bucket() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_parts_vars(&endpoint)).unwrap();
+    bucket_contract(&store, "rors-teste/falso").await;
+    let left: Vec<String> = bucket.objects.lock().unwrap().keys().cloned().collect();
+    assert!(left.is_empty(), "o roteiro apaga o que gravou: {left:?}");
+}
+
+/// O roteiro do serviço `s3` num bucket: tudo sob `run/`, apagado no fim.
+async fn bucket_contract(store: &Storage, run: &str) {
+    let at = |name: &str| key(&format!("{run}/{name}"));
+
+    // Gravar, conferir, ler e abrir.
+    assert!(!store.exists(&at("a.txt")).await.unwrap());
+    assert_eq!(store.get(&at("a.txt")).await.unwrap(), None);
+    assert_eq!(store.put(&at("a.txt"), "a,b\n1,2\n").await.unwrap(), 8);
+    assert!(store.exists(&at("a.txt")).await.unwrap());
+    assert_eq!(store.get(&at("a.txt")).await.unwrap().as_deref(), Some(&b"a,b\n1,2\n"[..]));
+    let file = store.open(&at("a.txt")).await.unwrap().expect("o objeto existe");
+    assert_eq!(file.len(), 8);
+    assert!(file.modified().is_some(), "o bucket informa o `Last-Modified`");
+
+    // Ler em pedaços e só um trecho (`Range`).
+    let content: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    store.put(&at("b.bin"), content.clone()).await.unwrap();
+    let (_, all, err) = drain(store.open(&at("b.bin")).await.unwrap().unwrap().into_stream()).await;
+    assert_eq!((err, all.len()), (None, content.len()));
+    assert!(all == content, "o conteúdo volta igual");
+    let file = store.open(&at("b.bin")).await.unwrap().unwrap();
+    let (_, part, err) = drain(file.into_range(100_000..=100_009).await.unwrap()).await;
+    assert_eq!(err, None);
+    assert_eq!(part, content.get(100_000..=100_009).unwrap());
+
+    // Envio em partes: mais que `storage.s3.part_size` (5 MiB) numa gravação em *streaming*.
+    let big: Vec<u8> = (0..(2 * PART + 123_457)).map(|i| (i % 253) as u8).collect();
+    assert_eq!(store.put_stream(&at("c.bin"), pieces(&big, None, false)).await.unwrap(), big.len() as u64);
+    let stored = store.get(&at("c.bin")).await.unwrap().expect("o objeto em partes existe");
+    assert!(stored.as_ref() == big.as_slice(), "as partes voltam na ordem");
+
+    // Listar em páginas de dois.
+    store.put(&at("d/e.txt"), "e").await.unwrap();
+    let (mut keys, mut after) = (Vec::new(), None::<String>);
+    loop {
+        let page = store.list(run, after.as_deref(), 2).await.unwrap();
+        assert!(page.entries.len() <= 2);
+        keys.extend(page.entries.into_iter().map(|e| e.key.as_str().to_owned()));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let expected: Vec<String> = ["a.txt", "b.bin", "c.bin", "d/e.txt"].iter().map(|n| format!("{run}/{n}")).collect();
+    assert_eq!(keys, expected);
+
+    // URL pré-assinada de download: o bucket aceita a assinatura, e outra chave não.
+    let five_minutes = std::time::Duration::from_secs(300);
+    let url = store.presigned_download(&at("a.txt"), "relatório.csv", five_minutes).unwrap().unwrap();
+    let (status, headers, body) = http_request("GET", &url, &[], b"").await;
+    assert_eq!((status, body.as_ref()), (200, &b"a,b\n1,2\n"[..]), "download pré-assinado");
+    let disposition = headers.iter().find(|(k, _)| k == "content-disposition").map(|(_, v)| v.as_str());
+    assert!(disposition.is_some_and(|d| d.starts_with("attachment;")), "{disposition:?}");
+    let forged = url.replace("/a.txt?", "/b.bin?");
+    assert_eq!(http_request("GET", &forged, &[], b"").await.0, 403, "trocar a chave derruba a assinatura");
+
+    // Envio direto do navegador: tamanho errado é recusado; o certo grava e é confirmado.
+    let upload = store.presigned_upload(&format!("{run}/diretos"), Some("Foto.PNG"), 5, five_minutes).unwrap().unwrap();
+    let headers: Vec<(&str, &str)> = upload.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(http_request("PUT", &upload.url, &headers, b"123456").await.0, 403, "outro tamanho");
+    assert_eq!(store.confirm_upload(&upload.key).await.unwrap(), None, "ainda não enviado");
+    assert_eq!(http_request("PUT", &upload.url, &headers, b"12345").await.0, 200, "envio direto");
+    assert_eq!(store.confirm_upload(&upload.key).await.unwrap(), Some(5));
+    assert_eq!(store.get(&upload.key).await.unwrap().as_deref(), Some(&b"12345"[..]));
+
+    // Apagar: tudo o que este teste gravou sai do bucket.
+    assert!(store.delete(&at("a.txt")).await.unwrap());
+    assert!(!store.delete(&at("a.txt")).await.unwrap(), "apagar de novo devolve `false`");
+    for name in ["b.bin", "c.bin", "d/e.txt"] {
+        assert!(store.delete(&at(name)).await.unwrap(), "{name}");
+    }
+    assert!(store.delete(&upload.key).await.unwrap());
+    let left = store.list(run, None, 10).await.unwrap();
+    assert!(left.entries.is_empty() && left.next.is_none(), "{:?}", left.entries);
+}
+
+#[test]
+fn the_real_bucket_test_is_required_only_when_asked() {
+    // Sem `RORS_TEST_S3_ENDPOINT`, o teste do bucket real passa sem rodar, a menos que
+    // `RORS_TEST_REQUIRE_S3` peça; com ela, falha dizendo o que falta.
+    if std::env::var_os("RORS_TEST_S3_ENDPOINT").is_some() {
+        return;
+    }
+    let required = std::env::var_os("RORS_TEST_REQUIRE_S3").is_some();
+    let outcome = std::panic::catch_unwind(real_s3_vars);
+    assert_eq!(outcome.is_err(), required);
+}
