@@ -162,6 +162,19 @@ O suporte de primeira classe ao **SQL Server / Azure SQL** torna o RoRs uma opç
 - Multirregião: réplicas de leitura próximas dos usuários com o roteamento de leitura do `rors-record` e escrita no primário.
 - Storage compatível com S3 (Tigris) configurado no `rors-storage`: o serviço `s3` existe ([ADR 0443](decisoes/0443-servico-s3.md)); a geração da configuração pelo `rors deploy` é planejada. Para o envio direto do navegador ([ADR 0453](decisoes/0453-envio-direto-ao-bucket.md)), o bucket precisa de uma regra de CORS que aceite `PUT` da origem do app com os cabeçalhos `Content-Type` e `If-None-Match`, e de uma regra de ciclo de vida que apague o prefixo `.rors-uploads/` depois de 1 dia. Ali ficam só os envios ainda não confirmados; a confirmação copia o arquivo para a chave final, que a regra não alcança. Não crie regra de expiração no prefixo das chaves do app (`<tabela>/<campo>/`), que apagaria os arquivos confirmados. No bucket, configure também a regra de ciclo de vida `AbortIncompleteMultipartUpload` (por exemplo, 1 dia): o `rors-storage` cancela os envios em partes que falham ou são abandonados, e a regra apaga o que sobrar se o processo morrer no meio do envio ([ADR 0448](decisoes/0448-envio-em-partes-do-s3.md)).
 
+### Coolify
+
+> **Estado ([ADR 0467](decisoes/0467-deploy-coolify.md)):** `rors deploy coolify --eject compose [--image registro/app:tag] [--with-postgres] [--dry-run] [--json]` grava `deploy/coolify/docker-compose.yml`, um Docker Compose padrão (o `docker compose config` o valida) que o Coolify lê do repositório. Nada é sobrescrito nem enviado ao Coolify; fazer o deploy pela API dele é planejado.
+> - **No Coolify:** um recurso do repositório com o build pack "Docker Compose", `Base Directory` em `/deploy/coolify` e `Docker Compose Location` em `/docker-compose.yml`. O build sobe dois níveis (`context: ../..`) e usa o `Dockerfile` do projeto (sem ele, o comando recusa e manda rodar o `rors generate dockerfile`, ou passar `--image`).
+> - **Serviços:**
+>   - `migrate` roda `db migrate` e termina, com `restart: "no"`, que o Coolify deixa fora do estado do recurso;
+>   - `web` sobe depois dele, recebe o domínio do Coolify (`SERVICE_URL_WEB_<porta>`, e `RORS__APP__URL` vem dele) e tem o `healthcheck` pelo próprio binário (`<app> health`, [ADR 0466](decisoes/0466-comando-health.md)). O Coolify só troca o tráfego quando ele responde `200`, o que inclui as migrations aplicadas;
+>   - `worker`, com `.jobs()` no app, também depois da migração;
+>   - com `--with-postgres`, um PostgreSQL 17 no mesmo recurso, com o usuário e a senha que o Coolify gera, e a URL do banco montada com eles.
+> - **Banco:** com a feature `postgres` e sem `--with-postgres`, `RORS__DATABASE__URL` é obrigatória (`${…:?}`), e o Coolify a pede na aba "Environment Variables". No SQLite, o banco fica no volume `app-data`, montado em `/data` nos três serviços.
+> - **Segredos:** nunca entram no arquivo. Cada um vira uma linha `- RORS__SECAO__CHAVE=${RORS__SECAO__CHAVE:?}` no `environment` dos serviços que o usam, e o valor fica no Coolify.
+> - **Proxy:** o Traefik do Coolify termina o TLS e fala HTTP com o app; para o limite de requisições usar o IP do cliente, liste a rede do proxy em `security.rate_limit.trusted_proxies`.
+
 ### Railway
 
 - Gera o `railway.toml` com um serviço por papel, build pelo Dockerfile gerado, comando de pré-deploy para as migrations e health check em `/ready`.
@@ -418,6 +431,7 @@ rors deploy onprem accessory up postgres   # serviços auxiliares em containers
 | VPS Linux | Baixa | Custo mínimo, on-premises, air-gapped | Manual ou por host | ✅ proxy blue/green |
 | Fly.io | Muito baixa | Multirregião, times pequenos | Por process group | ✅ |
 | Railway | Muito baixa | Protótipos, previews | Por serviço | ✅ |
+| Coolify | Baixa | Self-hosting com interface, um ou poucos servidores | Manual (réplicas do serviço) | ✅ troca depois do `health` |
 | Docker (genérico) | Variável | Qualquer orquestrador | Depende | Depende |
 | AWS / Azure / GCP | Média | Empresas já na nuvem | KEDA / auto scaling por fila | ✅ |
 | Kubernetes | Alta | Plataformas internas, multi-time | KEDA por fila | ✅ rolling/canary |
