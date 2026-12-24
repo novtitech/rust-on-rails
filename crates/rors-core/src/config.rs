@@ -154,6 +154,9 @@ pub struct S3Section {
     /// interna (padrão `false`, ADR 0468): um nome sem ponto, `localhost` ou um IP privado, pela regra de
     /// [`crate::net::is_internal_host`].
     pub allow_insecure_http: bool,
+    /// O endereço das URLs assinadas, que o navegador usa (ADR 0472); vazio usa o `endpoint`.
+    /// Para um bucket na rede interna, um domínio `https://` que o proxy repassa a ele.
+    pub public_endpoint: String,
     /// O id da chave de acesso; sensível, defina por `RORS__STORAGE__S3__ACCESS_KEY_ID`.
     pub access_key_id: String,
     /// O segredo da chave de acesso; sensível, defina por `RORS__STORAGE__S3__SECRET_ACCESS_KEY`.
@@ -173,6 +176,7 @@ impl Default for S3Section {
             endpoint: String::new(),
             path_style: false,
             allow_insecure_http: false,
+            public_endpoint: String::new(),
             access_key_id: String::new(),
             secret_access_key: String::new(),
             timeout: HumanDuration::from_secs(30),
@@ -190,6 +194,7 @@ impl fmt::Debug for S3Section {
             .field("endpoint", &self.endpoint)
             .field("path_style", &self.path_style)
             .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("public_endpoint", &self.public_endpoint)
             .field("access_key_id", &masked(&self.access_key_id))
             .field("secret_access_key", &masked(&self.secret_access_key))
             .field("timeout", &self.timeout)
@@ -1969,6 +1974,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "storage.s3.allow_insecure_http",
         description: "Aceita um `storage.s3.endpoint` `http://` em `production`, padrão `false`. Só vale para um host da rede interna: um nome sem ponto que começa por letra (o serviço `seaweedfs` de um Docker Compose), `localhost` ou um IP privado ou de loopback. Os arquivos trafegam sem criptografia entre o app e o bucket; o boot avisa no log.",
         kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.public_endpoint",
+        description: "Endereço do bucket nas URLs assinadas (`presigned_download`, `presigned_upload`), o que o navegador usa; vazio (padrão) usa `storage.s3.endpoint`. Para um bucket na rede interna (`allow_insecure_http`), um domínio `https://` que o proxy repassa ao bucket mantendo o `Host`, como `https://arquivos.loja.com`: a assinatura vale para esse host. Precisa ser `https://` fora de `development` e `test`; sem usuário, senha, caminho nem consulta.",
+        kind: "string",
         reloadable: false,
         sensitive: false,
         since: "0.6",
@@ -4069,12 +4082,14 @@ mod tests {
         assert_eq!((s3.bucket.as_str(), s3.region.as_str(), s3.endpoint.as_str()), ("", "us-east-1", ""));
         assert!(!s3.path_style);
         assert!(!s3.allow_insecure_http, "HTTP sem TLS só ligado de propósito");
+        assert!(s3.public_endpoint.is_empty(), "as URLs assinadas usam o endpoint");
         assert_eq!(s3.timeout, HumanDuration::from_secs(30));
         assert_eq!(s3.part_size, 8 * 1024 * 1024);
 
         let toml = "[storage]\nservice = \"s3\"\n[storage.s3]\nbucket = \"loja-arquivos\"\nregion = \"auto\"\n\
                     endpoint = \"https://conta.r2.cloudflarestorage.com\"\npath_style = true\ntimeout = \"5s\"\n\
-                    part_size = 16777216\nallow_insecure_http = true\n";
+                    part_size = 16777216\nallow_insecure_http = true\n\
+                    public_endpoint = \"https://arquivos.loja.com\"\n";
         let dir = project(&[("rors.toml", toml)]);
         let vars = vec![
             ("RORS__STORAGE__S3__ACCESS_KEY_ID", "AKIDEXEMPLO"),
@@ -4085,6 +4100,7 @@ mod tests {
         assert_eq!(s3.endpoint, "https://conta.r2.cloudflarestorage.com");
         assert!(s3.path_style);
         assert!(s3.allow_insecure_http);
+        assert_eq!(s3.public_endpoint, "https://arquivos.loja.com");
         assert_eq!(s3.timeout, HumanDuration::from_secs(5));
         assert_eq!(s3.part_size, 16 * 1024 * 1024);
         assert_eq!((s3.access_key_id.as_str(), s3.secret_access_key.as_str()), ("AKIDEXEMPLO", "segredo-ficticio"));
@@ -4100,6 +4116,7 @@ mod tests {
             "storage.s3.endpoint",
             "storage.s3.path_style",
             "storage.s3.allow_insecure_http",
+            "storage.s3.public_endpoint",
             "storage.s3.timeout",
             "storage.s3.part_size",
         ] {

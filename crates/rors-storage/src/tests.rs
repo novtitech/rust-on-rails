@@ -1137,6 +1137,41 @@ fn s3_parts_vars(endpoint: &str) -> Vec<(&'static str, String)> {
 }
 
 #[tokio::test]
+async fn presigned_urls_of_an_internal_bucket_are_signed_for_the_public_host() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    // O bucket na rede interna em produção, e o domínio que o proxy repassa a ele (ADR 0472).
+    let (endpoint, _bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__S3__ALLOW_INSECURE_HTTP", "true");
+    let vars = set(vars, "RORS__STORAGE__S3__PUBLIC_ENDPOINT", "https://arquivos.loja.com");
+    let store = storage(&dir, "production", vars).unwrap();
+    store.put(&key("contratos/1.pdf"), "%PDF-1.7").await.unwrap();
+    let url = store
+        .presigned_download(&key("contratos/1.pdf"), "1.pdf", std::time::Duration::from_secs(60))
+        .unwrap()
+        .expect("com o endereço público, há URL assinada");
+    let path = url.strip_prefix("https://arquivos.loja.com").expect("a URL leva ao domínio público");
+
+    // O proxy entrega ao bucket com o `Host` público: a assinatura vale; com outro, não.
+    let internal = endpoint.strip_prefix("http://").unwrap().to_owned();
+    let get = |host: String| {
+        let (internal, path) = (internal.clone(), path.to_owned());
+        async move {
+            let mut stream = tokio::net::TcpStream::connect(&internal).await.unwrap();
+            let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            response
+        }
+    };
+    let through_proxy = get("arquivos.loja.com".into()).await;
+    assert!(through_proxy.starts_with("HTTP/1.1 200") && through_proxy.ends_with("%PDF-1.7"), "{through_proxy}");
+    let direct = get(internal.clone()).await;
+    assert!(direct.starts_with("HTTP/1.1 403"), "assinada para o host público: {direct}");
+}
+
+#[tokio::test]
 async fn s3_presigned_downloads_are_accepted_by_the_bucket_and_name_the_file() {
     let (endpoint, bucket) = fake_bucket().await;
     let dir = tempfile::tempdir().unwrap();

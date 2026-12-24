@@ -41,9 +41,16 @@ pub(crate) struct S3 {
     bucket: String,
     /// Tamanho de cada parte do envio em partes (`storage.s3.part_size`, ADR 0448).
     part_size: usize,
-    /// Se as URLs assinadas podem ir ao navegador: não com o HTTP da rede interna fora de
-    /// `development` e `test`, porque o endereço só existe para o app (ADR 0468).
-    presigns: bool,
+    /// Onde o navegador acessa o bucket nas URLs assinadas: o `storage.s3.public_endpoint`
+    /// (ADR 0472) ou o próprio endpoint. `None` no HTTP da rede interna fora de `development` e
+    /// `test` sem endpoint público, porque o endereço só existe para o app (ADR 0468).
+    presign: Option<PresignBase>,
+}
+
+/// O esquema e o `Host` das URLs assinadas: a assinatura vale para esse host.
+struct PresignBase {
+    scheme: &'static str,
+    authority: String,
 }
 
 /// Maior corpo de resposta lido nas operações do envio em partes: o S3 responde XMLs curtos, e
@@ -302,6 +309,54 @@ fn last_modified(headers: &header::HeaderMap) -> Option<SystemTime> {
         .map(rors_web::LastModified::to_system_time)
 }
 
+/// O host da conexão e o valor do `Host` de um endpoint: `<bucket>.<host>` ou, com `path_style`,
+/// o do endpoint, com a porta quando não é a padrão.
+fn bucket_host(
+    url: &Url,
+    endpoint_host: Host<String>,
+    section: &S3Section,
+    bad: &dyn Fn(&str) -> StorageError,
+) -> Result<(Host<String>, String), StorageError> {
+    let host = if section.path_style {
+        endpoint_host
+    } else {
+        match endpoint_host {
+            Host::Domain(name) => Host::Domain(format!("{}.{name}", section.bucket)),
+            Host::Ipv4(_) | Host::Ipv6(_) => {
+                return Err(bad("é um IP: ligue `storage.s3.path_style`, porque o bucket não cabe num host IP"));
+            }
+        }
+    };
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    Ok((host, authority))
+}
+
+/// Confere o `storage.s3.public_endpoint` (ADR 0472): o endereço que o navegador usa nas URLs
+/// assinadas, como um domínio que o proxy repassa ao bucket da rede interna mantendo o `Host`.
+/// Precisa de `https://` fora de `development` e `test`, porque o arquivo vai pela internet.
+fn public_base(section: &S3Section, relaxed: bool) -> Result<PresignBase, StorageError> {
+    // Como no endpoint, a mensagem não repete a URL, que poderia trazer credenciais.
+    let bad = |what: &str| StorageError::Config(format!("`storage.s3.public_endpoint` {what}"));
+    let url = Url::parse(&section.public_endpoint).map_err(|_| bad("não é uma URL válida"))?;
+    let scheme = match url.scheme() {
+        "https" => "https",
+        "http" if relaxed => "http",
+        _ => return Err(bad("precisa ser `https://`: o navegador baixa e envia os arquivos por ele")),
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(bad("não pode ter usuário e senha"));
+    }
+    if url.query().is_some() || url.fragment().is_some() || !matches!(url.path(), "" | "/") {
+        return Err(bad("não pode ter caminho, consulta nem fragmento"));
+    }
+    let host = url.host().ok_or_else(|| bad("não tem host"))?.to_owned();
+    let (_, authority) = bucket_host(&url, host, section, &bad)?;
+    Ok(PresignBase { scheme, authority })
+}
+
 /// Diz se o host do endpoint só existe dentro da rede do app, pela regra comum das chaves
 /// `allow_insecure_*` ([`rors_core::net::is_internal_host`]). O `url` já normalizou o host:
 /// `http://2130706433` chega aqui como `127.0.0.1`.
@@ -403,21 +458,13 @@ impl S3 {
             }
             _ => return Err(bad("precisa ser `https://`")),
         };
-        let presigns = tls || relaxed;
         let port = url.port_or_known_default().ok_or_else(|| bad("não tem porta"))?;
-        let host = if section.path_style {
-            endpoint_host
+        let (host, authority) = bucket_host(&url, endpoint_host, section, &bad)?;
+        let presign = if section.public_endpoint.is_empty() {
+            (tls || relaxed)
+                .then(|| PresignBase { scheme: if tls { "https" } else { "http" }, authority: authority.clone() })
         } else {
-            match endpoint_host {
-                Host::Domain(name) => Host::Domain(format!("{}.{name}", section.bucket)),
-                Host::Ipv4(_) | Host::Ipv6(_) => {
-                    return Err(bad("é um IP: ligue `storage.s3.path_style`, porque o bucket não cabe num host IP"));
-                }
-            }
-        };
-        let authority = match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_string(),
+            Some(public_base(section, relaxed)?)
         };
         let prefix = if section.path_style { format!("/{}", section.bucket) } else { String::new() };
         Ok(Self {
@@ -432,13 +479,23 @@ impl S3 {
             prefix,
             bucket: section.bucket.clone(),
             part_size,
-            presigns,
+            presign,
         })
     }
 
-    /// Se as URLs assinadas valem fora do app: falso no HTTP da rede interna em produção.
+    /// Se as URLs assinadas valem fora do app: falso no HTTP da rede interna em produção sem
+    /// `storage.s3.public_endpoint`.
     pub(crate) fn presigns(&self) -> bool {
-        self.presigns
+        self.presign.is_some()
+    }
+
+    /// O esquema e o `Host` das URLs assinadas. Só é chamado com [`presigns`](Self::presigns);
+    /// sem base, cai no próprio endpoint.
+    fn presign_base(&self) -> (&'static str, &str) {
+        match &self.presign {
+            Some(base) => (base.scheme, base.authority.as_str()),
+            None => (if self.tls { "https" } else { "http" }, self.authority.as_str()),
+        }
     }
 
     /// O tamanho de cada parte do envio em partes: até ele, uma gravação vai num `PUT` só.
@@ -543,6 +600,7 @@ impl S3 {
     /// A URL pré-assinada de um `GET` de `key`, válida por `expires_secs` (ADR 0449), com os
     /// cabeçalhos da resposta pedidos em `response` (`response-content-disposition`…).
     pub(crate) fn presigned_get(&self, key: &StorageKey, expires_secs: u64, response: &[(&str, &str)]) -> String {
+        let (scheme, authority) = self.presign_base();
         let path = format!("{}/{}", self.prefix, key.as_str());
         let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let path_and_query = sigv4::presign(
@@ -551,15 +609,14 @@ impl S3 {
             &amz_date,
             &sigv4::Presigned {
                 method: "GET",
-                host: &self.authority,
+                host: authority,
                 path: &path,
                 expires_secs,
                 headers: &[],
                 extra: response,
             },
         );
-        let scheme = if self.tls { "https" } else { "http" };
-        format!("{scheme}://{}{path_and_query}", self.authority)
+        format!("{scheme}://{authority}{path_and_query}")
     }
 
     /// A URL pré-assinada de um `PUT` com exatamente `size` bytes na área dos pendentes de `key`
@@ -574,6 +631,7 @@ impl S3 {
         expires_secs: u64,
     ) -> (String, [(&'static str, &'static str); 2]) {
         // O navegador grava na área dos pendentes; a chave final só recebe a cópia conferida.
+        let (scheme, authority) = self.presign_base();
         let path = format!("{}/{}", self.prefix, key.pending_upload().as_str());
         let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let length = size.to_string();
@@ -586,15 +644,14 @@ impl S3 {
             &amz_date,
             &sigv4::Presigned {
                 method: "PUT",
-                host: &self.authority,
+                host: authority,
                 path: &path,
                 expires_secs,
                 headers: &signed,
                 extra: &[],
             },
         );
-        let scheme = if self.tls { "https" } else { "http" };
-        (format!("{scheme}://{}{path_and_query}", self.authority), client)
+        (format!("{scheme}://{authority}{path_and_query}"), client)
     }
 
     /// Confirma o envio direto de `key` (ADR 0453): o tamanho e o tipo do arquivo, ou
@@ -1209,6 +1266,46 @@ mod tests {
 
         let off = S3::from_section(&section("http://seaweedfs:8333", true), "production").err().unwrap().to_string();
         assert!(off.contains("storage.s3.allow_insecure_http = true"), "sem a chave, a mensagem ensina: {off}");
+    }
+
+    #[test]
+    fn a_public_endpoint_signs_urls_for_the_browser_host() {
+        let with_public = |endpoint: &str, public: &str, path_style: bool, env: &str| {
+            let mut s3 = section(endpoint, path_style);
+            s3.allow_insecure_http = true;
+            s3.public_endpoint = public.into();
+            S3::from_section(&s3, env)
+        };
+        let s3 = with_public("http://seaweedfs:8333", "https://arquivos.loja.com", true, "production").unwrap();
+        assert!(s3.presigns(), "com o endereço público, o bucket interno volta a ter URLs assinadas");
+        let url = s3.presigned_get(&StorageKey::new("a/b.pdf").unwrap(), 60, &[]);
+        assert!(url.starts_with("https://arquivos.loja.com/loja-arquivos/a/b.pdf?X-Amz-"), "{url}");
+        let (put, _) = s3.presigned_put(&StorageKey::new("a/c.pdf").unwrap(), 3, 60);
+        assert!(put.starts_with("https://arquivos.loja.com/loja-arquivos/.rors-uploads/a/c.pdf?"), "{put}");
+        assert_eq!(s3.authority, "seaweedfs:8333", "as operações do app continuam pela rede interna");
+
+        let host = with_public("https://s3.exemplo.com", "https://cdn.loja.com:8443", false, "production").unwrap();
+        let url = host.presigned_get(&StorageKey::new("a").unwrap(), 60, &[]);
+        assert!(url.starts_with("https://loja-arquivos.cdn.loja.com:8443/a?"), "o bucket no host: {url}");
+
+        let refused = |public: &str, path_style: bool| {
+            with_public("http://seaweedfs:8333", public, path_style, "production").err().unwrap().to_string()
+        };
+        for (public, expected) in [
+            ("http://arquivos.loja.com", "precisa ser `https://`"),
+            ("arquivos.loja.com", "não é uma URL válida"),
+            ("arquivos.loja.com:443", "precisa ser `https://`"),
+            ("https://u:s3nh4@arquivos.loja.com", "usuário e senha"),
+            ("https://arquivos.loja.com/base", "caminho"),
+            ("nada disso", "não é uma URL válida"),
+        ] {
+            let err = refused(public, true);
+            assert!(err.contains("storage.s3.public_endpoint") && err.contains(expected), "{public}: {err}");
+            assert!(!err.contains("s3nh4"), "{err}");
+        }
+        assert!(refused("https://203.0.113.7", false).contains("ligue `storage.s3.path_style`"));
+        let dev = with_public("http://localhost:9000", "http://localhost:9000", true, "development").unwrap();
+        assert!(dev.presign_base().0 == "http", "em desenvolvimento, `http://` vale");
     }
 
     #[test]
