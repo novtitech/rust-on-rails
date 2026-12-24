@@ -620,6 +620,9 @@ enum DeployCmd {
         /// Um PostgreSQL no mesmo recurso, com o usuário e a senha gerados pelo Coolify
         #[arg(long)]
         with_postgres: bool,
+        /// Um Mailpit no mesmo recurso, que captura os e-mails do app sem entregá-los
+        #[arg(long)]
+        with_mailpit: bool,
         /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -1281,7 +1284,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
             cmd_data(&root, plan, Output { dry_run, json, next }, &[])
         }
-        Cmd::Deploy(DeployCmd::Coolify { eject, image, with_postgres, dry_run, json }) => {
+        Cmd::Deploy(DeployCmd::Coolify { eject, image, with_postgres, with_mailpit, dry_run, json }) => {
             if eject.is_none() {
                 anyhow::bail!(
                     "o deploy direto pela API do Coolify é planejado: use `rors deploy coolify --eject compose` e crie o \
@@ -1289,7 +1292,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
             let root = project_root()?;
-            let plan = coolify::compose(&root, &coolify::Options { image: image.as_deref(), with_postgres })?;
+            let plan =
+                coolify::compose(&root, &coolify::Options { image: image.as_deref(), with_postgres, with_mailpit })?;
             cmd_data(&root, plan, Output { dry_run, json, next: coolify::NEXT }, &[])
         }
         Cmd::Deploy(DeployCmd::Onprem {

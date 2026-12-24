@@ -7,7 +7,11 @@
 //!   próprio binário (`<app> health`, ADR 0466): o Coolify só troca o tráfego quando ele responde;
 //! - `worker`, com `.jobs()` no app;
 //! - com `--with-postgres`, um PostgreSQL no mesmo recurso, com o usuário e a senha gerados pelo
-//!   Coolify (`SERVICE_USER_POSTGRES`, `SERVICE_PASSWORD_POSTGRES`).
+//!   Coolify (`SERVICE_USER_POSTGRES`, `SERVICE_PASSWORD_POSTGRES`);
+//! - com `.mailer()` no app, o SMTP que `production` exige (ADR 0470): o remetente e o servidor
+//!   ficam obrigatórios no Coolify, a menos que a configuração versionada já os tenha; com
+//!   `--with-mailpit`, um Mailpit no mesmo recurso captura os e-mails, com a interface protegida
+//!   por usuário e senha gerados pelo Coolify.
 //!
 //! Os segredos nunca entram no arquivo: cada um é `${RORS__…:?}`, que o Coolify pede na aba
 //! "Environment Variables" e recusa o deploy enquanto faltar.
@@ -31,6 +35,8 @@ pub(crate) struct Options<'a> {
     pub(crate) image: Option<&'a str>,
     /// Um PostgreSQL no mesmo recurso do Coolify.
     pub(crate) with_postgres: bool,
+    /// Um Mailpit no mesmo recurso, que recebe os e-mails do app sem entregá-los (ADR 0470).
+    pub(crate) with_mailpit: bool,
 }
 
 /// O próximo passo mostrado depois de gerar.
@@ -47,6 +53,18 @@ struct Project {
     jobs: bool,
     postgres: bool,
     with_postgres: bool,
+    mail: Mail,
+}
+
+/// O SMTP do app no compose (ADR 0470).
+#[derive(Debug)]
+enum Mail {
+    /// O app não chama `.mailer()`.
+    None,
+    /// Um servidor de fora: as chaves que a configuração versionada não tem ficam obrigatórias.
+    Smtp { from_configured: bool, host_configured: bool },
+    /// O Mailpit do mesmo recurso, pela rede interna e sem TLS (ADR 0469).
+    Mailpit,
 }
 
 #[derive(Debug)]
@@ -103,6 +121,18 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         );
     }
     let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default();
+    let mailer = lib.contains(".mailer()");
+    let mail = match (mailer, opts.with_mailpit) {
+        (false, true) => bail!(
+            "--with-mailpit sobe um Mailpit para os e-mails do app, e ele não chama `.mailer()` em `App::builder()`"
+        ),
+        (false, false) => Mail::None,
+        (true, true) => Mail::Mailpit,
+        (true, false) => Mail::Smtp {
+            from_configured: configured(root, &["mailer", "from"]),
+            host_configured: configured(root, &["mailer", "smtp", "host"]),
+        },
+    };
     Ok(Project {
         bin,
         source,
@@ -110,6 +140,23 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         jobs: lib.contains(".jobs()"),
         postgres,
         with_postgres: opts.with_postgres,
+        mail,
+    })
+}
+
+/// Se a configuração versionada de `production` (`config/production.toml`, `config/default.toml`
+/// ou `rors.toml`) define `path` com um valor não vazio. Uma variável vazia no compose
+/// sobrescreveria esse valor, então a chave configurada fica fora do `environment`.
+fn configured(root: &Path, path: &[&str]) -> bool {
+    ["config/production.toml", "config/default.toml", "rors.toml"].iter().any(|rel| {
+        let Some(doc) = std::fs::read_to_string(root.join(rel)).ok().and_then(|s| s.parse::<toml::Table>().ok()) else {
+            return false;
+        };
+        let mut value: Option<&toml::Value> = None;
+        for (i, key) in path.iter().enumerate() {
+            value = if i == 0 { doc.get(*key) } else { value.and_then(|v| v.get(*key)) };
+        }
+        value.and_then(toml::Value::as_str).is_some_and(|s| !s.trim().is_empty())
     })
 }
 
@@ -141,9 +188,40 @@ fn environment(p: &Project) -> String {
     };
     format!(
         "      - RORS_ENV=production\n      - RORS__SERVER__HOST=0.0.0.0\n      - RORS__SERVER__PORT={port}\n      \
-         - RORS__APP__URL=${{SERVICE_URL_WEB}}\n      - {database}\n",
+         - RORS__APP__URL=${{SERVICE_URL_WEB}}\n      - {database}\n{mail}",
         port = p.port,
+        mail = mail_environment(&p.mail),
     )
+}
+
+/// As linhas do SMTP no `environment`: `production` só aceita `mailer.delivery = "smtp"`.
+fn mail_environment(mail: &Mail) -> String {
+    let line = |text: &str| format!("      - {text}\n");
+    match mail {
+        Mail::None => String::new(),
+        Mail::Smtp { from_configured, host_configured } => {
+            let mut out = String::new();
+            if !from_configured {
+                out.push_str(&line("RORS__MAILER__FROM=${RORS__MAILER__FROM:?}"));
+            }
+            out.push_str(&line("RORS__MAILER__DELIVERY=smtp"));
+            if !host_configured {
+                out.push_str(&line("RORS__MAILER__SMTP__HOST=${RORS__MAILER__SMTP__HOST:?}"));
+            }
+            out
+        }
+        Mail::Mailpit => [
+            "RORS__MAILER__FROM=${RORS__MAILER__FROM:-App <nao-responda@example.com>}",
+            "RORS__MAILER__DELIVERY=smtp",
+            "RORS__MAILER__SMTP__HOST=mailpit",
+            "RORS__MAILER__SMTP__PORT=1025",
+            "RORS__MAILER__SMTP__TLS=none",
+            "RORS__MAILER__SMTP__ALLOW_INSECURE_PLAINTEXT=true",
+        ]
+        .iter()
+        .map(|text| line(text))
+        .collect(),
+    }
 }
 
 /// O que um serviço do app espera antes de subir, e o volume do SQLite.
@@ -208,6 +286,16 @@ fn render(p: &Project) -> String {
             bin = p.bin,
         ));
     }
+    if matches!(p.mail, Mail::Mailpit) {
+        out.push_str(&format!(
+            "\n  # Recebe os e-mails do app sem entregá-los (ADR 0470). Os e-mails levam links com token: a\n  \
+             # interface no domínio do serviço pede o usuário e a senha que o Coolify gera.\n  \
+             mailpit:\n    image: {image}\n    restart: unless-stopped\n    environment:\n      \
+             - SERVICE_URL_MAILPIT_8025\n      \
+             - MP_UI_AUTH=${{SERVICE_USER_MAILPIT}}:${{SERVICE_PASSWORD_MAILPIT}}\n",
+            image = crate::deploy::COMPOSE_MAILPIT_IMAGE,
+        ));
+    }
     let volumes: Vec<&str> = [(!p.postgres).then_some("app-data"), p.with_postgres.then_some("postgres-data")]
         .into_iter()
         .flatten()
@@ -248,6 +336,63 @@ mod tests {
         let [(path, yaml)] = files.as_slice() else { panic!("um arquivo só: {files:?}") };
         assert_eq!(path, "deploy/coolify/docker-compose.yml");
         yaml.clone()
+    }
+
+    #[test]
+    fn a_mailer_app_asks_coolify_for_what_production_requires() {
+        let dir = project_dir("\"postgres\"", "App::builder().database().jobs().mailer()");
+        let yaml = generated(&dir, &Options::default());
+        for line in [
+            "      - RORS__MAILER__FROM=${RORS__MAILER__FROM:?}\n",
+            "      - RORS__MAILER__DELIVERY=smtp\n",
+            "      - RORS__MAILER__SMTP__HOST=${RORS__MAILER__SMTP__HOST:?}\n",
+        ] {
+            assert_eq!(yaml.matches(line).count(), 3, "migrate, web e worker: {line}");
+        }
+        assert!(!yaml.contains("  mailpit:\n") && !yaml.contains("ALLOW_INSECURE_PLAINTEXT"), "{yaml}");
+
+        // O que a configuração versionada já define não vira variável: uma vazia o apagaria.
+        std::fs::write(
+            dir.path().join("config/production.toml"),
+            "[mailer]\nfrom = \"Loja <loja@exemplo.com>\"\n[mailer.smtp]\nhost = \"smtp.exemplo.com\"\n",
+        )
+        .unwrap();
+        let yaml = generated(&dir, &Options::default());
+        assert!(!yaml.contains("RORS__MAILER__FROM") && !yaml.contains("RORS__MAILER__SMTP__HOST"), "{yaml}");
+        assert_eq!(yaml.matches("      - RORS__MAILER__DELIVERY=smtp\n").count(), 3);
+
+        // Um valor vazio no arquivo não conta: o boot o recusaria, e o Coolify precisa pedi-lo.
+        std::fs::write(dir.path().join("config/production.toml"), "[mailer]\nfrom = \" \"\n").unwrap();
+        let yaml = generated(&dir, &Options::default());
+        assert_eq!(yaml.matches("      - RORS__MAILER__FROM=${RORS__MAILER__FROM:?}\n").count(), 3, "{yaml}");
+
+        let plain = project_dir("\"postgres\"", "App::builder().database()");
+        assert!(!generated(&plain, &Options::default()).contains("RORS__MAILER"), "sem .mailer(), sem SMTP");
+    }
+
+    #[test]
+    fn with_mailpit_captures_the_mail_behind_a_password() {
+        let dir = project_dir("\"postgres\"", "App::builder().database().mailer()");
+        let yaml = generated(&dir, &Options { with_mailpit: true, ..Options::default() });
+        assert!(yaml.contains("  mailpit:\n    image: axllent/mailpit:v1.34\n"), "{yaml}");
+        assert!(yaml.contains("      - SERVICE_URL_MAILPIT_8025\n"));
+        assert!(
+            yaml.contains("      - MP_UI_AUTH=${SERVICE_USER_MAILPIT}:${SERVICE_PASSWORD_MAILPIT}\n"),
+            "a interface mostra links com token: só com senha"
+        );
+        for line in [
+            "      - RORS__MAILER__SMTP__HOST=mailpit\n",
+            "      - RORS__MAILER__SMTP__PORT=1025\n",
+            "      - RORS__MAILER__SMTP__TLS=none\n",
+            "      - RORS__MAILER__SMTP__ALLOW_INSECURE_PLAINTEXT=true\n",
+        ] {
+            assert_eq!(yaml.matches(line).count(), 2, "migrate e web: {line}");
+        }
+        assert!(!yaml.contains("RORS__MAILER__SMTP__HOST:?"), "o servidor é o do recurso");
+
+        let plain = project_dir("\"postgres\"", "App::builder().database()");
+        let err = compose(plain.path(), &Options { with_mailpit: true, ..Options::default() }).unwrap_err();
+        assert!(err.to_string().contains(".mailer()"), "{err}");
     }
 
     #[test]

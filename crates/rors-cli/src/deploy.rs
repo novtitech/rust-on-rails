@@ -60,7 +60,7 @@ pub fn dockerfile(root: &Path) -> Result<DockerPlan> {
 
 /// Imagens do `deploy/docker-compose.yml`, com a versão fixada (ADR 0147).
 const COMPOSE_POSTGRES_IMAGE: &str = "postgres:17-alpine";
-const COMPOSE_MAILPIT_IMAGE: &str = "axllent/mailpit:v1.34";
+pub(crate) const COMPOSE_MAILPIT_IMAGE: &str = "axllent/mailpit:v1.34";
 
 /// Cabeçalho do `deploy/docker-compose.yml`.
 const COMPOSE_HEAD: &str =
