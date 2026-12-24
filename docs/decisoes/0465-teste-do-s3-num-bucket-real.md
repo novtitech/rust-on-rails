@@ -46,7 +46,18 @@ Não há como testar no S3 da AWS. O ambiente disponível é um Coolify local, o
 - Uma rodada com `RORS_TEST_REQUIRE_S3=1` contra o SeaweedFS (ou o R2, ou o MinIO) mostra se o serviço `s3` funciona num bucket real. O que o serviço não suportar aparece como falha nomeada no roteiro.
 - O roteiro roda sempre no bucket falso, então uma mudança que quebre o caminho comum aparece na suíte normal, sem o bucket real.
 - O teste das URLs pré-assinadas fala só `http://`, o que basta para um bucket local, como o do Coolify. Um endpoint `https://` falha nesse passo com uma mensagem que diz isso.
-- O resultado da primeira rodada contra o SeaweedFS no Coolify será registrado neste ADR, com o que precisar ser corrigido no serviço `s3`.
+
+## Resultado da primeira rodada
+
+Em 2026-12-24, contra o SeaweedFS 4.59 (`chrislusf/seaweedfs:4.59`, `weed server -s3`) no Coolify local, com o bucket no caminho e o endpoint `http://127.0.0.1:28333`, `RORS_TEST_REQUIRE_S3=1 cargo test -p rors-storage real_bucket` passou o roteiro inteiro, sem nenhuma correção no serviço `s3`:
+
+```text
+running 3 tests
+...
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 3.69s
+```
+
+O SeaweedFS aceitou a assinatura SigV4 própria, o envio em partes, a listagem com `encoding-type=url` e `start-after`, as URLs pré-assinadas (e recusou a de chave trocada com `403`), o envio direto e a cópia condicional da confirmação.
 
 ## Fora deste incremento
 
