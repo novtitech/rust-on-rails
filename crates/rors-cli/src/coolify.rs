@@ -78,8 +78,9 @@ struct Project {
 enum Mail {
     /// O app não chama `.mailer()`.
     None,
-    /// Um servidor de fora: as chaves que a configuração versionada não tem ficam obrigatórias.
-    Smtp { from_configured: bool, host_configured: bool },
+    /// Um servidor de fora: as linhas das chaves que a configuração versionada não tem, de
+    /// [`SMTP_KEYS`].
+    Smtp { missing: Vec<String> },
     /// O Mailpit do mesmo recurso, pela rede interna e sem TLS (ADR 0469).
     Mailpit,
 }
@@ -146,8 +147,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         (false, false) => Mail::None,
         (true, true) => Mail::Mailpit,
         (true, false) => Mail::Smtp {
-            from_configured: configured(root, &["mailer", "from"]),
-            host_configured: configured(root, &["mailer", "smtp", "host"]),
+            missing: SMTP_KEYS.iter().filter(|(path, _)| !configured(root, path)).map(|(_, line)| line()).collect(),
         },
     };
     let bucket = if opts.with_seaweedfs {
@@ -189,6 +189,8 @@ fn configured(root: &Path, path: &[&str]) -> bool {
         match value {
             Some(toml::Value::String(s)) => !s.trim().is_empty(),
             Some(toml::Value::Array(items)) => !items.is_empty(),
+            // A porta do SMTP (ADR 0482).
+            Some(toml::Value::Integer(_)) => true,
             _ => false,
         }
     })
@@ -252,14 +254,10 @@ fn mail_environment(mail: &Mail) -> String {
     let line = |text: &str| format!("      - {text}\n");
     match mail {
         Mail::None => String::new(),
-        Mail::Smtp { from_configured, host_configured } => {
-            let mut out = String::new();
-            if !from_configured {
-                out.push_str(&line("RORS__MAILER__FROM=${RORS__MAILER__FROM:?}"));
-            }
-            out.push_str(&line("RORS__MAILER__DELIVERY=smtp"));
-            if !host_configured {
-                out.push_str(&line("RORS__MAILER__SMTP__HOST=${RORS__MAILER__SMTP__HOST:?}"));
+        Mail::Smtp { missing } => {
+            let mut out = line("RORS__MAILER__DELIVERY=smtp");
+            for text in missing {
+                out.push_str(&line(text));
             }
             out
         }
@@ -276,6 +274,24 @@ fn mail_environment(mail: &Mail) -> String {
         .collect(),
     }
 }
+
+/// As chaves do SMTP que viram variáveis do Coolify quando a configuração versionada não as tem
+/// (ADRs 0470 e 0482). O remetente e o servidor são obrigatórios (`:?`). A porta vem com o padrão
+/// do framework, e o usuário e a senha vêm vazios (um SMTP sem autenticação): o Coolify os
+/// mostra para preencher, e a senha nunca é escrita no arquivo.
+type SmtpLine = fn() -> String;
+const SMTP_KEYS: [(&[&str], SmtpLine); 5] = [
+    (&["mailer", "from"], || "RORS__MAILER__FROM=${RORS__MAILER__FROM:?}".to_owned()),
+    (&["mailer", "smtp", "host"], || "RORS__MAILER__SMTP__HOST=${RORS__MAILER__SMTP__HOST:?}".to_owned()),
+    (&["mailer", "smtp", "port"], || {
+        format!(
+            "RORS__MAILER__SMTP__PORT=${{RORS__MAILER__SMTP__PORT:-{}}}",
+            rors_core::config::SmtpSection::default().port
+        )
+    }),
+    (&["mailer", "smtp", "username"], || "RORS__MAILER__SMTP__USERNAME=${RORS__MAILER__SMTP__USERNAME:-}".to_owned()),
+    (&["mailer", "smtp", "password"], || "RORS__MAILER__SMTP__PASSWORD=${RORS__MAILER__SMTP__PASSWORD:-}".to_owned()),
+];
 
 /// O que um serviço do app espera antes de subir, e o volume do SQLite.
 fn wiring(p: &Project, after_migrate: bool) -> String {
@@ -313,7 +329,7 @@ fn render(p: &Project) -> String {
          #\n\
          # A cada versão, o `migrate` roda `db migrate` e termina; o web e o worker só sobem depois\n\
          # dele, e o Coolify só troca o tráfego quando o `health` do web responde 200 (ADR 0466).\n\
-         # Segredos (SMTP, chaves do S3…): acrescente `- RORS__SECAO__CHAVE=${{RORS__SECAO__CHAVE:?}}` ao\n\
+         # Outros segredos (chaves do S3…): acrescente `- RORS__SECAO__CHAVE=${{RORS__SECAO__CHAVE:?}}` ao\n\
          # environment dos serviços que os usam. Nunca escreva o valor aqui.\n\
          services:\n  migrate:\n{src}    command: [\"db\", \"migrate\"]\n    restart: \"no\"\n    \
          environment:\n{env}{migrate_wiring}\
@@ -490,15 +506,32 @@ mod tests {
             assert_eq!(yaml.matches(line).count(), 3, "migrate, web e worker: {line}");
         }
         assert!(!yaml.contains("  mailpit:\n") && !yaml.contains("ALLOW_INSECURE_PLAINTEXT"), "{yaml}");
+        // ADR 0482: a porta, o usuário e a senha aparecem no Coolify, opcionais; a senha, só a variável.
+        for line in [
+            "      - RORS__MAILER__SMTP__PORT=${RORS__MAILER__SMTP__PORT:-587}\n",
+            "      - RORS__MAILER__SMTP__USERNAME=${RORS__MAILER__SMTP__USERNAME:-}\n",
+            "      - RORS__MAILER__SMTP__PASSWORD=${RORS__MAILER__SMTP__PASSWORD:-}\n",
+        ] {
+            assert_eq!(yaml.matches(line).count(), 3, "migrate, web e worker: {line}");
+        }
 
         // O que a configuração versionada já define não vira variável: uma vazia o apagaria.
         std::fs::write(
             dir.path().join("config/production.toml"),
-            "[mailer]\nfrom = \"Loja <loja@exemplo.com>\"\n[mailer.smtp]\nhost = \"smtp.exemplo.com\"\n",
+            "[mailer]\nfrom = \"Loja <loja@exemplo.com>\"\n[mailer.smtp]\nhost = \"smtp.exemplo.com\"\nport = 465\n\
+             username = \"loja\"\n",
         )
         .unwrap();
         let yaml = generated(&dir, &Options::default());
-        assert!(!yaml.contains("RORS__MAILER__FROM") && !yaml.contains("RORS__MAILER__SMTP__HOST"), "{yaml}");
+        for key in [
+            "RORS__MAILER__FROM",
+            "RORS__MAILER__SMTP__HOST",
+            "RORS__MAILER__SMTP__PORT",
+            "RORS__MAILER__SMTP__USERNAME",
+        ] {
+            assert!(!yaml.contains(key), "{key} vem do arquivo: {yaml}");
+        }
+        assert_eq!(yaml.matches("RORS__MAILER__SMTP__PASSWORD=${RORS__MAILER__SMTP__PASSWORD:-}").count(), 3);
         assert_eq!(yaml.matches("      - RORS__MAILER__DELIVERY=smtp\n").count(), 3);
 
         // Um valor vazio no arquivo não conta: o boot o recusaria, e o Coolify precisa pedi-lo.

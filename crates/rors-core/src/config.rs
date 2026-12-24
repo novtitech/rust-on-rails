@@ -4818,6 +4818,21 @@ mod tests {
         assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
     }
 
+    /// ADR 0482: o compose do Coolify passa a porta com o padrão e o usuário e a senha vazios
+    /// (`${VAR:-}`). Vazios, eles valem como ausentes (um SMTP sem autenticação), e a porta é
+    /// lida como número.
+    #[test]
+    fn empty_smtp_credentials_from_the_environment_mean_no_authentication() {
+        let dir = project(&[]);
+        let vars = vec![
+            ("RORS__MAILER__SMTP__PORT", "587"),
+            ("RORS__MAILER__SMTP__USERNAME", ""),
+            ("RORS__MAILER__SMTP__PASSWORD", ""),
+        ];
+        let smtp = loader(&dir).env_vars(vars).load().unwrap().framework().mailer.smtp.clone();
+        assert_eq!((smtp.port, smtp.username.as_str(), smtp.password.as_str()), (587, "", ""));
+    }
+
     #[test]
     fn smtp_debug_never_shows_the_password() {
         let smtp = SmtpSection { password: "s3nh4".into(), ..SmtpSection::default() };
