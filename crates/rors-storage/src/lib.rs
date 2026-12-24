@@ -228,15 +228,11 @@ impl Storage {
     /// o log). Em todos, nada é gravado.
     pub async fn put_upload(&self, prefix: &str, part: rors_web::Part<'_>) -> Result<Upload, rors_web::AppError> {
         let file_name = part.file_name();
-        let key = upload_key(prefix, file_name.as_deref()).map_err(|e| upload_failed(&e))?;
+        let key = upload_key(prefix, file_name.as_deref()).map_err(|e| upload_failed("Storage::put_upload", &e))?;
         let content_type = part.content_type().map(str::to_owned);
         match self.put_stream(&key, part).await {
             Ok(size) => Ok(Upload { key, size, file_name, content_type }),
-            Err(StorageError::TooLarge { limit, .. }) => Err(rors_web::AppError::new(
-                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-                "RORS-WEB-413",
-                format!("O arquivo passa do limite de {limit} bytes."),
-            )),
+            Err(StorageError::TooLarge { limit, .. }) => Err(too_large(limit)),
             Err(StorageError::Source { source, .. }) => {
                 let body_limit = source
                     .downcast_ref::<std::io::Error>()
@@ -255,7 +251,7 @@ impl Storage {
                     )
                 })
             }
-            Err(e) => Err(upload_failed(&e)),
+            Err(e) => Err(upload_failed("Storage::put_upload", &e)),
         }
     }
 
@@ -487,23 +483,77 @@ impl Storage {
     /// arquivo em `key`, ou `None` se o navegador ainda não o enviou. No `s3`, copia o arquivo
     /// da área dos pendentes para `key` no próprio bucket, presa à versão conferida, e apaga o
     /// pendente; confirmar de novo devolve o tamanho do que já está em `key`. Um pendente acima
-    /// de `storage.max_object_bytes` é apagado e recusado. Funciona em todo serviço.
+    /// de `storage.max_object_bytes` é apagado e recusado. Funciona em todo serviço: no `disk` e
+    /// no `memory`, que não têm pendentes, só confere o arquivo em `key`, e um arquivo acima do
+    /// limite é recusado sem ser apagado.
     ///
     /// # Errors
     ///
-    /// `RORS-STOR-003` para o arquivo acima do limite (já apagado) e `RORS-STOR-004` se o
-    /// serviço falhar.
+    /// `RORS-STOR-003` para o arquivo acima do limite (no `s3`, o pendente já foi apagado) e
+    /// `RORS-STOR-004` se o serviço falhar.
     pub async fn confirm_upload(&self, key: &StorageKey) -> Result<Option<u64>, StorageError> {
         if let Backend::S3(s3) = &self.backend {
             return s3.confirm(key, self.max_object_bytes).await;
         }
-        match self.open(key).await {
-            Ok(file) => Ok(file.map(|f| f.len())),
-            Err(e @ StorageError::TooLarge { .. }) => {
-                self.discard(key.as_str()).await;
-                Err(e)
-            }
-            Err(e) => Err(e),
+        // Fora do `s3` não há área dos pendentes: `key` já é o arquivo final, e um arquivo acima
+        // do limite é recusado sem ser apagado, como a chave final no `s3`.
+        Ok(self.open(key).await?.map(|file| file.len()))
+    }
+
+    /// Começa o envio direto de uma action de upload: [`presigned_upload`](Self::presigned_upload)
+    /// com os erros já em `AppError` (ADR 0454).
+    ///
+    /// Devolve `None` no `disk` e no `memory`: o cliente envia o arquivo à action de
+    /// [`put_upload`](Self::put_upload). Use prazos de minutos: a URL vale até `expires`.
+    ///
+    /// ```ignore
+    /// let upload = ctx.storage().start_direct_upload("contratos", &request, Duration::from_secs(300))?;
+    /// Ok(Json(upload))
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `413` para `request.size` acima de `storage.max_object_bytes`; `500` para um prefixo ou
+    /// prazo inválido (o `RORS-STOR-*` vai para o log).
+    pub fn start_direct_upload(
+        &self,
+        prefix: &str,
+        request: &UploadRequest,
+        expires: std::time::Duration,
+    ) -> Result<Option<DirectUpload>, rors_web::AppError> {
+        match self.presigned_upload(prefix, request.file_name.as_deref(), request.size, expires) {
+            Ok(upload) => Ok(upload),
+            Err(StorageError::TooLarge { limit, .. }) => Err(too_large(limit)),
+            Err(e) => Err(upload_failed("Storage::start_direct_upload", &e)),
+        }
+    }
+
+    /// Termina o envio direto de uma action de upload: confere que a chave é deste `prefix` e
+    /// chama [`confirm_upload`](Self::confirm_upload), com os erros já em `AppError` (ADR 0454).
+    ///
+    /// Devolve o [`Upload`] com a chave para gravar no Record; o nome e o tipo ficam vazios,
+    /// porque o arquivo não passou pela aplicação.
+    ///
+    /// # Errors
+    ///
+    /// `422` para uma chave fora de `prefix/`; `409` se o arquivo ainda não chegou ao serviço;
+    /// `413` acima de `storage.max_object_bytes` (o pendente já foi apagado); `500` se o serviço
+    /// falhar (o `RORS-STOR-*` vai para o log).
+    pub async fn finish_direct_upload(
+        &self,
+        prefix: &str,
+        confirmation: &UploadConfirmation,
+    ) -> Result<Upload, rors_web::AppError> {
+        let key = StorageKey::check_in(&confirmation.key, prefix)
+            .and_then(|()| StorageKey::new(&confirmation.key).map_err(|e| e.to_string()))
+            .map_err(|message| rors_web::AppError::validation([("key".to_owned(), vec![message])].into()))?;
+        match self.confirm_upload(&key).await {
+            Ok(Some(size)) => Ok(Upload { key, size, file_name: None, content_type: None }),
+            Ok(None) => Err(rors_web::AppError::conflict(
+                "O arquivo ainda não chegou ao serviço de arquivos: envie-o pela URL antes de confirmar.",
+            )),
+            Err(StorageError::TooLarge { limit, .. }) => Err(too_large(limit)),
+            Err(e) => Err(upload_failed("Storage::finish_direct_upload", &e)),
         }
     }
 
@@ -567,6 +617,31 @@ pub struct Upload {
     pub file_name: Option<String>,
     /// O `Content-Type` declarado pelo cliente, não conferido contra o conteúdo.
     pub content_type: Option<String>,
+}
+
+/// O pedido de um envio direto que o cliente manda em JSON à action (ADR 0454).
+///
+/// Vai para [`Storage::start_direct_upload`]. Campos desconhecidos são recusados.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct UploadRequest {
+    /// O nome do arquivo no cliente; a chave leva só a extensão, como no `put_upload`.
+    #[serde(default)]
+    pub file_name: Option<String>,
+    /// O tamanho exato do arquivo, em bytes: o bucket recusa um envio de outro tamanho.
+    pub size: u64,
+}
+
+/// A chave que o cliente devolve em JSON depois do envio direto (ADR 0454).
+///
+/// Vai para [`Storage::finish_direct_upload`]. Campos desconhecidos são recusados.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct UploadConfirmation {
+    /// A `key` do [`DirectUpload`].
+    pub key: String,
 }
 
 /// Um envio direto do navegador ao bucket, de [`Storage::presigned_upload`] (ADR 0453). Vai
@@ -731,9 +806,18 @@ fn upload_key(prefix: &str, file_name: Option<&str>) -> Result<StorageKey, Stora
     }
 }
 
+/// O `413` de um arquivo acima de `storage.max_object_bytes`.
+fn too_large(limit: u64) -> rors_web::AppError {
+    rors_web::AppError::new(
+        axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+        "RORS-WEB-413",
+        format!("O arquivo passa do limite de {limit} bytes."),
+    )
+}
+
 /// O `500` de um upload que falhou no serviço; o `RORS-STOR-*` vai para o log.
-fn upload_failed(e: &StorageError) -> rors_web::AppError {
-    tracing::error!(error = %e, "não foi possível guardar o arquivo do `Storage::put_upload`");
+fn upload_failed(operation: &'static str, e: &StorageError) -> rors_web::AppError {
+    tracing::error!(operation, error = %e, "não foi possível guardar o arquivo enviado");
     rors_web::AppError::internal("não foi possível guardar o arquivo enviado")
 }
 

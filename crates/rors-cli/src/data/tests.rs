@@ -2848,6 +2848,29 @@ fn attachment_fields_keep_a_checked_storage_key() {
     assert!(test.contains("\"contract_key\": \"leases/contract/exemplo.pdf\""), "{test}");
 }
 
+/// O `uploadFile` do ADR 0440 ainda intacto vira o atual, com o envio direto; alterado, fica
+/// como está, e o formulário envia só pela action de upload, para o projeto seguir compilando
+/// (ADR 0454).
+#[test]
+fn scaffold_upgrades_an_intact_upload_ts_and_keeps_an_edited_one() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    std::fs::write(root.join("web/src/rors/upload.ts"), crate::templates::RORS_UPLOAD_TS_0440).unwrap();
+    let fields = args(&["title:string", "contract:attachment"]);
+    scaffold(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    assert_eq!(read(root, "web/src/rors/upload.ts"), crate::templates::RORS_UPLOAD_TS);
+    let form = read(root, "web/src/components/leases/LeaseForm.tsx");
+    assert!(form.contains("start: routes.leases.start_upload_contract()"), "{form}");
+
+    let edited = format!("{}// meu ajuste\n", crate::templates::RORS_UPLOAD_TS_0440);
+    std::fs::write(root.join("web/src/rors/upload.ts"), &edited).unwrap();
+    let fields = args(&["name:string", "file:attachment"]);
+    scaffold(root, &opts("Document", &fields, None), NOW + 1).unwrap().apply(root, false).unwrap();
+    assert_eq!(read(root, "web/src/rors/upload.ts"), edited);
+    let form = read(root, "web/src/components/documents/DocumentForm.tsx");
+    assert!(form.contains("uploadFile(routes.documents.upload_file(), file).then("), "{form}");
+}
+
 /// O scaffold com `attachment` gera o upload, o download, o campo de arquivo e o link, e liga
 /// o storage no projeto (ADR 0440).
 #[test]
@@ -2860,7 +2883,30 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     scaffold(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
 
     let actions = read(root, "src/features/leases/actions.rs");
-    assert!(actions.contains("use rors::storage::Upload;"), "{actions}");
+    assert!(
+        actions.contains("use rors::storage::{DirectUpload, Upload, UploadConfirmation, UploadRequest};"),
+        "{actions}"
+    );
+    // O envio direto ao bucket: começar e confirmar, com a mesma policy (ADR 0454).
+    assert!(
+        actions.contains(
+            "#[action(POST \"/leases/uploads/contract/direct\", name = \"leases.start_upload_contract\")]\n\
+             pub async fn start_upload_leases_contract(ctx: Ctx, Json(request): Json<UploadRequest>) \
+             -> Result<Json<Option<DirectUpload>>> {\n    authorize!(manage_lease(&ctx))?;\n    \
+             let upload = ctx.storage().start_direct_upload(\"leases/contract\", &request, \
+             std::time::Duration::from_secs(300))?;"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains(
+            "#[action(POST \"/leases/uploads/contract/confirm\", name = \"leases.finish_upload_contract\")]\n\
+             pub async fn finish_upload_leases_contract(ctx: Ctx, Json(confirmation): Json<UploadConfirmation>) \
+             -> Result<Json<Upload>> {\n    authorize!(manage_lease(&ctx))?;\n    \
+             Ok(Json(ctx.storage().finish_direct_upload(\"leases/contract\", &confirmation).await?))"
+        ),
+        "{actions}"
+    );
     assert!(
         actions.contains(
             "#[action(POST \"/leases/uploads/contract\", name = \"leases.upload_contract\", body_limit = \"26MiB\")]"
@@ -2920,7 +2966,13 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     let form = read(root, "web/src/components/leases/LeaseForm.tsx");
     assert!(form.contains("import { uploadFile } from \"@/rors/upload\";"), "{form}");
     assert!(form.contains("type=\"file\""), "{form}");
-    assert!(form.contains("uploadFile(routes.leases.upload_contract(), file)"), "{form}");
+    assert!(
+        form.contains(
+            "uploadFile(routes.leases.upload_contract(), file, { start: routes.leases.start_upload_contract(), \
+             finish: routes.leases.finish_upload_contract() })"
+        ),
+        "{form}"
+    );
     assert!(form.contains("form.setData(\"contract_key\", result.upload.key)"), "{form}");
     assert!(form.contains("disabled={form.processing || uploading > 0}"), "{form}");
     let show = read(root, "web/src/pages/leases/Show.tsx");
@@ -2929,6 +2981,11 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
     let test = read(root, "tests/leases.rs");
     assert!(test.contains("async fn the_contract_upload_stores_the_file_that_the_download_serves()"), "{test}");
     assert!(test.contains("key.starts_with(\"leases/contract/\")"), "{test}");
+    assert!(test.contains("assert!(start.is_null(), \"{start}\");"), "{test}");
+    assert!(
+        test.contains("post_json(confirm, &json!({\"key\": \"leases/contract/nao-enviado.pdf\"})).await.assert_status(StatusCode::CONFLICT);"),
+        "{test}"
+    );
     assert!(test.contains("use rors::storage::{CtxStorageExt as _, StorageKey};"), "{test}");
     assert!(test.contains("assert!(!stored(&app, &key).await, \"o arquivo substituído saiu do storage\");"), "{test}");
 

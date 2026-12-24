@@ -128,7 +128,8 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
             let mut imports = action_imports(&names, access);
             let mut code = actions(&names, access, &form_fields);
             if attachments {
-                imports.push("use rors::storage::Upload;".to_owned());
+                imports
+                    .push("use rors::storage::{DirectUpload, Upload, UploadConfirmation, UploadRequest};".to_owned());
                 code.push_str(&attachment_actions(&names, &form_fields, access));
             }
             (imports, code)
@@ -150,10 +151,9 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     plan.create(root, &format!("{dir}/Show.tsx"), show_page(&names, &fields))?;
     plan.create(root, &format!("{dir}/New.tsx"), new_page(&names))?;
     plan.create(root, &format!("{dir}/Edit.tsx"), edit_page(&names))?;
-    plan.create(root, &form_rel(&names), form_component(&names, &form_fields, access))?;
-    if attachments {
-        plan_storage(&mut plan, root)?;
-    }
+    // O envio direto ao bucket precisa do `uploadFile` com `DirectRoutes` (ADR 0454).
+    let direct = attachments && plan_storage(&mut plan, root)?;
+    plan.create(root, &form_rel(&names), form_component(&names, &form_fields, access, direct))?;
     let (label, route) = (names.table.to_title_case(), format!("routes.{}.index()", names.table));
     if let Some(nav) = plan.current(root, NAV_TS)?.and_then(|text| with_nav_link(&text, &label, &route)) {
         plan.put(root, NAV_TS, nav);
@@ -635,8 +635,10 @@ pub async fn {delete}(ctx: Ctx, {session}flash: Flash, Path(id): Path<{record}Id
 
 /// O que o upload de um `attachment` precisa no projeto (ADR 0440): `.storage()` no
 /// `App::builder()`, o serviço `memory` nos testes, `/storage` fora do Git e o `uploadFile`
-/// do `@rors/react` nos projetos gerados antes dele.
-fn plan_storage(plan: &mut Plan, root: &Path) -> Result<()> {
+/// do `@rors/react` nos projetos gerados antes dele. O `uploadFile` do ADR 0440 ainda intacto
+/// vira o atual, com o envio direto (ADR 0454); alterado, fica como está. Devolve se o
+/// `uploadFile` do projeto terá o envio direto.
+fn plan_storage(plan: &mut Plan, root: &Path) -> Result<bool> {
     let lib = plan.current(root, super::auth::LIB_RS)?.unwrap_or_default();
     let call = [(".storage()", Some("use rors::storage::StorageExt as _;"))];
     if let Some(updated) = super::auth::with_builder_calls(&lib, &call, "o upload de arquivos")? {
@@ -654,10 +656,14 @@ fn plan_storage(plan: &mut Plan, root: &Path) -> Result<()> {
             format!("{ignore}{}/storage\n", if ignore.ends_with('\n') || ignore.is_empty() { "" } else { "\n" }),
         );
     }
-    if plan.current(root, RORS_UPLOAD)?.is_none() {
-        plan.create(root, RORS_UPLOAD, crate::templates::RORS_UPLOAD_TS.to_owned())?;
+    match plan.current(root, RORS_UPLOAD)? {
+        None => plan.create(root, RORS_UPLOAD, crate::templates::RORS_UPLOAD_TS.to_owned())?,
+        Some(text) if text == crate::templates::RORS_UPLOAD_TS_0440 => {
+            plan.put(root, RORS_UPLOAD, crate::templates::RORS_UPLOAD_TS.to_owned());
+        }
+        Some(text) => return Ok(text == crate::templates::RORS_UPLOAD_TS),
     }
-    Ok(())
+    Ok(true)
 }
 
 const CONFIG_TEST: &str = "config/test.toml";
@@ -725,6 +731,24 @@ pub async fn upload_{table}_{name}(ctx: Ctx, {session}mut form: Multipart) -> Re
         part.text().await?;
     }}
     Err(AppError::bad_request("Envie o arquivo no campo `file`."))
+}}
+
+/// Começa o envio direto de `{name}` ao bucket: devolve a chave e a URL do `PUT`, que aceita só
+/// o tamanho pedido e vale 5 minutos, ou `null` fora do serviço `s3`, e o arquivo vai pela action
+/// de upload (ADR 0454).
+#[action(POST "/{path}/uploads/{name}/direct", name = "{table}.start_upload_{name}")]
+pub async fn start_upload_{table}_{name}(ctx: Ctx, {session}Json(request): Json<UploadRequest>) -> Result<Json<Option<DirectUpload>>> {{
+    {guard}
+    let upload = ctx.storage().start_direct_upload("{prefix}", &request, std::time::Duration::from_secs(300))?;
+    Ok(Json(upload))
+}}
+
+/// Confirma o envio direto de `{name}`: confere que a chave é de `{prefix}/` e que o arquivo
+/// chegou, e devolve a chave a gravar em `{column}` (ADR 0454).
+#[action(POST "/{path}/uploads/{name}/confirm", name = "{table}.finish_upload_{name}")]
+pub async fn finish_upload_{table}_{name}(ctx: Ctx, {session}Json(confirmation): Json<UploadConfirmation>) -> Result<Json<Upload>> {{
+    {guard}
+    Ok(Json(ctx.storage().finish_direct_upload("{prefix}", &confirmation).await?))
 }}
 
 /// O arquivo de `{name}`. No serviço `s3`, redireciona para uma URL pré-assinada que vale 5
@@ -1105,8 +1129,13 @@ fn input(field: &Field) -> String {
 /// O campo de arquivo de um `attachment`: ao escolher, envia o arquivo à action de upload e
 /// guarda a chave devolvida em `<nome>_key` (ADR 0440). Sem `required`: na alteração, o campo
 /// vazio mantém o arquivo atual, e o changeset recusa a chave vazia.
-fn attachment_input(names: &Names, field: &Field) -> String {
+fn attachment_input(names: &Names, field: &Field, direct: bool) -> String {
     let (c, name, table) = (field.column(), &field.name, &names.table);
+    let direct = if direct {
+        format!(", {{ start: routes.{table}.start_upload_{name}(), finish: routes.{table}.finish_upload_{name}() }}")
+    } else {
+        String::new()
+    };
     format!(
         r#"        <label className="block">
           <span className="text-sm font-medium">{label}</span>
@@ -1117,7 +1146,7 @@ fn attachment_input(names: &Names, field: &Field) -> String {
               const file = e.target.files?.[0];
               if (!file) return;
               setUploading((n) => n + 1);
-              void uploadFile(routes.{table}.upload_{name}(), file).then((result) => {{
+              void uploadFile(routes.{table}.upload_{name}(), file{direct}).then((result) => {{
                 if ("upload" in result) form.setData("{c}", result.upload.key);
                 setUploadErrors((current) => ({{ ...current, {c}: "errors" in result ? result.errors : [] }}));
                 setUploading((n) => n - 1);
@@ -1132,7 +1161,7 @@ fn attachment_input(names: &Names, field: &Field) -> String {
     )
 }
 
-fn form_component(names: &Names, fields: &[Field], access: Access) -> String {
+fn form_component(names: &Names, fields: &[Field], access: Access, direct: bool) -> String {
     let Names { record, var, table, .. } = names;
     // Com dono, o corpo é o `<Record>Input`, sem o `user_id`.
     let body = if access == Access::Owned { "Input" } else { "Form" };
@@ -1143,7 +1172,7 @@ fn form_component(names: &Names, fields: &[Field], access: Access) -> String {
     let from: String = fields.iter().map(|f| format!("    {0}: {var}.{0},\n", f.column())).collect();
     let inputs: String = fields
         .iter()
-        .map(|f| if matches!(f.kind, Kind::Attachment { .. }) { attachment_input(names, f) } else { input(f) })
+        .map(|f| if matches!(f.kind, Kind::Attachment { .. }) { attachment_input(names, f, direct) } else { input(f) })
         .collect();
     let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
     // Com arquivo: o estado do envio e os erros do upload, e o botão espera os envios.
@@ -1393,6 +1422,20 @@ async fn the_{name}_upload_stores_the_file_that_the_download_serves() {{
     let upload: Value = {writer}.request(upload_form("/{path}/uploads/{name}")).await.assert_status(StatusCode::OK).json();
     let key = upload["key"].as_str().expect("a chave do arquivo").to_owned();
     assert!(key.starts_with("{prefix}/") && key.ends_with(".pdf"), "{{key}}");
+
+    // Fora do `s3`, o envio direto devolve `null` e o arquivo vai pela action de upload; a
+    // confirmação aceita só um arquivo deste campo que já chegou (ADR 0454).
+    let start: Value = {writer}
+        .post_json("/{path}/uploads/{name}/direct", &json!({{"file_name": "exemplo.pdf", "size": 19}}))
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert!(start.is_null(), "{{start}}");
+    let confirm = "/{path}/uploads/{name}/confirm";
+    let done: Value = {writer}.post_json(confirm, &json!({{"key": key}})).await.assert_status(StatusCode::OK).json();
+    assert_eq!((&done["key"], &done["size"]), (&upload["key"], &upload["size"]));
+    {writer}.post_json(confirm, &json!({{"key": "relatorios/mensal.csv"}})).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    {writer}.post_json(confirm, &json!({{"key": "{prefix}/nao-enviado.pdf"}})).await.assert_status(StatusCode::CONFLICT);
 {download}}}
 "#
     )

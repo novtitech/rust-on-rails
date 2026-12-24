@@ -1023,6 +1023,82 @@ async fn s3_direct_uploads_take_exactly_the_signed_size_once_and_are_confirmed()
 }
 
 #[tokio::test]
+async fn direct_upload_actions_answer_with_the_status_of_each_case() {
+    use axum::http::StatusCode;
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__MAX_OBJECT_BYTES", "8");
+    let store = storage(&dir, "test", vars).unwrap();
+    let minutes = std::time::Duration::from_secs(300);
+    let prefix = "leases/contract";
+    let confirm = |key: &str| UploadConfirmation { key: key.to_owned() };
+
+    let request = UploadRequest { file_name: Some("Contrato.PDF".into()), size: 5 };
+    let upload = store.start_direct_upload(prefix, &request, minutes).unwrap().unwrap();
+    assert!(upload.key.as_str().starts_with("leases/contract/") && upload.key.as_str().ends_with(".pdf"));
+    // Antes do envio: `409`, e o cliente pode enviar e confirmar de novo.
+    let err = store.finish_direct_upload(prefix, &confirm(upload.key.as_str())).await.unwrap_err();
+    assert_eq!((err.status(), err.code()), (StatusCode::CONFLICT, "RORS-WEB-409"), "{}", err.detail());
+    let headers: Vec<(&str, &str)> = upload.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(raw_request("PUT", &upload.url, &headers, "12345").await.0, 200);
+    let done = store.finish_direct_upload(prefix, &confirm(upload.key.as_str())).await.unwrap();
+    assert_eq!(done, Upload { key: upload.key.clone(), size: 5, file_name: None, content_type: None });
+
+    // Só chaves deste campo: nem de outro prefixo, nem da área dos pendentes, nem fora do formato.
+    for other in
+        ["leases/photo/a.pdf", ".rors-uploads/leases/contract/a.pdf", "leases/contract", "leases/contract/../a"]
+    {
+        let err = store.finish_direct_upload(prefix, &confirm(other)).await.unwrap_err();
+        assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY, "{other}");
+        let message = err.fields().get("key").and_then(|m| m.first()).cloned().unwrap_or_default();
+        assert!(
+            !message.is_empty() && (other == prefix || !message.contains(other)),
+            "sem a chave: {other}: {message}"
+        );
+    }
+
+    // Acima do limite: `413` ao começar, e na confirmação de um pendente grande, que sai do bucket.
+    let big = UploadRequest { file_name: None, size: 9 };
+    let err = store.start_direct_upload(prefix, &big, minutes).unwrap_err();
+    assert_eq!((err.status(), err.code()), (StatusCode::PAYLOAD_TOO_LARGE, "RORS-WEB-413"));
+    let pending = "/loja-arquivos/.rors-uploads/leases/contract/grande.bin";
+    bucket.objects.lock().unwrap().insert(pending.into(), Bytes::from_static(b"0123456789"));
+    let err = store.finish_direct_upload(prefix, &confirm("leases/contract/grande.bin")).await.unwrap_err();
+    assert_eq!((err.status(), err.code()), (StatusCode::PAYLOAD_TOO_LARGE, "RORS-WEB-413"));
+    assert!(!bucket.objects.lock().unwrap().contains_key(pending));
+    // Um prefixo inválido é erro do programa: `500`, sem detalhe na resposta.
+    let err = store.start_direct_upload("../fora", &request, minutes).unwrap_err();
+    assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Campos desconhecidos no corpo são recusados (sem *mass assignment*).
+    assert!(toml::from_str::<UploadRequest>("size = 1\nprefix = \"outro\"").is_err());
+    assert!(toml::from_str::<UploadConfirmation>("key = \"a\"\nsize = 1").is_err());
+    assert_eq!(toml::from_str::<UploadRequest>("size = 1").unwrap(), UploadRequest { file_name: None, size: 1 });
+
+    // Fora do `s3`: `None` ao começar, e a confirmação de um arquivo já enviado pela action.
+    let memory = storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap();
+    assert_eq!(memory.start_direct_upload(prefix, &request, minutes).unwrap(), None);
+    memory.put(&key("leases/contract/a.pdf"), "abc").await.unwrap();
+    assert_eq!(memory.finish_direct_upload(prefix, &confirm("leases/contract/a.pdf")).await.unwrap().size, 3);
+}
+
+/// Fora do `s3` não há pendente: a confirmação de um arquivo acima do limite (gravado antes de o
+/// limite baixar) o recusa sem apagá-lo, ou a action `/confirm` apagaria um arquivo já confirmado.
+#[tokio::test]
+async fn disk_confirmation_refuses_a_file_over_the_limit_without_deleting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = key("leases/contract/a.pdf");
+    storage(&dir, "test", vec![]).unwrap().put(&k, "0123456789").await.unwrap();
+    let lower = storage(&dir, "test", vec![("RORS__STORAGE__MAX_OBJECT_BYTES", "8".to_owned())]).unwrap();
+    let err = lower.confirm_upload(&k).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-003"), "{err}");
+    let err =
+        lower.finish_direct_upload("leases/contract", &UploadConfirmation { key: k.to_string() }).await.unwrap_err();
+    assert_eq!(err.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(storage(&dir, "test", vec![]).unwrap().exists(&k).await.unwrap(), "o arquivo confirmado continua");
+}
+
+#[tokio::test]
 async fn direct_uploads_need_a_bucket_and_confirmation_works_everywhere() {
     let dir = tempfile::tempdir().unwrap();
     let disk = storage(&dir, "test", vec![]).unwrap();

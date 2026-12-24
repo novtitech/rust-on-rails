@@ -474,6 +474,10 @@ rors g resource Product name:string price_cents:integer   # tabela, Record, acti
 /// gerados antes dele.
 pub const RORS_UPLOAD_TS: &str = include_str!("templates/web/src/rors/upload.ts");
 
+/// O `uploadFile` do ADR 0440, sem o envio direto: o `scaffold` o troca pelo atual enquanto
+/// intacto (ADR 0454).
+pub const RORS_UPLOAD_TS_0440: &str = include_str!("templates/legacy/upload-0440.ts");
+
 /// Arquivos de `web/` (caminho relativo à raiz do projeto, conteúdo).
 pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/package.json", include_str!("templates/web/package.json")),
