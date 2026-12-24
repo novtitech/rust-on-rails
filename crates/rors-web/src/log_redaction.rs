@@ -167,10 +167,16 @@ impl Stamp {
     /// Os campos de um processo do app: o nome em `app.name`, o ambiente, o papel (`serve`,
     /// `all`, `worker` ou `scheduler`), a versão de `App::builder().version(..)` e o commit.
     pub(crate) fn of_process(ctx: &rors_core::Ctx, role: &'static str, service_version: Option<&str>) -> Self {
-        let name = &ctx.config().framework().app.name;
+        Self::of_config(ctx.config(), role, service_version)
+    }
+
+    /// Os mesmos campos de [`of_process`](Self::of_process), só da configuração: o log do
+    /// processo liga antes do boot, para os avisos dele não se perderem.
+    pub(crate) fn of_config(config: &rors_core::Config, role: &'static str, service_version: Option<&str>) -> Self {
+        let name = &config.framework().app.name;
         Self {
             service: (!name.is_empty()).then(|| name.clone()),
-            env: Some(ctx.env().to_owned()),
+            env: Some(config.env().to_owned()),
             role: Some(role),
             service_version: service_version.map(str::to_owned),
             ..Self::of_build()

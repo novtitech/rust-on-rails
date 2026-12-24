@@ -1015,3 +1015,47 @@ fn health_reports_whether_the_instance_on_this_machine_is_ready() {
     assert!(ready.status.success(), "{}", stderr(&ready));
     assert!(stdout(&ready).contains("✔ pronta"), "{}", stdout(&ready));
 }
+
+#[test]
+fn boot_warnings_reach_the_process_log() {
+    // O aviso sai no `build`, antes do servidor: o log do processo precisa estar ligado antes.
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    let mut server = cmd
+        .env("RORS__DATABASE__URL", sqlite_url(dir.path()))
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
+        .env("RORS__SERVER__PORT", port.to_string())
+        .env("RORS__LOG__FORMAT", "json")
+        .env("RORS__SECURITY__ALLOW_INSECURE__CSRF", "motivo vindo do ambiente")
+        .args(["--env", "test", "serve"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("o binário do exemplo executa");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(server.try_wait().unwrap().is_none(), "o serve encerrou antes de escutar");
+        assert!(std::time::Instant::now() < deadline, "o serve não escutou em 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = server.kill();
+    let out = server.wait_with_output().unwrap();
+    let log = format!("{}{}", stdout(&out), stderr(&out));
+    let line = log
+        .lines()
+        .find(|l| l.contains("RORS__SECURITY__ALLOW_INSECURE__CSRF"))
+        .unwrap_or_else(|| panic!("o aviso do boot (`RORS-SEC-003`) não chegou ao log:\n{log}"));
+    assert!(line.contains("RORS-SEC-003") && line.contains("foi ignorado"), "{line}");
+    // Ligar o log antes lê a configuração sem consumir o `--env`: o app sobe no ambiente pedido.
+    assert!(log.contains("RoRs") && log.contains("· hello · test"), "{log}");
+    assert!(
+        line.contains("\"role\":\"serve\"") && line.contains("\"service\":\"hello\""),
+        "com os campos do processo: {line}"
+    );
+}

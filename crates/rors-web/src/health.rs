@@ -21,7 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 /// Quanto da resposta é lido: só a linha de status interessa.
 const MAX_HEAD: usize = 1024;
 
-pub(crate) async fn run(mut builder: AppBuilder) -> ExitCode {
+pub(crate) async fn run(builder: AppBuilder) -> ExitCode {
     let config = match builder.load_config() {
         Ok(config) => config,
         Err(e) => {

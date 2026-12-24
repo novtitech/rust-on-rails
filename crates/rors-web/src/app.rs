@@ -356,17 +356,18 @@ impl AppBuilder {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     }
 
-    /// Só a configuração, nas mesmas camadas do `build`, sem os ganchos de boot.
-    pub(crate) fn load_config(&mut self) -> Result<Config, rors_core::ConfigError> {
+    /// Só a configuração, nas mesmas camadas do `build`, sem os ganchos de boot. Não consome
+    /// o builder: o `build` que vem depois lê as mesmas camadas.
+    pub(crate) fn load_config(&self) -> Result<Config, rors_core::ConfigError> {
         let mut loader = ConfigLoader::new(self.resolve_root());
-        if let Some(env) = self.env.take() {
-            loader = loader.env(env);
+        if let Some(env) = &self.env {
+            loader = loader.env(env.clone());
         }
-        if let Some(vars) = self.env_vars.take() {
-            loader = loader.env_vars(vars);
+        if let Some(vars) = &self.env_vars {
+            loader = loader.env_vars(vars.clone());
         }
-        for (k, v) in self.overrides.drain(..) {
-            loader = loader.set(k, v);
+        for (k, v) in &self.overrides {
+            loader = loader.set(k.clone(), v.clone());
         }
         loader.load()
     }
@@ -928,6 +929,18 @@ pub(crate) fn init_tracing_with(log: &LogSection, stamp: crate::log_redaction::S
     };
     if installed.is_ok() && log.callsite_limit > 0 {
         crate::log_limit::spawn_reporter(limit);
+    }
+}
+
+/// O papel dos comandos que ficam no ar e escrevem o log do processo; os demais (`routes`,
+/// `db migrate`…) não ligam o log.
+fn process_role(words: &[&str]) -> Option<&'static str> {
+    match words {
+        [] | ["serve"] => Some("serve"),
+        ["all"] => Some("all"),
+        ["worker"] => Some("worker"),
+        ["scheduler"] => Some("scheduler"),
+        _ => None,
     }
 }
 
@@ -1819,6 +1832,16 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 
     if matches!(words.as_slice(), ["health"]) {
         return crate::health::run(builder).await;
+    }
+
+    // Os avisos do boot (`RORS-SEC-003`, as chaves `allow_insecure_*`) saem durante o `build`:
+    // sem o log ligado antes dele, eles se perdem. A configuração inválida fica para o `build`,
+    // que diz o que corrigir.
+    if let Some(role) = process_role(&words)
+        && let Ok(config) = builder.load_config()
+    {
+        let stamp = crate::log_redaction::Stamp::of_config(&config, role, builder.version.as_deref());
+        init_tracing_with(&config.framework().log, stamp);
     }
 
     let app = match builder.build() {

@@ -143,6 +143,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- Os avisos emitidos no boot do app (`RORS-SEC-003` de `security.allow_insecure.*`, `storage.s3.allow_insecure_http`, `mailer.smtp.allow_insecure_plaintext`) se perdiam no binário real: o log do processo só ligava depois do `build`. Agora o `serve`, o `all`, o `worker` e o `scheduler` ligam o log antes do boot, com os mesmos campos (`service`, `env`, `role`).
 - `rors-record`: as escritas que abrem a própria transação (auditadas, `create_all` e os aninhados) desfazem essa transação no erro e esperam o rollback antes de devolver o erro. Antes, a transação era só descartada, e o `sqlx` deixava o rollback para depois. No SQLite em memória dos testes, a requisição seguinte, em outra conexão, recebia de vez em quando `500` com `database table is locked`.
 - O worker de jobs não deixa mais um job preso como "em execução" até `jobs.lock_timeout` quando o desligamento chega no instante em que a reserva do job volta do banco: a reserva não é mais cancelada pelo desligamento, e o worker devolve à fila, ao parar, todo job que ainda esteja reservado por ele, não só quando `jobs.shutdown_timeout` estoura.
 
