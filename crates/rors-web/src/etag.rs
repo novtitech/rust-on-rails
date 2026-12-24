@@ -6,7 +6,7 @@
 //! em memória, e o hash não lê nada além dele. Respostas com `ETag` próprio ou
 //! `Cache-Control: no-store` passam intactas.
 
-use axum::body::{Body, HttpBody as _};
+use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -370,7 +370,7 @@ async fn tag(response: Response, if_none_match: Option<&HeaderValue>) -> Respons
     }
     let (mut parts, body) = response.into_parts();
     let limit = usize::try_from(MAX_BODY).unwrap_or(usize::MAX);
-    let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
+    let Some(bytes) = whole_body(body, limit).await else {
         // O corpo de tamanho exato falhou na leitura: a resposta já não pode ser entregue inteira.
         return AppError::internal("corpo da resposta ilegível ao calcular o ETag").into_response();
     };
@@ -383,6 +383,29 @@ async fn tag(response: Response, if_none_match: Option<&HeaderValue>) -> Respons
     }
     parts.headers.insert(header::ETAG, etag);
     Response::from_parts(parts, Body::from(bytes))
+}
+
+/// O corpo inteiro, até `limit` bytes, ou `None` se a leitura falhar ou passar do limite. Um
+/// corpo de um pedaço só, o caso comum, volta como veio, sem cópia e sem a fila que o
+/// `axum::body::to_bytes` aloca em toda resposta (ADR 0062). Os *trailers* são descartados, como
+/// no `to_bytes`.
+async fn whole_body(mut body: Body, limit: usize) -> Option<Bytes> {
+    let mut first: Option<Bytes> = None;
+    let mut joined: Vec<u8> = Vec::new();
+    let mut total = 0usize;
+    while let Some(frame) = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await {
+        let Ok(data) = frame.ok()?.into_data() else { continue };
+        total = total.checked_add(data.len()).filter(|t| *t <= limit)?;
+        match first.take() {
+            None if joined.is_empty() => first = Some(data),
+            Some(previous) => {
+                joined.extend_from_slice(&previous);
+                joined.extend_from_slice(&data);
+            }
+            None => joined.extend_from_slice(&data),
+        }
+    }
+    Some(first.unwrap_or_else(|| Bytes::from(joined)))
 }
 
 /// `Cache-Control: no-store`: a resposta não é guardada, então não é revalidada com `304`.
@@ -464,6 +487,38 @@ mod tests {
         assert_eq!(ETag::of_bytes(&body).0, etag_of(&body), "a mesma do ETag automático");
         let bad: std::collections::HashMap<(u8, u8), u8> = [((1, 2), 3)].into();
         assert_eq!(ETag::of_json(&bad).unwrap_err().status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// Corpo de vários pedaços, entregues um por vez.
+    struct Chunks(std::collections::VecDeque<&'static [u8]>);
+
+    impl futures_core::Stream for Chunks {
+        type Item = Result<Bytes, std::io::Error>;
+
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready(self.0.pop_front().map(|chunk| Ok(Bytes::from_static(chunk))))
+        }
+    }
+
+    fn chunks(parts: &[&'static [u8]]) -> Body {
+        Body::from_stream(Chunks(parts.iter().copied().collect()))
+    }
+
+    #[tokio::test]
+    async fn the_whole_body_keeps_a_single_chunk_and_joins_several_up_to_the_limit() {
+        let single = Bytes::from_static(b"{\"ok\":true}");
+        let read = whole_body(Body::from(single.clone()), 64).await.expect("um pedaço");
+        assert_eq!(read.as_ptr(), single.as_ptr(), "um pedaço só volta sem cópia");
+
+        assert_eq!(whole_body(chunks(&[b"ab", b"cd", b"e"]), 64).await.as_deref(), Some(&b"abcde"[..]));
+        assert_eq!(whole_body(chunks(&[b"", b"xy"]), 64).await.as_deref(), Some(&b"xy"[..]));
+        assert_eq!(whole_body(chunks(&[]), 64).await.as_deref(), Some(&b""[..]));
+        assert_eq!(whole_body(chunks(&[b"abc", b"de"]), 5).await.as_deref(), Some(&b"abcde"[..]));
+        assert!(whole_body(chunks(&[b"abc", b"def"]), 5).await.is_none(), "passa do limite");
+        assert!(whole_body(Body::from("abcdef"), 5).await.is_none(), "um pedaço acima do limite");
     }
 
     #[test]
