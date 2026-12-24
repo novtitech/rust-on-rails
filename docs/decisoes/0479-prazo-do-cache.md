@@ -35,4 +35,4 @@ O serviço `database` (ADR 0463) guarda os valores na tabela `rors_cache` e espe
 ## Fora deste incremento
 
 - A purga numa task à parte, fora do prazo da gravação.
-- Métricas de acerto, falta, falha e prazo estourado no `/metrics` (ADR 0463).
+- Métricas de acerto, falta, falha e prazo estourado no `/metrics` (ADR 0463) (chegou no [ADR 0480](0480-metricas-do-cache.md)).

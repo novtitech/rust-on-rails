@@ -56,4 +56,4 @@ Um cache compartilhado pede um serviço fora do processo. O Redis é o usual, ma
 - O tenant do escopo na chave automaticamente (chegou no [ADR 0477](0477-cache-separado-por-tenant.md)), e um `cache.namespace` para aplicações no mesmo banco.
 - Conferir a tabela `rors_cache` no `rors doctor` ou no boot.
 - Uma migration gerada pelo `rors new` quando o projeto escolhe o cache no banco.
-- Métricas de acerto, falta e falha do banco no `/metrics`.
+- Métricas de acerto, falta e falha do banco no `/metrics` (chegou no [ADR 0480](0480-metricas-do-cache.md)).
