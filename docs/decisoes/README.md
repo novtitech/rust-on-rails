@@ -465,4 +465,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0460](0460-listagem-por-prefixo-no-storage.md) | Listagem por prefixo no storage (`Storage::list` paginada por cursor, `ListObjectsV2` no `s3`, sem seguir links no `disk`) | Proposta |
 | [0461](0461-limpeza-dos-uploads-orfaos.md) | Limpeza dos uploads órfãos no `scaffold` (job diário `DiscardOrphan<Record>Files`, arquivos com mais de um dia que nenhum registro aponta) | Proposta |
 | [0462](0462-cache-em-memoria.md) | Cache de valores em memória (`rors-cache`: `.cache()`, `ctx.cache()`, `fetch` com prazo, serviços `memory` e `null`) | Proposta |
+| [0463](0463-cache-no-banco.md) | Cache no banco (`cache.store = "database"`, tabela `rors_cache` compartilhada entre as instâncias, `fetch` que não falha com o banco fora do ar) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
