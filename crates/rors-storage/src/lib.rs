@@ -127,7 +127,7 @@ impl Storage {
                 if let Some(warning) = s3_memory_warning(section.max_object_bytes) {
                     tracing::warn!("{warning}");
                 }
-                Backend::S3(Arc::new(s3::S3::from_section(&section.s3, config.env())?))
+                Backend::S3(Arc::new(s3::S3::from_section(&section.s3, config.env(), config.root())?))
             }
             "memory" if matches!(config.env(), "development" | "test") => Backend::Memory(Mutex::default()),
             "memory" => {

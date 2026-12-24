@@ -4,6 +4,7 @@
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,8 @@ pub(crate) struct S3 {
     secret_access_key: String,
     timeout: Duration,
     tls: bool,
+    /// O cliente TLS do `endpoint` `https://`: as raízes públicas ou as do `ca_file` (ADR 0475).
+    connector: Option<tokio_rustls::TlsConnector>,
     /// O host da conexão e do TLS: `<bucket>.<host>` ou, com `path_style`, o do endpoint.
     host: Host<String>,
     port: u16,
@@ -378,7 +381,7 @@ struct Reply {
 impl S3 {
     /// Confere `[storage.s3]` no boot. `http://` só passa em `development` e `test`, ou com
     /// `allow_insecure_http` para um host da rede interna (ADR 0468).
-    pub(crate) fn from_section(section: &S3Section, env: &str) -> Result<Self, StorageError> {
+    pub(crate) fn from_section(section: &S3Section, env: &str, root: &Path) -> Result<Self, StorageError> {
         let invalid = |msg: String| StorageError::Config(msg);
         check_bucket(&section.bucket)?;
         if section.region.is_empty()
@@ -458,6 +461,18 @@ impl S3 {
             }
             _ => return Err(bad("precisa ser `https://`")),
         };
+        // Sem TLS, uma CA não teria o que conferir: a chave esquecida ali seria uma falsa garantia.
+        let connector = match (tls, section.ca_file.is_empty()) {
+            (true, _) => Some(tls_connector(&section.ca_file, root)?),
+            (false, true) => None,
+            (false, false) => {
+                return Err(invalid(
+                    "`storage.s3.ca_file` só vale com um `storage.s3.endpoint` `https://`; com `http://`, não há \
+                     certificado para conferir"
+                        .to_owned(),
+                ));
+            }
+        };
         let port = url.port_or_known_default().ok_or_else(|| bad("não tem porta"))?;
         let (host, authority) = bucket_host(&url, endpoint_host, section, &bad)?;
         let presign = if section.public_endpoint.is_empty() {
@@ -473,6 +488,7 @@ impl S3 {
             secret_access_key: section.secret_access_key.clone(),
             timeout,
             tls,
+            connector,
             host,
             port,
             authority,
@@ -1015,7 +1031,8 @@ impl S3 {
         let tcp = self.connect().await?;
         if self.tls {
             let name = self.server_name()?;
-            let stream = connector()?.connect(name, tcp).await.map_err(|_| ErrorKind::ConnectionAborted)?;
+            let connector = self.connector.as_ref().ok_or(ErrorKind::Unsupported)?;
+            let stream = connector.connect(name, tcp).await.map_err(|_| ErrorKind::ConnectionAborted)?;
             exchange(stream, request, connection_limit).await
         } else {
             exchange(tcp, request, connection_limit).await
@@ -1098,28 +1115,74 @@ where
     Ok(Reply { status: parts.status, headers: parts.headers, body })
 }
 
-/// O cliente TLS com as raízes públicas embutidas, montado uma vez.
-fn connector() -> Result<tokio_rustls::TlsConnector, ErrorKind> {
-    static CONNECTOR: OnceLock<Option<tokio_rustls::TlsConnector>> = OnceLock::new();
-    CONNECTOR
-        .get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .ok()?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            Some(tokio_rustls::TlsConnector::from(Arc::new(config)))
-        })
-        .clone()
-        .ok_or(ErrorKind::Unsupported)
+/// O cliente TLS do `endpoint`, conferido no boot: com `ca_file` vazio, as raízes públicas
+/// embutidas, montadas uma vez; com ele, só as CAs do arquivo (ADR 0475).
+fn tls_connector(ca_file: &str, root: &Path) -> Result<tokio_rustls::TlsConnector, StorageError> {
+    static PUBLIC: OnceLock<Option<tokio_rustls::TlsConnector>> = OnceLock::new();
+    let unavailable = || StorageError::Config("o cliente TLS do serviço `s3` não pôde ser montado".to_owned());
+    if ca_file.is_empty() {
+        return PUBLIC
+            .get_or_init(|| {
+                let mut roots = rustls::RootCertStore::empty();
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                client_config(roots)
+            })
+            .clone()
+            .ok_or_else(unavailable);
+    }
+    client_config(ca_roots(ca_file, root)?).ok_or_else(unavailable)
+}
+
+/// As CAs do `ca_file`, e só elas: as raízes públicas não entram (ADR 0475).
+fn ca_roots(ca_file: &str, root: &Path) -> Result<rustls::RootCertStore, StorageError> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject as _;
+    let path = root.join(ca_file);
+    let bad = |what: &str| StorageError::Config(format!("`storage.s3.ca_file = \"{ca_file}\"` {what}"));
+    let certs = CertificateDer::pem_file_iter(&path)
+        .map_err(|_| bad("não pôde ser lido: confira o caminho, relativo à raiz do projeto"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| bad("não é um arquivo PEM válido"))?;
+    if certs.is_empty() {
+        return Err(bad("não tem nenhum certificado (`-----BEGIN CERTIFICATE-----`)"));
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in certs {
+        roots.add(cert).map_err(|_| bad("tem um certificado que não serve como CA"))?;
+    }
+    Ok(roots)
+}
+
+fn client_config(roots: rustls::RootCertStore) -> Option<tokio_rustls::TlsConnector> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Some(tokio_rustls::TlsConnector::from(Arc::new(config)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0475: com `ca_file`, as raízes são só as CAs do arquivo, sem as públicas embutidas.
+    #[test]
+    fn a_ca_file_replaces_the_public_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let pem: String = (0..2)
+            .map(|_| {
+                let key = rcgen::KeyPair::generate().unwrap();
+                let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+                params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+                params.self_signed(&key).unwrap().pem()
+            })
+            .collect();
+        std::fs::write(dir.path().join("cas.pem"), pem).unwrap();
+        assert_eq!(ca_roots("cas.pem", dir.path()).unwrap().len(), 2, "as duas CAs do arquivo, e nada mais");
+        assert!(webpki_roots::TLS_SERVER_ROOTS.len() > 2);
+    }
 
     #[test]
     fn a_big_part_gets_time_to_travel_at_one_mib_per_second() {
@@ -1195,21 +1258,23 @@ mod tests {
 
     #[test]
     fn the_bucket_goes_to_the_host_or_to_the_path() {
-        let aws = S3::from_section(&section("", false), "production").unwrap();
+        let aws = S3::from_section(&section("", false), "production", Path::new(".")).unwrap();
         assert!(aws.tls);
         assert_eq!(
             (aws.authority.as_str(), aws.port, aws.prefix.as_str()),
             ("loja-arquivos.s3.us-east-1.amazonaws.com", 443, "")
         );
 
-        let minio = S3::from_section(&section("http://minio.local:9000", true), "development").unwrap();
+        let minio = S3::from_section(&section("http://minio.local:9000", true), "development", Path::new(".")).unwrap();
         assert!(!minio.tls);
         assert_eq!(
             (minio.authority.as_str(), minio.port, minio.prefix.as_str()),
             ("minio.local:9000", 9000, "/loja-arquivos")
         );
 
-        let r2 = S3::from_section(&section("https://conta.r2.cloudflarestorage.com/", false), "production").unwrap();
+        let r2 =
+            S3::from_section(&section("https://conta.r2.cloudflarestorage.com/", false), "production", Path::new("."))
+                .unwrap();
         assert_eq!(r2.authority, "loja-arquivos.conta.r2.cloudflarestorage.com");
     }
 
@@ -1218,7 +1283,7 @@ mod tests {
         let insecure = |endpoint: &str| {
             let mut s3 = section(endpoint, true);
             s3.allow_insecure_http = true;
-            S3::from_section(&s3, "production")
+            S3::from_section(&s3, "production", Path::new("."))
         };
         for internal in [
             "http://seaweedfs:8333",
@@ -1257,14 +1322,17 @@ mod tests {
         let https = insecure("https://s3.exemplo.com").unwrap();
         assert!(https.tls && https.presigns(), "a chave não muda nada com `https://`");
         assert!(!insecure("http://seaweedfs:8333").unwrap().presigns(), "a URL assinada levaria ao host interno");
-        let dev = S3::from_section(&section("http://minio.local:9000", true), "development").unwrap();
+        let dev = S3::from_section(&section("http://minio.local:9000", true), "development", Path::new(".")).unwrap();
         assert!(dev.presigns(), "o MinIO local de `development` continua com URLs assinadas");
         for bare in ["seaweedfs:8333", "localhost:9000"] {
             let err = insecure(bare).err().unwrap().to_string();
             assert!(err.contains("precisa ser `https://`"), "{bare}: {err}");
         }
 
-        let off = S3::from_section(&section("http://seaweedfs:8333", true), "production").err().unwrap().to_string();
+        let off = S3::from_section(&section("http://seaweedfs:8333", true), "production", Path::new("."))
+            .err()
+            .unwrap()
+            .to_string();
         assert!(off.contains("storage.s3.allow_insecure_http = true"), "sem a chave, a mensagem ensina: {off}");
     }
 
@@ -1274,7 +1342,7 @@ mod tests {
             let mut s3 = section(endpoint, path_style);
             s3.allow_insecure_http = true;
             s3.public_endpoint = public.into();
-            S3::from_section(&s3, env)
+            S3::from_section(&s3, env, Path::new("."))
         };
         let s3 = with_public("http://seaweedfs:8333", "https://arquivos.loja.com", true, "production").unwrap();
         assert!(s3.presigns(), "com o endereço público, o bucket interno volta a ter URLs assinadas");

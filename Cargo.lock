@@ -2161,6 +2161,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rcgen",
  "rors-core",
  "rors-web",
  "rustls",

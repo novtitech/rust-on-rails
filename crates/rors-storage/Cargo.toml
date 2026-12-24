@@ -29,6 +29,8 @@ uuid.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+# A CA e o certificado do bucket falso por HTTPS (ADR 0475).
+rcgen.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true

@@ -985,6 +985,87 @@ fn s3_vars(endpoint: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Um terminador TLS em `localhost` na frente do bucket falso, com o certificado de uma CA criada
+/// no teste. Devolve o endpoint `https://localhost:<porta>` e o PEM da CA.
+async fn tls_front(plain: &str) -> (String, String) {
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.distinguished_name.push(rcgen::DnType::CommonName, "CA de teste do rors-storage");
+    let ca = params.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::new(params, ca_key);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap().signed_by(&key, &issuer).unwrap();
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let private = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], private.into())
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let target = plain.trim_start_matches("http://").to_owned();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (acceptor, target) = (acceptor.clone(), target.clone());
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else { return };
+                let Ok(mut back) = tokio::net::TcpStream::connect(&target).await else { return };
+                // O fim da conexão de qualquer lado encerra a cópia; o resultado não importa.
+                let _ = tokio::io::copy_bidirectional(&mut tls, &mut back).await;
+            });
+        }
+    });
+    (format!("https://localhost:{port}"), ca.pem())
+}
+
+/// ADR 0475: com `storage.s3.ca_file`, o cliente confia só nas CAs do arquivo. Sem ele, as
+/// raízes públicas não conhecem uma CA própria, e nada passa. O arquivo é conferido no boot.
+#[tokio::test]
+async fn s3_over_https_trusts_only_the_cas_of_ca_file() {
+    let (plain, bucket) = fake_bucket().await;
+    let (endpoint, ca_pem) = tls_front(&plain).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("config")).unwrap();
+    std::fs::write(dir.path().join("config/ca.pem"), &ca_pem).unwrap();
+    let with_ca = |file: &str| {
+        let mut vars = s3_vars(&endpoint);
+        vars.push(("RORS__STORAGE__S3__CA_FILE", file.to_owned()));
+        vars
+    };
+
+    let k = key("notas/1.txt");
+    let store = storage(&dir, "production", with_ca("config/ca.pem")).expect("https com a CA própria");
+    assert_eq!(store.put(&k, "oi").await.unwrap(), 2);
+    assert_eq!(store.get(&k).await.unwrap().as_deref(), Some(&b"oi"[..]));
+    assert_eq!(bucket.seen("PUT ").len(), 1, "o pedido passou pelo TLS até o bucket");
+
+    let public = storage(&dir, "production", s3_vars(&endpoint)).expect("as raízes públicas");
+    assert!(public.get(&k).await.is_err(), "a CA própria não está entre as raízes públicas");
+    assert_eq!(bucket.seen("GET ").len(), 1, "sem a CA, o pedido não chega ao bucket");
+
+    std::fs::write(dir.path().join("config/vazio.pem"), "nada aqui\n").unwrap();
+    let garbage = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    std::fs::write(dir.path().join("config/lixo.pem"), garbage).unwrap();
+    for (file, expected) in [
+        ("config/nao-existe.pem", "não pôde ser lido"),
+        ("config/vazio.pem", "não tem nenhum certificado"),
+        ("config/lixo.pem", "não serve como CA"),
+    ] {
+        let err = storage(&dir, "production", with_ca(file)).unwrap_err();
+        assert!(err.contains("storage.s3.ca_file") && err.contains(expected), "{file}: {err}");
+        assert!(!err.contains("nada aqui") && !err.contains("AAAA"), "o conteúdo do arquivo fica fora: {err}");
+    }
+
+    let mut vars = s3_vars(&plain);
+    vars.push(("RORS__STORAGE__S3__CA_FILE", "config/ca.pem".to_owned()));
+    let err = storage(&dir, "test", vars).unwrap_err();
+    assert!(err.contains("só vale com um `storage.s3.endpoint` `https://`"), "{err}");
+}
+
 #[tokio::test]
 async fn s3_round_trips_objects_through_signed_requests() {
     let (endpoint, bucket) = fake_bucket().await;
