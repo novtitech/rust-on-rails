@@ -40,6 +40,37 @@ async fn the_cache_serves_the_computed_value_to_the_next_requests() {
     assert_eq!(app.get("/cache-test/total").await.text(), "101", "sem o valor, calcula de novo");
 }
 
+/// Quantas vezes o cálculo lento rodou.
+static SLOW: AtomicU64 = AtomicU64::new(0);
+
+/// Um cálculo que demora, para as requisições simultâneas chegarem durante ele.
+#[action(GET "/cache-test/slow", name = "cache_test.slow")]
+pub async fn slow(ctx: Ctx) -> Result<String> {
+    let total: u64 = ctx
+        .cache()
+        .fetch("cache-test:slow", Duration::from_secs(60), || async {
+            let run = SLOW.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<_, AppError>(run + 500)
+        })
+        .await?;
+    Ok(total.to_string())
+}
+
+#[tokio::test]
+async fn simultaneous_requests_compute_the_cached_value_once() {
+    let app = TestApp::new(hello::app().cache());
+    let (a, b, c, d) = tokio::join!(
+        app.get("/cache-test/slow"),
+        app.get("/cache-test/slow"),
+        app.get("/cache-test/slow"),
+        app.get("/cache-test/slow"),
+    );
+    let bodies = [a.text(), b.text(), c.text(), d.text()];
+    assert!(bodies.iter().all(|body| body == "500"), "{bodies:?}");
+    assert_eq!(SLOW.load(Ordering::SeqCst), 1, "as outras esperaram o primeiro cálculo");
+}
+
 #[tokio::test]
 async fn an_invalid_cache_section_stops_the_boot() {
     let err = hello::app().cache().set("cache.store", "redis").env("test").build().expect_err("boot recusado");

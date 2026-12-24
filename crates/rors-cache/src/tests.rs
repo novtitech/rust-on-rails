@@ -147,3 +147,104 @@ fn an_invalid_cache_section_stops_the_boot() {
     }
     assert!(cache(vec![("RORS__CACHE__MAX_VALUE_BYTES", "67108864")]).is_ok());
 }
+
+/// `n` chamadas ao mesmo tempo do `fetch` de `key`, cada cálculo demorando um segundo; devolve
+/// os resultados e quantas vezes o cálculo rodou. O primeiro cálculo falha se `first_fails`.
+async fn concurrent_fetches(
+    cache: &Arc<Cache>,
+    key: &'static str,
+    n: usize,
+    first_fails: bool,
+) -> (Vec<Result<u64, CacheError>>, u64) {
+    let computed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..n {
+        let (cache, computed) = (Arc::clone(cache), Arc::clone(&computed));
+        set.spawn(async move {
+            cache
+                .fetch(key, MINUTE, || async {
+                    let run = computed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if first_fails && run == 0 {
+                        return Err(CacheError::Config("o cálculo falhou".into()));
+                    }
+                    Ok(42)
+                })
+                .await
+        });
+    }
+    let results = set.join_all().await;
+    (results, computed.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_fetches_of_one_key_compute_once() {
+    let cache = Arc::new(cache(vec![]).unwrap());
+    let start = Instant::now();
+    let (results, computed) = concurrent_fetches(&cache, "painel", 8, false).await;
+    assert_eq!(computed, 1, "as outras sete esperaram pela primeira");
+    assert!(results.iter().all(|r| matches!(r, Ok(42))), "{results:?}");
+    assert_eq!(start.elapsed(), Duration::from_secs(1), "ninguém calculou depois da primeira");
+    assert_eq!(cache.flights_in_progress(), 0, "a chave sai do mapa quando todas terminam");
+
+    // Chaves diferentes não esperam umas pelas outras.
+    let start = Instant::now();
+    let (a, b) = tokio::join!(concurrent_fetches(&cache, "a", 2, false), concurrent_fetches(&cache, "b", 2, false));
+    assert_eq!((a.1, b.1), (1, 1));
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_the_first_fetch_fails_the_others_compute_without_a_queue() {
+    let cache = Arc::new(cache(vec![]).unwrap());
+    let start = Instant::now();
+    let (results, computed) = concurrent_fetches(&cache, "falha", 4, true).await;
+    assert_eq!(results.iter().filter(|r| r.is_err()).count(), 1, "só a primeira falha: {results:?}");
+    assert_eq!(computed, 4, "sem valor guardado, cada uma das outras calcula");
+    assert_eq!(start.elapsed(), Duration::from_secs(2), "as outras calculam juntas, não uma depois da outra");
+    assert_eq!(cache.flights_in_progress(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_first_fetch_releases_the_key() {
+    let cache = Arc::new(cache(vec![]).unwrap());
+    let first = {
+        let cache = Arc::clone(&cache);
+        tokio::spawn(async move {
+            cache
+                .fetch("cancelado", MINUTE, || async {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    Ok::<_, CacheError>(1_u64)
+                })
+                .await
+        })
+    };
+    tokio::task::yield_now().await;
+    assert_eq!(cache.flights_in_progress(), 1, "a primeira está calculando");
+    let waiting = {
+        let cache = Arc::clone(&cache);
+        tokio::spawn(async move { cache.fetch("cancelado", MINUTE, || async { Ok::<_, CacheError>(2_u64) }).await })
+    };
+    tokio::task::yield_now().await;
+    first.abort();
+    assert_eq!(waiting.await.unwrap().unwrap(), 2, "a que esperava calcula quando a primeira é cancelada");
+    assert!(first.await.unwrap_err().is_cancelled());
+    assert_eq!(cache.flights_in_progress(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn single_flight_can_be_turned_off() {
+    let cache = Arc::new(cache(vec![("RORS__CACHE__SINGLE_FLIGHT", "false")]).unwrap());
+    let (_, computed) = concurrent_fetches(&cache, "painel", 4, false).await;
+    assert_eq!(computed, 4, "desligado, toda chamada sem valor calcula");
+    let null = Arc::new(cache_null());
+    let start = Instant::now();
+    let (_, computed) = concurrent_fetches(&null, "painel", 4, false).await;
+    assert_eq!(computed, 4, "o `null` não guarda nada para as outras lerem");
+    assert_eq!(start.elapsed(), Duration::from_secs(1), "no `null`, ninguém espera pela primeira");
+    assert_eq!(null.flights_in_progress(), 0);
+}
+
+fn cache_null() -> Cache {
+    cache(vec![("RORS__CACHE__STORE", "null")]).unwrap()
+}

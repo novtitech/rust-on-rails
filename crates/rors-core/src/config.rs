@@ -100,11 +100,13 @@ pub struct CacheSection {
     pub max_entries: usize,
     /// Maior valor aceito, em bytes, depois de convertido em JSON (padrão 1 MiB).
     pub max_value_bytes: usize,
+    /// Junta as chamadas simultâneas do `fetch` para a mesma chave (padrão `true`, ADR 0464).
+    pub single_flight: bool,
 }
 
 impl Default for CacheSection {
     fn default() -> Self {
-        Self { store: "memory".into(), max_entries: 10_000, max_value_bytes: 1024 * 1024 }
+        Self { store: "memory".into(), max_entries: 10_000, max_value_bytes: 1024 * 1024, single_flight: true }
     }
 }
 
@@ -1884,6 +1886,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "cache.max_value_bytes",
         description: "Maior valor aceito, em bytes, depois de convertido em JSON (padrão `1048576`, 1 MiB; de 1 byte a 64 MiB). Um valor maior não é guardado: `put` recusa com `RORS-CACHE-003`, e `fetch` devolve o valor calculado sem guardá-lo. Fora da faixa impede o boot (`RORS-CACHE-001`).",
         kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.single_flight",
+        description: "Junta as chamadas simultâneas do `fetch` para a mesma chave vazia, dentro do processo (ADR 0464; padrão `true`): a primeira calcula e guarda, e as outras esperam por ela e leem o valor guardado, em vez de repetir a consulta cara ao mesmo tempo. Se a primeira não guardou (erro, valor grande demais, cancelada), cada uma das outras calcula. Com `false`, toda chamada sem valor calcula. Não vale no `null`.",
+        kind: "boolean",
         reloadable: false,
         sensitive: false,
         since: "0.6",
@@ -3983,10 +3993,16 @@ mod tests {
         assert_eq!((cache.store.as_str(), cache.max_entries, cache.max_value_bytes), ("memory", 10_000, 1024 * 1024));
 
         let dir = project(&[("rors.toml", "[cache]\nmax_entries = 50\n")]);
-        let vars = vec![("RORS__CACHE__STORE", "null"), ("RORS__CACHE__MAX_VALUE_BYTES", "2048")];
+        let vars = vec![
+            ("RORS__CACHE__STORE", "null"),
+            ("RORS__CACHE__MAX_VALUE_BYTES", "2048"),
+            ("RORS__CACHE__SINGLE_FLIGHT", "false"),
+        ];
         let cache = loader(&dir).env_vars(vars).load().unwrap().framework().cache.clone();
         assert_eq!((cache.store.as_str(), cache.max_entries, cache.max_value_bytes), ("null", 50, 2048));
-        for key in ["cache.store", "cache.max_entries", "cache.max_value_bytes"] {
+        assert!(!cache.single_flight, "desligável");
+        assert!(CacheSection::default().single_flight, "ligado por padrão");
+        for key in ["cache.store", "cache.max_entries", "cache.max_value_bytes", "cache.single_flight"] {
             assert!(Config::explain(key).is_some(), "{key}");
             assert!(!Config::is_sensitive(key), "{key}");
         }

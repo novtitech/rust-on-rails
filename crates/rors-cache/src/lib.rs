@@ -73,6 +73,9 @@ pub enum CacheError {
 pub struct Cache {
     store: Store,
     max_value_bytes: usize,
+    /// As chaves em cálculo no `fetch` (ADR 0464); `None` com `cache.single_flight = false` e
+    /// no `null`, que não guarda nada para os outros lerem.
+    flights: Option<Flights>,
 }
 
 enum Store {
@@ -119,7 +122,12 @@ impl Cache {
                 )));
             }
         };
-        Ok(Self { store, max_value_bytes: section.max_value_bytes })
+        Ok(Self::new(store, section))
+    }
+
+    fn new(store: Store, section: &rors_core::config::CacheSection) -> Self {
+        let flights = (section.single_flight && !matches!(store, Store::Null)).then(Flights::default);
+        Self { store, max_value_bytes: section.max_value_bytes, flights }
     }
 
     /// Monta o cache de `[cache]` com o banco `db` para o serviço `database` (ADR 0463); os
@@ -135,8 +143,7 @@ impl Cache {
             return Self::from_config(config);
         }
         check_limits(section)?;
-        let store = Store::Database(database::Database::new(db, section.max_entries));
-        Ok(Self { store, max_value_bytes: section.max_value_bytes })
+        Ok(Self::new(Store::Database(database::Database::new(db, section.max_entries)), section))
     }
 
     /// O valor guardado em `key`, se existe e não venceu.
@@ -169,7 +176,10 @@ impl Cache {
     /// guardado por `ttl` e devolvido. Um valor maior que `cache.max_value_bytes` é devolvido
     /// sem ser guardado, e um erro de `compute` não guarda nada.
     ///
-    /// Duas chamadas ao mesmo tempo com a mesma chave vazia calculam as duas. Uma falha do
+    /// Chamadas ao mesmo tempo com a mesma chave vazia calculam uma vez (ADR 0464): a primeira
+    /// calcula e guarda, e as outras esperam por ela e leem o valor guardado. Se a primeira não
+    /// guardou (erro, valor grande demais, cancelada), cada uma das outras calcula, sem fila.
+    /// Vale dentro do processo; `cache.single_flight = false` desliga. Uma falha do
     /// serviço (o banco do `database` fora do ar) não falha o `fetch`: o valor é calculado, a
     /// falha vai para o log (`warn`), e o valor não é gravado (o banco que não leu não grava).
     ///
@@ -189,19 +199,29 @@ impl Cache {
         Fut: Future<Output = Result<T, E>>,
     {
         check_key(key)?;
-        // Um valor de outro tipo (o formato mudou num deploy) é tratado como ausente e trocado.
-        let readable = match self.read(key).await {
-            Ok(Some(bytes)) => {
-                if let Ok(value) = serde_json::from_slice(&bytes) {
-                    return Ok(value);
+        let mut readable = match self.lookup(key).await {
+            Lookup::Hit(value) => return Ok(value),
+            Lookup::Miss => true,
+            Lookup::Unreadable => false,
+        };
+        let flight = self.flights.as_ref().map(|flights| flights.join(key));
+        // Quem chega primeiro calcula segurando a trava da chave; quem chega durante o cálculo
+        // espera ele terminar e lê de novo. A trava cai com o `_leader`, antes do `flight`,
+        // também quando o future é cancelado.
+        let _leader = match &flight {
+            Some(flight) => match flight.lock.try_lock() {
+                Ok(leader) => Some(leader),
+                Err(_) => {
+                    drop(flight.lock.lock().await);
+                    readable = match self.lookup(key).await {
+                        Lookup::Hit(value) => return Ok(value),
+                        Lookup::Miss => true,
+                        Lookup::Unreadable => false,
+                    };
+                    None
                 }
-                true
-            }
-            Ok(None) => true,
-            Err(error) => {
-                tracing::warn!(%error, "o cache falhou ao ler; o valor é calculado e não é gravado");
-                false
-            }
+            },
+            None => None,
         };
         let value = compute().await?;
         // Com o serviço fora do ar, gravar seria esperar de novo pelo mesmo erro.
@@ -227,6 +247,25 @@ impl Cache {
             #[cfg(any(feature = "sqlite", feature = "postgres"))]
             Store::Database(database) => database.delete(key, now_ms()).await.map_err(|e| failed("apagar", key, e))?,
         })
+    }
+
+    /// Lê `key` para o `fetch`: um valor de outro tipo (o formato mudou num deploy) conta como
+    /// ausente e é trocado; uma falha do serviço vai para o log.
+    async fn lookup<T: DeserializeOwned>(&self, key: &str) -> Lookup<T> {
+        match self.read(key).await {
+            Ok(Some(bytes)) => serde_json::from_slice(&bytes).map_or(Lookup::Miss, Lookup::Hit),
+            Ok(None) => Lookup::Miss,
+            Err(error) => {
+                tracing::warn!(%error, "o cache falhou ao ler; o valor é calculado e não é gravado");
+                Lookup::Unreadable
+            }
+        }
+    }
+
+    /// Quantas chaves estão em cálculo no `fetch` agora.
+    #[cfg(test)]
+    fn flights_in_progress(&self) -> usize {
+        self.flights.as_ref().map_or(0, |f| f.keys.lock().unwrap_or_else(PoisonError::into_inner).len())
     }
 
     fn encode<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<Arc<[u8]>, CacheError> {
@@ -278,6 +317,47 @@ impl Cache {
             }
         }
         Ok(())
+    }
+}
+
+/// O que o `fetch` achou no cache.
+enum Lookup<T> {
+    Hit(T),
+    Miss,
+    /// O serviço falhou: calcula, mas não grava.
+    Unreadable,
+}
+
+/// As chaves em cálculo no `fetch`, cada uma com a sua trava. Uma chave sai do mapa quando a
+/// última chamada que a usava termina, e o mapa nunca guarda mais chaves que as chamadas em
+/// andamento.
+#[derive(Default)]
+struct Flights {
+    keys: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Flights {
+    fn join(&self, key: &str) -> Flight<'_> {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = Arc::clone(keys.entry(key.to_owned()).or_default());
+        Flight { flights: self, key: key.to_owned(), lock }
+    }
+}
+
+/// Uma chamada do `fetch` numa chave em cálculo.
+struct Flight<'a> {
+    flights: &'a Flights,
+    key: String,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        let mut keys = self.flights.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        // As cópias da trava nascem e morrem com o mapa travado: 2 é esta e a do mapa.
+        if Arc::strong_count(&self.lock) == 2 {
+            keys.remove(&self.key);
+        }
     }
 }
 
