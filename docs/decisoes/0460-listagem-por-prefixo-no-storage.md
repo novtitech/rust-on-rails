@@ -72,5 +72,5 @@ Os três ADRs deixaram essa limpeza para depois, e ela começa por uma listagem.
 
 - O `memory` percorre o mapa desde o começo a cada página. Ele só existe em `development` e `test`.
 
-- A limpeza dos uploads órfãos em si: um job gerado pelo `scaffold`, que lista o prefixo de cada `attachment`, compara com a coluna e apaga os mais velhos que um prazo.
+- A limpeza dos uploads órfãos em si: um job gerado pelo `scaffold`, que lista o prefixo de cada `attachment`, compara com a coluna e apaga os mais velhos que um prazo (chegou no [ADR 0461](0461-limpeza-dos-uploads-orfaos.md)).
 - Listar só um nível (com `delimiter`), como pastas.

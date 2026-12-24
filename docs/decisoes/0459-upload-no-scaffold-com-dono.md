@@ -70,6 +70,6 @@ O [ADR 0454](0454-envio-direto-no-scaffold.md) deixou como pendência prender a 
 ## Fora deste incremento
 
 - A API com dono para Records com arquivo.
-- Cota de arquivos por usuário e limpeza dos enviados que nunca foram gravados (a listagem chegou no [ADR 0460](0460-listagem-por-prefixo-no-storage.md)).
+- Cota de arquivos por usuário e limpeza dos enviados que nunca foram gravados (a limpeza chegou no [ADR 0461](0461-limpeza-dos-uploads-orfaos.md)).
 - A conferência da pasta no próprio changeset, com uma validação do struct inteiro.
 - Limite de URLs de envio direto por usuário.
