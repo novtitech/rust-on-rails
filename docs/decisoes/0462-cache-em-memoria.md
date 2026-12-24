@@ -58,6 +58,6 @@ O plano citava o `moka` para a memória. Uma dependência nova pede aprovação,
 ## Fora deste incremento
 
 - Os serviços `redis` e `database` (tabela `rors_cache`), compartilhados entre as instâncias (o `database` chegou no [ADR 0463](0463-cache-no-banco.md)).
-- Juntar as chamadas simultâneas do `fetch` para a mesma chave (*single flight*).
+- Juntar as chamadas simultâneas do `fetch` para a mesma chave (*single flight*) (chegou no [ADR 0464](0464-fetch-com-calculo-unico.md)).
 - Cache de fragmentos de página e de consultas do `rors-record`.
 - Métricas de acerto e falta no `/metrics`.
