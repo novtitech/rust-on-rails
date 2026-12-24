@@ -89,6 +89,48 @@ async fn a_full_memory_store_drops_the_expired_and_then_the_soonest_to_expire() 
     }
 }
 
+/// ADR 0477: dentro de um escopo de tenant, a mesma chave guarda um valor por tenant, e um
+/// tenant não lê, não calcula com nem apaga o valor de outro. Sem escopo, ou em
+/// `across_tenants`, a chave é a da aplicação.
+#[tokio::test]
+async fn each_tenant_has_its_own_keys() {
+    use rors_core::tenant::{across_tenants, with_tenant};
+    let cache = cache(vec![]).unwrap();
+    with_tenant(1_i64, cache.put("painel", &"do tenant 1", MINUTE)).await.unwrap();
+    with_tenant(2_i64, cache.put("painel", &"do tenant 2", MINUTE)).await.unwrap();
+    cache.put("painel", &"da aplicação", MINUTE).await.unwrap();
+
+    assert_eq!(with_tenant(1_i64, cache.get::<String>("painel")).await.unwrap().as_deref(), Some("do tenant 1"));
+    assert_eq!(with_tenant(2_i64, cache.get::<String>("painel")).await.unwrap().as_deref(), Some("do tenant 2"));
+    assert_eq!(cache.get::<String>("painel").await.unwrap().as_deref(), Some("da aplicação"));
+    assert_eq!(across_tenants(cache.get::<String>("painel")).await.unwrap().as_deref(), Some("da aplicação"));
+
+    let computed = with_tenant(3_i64, cache.fetch("painel", MINUTE, || async { Ok::<_, CacheError>(3_u8) })).await;
+    assert_eq!(computed.unwrap(), 3, "o tenant 3 calcula o dele, sem ler o de outro");
+
+    assert!(with_tenant(1_i64, cache.delete("painel")).await.unwrap());
+    assert_eq!(with_tenant(1_i64, cache.get::<String>("painel")).await.unwrap(), None);
+    assert_eq!(with_tenant(2_i64, cache.get::<String>("painel")).await.unwrap().as_deref(), Some("do tenant 2"));
+
+    // O prefixo é reservado: a chave global `tenant:2:painel` seria a `painel` do tenant 2.
+    let err = cache.get::<String>("tenant:2:painel").await.unwrap_err().to_string();
+    assert!(err.contains("RORS-CACHE-002") && err.contains("reservado"), "{err}");
+    // O limite vale para a chave com o prefixo.
+    let long = "x".repeat(MAX_KEY_BYTES - 5);
+    assert!(cache.get::<u8>(&long).await.is_ok(), "sem escopo, a chave cabe");
+    let err = with_tenant(7_i64, cache.get::<u8>(&long)).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-CACHE-002") && err.contains("tenant:7:"), "{err}");
+
+    let shared = cache_shared();
+    with_tenant(1_i64, shared.put("painel", &1_u8, MINUTE)).await.unwrap();
+    assert_eq!(with_tenant(2_i64, shared.get::<u8>("painel")).await.unwrap(), Some(1), "desligado, a chave é uma só");
+    assert!(shared.get::<u8>("tenant:2:painel").await.is_ok(), "desligado, o prefixo não é reservado");
+}
+
+fn cache_shared() -> Cache {
+    cache(vec![("RORS__CACHE__SCOPE_BY_TENANT", "false")]).unwrap()
+}
+
 #[tokio::test]
 async fn keys_and_values_are_checked_at_the_border() {
     let cache = cache(vec![("RORS__CACHE__MAX_VALUE_BYTES", "16")]).unwrap();

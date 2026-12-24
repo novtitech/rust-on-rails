@@ -76,6 +76,8 @@ pub struct Cache {
     /// As chaves em cálculo no `fetch` (ADR 0464); `None` com `cache.single_flight = false` e
     /// no `null`, que não guarda nada para os outros lerem.
     flights: Option<Flights>,
+    /// `cache.scope_by_tenant` (ADR 0477).
+    scope_by_tenant: bool,
 }
 
 enum Store {
@@ -127,7 +129,7 @@ impl Cache {
 
     fn new(store: Store, section: &rors_core::config::CacheSection) -> Self {
         let flights = (section.single_flight && !matches!(store, Store::Null)).then(Flights::default);
-        Self { store, max_value_bytes: section.max_value_bytes, flights }
+        Self { store, max_value_bytes: section.max_value_bytes, flights, scope_by_tenant: section.scope_by_tenant }
     }
 
     /// Monta o cache de `[cache]` com o banco `db` para o serviço `database` (ADR 0463); os
@@ -153,7 +155,8 @@ impl Cache {
     /// `RORS-CACHE-002` para uma chave inválida; `RORS-CACHE-004` se o valor guardado não é
     /// do tipo `T`; `RORS-CACHE-006` se o serviço falhar.
     pub async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, CacheError> {
-        check_key(key)?;
+        let scoped = self.scoped(key)?;
+        let key = scoped.as_ref();
         let Some(bytes) = self.read(key).await? else { return Ok(None) };
         serde_json::from_slice(&bytes).map(Some).map_err(|_| CacheError::Decode { key: key.to_owned() })
     }
@@ -167,7 +170,8 @@ impl Cache {
     /// passa de `cache.max_value_bytes`. Nos dois, nada muda no cache. `RORS-CACHE-006` se o
     /// serviço falhar.
     pub async fn put<T: Serialize + ?Sized>(&self, key: &str, value: &T, ttl: Duration) -> Result<(), CacheError> {
-        check_key(key)?;
+        let scoped = self.scoped(key)?;
+        let key = scoped.as_ref();
         let bytes = self.encode(key, value)?;
         self.write(key, bytes, ttl).await
     }
@@ -183,8 +187,10 @@ impl Cache {
     /// serviço (o banco do `database` fora do ar) não falha o `fetch`: o valor é calculado, a
     /// falha vai para o log (`warn`), e o valor não é gravado (o banco que não leu não grava).
     ///
-    /// A chave é a mesma para toda a aplicação: inclua nela o que separa os valores, como o
-    /// tenant (`painel:tenant:7`) ou o id do usuário, nunca um dado pessoal como o e-mail. No
+    /// Dentro de um escopo de tenant (a camada `Tenant`, um job ou `with_tenant`), a chave vale só
+    /// para aquele tenant (`cache.scope_by_tenant`, ADR 0477). Fora dele, ela é a da aplicação:
+    /// inclua nela o que mais separa os valores, como o id do usuário, nunca um dado pessoal como
+    /// o e-mail. No
     /// `database`, a gravação não participa da transação aberta: um valor calculado dentro de
     /// uma transação desfeita fica no cache até o prazo.
     ///
@@ -198,7 +204,8 @@ impl Cache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
-        check_key(key)?;
+        let scoped = self.scoped(key)?;
+        let key = scoped.as_ref();
         let mut readable = match self.lookup(key).await {
             Lookup::Hit(value) => return Ok(value),
             Lookup::Miss => true,
@@ -240,7 +247,8 @@ impl Cache {
     ///
     /// `RORS-CACHE-002` para uma chave inválida; `RORS-CACHE-006` se o serviço falhar.
     pub async fn delete(&self, key: &str) -> Result<bool, CacheError> {
-        check_key(key)?;
+        let scoped = self.scoped(key)?;
+        let key = scoped.as_ref();
         Ok(match &self.store {
             Store::Memory(memory) => memory.lock().unwrap_or_else(PoisonError::into_inner).remove(key, Instant::now()),
             Store::Null => false,
@@ -390,6 +398,38 @@ fn now_ms() -> i64 {
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 fn failed(action: &'static str, key: &str, error: rors_record::DbError) -> CacheError {
     CacheError::Store { action, key: key.to_owned(), source: Box::new(error) }
+}
+
+/// Prefixo das chaves do escopo de tenant (ADR 0477), reservado nas chaves da aplicação.
+const TENANT_PREFIX: &str = "tenant:";
+
+impl Cache {
+    /// A chave guardada para `key`, conferida: dentro de um escopo de tenant, com o prefixo
+    /// `tenant:<id>:` (ADR 0477). Sem escopo, ou em `across_tenants`, a própria chave.
+    fn scoped<'k>(&self, key: &'k str) -> Result<std::borrow::Cow<'k, str>, CacheError> {
+        check_key(key)?;
+        if !self.scope_by_tenant {
+            return Ok(std::borrow::Cow::Borrowed(key));
+        }
+        // Sem a reserva, a chave global `tenant:8:painel` seria a `painel` do tenant 8.
+        if key.starts_with(TENANT_PREFIX) {
+            return Err(CacheError::InvalidKey(format!(
+                "o prefixo `{TENANT_PREFIX}` é reservado às chaves do escopo de tenant; para a chave de um tenant, \
+                 use a chave sem ele dentro de `with_tenant`"
+            )));
+        }
+        let rors_core::tenant::TenantScope::One(id) = rors_core::tenant::current() else {
+            return Ok(std::borrow::Cow::Borrowed(key));
+        };
+        let full = format!("{TENANT_PREFIX}{id}:{key}");
+        if full.len() > MAX_KEY_BYTES {
+            return Err(CacheError::InvalidKey(format!(
+                "com o prefixo do tenant (`{TENANT_PREFIX}{id}:`), {} bytes passam de {MAX_KEY_BYTES}",
+                full.len()
+            )));
+        }
+        Ok(std::borrow::Cow::Owned(full))
+    }
 }
 
 /// Confere a chave: de 1 a [`MAX_KEY_BYTES`] bytes, sem caracteres de controle.
