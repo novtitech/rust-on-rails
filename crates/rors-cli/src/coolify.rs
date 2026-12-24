@@ -25,6 +25,11 @@ use crate::data::Plan;
 /// Pasta do compose: o Coolify usa a pasta como `Base Directory`, e o build sobe dois níveis.
 const DIR: &str = "deploy/coolify";
 
+/// As redes em que o `web` confia no `X-Forwarded-For` (ADR 0471): as privadas, onde o Docker põe
+/// o proxy do Coolify. O compose não publica a porta do app, então só os contêineres das redes
+/// do recurso e o proxy chegam até ele.
+const TRUSTED_PROXIES: &str = r#"["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]"#;
+
 /// Imagem do `--with-postgres`.
 const POSTGRES_IMAGE: &str = "postgres:17-alpine";
 
@@ -54,6 +59,8 @@ struct Project {
     postgres: bool,
     with_postgres: bool,
     mail: Mail,
+    /// A configuração versionada já lista os proxies: o compose não os sobrescreve.
+    proxies_configured: bool,
 }
 
 /// O SMTP do app no compose (ADR 0470).
@@ -141,11 +148,12 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         postgres,
         with_postgres: opts.with_postgres,
         mail,
+        proxies_configured: configured(root, &["security", "rate_limit", "trusted_proxies"]),
     })
 }
 
 /// Se a configuração versionada de `production` (`config/production.toml`, `config/default.toml`
-/// ou `rors.toml`) define `path` com um valor não vazio. Uma variável vazia no compose
+/// ou `rors.toml`) define `path` com um valor não vazio (texto ou lista). Uma variável no compose
 /// sobrescreveria esse valor, então a chave configurada fica fora do `environment`.
 fn configured(root: &Path, path: &[&str]) -> bool {
     ["config/production.toml", "config/default.toml", "rors.toml"].iter().any(|rel| {
@@ -156,7 +164,11 @@ fn configured(root: &Path, path: &[&str]) -> bool {
         for (i, key) in path.iter().enumerate() {
             value = if i == 0 { doc.get(*key) } else { value.and_then(|v| v.get(*key)) };
         }
-        value.and_then(toml::Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        match value {
+            Some(toml::Value::String(s)) => !s.trim().is_empty(),
+            Some(toml::Value::Array(items)) => !items.is_empty(),
+            _ => false,
+        }
     })
 }
 
@@ -252,8 +264,8 @@ fn render(p: &Project) -> String {
          #   Base Directory: /deploy/coolify   e   Docker Compose Location: /docker-compose.yml\n\
          # Na aba \"Environment Variables\", preencha as que o Coolify marcar como obrigatórias.\n\
          # O serviço web recebe o domínio (SERVICE_URL_WEB_{port}); o proxy do Coolify termina o TLS e\n\
-         # fala HTTP com o app. Liste a rede do proxy em security.rate_limit.trusted_proxies para o\n\
-         # limite de requisições usar o IP do cliente (X-Forwarded-For).\n\
+         # fala HTTP com o app. O web confia no X-Forwarded-For das redes privadas, onde fica o proxy,\n\
+         # para o limite de requisições usar o IP do cliente (ADR 0471): não publique a porta do app.\n\
          #\n\
          # A cada versão, o `migrate` roda `db migrate` e termina; o web e o worker só sobem depois\n\
          # dele, e o Coolify só troca o tráfego quando o `health` do web responde 200 (ADR 0466).\n\
@@ -261,12 +273,17 @@ fn render(p: &Project) -> String {
          # environment dos serviços que os usam. Nunca escreva o valor aqui.\n\
          services:\n  migrate:\n{src}    command: [\"db\", \"migrate\"]\n    restart: \"no\"\n    \
          environment:\n{env}{migrate_wiring}\
-         \n  web:\n{src}    command: [\"serve\"]\n    restart: unless-stopped\n    environment:\n      - SERVICE_URL_WEB_{port}\n{env}\
+         \n  web:\n{src}    command: [\"serve\"]\n    restart: unless-stopped\n    environment:\n      - SERVICE_URL_WEB_{port}\n{proxies}{env}\
          {web_wiring}    healthcheck:\n      test: [\"CMD\", \"/app/{bin}\", \"health\"]\n      interval: 5s\n      \
          timeout: 5s\n      retries: 12\n      start_period: 10s\n",
         port = p.port,
         bin = p.bin,
         migrate_wiring = wiring(p, false),
+        proxies = if p.proxies_configured {
+            String::new()
+        } else {
+            format!("      - 'RORS__SECURITY__RATE_LIMIT__TRUSTED_PROXIES={TRUSTED_PROXIES}'\n")
+        },
         web_wiring = wiring(p, true),
     );
     if p.jobs {
@@ -336,6 +353,28 @@ mod tests {
         let [(path, yaml)] = files.as_slice() else { panic!("um arquivo só: {files:?}") };
         assert_eq!(path, "deploy/coolify/docker-compose.yml");
         yaml.clone()
+    }
+
+    #[test]
+    fn the_web_trusts_the_forwarded_client_ip_only_from_private_networks() {
+        let dir = project_dir("\"postgres\"", "App::builder().database().jobs()");
+        let yaml = generated(&dir, &Options::default());
+        let prefix = "      - 'RORS__SECURITY__RATE_LIMIT__TRUSTED_PROXIES=";
+        assert_eq!(yaml.matches(prefix).count(), 1, "só o web atende requisições: {yaml}");
+        let web = yaml.split("\n  web:\n").nth(1).unwrap().split("\n  worker:\n").next().unwrap();
+        let line = web.lines().find(|l| l.starts_with(prefix)).expect("no web");
+        let raw = line.strip_prefix(prefix).and_then(|l| l.strip_suffix('\'')).unwrap();
+        let value: toml::Table = format!("v = {raw}").parse().expect("a variável é uma lista TOML, como o rors lê");
+        let nets: Vec<&str> = value["v"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(nets, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]);
+        assert!(!yaml.contains("    ports:"), "a porta do app não é publicada: só o proxy e o recurso chegam nele");
+
+        std::fs::write(
+            dir.path().join("config/production.toml"),
+            "[security.rate_limit]\ntrusted_proxies = [\"10.0.1.0/24\"]\n",
+        )
+        .unwrap();
+        assert!(!generated(&dir, &Options::default()).contains("TRUSTED_PROXIES"), "a lista do projeto vale");
     }
 
     #[test]
