@@ -2895,6 +2895,95 @@ fn attachment_types_follow_the_storage_file_kinds() {
     assert!(message.contains("vale só no `rors g scaffold`"), "{message}");
 }
 
+/// O scaffold com `attachment` gera a limpeza diária dos uploads órfãos, com a trava contra um
+/// banco e um storage de ambientes diferentes (ADR 0461).
+#[test]
+fn scaffold_with_files_discards_the_orphan_uploads_every_day() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["name:string", "photo:attachment{png}", "contract:attachment:null"]);
+    scaffold(root, &opts("Member", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let jobs = read(root, "src/features/members/jobs.rs");
+    for expected in [
+        "use super::records::{Member, members};",
+        "pub const MEMBERS_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);",
+        "pub async fn discard_orphan_members_files(ctx: &Ctx, now: std::time::SystemTime) -> Result<usize, JobError> {",
+        "let page = storage.list(\"members/photo\", after.as_deref(), 500).await?;",
+        "let page = storage.list(\"members/contract\", after.as_deref(), 500).await?;",
+        ".filter(|entry| entry.modified.is_some_and(|modified| modified < cutoff))",
+        ".filter(members::photo_key.eq_any(old.iter().map(|key| key.to_string())))",
+        "pub const MEMBERS_ORPHAN_GUARD: usize = 100;",
+        "if orphans > MEMBERS_ORPHAN_GUARD && orphans.saturating_mul(2) > old {",
+        "check_members_orphan_share(\"members/photo\", old_total, orphan_total)?;",
+        // Com `soft_delete`, o arquivo do registro apagado fica para o `restore`.
+        ".with_deleted()",
+        // Só conta o que saiu; a falha de um arquivo volta no fim, sem parar os outros.
+        "Ok(true) => discarded += 1,",
+        "None => return failure.map_or(Ok(discarded), Err),",
+        "o de limpeza gerado por `rors generate scaffold`",
+        // Uma função por campo, para nenhuma passar do limite de linhas do `rors verify`.
+        "Ok(discard_orphan_members_photo_files(ctx, cutoff).await? + discard_orphan_members_contract_files(ctx, cutoff).await?)",
+        "async fn discard_orphan_members_photo_files(ctx: &Ctx, cutoff: std::time::SystemTime) -> Result<usize, JobError> {",
+        "#[job(cron = \"17 4 * * *\")]\npub struct DiscardOrphanMemberFiles;",
+        "discard_orphan_members_files(&ctx, std::time::SystemTime::now()).await?;",
+    ] {
+        assert!(jobs.contains(expected), "{expected}\n{jobs}");
+    }
+    // A coluna `NULL` volta como `Option`: só a dela passa pelo `flatten`.
+    assert_eq!(jobs.matches(".flatten()").count(), 1, "{jobs}");
+    assert!(read(root, "src/features/members/mod.rs").lines().any(|l| l == "pub mod jobs;"));
+    // A fila de jobs fica ligada: `.jobs()` e a migration `create_rors_jobs`.
+    assert!(read(root, "src/lib.rs").contains(".jobs()"));
+    let migrations: Vec<String> = std::fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(migrations.iter().any(|m| m.ends_with("create_rors_jobs.rs")), "{migrations:?}");
+
+    let test = read(root, "tests/members.rs");
+    assert!(test.contains("use rors::jobs::Job as _;"), "{test}");
+    assert!(test.contains("use rors::record::{CtxDbExt as _, DatabaseAdmin};"), "{test}");
+    assert!(!jobs.contains("CtxStorageExt"), "o prelude já traz `ctx.storage()`: {jobs}");
+    assert!(
+        test.contains(
+            "::features::members::jobs::{DiscardOrphanMemberFiles, MEMBERS_ORPHAN_AGE, MEMBERS_ORPHAN_GUARD, discard_orphan_members_files};"
+        ),
+        "{test}"
+    );
+    assert!(test.contains("async fn the_orphan_members_files_leave_the_storage_after_a_day()"), "{test}");
+    assert!(test.contains("StorageKey::new(\"members/photo/orfao.png\")"), "{test}");
+    assert!(test.contains("async fn the_orphan_members_cleanup_stops_when_almost_nothing_has_a_record()"), "{test}");
+    assert!(test.contains("for n in 0..=MEMBERS_ORPHAN_GUARD {"), "{test}");
+    // O aviso da CLI lembra o worker e a pasta de cada ambiente; sem `attachment`, não aparece.
+    let warnings = super::scaffold_warnings(&fields, false);
+    assert!(warnings.iter().any(|w| w.contains("DiscardOrphan<Record>Files") && w.contains("worker")), "{warnings:?}");
+    assert_eq!(super::scaffold_warnings(&args(&["name:string"]), true).len(), 1);
+    assert!(test.contains("StorageKey::new(\"members/contract/orfao.pdf\")"), "{test}");
+    assert!(test.contains("assert_eq!(discarded, 2);"), "{test}");
+    // `app.ctx()` já é `&Ctx` (clippy `needless_borrow`).
+    assert!(test.contains("discard_orphan_members_files(app.ctx(), today)"), "{test}");
+    assert!(!test.contains("_files(&app.ctx()"), "{test}");
+    assert!(test.contains("DiscardOrphanMemberFiles.enqueue(&app.ctx().db())"), "{test}");
+    let survives = "discard_orphan_members_files(app.ctx(), later).await.expect(\"a limpeza roda\");\n    \
+                    assert!(stored(&app, &key).await, \"o arquivo do registro fica\");";
+    assert_eq!(test.matches(survives).count(), 2, "{test}");
+
+    // Com um campo só, a função devolve o resultado dele, sem `Ok(..?)` (clippy).
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Doc", &args(&["file:attachment"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let jobs = read(root, "src/features/docs/jobs.rs");
+    assert!(jobs.contains("    };\n    discard_orphan_docs_file_files(ctx, cutoff).await\n}"), "{jobs}");
+
+    // Sem `attachment`, nada de job.
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Tag", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    assert!(!root.join("src/features/tags/jobs.rs").exists());
+    assert!(!read(root, "tests/tags.rs").contains("orphan"));
+}
+
 /// O scaffold com `attachment{png,jpeg}` confere o conteúdo nas três entradas do upload, filtra a
 /// escolha no navegador e testa a recusa (ADR 0458).
 #[test]
@@ -3107,6 +3196,23 @@ fn scaffold_with_an_owner_keeps_each_users_files_in_their_folder() {
     auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
     let fields = args(&["title:string", "photo:attachment{png}", "scan:attachment:null"]);
     scaffold_with(root, &opts("Note", &fields, None), NOW, Owner::SignedInUser).unwrap().apply(root, false).unwrap();
+
+    // A limpeza dos órfãos lista o prefixo do campo, que cobre a pasta de cada usuário (ADR 0461).
+    let jobs = read(root, "src/features/notes/jobs.rs");
+    assert!(jobs.contains("let page = storage.list(\"notes/photo\", after.as_deref(), 500).await?;"), "{jobs}");
+    let test = read(root, "tests/notes.rs");
+    assert!(test.contains("async fn the_orphan_notes_files_leave_the_storage_after_a_day()"), "{test}");
+    // O órfão fica na pasta de um usuário, como os uploads do scaffold com dono.
+    assert!(test.contains("StorageKey::new(\"notes/photo/1/orfao.png\")"), "{test}");
+    // O teste enfileira a limpeza com `app.ctx().db()`, mesmo sem referências a criar.
+    assert!(test.contains("use rors::record::{CtxDbExt as _, DatabaseAdmin};"), "{test}");
+    assert!(
+        test.contains(
+            "discard_orphan_notes_files(app.ctx(), later).await.expect(\"a limpeza roda\");\n    \
+             assert!(stored(&app, &key).await, \"o arquivo do registro fica\");"
+        ),
+        "{test}"
+    );
 
     let actions = read(root, "src/features/notes/actions.rs");
     for expected in [

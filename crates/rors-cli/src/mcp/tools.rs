@@ -1241,11 +1241,11 @@ fn generate_tool(env: &Env, args: &Args<'_>) -> ToolResult {
             match kind {
                 "model" => data::model(root, &opts, now)?,
                 "scaffold" if owner => {
-                    warnings.push(data::SCAFFOLD_OWNER_WARNING.to_owned());
+                    warnings.extend(data::scaffold_warnings(&fields, true).into_iter().map(str::to_owned));
                     data::scaffold_with(root, &opts, now, data::Owner::SignedInUser)?
                 }
                 "scaffold" => {
-                    warnings.push(data::SCAFFOLD_WARNING.to_owned());
+                    warnings.extend(data::scaffold_warnings(&fields, false).into_iter().map(str::to_owned));
                     data::scaffold(root, &opts, now)?
                 }
                 _ => {

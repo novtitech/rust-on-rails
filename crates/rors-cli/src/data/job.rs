@@ -31,14 +31,14 @@ pub struct JobPlan {
     pub warnings: Vec<String>,
 }
 
-const HEADER: &str = r"//! Jobs da fatia (gerados por `rors generate job`). O worker (`<app> worker`, ou o `serve` em
+pub(super) const HEADER: &str = r"//! Jobs da fatia (gerados por `rors generate job`). O worker (`<app> worker`, ou o `serve` em
 //! desenvolvimento) executa os jobs enfileirados; veja docs/03 e o ADR 0022.
 
 use rors::prelude::*;
 use serde::{Deserialize, Serialize};
 ";
 
-const IMPORTS: [&str; 2] = ["use rors::prelude::*;", "use serde::{Deserialize, Serialize};"];
+pub(super) const IMPORTS: [&str; 2] = ["use rors::prelude::*;", "use serde::{Deserialize, Serialize};"];
 
 /// Planeja o job `opts.name` na fatia existente `opts.slice`.
 ///
@@ -110,7 +110,7 @@ pub fn job_queue(root: &Path, now: u64) -> Result<Plan> {
 
 /// Planeja a migration da fila, se falta, e `.jobs()` no `src/lib.rs`. Devolve se a migration
 /// entrou no plano.
-fn plan_job_queue(plan: &mut Plan, root: &Path, now: u64, by: &str) -> Result<bool> {
+pub(super) fn plan_job_queue(plan: &mut Plan, root: &Path, now: u64, by: &str) -> Result<bool> {
     let missing = !existing_migrations(root)?.iter().any(|(_, label)| label == "create_rors_jobs");
     if missing {
         let doc = format!("Fila dos jobs em segundo plano (gerada por `{by}`).");

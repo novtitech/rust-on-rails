@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use heck::{ToTitleCase, ToUpperCamelCase};
 
 use super::fields::{Field, Kind};
-use super::{DataOpts, Names, Plan, append_line, declares_struct, merge, plan_record, plan_test};
+use super::{DataOpts, Names, Plan, add_imports, append_line, declares_struct, merge, plan_record, plan_test};
 
 /// O `@rors/react` do projeto (ADR 0021): sem ele, as páginas não compilam.
 const RORS_REACT: &str = "web/src/rors/index.ts";
@@ -19,6 +19,22 @@ const TS_NAMES: [&str; 3] = ["Route", "Props", "Errors"];
 /// Aviso da CLI a cada scaffold.
 pub const WARNING: &str = "as páginas e leituras (`GET`) geradas são públicas, e as escritas só valem em development e \
      test (build de depuração) até você escrever a policy em policies.rs; o `rors verify` avisa enquanto ela estiver pendente";
+
+/// Aviso da CLI a cada `scaffold` com `attachment`: a limpeza dos órfãos é um job (ADR 0461).
+pub const ORPHAN_WARNING: &str = "os uploads órfãos saem pelo job agendado `DiscardOrphan<Record>Files` (`<fatia>/jobs.rs`, \
+     todo dia às 04:17 UTC): rode `rors db migrate` (a fila de jobs) e, em produção, o worker (`<app> worker`), senão a \
+     limpeza nunca roda. Cada ambiente precisa da própria pasta ou do próprio bucket: a limpeza apaga o que o banco dele \
+     não conhece, e para com erro se quase tudo parecer órfão";
+
+/// Os avisos de um `scaffold` com estes campos: o das policies (ou o do dono) e, com
+/// `attachment`, o da limpeza dos órfãos.
+pub fn warnings(fields: &[String], owner: bool) -> Vec<&'static str> {
+    let mut out = vec![if owner { OWNER_WARNING } else { WARNING }];
+    if fields.iter().any(|f| f.split(':').nth(1).is_some_and(|kind| kind.starts_with("attachment"))) {
+        out.push(ORPHAN_WARNING);
+    }
+    out
+}
 
 /// Aviso da CLI a cada `scaffold --owner`.
 pub const OWNER_WARNING: &str = "cada registro é do usuário logado: a lista mostra só os dele, e o de outro usuário \
@@ -149,6 +165,9 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     plan.create(root, &format!("{dir}/Edit.tsx"), edit_page(&names))?;
     // O envio direto ao bucket precisa do `uploadFile` com `DirectRoutes` (ADR 0454).
     let direct = attachments && plan_storage(&mut plan, root)?;
+    if attachments {
+        plan_orphan_job(&mut plan, root, &names, &form_fields, now)?;
+    }
     plan.create(root, &form_rel(&names), form_component(&names, &form_fields, access, direct))?;
     let (label, route) = (names.table.to_title_case(), format!("routes.{}.index()", names.table));
     if let Some(nav) = plan.current(root, NAV_TS)?.and_then(|text| with_nav_link(&text, &label, &route)) {
@@ -627,6 +646,243 @@ pub async fn {delete}(ctx: Ctx, {session}flash: Flash, Path(id): Path<{record}Id
 }}
 "#
     )
+}
+
+/// A limpeza dos uploads órfãos (ADR 0461): `discard_orphan_<tabela>_files` e o job agendado
+/// que a chama todo dia, em `<fatia>/jobs.rs`, com a fila de jobs ligada (`.jobs()` e a
+/// migration `create_rors_jobs`) se o projeto ainda não a tem.
+fn plan_orphan_job(plan: &mut Plan, root: &Path, names: &Names, fields: &[Field], now: u64) -> Result<()> {
+    let jobs = format!("src/features/{}/jobs.rs", names.slice);
+    let imports: Vec<String> = super::job::IMPORTS
+        .iter()
+        .map(|i| (*i).to_owned())
+        .chain([format!("use super::records::{{{}, {}}};", names.record, names.table)])
+        .collect();
+    let code = match plan.current(root, &jobs)? {
+        Some(current) => add_imports(&current, &imports),
+        None => add_imports(ORPHAN_JOBS_HEADER, &imports),
+    };
+    let job = orphan_job_name(names);
+    if code.contains(&format!("pub struct {job};")) {
+        bail!("`{job}` já existe em {jobs}; nada foi alterado");
+    }
+    plan.put(root, &jobs, format!("{}\n{}", code.trim_end(), orphan_job(names, fields)));
+    let slice_mod = format!("src/features/{}/mod.rs", names.slice);
+    let current = plan.current(root, &slice_mod)?.unwrap_or_default();
+    if !current.lines().any(|l| matches!(l.trim(), "pub mod jobs;" | "mod jobs;")) {
+        plan.put(root, &slice_mod, append_line(&current, "pub mod jobs;", "pub mod "));
+    }
+    super::job::plan_job_queue(plan, root, now, "rors generate scaffold")?;
+    Ok(())
+}
+
+/// O topo de um `jobs.rs` criado pelo scaffold.
+const ORPHAN_JOBS_HEADER: &str = r"//! Jobs da fatia (o de limpeza gerado por `rors generate scaffold`; outros, por `rors generate
+//! job`). O worker (`<app> worker`, ou o `serve` com `jobs.worker_in_server`) executa os jobs
+//! enfileirados e os agendados; veja docs/03 e o ADR 0022.
+
+use rors::prelude::*;
+use serde::{Deserialize, Serialize};
+";
+
+fn orphan_job_name(names: &Names) -> String {
+    format!("DiscardOrphan{}Files", names.record)
+}
+
+/// O código da limpeza dos órfãos de `names`: uma página de cada prefixo por vez, e só os
+/// arquivos mais velhos que o prazo vão ao banco, numa consulta `IN` (ADR 0461). A trava para a
+/// limpeza quando a maioria dos arquivos antigos não tem registro: é o sinal de um banco e de
+/// um storage de ambientes diferentes, e não de uploads abandonados.
+fn orphan_job(names: &Names, fields: &[Field]) -> String {
+    let Names { record, table, .. } = names;
+    let upper = table.to_uppercase();
+    let (age, guard) = (format!("{upper}_ORPHAN_AGE"), format!("{upper}_ORPHAN_GUARD"));
+    let job = orphan_job_name(names);
+    let attachments: Vec<&Field> = fields.iter().filter(|f| matches!(f.kind, Kind::Attachment { .. })).collect();
+    let labels = attachments.iter().map(|f| format!("`{}`", f.name)).collect::<Vec<_>>().join(" e ");
+    let (mut helpers, mut calls) = (String::new(), Vec::new());
+    for field in &attachments {
+        let Kind::Attachment { prefix, .. } = &field.kind else { continue };
+        let column = field.column();
+        // Uma coluna `NULL` volta como `Option`: os registros sem arquivo não contam.
+        let flatten = if field.nullable {
+            "\n                .into_iter()\n                .flatten()\n                .collect()"
+        } else {
+            ""
+        };
+        let helper = format!("discard_orphan_{table}_{}_files", field.name);
+        calls.push(format!("{helper}(ctx, cutoff).await"));
+        helpers.push_str(&format!(
+            r#"
+/// Os órfãos de `{name}`, em `{prefix}/`: uma página por vez, e só os arquivos mais velhos que
+/// `cutoff` vão ao banco. Um arquivo que não sai não para os outros: o erro volta no fim.
+async fn {helper}(ctx: &Ctx, cutoff: std::time::SystemTime) -> Result<usize, JobError> {{
+    let (storage, db) = (ctx.storage(), ctx.db());
+    let (mut after, mut failure): (Option<String>, Option<JobError>) = (None, None);
+    let (mut old_total, mut orphan_total, mut discarded) = (0, 0, 0);
+    loop {{
+        let page = storage.list("{prefix}", after.as_deref(), 500).await?;
+        let old: Vec<&StorageKey> = page
+            .entries
+            .iter()
+            .filter(|entry| entry.modified.is_some_and(|modified| modified < cutoff))
+            .map(|entry| &entry.key)
+            .collect();
+        if !old.is_empty() {{
+            // Com `soft_delete`, o registro apagado ainda pode voltar com o arquivo dele.
+            let used: Vec<String> = {record}::query()
+                .with_deleted()
+                .filter({table}::{column}.eq_any(old.iter().map(|key| key.to_string())))
+                .select({table}::{column})
+                .all(&db)
+                .await?{flatten};
+            let orphans: Vec<&StorageKey> =
+                old.iter().copied().filter(|key| !used.iter().any(|u| u == key.as_str())).collect();
+            (old_total, orphan_total) = (old_total + old.len(), orphan_total + orphans.len());
+            check_{table}_orphan_share("{prefix}", old_total, orphan_total)?;
+            for key in orphans {{
+                match storage.delete(key).await {{
+                    Ok(true) => discarded += 1,
+                    Ok(false) => {{}}
+                    Err(error) => failure = Some(error.into()),
+                }}
+            }}
+        }}
+        match page.next {{
+            Some(next) => after = Some(next),
+            None => return failure.map_or(Ok(discarded), Err),
+        }}
+    }}
+}}
+"#,
+            name = field.name,
+        ));
+    }
+    // Um campo devolve o resultado da função dele; mais de um soma (`Ok(a? + b?)`).
+    let total = match calls.as_slice() {
+        [one] => one.clone(),
+        many => format!("Ok({})", many.iter().map(|c| format!("{c}?")).collect::<Vec<_>>().join(" + ")),
+    };
+    format!(
+        r#"
+/// Idade a partir da qual um arquivo de `{table}` que nenhum registro aponta sai do storage: o
+/// upload que ainda vai entrar num formulário tem esse prazo para virar registro (ADR 0461).
+pub const {age}: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Quantos arquivos antigos sem registro a limpeza aceita antes de conferir a proporção: acima
+/// disso, se mais da metade dos arquivos antigos não tem registro, ela para sem apagar o resto.
+/// É o que acontece com um banco vazio, restaurado ou de outro ambiente apontando para este
+/// storage (cada ambiente precisa da própria pasta ou do próprio bucket). Se os órfãos são
+/// esperados (um ataque que encheu o storage, por exemplo), aumente o valor (ADR 0461).
+pub const {guard}: usize = 100;
+
+/// Apaga do storage os arquivos de {labels} que nenhum `{record}` aponta e que, em `now`, têm
+/// mais de [`{age}`]: os enviados e nunca gravados num registro, e os que um descarte não
+/// conseguiu apagar. Devolve quantos apagou (ADR 0461). Se outra tabela também aponta estes
+/// arquivos, inclua a coluna dela na consulta.
+///
+/// # Errors
+///
+/// A falha do storage ou do banco, e a trava de [`{guard}`]: o job volta à fila e tenta de
+/// novo, e `jobs failed` mostra a mensagem.
+pub async fn discard_orphan_{table}_files(ctx: &Ctx, now: std::time::SystemTime) -> Result<usize, JobError> {{
+    let Some(cutoff) = now.checked_sub({age}) else {{
+        return Ok(0);
+    }};
+    {total}
+}}
+
+/// A trava de [`{guard}`], com o que foi visto até agora em `prefix`.
+fn check_{table}_orphan_share(prefix: &str, old: usize, orphans: usize) -> Result<(), JobError> {{
+    if orphans > {guard} && orphans.saturating_mul(2) > old {{
+        return Err(JobError::new(format!(
+            "a limpeza de `{{prefix}}` parou: {{orphans}} de {{old}} arquivos com mais de um dia não têm registro. \
+             Confira se o banco e o storage são do mesmo ambiente; se os órfãos são esperados, aumente `{guard}`"
+        )));
+    }}
+    Ok(())
+}}
+{helpers}
+/// Job agendado que roda [`discard_orphan_{table}_files`] todo dia às 04:17 (UTC); o agendador
+/// o enfileira uma vez por horário (ADR 0461).
+#[derive(Debug, Default, Serialize, Deserialize, Job)]
+#[job(cron = "17 4 * * *")]
+pub struct {job};
+
+impl Perform for {job} {{
+    async fn perform(self, ctx: Ctx) -> Result<(), JobError> {{
+        discard_orphan_{table}_files(&ctx, std::time::SystemTime::now()).await?;
+        Ok(())
+    }}
+}}
+"#
+    )
+}
+
+/// O `use` e os testes da limpeza dos órfãos (ADR 0461): um arquivo sem registro em cada
+/// prefixo (na pasta de um usuário, com dono) fica enquanto é recente, sai depois do prazo, e
+/// o job roda da fila; e a trava para a limpeza quando quase tudo é órfão.
+pub(super) fn orphan_test(names: &Names, fields: &[Field], crate_name: &str, owner_folder: bool) -> (String, String) {
+    let Names { table, slice, .. } = names;
+    let upper = table.to_uppercase();
+    let (age, guard) = (format!("{upper}_ORPHAN_AGE"), format!("{upper}_ORPHAN_GUARD"));
+    let job = orphan_job_name(names);
+    let use_line = format!(
+        "use rors::jobs::Job as _;\nuse {crate_name}::features::{slice}::jobs::{{{job}, {age}, {guard}, discard_orphan_{table}_files}};\n"
+    );
+    let folder = if owner_folder { "/1" } else { "" };
+    let (mut puts, mut checks, mut count) = (String::new(), String::new(), 0);
+    let mut first = None;
+    for field in fields {
+        let Kind::Attachment { prefix, accept } = &field.kind else { continue };
+        let ext = super::fields::sample_extension(accept);
+        let (name, file) = (&field.name, format!("{}_FILE", field.name.to_uppercase()));
+        first.get_or_insert((prefix.clone(), ext, file.clone()));
+        puts.push_str(&format!(
+            "    let {name}_orphan = StorageKey::new(\"{prefix}{folder}/orfao.{ext}\").expect(\"chave válida\");\n    \
+             app.ctx().storage().put(&{name}_orphan, {file}).await.expect(\"o storage grava\");\n"
+        ));
+        checks.push_str(&format!(
+            "    assert!(!stored(&app, {name}_orphan.as_str()).await, \"o órfão de `{name}` saiu\");\n"
+        ));
+        count += 1;
+    }
+    let Some((prefix, ext, file)) = first else { return (String::new(), String::new()) };
+    let test = format!(
+        r#"
+#[tokio::test]
+async fn the_orphan_{table}_files_leave_the_storage_after_a_day() {{
+    let app = app().await;
+    // Arquivos que nenhum registro aponta: um upload que nunca entrou num formulário.
+{puts}    let today = std::time::SystemTime::now();
+    let kept = discard_orphan_{table}_files(app.ctx(), today).await.expect("a limpeza roda");
+    assert_eq!(kept, 0, "um upload recente ainda pode virar registro");
+    let later = today + {age} + std::time::Duration::from_secs(60);
+    let discarded = discard_orphan_{table}_files(app.ctx(), later).await.expect("a limpeza roda");
+    assert_eq!(discarded, {count});
+{checks}
+    // O agendador enfileira o job todo dia; da fila, ele roda sem erro.
+    {job}.enqueue(&app.ctx().db()).await.expect("enfileira");
+    let run = app.perform_jobs().await;
+    assert_eq!((run.performed, run.failed), (1, 0), "o job rodou sem erro");
+}}
+
+#[tokio::test]
+async fn the_orphan_{table}_cleanup_stops_when_almost_nothing_has_a_record() {{
+    let app = app().await;
+    // Um banco vazio, restaurado ou de outro ambiente vê todos os arquivos como órfãos.
+    for n in 0..={guard} {{
+        let key = StorageKey::new(&format!("{prefix}{folder}/outro-ambiente-{{n}}.{ext}")).expect("chave válida");
+        app.ctx().storage().put(&key, {file}).await.expect("o storage grava");
+    }}
+    let later = std::time::SystemTime::now() + {age} + std::time::Duration::from_secs(60);
+    let error = discard_orphan_{table}_files(app.ctx(), later).await.expect_err("a trava para a limpeza");
+    assert!(error.message().contains("parou"), "{{}}", error.message());
+    assert!(stored(&app, "{prefix}{folder}/outro-ambiente-0.{ext}").await, "nada foi apagado");
+}}
+"#
+    );
+    (use_line, test)
 }
 
 /// O que o upload de um `attachment` precisa no projeto (ADR 0440): `.storage()` no
@@ -1321,6 +1577,10 @@ fn test(names: &Names, fields: &[Field], crate_name: &str, access: Access) -> St
     let body = super::render::sample_body(fields);
     let TestAccess { testing, helper, setup, writer, login_test } = test_access(access, &format!("/{path}"), table);
     let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    let (orphan_use, orphan) =
+        if files { orphan_test(names, fields, crate_name, false) } else { (String::new(), String::new()) };
+    // O teste da limpeza enfileira o job com `app.ctx().db()`.
+    let record_uses = if files { "{CtxDbExt as _, DatabaseAdmin}" } else { "DatabaseAdmin" };
     let (storage_use, files_helpers) = if files {
         ("use rors::storage::{CtxStorageExt as _, StorageKey};\n", ATTACHMENT_TEST_HELPERS)
     } else {
@@ -1331,10 +1591,10 @@ fn test(names: &Names, fields: &[Field], crate_name: &str, access: Access) -> St
 
 use rors::axum::body::Body;
 use rors::axum::http::{{Request, StatusCode}};
-use rors::record::DatabaseAdmin;
+use rors::record::{record_uses};
 {storage_use}{testing}
 use serde_json::{{Value, json}};
-
+{orphan_use}
 /// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
 async fn app() -> TestApp {{
     let app = TestApp::new({crate_name}::app());
@@ -1419,6 +1679,7 @@ async fn {table}_are_created_shown_edited_and_deleted() {{
             out.push_str(&attachment_test(names, field, prefix, accept, setup, writer, reference));
         }
     }
+    out.push_str(&orphan);
     if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
         let name = &field.name;
         out.push_str(&format!(
@@ -1453,10 +1714,11 @@ fn attachment_test(
     writer: &str,
     reference: bool,
 ) -> String {
-    let Names { path, .. } = names;
+    let Names { path, table, .. } = names;
     let (name, column) = (&field.name, field.column());
     let ext = super::fields::sample_extension(accept);
     let file = format!("{}_FILE", name.to_uppercase());
+    let age = format!("{}_ORPHAN_AGE", table.to_uppercase());
     let sample = match accept.first() {
         Some(kind) => format!("b\"{}\"", kind.sample.escape_ascii()),
         None => "\"conteúdo fictício\".as_bytes()".to_owned(),
@@ -1490,6 +1752,11 @@ fn attachment_test(
     assert_eq!(&res.body[..], {file});
     let disposition = res.header("content-disposition").unwrap_or_default();
     assert!(disposition.contains(&format!("{name}-{{id}}.{ext}")), "{{disposition}}");
+
+    // A limpeza dos órfãos não toca o arquivo de um registro, por mais velho que seja (ADR 0461).
+    let later = std::time::SystemTime::now() + {age} + std::time::Duration::from_secs(60);
+    discard_orphan_{table}_files(app.ctx(), later).await.expect("a limpeza roda");
+    assert!(stored(&app, &key).await, "o arquivo do registro fica");
 
     // Só vale a chave de um arquivo enviado a este campo, e de nenhum outro registro.
     let mut other = body.clone();

@@ -1975,11 +1975,11 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             if owner {
                 let plan = data::scaffold_with(&root, &opts, now_secs(), data::Owner::SignedInUser)?;
                 let next = "rors db migrate && rors contracts";
-                return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_OWNER_WARNING]);
+                return cmd_data(&root, plan, Output { dry_run, json, next }, &data::scaffold_warnings(&fields, true));
             }
             let plan = data::scaffold(&root, &opts, now_secs())?;
             let next = "rors db migrate && rors contracts (e escreva a policy em policies.rs antes de publicar)";
-            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_WARNING]);
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &data::scaffold_warnings(&fields, false));
         }
         GenerateCmd::Slice { name } => generate::slice(&root, &name)?,
         GenerateCmd::Action { slice, function, method, path, name } => generate::action(

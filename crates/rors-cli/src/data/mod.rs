@@ -52,9 +52,7 @@ pub use page::{PageOpts, WARNING as PAGE_WARNING, page};
 pub use port::{PortOpts, PortPlan, port};
 pub use rbac::rbac;
 pub use rename::{RenameOpts, RenamePhase, rename_column};
-pub use scaffold::{
-    OWNER_WARNING as SCAFFOLD_OWNER_WARNING, Owner, WARNING as SCAFFOLD_WARNING, scaffold, scaffold_with,
-};
+pub use scaffold::{Owner, scaffold, scaffold_with, warnings as scaffold_warnings};
 pub use tenant::tenant;
 
 use crate::generate::Change;

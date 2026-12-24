@@ -440,8 +440,15 @@ pub(super) fn test(names: &Names, fields: &[Field], refs: &[Reference], crate_na
     } else {
         ("", String::new())
     };
-    // `app.ctx().db()` só aparece quando o teste cria os alvos das referências.
-    let record_uses = if setup.as_deref().is_some_and(|s| s.contains(".db()")) {
+    // A limpeza dos uploads órfãos (ADR 0461), gerada com os arquivos.
+    let (orphan_use, orphan) = if files {
+        super::scaffold::orphan_test(names, fields, crate_name, true)
+    } else {
+        (String::new(), String::new())
+    };
+    // `app.ctx().db()` aparece quando o teste cria os alvos das referências ou enfileira a
+    // limpeza dos órfãos.
+    let record_uses = if files || setup.as_deref().is_some_and(|s| s.contains(".db()")) {
         "CtxDbExt as _, DatabaseAdmin"
     } else {
         "DatabaseAdmin"
@@ -454,7 +461,7 @@ use rors::axum::http::{{Request, StatusCode}};
 use rors::record::{{{record_uses}}};
 {storage_use}use rors::testing::{{TestApp, TestClient}};
 use serde_json::{{Value, json}};
-
+{orphan_use}
 /// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
 async fn app() -> TestApp {{
     let app = TestApp::new({crate_name}::app());
@@ -594,6 +601,7 @@ async fn a_{var}_cannot_point_to_a_{target_var}_of_another_user() {{
     if files {
         out.push_str(super::scaffold::ATTACHMENT_TEST_HELPERS);
     }
+    out.push_str(&orphan);
     out.push_str(&blank_test(&format!("/{path}"), fields, refs, setup.as_deref()));
     out
 }
@@ -635,10 +643,11 @@ fn attachment_test(
     accept: &[super::fields::FileType],
     setup: Option<&str>,
 ) -> String {
-    let Names { path, .. } = names;
+    let Names { path, table, .. } = names;
     let (name, column) = (&field.name, field.column());
     let ext = super::fields::sample_extension(accept);
     let file = format!("{}_FILE", name.to_uppercase());
+    let age = format!("{}_ORPHAN_AGE", table.to_uppercase());
     let sample = match accept.first() {
         Some(kind) => format!("b\"{}\"", kind.sample.escape_ascii()),
         None => "\"conteúdo fictício\".as_bytes()".to_owned(),
@@ -680,6 +689,11 @@ fn attachment_test(
     assert_eq!(&res.body[..], {file});
     // O arquivo de outro usuário responde como um que não existe.
     bia.get(&format!("/{path}/{{id}}/{name}")).await.assert_status(StatusCode::NOT_FOUND);
+
+    // A limpeza dos órfãos não toca o arquivo de um registro, por mais velho que seja (ADR 0461).
+    let later = std::time::SystemTime::now() + {age} + std::time::Duration::from_secs(60);
+    discard_orphan_{table}_files(app.ctx(), later).await.expect("a limpeza roda");
+    assert!(stored(&app, &key).await, "o arquivo do registro fica");
 
     // Nem na alteração.
     body["{column}"] = other["key"].clone();
