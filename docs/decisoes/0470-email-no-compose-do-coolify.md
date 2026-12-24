@@ -40,5 +40,5 @@ Para o deploy de teste no Coolify local, o e-mail vai para um Mailpit no mesmo r
 
 ## Fora deste incremento
 
-- `mailer.smtp.port`, `username` e `password` como variáveis do compose quando a configuração não os tem.
+- `mailer.smtp.port`, `username` e `password` como variáveis do compose quando a configuração não os tem (chegou no [ADR 0482](0482-porta-e-credenciais-do-smtp-no-compose.md)).
 - Detectar o mailer pelo app compilado, em vez de procurar no `src/lib.rs`.

@@ -484,4 +484,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0479](0479-prazo-do-cache.md) | Prazo das operações do cache (`cache.timeout`, padrão `1s`; o `fetch` calcula sem esperar o banco travado) | Proposta |
 | [0480](0480-metricas-do-cache.md) | Métricas do cache no `/metrics` (`rors_cache_reads_total` e `rors_cache_writes_total` por resultado; a chave nunca vira rótulo) | Proposta |
 | [0481](0481-painel-e-alerta-do-cache.md) | Painel e alerta do cache no `rors g monitoring` (taxa de acerto e operações no `database.json`; `RorsCacheFailing` por fração de falhas) | Proposta |
+| [0482](0482-porta-e-credenciais-do-smtp-no-compose.md) | Porta e credenciais do SMTP no compose do Coolify (variáveis opcionais quando a configuração não as tem; vazias, sem autenticação) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
