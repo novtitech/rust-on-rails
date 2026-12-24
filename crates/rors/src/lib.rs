@@ -16,7 +16,9 @@
 //! }
 //! ```
 
-pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
+pub use rors_core::{
+    Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorCode, ErrorKind, HumanDuration, Services, config,
+};
 pub use rors_macros::{Contract, RedactedDebug, action, locales, t};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{data_migration, migration, schema, sql};

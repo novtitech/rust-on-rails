@@ -27,6 +27,23 @@ pub enum DbError {
         source: Source,
     },
 
+    /// A transação conflitou com outra que rodava ao mesmo tempo e foi desfeita pelo banco
+    /// (ADR 0455): no PostgreSQL, `could not serialize access` (`40001`) ou *deadlock*
+    /// (`40P01`); no SQLite, o banco ocupado (`SQLITE_BUSY`) depois do `busy_timeout`. Vira `409`;
+    /// repetir a transação inteira resolve, e o [`Db::transaction_with_retry`](crate::Db::transaction_with_retry)
+    /// repete sozinho.
+    #[error(
+        "[RORS-DB-047] a transação conflitou com outra simultânea e foi desfeita pelo banco ({context}). \
+         Repita a operação inteira; `Db::transaction_with_retry` repete sozinho"
+    )]
+    SerializationFailure {
+        /// O que rodava e a mensagem do banco, num campo só para o `DbError` não crescer.
+        context: String,
+        /// Classe usada pela camada web (`409`, mensagem pública sem detalhes do banco).
+        #[source]
+        class: ErrorClass,
+    },
+
     /// Duas migrations com a mesma versão.
     #[error(
         "[RORS-DB-004] versão de migration duplicada {version}: `{first}` e `{second}`. \
@@ -281,10 +298,52 @@ impl DbError {
         }
     }
 
+    /// Erro do driver; o conflito entre transações simultâneas vira
+    /// [`DbError::SerializationFailure`], que a camada web responde com `409` (ADR 0455).
     pub(crate) fn driver(context: impl Into<String>, source: impl Into<Source>) -> Self {
-        DbError::Driver { context: context.into(), source: source.into() }
+        let source = source.into();
+        if let Some(message) = serialization_failure(source.as_ref()) {
+            return DbError::SerializationFailure {
+                context: format!("{}: {message}", context.into()),
+                class: ErrorClass::conflict(
+                    SERIALIZATION_FAILURE,
+                    "A operação conflitou com outra feita ao mesmo tempo. Tente de novo.",
+                ),
+            };
+        }
+        DbError::Driver { context: context.into(), source }
     }
 }
+
+/// O código de [`DbError::SerializationFailure`].
+pub(crate) const SERIALIZATION_FAILURE: &str = "RORS-DB-047";
+
+/// A mensagem do banco, se `source` é um conflito entre transações simultâneas que repetir a
+/// transação resolve: `40001` e `40P01` no PostgreSQL, `SQLITE_BUSY` e os códigos estendidos
+/// dele (como `SQLITE_BUSY_SNAPSHOT`) no SQLite.
+fn serialization_failure(source: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let sqlx::Error::Database(db) = source.downcast_ref::<sqlx::Error>()? else {
+        return None;
+    };
+    let code = db.code()?;
+    #[cfg(feature = "postgres")]
+    if db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>().is_some() && matches!(code.as_ref(), "40001" | "40P01")
+    {
+        return Some(db.message().to_owned());
+    }
+    #[cfg(feature = "sqlite")]
+    if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some()
+        && code.parse::<i32>().is_ok_and(|code| code & 0xff == SQLITE_BUSY)
+    {
+        return Some(db.message().to_owned());
+    }
+    let _ = code; // Sem o dialeto compilado, nenhum código é conhecido.
+    None
+}
+
+/// O código primário `SQLITE_BUSY`; os estendidos têm os mesmos 8 bits baixos.
+#[cfg(feature = "sqlite")]
+const SQLITE_BUSY: i32 = 5;
 
 fn describe(fields: &FieldErrors) -> String {
     fields.iter().map(|(field, messages)| format!("{field}: {}", messages.join(", "))).collect::<Vec<_>>().join("; ")

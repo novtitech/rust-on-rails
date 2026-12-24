@@ -28,7 +28,7 @@ pub use config::{
 };
 pub use ctx::{Ctx, Services};
 pub use duration::HumanDuration;
-pub use error_class::{ErrorClass, ErrorKind, FieldErrors};
+pub use error_class::{ErrorClass, ErrorCode, ErrorKind, FieldErrors};
 pub use sort::Sort;
 
 /// Versão dos padrões do framework definidos por esta versão do crate.

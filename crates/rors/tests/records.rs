@@ -1070,6 +1070,148 @@ async fn transactions_start_with_the_requested_isolation() {
     .await;
 }
 
+/// Provoca o conflito que o banco resolve desfazendo a transação (`RORS-DB-047`, ADR 0455). No
+/// PostgreSQL, outra conexão altera e confirma a linha que a transação já leu; no SQLite, outra
+/// conexão segura o banco (`BEGIN EXCLUSIVE`) e a transação desiste depois de 20 ms.
+struct Conflict {
+    db: Db,
+    lock: Option<rors::record::sqlx::pool::PoolConnection<rors::record::sqlx::Sqlite>>,
+}
+
+impl Conflict {
+    async fn new(db: &Db) -> Self {
+        Self { db: db.clone(), lock: None }
+    }
+
+    /// Antes da primeira leitura de `tx`: no SQLite, tranca o banco.
+    async fn arm(&mut self, tx: &mut rors::record::Tx) {
+        use rors::record::sqlx;
+        if let Some(sqlite) = self.db.as_sqlite() {
+            if self.lock.is_none() {
+                let mut lock = sqlite.acquire().await.unwrap();
+                sqlx::raw_sql("BEGIN EXCLUSIVE").execute(&mut *lock).await.unwrap();
+                self.lock = Some(lock);
+            }
+            sqlx::raw_sql("PRAGMA busy_timeout = 20").execute(&mut **tx.as_sqlite().unwrap()).await.unwrap();
+        }
+    }
+
+    /// Depois de `tx` ler `id`: no PostgreSQL, outra conexão altera a linha e confirma.
+    async fn strike(&self, id: AuthorId) {
+        if self.db.as_postgres().is_some() {
+            let mut other = Author::find(id, &self.db).await.unwrap();
+            other.update(Rename { name: "Outra conexão".into() }, &self.db).await.unwrap();
+        }
+    }
+
+    /// Desfaz a trava do SQLite.
+    async fn release(&mut self) {
+        if let Some(mut lock) = self.lock.take() {
+            rors::record::sqlx::raw_sql("ROLLBACK").execute(&mut *lock).await.unwrap();
+        }
+    }
+}
+
+/// `transaction_with_retry` repete a transação inteira depois do conflito que o banco desfaz
+/// (`RORS-DB-047`), até o número de tentativas, e a última tentativa grava (ADR 0455).
+#[tokio::test]
+async fn transaction_with_retry_repeats_the_whole_transaction_after_a_conflict() {
+    use rors::record::Isolation;
+    both("retry", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let mut conflict = Conflict::new(&db).await;
+        let mut tries = 0;
+        let renamed = db
+            .transaction_with_retry(Isolation::Serializable, 3, async |tx| {
+                tries += 1;
+                if tries == 1 {
+                    conflict.arm(tx).await;
+                } else {
+                    conflict.release().await;
+                }
+                let mut current = Author::find(ana.id, &mut *tx).await?;
+                if tries == 1 {
+                    conflict.strike(ana.id).await;
+                }
+                current.update(Rename { name: format!("Ana {tries}") }, &mut *tx).await?;
+                Ok::<_, DbError>(current)
+            })
+            .await
+            .unwrap();
+        assert_eq!((tries, renamed.name.as_str()), (2, "Ana 2"), "a segunda tentativa grava");
+        assert_eq!(Author::find(ana.id, &db).await.unwrap().name, "Ana 2");
+
+        // Conflito em toda tentativa: desiste na última, com `RORS-DB-047`, e nada fica gravado.
+        let mut tries = 0;
+        let err = db
+            .transaction_with_retry(Isolation::Serializable, 2, async |tx| {
+                tries += 1;
+                conflict.arm(tx).await;
+                let mut current = Author::find(ana.id, &mut *tx).await?;
+                conflict.strike(ana.id).await;
+                current.update(Rename { name: "Nunca".into() }, &mut *tx).await?;
+                Ok::<_, DbError>(current)
+            })
+            .await
+            .unwrap_err();
+        conflict.release().await;
+        assert_eq!(tries, 2);
+        assert!(matches!(err, DbError::SerializationFailure { .. }), "{err}");
+        assert!(err.to_string().starts_with("[RORS-DB-047]"), "{err}");
+        assert_ne!(Author::find(ana.id, &db).await.unwrap().name, "Nunca");
+    })
+    .await;
+}
+
+/// Pelo `?`, o conflito chega ao `AppError` como `409` com `RORS-DB-047`, que também é repetido;
+/// os outros erros voltam na primeira tentativa (ADR 0455).
+#[tokio::test]
+async fn transaction_with_retry_repeats_only_conflicts_and_they_become_409() {
+    use rors::record::Isolation;
+    both("retry_app", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let mut conflict = Conflict::new(&db).await;
+        let mut tries = 0;
+        let err = db
+            .transaction_with_retry(Isolation::Serializable, 2, async |tx| {
+                tries += 1;
+                conflict.arm(tx).await;
+                let mut current = Author::find(ana.id, &mut *tx).await?;
+                conflict.strike(ana.id).await;
+                current.update(Rename { name: "Nunca".into() }, &mut *tx).await?;
+                Ok::<_, AppError>(())
+            })
+            .await
+            .unwrap_err();
+        conflict.release().await;
+        assert_eq!(tries, 2, "o `AppError` do conflito também é repetido");
+        assert_eq!((err.status(), err.code()), (rors::axum::http::StatusCode::CONFLICT, "RORS-DB-047"));
+        assert!(!err.detail().contains("serialize") && !err.detail().contains("locked"), "{}", err.detail());
+
+        // Um erro de validação não é conflito: volta na primeira tentativa.
+        let mut tries = 0;
+        let err = db
+            .transaction_with_retry(Isolation::Serializable, 5, async |tx| {
+                tries += 1;
+                Author::create(author("Outra", "ana@exemplo.com"), &mut *tx).await?;
+                Ok::<_, AppError>(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!((tries, err.code()), (1, "RORS-VAL-001"));
+        // `0` tentativas vale como uma.
+        let mut tries = 0;
+        db.transaction_with_retry(Isolation::ReadCommitted, 0, async |_tx| {
+            tries += 1;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(tries, 1);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn update_applies_only_the_changeset_fields_and_touches_updated_at() {
     both("update", |db| async move {

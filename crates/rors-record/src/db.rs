@@ -333,6 +333,53 @@ impl Db {
         finish(self.begin_with(isolation).await?, work).await
     }
 
+    /// O [`Db::transaction_with`] que repete `work` numa transação nova quando o banco a desfaz
+    /// por conflito com outra simultânea (`RORS-DB-047`, ADR 0455), até `attempts` vezes ao todo
+    /// (`0` vale como `1`).
+    ///
+    /// É o que o banco pede no nível `Serializable`: no PostgreSQL, `could not serialize access`
+    /// e *deadlock* só se resolvem repetindo a transação inteira. Entre as tentativas há uma
+    /// espera curta e aleatória, que cresce de 10 ms até 160 ms, para as transações em conflito
+    /// não colidirem de novo. Qualquer outro erro volta na hora, sem repetir.
+    ///
+    /// `work` roda de novo do começo: tudo o que ela faz fora do banco (enviar e-mail, chamar
+    /// outro serviço) também se repete. Deixe esses efeitos para depois do `Ok`, ou use a fila de
+    /// jobs, que grava na mesma transação.
+    ///
+    /// ```ignore
+    /// let order = db.transaction_with_retry(Isolation::Serializable, 3, async |tx| {
+    ///     let mut stock = Stock::find(item, &mut *tx).await?;
+    ///     stock.update(Reserve { quantity: stock.quantity - 1 }, &mut *tx).await?;
+    ///     Order::create(new_order, &mut *tx).await
+    /// }).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Db::transaction`]; `RORS-DB-047` se a última tentativa também conflitar.
+    pub async fn transaction_with_retry<T, E>(
+        &self,
+        isolation: Isolation,
+        attempts: u32,
+        mut work: impl AsyncFnMut(&mut Tx) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<DbError> + rors_core::ErrorCode,
+    {
+        let attempts = attempts.max(1);
+        let mut attempt = 1;
+        loop {
+            match finish(self.begin_with(isolation).await?, &mut work).await {
+                Err(e) if attempt < attempts && e.error_code() == Some(crate::error::SERIALIZATION_FAILURE) => {
+                    tracing::debug!(attempt, attempts, "transação desfeita por conflito com outra; repetindo");
+                    tokio::time::sleep(retry_delay(attempt)).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// Fecha o pool, esperando as conexões em uso serem devolvidas.
     pub async fn close(&self) {
         match &self.pool {
@@ -494,6 +541,16 @@ where
             Err(e)
         }
     }
+}
+
+/// A espera antes da tentativa `attempt + 1` do [`Db::transaction_with_retry`]: aleatória entre
+/// zero e um teto que dobra a cada tentativa, de 10 ms até 160 ms (*full jitter*). A aleatoriedade
+/// só espalha as tentativas; não protege nada, então vem do `RandomState` da biblioteca padrão.
+fn retry_delay(attempt: u32) -> std::time::Duration {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let ceiling = 10u64 << attempt.saturating_sub(1).min(4);
+    let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    std::time::Duration::from_millis(random % (ceiling + 1))
 }
 
 /// Nível de isolamento de uma transação ([`Db::begin_with`], ADR 0452).
@@ -662,6 +719,16 @@ impl Tx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A espera entre tentativas fica entre zero e o teto, que dobra de 10 ms até 160 ms (ADR 0455).
+    #[test]
+    fn the_retry_delay_stays_under_a_ceiling_that_doubles_up_to_160ms() {
+        for (attempt, ceiling) in [(1, 10), (2, 20), (3, 40), (4, 80), (5, 160), (6, 160), (u32::MAX, 160)] {
+            let delays: Vec<u128> = (0..200).map(|_| retry_delay(attempt).as_millis()).collect();
+            assert!(delays.iter().all(|&d| d <= ceiling), "tentativa {attempt}: {delays:?}");
+            assert!(delays.iter().any(|&d| d != delays[0]), "aleatória: {delays:?}");
+        }
+    }
 
     #[test]
     fn dialect_comes_from_the_url_scheme() {

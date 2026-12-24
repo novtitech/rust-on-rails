@@ -78,6 +78,23 @@ impl fmt::Display for ErrorClass {
 
 impl Error for ErrorClass {}
 
+/// O código estável (`RORS-DB-047`) de um erro, para decidir pelo tipo da falha sem conhecer o
+/// tipo do erro (ADR 0455).
+///
+/// Todo `std::error::Error` tem o código do primeiro [`ErrorClass`] da cadeia de `source()`, ou
+/// nenhum; o `AppError` da camada web tem sempre o seu. Um erro próprio que envolve o erro de
+/// outra camada como `#[source]` herda o código dela.
+pub trait ErrorCode {
+    /// O código estável, ou `None` se o erro não for classificado.
+    fn error_code(&self) -> Option<&'static str>;
+}
+
+impl<E: Error + 'static> ErrorCode for E {
+    fn error_code(&self) -> Option<&'static str> {
+        classify(self).map(|class| class.code)
+    }
+}
+
 /// O primeiro [`ErrorClass`] na cadeia que começa em `err` (o próprio erro, depois cada
 /// `source()`), ou `None` se o erro não for classificado.
 pub fn classify<'a>(err: &'a (dyn Error + 'static)) -> Option<&'a ErrorClass> {
@@ -104,6 +121,13 @@ mod tests {
     #[derive(Debug, thiserror::Error)]
     #[error("contexto")]
     struct Wrapper(#[source] Gone);
+
+    #[test]
+    fn error_code_comes_from_the_class_in_the_source_chain() {
+        let wrapped = Wrapper(Gone(ErrorClass::conflict("TEST-047", "Tente de novo.")));
+        assert_eq!(wrapped.error_code(), Some("TEST-047"));
+        assert_eq!(std::fmt::Error.error_code(), None);
+    }
 
     #[test]
     fn the_class_is_found_anywhere_in_the_source_chain() {

@@ -217,6 +217,8 @@ catalog! {
         "Tire a coluna do tenant do changeset (o tenant do escopo é usado na inclusão) ou faça a escrita dentro de `tenant::with_tenant` do tenant certo.";
     "RORS-DB-046", "docs/04-camada-de-dados.md", "Aviso do `check tenant`: há Records com `#[record(tenant = \"..\")]`, mas nenhum resolvedor de tenant em `App::builder()`; as actions rodam sem escopo de tenant.",
         "Implemente `ResolveTenant` e ligue-o com `.tenant::<T>()` em `App::builder()`. Se o app abre o escopo à mão (`rors::record::tenant::with_tenant`), o aviso pode ser ignorado.";
+    "RORS-DB-047", "docs/04-camada-de-dados.md", "A transação conflitou com outra simultânea e foi desfeita pelo banco: `could not serialize access` ou *deadlock* no PostgreSQL, `SQLITE_BUSY` no SQLite. A action responde `409`.",
+        "Repita a operação inteira numa transação nova: `db.transaction_with_retry(Isolation::Serializable, 3, async |tx| { … })` repete sozinho. No SQLite, que grava uma transação por vez e espera até 5 s pela vez, encurte as transações de escrita longas.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
     "RORS-HOOK-001", "docs/08-sistema-web.md", "Webhook enviado a um destino sem `[outgoing_webhooks.<nome>]` na configuração: o `deliver_later` não enfileirou, ou o job `rors.DeliverWebhook` não achou o destino.",
