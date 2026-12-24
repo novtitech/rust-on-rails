@@ -39,4 +39,4 @@ A imagem gerada pelo `rors generate dockerfile` é distroless, sem shell nem `cu
 ## Fora deste incremento
 
 - Sondar por `https` com o TLS do servidor embutido.
-- Um `health --live`, que sonde o `web.health_path` em vez do `/ready`.
+- Um `health --live`, que sonde o `web.health_path` em vez do `/ready` (chegou no [ADR 0478](0478-health-live.md)).
