@@ -21,6 +21,8 @@ O teste de fumaça rodava com o limitador desligado e não media o primeiro pont
 2. **O teste de fumaça liga o limitador,** como no padrão, e o teto cai de 35 para 34.
 3. **Encadear as camadas sem caixa foi medido e descartado.** Nesse experimento, o `Next::run` aguardava o futuro da camada seguinte dentro do futuro da camada de fora, e só sobrava caixa onde um serviço de fora (`Trace`, `CatchPanic`, a rota do Axum) fica no meio. As alocações caíram de 35 para 27. Mas os bytes por requisição subiram de cerca de 26 para 32 KB, e o overhead de tempo piorou cerca de 1,2 µs: de 7,0 a 7,3 µs para 8,2 a 8,5 µs, em rodadas alternadas na mesma máquina. Copiar o futuro único, bem maior, custa mais que as 8 alocações. A meta O4 trata de tempo e de alocações, e trocar um pelo outro não a aproxima.
 
+   Em 2026-12-24 o experimento foi repetido sem querer, com outro desenho: trechos de camadas próprias seguidas viravam um par (`(a, (b, c))`) num único `MiddlewareLayer`, e as camadas opcionais entravam no trecho sem o `Either` do `tower`. Deu o mesmo resultado. As alocações acima do Axum puro caíram de 33 para 25. Os bytes por requisição subiram de 31,9 para 42,6 KB, e o overhead piorou cerca de 1,8 µs: de 7,4 a 7,8 µs para 9,3 a 9,9 µs em `/ping`, em três rodadas alternadas na mesma máquina. O trecho da segurança, da sessão e do prazo sozinho passou a ter 21 KB, contra cerca de 15 KB das caixas que ele substituía: cada nível aninhado guarda de novo a requisição e a continuação. O comentário do `Next` em `rors_web::middleware` aponta para este item, para que a tentativa não se repita.
+
 ## Medição
 
 Intel Core i5-9400F, Linux, `rustc 1.100.1`, `release`:

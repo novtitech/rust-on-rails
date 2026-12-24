@@ -157,6 +157,11 @@ impl<S> Inner for S where
 ///
 /// Guarda o serviço interno com o tipo concreto. O `axum::middleware::from_fn` o põe numa caixa a
 /// cada requisição, e o futuro dele noutra (ADR 0062).
+///
+/// Cada camada fica com a própria caixa de propósito. Encadear as camadas seguidas num futuro só
+/// já foi medido duas vezes (ADR 0371): tira 8 alocações, mas o futuro único, bem maior, custa
+/// de 1,2 a 1,8 µs a mais por requisição para ser copiado. Para reduzir alocações, encolha o
+/// futuro de cada camada ou tire alocações de dentro dela.
 pub(crate) struct Next<S> {
     inner: S,
 }
