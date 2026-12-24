@@ -29,7 +29,7 @@ Escrever esse compose à mão para cada app repetiria decisões que o framework 
 4. **A origem da imagem.** Por padrão, `build` com `context: ../..` e o `Dockerfile` do projeto, com a tag local `<app>:<versão>`. O `Base Directory` do Coolify fica em `/deploy/coolify`, para a pasta do compose e a do projeto do Compose serem a mesma. Sem `Dockerfile`, o comando recusa e manda rodar o `rors generate dockerfile`. `--image` troca o build por uma imagem pronta, conferida como no `deploy k8s`: tag fixa ou digest, nunca `latest`.
 5. **O banco.**
    - Com a feature `postgres`, `RORS__DATABASE__URL=${RORS__DATABASE__URL:?}`: o Coolify pede a URL, de um PostgreSQL criado nele ou de fora.
-   - `--with-postgres` sobe um `postgres:17-alpine` no mesmo recurso, com `pg_isready` e credenciais `SERVICE_USER_POSTGRES` e `SERVICE_PASSWORD_POSTGRES`, e monta a URL com elas. A migração e o web esperam o banco ficar saudável.
+   - `--with-postgres` sobe um `postgres:17-alpine` no mesmo recurso, com `pg_isready` e credenciais `SERVICE_USER_POSTGRES` e `SERVICE_PASSWORD_POSTGRES`, e monta a URL com elas. A migração e o web esperam o banco ficar saudável. Esse banco não tem TLS e fica fora do loopback, e `production` exige `sslmode=verify-full` nesse caso (`RORS-DB-011`). Por isso o compose leva `RORS__DATABASE__ALLOW_INSECURE_TLS=true`: o tráfego não sai da rede interna do recurso. Com uma URL de fora, quem a escreve escolhe o `sslmode`, e a exceção não entra.
    - No SQLite, a URL padrão aponta para o volume `app-data`, montado em `/data` nos três serviços.
 6. **Segredos fora do arquivo.** O cabeçalho do compose ensina a acrescentar `- RORS__SECAO__CHAVE=${RORS__SECAO__CHAVE:?}`. O valor fica no Coolify, e o deploy não sai enquanto faltar.
 
