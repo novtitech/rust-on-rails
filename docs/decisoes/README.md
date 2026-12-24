@@ -462,4 +462,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0457](0457-tipo-do-arquivo-no-envio-direto.md) | Tipo do arquivo no envio direto ao bucket (`start_direct_upload_as` pela extensão, `finish_direct_upload_as` pelos primeiros bytes antes da cópia) | Proposta |
 | [0458](0458-tipos-aceitos-no-attachment.md) | Tipos aceitos no campo `attachment` dos geradores (`foto:attachment{png,jpeg}`, constante nas três actions de upload do `scaffold`, `accept` no formulário) | Proposta |
 | [0459](0459-upload-no-scaffold-com-dono.md) | Upload no `scaffold` com dono (pasta do usuário no caminho da chave, `<tabela>_files_of` no cadastro e na alteração, download só do dono) | Proposta |
+| [0460](0460-listagem-por-prefixo-no-storage.md) | Listagem por prefixo no storage (`Storage::list` paginada por cursor, `ListObjectsV2` no `s3`, sem seguir links no `disk`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

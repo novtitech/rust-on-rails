@@ -48,6 +48,6 @@ Apagar o arquivo junto com o registro só é seguro se nenhum outro registro apo
 
 ## Fora deste incremento
 
-- Limpeza periódica dos uploads órfãos (por idade e sem registro).
+- Limpeza periódica dos uploads órfãos (por idade e sem registro). A listagem de que ela precisa chegou no [ADR 0460](0460-listagem-por-prefixo-no-storage.md).
 - Descarte no `rors generate resource`, em que o projeto ainda não usa o storage.
-- Upload no scaffold com dono (`--owner`).
+- Upload no scaffold com dono (`--owner`) (chegou no [ADR 0459](0459-upload-no-scaffold-com-dono.md)).
