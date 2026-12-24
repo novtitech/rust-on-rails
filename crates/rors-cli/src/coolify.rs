@@ -11,7 +11,10 @@
 //! - com `.mailer()` no app, o SMTP que `production` exige (ADR 0470): o remetente e o servidor
 //!   ficam obrigatórios no Coolify, a menos que a configuração versionada já os tenha; com
 //!   `--with-mailpit`, um Mailpit no mesmo recurso captura os e-mails, com a interface protegida
-//!   por usuário e senha gerados pelo Coolify.
+//!   por usuário e senha gerados pelo Coolify;
+//! - com `--with-seaweedfs`, um SeaweedFS no mesmo recurso guarda os arquivos do `.storage()`
+//!   (ADR 0474): o app fala S3 com ele pela rede interna, e as URLs assinadas usam o domínio do
+//!   serviço; só a chave gerada pelo Coolify tem acesso, e um serviço que termina cria o bucket.
 //!
 //! Os segredos nunca entram no arquivo: cada um é `${RORS__…:?}`, que o Coolify pede na aba
 //! "Environment Variables" e recusa o deploy enquanto faltar.
@@ -33,6 +36,9 @@ const TRUSTED_PROXIES: &str = r#"["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16
 /// Imagem do `--with-postgres`.
 const POSTGRES_IMAGE: &str = "postgres:17-alpine";
 
+/// Imagem do `--with-seaweedfs` (ADR 0474), com tag fixa.
+const SEAWEEDFS_IMAGE: &str = "chrislusf/seaweedfs:4.59";
+
 /// O que gerar.
 #[derive(Debug, Default)]
 pub(crate) struct Options<'a> {
@@ -42,6 +48,8 @@ pub(crate) struct Options<'a> {
     pub(crate) with_postgres: bool,
     /// Um Mailpit no mesmo recurso, que recebe os e-mails do app sem entregá-los (ADR 0470).
     pub(crate) with_mailpit: bool,
+    /// Um SeaweedFS no mesmo recurso, com os arquivos do `.storage()` (ADR 0474).
+    pub(crate) with_seaweedfs: bool,
 }
 
 /// O próximo passo mostrado depois de gerar.
@@ -61,6 +69,8 @@ struct Project {
     mail: Mail,
     /// A configuração versionada já lista os proxies: o compose não os sobrescreve.
     proxies_configured: bool,
+    /// O bucket do `--with-seaweedfs`, com o nome do app.
+    bucket: Option<String>,
 }
 
 /// O SMTP do app no compose (ADR 0470).
@@ -140,6 +150,17 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
             host_configured: configured(root, &["mailer", "smtp", "host"]),
         },
     };
+    let bucket = if opts.with_seaweedfs {
+        if !lib.contains(".storage()") {
+            bail!(
+                "--with-seaweedfs sobe um S3 para os arquivos do app, e ele não chama `.storage()` em `App::builder()`"
+            );
+        }
+        // Um bucket do S3 tem de 3 a 63 caracteres; o nome do app tem até 63.
+        Some(if app.len() < 3 { format!("{app}-arquivos") } else { app.clone() })
+    } else {
+        None
+    };
     Ok(Project {
         bin,
         source,
@@ -149,6 +170,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
         with_postgres: opts.with_postgres,
         mail,
         proxies_configured: configured(root, &["security", "rate_limit", "trusted_proxies"]),
+        bucket,
     })
 }
 
@@ -200,10 +222,29 @@ fn environment(p: &Project) -> String {
     };
     format!(
         "      - RORS_ENV=production\n      - RORS__SERVER__HOST=0.0.0.0\n      - RORS__SERVER__PORT={port}\n      \
-         - RORS__APP__URL=${{SERVICE_URL_WEB}}\n      - {database}\n{mail}",
+         - RORS__APP__URL=${{SERVICE_URL_WEB}}\n      - {database}\n{mail}{storage}",
         port = p.port,
         mail = mail_environment(&p.mail),
+        storage = p.bucket.as_deref().map(storage_environment).unwrap_or_default(),
     )
+}
+
+/// As linhas do S3 do `--with-seaweedfs` no `environment` (ADR 0474). O app fala HTTP com o
+/// SeaweedFS pela rede interna (ADR 0468), e o navegador usa o domínio do serviço (ADR 0472).
+fn storage_environment(bucket: &str) -> String {
+    [
+        "RORS__STORAGE__SERVICE=s3".to_owned(),
+        format!("RORS__STORAGE__S3__BUCKET={bucket}"),
+        "RORS__STORAGE__S3__ENDPOINT=http://seaweedfs:8333".to_owned(),
+        "RORS__STORAGE__S3__ALLOW_INSECURE_HTTP=true".to_owned(),
+        "RORS__STORAGE__S3__PATH_STYLE=true".to_owned(),
+        "RORS__STORAGE__S3__PUBLIC_ENDPOINT=${SERVICE_URL_SEAWEEDFS}".to_owned(),
+        "RORS__STORAGE__S3__ACCESS_KEY_ID=${SERVICE_USER_SEAWEEDFS}".to_owned(),
+        "RORS__STORAGE__S3__SECRET_ACCESS_KEY=${SERVICE_PASSWORD_SEAWEEDFS}".to_owned(),
+    ]
+    .iter()
+    .map(|text| format!("      - {text}\n"))
+    .collect()
 }
 
 /// As linhas do SMTP no `environment`: `production` só aceita `mailer.delivery = "smtp"`.
@@ -243,6 +284,9 @@ fn wiring(p: &Project, after_migrate: bool) -> String {
         out.push_str("    depends_on:\n");
         if after_migrate {
             out.push_str("      migrate:\n        condition: service_completed_successfully\n");
+            if p.bucket.is_some() {
+                out.push_str("      seaweedfs-init:\n        condition: service_completed_successfully\n");
+            }
         }
         if p.with_postgres {
             out.push_str("      postgres:\n        condition: service_healthy\n");
@@ -313,10 +357,17 @@ fn render(p: &Project) -> String {
             image = crate::deploy::COMPOSE_MAILPIT_IMAGE,
         ));
     }
-    let volumes: Vec<&str> = [(!p.postgres).then_some("app-data"), p.with_postgres.then_some("postgres-data")]
-        .into_iter()
-        .flatten()
-        .collect();
+    if let Some(bucket) = &p.bucket {
+        out.push_str(&seaweedfs(bucket));
+    }
+    let volumes: Vec<&str> = [
+        (!p.postgres).then_some("app-data"),
+        p.with_postgres.then_some("postgres-data"),
+        p.bucket.is_some().then_some("seaweedfs-data"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     if !volumes.is_empty() {
         out.push_str("\nvolumes:\n");
         for volume in volumes {
@@ -324,6 +375,56 @@ fn render(p: &Project) -> String {
         }
     }
     out
+}
+
+/// O SeaweedFS do `--with-seaweedfs` e o serviço que cria o bucket (ADR 0474). A configuração do
+/// S3 tem uma identidade só, com a chave gerada pelo Coolify: sem ela, nada é lido nem gravado.
+fn seaweedfs(bucket: &str) -> String {
+    let identities = r#"{"identities":[{"name":"app","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","List","Tagging","Write"]}]}"#;
+    [
+        "",
+        "  # Os arquivos do app (ADR 0474). O app fala S3 com ele pela rede interna; o navegador baixa e",
+        "  # envia pelas URLs assinadas para o domínio do serviço (SERVICE_URL_SEAWEEDFS_8333). Só a chave",
+        "  # que o Coolify gera tem acesso: não há leitura anônima.",
+        "  seaweedfs:",
+        &format!("    image: {SEAWEEDFS_IMAGE}"),
+        "    restart: unless-stopped",
+        r#"    entrypoint: ["/bin/sh", "-c"]"#,
+        "    command:",
+        "      - >-",
+        &format!("        printf '{identities}'"),
+        r#"        "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json &&"#,
+        "        exec weed server -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=512",
+        "    environment:",
+        "      - SERVICE_URL_SEAWEEDFS_8333",
+        "      - S3_ACCESS_KEY=${SERVICE_USER_SEAWEEDFS}",
+        "      - S3_SECRET_KEY=${SERVICE_PASSWORD_SEAWEEDFS}",
+        "    volumes:",
+        "      - seaweedfs-data:/data",
+        "    healthcheck:",
+        r#"      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]"#,
+        "      interval: 5s",
+        "      timeout: 5s",
+        "      retries: 12",
+        "      start_period: 10s",
+        "",
+        "  # Cria o bucket do app e termina; nas versões seguintes, ele já existe e nada muda.",
+        "  seaweedfs-init:",
+        &format!("    image: {SEAWEEDFS_IMAGE}"),
+        r#"    restart: "no""#,
+        r#"    entrypoint: ["/bin/sh", "-c"]"#,
+        "    command:",
+        "      - >-",
+        "        for i in $$(seq 30); do",
+        &format!("        echo 's3.bucket.create -name {bucket}' | weed shell -master=seaweedfs:9333 2>&1"),
+        "        | grep -E 'created bucket|already exists' && exit 0;",
+        "        sleep 2; done; exit 1",
+        "    depends_on:",
+        "      seaweedfs:",
+        "        condition: service_healthy",
+        "",
+    ]
+    .join("\n")
 }
 
 #[cfg(test)]
@@ -432,6 +533,53 @@ mod tests {
         let plain = project_dir("\"postgres\"", "App::builder().database()");
         let err = compose(plain.path(), &Options { with_mailpit: true, ..Options::default() }).unwrap_err();
         assert!(err.to_string().contains(".mailer()"), "{err}");
+    }
+
+    #[test]
+    fn with_seaweedfs_keeps_the_files_in_a_private_bucket_of_the_same_resource() {
+        let dir = project_dir("\"postgres\"", "App::builder().database().jobs().storage()");
+        let yaml = generated(&dir, &Options { with_postgres: true, with_seaweedfs: true, ..Options::default() });
+        assert!(yaml.contains("  seaweedfs:\n    image: chrislusf/seaweedfs:4.59\n"), "{yaml}");
+        assert!(yaml.contains("  seaweedfs-init:\n    image: chrislusf/seaweedfs:4.59\n    restart: \"no\"\n"));
+        assert!(yaml.contains("      - SERVICE_URL_SEAWEEDFS_8333\n"), "o domínio das URLs assinadas");
+        assert!(yaml.contains("echo 's3.bucket.create -name minha-loja' | weed shell -master=seaweedfs:9333"));
+        assert!(yaml.contains("| grep -E 'created bucket|already exists' && exit 0;"), "repetir não falha");
+        assert!(yaml.contains(r#""actions":["Admin","Read","List","Tagging","Write"]"#), "{yaml}");
+        assert!(!yaml.contains("anonymous"), "sem identidade anônima: nada é lido sem a chave");
+        for line in [
+            "      - RORS__STORAGE__SERVICE=s3\n",
+            "      - RORS__STORAGE__S3__BUCKET=minha-loja\n",
+            "      - RORS__STORAGE__S3__ENDPOINT=http://seaweedfs:8333\n",
+            "      - RORS__STORAGE__S3__ALLOW_INSECURE_HTTP=true\n",
+            "      - RORS__STORAGE__S3__PATH_STYLE=true\n",
+            "      - RORS__STORAGE__S3__PUBLIC_ENDPOINT=${SERVICE_URL_SEAWEEDFS}\n",
+            "      - RORS__STORAGE__S3__ACCESS_KEY_ID=${SERVICE_USER_SEAWEEDFS}\n",
+            "      - RORS__STORAGE__S3__SECRET_ACCESS_KEY=${SERVICE_PASSWORD_SEAWEEDFS}\n",
+        ] {
+            assert_eq!(yaml.matches(line).count(), 3, "migrate, web e worker: {line}");
+        }
+        let init = "      seaweedfs-init:\n        condition: service_completed_successfully\n";
+        assert_eq!(yaml.matches(init).count(), 2, "web e worker esperam o bucket: {yaml}");
+        assert!(yaml.contains("  seaweedfs-data:\n"), "os arquivos ficam num volume");
+
+        let short = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), short.path().join(entry.file_name())).unwrap();
+            }
+        }
+        let cargo = std::fs::read_to_string(short.path().join("Cargo.toml")).unwrap().replace("minha_loja", "ab");
+        std::fs::write(short.path().join("Cargo.toml"), cargo).unwrap();
+        std::fs::create_dir_all(short.path().join("src")).unwrap();
+        std::fs::write(short.path().join("src/lib.rs"), "App::builder().storage()").unwrap();
+        let yaml = generated(&short, &Options { with_seaweedfs: true, ..Options::default() });
+        assert!(yaml.contains("RORS__STORAGE__S3__BUCKET=ab-arquivos\n"), "o bucket tem ao menos 3 caracteres");
+
+        let plain = project_dir("\"postgres\"", "App::builder().database()");
+        let err = compose(plain.path(), &Options { with_seaweedfs: true, ..Options::default() }).unwrap_err();
+        assert!(err.to_string().contains(".storage()"), "{err}");
+        assert!(!generated(&plain, &Options::default()).contains("seaweedfs"), "sem a opção, sem S3");
     }
 
     #[test]
