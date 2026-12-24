@@ -456,4 +456,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0451](0451-transacao-com-rollback-esperado.md) | `Db::transaction(async \|tx\| …)` e o rollback esperado no erro das transações do framework | Proposta |
 | [0452](0452-isolamento-e-savepoints.md) | `Isolation`, `begin_with`/`transaction_with` e `Tx::savepoint` em bloco, com `ROLLBACK TO` esperado | Proposta |
 | [0453](0453-envio-direto-ao-bucket.md) | Envio direto ao bucket do `s3` (`presigned_upload` com tamanho, tipo e escrita única assinados, `confirm_upload`) | Proposta |
+| [0454](0454-envio-direto-no-scaffold.md) | Envio direto ao bucket no `scaffold` e no `uploadFile` (`start_direct_upload`, `finish_direct_upload`, `upload.ts` trocado enquanto intacto) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

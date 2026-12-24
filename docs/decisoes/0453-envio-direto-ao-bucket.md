@@ -70,7 +70,7 @@ Uma URL de `PUT` pré-assinada sem cuidado deixaria o cliente escolher:
 
 ## Fora deste incremento
 
-- O envio direto no `uploadFile` do `@rors/react` e no `scaffold`: pedir a URL, enviar e confirmar, com o `put_upload` como alternativa quando a resposta for `None`.
+- O envio direto no `uploadFile` do `@rors/react` e no `scaffold`: pedir a URL, enviar e confirmar, com o `put_upload` como alternativa quando a resposta for `None` (chegou no [ADR 0454](0454-envio-direto-no-scaffold.md)).
 - Envio em partes direto do navegador.
 - Limpeza dos envios não confirmados pela própria aplicação.
 - Prender a chave a quem a recebeu (chave assinada ou guardada na sessão), junto com o upload no scaffold com dono.
