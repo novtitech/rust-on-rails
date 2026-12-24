@@ -337,7 +337,7 @@ fn render(p: &Project) -> String {
          services:\n  migrate:\n{src}    command: [\"db\", \"migrate\"]\n    restart: \"no\"\n    \
          environment:\n{env}{migrate_wiring}\
          \n  web:\n{src}    command: [\"serve\"]\n    restart: unless-stopped\n    environment:\n      - SERVICE_URL_WEB_{port}\n{proxies}{env}\
-         {web_wiring}    healthcheck:\n      test: [\"CMD\", \"/app/{bin}\", \"health\"]\n      interval: 5s\n      \
+         {web_wiring}    expose:\n      - \"{port}\"\n    healthcheck:\n      test: [\"CMD\", \"/app/{bin}\", \"health\"]\n      interval: 5s\n      \
          timeout: 5s\n      retries: 12\n      start_period: 10s\n",
         port = p.port,
         bin = p.bin,
@@ -488,6 +488,13 @@ mod tests {
         let nets: Vec<&str> = value["v"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(nets, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]);
         assert!(!yaml.contains("    ports:"), "a porta do app não é publicada: só o proxy e o recurso chegam nele");
+        // A porta interna do web, que o Coolify 4.7 pede para rotear o domínio editado na interface; o
+        // `expose` só abre a porta na rede do recurso, sem publicá-la no host.
+        assert!(
+            web.contains("      - SERVICE_URL_WEB_8080\n") && web.contains("    expose:\n      - \"8080\"\n"),
+            "{web}"
+        );
+        assert_eq!(yaml.matches("    expose:\n").count(), 1, "só o web recebe o domínio do app: {yaml}");
         // O domínio http do sslip.io que o Coolify gera derruba o boot: o cabeçalho diz como evitar.
         assert!(yaml.contains("# O domínio do web precisa começar com https://"), "{yaml}");
         assert!(yaml.contains("RORS-CFG-002") && yaml.contains("sslip.io"), "{yaml}");
