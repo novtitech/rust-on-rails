@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy coolify`: o `web` confia no `X-Forwarded-For` das redes privadas, onde fica o proxy do Coolify, para o limite de requisições e o `ClientIp` verem o IP do cliente; a lista do projeto em `trusted_proxies`, se existir, vale (ADR 0471).
 - `rors deploy coolify`: com `.mailer()` no app, o compose leva o SMTP que `production` exige, pedindo no Coolify o remetente e o servidor que a configuração versionada não define; `--with-mailpit` sobe um Mailpit no recurso, com a interface protegida pelo usuário e a senha que o Coolify gera (ADR 0470).
 - `mailer.smtp.allow_insecure_plaintext` (ADR 0469): aceita `mailer.smtp.tls = "none"` em `production` para um servidor da rede interna sem autenticação, como o Mailpit de um Docker Compose. Padrão `false`; recusa `username` e `password` (a senha iria aberta) e avisa no log. A regra de host interno foi para `rors_core::net::is_internal_host`, comum ao S3 e ao SMTP.
 - `storage.s3.allow_insecure_http` (ADR 0468): aceita um `storage.s3.endpoint` `http://` em `production` para um bucket na rede interna, como um SeaweedFS no mesmo Docker Compose. Padrão `false`; só vale para um nome sem ponto que começa por letra, `localhost` ou IP privado (nunca o link-local `169.254/16`), e o boot avisa no log. Nesse caso, `presigned_download` e `presigned_upload` devolvem `None`, porque o endereço só existe para o app, e o download e o envio passam por ele. Sem a chave, a mensagem de erro do `http://` em produção a cita.
