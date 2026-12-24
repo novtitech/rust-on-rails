@@ -12,6 +12,7 @@ pub mod error_class;
 pub mod errors;
 pub mod event_metrics;
 pub mod job_metrics;
+pub mod net;
 pub mod query_log;
 pub mod read_routing;
 mod sort;

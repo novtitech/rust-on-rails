@@ -326,9 +326,15 @@ fn smtp(section: &MailerSection, env: &str) -> Result<AsyncSmtpTransport<Tokio1E
         "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host),
         "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp.host),
         "none" if relaxed(env) => Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host)),
+        "none" if smtp.allow_insecure_plaintext => {
+            plaintext_on_the_internal_network(smtp, env)?;
+            Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host))
+        }
         "none" => {
             return Err(invalid(format!(
-                "`mailer.smtp.tls = \"none\"` envia senha e e-mails sem criptografia; só é aceito em `development` e `test` (ambiente `{env}`)"
+                "`mailer.smtp.tls = \"none\"` envia senha e e-mails sem criptografia; só é aceito em `development` e `test` \
+                 (ambiente `{env}`), ou com `mailer.smtp.allow_insecure_plaintext = true` para um servidor da rede interna \
+                 sem autenticação, como o Mailpit de um Docker Compose"
             )));
         }
         other => return Err(invalid(format!("`mailer.smtp.tls = \"{other}\"` desconhecido; use `starttls`, `tls` ou `none`"))),
@@ -341,6 +347,30 @@ fn smtp(section: &MailerSection, env: &str) -> Result<AsyncSmtpTransport<Tokio1E
         return Err(invalid("`mailer.smtp.password` sem `mailer.smtp.username`".into()));
     }
     Ok(builder.build())
+}
+
+/// Confere o SMTP sem TLS fora de `development` e `test` (ADR 0469): só para um servidor da
+/// rede interna e sem usuário, porque a senha iria aberta. Avisa no log quando aceita.
+fn plaintext_on_the_internal_network(smtp: &rors_core::config::SmtpSection, env: &str) -> Result<(), MailError> {
+    let invalid = |msg: &str| Err(MailError::Config(msg.to_owned()));
+    if !rors_core::net::is_internal_host(smtp.host.trim()) {
+        return invalid(
+            "com `mailer.smtp.allow_insecure_plaintext`, `tls = \"none\"` só vale para um servidor da rede interna: um \
+             nome sem ponto (`mailpit`), `localhost` ou um IP privado; fora dela, use `starttls` ou `tls`",
+        );
+    }
+    if !smtp.username.is_empty() || !smtp.password.is_empty() {
+        return invalid(
+            "`mailer.smtp.allow_insecure_plaintext` não aceita `mailer.smtp.username` nem `password`: sem TLS, a senha \
+             iria aberta pela rede; use `starttls` ou `tls` num servidor com autenticação",
+        );
+    }
+    tracing::warn!(
+        env,
+        host = %smtp.host,
+        "mailer.smtp.allow_insecure_plaintext: os e-mails vão ao servidor SMTP sem criptografia, pela rede interna"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -401,6 +431,49 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let keys = [("mailer.delivery", "smtp"), ("mailer.smtp.host", "smtp.exemplo.com")];
         Mailer::from_config(&config("production", dir.path(), &keys)).expect("starttls com host basta");
+    }
+
+    #[test]
+    fn plaintext_smtp_in_production_is_only_for_an_internal_server_without_a_password() {
+        let plaintext = |host: &'static str, extra: &[(&'static str, &'static str)]| {
+            let mut keys = vec![("mailer.delivery", "smtp"), ("mailer.smtp.host", host), ("mailer.smtp.tls", "none")];
+            keys.extend_from_slice(extra);
+            let dir = tempfile::tempdir().unwrap();
+            Mailer::from_config(&insecure(&keys, dir.path())).map(|_| ()).map_err(|e| e.to_string())
+        };
+        for internal in ["mailpit", "localhost", "10.0.1.7", "::1"] {
+            plaintext(internal, &[]).unwrap_or_else(|e| panic!("{internal}: {e}"));
+        }
+        for public in ["smtp.exemplo.com", "8.8.8.8", "134744072", "169.254.169.254"] {
+            let err = plaintext(public, &[]).unwrap_err();
+            assert!(
+                err.contains("RORS-MAIL-001") && err.contains("só vale para um servidor da rede interna"),
+                "{public}: {err}"
+            );
+        }
+        let err = plaintext("mailpit", &[("mailer.smtp.username", "loja")]).unwrap_err();
+        assert!(err.contains("a senha") && err.contains("iria aberta"), "{err}");
+        let err = plaintext("mailpit", &[("mailer.smtp.password", "s3nh4")]).unwrap_err();
+        assert!(err.contains("iria aberta") && !err.contains("s3nh4"), "{err}");
+
+        let off = boot_err(
+            "production",
+            &[("mailer.delivery", "smtp"), ("mailer.smtp.host", "mailpit"), ("mailer.smtp.tls", "none")],
+        );
+        assert!(off.contains("mailer.smtp.allow_insecure_plaintext = true"), "sem a chave, a mensagem ensina: {off}");
+        let dir = tempfile::tempdir().unwrap();
+        let keys = [("mailer.delivery", "smtp"), ("mailer.smtp.host", "smtp.exemplo.com")];
+        Mailer::from_config(&insecure(&keys, dir.path())).expect("a chave não muda nada com `starttls`");
+    }
+
+    /// A configuração de produção com `keys` e `mailer.smtp.allow_insecure_plaintext = true`.
+    fn insecure(keys: &[(&str, &str)], root: &std::path::Path) -> Config {
+        let loader = ConfigLoader::new(root)
+            .env("production")
+            .env_vars(Vec::<(String, String)>::new())
+            .set("mailer.from", "Loja <loja@exemplo.com>")
+            .set("mailer.smtp.allow_insecure_plaintext", true);
+        keys.iter().fold(loader, |l, (k, v)| l.set(*k, *v)).load().unwrap()
     }
 
     #[test]

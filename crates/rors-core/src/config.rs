@@ -151,7 +151,8 @@ pub struct S3Section {
     /// O bucket no caminho (`<endpoint>/<bucket>/<chave>`), não no host (padrão `false`).
     pub path_style: bool,
     /// Aceita um `endpoint` `http://` fora de `development` e `test`, só para um host da rede
-    /// interna (padrão `false`, ADR 0468): um nome sem ponto, `localhost` ou um IP privado.
+    /// interna (padrão `false`, ADR 0468): um nome sem ponto, `localhost` ou um IP privado, pela regra de
+    /// [`crate::net::is_internal_host`].
     pub allow_insecure_http: bool,
     /// O id da chave de acesso; sensível, defina por `RORS__STORAGE__S3__ACCESS_KEY_ID`.
     pub access_key_id: String,
@@ -415,6 +416,9 @@ pub struct SmtpSection {
     /// `starttls` (padrão), `tls` (TLS desde a conexão, porta 465) ou `none` (só em
     /// `development` e `test`).
     pub tls: String,
+    /// Aceita `tls = "none"` fora de `development` e `test`, só para um servidor da rede interna
+    /// e sem autenticação (padrão `false`, ADR 0469), como o Mailpit de um Docker Compose.
+    pub allow_insecure_plaintext: bool,
     pub username: String,
     /// Senha do SMTP; sensível, defina por `RORS__MAILER__SMTP__PASSWORD`.
     pub password: String,
@@ -428,6 +432,7 @@ impl Default for SmtpSection {
             host: String::new(),
             port: 587,
             tls: "starttls".into(),
+            allow_insecure_plaintext: false,
             username: String::new(),
             password: String::new(),
             timeout: HumanDuration::from_secs(10),
@@ -441,6 +446,7 @@ impl fmt::Debug for SmtpSection {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("tls", &self.tls)
+            .field("allow_insecure_plaintext", &self.allow_insecure_plaintext)
             .field("username", &self.username)
             .field("password", &if self.password.is_empty() { "" } else { "****" })
             .field("timeout", &self.timeout)
@@ -1961,7 +1967,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "storage.s3.allow_insecure_http",
-        description: "Aceita um `storage.s3.endpoint` `http://` em `production`, padrão `false`. Só vale para um host da rede interna: um nome sem ponto (o serviço `seaweedfs` de um Docker Compose), `localhost` ou um IP privado ou de loopback. Os arquivos trafegam sem criptografia entre o app e o bucket; o boot avisa no log.",
+        description: "Aceita um `storage.s3.endpoint` `http://` em `production`, padrão `false`. Só vale para um host da rede interna: um nome sem ponto que começa por letra (o serviço `seaweedfs` de um Docker Compose), `localhost` ou um IP privado ou de loopback. Os arquivos trafegam sem criptografia entre o app e o bucket; o boot avisa no log.",
         kind: "boolean",
         reloadable: false,
         sensitive: false,
@@ -2041,11 +2047,19 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "mailer.smtp.tls",
-        description: "TLS do SMTP: `starttls` (padrão, obrigatório; a conexão falha se o servidor não oferecer), `tls` (TLS desde a conexão) ou `none` (texto puro, só em `development` e `test`, para um servidor local como o Mailpit). O certificado é sempre verificado.",
+        description: "TLS do SMTP: `starttls` (padrão, obrigatório; a conexão falha se o servidor não oferecer), `tls` (TLS desde a conexão) ou `none` (texto puro, só em `development` e `test`, para um servidor local como o Mailpit, ou com `mailer.smtp.allow_insecure_plaintext`). O certificado é sempre verificado.",
         kind: "string",
         reloadable: false,
         sensitive: false,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.allow_insecure_plaintext",
+        description: "Aceita `mailer.smtp.tls = \"none\"` em `production`, padrão `false`. Só vale para um servidor da rede interna (um nome sem ponto como o `mailpit` de um Docker Compose, `localhost` ou um IP privado) e sem `mailer.smtp.username`, porque a senha iria aberta. Os e-mails trafegam sem criptografia até o servidor; o boot avisa no log.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "mailer.smtp.username",
@@ -4636,6 +4650,20 @@ mod tests {
         mailer.insert("smtp".into(), Value::Table(smtp));
         let shown = Config::display_value("mailer", &Value::Table(mailer)).to_string();
         assert!(!shown.contains("s3nh4"), "{shown}");
+    }
+
+    #[test]
+    fn smtp_plaintext_on_the_internal_network_is_off_by_default_and_can_be_turned_on() {
+        let dir = project(&[]);
+        let smtp = loader(&dir).load().unwrap().framework().mailer.smtp.clone();
+        assert!(!smtp.allow_insecure_plaintext, "SMTP sem TLS só ligado de propósito");
+        let dir = project(&[("rors.toml", "[mailer.smtp]\nallow_insecure_plaintext = true\n")]);
+        assert!(loader(&dir).load().unwrap().framework().mailer.smtp.allow_insecure_plaintext);
+        let dir = project(&[]);
+        let vars = vec![("RORS__MAILER__SMTP__ALLOW_INSECURE_PLAINTEXT", "true")];
+        assert!(loader(&dir).env_vars(vars).load().unwrap().framework().mailer.smtp.allow_insecure_plaintext);
+        let key = "mailer.smtp.allow_insecure_plaintext";
+        assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
     }
 
     #[test]

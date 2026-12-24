@@ -512,6 +512,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0466-comando-health",
     "decisoes/0467-deploy-coolify",
     "decisoes/0468-s3-http-na-rede-interna",
+    "decisoes/0469-smtp-sem-tls-na-rede-interna",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

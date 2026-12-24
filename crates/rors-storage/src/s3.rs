@@ -302,20 +302,14 @@ fn last_modified(headers: &header::HeaderMap) -> Option<SystemTime> {
         .map(rors_web::LastModified::to_system_time)
 }
 
-/// Diz se `host` só existe dentro da rede do app: um nome sem ponto (o serviço de um Docker
-/// Compose, resolvido pelo DNS interno), `localhost` ou um IP privado, de loopback ou local
-/// único (IPv6). É uma barreira contra um endpoint copiado errado, não contra o DNS: fora
-/// ficam o link-local (`169.254.0.0/16`) e o `fd00:ec2::/32`, onde as nuvens servem as
-/// credenciais da máquina. O `url` já normalizou o host: `http://2130706433` chega aqui como
-/// `127.0.0.1`.
+/// Diz se o host do endpoint só existe dentro da rede do app, pela regra comum das chaves
+/// `allow_insecure_*` ([`rors_core::net::is_internal_host`]). O `url` já normalizou o host:
+/// `http://2130706433` chega aqui como `127.0.0.1`.
 fn is_internal_host(host: &Host<String>) -> bool {
     match host {
-        Host::Domain(name) => !name.is_empty() && !name.contains('.'),
-        Host::Ipv4(ip) => ip.is_private() || ip.is_loopback(),
-        Host::Ipv6(ip) => {
-            let aws_metadata = ip.segments().starts_with(&[0xfd00, 0x0ec2]);
-            ip.is_loopback() || (ip.is_unique_local() && !aws_metadata)
-        }
+        Host::Domain(name) => rors_core::net::is_internal_host(name),
+        Host::Ipv4(ip) => rors_core::net::is_internal_host(&ip.to_string()),
+        Host::Ipv6(ip) => rors_core::net::is_internal_host(&ip.to_string()),
     }
 }
 
