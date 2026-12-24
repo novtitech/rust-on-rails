@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors g monitoring` gera os painéis do cache no `database.json` (taxa de acerto e operações por resultado) e o alerta `RorsCacheFailing`, que dispara quando mais de 5% das leituras do cache dão `error` ou `timeout` por 10 minutos ([ADR 0481](docs/decisoes/0481-painel-e-alerta-do-cache.md)).
 - Métricas do cache no `/metrics` ([ADR 0480](docs/decisoes/0480-metricas-do-cache.md)): `rors_cache_reads_total{result}` (`hit`, `miss`, `error`, `timeout`) e `rors_cache_writes_total{result}` (`stored`, `error`, `timeout`), contadores do processo que aparecem depois da primeira leitura ou gravação. A chave nunca vira rótulo.
 - `cache.timeout` ([ADR 0479](docs/decisoes/0479-prazo-do-cache.md)), com padrão `1s`: o prazo de cada operação do cache `database`. Com o banco travado ou lento, `get`, `put` e `delete` desistem no prazo com `RORS-CACHE-006`, e o `fetch` calcula o valor sem esperar o `busy_timeout` de 5 s do SQLite.
 - `<app> health --live` ([ADR 0478](docs/decisoes/0478-health-live.md)): a sonda de *liveness* pelo próprio binário. Faz o `GET` em `web.health_path` (`/up`) em vez do `web.ready_path` e sai com 0 só com `200`, mesmo com o banco fora do ar ou migrations pendentes. Fora do `health`, o `--live` dá erro.

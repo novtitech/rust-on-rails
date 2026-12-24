@@ -36,9 +36,9 @@ O cache não aparecia no `/metrics`. Sem a taxa de acerto, não dá para saber s
 
 - A taxa de acerto é `rate(rors_cache_reads_total{result="hit"}[5m]) / rate(rors_cache_reads_total[5m])`.
 - Os contadores são do processo: cada instância tem os seus, e o Prometheus soma.
-- O `rors g monitoring` ainda não gera painel nem alerta do cache.
+- O `rors g monitoring` ainda não gera painel nem alerta do cache (chegaram no [ADR 0481](0481-painel-e-alerta-do-cache.md)).
 
 ## Fora deste incremento
 
-- O painel do cache e um alerta de prazos estourados no `rors g monitoring`.
+- O painel do cache e um alerta de prazos estourados no `rors g monitoring` (chegou no [ADR 0481](0481-painel-e-alerta-do-cache.md)).
 - Um histograma da duração das operações do `database`.

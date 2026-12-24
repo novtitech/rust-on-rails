@@ -178,7 +178,7 @@ info!(order_id = %order.id, total = %order.total, "order placed");
 > - `rors_cache_reads_total{result}` conta as leituras do `get` e do `fetch`, com `result` entre `hit`, `miss`, `error` e `timeout` (o `cache.timeout` estourado, [ADR 0479](decisoes/0479-prazo-do-cache.md));
 > - `rors_cache_writes_total{result}` conta as gravações que chegam ao serviço, com `result` entre `stored`, `error` e `timeout`.
 >
-> A chave nunca vira rótulo. O `null` conta só faltas, e o `delete` não conta. A taxa de acerto é `rate(rors_cache_reads_total{result="hit"}[5m]) / rate(rors_cache_reads_total[5m])`.
+> A chave nunca vira rótulo. O `null` conta só faltas, e o `delete` não conta. A taxa de acerto é `rate(rors_cache_reads_total{result="hit"}[5m]) / rate(rors_cache_reads_total[5m])`. O `rors g monitoring` gera os painéis no `database.json` e o alerta `RorsCacheFailing` ([ADR 0481](decisoes/0481-painel-e-alerta-do-cache.md)).
 
 **Cardinalidade:** labels usam o **template** da rota (`/products/{id}`), nunca o path real. O framework rejeita labels com IDs de usuário e aplica um limite por métrica (overflow vai para o valor `__other__`).
 
