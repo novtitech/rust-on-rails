@@ -481,4 +481,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0476](0476-ca-propria-do-smtp.md) | CA própria no SMTP (`mailer.smtp.ca_file`, que substitui as raízes públicas) | Proposta |
 | [0477](0477-cache-separado-por-tenant.md) | Cache separado por tenant (a chave ganha `tenant:<id>:` dentro do escopo; prefixo reservado; `cache.scope_by_tenant`) | Proposta |
 | [0478](0478-health-live.md) | `health --live` (a sonda de liveness pelo binário, no `web.health_path`; `--live` só no `health`) | Proposta |
+| [0479](0479-prazo-do-cache.md) | Prazo das operações do cache (`cache.timeout`, padrão `1s`; o `fetch` calcula sem esperar o banco travado) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

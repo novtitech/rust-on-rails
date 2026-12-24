@@ -52,7 +52,7 @@ Um cache compartilhado pede um serviço fora do processo. O Redis é o usual, ma
 
 - O serviço `redis`.
 - Juntar as chamadas simultâneas do `fetch` para a mesma chave (*single flight*) (chegou no [ADR 0464](0464-fetch-com-calculo-unico.md), dentro de cada processo).
-- Um prazo curto próprio para as operações do cache (para o cache nunca custar mais que o cálculo).
+- Um prazo curto próprio para as operações do cache (para o cache nunca custar mais que o cálculo) (chegou no [ADR 0479](0479-prazo-do-cache.md)).
 - O tenant do escopo na chave automaticamente (chegou no [ADR 0477](0477-cache-separado-por-tenant.md)), e um `cache.namespace` para aplicações no mesmo banco.
 - Conferir a tabela `rors_cache` no `rors doctor` ou no boot.
 - Uma migration gerada pelo `rors new` quando o projeto escolhe o cache no banco.
