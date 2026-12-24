@@ -105,6 +105,8 @@ pub struct CacheSection {
     /// Separa as chaves por tenant (padrão `true`, ADR 0477): dentro de `with_tenant`, a chave
     /// guardada ganha o prefixo `tenant:<id>:`, e o prefixo fica reservado.
     pub scope_by_tenant: bool,
+    /// Prazo de cada operação do `database` (padrão `1s`, de `1ms` a `1m`, ADR 0479).
+    pub timeout: HumanDuration,
 }
 
 impl Default for CacheSection {
@@ -115,6 +117,7 @@ impl Default for CacheSection {
             max_value_bytes: 1024 * 1024,
             single_flight: true,
             scope_by_tenant: true,
+            timeout: HumanDuration::from_secs(1),
         }
     }
 }
@@ -1951,6 +1954,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "cache.max_value_bytes",
         description: "Maior valor aceito, em bytes, depois de convertido em JSON (padrão `1048576`, 1 MiB; de 1 byte a 64 MiB). Um valor maior não é guardado: `put` recusa com `RORS-CACHE-003`, e `fetch` devolve o valor calculado sem guardá-lo. Fora da faixa impede o boot (`RORS-CACHE-001`).",
         kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.timeout",
+        description: "Prazo de cada operação do serviço `database` (ADR 0479), padrão `1s`, de `1ms` a `1m`: o cache não pode custar mais que o cálculo. Estourado, `get`, `put` e `delete` falham com `RORS-CACHE-006`, e o `fetch` calcula o valor, registra a falha no log (`warn`) e não grava. Fora da faixa, o boot falha (`RORS-CACHE-001`). O `memory` e o `null` não esperam por nada.",
+        kind: "duration",
         reloadable: false,
         sensitive: false,
         since: "0.6",
@@ -4119,6 +4130,7 @@ mod tests {
             ("RORS__CACHE__MAX_VALUE_BYTES", "2048"),
             ("RORS__CACHE__SINGLE_FLIGHT", "false"),
             ("RORS__CACHE__SCOPE_BY_TENANT", "false"),
+            ("RORS__CACHE__TIMEOUT", "250ms"),
         ];
         let cache = loader(&dir).env_vars(vars).load().unwrap().framework().cache.clone();
         assert_eq!((cache.store.as_str(), cache.max_entries, cache.max_value_bytes), ("null", 50, 2048));
@@ -4126,12 +4138,15 @@ mod tests {
         assert!(CacheSection::default().single_flight, "ligado por padrão");
         assert!(!cache.scope_by_tenant, "desligável");
         assert!(CacheSection::default().scope_by_tenant, "as chaves separadas por tenant por padrão");
+        assert_eq!(cache.timeout, HumanDuration::from_millis(250));
+        assert_eq!(CacheSection::default().timeout, HumanDuration::from_secs(1));
         for key in [
             "cache.store",
             "cache.max_entries",
             "cache.max_value_bytes",
             "cache.single_flight",
             "cache.scope_by_tenant",
+            "cache.timeout",
         ] {
             assert!(Config::explain(key).is_some(), "{key}");
             assert!(!Config::is_sensitive(key), "{key}");

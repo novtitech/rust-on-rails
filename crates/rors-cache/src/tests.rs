@@ -183,11 +183,15 @@ fn an_invalid_cache_section_stops_the_boot() {
         (vec![("RORS__CACHE__MAX_ENTRIES", "10000001")], "cache.max_entries"),
         (vec![("RORS__CACHE__MAX_VALUE_BYTES", "0")], "cache.max_value_bytes = 0"),
         (vec![("RORS__CACHE__MAX_VALUE_BYTES", "67108865")], "64 MiB"),
+        (vec![("RORS__CACHE__TIMEOUT", "0s")], "`cache.timeout = \"0s\"` precisa ficar entre 1ms e 1m"),
+        (vec![("RORS__CACHE__TIMEOUT", "61s")], "cache.timeout"),
     ] {
         let err = cache(vars).unwrap_err();
         assert!(err.contains("RORS-CACHE-001") && err.contains(expected), "{err}");
     }
     assert!(cache(vec![("RORS__CACHE__MAX_VALUE_BYTES", "67108864")]).is_ok());
+    assert!(cache(vec![("RORS__CACHE__TIMEOUT", "1ms")]).is_ok());
+    assert!(cache(vec![("RORS__CACHE__TIMEOUT", "1m")]).is_ok());
 }
 
 /// `n` chamadas ao mesmo tempo do `fetch` de `key`, cada cálculo demorando um segundo; devolve

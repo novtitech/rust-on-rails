@@ -78,6 +78,12 @@ pub struct Cache {
     flights: Option<Flights>,
     /// `cache.scope_by_tenant` (ADR 0477).
     scope_by_tenant: bool,
+    /// `cache.timeout` (ADR 0479): prazo de cada operação do `database`.
+    #[cfg_attr(
+        not(any(feature = "sqlite", feature = "postgres")),
+        expect(dead_code, reason = "só o `database` espera")
+    )]
+    timeout: Duration,
 }
 
 enum Store {
@@ -129,7 +135,13 @@ impl Cache {
 
     fn new(store: Store, section: &rors_core::config::CacheSection) -> Self {
         let flights = (section.single_flight && !matches!(store, Store::Null)).then(Flights::default);
-        Self { store, max_value_bytes: section.max_value_bytes, flights, scope_by_tenant: section.scope_by_tenant }
+        Self {
+            store,
+            max_value_bytes: section.max_value_bytes,
+            flights,
+            scope_by_tenant: section.scope_by_tenant,
+            timeout: section.timeout.as_duration(),
+        }
     }
 
     /// Monta o cache de `[cache]` com o banco `db` para o serviço `database` (ADR 0463); os
@@ -253,7 +265,7 @@ impl Cache {
             Store::Memory(memory) => memory.lock().unwrap_or_else(PoisonError::into_inner).remove(key, Instant::now()),
             Store::Null => false,
             #[cfg(any(feature = "sqlite", feature = "postgres"))]
-            Store::Database(database) => database.delete(key, now_ms()).await.map_err(|e| failed("apagar", key, e))?,
+            Store::Database(database) => self.within("apagar", key, database.delete(key, now_ms())).await?,
         })
     }
 
@@ -294,7 +306,7 @@ impl Cache {
             Store::Null => None,
             #[cfg(any(feature = "sqlite", feature = "postgres"))]
             Store::Database(database) => {
-                let json = database.get(key, now_ms()).await.map_err(|e| failed("ler", key, e))?;
+                let json = self.within("ler", key, database.get(key, now_ms())).await?;
                 json.map(|json| Arc::from(json.into_bytes()))
             }
         })
@@ -321,10 +333,33 @@ impl Cache {
                 })?;
                 let now = now_ms();
                 let expires = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
-                database.put(key, json, now, expires).await.map_err(|e| failed("guardar", key, e))?;
+                self.within("guardar", key, database.put(key, json, now, expires)).await?;
             }
         }
         Ok(())
+    }
+
+    /// `op` dentro de `cache.timeout` (ADR 0479): estourado, a operação é abandonada e dá
+    /// `RORS-CACHE-006`, como uma falha do banco.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    async fn within<T>(
+        &self,
+        action: &'static str,
+        key: &str,
+        op: impl Future<Output = Result<T, rors_record::DbError>>,
+    ) -> Result<T, CacheError> {
+        match tokio::time::timeout(self.timeout, op).await {
+            Ok(result) => result.map_err(|e| failed(action, key, e)),
+            Err(_) => Err(CacheError::Store {
+                action,
+                key: key.to_owned(),
+                source: format!(
+                    "o banco não respondeu em {} (`cache.timeout`)",
+                    rors_core::HumanDuration::from_millis(u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX))
+                )
+                .into(),
+            }),
+        }
     }
 }
 
@@ -383,8 +418,17 @@ fn check_limits(section: &rors_core::config::CacheSection) -> Result<(), CacheEr
             section.max_value_bytes
         )));
     }
+    if !TIMEOUT_RANGE.contains(&section.timeout.as_duration()) {
+        return Err(CacheError::Config(format!(
+            "`cache.timeout = \"{}\"` precisa ficar entre 1ms e 1m",
+            section.timeout
+        )));
+    }
     Ok(())
 }
+
+/// A faixa de `cache.timeout` (ADR 0479).
+const TIMEOUT_RANGE: std::ops::RangeInclusive<Duration> = Duration::from_millis(1)..=Duration::from_secs(60);
 
 /// Agora, em milissegundos desde 1970: o serviço `database` é compartilhado entre processos, e
 /// o prazo precisa do relógio de parede.

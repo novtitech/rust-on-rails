@@ -244,6 +244,46 @@ async fn the_database_cache_without_its_table_fails_but_fetch_still_answers() {
     assert_eq!(value.expect("calcula"), 3);
 }
 
+/// ADR 0479: com o banco travado, cada operação desiste em `cache.timeout`, e o `fetch`
+/// responde com o valor calculado, sem esperar o `busy_timeout` do SQLite (5 s).
+#[tokio::test]
+async fn a_slow_database_cache_gives_up_after_cache_timeout() {
+    let dir = tempfile::tempdir().expect("diretório temporário");
+    let builder = hello::app()
+        .set("database.url", sqlite_url(&dir).as_str())
+        // No journal de reversão, a trava exclusiva segura também as leituras.
+        .set("database.sqlite_journal_mode", "delete")
+        .set("cache.store", "database")
+        .set("cache.timeout", "200ms");
+    let app = TestApp::new(builder.cache());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    let cache = app.ctx().cache();
+    cache.put("lento", &1_u64, Duration::from_secs(60)).await.expect("guarda com o banco livre");
+
+    let pool = app.ctx().db().as_sqlite().expect("o hello testa em SQLite").clone();
+    let mut locker = pool.acquire().await.expect("conexão");
+    rors::record::sqlx::raw_sql("BEGIN EXCLUSIVE").execute(&mut *locker).await.expect("trava o arquivo");
+
+    let started = std::time::Instant::now();
+    let err = cache.get::<u64>("lento").await.expect_err("o banco travado não responde");
+    let text = err.to_string();
+    assert!(text.contains("RORS-CACHE-006") && text.contains("não respondeu em 200ms (`cache.timeout`)"), "{text}");
+    assert!(text.contains("ler"), "{text}");
+    let err = cache.put("lento", &2_u64, Duration::from_secs(60)).await.expect_err("nem grava");
+    assert!(err.to_string().contains("não respondeu em 200ms"), "{err}");
+    let err = cache.delete("lento").await.expect_err("nem apaga");
+    assert!(err.to_string().contains("não respondeu em 200ms"), "{err}");
+    let value = cache.fetch("lento", Duration::from_secs(60), || async { Ok::<_, AppError>(5_u64) }).await;
+    assert_eq!(value.expect("o `fetch` calcula"), 5);
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(3), "quatro operações em {elapsed:?}: cada uma desiste no prazo");
+
+    rors::record::sqlx::raw_sql("ROLLBACK").execute(&mut *locker).await.expect("solta o arquivo");
+    drop(locker);
+    assert_eq!(cache.get::<u64>("lento").await.expect("lê com o banco livre"), Some(1), "nada mudou na trava");
+}
+
 #[tokio::test]
 async fn the_database_cache_needs_the_database_before_it() {
     // `.cache()` registrado antes de `.database()`: o banco ainda não existe no boot do cache.

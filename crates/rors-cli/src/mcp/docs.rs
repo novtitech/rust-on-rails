@@ -522,6 +522,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0476-ca-propria-do-smtp",
     "decisoes/0477-cache-separado-por-tenant",
     "decisoes/0478-health-live",
+    "decisoes/0479-prazo-do-cache",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
