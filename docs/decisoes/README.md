@@ -471,4 +471,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0466](0466-comando-health.md) | `<app> health`: o healthcheck de um contêiner sem `curl` (`GET web.ready_path` na instância local, sem subir o app) | Proposta |
 | [0467](0467-deploy-coolify.md) | `rors deploy coolify --eject compose` (Docker Compose padrão para o Coolify: migrate, web com `health`, worker e PostgreSQL opcional) | Proposta |
 | [0468](0468-s3-http-na-rede-interna.md) | O serviço `s3` por HTTP na rede interna (`storage.s3.allow_insecure_http`, só para nome sem ponto, `localhost` ou IP privado) | Proposta |
+| [0469](0469-smtp-sem-tls-na-rede-interna.md) | SMTP sem TLS na rede interna (`mailer.smtp.allow_insecure_plaintext`, sem senha) e a regra comum `rors_core::net::is_internal_host` | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

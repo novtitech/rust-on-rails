@@ -15,7 +15,7 @@ Num self-hosting como o Coolify (ADR 0467), o bucket costuma ser um contêiner a
 
 1. **A chave `storage.s3.allow_insecure_http`**, padrão `false`. O nome diz o que ela faz, como pede o docs/17 para todo recurso inseguro, e segue o `database.allow_insecure_tls`, que faz o mesmo para o PostgreSQL.
 2. **Só para um host da rede interna.** Com a chave ligada, `http://` passa em qualquer ambiente quando o host do endpoint é:
-   - um nome sem ponto (o serviço de um Compose, resolvido pelo DNS interno do Docker);
+   - um nome sem ponto (o serviço de um Compose, resolvido pelo DNS interno do Docker); desde o [ADR 0469](0469-smtp-sem-tls-na-rede-interna.md), começando por letra;
    - `localhost`;
    - um IP privado (`10/8`, `172.16/12`, `192.168/16`), de loopback ou local único do IPv6 (`fc00::/7`).
 
