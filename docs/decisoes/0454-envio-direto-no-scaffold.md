@@ -66,7 +66,7 @@ Os projetos gerados antes têm o `web/src/rors/upload.ts` do ADR 0440, sem o env
 
 ## Fora deste incremento
 
-- Prender a chave a quem a pediu (chave assinada ou guardada na sessão) e o upload no scaffold com dono.
+- Prender a chave a quem a pediu (chave assinada ou guardada na sessão) e o upload no scaffold com dono (chegou no [ADR 0459](0459-upload-no-scaffold-com-dono.md), pela pasta do usuário no caminho da chave).
 - Limitar quantas URLs cada usuário pede.
 - Envio em partes direto do navegador, para arquivos acima de 5 GiB.
 - Barra de progresso no campo de arquivo (o `fetch` não informa o progresso do envio).

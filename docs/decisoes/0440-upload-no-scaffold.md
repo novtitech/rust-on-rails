@@ -64,7 +64,7 @@ As escritas do `scaffold` mandam JSON (`useForm`). O arquivo não cabe nesse cor
 
 ## Fora deste incremento
 
-- Upload no scaffold com dono (`--owner`).
+- Upload no scaffold com dono (`--owner`) (chegou no [ADR 0459](0459-upload-no-scaffold-com-dono.md)).
 - Apagar do storage o arquivo antigo quando o registro é alterado ou apagado (chegou no [ADR 0441](0441-arquivo-unico-e-descartado.md)).
 - Coluna com o nome original e o tipo informado do arquivo.
 - Conferir o tipo do arquivo pelos primeiros bytes (a API chegou no [ADR 0456](0456-tipo-do-arquivo-pelo-conteudo.md), e o uso no `scaffold`, com `attachment{png,jpeg}`, no [ADR 0458](0458-tipos-aceitos-no-attachment.md)).

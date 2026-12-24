@@ -66,6 +66,6 @@ O `scaffold` ainda gerava as versões sem lista, e todo campo de arquivo gerado 
 
 ## Fora deste incremento
 
-- O `scaffold` com dono (`--owner`) continua sem upload ([ADR 0440](0440-upload-no-scaffold.md)).
+- O `scaffold` com dono (`--owner`) continua sem upload ([ADR 0440](0440-upload-no-scaffold.md)) (chegou no [ADR 0459](0459-upload-no-scaffold-com-dono.md)).
 - Tipos além dos que o `rors-storage` reconhece pelos primeiros bytes, como texto, CSV ou SVG sanitizado.
 - Mudar a lista de um campo já gerado por um comando: hoje basta editar a constante.
