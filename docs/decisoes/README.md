@@ -467,4 +467,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0462](0462-cache-em-memoria.md) | Cache de valores em memória (`rors-cache`: `.cache()`, `ctx.cache()`, `fetch` com prazo, serviços `memory` e `null`) | Proposta |
 | [0463](0463-cache-no-banco.md) | Cache no banco (`cache.store = "database"`, tabela `rors_cache` compartilhada entre as instâncias, `fetch` que não falha com o banco fora do ar) | Proposta |
 | [0464](0464-fetch-com-calculo-unico.md) | `fetch` com cálculo único (as chamadas simultâneas da mesma chave esperam a primeira; `cache.single_flight`) | Proposta |
+| [0465](0465-teste-do-s3-num-bucket-real.md) | Teste do `s3` num bucket real (`RORS_TEST_S3_*`, o mesmo roteiro no bucket falso e no real, como o SeaweedFS no Coolify) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
