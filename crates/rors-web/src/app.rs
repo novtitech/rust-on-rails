@@ -1195,6 +1195,8 @@ Comandos:
   routes [--json]           lista as rotas
   health                    confere se a instância desta máquina está pronta (GET web.ready_path);
                             sai com 0 só com `200`: o healthcheck de um contêiner sem curl
+  health --live             confere só se o processo responde (GET web.health_path), mesmo com o
+                            banco fora do ar ou migrations pendentes
   config show [chave] [--origin] [--json]
                             mostra a configuração efetiva e de onde veio cada valor
   config explain <chave>    documentação de uma chave
@@ -1256,6 +1258,8 @@ pub(crate) struct Cli {
     limit: Option<usize>,
     /// `--tenant N`, de `jobs status`, `jobs failed`, `jobs retry` e `jobs discard` (ADRs 0397 a 0400).
     pub(crate) tenant: Option<i64>,
+    /// `--live`, de `health` (ADR 0478): sonda o `web.health_path`.
+    live: bool,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
@@ -1264,6 +1268,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
     let mut limit = None;
     let mut tenant = None;
     let mut allow_breaking = false;
+    let mut live = false;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1272,6 +1277,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             "--check" => check = true,
             "--allow-breaking" => allow_breaking = true,
             "--write" => write = true,
+            "--live" => live = true,
             "--steps" => {
                 let n: u32 = it
                     .next()
@@ -1330,7 +1336,11 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
                 .into(),
         );
     }
-    Ok((builder, Cli { positional, json, origin, check, allow_breaking, steps, write, limit, tenant }))
+    // Sem a recusa, `serve --live` subiria o servidor e ignoraria a opção.
+    if live && positional.as_slice() != ["health"] {
+        return Err("`--live` só vale em `health` (`health --live`)".into());
+    }
+    Ok((builder, Cli { positional, json, origin, check, allow_breaking, steps, write, limit, tenant, live }))
 }
 
 /// Valor de configuração pronto para exibir, com segredos mascarados.
@@ -1831,7 +1841,8 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
     }
 
     if matches!(words.as_slice(), ["health"]) {
-        return crate::health::run(builder).await;
+        let probe = if cli.live { crate::health::Probe::Live } else { crate::health::Probe::Ready };
+        return crate::health::run(builder, probe).await;
     }
 
     // Os avisos do boot (`RORS-SEC-003`, as chaves `allow_insecure_*`) saem durante o `build`:

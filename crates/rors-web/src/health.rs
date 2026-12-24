@@ -2,7 +2,9 @@
 //!
 //! A imagem gerada é distroless, sem shell nem cliente HTTP, e o `healthcheck` do Docker Compose
 //! (o do Coolify, por exemplo) roda um comando dentro do contêiner. O próprio binário faz o
-//! `GET` em `web.ready_path` na instância desta máquina e sai com 0 só com `200`.
+//! `GET` em `web.ready_path` na instância desta máquina e sai com 0 só com `200`. Com `--live`
+//! (ADR 0478), sonda o `web.health_path`: o processo responde, mesmo sem o banco ou com
+//! migrations pendentes.
 //!
 //! Lê só a configuração, sem os ganchos de boot: roda a cada poucos segundos e não abre conexão
 //! com o banco nem toca no storage. Quem confere o banco é o `/ready`, no processo do servidor.
@@ -21,7 +23,33 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 /// Quanto da resposta é lido: só a linha de status interessa.
 const MAX_HEAD: usize = 1024;
 
-pub(crate) async fn run(builder: AppBuilder) -> ExitCode {
+/// O que o `health` confere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probe {
+    /// `GET web.ready_path` (o padrão): banco, migrations e fora do desligamento (ADR 0029).
+    Ready,
+    /// `--live`, `GET web.health_path`: o processo responde (ADR 0478).
+    Live,
+}
+
+impl Probe {
+    fn path(self, web: &rors_core::config::WebSection) -> &str {
+        match self {
+            Self::Ready => &web.ready_path,
+            Self::Live => &web.health_path,
+        }
+    }
+
+    /// A linha de sucesso e o começo da de falha.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Ready => ("pronta", "não está pronta"),
+            Self::Live => ("no ar", "não está no ar"),
+        }
+    }
+}
+
+pub(crate) async fn run(builder: AppBuilder, probe_kind: Probe) -> ExitCode {
     let config = match builder.load_config() {
         Ok(config) => config,
         Err(e) => {
@@ -30,22 +58,22 @@ pub(crate) async fn run(builder: AppBuilder) -> ExitCode {
         }
     };
     let server = &config.framework().server;
+    let path = probe_kind.path(&config.framework().web);
     if !server.tls.cert.is_empty() || !server.tls.key.is_empty() {
         eprintln!(
             "✗ `health` fala só HTTP, e o servidor embutido usa TLS (`server.tls`): aponte a sonda do orquestrador \
-             para GET {} em https",
-            config.framework().web.ready_path
+             para GET {path} em https"
         );
         return ExitCode::FAILURE;
     }
-    let path = &config.framework().web.ready_path;
+    let (ok, not_ok) = probe_kind.words();
     match tokio::time::timeout(TIMEOUT, probe(&server.host, server.port, path)).await {
         Ok(Ok(200)) => {
-            println!("✔ pronta (GET {path} → 200)");
+            println!("✔ {ok} (GET {path} → 200)");
             ExitCode::SUCCESS
         }
         Ok(Ok(status)) => {
-            eprintln!("✗ não está pronta (GET {path} → {status}); o motivo está no log do servidor");
+            eprintln!("✗ {not_ok} (GET {path} → {status}); o motivo está no log do servidor");
             ExitCode::FAILURE
         }
         Ok(Err(e)) => {
@@ -112,6 +140,17 @@ mod tests {
         assert_eq!(target("[::]", 80), Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 80)));
         assert_eq!(target("10.0.0.5", 8080), Some(SocketAddr::from(([10, 0, 0, 5], 8080))));
         assert_eq!(target("localhost", 3000), None, "um nome é resolvido na conexão");
+    }
+
+    #[test]
+    fn live_probes_the_health_path() {
+        let web = rors_core::config::WebSection {
+            health_path: "/up".into(),
+            ready_path: "/pronto".into(),
+            ..Default::default()
+        };
+        assert_eq!(Probe::Ready.path(&web), "/pronto");
+        assert_eq!(Probe::Live.path(&web), "/up");
     }
 
     #[test]

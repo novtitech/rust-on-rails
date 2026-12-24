@@ -995,9 +995,11 @@ fn health_reports_whether_the_instance_on_this_machine_is_ready() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
-    // No ar, mas com migrations pendentes: o `/ready` responde 503.
+    // No ar, mas com migrations pendentes: o `/ready` responde 503, e o `--live` (ADR 0478), 200.
     let out = health();
     let pending = (!out.status.success(), stderr(&out));
+    let live = hello_with(&url, &[("RORS__SERVER__PORT", &port)], &["--env", "test", "health", "--live"]);
+    let misplaced = hello_with(&url, &[("RORS__SERVER__PORT", &port)], &["--env", "test", "routes", "--live"]);
     // Migrado, fica pronto (o `/ready` guarda o resultado por 1 s).
     let migrated = hello(&url, &["db", "migrate"]).status.success();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1014,6 +1016,10 @@ fn health_reports_whether_the_instance_on_this_machine_is_ready() {
     assert!(migrated, "db migrate");
     assert!(ready.status.success(), "{}", stderr(&ready));
     assert!(stdout(&ready).contains("✔ pronta"), "{}", stdout(&ready));
+    assert!(live.status.success(), "o processo responde mesmo sem as migrations: {}", stderr(&live));
+    assert!(stdout(&live).contains("✔ no ar (GET /up → 200)"), "{}", stdout(&live));
+    assert!(!misplaced.status.success(), "o `--live` fora do `health` é recusado");
+    assert!(stderr(&misplaced).contains("`--live` só vale em `health`"), "{}", stderr(&misplaced));
 }
 
 #[test]
