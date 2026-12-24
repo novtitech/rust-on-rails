@@ -20,6 +20,9 @@ pub const MAX_KEY_BYTES: usize = 512;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StorageKey(String);
 
+/// O prefixo dos envios diretos ainda não confirmados, no bucket do `s3` (ADR 0453).
+pub(crate) const PENDING_UPLOADS: &str = ".rors-uploads";
+
 /// Em JSON, a chave vai como texto (`"contratos/0190…"`).
 impl serde::Serialize for StorageKey {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -84,6 +87,13 @@ impl StorageKey {
     pub fn generate(prefix: &str) -> Result<Self, StorageError> {
         let id = uuid::Uuid::now_v7();
         if prefix.is_empty() { Self::new(&id.to_string()) } else { Self::new(&format!("{prefix}/{id}")) }
+    }
+
+    /// Onde o envio direto de `self` espera a confirmação (ADR 0453): `.rors-uploads/<chave>`.
+    /// O prefixo `.rors` é reservado, então nenhuma chave do app chega aqui, e a regra de ciclo
+    /// de vida do bucket pode apagar esse prefixo sem tocar nos arquivos confirmados.
+    pub(crate) fn pending_upload(&self) -> StorageKey {
+        StorageKey(format!("{PENDING_UPLOADS}/{}", self.0))
     }
 
     /// A chave como texto.

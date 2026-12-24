@@ -455,13 +455,27 @@ async fn fake_bucket() -> (String, FakeBucket) {
     ) -> axum::response::Response {
         use axum::response::IntoResponse as _;
         let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
-        let (host, date, payload) = (text("host"), text("x-amz-date"), text("x-amz-content-sha256"));
+        let (date, payload) = (text("x-amz-date"), text("x-amz-content-sha256"));
         let raw_query = uri.query().unwrap_or_default().to_owned();
         let query: Vec<(&str, &str)> =
             raw_query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect();
         let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned());
         if param("X-Amz-Signature").is_some() {
-            return presigned(&bucket, &method, &uri, &host);
+            return presigned(&bucket, &method, &uri, &headers, body);
+        }
+        // Os cabeçalhos que a requisição diz ter assinado, com os valores que chegaram.
+        let authorization = text("authorization");
+        let names = authorization.split("SignedHeaders=").nth(1).and_then(|r| r.split(',').next()).unwrap_or_default();
+        let values: Vec<(String, String)> = names.split(';').map(|n| (n.to_owned(), text(n))).collect();
+        let signed: Vec<(&str, &str)> = values.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        for required in ["host", "x-amz-content-sha256", "x-amz-date"] {
+            if !signed.iter().any(|(n, _)| *n == required) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
+        // Um `x-amz-*` fora da assinatura é recusado, como no S3.
+        if headers.keys().any(|h| h.as_str().starts_with("x-amz-") && !signed.iter().any(|(n, _)| *n == h.as_str())) {
+            return StatusCode::FORBIDDEN.into_response();
         }
         let expected = crate::sigv4::authorization(
             &crate::sigv4::Credentials { access_key_id: S3_KEY_ID, secret_access_key: S3_SECRET },
@@ -471,7 +485,7 @@ async fn fake_bucket() -> (String, FakeBucket) {
                 method: method.as_str(),
                 path: uri.path(),
                 query: &query,
-                headers: &[("host", &host), ("x-amz-content-sha256", &payload), ("x-amz-date", &date)],
+                headers: &signed,
                 payload_sha256: &payload,
             },
         );
@@ -542,6 +556,19 @@ async fn fake_bucket() -> (String, FakeBucket) {
         }
         drop(uploads);
         let mut objects = bucket.objects.lock().unwrap();
+        // A cópia (`PUT` com `x-amz-copy-source`), presa à versão da origem pelo `If-Match`.
+        let copy_source = text("x-amz-copy-source");
+        if method == Method::PUT && !copy_source.is_empty() {
+            let source = percent_decode(copy_source.strip_prefix("/loja-arquivos").unwrap_or(&copy_source));
+            let source = format!("/loja-arquivos{source}");
+            let Some(bytes) = objects.get(&source).cloned() else { return StatusCode::NOT_FOUND.into_response() };
+            let etag = format!("\"{}\"", crate::sigv4::sha256_hex(&bytes).get(..16).unwrap());
+            if text("x-amz-copy-source-if-match") != etag {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
+            objects.insert(path, bytes);
+            return "<CopyObjectResult><ETag>\"x\"</ETag></CopyObjectResult>".into_response();
+        }
         match method {
             Method::PUT => {
                 objects.insert(path, body);
@@ -589,7 +616,16 @@ async fn fake_bucket() -> (String, FakeBucket) {
 
     /// Uma URL pré-assinada: refaz a URL inteira com o segredo fictício e os parâmetros que não
     /// são `X-Amz-*` e recusa com `403` a que não bate; atende com os cabeçalhos `response-*`.
-    fn presigned(bucket: &FakeBucket, method: &Method, uri: &Uri, host: &str) -> axum::response::Response {
+    ///
+    /// Um `PUT` pré-assinado grava só se o corpo tem o `Content-Length` assinado e, com
+    /// `If-None-Match: *`, só se a chave ainda não existe (`412`), como o S3.
+    fn presigned(
+        bucket: &FakeBucket,
+        method: &Method,
+        uri: &Uri,
+        request_headers: &HeaderMap,
+        body: Body,
+    ) -> axum::response::Response {
         use axum::response::IntoResponse as _;
         let raw_query = uri.query().unwrap_or_default();
         let decoded: Vec<(String, String)> = raw_query
@@ -600,6 +636,12 @@ async fn fake_bucket() -> (String, FakeBucket) {
         let value = |name: &str| decoded.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
         let extra: Vec<(&str, &str)> =
             decoded.iter().filter(|(k, _)| !k.starts_with("X-Amz-")).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let header = |name: &str| request_headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        let host = header("host");
+        // Os cabeçalhos assinados, além do `host`, com os valores que chegaram.
+        let signed_names = value("X-Amz-SignedHeaders");
+        let signed: Vec<(&str, &str)> =
+            signed_names.split(';').filter(|n| *n != "host").map(|n| (n, header(n))).collect();
         let expected = crate::sigv4::presign(
             &crate::sigv4::Credentials { access_key_id: S3_KEY_ID, secret_access_key: S3_SECRET },
             &crate::sigv4::Scope { region: "us-east-1", service: "s3" },
@@ -609,11 +651,24 @@ async fn fake_bucket() -> (String, FakeBucket) {
                 host,
                 path: uri.path(),
                 expires_secs: value("X-Amz-Expires").parse().unwrap_or(0),
+                headers: &signed,
                 extra: &extra,
             },
         );
         if expected != format!("{}?{raw_query}", uri.path()) {
             return StatusCode::FORBIDDEN.into_response();
+        }
+        if method == Method::PUT {
+            bucket.requests.lock().unwrap().push(format!("PUT {} pré-assinada", uri.path()));
+            if header("content-length").parse::<usize>().ok() != Some(body.len()) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            let mut objects = bucket.objects.lock().unwrap();
+            if header("if-none-match") == "*" && objects.contains_key(uri.path()) {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
+            objects.insert(uri.path().to_owned(), body);
+            return StatusCode::OK.into_response();
         }
         bucket.requests.lock().unwrap().push(format!("{method} {} pré-assinada", uri.path()));
         let Some(bytes) = bucket.objects.lock().unwrap().get(uri.path()).cloned() else {
@@ -661,11 +716,24 @@ fn percent_decode(text: &str) -> String {
 /// Um `GET` cru de `url` (`http://host/caminho?consulta`), com o caminho e a consulta enviados
 /// exatamente como vieram: o status, os cabeçalhos (nomes em minúsculas) e o corpo.
 async fn raw_get(url: &str) -> (u16, Vec<(String, String)>, String) {
+    raw_request("GET", url, &[], "").await
+}
+
+/// Como o [`raw_get`], com outro método, cabeçalhos a mais e um corpo (com `Content-Length`).
+async fn raw_request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, Vec<(String, String)>, String) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let rest = url.strip_prefix("http://").unwrap();
     let (authority, path) = rest.split_at(rest.find('/').unwrap());
     let mut stream = tokio::net::TcpStream::connect(authority).await.unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
+    let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+    let length = if method == "GET" { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+    let request =
+        format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{extra}{length}Connection: close\r\n\r\n{body}");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut reply = String::new();
     stream.read_to_string(&mut reply).await.unwrap();
@@ -883,6 +951,90 @@ async fn s3_presigned_downloads_are_accepted_by_the_bucket_and_name_the_file() {
     let disposition = headers.iter().find(|(k, _)| k == "content-disposition").map(|(_, v)| v.clone()).unwrap();
     assert!(disposition.starts_with("attachment; filename=\"x_; filename=y.exeSet-Cookie: a=b\""), "{disposition}");
     assert!(!headers.iter().any(|(k, _)| k == "set-cookie"), "{headers:?}");
+}
+
+#[tokio::test]
+async fn s3_direct_uploads_take_exactly_the_signed_size_once_and_are_confirmed() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let vars = set(s3_vars(&endpoint), "RORS__STORAGE__MAX_OBJECT_BYTES", "8");
+    let store = storage(&dir, "test", vars).unwrap();
+    let minutes = std::time::Duration::from_secs(900);
+
+    let upload = store.presigned_upload("avatars", Some("Foto.PNG"), 5, minutes).unwrap().unwrap();
+    assert!(upload.key.as_str().starts_with("avatars/") && upload.key.as_str().ends_with(".png"), "{:?}", upload.key);
+    assert_eq!((upload.method, upload.size), ("PUT", 5));
+    let headers: Vec<(&str, &str)> = upload.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(headers, [("content-type", "application/octet-stream"), ("if-none-match", "*")]);
+    assert!(upload.url.contains("&X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost%3Bif-none-match&"));
+    assert!(!format!("{upload:?}").contains("X-Amz-Signature"), "o `Debug` não entrega a URL");
+    assert_eq!(store.confirm_upload(&upload.key).await.unwrap(), None, "ainda não enviado");
+
+    // Outro tamanho, sem o tipo fixo ou sem o `If-None-Match` derrubam a assinatura.
+    assert_eq!(raw_request("PUT", &upload.url, &headers, "123456").await.0, 403);
+    assert_eq!(raw_request("PUT", &upload.url, &headers[1..], "12345").await.0, 403);
+    assert_eq!(raw_request("PUT", &upload.url, &headers[..1], "12345").await.0, 403);
+    assert_eq!(store.confirm_upload(&upload.key).await.unwrap(), None);
+
+    // O navegador grava na área dos pendentes, que o app não endereça; a chave final ainda não existe.
+    assert_eq!(raw_request("PUT", &upload.url, &headers, "12345").await.0, 200);
+    let pending = format!("/loja-arquivos/.rors-uploads/{}", upload.key);
+    assert!(bucket.objects.lock().unwrap().contains_key(&pending));
+    assert_eq!(store.get(&upload.key).await.unwrap(), None);
+    // Antes da confirmação, a mesma URL não grava de novo (`If-None-Match: *`).
+    assert_eq!(raw_request("PUT", &upload.url, &headers, "abcde").await.0, 412);
+
+    // A confirmação copia para a chave final, presa à versão conferida, e tira o pendente.
+    assert_eq!(store.confirm_upload(&upload.key).await.unwrap(), Some(5));
+    assert_eq!(store.get(&upload.key).await.unwrap().unwrap().as_ref(), b"12345");
+    assert!(!bucket.objects.lock().unwrap().contains_key(&pending), "o pendente saiu");
+    assert_eq!(bucket.seen("PUT /loja-arquivos/avatars/").len(), 1, "uma cópia: {:?}", bucket.seen("PUT"));
+
+    // Depois de confirmado, a URL só cria outro pendente: o arquivo da chave final não muda,
+    // mesmo num serviço que ignorasse o `If-None-Match`, e confirmar de novo devolve o dele.
+    assert_eq!(raw_request("PUT", &upload.url, &headers, "abcde").await.0, 200);
+    assert_eq!(store.confirm_upload(&upload.key).await.unwrap(), Some(5));
+    assert_eq!(store.get(&upload.key).await.unwrap().unwrap().as_ref(), b"12345");
+
+    // Acima de `storage.max_object_bytes`, nem a URL sai.
+    let err = store.presigned_upload("avatars", None, 9, minutes).unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-003"), "{err}");
+    let err = store.presigned_upload("../fora", None, 1, minutes).unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-002"), "{err}");
+    let err = store.presigned_upload("avatars", None, 1, std::time::Duration::ZERO).unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-007"), "{err}");
+
+    // Acima do limite (só chegaria por outro caminho): o pendente é apagado na confirmação; a
+    // chave final é recusada, mas fica, porque não veio deste envio.
+    let big = key("avatars/grande.bin");
+    let big_pending = "/loja-arquivos/.rors-uploads/avatars/grande.bin";
+    bucket.objects.lock().unwrap().insert(big_pending.into(), Bytes::from_static(b"0123456789"));
+    let err = store.confirm_upload(&big).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-003"), "{err}");
+    assert!(!bucket.objects.lock().unwrap().contains_key(big_pending), "o pendente foi apagado");
+    assert!(!bucket.objects.lock().unwrap().contains_key("/loja-arquivos/avatars/grande.bin"), "nada copiado");
+    bucket
+        .objects
+        .lock()
+        .unwrap()
+        .insert("/loja-arquivos/avatars/grande.bin".into(), Bytes::from_static(b"0123456789"));
+    let err = store.confirm_upload(&big).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-003"), "{err}");
+}
+
+#[tokio::test]
+async fn direct_uploads_need_a_bucket_and_confirmation_works_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = storage(&dir, "test", vec![]).unwrap();
+    let memory = storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap();
+    for store in [disk, memory] {
+        let minutes = std::time::Duration::from_secs(60);
+        assert_eq!(store.presigned_upload("avatars", None, 3, minutes).unwrap(), None, "receba pela action");
+        let k = key("avatars/a.txt");
+        assert_eq!(store.confirm_upload(&k).await.unwrap(), None);
+        store.put(&k, "abc").await.unwrap();
+        assert_eq!(store.confirm_upload(&k).await.unwrap(), Some(3));
+    }
 }
 
 #[tokio::test]

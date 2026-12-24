@@ -463,8 +463,8 @@ pub mod mailer {
 /// ```
 pub mod storage {
     pub use rors_storage::{
-        CtxStorageExt, MAX_KEY_BYTES, MAX_OBJECT_BYTES_LIMIT, ObjectStream, Storage, StorageError, StorageKey,
-        StoredFile, Upload,
+        CtxStorageExt, DirectUpload, MAX_KEY_BYTES, MAX_OBJECT_BYTES_LIMIT, ObjectStream, Storage, StorageError,
+        StorageKey, StoredFile, Upload,
     };
 
     /// `.storage()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de arquivos.

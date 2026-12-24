@@ -37,6 +37,8 @@ pub(crate) struct S3 {
     authority: String,
     /// O caminho antes da chave: `/<bucket>` com `path_style`, vazio sem ele.
     prefix: String,
+    /// O nome do bucket, para o `x-amz-copy-source` da cópia (ADR 0453).
+    bucket: String,
     /// Tamanho de cada parte do envio em partes (`storage.s3.part_size`, ADR 0448).
     part_size: usize,
 }
@@ -83,6 +85,9 @@ struct Signed<'a> {
     body: Bytes,
     /// Cabeçalhos fora da assinatura (`Range`, `If-Match`).
     extra: &'a [(header::HeaderName, String)],
+    /// Cabeçalhos assinados além dos de toda requisição: os `x-amz-*` precisam estar na
+    /// assinatura (`x-amz-copy-source` da cópia, ADR 0453).
+    signed_headers: &'a [(&'a str, &'a str)],
     /// O prazo da conexão: o da operação, ou mais longo para um corpo lido aos pedaços.
     connection_limit: Duration,
 }
@@ -323,6 +328,7 @@ impl S3 {
             port,
             authority,
             prefix,
+            bucket: section.bucket.clone(),
             part_size,
         })
     }
@@ -365,6 +371,7 @@ impl S3 {
             payload: &payload,
             body: bytes,
             extra: &[],
+            signed_headers: &[],
             connection_limit: deadline,
         });
         let reply =
@@ -393,6 +400,7 @@ impl S3 {
             payload: &payload,
             body: Bytes::from(body),
             extra: &[],
+            signed_headers: &[],
             connection_limit: COMPLETE_LIMIT,
         });
         let exchange = async {
@@ -433,10 +441,108 @@ impl S3 {
             &Credentials { access_key_id: &self.access_key_id, secret_access_key: &self.secret_access_key },
             &Scope { region: &self.region, service: "s3" },
             &amz_date,
-            &sigv4::Presigned { method: "GET", host: &self.authority, path: &path, expires_secs, extra: response },
+            &sigv4::Presigned {
+                method: "GET",
+                host: &self.authority,
+                path: &path,
+                expires_secs,
+                headers: &[],
+                extra: response,
+            },
         );
         let scheme = if self.tls { "https" } else { "http" };
         format!("{scheme}://{}{path_and_query}", self.authority)
+    }
+
+    /// A URL pré-assinada de um `PUT` com exatamente `size` bytes na área dos pendentes de `key`
+    /// (`.rors-uploads/<chave>`), válida por `expires_secs` (ADR 0453), e os cabeçalhos assinados
+    /// que o navegador precisa mandar além do `Content-Length`: o tipo fixo
+    /// `application/octet-stream` e o `If-None-Match: *`. A URL nunca aponta para a chave final:
+    /// mesmo num serviço que ignore o `If-None-Match`, ela não sobrescreve o arquivo confirmado.
+    pub(crate) fn presigned_put(
+        &self,
+        key: &StorageKey,
+        size: u64,
+        expires_secs: u64,
+    ) -> (String, [(&'static str, &'static str); 2]) {
+        // O navegador grava na área dos pendentes; a chave final só recebe a cópia conferida.
+        let path = format!("{}/{}", self.prefix, key.pending_upload().as_str());
+        let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+        let length = size.to_string();
+        let client = [("content-type", "application/octet-stream"), ("if-none-match", "*")];
+        let mut signed: Vec<(&str, &str)> = vec![("content-length", &length)];
+        signed.extend_from_slice(&client);
+        let path_and_query = sigv4::presign(
+            &Credentials { access_key_id: &self.access_key_id, secret_access_key: &self.secret_access_key },
+            &Scope { region: &self.region, service: "s3" },
+            &amz_date,
+            &sigv4::Presigned {
+                method: "PUT",
+                host: &self.authority,
+                path: &path,
+                expires_secs,
+                headers: &signed,
+                extra: &[],
+            },
+        );
+        let scheme = if self.tls { "https" } else { "http" };
+        (format!("{scheme}://{}{path_and_query}", self.authority), client)
+    }
+
+    /// Confirma o envio direto de `key` (ADR 0453): o tamanho do arquivo, ou `None` se ele não
+    /// chegou. Com a chave final já gravada (confirmação repetida), devolve o tamanho dela, ou a
+    /// recusa acima de `limit`. Senão,
+    /// confere o pendente (acima de `limit`, apaga e recusa), copia no próprio bucket para a
+    /// chave final, presa à versão conferida (`x-amz-copy-source-if-match`), e apaga o pendente.
+    pub(crate) async fn confirm(&self, key: &StorageKey, limit: u64) -> Result<Option<u64>, StorageError> {
+        if let Some(head) = self.head(key).await? {
+            // Gravada por outro caminho acima do limite: recusada, mas não apagada daqui.
+            if head.len > limit {
+                return Err(StorageError::TooLarge { key: key.to_string(), size: head.len, limit });
+            }
+            return Ok(Some(head.len));
+        }
+        let pending = key.pending_upload();
+        let Some(head) = self.head(&pending).await? else { return Ok(None) };
+        if head.len > limit {
+            self.delete(&pending).await?;
+            return Err(StorageError::TooLarge { key: key.to_string(), size: head.len, limit });
+        }
+        let failed = |kind| StorageError::Io { action: "confirmar", key: key.to_string(), kind };
+        let etag = head.etag.ok_or_else(|| failed(ErrorKind::InvalidData))?;
+        let source = format!("/{}/{}", self.bucket, sigv4::encode_path(pending.as_str()));
+        let signed = [("x-amz-copy-source", source.as_str()), ("x-amz-copy-source-if-match", etag.as_str())];
+        let copy = async {
+            let reply = self
+                .signed(Signed {
+                    method: Method::PUT,
+                    key,
+                    query: &[],
+                    payload: EMPTY_PAYLOAD_SHA256,
+                    body: Bytes::new(),
+                    extra: &[],
+                    signed_headers: &signed,
+                    connection_limit: COMPLETE_LIMIT,
+                })
+                .await?;
+            expect_success(&reply, key, "confirmar")?;
+            read_small(reply.body).await
+        };
+        // A cópia de um objeto grande pode levar minutos; como no envio em partes, o S3 pode
+        // responder `200` com um erro no corpo.
+        let reply = tokio::time::timeout(COMPLETE_LIMIT, copy)
+            .await
+            .map_err(|_| failed(ErrorKind::TimedOut))?
+            .map_err(failed)?;
+        if xml_text(&reply, "Code").is_some() || !reply.windows(19).any(|w| w == b"</CopyObjectResult>") {
+            tracing::warn!(key = %key, "o bucket recusou a cópia do envio direto");
+            return Err(failed(ErrorKind::Other));
+        }
+        if let Err(e) = self.delete(&pending).await {
+            // A chave final já está gravada; o pendente fica para a regra de ciclo de vida.
+            tracing::warn!(key = %key, error = %e, "o envio direto foi confirmado, mas o pendente ficou no bucket");
+        }
+        Ok(Some(head.len))
     }
 
     /// Grava `bytes` em `key`.
@@ -569,7 +675,17 @@ impl S3 {
         body: Bytes,
         extra: &[(header::HeaderName, String)],
     ) -> Result<Reply, ErrorKind> {
-        self.signed(Signed { method, key, query, payload, body, extra, connection_limit: self.timeout }).await
+        self.signed(Signed {
+            method,
+            key,
+            query,
+            payload,
+            body,
+            extra,
+            signed_headers: &[],
+            connection_limit: self.timeout,
+        })
+        .await
     }
 
     /// O `GET` de um corpo lido aos pedaços, com cabeçalhos a mais (`Range`, `If-Match`) e o
@@ -586,6 +702,7 @@ impl S3 {
             payload: EMPTY_PAYLOAD_SHA256,
             body: Bytes::new(),
             extra,
+            signed_headers: &[],
             connection_limit: STREAM_CONNECTION_LIMIT,
         })
         .await
@@ -593,7 +710,7 @@ impl S3 {
 
     /// Assina e envia a requisição.
     async fn signed(&self, request: Signed<'_>) -> Result<Reply, ErrorKind> {
-        let Signed { method, key, query, payload, body, extra, connection_limit } = request;
+        let Signed { method, key, query, payload, body, extra, signed_headers, connection_limit } = request;
         let path = format!("{}/{}", self.prefix, key.as_str());
         let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let authorization = sigv4::authorization(
@@ -604,7 +721,11 @@ impl S3 {
                 method: method.as_str(),
                 path: &path,
                 query,
-                headers: &[("host", &self.authority), ("x-amz-content-sha256", payload), ("x-amz-date", &amz_date)],
+                headers: &[
+                    &[("host", self.authority.as_str()), ("x-amz-content-sha256", payload), ("x-amz-date", &amz_date)],
+                    signed_headers,
+                ]
+                .concat(),
                 payload_sha256: payload,
             },
         );
@@ -623,6 +744,9 @@ impl S3 {
             .header(header::USER_AGENT, concat!("rors-storage/", env!("CARGO_PKG_VERSION")));
         for (name, value) in extra {
             request = request.header(name, value);
+        }
+        for (name, value) in signed_headers {
+            request = request.header(*name, *value);
         }
         let request = request.body(Full::new(body)).map_err(|_| ErrorKind::InvalidInput)?;
         let tcp = self.connect().await?;

@@ -422,10 +422,8 @@ impl Storage {
         filename: &str,
         expires: std::time::Duration,
     ) -> Result<Option<String>, StorageError> {
+        check_expiry(expires)?;
         let secs = expires.as_secs();
-        if expires < std::time::Duration::from_secs(1) || expires > std::time::Duration::from_secs(MAX_PRESIGNED_SECS) {
-            return Err(StorageError::UrlExpiry { secs });
-        }
         match &self.backend {
             Backend::Disk(_) | Backend::Memory(_) => Ok(None),
             Backend::S3(s3) => {
@@ -434,6 +432,78 @@ impl Storage {
                     [("response-cache-control", "no-store"), ("response-content-disposition", disposition.as_str())];
                 Ok(Some(s3.presigned_get(key, secs, &response)))
             }
+        }
+    }
+
+    /// Um envio direto do navegador ao bucket do `s3`, sem o arquivo passar pela aplicação
+    /// (ADR 0453): uma chave nova sob `prefix` (com a extensão de `file_name`, como no
+    /// [`put_upload`](Self::put_upload)) e uma URL de `PUT` que só aceita exatamente `size`
+    /// bytes, com `Content-Type: application/octet-stream`, uma vez só e até `expires`. Devolve
+    /// `None` no `disk` e no `memory`: receba o arquivo pela action com `put_upload`.
+    ///
+    /// O fluxo:
+    /// 1. a action confere o acesso e chama `presigned_upload` com o tamanho que o cliente diz;
+    /// 2. o navegador faz o `PUT` na `url` com os `headers` devolvidos e o arquivo no corpo. O
+    ///    arquivo vai para a área dos pendentes (`.rors-uploads/<chave>` no bucket), nunca para a
+    ///    chave final;
+    /// 3. a action recebe a `key` de volta, confere o prefixo (`StorageKey::check_in`) e chama
+    ///    [`confirm_upload`](Self::confirm_upload), que copia o arquivo para a chave final, antes
+    ///    de gravá-la no Record.
+    ///
+    /// O bucket precisa de uma regra de CORS que aceite `PUT` da origem do app com esses
+    /// cabeçalhos e de uma regra de ciclo de vida que apague `.rors-uploads/` depois de um dia:
+    /// ela só alcança os envios nunca confirmados. Como no download, quem tem a URL envia até ela
+    /// vencer, sem como revogá-la, e ela mostra o id da chave de acesso, a região e o bucket: use
+    /// prazos de minutos e limite quantas URLs cada usuário pede (cada uma pode valer
+    /// `storage.max_object_bytes` de armazenamento até a limpeza).
+    ///
+    /// # Errors
+    ///
+    /// `RORS-STOR-002` para um prefixo inválido, `RORS-STOR-003` para `size` acima de
+    /// `storage.max_object_bytes` e `RORS-STOR-007` para um prazo fora de 1 segundo a 7 dias.
+    pub fn presigned_upload(
+        &self,
+        prefix: &str,
+        file_name: Option<&str>,
+        size: u64,
+        expires: std::time::Duration,
+    ) -> Result<Option<DirectUpload>, StorageError> {
+        let secs = check_expiry(expires)?;
+        let key = upload_key(prefix, file_name)?;
+        if size > self.max_object_bytes {
+            return Err(StorageError::TooLarge { key: key.to_string(), size, limit: self.max_object_bytes });
+        }
+        match &self.backend {
+            Backend::Disk(_) | Backend::Memory(_) => Ok(None),
+            Backend::S3(s3) => {
+                let (url, headers) = s3.presigned_put(&key, size, secs);
+                let headers = headers.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+                Ok(Some(DirectUpload { key, method: "PUT", url, headers, size }))
+            }
+        }
+    }
+
+    /// Confere um envio direto ([`presigned_upload`](Self::presigned_upload)): o tamanho do
+    /// arquivo em `key`, ou `None` se o navegador ainda não o enviou. No `s3`, copia o arquivo
+    /// da área dos pendentes para `key` no próprio bucket, presa à versão conferida, e apaga o
+    /// pendente; confirmar de novo devolve o tamanho do que já está em `key`. Um pendente acima
+    /// de `storage.max_object_bytes` é apagado e recusado. Funciona em todo serviço.
+    ///
+    /// # Errors
+    ///
+    /// `RORS-STOR-003` para o arquivo acima do limite (já apagado) e `RORS-STOR-004` se o
+    /// serviço falhar.
+    pub async fn confirm_upload(&self, key: &StorageKey) -> Result<Option<u64>, StorageError> {
+        if let Backend::S3(s3) = &self.backend {
+            return s3.confirm(key, self.max_object_bytes).await;
+        }
+        match self.open(key).await {
+            Ok(file) => Ok(file.map(|f| f.len())),
+            Err(e @ StorageError::TooLarge { .. }) => {
+                self.discard(key.as_str()).await;
+                Err(e)
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -497,6 +567,37 @@ pub struct Upload {
     pub file_name: Option<String>,
     /// O `Content-Type` declarado pelo cliente, não conferido contra o conteúdo.
     pub content_type: Option<String>,
+}
+
+/// Um envio direto do navegador ao bucket, de [`Storage::presigned_upload`] (ADR 0453). Vai
+/// em JSON para o cliente, que faz o `PUT` na `url` com os `headers` e o arquivo no corpo.
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct DirectUpload {
+    /// A chave do arquivo, que o cliente devolve à action depois do envio.
+    pub key: StorageKey,
+    /// Sempre `PUT`.
+    pub method: &'static str,
+    /// A URL assinada. Quem a tem envia o arquivo até ela vencer: não a registre em log.
+    pub url: String,
+    /// Os cabeçalhos que o `PUT` precisa levar com esses valores; o `Content-Length` sai do
+    /// corpo e precisa ser `size`.
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// O tamanho que o envio precisa ter, em bytes.
+    pub size: u64,
+}
+
+/// Sem a `url`, que leva a assinatura: um `Debug` num log não a entrega.
+impl std::fmt::Debug for DirectUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectUpload")
+            .field("key", &self.key)
+            .field("method", &self.method)
+            .field("url", &"<assinada>")
+            .field("headers", &self.headers)
+            .field("size", &self.size)
+            .finish()
+    }
 }
 
 /// O acúmulo de uma parte do envio em partes. A capacidade cresce em dobro, mas nunca passa do
@@ -603,6 +704,15 @@ fn s3_memory_warning(max_object_bytes: u64) -> Option<String> {
 
 /// Maior prazo de uma URL pré-assinada: 7 dias, o máximo da SigV4 pela consulta.
 const MAX_PRESIGNED_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Os segundos de um prazo de URL pré-assinada, de 1 segundo a 7 dias (`RORS-STOR-007`).
+fn check_expiry(expires: std::time::Duration) -> Result<u64, StorageError> {
+    let secs = expires.as_secs();
+    if expires < std::time::Duration::from_secs(1) || expires > std::time::Duration::from_secs(MAX_PRESIGNED_SECS) {
+        return Err(StorageError::UrlExpiry { secs });
+    }
+    Ok(secs)
+}
 
 /// Maior extensão do nome enviado que vai para a chave do upload.
 const MAX_UPLOAD_EXTENSION: usize = 10;

@@ -73,19 +73,24 @@ pub(crate) fn presign(
 ) -> String {
     let credential = format!("{}/{}", credentials.access_key_id, credential_scope(scope, amz_date));
     let expires = request.expires_secs.to_string();
+    let mut headers: Vec<(&str, &str)> = vec![("host", request.host)];
+    headers.extend_from_slice(request.headers);
+    let mut names: Vec<String> = headers.iter().map(|(name, _)| name.to_ascii_lowercase()).collect();
+    names.sort();
+    let signed_headers = names.join(";");
     let mut query: Vec<(&str, &str)> = vec![
         ("X-Amz-Algorithm", ALGORITHM),
         ("X-Amz-Credential", &credential),
         ("X-Amz-Date", amz_date),
         ("X-Amz-Expires", &expires),
-        ("X-Amz-SignedHeaders", "host"),
+        ("X-Amz-SignedHeaders", &signed_headers),
     ];
     query.extend_from_slice(request.extra);
     let signed = SignedRequest {
         method: request.method,
         path: request.path,
         query: &query,
-        headers: &[("host", request.host)],
+        headers: &headers,
         payload_sha256: UNSIGNED_PAYLOAD,
     };
     let (signature, _) = sign(credentials, scope, amz_date, &signed);
@@ -101,6 +106,9 @@ pub(crate) struct Presigned<'a> {
     pub path: &'a str,
     /// Por quantos segundos a URL vale, de 1 a 604 800 (7 dias).
     pub expires_secs: u64,
+    /// Cabeçalhos assinados além do `host`, que o navegador precisa mandar com esses valores
+    /// (`content-length` de um envio, ADR 0453).
+    pub headers: &'a [(&'a str, &'a str)],
     pub extra: &'a [(&'a str, &'a str)],
 }
 
@@ -268,7 +276,7 @@ mod tests {
             &CREDENTIALS,
             &SCOPE,
             DATE,
-            &Presigned { method: "GET", host: HOST, path: "/test.txt", expires_secs: 86_400, extra: &[] },
+            &Presigned { method: "GET", host: HOST, path: "/test.txt", expires_secs: 86_400, headers: &[], extra: &[] },
         );
         assert_eq!(
             url,
@@ -294,6 +302,7 @@ mod tests {
                 host: HOST,
                 path: "/relatorios/2026.csv",
                 expires_secs: 300,
+                headers: &[],
                 extra: &[("response-content-disposition", disposition), ("response-cache-control", "no-store")],
             },
         );
@@ -306,6 +315,37 @@ mod tests {
              &response-content-disposition=attachment%3B%20filename%3D%22relat_rio%20100%25.csv%22%3B%20\
              filename%2A%3DUTF-8%27%27relat%25C3%25B3rio%2520100%2525.csv\
              &X-Amz-Signature=0263515e99d7bd439be367dc008289df215015ec4df04e87f0d78b621a203665"
+        );
+    }
+
+    /// Um `PUT` com cabeçalhos assinados além do `host` (ADR 0453); o vetor saiu da mesma
+    /// implementação independente em Python do teste anterior.
+    #[test]
+    fn presigned_put_signs_the_extra_headers() {
+        let url = presign(
+            &CREDENTIALS,
+            &SCOPE,
+            DATE,
+            &Presigned {
+                method: "PUT",
+                host: HOST,
+                path: "/avatars/foto.png",
+                expires_secs: 900,
+                headers: &[
+                    ("content-length", "5"),
+                    ("content-type", "application/octet-stream"),
+                    ("if-none-match", "*"),
+                ],
+                extra: &[],
+            },
+        );
+        assert_eq!(
+            url,
+            "/avatars/foto.png?X-Amz-Algorithm=AWS4-HMAC-SHA256\
+             &X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request\
+             &X-Amz-Date=20130524T000000Z&X-Amz-Expires=900\
+             &X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost%3Bif-none-match\
+             &X-Amz-Signature=4e8b58632ccf8a9821240e84c400e4ac416f5312e97e2e54c7bd69f9e85726cc"
         );
     }
 
