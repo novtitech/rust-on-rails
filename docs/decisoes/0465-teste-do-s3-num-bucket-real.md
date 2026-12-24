@@ -57,7 +57,7 @@ running 3 tests
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 3.69s
 ```
 
-O SeaweedFS aceitou a assinatura SigV4 própria, o envio em partes, a listagem com `encoding-type=url` e `start-after`, as URLs pré-assinadas (e recusou a de chave trocada com `403`), o envio direto e a cópia condicional da confirmação.
+O SeaweedFS aceitou a assinatura SigV4 própria, o envio em partes, a listagem com `encoding-type=url` e `start-after`, as URLs pré-assinadas (e recusou a de chave trocada com `403`, e o envio direto com outro tamanho também), o envio direto e a cópia da confirmação. O roteiro não confere se o serviço aplica as condições (`If-None-Match: *` no envio direto, `x-amz-copy-source-if-match` na cópia): um serviço que as ignorasse também passaria, e o `rors-storage` já foi desenhado para não depender delas (ADR 0453).
 
 ## Fora deste incremento
 
