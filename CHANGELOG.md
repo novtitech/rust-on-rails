@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `Isolation` (`ReadCommitted`, `RepeatableRead`, `Serializable`), `Db::begin_with` e `Db::transaction_with`, que abrem a transação com `BEGIN ISOLATION LEVEL …` no PostgreSQL (no SQLite, já serializável, nada muda), e `Tx::savepoint(async |tx| { … })`, que desfaz só o que o bloco gravou quando ele falha e deixa a transação utilizável ([ADR 0452](docs/decisoes/0452-isolamento-e-savepoints.md)).
 - `Db::transaction(async |tx| { … })`: roda o bloco numa transação, confirma com `Ok` e, com `Err`, desfaz e espera o rollback terminar antes de devolver o erro do bloco (qualquer `E: From<DbError>`, como `AppError`) ([ADR 0451](docs/decisoes/0451-transacao-com-rollback-esperado.md)).
 - No `scaffold`, a action de download de cada campo `attachment` redireciona para uma URL pré-assinada de 5 minutos quando o serviço é `s3`, e o navegador baixa direto do bucket; no `disk` e no `memory` continua servindo com `download_range`. `Response` entra no `rors::prelude` ([ADR 0450](docs/decisoes/0450-download-pre-assinado-no-scaffold.md)).
 - `Storage::presigned_download(&chave, nome, prazo)`: no serviço `s3`, uma URL assinada pela consulta (SigV4) para o navegador baixar direto do bucket, como anexo com o nome limpo e `no-store`. Devolve `None` no `disk` e no `memory`, para servir com `download_range`. O prazo vai de 1 segundo a 7 dias (`RORS-STOR-007`). `rors_web::Download::content_disposition` passa a ser público ([ADR 0449](docs/decisoes/0449-urls-pre-assinadas-do-s3.md)).

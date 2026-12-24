@@ -769,9 +769,8 @@ let (parent, children, again) = row.loaded();
 ## 4.10 Transações, multi-banco e multi-tenant
 
 ```rust
-let tx = ctx.db().begin().await?;                 // ou .begin_with(Isolation::Serializable)
-let sp = tx.savepoint().await?;                 // savepoints aninhados
-sp.rollback().await?;
+let mut tx = ctx.db().begin().await?;           // ou .begin_with(Isolation::Serializable)
+Order::create(form, &mut tx).await?;
 tx.commit().await?;                             // drop sem commit = rollback automático (RAII)
 ```
 
@@ -782,6 +781,17 @@ let order = ctx.db().transaction(async |tx| {
     let order = Order::create(form, &mut *tx).await?;
     Stock::update(item_id, change, &mut *tx).await?;
     Ok::<_, AppError>(order)
+}).await?;
+```
+
+`begin_with(Isolation::…)` e `transaction_with(Isolation::…, async |tx| { … })` abrem a transação no nível pedido (`ReadCommitted`, `RepeatableRead` ou `Serializable`). No PostgreSQL, começam com `BEGIN ISOLATION LEVEL …`; com `Serializable`, o `commit` pode falhar com `could not serialize access`, e a operação precisa ser repetida. No SQLite, toda transação já é serializável, e o pedido não muda nada. `tx.savepoint(async |tx| { … })` roda o bloco num savepoint: com `Err`, desfaz só o que ele gravou (`ROLLBACK TO SAVEPOINT`) e a transação continua utilizável, que é o jeito de seguir no PostgreSQL depois de um comando recusado. Savepoints podem ser aninhados ([ADR 0452](decisoes/0452-isolamento-e-savepoints.md)):
+
+```rust
+db.transaction(async |tx| {
+    let order = Order::create(form, &mut *tx).await?;
+    // Um cupom repetido não derruba o pedido.
+    let applied = tx.savepoint(async |tx| Coupon::create(coupon, &mut *tx).await).await.is_ok();
+    Ok::<_, AppError>((order, applied))
 }).await?;
 ```
 

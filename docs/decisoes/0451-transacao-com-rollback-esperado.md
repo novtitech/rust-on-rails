@@ -55,5 +55,5 @@ O mesmo vale para toda transação aberta pelo framework (`create_all`, `upsert`
 
 ## Fora deste incremento
 
-- `transaction_with(Isolation::…)` e savepoints dentro do `Db::transaction`.
+- `transaction_with(Isolation::…)` e savepoints dentro do `Db::transaction` (chegaram no [ADR 0452](0452-isolamento-e-savepoints.md)).
 - Um lint que aponte `begin()` seguido de `?` antes do `commit` no código do app.

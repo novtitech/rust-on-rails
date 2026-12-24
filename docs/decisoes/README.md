@@ -454,4 +454,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0449](0449-urls-pre-assinadas-do-s3.md) | URLs pré-assinadas para download do `s3` (`presigned_download`, prazo de 1 s a 7 dias, `RORS-STOR-007`) | Proposta |
 | [0450](0450-download-pre-assinado-no-scaffold.md) | O download do `scaffold` redireciona para uma URL pré-assinada de 5 minutos no `s3`; `Response` no `prelude` | Proposta |
 | [0451](0451-transacao-com-rollback-esperado.md) | `Db::transaction(async \|tx\| …)` e o rollback esperado no erro das transações do framework | Proposta |
+| [0452](0452-isolamento-e-savepoints.md) | `Isolation`, `begin_with`/`transaction_with` e `Tx::savepoint` em bloco, com `ROLLBACK TO` esperado | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
