@@ -69,4 +69,4 @@ Ler `multipart/form-data` é parsing de entrada não confiável, com *boundaries
 
 - O `Multipart<T>` tipado e validado previsto no [docs/08](../08-sistema-web.md).
 - O `scaffold` com campo de upload para `attachment` (chegou no [ADR 0440](0440-upload-no-scaffold.md)).
-- A conferência do tipo real do arquivo pelo conteúdo (*magic bytes*).
+- A conferência do tipo real do arquivo pelo conteúdo (*magic bytes*) (chegou no [ADR 0456](0456-tipo-do-arquivo-pelo-conteudo.md)).

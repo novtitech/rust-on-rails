@@ -458,4 +458,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0453](0453-envio-direto-ao-bucket.md) | Envio direto ao bucket do `s3` (`presigned_upload` com tamanho, tipo e escrita única assinados, `confirm_upload`) | Proposta |
 | [0454](0454-envio-direto-no-scaffold.md) | Envio direto ao bucket no `scaffold` e no `uploadFile` (`start_direct_upload`, `finish_direct_upload`, `upload.ts` trocado enquanto intacto) | Proposta |
 | [0455](0455-repeticao-da-transacao-em-conflito.md) | Repetição da transação desfeita por conflito (`RORS-DB-047` com `409`, `transaction_with_retry`, `ErrorCode`) | Proposta |
+| [0456](0456-tipo-do-arquivo-pelo-conteudo.md) | Tipo do arquivo pelo conteúdo no upload (`FileKind`, `put_upload_as` com `415`, `Upload::kind`) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |
