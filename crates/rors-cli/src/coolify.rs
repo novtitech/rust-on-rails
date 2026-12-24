@@ -125,9 +125,13 @@ fn source(p: &Project) -> String {
 
 /// O `environment` comum aos serviços do app.
 fn environment(p: &Project) -> String {
+    // O banco do `--with-postgres` fica na rede interna do recurso e não tem TLS. Fora do
+    // loopback, `production` exige `sslmode=verify-full` (RORS-DB-011): sem a exceção
+    // explícita, o boot recusaria a URL.
     let database = if p.with_postgres {
         format!(
-            "RORS__DATABASE__URL=postgres://${{SERVICE_USER_POSTGRES}}:${{SERVICE_PASSWORD_POSTGRES}}@postgres:5432/${{POSTGRES_DB:-{}}}",
+            "RORS__DATABASE__URL=postgres://${{SERVICE_USER_POSTGRES}}:${{SERVICE_PASSWORD_POSTGRES}}@postgres:5432/${{POSTGRES_DB:-{}}}\n      \
+             - RORS__DATABASE__ALLOW_INSECURE_TLS=true",
             p.bin
         )
     } else if p.postgres {
@@ -271,6 +275,7 @@ mod tests {
             3,
             "obrigatória em todos"
         );
+        assert!(!yaml.contains("ALLOW_INSECURE_TLS"), "a URL de fora escolhe o próprio `sslmode`");
         assert!(
             yaml.contains("      test: [\"CMD\", \"/app/minha_loja\", \"health\"]\n"),
             "o healthcheck pelo binário"
@@ -293,6 +298,14 @@ mod tests {
             "      - RORS__DATABASE__URL=postgres://${SERVICE_USER_POSTGRES}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-minha_loja}\n"
         ));
         assert!(!yaml.contains("RORS__DATABASE__URL:?"), "a URL sai das credenciais geradas");
+        assert_eq!(
+            yaml.matches(
+                "@postgres:5432/${POSTGRES_DB:-minha_loja}\n      - RORS__DATABASE__ALLOW_INSECURE_TLS=true\n"
+            )
+            .count(),
+            2,
+            "o banco interno não tem TLS, e `production` exigiria `sslmode=verify-full` (RORS-DB-011)"
+        );
         assert_eq!(yaml.matches("        condition: service_healthy\n").count(), 2, "migrate e web esperam o banco");
         assert!(yaml.contains("pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"), "o `$$` escapa do compose");
         assert!(yaml.ends_with("volumes:\n  postgres-data:\n"), "{yaml}");
