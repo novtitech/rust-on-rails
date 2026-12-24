@@ -260,7 +260,31 @@ impl Db {
             Pool::Postgres(p) => p.begin().await.map(TxInner::Postgres),
         }
         .map_err(|e| DbError::driver("início de transação", e))?;
-        Ok(Tx { inner })
+        Ok(Tx { inner, savepoints: 0 })
+    }
+
+    /// Inicia uma transação com o nível de isolamento pedido (ADR 0452). No PostgreSQL, ela
+    /// começa com `BEGIN ISOLATION LEVEL …`. No SQLite, toda transação já é serializável, o nível
+    /// mais forte, e o pedido é atendido sem mudar nada.
+    ///
+    /// ```ignore
+    /// let mut tx = ctx.db().begin_with(Isolation::Serializable).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` se não for possível obter uma conexão.
+    pub async fn begin_with(&self, isolation: Isolation) -> Result<Tx, DbError> {
+        let inner = match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.begin().await.map(TxInner::Sqlite),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.begin_with(isolation.begin_postgres()).await.map(TxInner::Postgres),
+        }
+        .map_err(|e| DbError::driver("início de transação", e))?;
+        #[cfg(not(feature = "postgres"))]
+        let _ = isolation; // Só o PostgreSQL escolhe o nível; o SQLite já é serializável.
+        Ok(Tx { inner, savepoints: 0 })
     }
 
     /// Roda `work` numa transação: com `Ok`, confirma; com `Err`, desfaz e espera o rollback
@@ -287,21 +311,26 @@ impl Db {
     where
         E: From<DbError>,
     {
-        let mut tx = self.begin().await?;
-        match work(&mut tx).await {
-            Ok(value) => {
-                tx.commit().await?;
-                Ok(value)
-            }
-            Err(e) => {
-                // Se o rollback falhar, a conexão está com problema e o `sqlx` a fecha; o erro de
-                // `work` é o que importa a quem chamou.
-                if let Err(rollback) = tx.rollback().await {
-                    tracing::warn!(error = %rollback, "rollback da transação falhou; a conexão é descartada");
-                }
-                Err(e)
-            }
-        }
+        finish(self.begin().await?, work).await
+    }
+
+    /// O [`Db::transaction`] com o nível de isolamento pedido, como no [`Db::begin_with`]
+    /// (ADR 0452). Com `Isolation::Serializable` no PostgreSQL, o `commit` pode falhar com
+    /// `RORS-DB-003` (`could not serialize access`) quando outra transação mexeu nas mesmas
+    /// linhas: repita a operação.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Db::transaction`].
+    pub async fn transaction_with<T, E>(
+        &self,
+        isolation: Isolation,
+        work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<DbError>,
+    {
+        finish(self.begin_with(isolation).await?, work).await
     }
 
     /// Fecha o pool, esperando as conexões em uso serem devolvidas.
@@ -446,9 +475,56 @@ pub(crate) enum TxInner {
     Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
 }
 
+/// Confirma `tx` se `work` devolve `Ok`; senão, desfaz e espera o rollback terminar (ADR 0451).
+async fn finish<T, E>(mut tx: Tx, work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>) -> Result<T, E>
+where
+    E: From<DbError>,
+{
+    match work(&mut tx).await {
+        Ok(value) => {
+            tx.commit().await?;
+            Ok(value)
+        }
+        Err(e) => {
+            // Se o rollback falhar, a conexão está com problema e o `sqlx` a fecha; o erro de
+            // `work` é o que importa a quem chamou.
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(error = %rollback, "rollback da transação falhou; a conexão é descartada");
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Nível de isolamento de uma transação ([`Db::begin_with`], ADR 0452).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Isolation {
+    /// Cada comando vê o que já estava confirmado quando ele começou (o padrão do PostgreSQL).
+    ReadCommitted,
+    /// Todos os comandos veem o que estava confirmado quando a transação começou.
+    RepeatableRead,
+    /// Como se as transações rodassem uma depois da outra; o `commit` pode falhar com
+    /// `could not serialize access`, e a operação precisa ser repetida.
+    Serializable,
+}
+
+impl Isolation {
+    #[cfg(feature = "postgres")]
+    fn begin_postgres(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::RepeatableRead => "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            Self::Serializable => "BEGIN ISOLATION LEVEL SERIALIZABLE",
+        }
+    }
+}
+
 /// Transação em andamento. Descartada sem [`Tx::commit`], é desfeita (rollback).
 pub struct Tx {
     pub(crate) inner: TxInner,
+    /// Quantos savepoints de [`Tx::savepoint`] estão abertos: dá nome ao próximo.
+    pub(crate) savepoints: u32,
 }
 
 impl fmt::Debug for Tx {
@@ -477,6 +553,63 @@ impl Tx {
             TxInner::Postgres(tx) => tx.commit().await,
         }
         .map_err(|e| DbError::driver("commit", e))
+    }
+
+    /// Roda `work` num savepoint desta transação (ADR 0452): com `Ok`, mantém o que ele gravou;
+    /// com `Err`, desfaz só isso (`ROLLBACK TO SAVEPOINT`) e devolve o erro, com a transação
+    /// ainda utilizável. No PostgreSQL, é o jeito de seguir depois de um comando que falhou,
+    /// como uma inclusão recusada pela unicidade. Savepoints podem ser aninhados.
+    ///
+    /// ```ignore
+    /// db.transaction(async |tx| {
+    ///     let order = Order::create(form, &mut *tx).await?;
+    ///     // Um cupom repetido não derruba o pedido.
+    ///     let applied = tx.savepoint(async |tx| Coupon::create(coupon, &mut *tx).await).await.is_ok();
+    ///     Ok::<_, AppError>((order, applied))
+    /// }).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// O erro de `work`, ou `RORS-DB-003` se o banco recusar o `SAVEPOINT` ou o `RELEASE`.
+    pub async fn savepoint<T, E>(&mut self, work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<DbError>,
+    {
+        // O nome é gerado aqui, nunca vem de fora: `rors_sp_<profundidade>`.
+        let name = format!("rors_sp_{}", self.savepoints.saturating_add(1));
+        self.command(&format!("SAVEPOINT {name}")).await?;
+        self.savepoints = self.savepoints.saturating_add(1);
+        let result = work(self).await;
+        self.savepoints = self.savepoints.saturating_sub(1);
+        match result {
+            Ok(value) => {
+                self.command(&format!("RELEASE SAVEPOINT {name}")).await?;
+                Ok(value)
+            }
+            Err(e) => {
+                // O `ROLLBACK TO` desfaz e mantém o savepoint; o `RELEASE` o tira da pilha. Se
+                // falharem, a transação inteira está perdida, e o `commit` dela vai dizer.
+                for command in [format!("ROLLBACK TO SAVEPOINT {name}"), format!("RELEASE SAVEPOINT {name}")] {
+                    if let Err(failure) = self.command(&command).await {
+                        tracing::warn!(error = %failure, "desfazer o savepoint falhou");
+                        break;
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Um comando sem parâmetros nesta transação.
+    async fn command(&mut self, sql: &str) -> Result<(), DbError> {
+        use crate::record::Executor as _;
+        (&mut *self)
+            .conn()
+            .execute(sql.to_owned(), Vec::new())
+            .await
+            .map(drop)
+            .map_err(|e| DbError::driver("savepoint", e))
     }
 
     /// Desfaz a transação explicitamente (o mesmo que descartá-la, mas aguardando o banco).

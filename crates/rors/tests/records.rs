@@ -1004,6 +1004,72 @@ async fn unique_violations_become_field_errors() {
     .await;
 }
 
+/// `Tx::savepoint` desfaz só o que o bloco gravou quando ele falha, e a transação segue: no
+/// PostgreSQL, sem o savepoint, a inclusão recusada deixaria a transação abortada (ADR 0452).
+#[tokio::test]
+async fn a_savepoint_undoes_only_its_own_writes_and_keeps_the_transaction_usable() {
+    both("savepoint", |db| async move {
+        let applied = db
+            .transaction(async |tx| {
+                Author::create(author("Ana", "ana@exemplo.com"), &mut *tx).await?;
+                let duplicate = tx
+                    .savepoint(async |tx| {
+                        Author::create(author("Carla", "carla@exemplo.com"), &mut *tx).await?;
+                        Author::create(author("Outra Ana", "ANA@exemplo.com"), &mut *tx).await
+                    })
+                    .await;
+                assert!(duplicate.is_err(), "o e-mail repetido é recusado");
+                // Aninhado: o de dentro falha, o de fora mantém o que gravou.
+                tx.savepoint(async |tx| {
+                    Author::create(author("Bia", "bia@exemplo.com"), &mut *tx).await?;
+                    let inner =
+                        tx.savepoint(async |tx| Author::create(author("Ana 3", "ana@exemplo.com"), &mut *tx).await);
+                    assert!(inner.await.is_err());
+                    Ok::<_, DbError>(())
+                })
+                .await?;
+                Author::create(author("Dani", "dani@exemplo.com"), &mut *tx).await?;
+                Ok::<_, DbError>(true)
+            })
+            .await
+            .unwrap();
+        assert!(applied);
+        let mut names: Vec<String> = Author::all(&db).await.unwrap().into_iter().map(|a| a.name).collect();
+        names.sort();
+        assert_eq!(names, ["Ana", "Bia", "Dani"], "a Carla saiu com o savepoint que falhou");
+    })
+    .await;
+}
+
+/// `begin_with` e `transaction_with` abrem a transação no nível pedido; no SQLite, que já é
+/// serializável, o pedido não muda nada (ADR 0452).
+#[tokio::test]
+async fn transactions_start_with_the_requested_isolation() {
+    use rors::record::Isolation;
+    both("isolation", |db| async move {
+        for (isolation, expected) in [
+            (Isolation::Serializable, "serializable"),
+            (Isolation::RepeatableRead, "repeatable read"),
+            (Isolation::ReadCommitted, "read committed"),
+        ] {
+            let mut tx = db.begin_with(isolation).await.unwrap();
+            if let Some(pg) = tx.as_postgres() {
+                let level: String =
+                    rors::record::sqlx::query_scalar("SHOW transaction_isolation").fetch_one(&mut **pg).await.unwrap();
+                assert_eq!(level, expected);
+            }
+            Author::create(author("Ana", "ana@exemplo.com"), &mut tx).await.unwrap();
+            tx.rollback().await.unwrap();
+        }
+        let created = db
+            .transaction_with(Isolation::Serializable, async |tx| Author::create(ana(), &mut *tx).await)
+            .await
+            .unwrap();
+        assert_eq!(Author::find(created.id, &db).await.unwrap(), created);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn update_applies_only_the_changeset_fields_and_touches_updated_at() {
     both("update", |db| async move {

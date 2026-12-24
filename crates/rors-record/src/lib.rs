@@ -45,7 +45,7 @@ use std::sync::Arc;
 use rors_core::admin::{AdminFuture, DatabaseAdmin, MigrationInfo};
 use rors_core::{Config, Ctx, Services};
 
-pub use db::{Db, Dialect, Tx};
+pub use db::{Db, Dialect, Isolation, Tx};
 pub use error::DbError;
 pub use migration::{
     Column, ColumnType, DATA_MIGRATIONS, DataMigrationDef, DataMigrationInfo, DataMigrator, DataStep, DefaultValue,

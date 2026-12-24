@@ -331,7 +331,7 @@ impl Migrator {
             Pool::Postgres(p) => pg_begin_locked(p).await.map(TxInner::Postgres),
         }
         .map_err(|e| DbError::driver(format!("transação de migration em {}", self.db.masked_url()), e))?;
-        Ok(Tx { inner })
+        Ok(Tx { inner, savepoints: 0 })
     }
 }
 

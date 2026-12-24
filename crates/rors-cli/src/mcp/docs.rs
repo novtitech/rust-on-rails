@@ -495,6 +495,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0449-urls-pre-assinadas-do-s3",
     "decisoes/0450-download-pre-assinado-no-scaffold",
     "decisoes/0451-transacao-com-rollback-esperado",
+    "decisoes/0452-isolamento-e-savepoints",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
