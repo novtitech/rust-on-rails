@@ -13,10 +13,18 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+# O serviço `database` (ADR 0463); o dialeto vem da aplicação (`rors` com `sqlite` ou `postgres`).
+rors-record = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+
+[features]
+default = []
+sqlite = ["dep:rors-record", "rors-record/sqlite"]
+postgres = ["dep:rors-record", "rors-record/postgres"]
 
 [lints]
 workspace = true

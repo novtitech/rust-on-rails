@@ -109,6 +109,8 @@ catalog! {
         "Use uma chave por tipo e inclua uma versão nela (`produtos:v2:42`) quando o formato mudar; o valor antigo vence pelo prazo.";
     "RORS-CACHE-005", "docs/03-arquitetura-interna.md", "`ctx.cache()` chamado numa aplicação sem o cache.",
         "Chame `.cache()` em `App::builder()` (com `[cache]` na configuração, ou os padrões).";
+    "RORS-CACHE-006", "docs/03-arquitetura-interna.md", "O serviço do cache falhou ao ler, guardar ou apagar um valor (no `database`, o banco fora do ar ou sem a tabela `rors_cache`).",
+        "Crie a tabela numa migration com `rors::cache::create_cache_table(m)` e rode `db migrate`; confira a conexão com `rors doctor`. O `fetch` não falha por isso: calcula o valor e registra a falha no log.";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",

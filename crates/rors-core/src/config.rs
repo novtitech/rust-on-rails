@@ -93,9 +93,10 @@ pub struct FrameworkConfig {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct CacheSection {
-    /// `memory` (padrão), na memória do processo, ou `null`, que não guarda nada.
+    /// `memory` (padrão), na memória do processo; `database`, na tabela `rors_cache` (ADR 0463);
+    /// ou `null`, que não guarda nada.
     pub store: String,
-    /// Mais valores guardados ao mesmo tempo no `memory` (padrão 10 000).
+    /// Mais valores guardados ao mesmo tempo (padrão 10 000); no `database`, conferido na purga.
     pub max_entries: usize,
     /// Maior valor aceito, em bytes, depois de convertido em JSON (padrão 1 MiB).
     pub max_value_bytes: usize,
@@ -1865,7 +1866,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "cache.store",
-        description: "Onde o `.cache()` guarda os valores (ADR 0462): `memory` (padrão), na memória do processo, que cada instância tem a sua e perde ao reiniciar; ou `null`, que não guarda nada (todo `fetch` calcula de novo), para desligar o cache sem mudar o código. Outro valor impede o boot (`RORS-CACHE-001`).",
+        description: "Onde o `.cache()` guarda os valores (ADR 0462): `memory` (padrão), na memória do processo, que cada instância tem a sua e perde ao reiniciar; `database` (ADR 0463), na tabela `rors_cache` do banco da aplicação, compartilhada entre as instâncias (precisa de `.database()` antes de `.cache()` e da tabela criada por `rors::cache::create_cache_table` numa migration); ou `null`, que não guarda nada (todo `fetch` calcula de novo), para desligar o cache sem mudar o código. Outro valor impede o boot (`RORS-CACHE-001`).",
         kind: "string",
         reloadable: false,
         sensitive: false,
@@ -1873,7 +1874,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "cache.max_entries",
-        description: "Mais valores guardados ao mesmo tempo no `memory` (padrão `10000`, de 1 a 10 milhões). Cheio, o cache tira primeiro os vencidos e depois os que venceriam antes. Fora da faixa impede o boot (`RORS-CACHE-001`).",
+        description: "Mais valores guardados ao mesmo tempo (padrão `10000`, de 1 a 10 milhões). Cheio, o `memory` tira primeiro os vencidos e depois os que venceriam antes. No `database` (ADR 0463), o mesmo acontece na purga, a cada 256 gravações de cada processo, e entre uma purga e outra a tabela passa do limite por algumas linhas. Fora da faixa impede o boot (`RORS-CACHE-001`).",
         kind: "integer",
         reloadable: false,
         sensitive: false,

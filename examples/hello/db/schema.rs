@@ -37,6 +37,13 @@ rors::schema! {
         created_at -> Timestamp,
     }
 
+    rors_cache {
+        id -> BigInt [primary_key],
+        cache_key -> Text [unique],
+        value -> Text,
+        expires_at -> BigInt,
+    }
+
     rors_idempotency {
         id -> BigInt [primary_key],
         scope -> Text [unique],

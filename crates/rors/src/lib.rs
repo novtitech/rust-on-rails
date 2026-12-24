@@ -502,6 +502,8 @@ pub mod storage {
 ///     .await?;
 /// ```
 pub mod cache {
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_cache::{CACHE_TABLE, create_cache_table};
     pub use rors_cache::{Cache, CacheError, CtxCacheExt, MAX_KEY_BYTES, MAX_TTL};
 
     /// `.cache()` em [`AppBuilder`](crate::AppBuilder): registra o cache.

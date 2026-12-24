@@ -1977,11 +1977,13 @@ name = "rors-cache"
 version = "0.6.0"
 dependencies = [
  "rors-core",
+ "rors-record",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

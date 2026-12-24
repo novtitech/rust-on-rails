@@ -135,7 +135,8 @@ async fn the_null_store_keeps_nothing_and_fetch_always_computes() {
 #[test]
 fn an_invalid_cache_section_stops_the_boot() {
     for (vars, expected) in [
-        (vec![("RORS__CACHE__STORE", "redis")], "use `memory` ou `null`"),
+        (vec![("RORS__CACHE__STORE", "redis")], "use `memory`, `database` ou `null`"),
+        (vec![("RORS__CACHE__STORE", "database")], "chame `.database()` antes de `.cache()`"),
         (vec![("RORS__CACHE__MAX_ENTRIES", "0")], "cache.max_entries = 0"),
         (vec![("RORS__CACHE__MAX_ENTRIES", "10000001")], "cache.max_entries"),
         (vec![("RORS__CACHE__MAX_VALUE_BYTES", "0")], "cache.max_value_bytes = 0"),
