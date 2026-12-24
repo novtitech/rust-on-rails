@@ -345,8 +345,8 @@ catalog! {
         "Monte a chave com `StorageKey::generate(\"avatars\")` ou com segmentos seguros (`avatars/42.png`); nunca use o nome de arquivo enviado pelo usuário como chave.";
     "RORS-STOR-003", "docs/03-arquitetura-interna.md", "Arquivo maior que `storage.max_object_bytes`: o `put` recusou antes de gravar, o `put_stream` parou no pedaço que passou do limite sem gravar nada, ou o `get` achou um arquivo acima do limite.",
         "Recuse o arquivo na action com uma mensagem ao usuário, ou aumente `storage.max_object_bytes` se o limite for baixo para o caso.";
-    "RORS-STOR-004", "docs/03-arquitetura-interna.md", "O serviço de arquivos falhou ao gravar, ler ou apagar (disco cheio, permissão, pasta removida).",
-        "Confira o espaço e as permissões da pasta `storage.root`; o erro diz a chave, nunca o caminho no disco.";
+    "RORS-STOR-004", "docs/03-arquitetura-interna.md", "O serviço de arquivos falhou ao gravar, ler, apagar ou listar (disco cheio, permissão, pasta removida, bucket que recusou), ou a listagem do `disk` passou de 1 milhão de entradas.",
+        "Confira o espaço e as permissões da pasta `storage.root` (ou o bucket e as credenciais no `s3`); o erro diz a chave ou o prefixo, nunca o caminho no disco. Uma pasta enorme no `disk`: liste por prefixos menores.";
     "RORS-STOR-005", "docs/03-arquitetura-interna.md", "`ctx.storage()` chamado numa aplicação sem o serviço de arquivos.",
         "Chame `.storage()` em `App::builder()` (com `[storage]` na configuração, ou os padrões).";
     "RORS-STOR-006", "docs/03-arquitetura-interna.md", "A origem dos pedaços de `put_stream` falhou antes do fim (por exemplo, o cliente desconectou no meio do upload); nada foi gravado e o arquivo anterior continua.",

@@ -77,7 +77,8 @@ const STREAM_CONNECTION_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 /// As partes de uma requisição assinada.
 struct Signed<'a> {
     method: Method,
-    key: &'a StorageKey,
+    /// A chave do objeto, ou `None` para a raiz do bucket (a listagem, ADR 0460).
+    key: Option<&'a StorageKey>,
     /// A consulta, assinada e posta na URL.
     query: &'a [(&'a str, &'a str)],
     /// O SHA-256 do corpo (`x-amz-content-sha256`).
@@ -214,6 +215,69 @@ fn complete_body(etags: &[String]) -> String {
     format!(
         "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{parts}</CompleteMultipartUpload>"
     )
+}
+
+/// Maior corpo lido de uma página do `ListObjectsV2`: até [`crate::MAX_LIST_PAGE`] entradas com
+/// chaves de até 512 bytes cabem com folga.
+const MAX_LIST_REPLY: usize = 2 * 1024 * 1024;
+
+/// Um objeto de uma página do `ListObjectsV2`: a chave como o bucket a deu, o tamanho e a data.
+pub(crate) struct ListedObject {
+    pub key: String,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// Os `<Contents>` de uma resposta do `ListObjectsV2` e o `<IsTruncated>`. Um item sem chave ou
+/// sem tamanho legível torna a resposta inválida.
+fn parse_listing(xml: &[u8]) -> Option<(Vec<ListedObject>, bool)> {
+    let text = std::str::from_utf8(xml).ok()?;
+    let mut objects = Vec::new();
+    for block in text.split("<Contents>").skip(1) {
+        let block = block.split("</Contents>").next()?.as_bytes();
+        let key = url_decoded(&xml_text(block, "Key")?)?;
+        let size = xml_text(block, "Size")?.parse::<u64>().ok()?;
+        let modified = xml_text(block, "LastModified").and_then(|date| iso_8601(&date));
+        objects.push(ListedObject { key, size, modified });
+    }
+    let truncated = xml_text(xml, "IsTruncated").is_some_and(|v| v == "true");
+    Some((objects, truncated))
+}
+
+/// A chave de uma listagem com `encoding-type=url`: `%XX` vira o byte e `+` vira espaço (a forma
+/// do S3), e o resultado precisa ser UTF-8. `None` para um `%` sem dois dígitos hexadecimais.
+fn url_decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let digit = |b: Option<u8>| char::from(b?).to_digit(16).and_then(|d| u8::try_from(d).ok());
+                digit(rest.next())?.checked_mul(16)?.checked_add(digit(rest.next())?)?
+            }
+            other => other,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// `2026-12-24T10:30:00.000Z` (o `LastModified` do S3) em `SystemTime`, ou `None` fora do formato.
+fn iso_8601(text: &str) -> Option<SystemTime> {
+    let days = rors_core::config::civil_days(text.get(..10)?)?;
+    if text.get(10..11)? != "T" || !text.ends_with('Z') {
+        return None;
+    }
+    let mut parts = text.get(11..19)?.split(':').map(|p| p.parse::<u64>().ok());
+    let (Some(Some(h)), Some(Some(m)), Some(Some(s)), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if h > 23 || m > 59 || s > 60 {
+        return None;
+    }
+    let secs = u64::try_from(days).ok()?.checked_mul(86_400)?.checked_add(h * 3600 + m * 60 + s)?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 /// O que o `HEAD` informa de um objeto.
@@ -366,7 +430,7 @@ impl S3 {
         let deadline = part_timeout(self.timeout, self.part_size);
         let send = self.signed(Signed {
             method: Method::PUT,
-            key,
+            key: Some(key),
             query: &query,
             payload: &payload,
             body: bytes,
@@ -395,7 +459,7 @@ impl S3 {
         let query = [("uploadId", id)];
         let send = self.signed(Signed {
             method: Method::POST,
-            key,
+            key: Some(key),
             query: &query,
             payload: &payload,
             body: Bytes::from(body),
@@ -533,7 +597,7 @@ impl S3 {
             let reply = self
                 .signed(Signed {
                     method: Method::PUT,
-                    key,
+                    key: Some(key),
                     query: &[],
                     payload: EMPTY_PAYLOAD_SHA256,
                     body: Bytes::new(),
@@ -636,6 +700,54 @@ impl S3 {
         Ok(self.head(key).await?.is_some())
     }
 
+    /// Uma página do `ListObjectsV2`: até `limit` objetos cujas chaves começam com `prefix` (já
+    /// com o `/` do fim, ou vazio para o bucket inteiro), depois de `after`, e se há mais (ADR 0460).
+    pub(crate) async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<ListedObject>, bool), StorageError> {
+        let failed = |kind| StorageError::List { prefix: prefix.to_owned(), kind };
+        let max_keys = limit.to_string();
+        // `encoding-type=url`: a chave volta codificada, sem entidades XML nem caracteres de
+        // controle, e o cursor é a chave real depois de decodificada (ADR 0460).
+        let mut query = vec![("encoding-type", "url"), ("list-type", "2"), ("max-keys", max_keys.as_str())];
+        if !prefix.is_empty() {
+            query.push(("prefix", prefix));
+        }
+        if let Some(after) = after {
+            query.push(("start-after", after));
+        }
+        let list = async {
+            let reply = self
+                .signed(Signed {
+                    method: Method::GET,
+                    key: None,
+                    query: &query,
+                    payload: EMPTY_PAYLOAD_SHA256,
+                    body: Bytes::new(),
+                    extra: &[],
+                    signed_headers: &[],
+                    connection_limit: self.timeout,
+                })
+                .await?;
+            if !reply.status.is_success() {
+                tracing::warn!(status = reply.status.as_u16(), prefix, "o bucket do serviço `s3` recusou a listagem");
+                return Err(match reply.status {
+                    StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => ErrorKind::PermissionDenied,
+                    _ => ErrorKind::Other,
+                });
+            }
+            match Limited::new(reply.body, MAX_LIST_REPLY).collect().await {
+                Ok(collected) => Ok(collected.to_bytes()),
+                Err(_) => Err(ErrorKind::InvalidData),
+            }
+        };
+        let xml = self.within(list).await.map_err(failed)?.map_err(failed)?;
+        parse_listing(&xml).ok_or_else(|| failed(ErrorKind::InvalidData))
+    }
+
     /// O tamanho, a data e a versão de `key` (`HEAD`), ou `None` se não existe.
     pub(crate) async fn head(&self, key: &StorageKey) -> Result<Option<Head>, StorageError> {
         let failed = |kind| StorageError::Io { action: "consultar", key: key.to_string(), kind };
@@ -722,7 +834,7 @@ impl S3 {
     ) -> Result<Reply, ErrorKind> {
         self.signed(Signed {
             method,
-            key,
+            key: Some(key),
             query,
             payload,
             body,
@@ -742,7 +854,7 @@ impl S3 {
     ) -> Result<Reply, ErrorKind> {
         self.signed(Signed {
             method: Method::GET,
-            key,
+            key: Some(key),
             query: &[],
             payload: EMPTY_PAYLOAD_SHA256,
             body: Bytes::new(),
@@ -756,7 +868,12 @@ impl S3 {
     /// Assina e envia a requisição.
     async fn signed(&self, request: Signed<'_>) -> Result<Reply, ErrorKind> {
         let Signed { method, key, query, payload, body, extra, signed_headers, connection_limit } = request;
-        let path = format!("{}/{}", self.prefix, key.as_str());
+        let path = match key {
+            Some(key) => format!("{}/{}", self.prefix, key.as_str()),
+            // A raiz do bucket: `/` com o bucket no host, `/<bucket>` com `path_style`.
+            None if self.prefix.is_empty() => "/".to_owned(),
+            None => self.prefix.clone(),
+        };
         let amz_date = sigv4::amz_date(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let authorization = sigv4::authorization(
             &Credentials { access_key_id: &self.access_key_id, secret_access_key: &self.secret_access_key },
@@ -938,6 +1055,41 @@ mod tests {
         s3.access_key_id = "AKIDEXEMPLO".into();
         s3.secret_access_key = "segredo".into();
         s3
+    }
+
+    #[test]
+    fn the_listing_reads_each_object_and_refuses_a_broken_reply() {
+        let xml = b"<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>a/1</Key>\
+            <LastModified>2026-12-24T10:30:00.000Z</LastModified><Size>7</Size></Contents>\
+            <Contents><Key>a/2</Key><Size>0</Size></Contents></ListBucketResult>";
+        let (objects, truncated) = parse_listing(xml).unwrap();
+        assert!(truncated);
+        let shape: Vec<(&str, u64, bool)> =
+            objects.iter().map(|o| (o.key.as_str(), o.size, o.modified.is_some())).collect();
+        assert_eq!(shape, [("a/1", 7, true), ("a/2", 0, false)]);
+        assert!(parse_listing(b"<Contents><Key>a</Key><Size>dez</Size></Contents>").is_none());
+        assert!(parse_listing(b"<Contents><Key>a%2</Key><Size>1</Size></Contents>").is_none());
+        let (empty, truncated) = parse_listing(b"<ListBucketResult></ListBucketResult>").unwrap();
+        assert!(empty.is_empty() && !truncated);
+    }
+
+    #[test]
+    fn listed_keys_are_url_decoded() {
+        assert_eq!(url_decoded("a/x%26y+z%2B%C3%A9").as_deref(), Some("a/x&y z+é"));
+        assert_eq!(url_decoded("a/1").as_deref(), Some("a/1"));
+        for bad in ["%", "%2", "%zz", "%FF"] {
+            assert_eq!(url_decoded(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn iso_8601_dates_become_system_times() {
+        let at = |text| iso_8601(text).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
+        assert_eq!(at("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(at("2026-12-24T10:30:05Z"), Some(1_798_108_205));
+        for bad in ["2026-12-24 10:30:05Z", "2026-12-24T10:30:05", "2026-12-24T24:00:00Z", "2026-13-01T00:00:00Z", ""] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
     }
 
     #[test]

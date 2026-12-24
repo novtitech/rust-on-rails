@@ -614,8 +614,14 @@ async fn fake_bucket() -> (String, FakeBucket) {
         let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
         let (date, payload) = (text("x-amz-date"), text("x-amz-content-sha256"));
         let raw_query = uri.query().unwrap_or_default().to_owned();
-        let query: Vec<(&str, &str)> =
-            raw_query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect();
+        // A consulta decodificada, como o S3 a lê e a assina (`prefix=users%2Favatar%2F`).
+        let decoded: Vec<(String, String)> = raw_query
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.split_once('=').unwrap_or((p, "")))
+            .map(|(k, v)| (percent_decode(k), percent_decode(v)))
+            .collect();
+        let query: Vec<(&str, &str)> = decoded.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned());
         if param("X-Amz-Signature").is_some() {
             return presigned(&bucket, &method, &uri, &headers, body);
@@ -657,6 +663,59 @@ async fn fake_bucket() -> (String, FakeBucket) {
         let shown_query = if raw_query.is_empty() { String::new() } else { format!("?{raw_query}") };
         bucket.requests.lock().unwrap().push(format!("{method} {}{shown_query}{seen}", uri.path()));
         let path = uri.path().to_owned();
+        // O `ListObjectsV2` na raiz do bucket: as chaves com o prefixo, depois do `start-after`,
+        // em ordem, até `max-keys`, com a chave codificada como o S3 faz com `encoding-type=url`
+        // (ou só escapada no XML, sem ele). Os prefixos `lista-…` imitam um bucket defeituoso: XML
+        // sem o tamanho, cursor que não avança, chave fora do prefixo e itens além de `max-keys`.
+        if method == Method::GET && param("list-type").as_deref() == Some("2") {
+            let (prefix, after) = (param("prefix").unwrap_or_default(), param("start-after").unwrap_or_default());
+            let max: usize = param("max-keys").unwrap().parse().unwrap();
+            let entry = |k: &str| format!("<Contents><Key>{k}</Key><Size>1</Size></Contents>");
+            let broken = match prefix.as_str() {
+                "lista-ruim/" => Some("<Contents><Key>lista-ruim/a</Key></Contents>".to_owned()),
+                "lista-parada/" => Some(format!("<IsTruncated>true</IsTruncated>{}", entry("lista-parada/a"))),
+                "lista-fora/" => Some(entry("z/fora")),
+                "lista-demais/" => Some(["1", "2", "3"].map(|n| entry(&format!("lista-demais/{n}"))).concat()),
+                _ => None,
+            };
+            if let Some(body) = broken {
+                return format!("<ListBucketResult>{body}</ListBucketResult>").into_response();
+            }
+            let url_encoded = param("encoding-type").as_deref() == Some("url");
+            let shown = |k: &str| -> String {
+                if !url_encoded {
+                    return k.replace('&', "&amp;").replace('<', "&lt;");
+                }
+                k.bytes()
+                    .map(|b| match b {
+                        b' ' => "+".to_owned(),
+                        b if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) => char::from(b).to_string(),
+                        b => format!("%{b:02X}"),
+                    })
+                    .collect()
+            };
+            let root = format!("{path}/");
+            let objects = bucket.objects.lock().unwrap();
+            let matching: Vec<(String, usize)> = objects
+                .iter()
+                .filter_map(|(k, v)| Some((k.strip_prefix(&root)?.to_owned(), v.len())))
+                .filter(|(k, _)| k.starts_with(&prefix) && *k > after)
+                .collect();
+            let contents: String = matching
+                .iter()
+                .take(max)
+                .map(|(k, len)| {
+                    format!(
+                        "<Contents><Key>{}</Key><LastModified>2026-12-24T10:30:00.000Z</LastModified>\
+                         <ETag>\"x\"</ETag><Size>{len}</Size></Contents>",
+                        shown(k)
+                    )
+                })
+                .collect();
+            let truncated = matching.len() > max;
+            return format!("<ListBucketResult><IsTruncated>{truncated}</IsTruncated>{contents}</ListBucketResult>")
+                .into_response();
+        }
         if path.contains("/lento/") {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
@@ -1242,6 +1301,137 @@ async fn direct_upload_actions_answer_with_the_status_of_each_case() {
     assert_eq!(memory.start_direct_upload(prefix, &request, minutes).unwrap(), None);
     memory.put(&key("leases/contract/a.pdf"), "abc").await.unwrap();
     assert_eq!(memory.finish_direct_upload(prefix, &confirm("leases/contract/a.pdf")).await.unwrap().size, 3);
+}
+
+/// Os arquivos sob um prefixo, em ordem de chave e aos poucos, nos três serviços: o prefixo vale
+/// por segmento (`a` não lista `ab/`), o cursor continua de onde parou, e o limite fica entre 1 e
+/// [`MAX_LIST_PAGE`] (ADR 0460).
+#[tokio::test]
+async fn list_pages_through_the_files_under_a_prefix_on_every_service() {
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let services = [
+        ("disk", storage(&dir, "test", vec![]).unwrap()),
+        ("memory", storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap()),
+        ("s3", storage(&dir, "test", s3_vars(&endpoint)).unwrap()),
+    ];
+    let keys = |page: &Listing| page.entries.iter().map(|e| e.key.to_string()).collect::<Vec<_>>();
+    for (name, store) in services {
+        for (k, body) in [("a/1", "um"), ("a/2", "dois"), ("a/b/3", "tres"), ("ab/4", "quatro"), ("z/5", "cinco")] {
+            store.put(&key(k), body).await.unwrap();
+        }
+        let first = store.list("a", None, 2).await.unwrap();
+        assert_eq!(keys(&first), ["a/1", "a/2"], "{name}");
+        assert_eq!(first.next.as_deref(), Some("a/2"), "{name}");
+        assert_eq!(first.entries.iter().map(|e| e.size).collect::<Vec<_>>(), [2, 4], "{name}");
+        assert!(first.entries.iter().all(|e| e.modified.is_some()), "{name}");
+        let rest = store.list("a", first.next.as_deref(), 2).await.unwrap();
+        assert_eq!((keys(&rest), rest.next), (vec!["a/b/3".to_owned()], None), "{name}");
+        if name == "disk" {
+            // As sobras de gravação e o que não é chave da aplicação ficam de fora.
+            for odd in [".rors-tmp/sobra", ".rors-uploads/a/9", "a/com espaco"] {
+                let path = dir.path().join("storage").join(odd);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "x").unwrap();
+            }
+        }
+        let all = store.list("", None, MAX_LIST_PAGE + 5).await.unwrap();
+        assert_eq!(keys(&all), ["a/1", "a/2", "a/b/3", "ab/4", "z/5"], "{name}: sem `.rors-tmp/`");
+        assert!(store.list("a/1", None, 10).await.unwrap().entries.is_empty(), "{name}: o prefixo é um arquivo");
+        let after_b = store.list("", Some("a/b"), 10).await.unwrap();
+        assert_eq!(keys(&after_b), ["a/b/3", "ab/4", "z/5"], "{name}: a pasta do cursor ainda é lida");
+        assert_eq!(keys(&store.list("", None, 0).await.unwrap()), ["a/1"], "{name}: o limite 0 vale 1");
+        assert!(store.list("nada", None, 10).await.unwrap().entries.is_empty(), "{name}");
+        let err = store.list("a/", None, 10).await.unwrap_err().to_string();
+        assert!(err.contains("RORS-STOR-002") && err.contains("o prefixo de `list`"), "{name}: {err}");
+        for bad in ["..", "a/../b", ".rors-uploads", ".rors-tmp", "a b"] {
+            let err = store.list(bad, None, 10).await.unwrap_err().to_string();
+            assert!(err.contains("RORS-STOR-002"), "{name}: {bad}: {err}");
+        }
+        let err = store.list("a", Some(&"x".repeat(1025)), 10).await.unwrap_err().to_string();
+        assert!(err.contains("RORS-STOR-002"), "{name}: {err}");
+        assert!(store.list("a", Some(&"a".repeat(1024)), 10).await.is_ok(), "{name}: 1024 bytes cabem");
+    }
+
+    // No `s3`: a consulta pede o prefixo com a barra, e o que não é chave da aplicação (o envio
+    // direto pendente, um nome com espaço) fica de fora.
+    let listing = bucket.seen("GET /loja-arquivos?");
+    assert!(listing.iter().any(|r| r.contains("max-keys=2") && r.contains("prefix=a%2F")), "{listing:?}");
+    assert!(listing.iter().all(|r| r.contains("encoding-type=url")), "{listing:?}");
+    for odd in [
+        "/loja-arquivos/.rors-uploads/a/9",
+        "/loja-arquivos/a/com espaco",
+        "/loja-arquivos/a/x&y",
+        "/loja-arquivos/a/2+",
+    ] {
+        bucket.objects.lock().unwrap().insert(odd.to_owned(), Bytes::from_static(b"x"));
+    }
+    let s3 = storage(&dir, "test", s3_vars(&endpoint)).unwrap();
+    assert_eq!(keys(&s3.list("", None, 100).await.unwrap()), ["a/1", "a/2", "a/b/3", "ab/4", "z/5"]);
+    // De um em um, o cursor passa pelos objetos que não são chaves (a página vem vazia, com
+    // `next`) e a varredura termina.
+    let (mut after, mut seen, mut pages) = (None::<String>, Vec::new(), 0);
+    loop {
+        pages += 1;
+        assert!(pages < 20, "o cursor não avança: {after:?}");
+        let page = s3.list("", after.as_deref(), 1).await.unwrap();
+        seen.extend(keys(&page));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(seen, ["a/1", "a/2", "a/b/3", "ab/4", "z/5"]);
+    assert_eq!(pages, 9, "um objeto por página, válido ou não");
+
+    // Um bucket defeituoso não prende a varredura nem devolve o que não foi pedido.
+    let err = s3.list("lista-ruim", None, 10).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-004") && err.contains("listar os arquivos de"), "{err}");
+    let err = s3.list("lista-parada", Some("lista-parada/a"), 10).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-004"), "{err}");
+    assert!(s3.list("lista-fora", None, 10).await.unwrap().entries.is_empty());
+    let page = s3.list("lista-demais", None, 2).await.unwrap();
+    assert_eq!(
+        (keys(&page), page.next.as_deref()),
+        (vec!["lista-demais/1".to_owned(), "lista-demais/2".to_owned()], Some("lista-demais/2"))
+    );
+}
+
+/// No `disk`, a pasta com mais entradas que o teto é recusada com uma mensagem que diz o que
+/// fazer, e um nome que não é UTF-8 fica de fora.
+#[tokio::test]
+async fn disk_listing_refuses_a_folder_above_the_scan_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = crate::disk::Disk::open(dir.path(), "storage").unwrap();
+    for n in 0..5 {
+        std::fs::write(dir.path().join(format!("storage/{n}")), "x").unwrap();
+    }
+    // Seis entradas: os cinco arquivos e a `.rors-tmp/` que o `open` cria.
+    assert_eq!(disk.scan("", None, 2, 6).await.unwrap().len(), 2);
+    let err = disk.scan("", None, 2, 5).await.unwrap_err().to_string();
+    assert!(err.contains("RORS-STOR-004") && err.contains("passou de 1000000 entradas"), "{err}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        std::fs::write(dir.path().join("storage").join(std::ffi::OsStr::from_bytes(b"\xff")), "x").unwrap();
+        assert_eq!(disk.scan("", None, 10, 100).await.unwrap().len(), 5);
+    }
+}
+
+/// No `disk`, a listagem não segue links simbólicos: um link para fora da raiz não expõe nada.
+#[cfg(unix)]
+#[tokio::test]
+async fn disk_listing_does_not_follow_symbolic_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("segredo"), "fora da raiz").unwrap();
+    let store = storage(&dir, "test", vec![]).unwrap();
+    store.put(&key("docs/a"), "a").await.unwrap();
+    let docs = dir.path().join("storage/docs");
+    std::os::unix::fs::symlink(outside.path(), docs.join("fora")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("segredo"), docs.join("link")).unwrap();
+    let page = store.list("docs", None, 10).await.unwrap();
+    assert_eq!(page.entries.iter().map(|e| e.key.to_string()).collect::<Vec<_>>(), ["docs/a"]);
 }
 
 /// O envio direto com tipos aceitos: o pedido é conferido pela extensão, e a confirmação, pelos

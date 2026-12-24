@@ -53,6 +53,17 @@ pub enum StorageError {
     /// O serviço falhou (`RORS-STOR-004`). A mensagem leva a chave, nunca o caminho no disco.
     #[error("[RORS-STOR-004] não foi possível {action} o arquivo `{key}`: {kind}")]
     Io { action: &'static str, key: String, kind: std::io::ErrorKind },
+    /// O serviço falhou ao listar os arquivos de um prefixo em [`Storage::list`] (`RORS-STOR-004`,
+    /// como as outras falhas do serviço).
+    #[error("[RORS-STOR-004] não foi possível listar os arquivos de `{prefix}`: {kind}")]
+    List { prefix: String, kind: std::io::ErrorKind },
+    /// No `disk`, a pasta do prefixo passou de [`MAX_LIST_SCAN`] entradas em [`Storage::list`]
+    /// (`RORS-STOR-004`): liste por prefixos menores.
+    #[error(
+        "[RORS-STOR-004] a pasta de `{prefix}` passou de {MAX_LIST_SCAN} entradas; liste por prefixos menores \
+         (por exemplo, a pasta de cada usuário)"
+    )]
+    ListTooLarge { prefix: String },
     /// A origem de [`Storage::put_stream`] falhou antes do fim, por exemplo o cliente que
     /// desconectou no meio do upload (`RORS-STOR-006`). Nada foi gravado; o erro da origem fica
     /// em [`std::error::Error::source`], fora da mensagem.
@@ -712,6 +723,99 @@ impl Storage {
         }
     }
 
+    /// Uma página dos arquivos sob `prefix/` (ou do serviço inteiro, com `""`), em ordem de chave,
+    /// depois do cursor `after` e com até `limit` itens (de 1 a [`MAX_LIST_PAGE`]; fora disso, o
+    /// mais próximo). A próxima página começa em [`Listing::next`] (ADR 0460).
+    ///
+    /// Serve para varrer o storage, por exemplo atrás de arquivos que nenhum registro aponta. Um
+    /// objeto cuja chave não é uma [`StorageKey`] válida (gravado fora da aplicação) fica de fora,
+    /// como a área dos envios diretos ainda não confirmados; por isso uma página do `s3` pode vir
+    /// vazia e ainda ter `next`: a varredura termina pelo `next`, nunca pela página vazia. No
+    /// `disk`, cada página percorre a pasta do prefixo (sem seguir os links simbólicos que estão
+    /// dentro dela) para pôr as chaves em ordem; acima de [`MAX_LIST_SCAN`] entradas,
+    /// `RORS-STOR-004`. Um arquivo apagado durante a listagem só fica de fora.
+    ///
+    /// ```no_run
+    /// # async fn varrer(storage: &rors_storage::Storage) -> Result<(), rors_storage::StorageError> {
+    /// let mut after = None;
+    /// loop {
+    ///     let page = storage.list("leases/contract", after.as_deref(), 500).await?;
+    ///     for entry in &page.entries {
+    ///         println!("{} ({} bytes)", entry.key, entry.size);
+    ///     }
+    ///     match page.next {
+    ///         Some(next) => after = Some(next),
+    ///         None => break,
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `RORS-STOR-002` para um prefixo fora do formato de chave ou um cursor acima de 1024
+    /// bytes; `RORS-STOR-004` se o serviço falhar, se a pasta do `disk` for grande demais ou se o
+    /// bucket responder uma página fora do formato (ou com um cursor que não avança).
+    pub async fn list(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<Listing, StorageError> {
+        if !prefix.is_empty() {
+            StorageKey::check(prefix).map_err(|e| StorageError::InvalidKey(format!("o prefixo de `list` {e}")))?;
+        }
+        if after.is_some_and(|after| after.len() > 2 * MAX_KEY_BYTES) {
+            return Err(StorageError::InvalidKey(format!("o cursor `after` passa de {} bytes", 2 * MAX_KEY_BYTES)));
+        }
+        let limit = limit.clamp(1, MAX_LIST_PAGE);
+        let under = if prefix.is_empty() { String::new() } else { format!("{prefix}/") };
+        match &self.backend {
+            Backend::Disk(disk) => {
+                let mut entries = disk.list(prefix, after, limit + 1).await?;
+                Ok(Listing::page(&mut entries, limit))
+            }
+            Backend::Memory(map) => {
+                let map = map.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut entries: Vec<StoredEntry> = map
+                    .iter()
+                    .filter(|(key, _)| key.as_str().starts_with(&under) && after.is_none_or(|a| key.as_str() > a))
+                    .take(limit + 1)
+                    .map(|(key, (bytes, modified))| StoredEntry {
+                        key: key.clone(),
+                        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                        modified: Some(*modified),
+                    })
+                    .collect();
+                Ok(Listing::page(&mut entries, limit))
+            }
+            Backend::S3(s3) => {
+                let (mut objects, mut truncated) = s3.list(&under, after, limit).await?;
+                // A resposta do bucket não é confiável: no máximo `limit` itens, só chaves sob o
+                // prefixo e depois do cursor, e um cursor que avança (senão a varredura não acaba).
+                if objects.len() > limit {
+                    objects.truncate(limit);
+                    truncated = true;
+                }
+                let next = if truncated { objects.last().map(|o| o.key.clone()) } else { None };
+                if next
+                    .as_deref()
+                    .is_some_and(|next| next.len() > 2 * MAX_KEY_BYTES || after.is_some_and(|after| next <= after))
+                {
+                    return Err(StorageError::List {
+                        prefix: prefix.to_owned(),
+                        kind: std::io::ErrorKind::InvalidData,
+                    });
+                }
+                let entries = objects
+                    .into_iter()
+                    .filter(|o| o.key.starts_with(&under) && after.is_none_or(|after| o.key.as_str() > after))
+                    .filter_map(|o| {
+                        let key = StorageKey::new(&o.key).ok()?;
+                        Some(StoredEntry { key, size: o.size, modified: o.modified })
+                    })
+                    .collect();
+                Ok(Listing { entries, next })
+            }
+        }
+    }
+
     /// Se `key` existe.
     ///
     /// # Errors
@@ -730,6 +834,47 @@ impl Storage {
             return Err(StorageError::TooLarge { key: key.to_string(), size, limit: self.max_object_bytes });
         }
         Ok(())
+    }
+}
+
+/// Maior página de [`Storage::list`]: o máximo do `ListObjectsV2` do S3.
+pub const MAX_LIST_PAGE: usize = 1000;
+
+/// Mais entradas (arquivos e pastas) que [`Storage::list`] percorre numa página do `disk`.
+pub const MAX_LIST_SCAN: usize = 1_000_000;
+
+/// Um arquivo listado por [`Storage::list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoredEntry {
+    /// A chave do arquivo.
+    pub key: StorageKey,
+    /// O tamanho, em bytes.
+    pub size: u64,
+    /// A data da última gravação, quando o serviço informa.
+    pub modified: Option<SystemTime>,
+}
+
+/// Uma página de [`Storage::list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Listing {
+    /// Os arquivos da página, em ordem de chave.
+    pub entries: Vec<StoredEntry>,
+    /// O cursor da próxima página, para passar em `after`, ou `None` na última. Uma página pode
+    /// vir sem arquivos e ainda ter `next` (no `s3`, quando só havia objetos que não são chaves
+    /// da aplicação): continue até `next` ser `None`.
+    pub next: Option<String>,
+}
+
+impl Listing {
+    /// A página de `limit` itens a partir de até `limit + 1` lidos: o item a mais só diz que há
+    /// próxima página, que começa depois do último devolvido.
+    fn page(entries: &mut Vec<StoredEntry>, limit: usize) -> Self {
+        let more = entries.len() > limit;
+        entries.truncate(limit);
+        let next = if more { entries.last().map(|e| e.key.to_string()) } else { None };
+        Self { entries: std::mem::take(entries), next }
     }
 }
 

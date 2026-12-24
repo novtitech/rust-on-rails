@@ -1,5 +1,6 @@
 //! O serviço `disk`: um arquivo por chave sob `storage.root`, gravado por renomeação atômica.
 
+use std::collections::BinaryHeap;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -134,6 +135,93 @@ impl Disk {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(StorageError::Io { action: "apagar", key: key.to_string(), kind: e.kind() }),
         }
+    }
+
+    /// Os arquivos sob `prefix` (os segmentos de uma chave válida, ou nenhum para a raiz) com
+    /// chave depois de `after`, em ordem, até `limit` (ADR 0460). Os links simbólicos dentro da
+    /// pasta não são seguidos (o caminho até ela segue, como no `get`), um nome que não forma
+    /// chave válida (como `.rors-tmp/`) fica de fora, e um arquivo apagado durante a listagem
+    /// também.
+    pub(crate) async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<crate::StoredEntry>, StorageError> {
+        self.scan(prefix, after, limit, crate::MAX_LIST_SCAN).await
+    }
+
+    /// [`Disk::list`] com o teto de entradas percorridas explícito, para os testes.
+    pub(crate) async fn scan(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+        max_scan: usize,
+    ) -> Result<Vec<crate::StoredEntry>, StorageError> {
+        let failed = |e: &std::io::Error| StorageError::List { prefix: prefix.to_owned(), kind: e.kind() };
+        let mut start = self.root.clone();
+        start.extend(prefix.split('/').filter(|s| !s.is_empty()));
+        // As `limit` menores chaves depois de `after`, com a maior no topo: a memória e as
+        // consultas de tamanho ficam proporcionais à página, não à pasta.
+        let mut best: BinaryHeap<(String, PathBuf)> = BinaryHeap::new();
+        let (mut pending, mut scanned) = (vec![(start, prefix.to_owned())], 0_usize);
+        while let Some((dir, key_prefix)) = pending.pop() {
+            let mut entries = match tokio::fs::read_dir(&dir).await {
+                Ok(entries) => entries,
+                // A pasta sumiu, ou o prefixo é um arquivo: nada sob ele, como nos outros serviços.
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
+                Err(e) => return Err(failed(&e)),
+            };
+            while let Some(entry) = entries.next_entry().await.map_err(|e| failed(&e))? {
+                scanned += 1;
+                if scanned > max_scan {
+                    return Err(StorageError::ListTooLarge { prefix: prefix.to_owned() });
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+                let key = if key_prefix.is_empty() { name } else { format!("{key_prefix}/{name}") };
+                let file_type = match entry.file_type().await {
+                    Ok(file_type) => file_type,
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                    Err(e) => return Err(failed(&e)),
+                };
+                if file_type.is_dir() {
+                    // Uma pasta que não forma chave (`.rors-tmp/`, `.rors-uploads/`) não tem
+                    // arquivos da aplicação; uma pasta cujas chaves ficam todas antes do cursor,
+                    // ou depois da maior guardada com a página cheia, não muda a página.
+                    let under = format!("{key}/");
+                    let before_cursor = after.is_some_and(|after| under.as_str() < after && !after.starts_with(&under));
+                    let past_page =
+                        best.len() >= limit && best.peek().is_some_and(|(max, _)| under.as_str() > max.as_str());
+                    if StorageKey::check(&key).is_ok() && !before_cursor && !past_page {
+                        pending.push((entry.path(), key));
+                    }
+                } else if file_type.is_file()
+                    && after.is_none_or(|after| key.as_str() > after)
+                    && StorageKey::check(&key).is_ok()
+                    && (best.len() < limit || best.peek().is_some_and(|(max, _)| key < *max))
+                {
+                    best.push((key, entry.path()));
+                    if best.len() > limit {
+                        best.pop();
+                    }
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+        let mut found = Vec::with_capacity(best.len());
+        for (key, path) in best.into_sorted_vec() {
+            let meta = match tokio::fs::symlink_metadata(&path).await {
+                Ok(meta) if meta.is_file() => meta,
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(failed(&e)),
+            };
+            if let Ok(key) = StorageKey::new(&key) {
+                found.push(crate::StoredEntry { key, size: meta.len(), modified: meta.modified().ok() });
+            }
+        }
+        Ok(found)
     }
 
     pub(crate) async fn exists(&self, key: &StorageKey) -> Result<bool, StorageError> {

@@ -503,6 +503,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0457-tipo-do-arquivo-no-envio-direto",
     "decisoes/0458-tipos-aceitos-no-attachment",
     "decisoes/0459-upload-no-scaffold-com-dono",
+    "decisoes/0460-listagem-por-prefixo-no-storage",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
