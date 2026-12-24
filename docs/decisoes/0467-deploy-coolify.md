@@ -50,6 +50,7 @@ Escrever esse compose à mão para cada app repetiria decisões que o framework 
 - O build roda uma vez por serviço do app, com o cache do Docker: o primeiro build é o caro.
 - O SQLite no volume prende o app a um servidor e a uma réplica do web, como em qualquer SQLite.
 - O e-commerce de referência pode cumprir o critério "em produção" no Coolify. O deploy de verdade é o passo seguinte, e o que ele mostrar entra neste ADR.
+- **Primeiro deploy real (2026-12-24, Coolify 4.7.13 local, pelo repositório `novtitech/rors-ecommerce-teste`):** a imagem foi construída, e o `migrate` parou o deploy com `RORS-CFG-002`: o Coolify gerou o domínio `http://web-….sslip.io`, porque o servidor não tinha um Wildcard Domain `https`, e `production` recusa um `app.url` `http`. A recusa é a esperada: com `http`, os cookies `Secure` não funcionariam, e o app ficaria no ar pela metade. O cabeçalho do compose gerado passou a dizer que o domínio do web precisa começar com `https://`.
 
 ## Fora deste incremento
 
