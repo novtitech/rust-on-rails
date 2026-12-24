@@ -63,7 +63,11 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
              arquivo no storage com `attachment`"
         );
     }
-    if let Some(field) = opts.fields.iter().find(|f| f.split(':').take(2).eq(["edit", "attachment"])) {
+    let edit_attachment = |f: &&String| {
+        let mut parts = f.split(':');
+        parts.next() == Some("edit") && parts.next().is_some_and(|kind| kind.starts_with("attachment"))
+    };
+    if let Some(field) = opts.fields.iter().find(edit_attachment) {
         bail!(
             "o campo `{field}` daria ao download a rota `/<recurso>/{{id}}/edit`, que é a do formulário de \
              alteração; escolha outro nome para o arquivo"
@@ -130,6 +134,10 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
             if attachments {
                 imports
                     .push("use rors::storage::{DirectUpload, Upload, UploadConfirmation, UploadRequest};".to_owned());
+                if form_fields.iter().any(|f| matches!(&f.kind, Kind::Attachment { accept, .. } if !accept.is_empty()))
+                {
+                    imports.push("use rors::storage::FileKind;".to_owned());
+                }
                 code.push_str(&attachment_actions(&names, &form_fields, access));
             }
             (imports, code)
@@ -705,8 +713,35 @@ async fn discard_replaced_{table}_files(ctx: &Ctx, before: &{record}, after: Opt
 "#
     );
     for field in fields {
-        let Kind::Attachment { prefix } = &field.kind else { continue };
+        let Kind::Attachment { prefix, accept } = &field.kind else { continue };
         let (name, column) = (&field.name, field.column());
+        // Com tipos aceitos, as três entradas conferem o conteúdo pelos primeiros bytes (ADR 0458).
+        let (kinds, put, start, finish, accepted) = if accept.is_empty() {
+            (
+                String::new(),
+                format!("put_upload(\"{prefix}\", part)"),
+                format!("start_direct_upload(\"{prefix}\", &request, std::time::Duration::from_secs(300))"),
+                format!("finish_direct_upload(\"{prefix}\", &confirmation)"),
+                String::new(),
+            )
+        } else {
+            let constant = format!("{}_{}_KINDS", table.to_uppercase(), name.to_uppercase());
+            let labels = super::fields::file_kinds_labels(accept);
+            (
+                format!(
+                    "\n/// Os tipos aceitos em `{name}`, conferidos pelos primeiros bytes do arquivo nas actions de\n\
+                     /// upload (ADR 0458): outro conteúdo recebe `415`.\n\
+                     const {constant}: &[FileKind] = &[{}];\n",
+                    super::fields::file_kinds_code(accept)
+                ),
+                format!("put_upload_as(\"{prefix}\", part, {constant})"),
+                format!(
+                    "start_direct_upload_as(\"{prefix}\", &request, std::time::Duration::from_secs(300), {constant})"
+                ),
+                format!("finish_direct_upload_as(\"{prefix}\", &confirmation, {constant})"),
+                format!(" Só aceita {labels}, pelo conteúdo, com `415` para o resto."),
+            )
+        };
         let key = if field.nullable {
             format!(
                 "let key = {var}.{column}.as_deref().ok_or_else(|| AppError::not_found(\"O registro não tem arquivo em `{name}`.\"))?;\n    \
@@ -716,16 +751,16 @@ async fn discard_replaced_{table}_files(ctx: &Ctx, before: &{record}, after: Opt
             format!("let key = StorageKey::new(&{var}.{column})")
         };
         out.push_str(&format!(
-            r#"
+            r#"{kinds}
 /// Recebe o arquivo de `{name}` no campo `file` do formulário e devolve a chave a gravar em
 /// `{column}`. O arquivo fica em `{prefix}/`, o único prefixo que o changeset aceita, e o
-/// limite do corpo acompanha o `storage.max_object_bytes` padrão (25 MiB) com folga (ADR 0440).
+/// limite do corpo acompanha o `storage.max_object_bytes` padrão (25 MiB) com folga (ADR 0440).{accepted}
 #[action(POST "/{path}/uploads/{name}", name = "{table}.upload_{name}", body_limit = "26MiB")]
 pub async fn upload_{table}_{name}(ctx: Ctx, {session}mut form: Multipart) -> Result<Json<Upload>> {{
     {guard}
     while let Some(part) = form.next_part().await? {{
         if part.name() == Some("file") {{
-            return Ok(Json(ctx.storage().put_upload("{prefix}", part).await?));
+            return Ok(Json(ctx.storage().{put}.await?));
         }}
         // Os outros campos são lidos (até 64 KiB cada) e descartados.
         part.text().await?;
@@ -739,7 +774,7 @@ pub async fn upload_{table}_{name}(ctx: Ctx, {session}mut form: Multipart) -> Re
 #[action(POST "/{path}/uploads/{name}/direct", name = "{table}.start_upload_{name}")]
 pub async fn start_upload_{table}_{name}(ctx: Ctx, {session}Json(request): Json<UploadRequest>) -> Result<Json<Option<DirectUpload>>> {{
     {guard}
-    let upload = ctx.storage().start_direct_upload("{prefix}", &request, std::time::Duration::from_secs(300))?;
+    let upload = ctx.storage().{start}?;
     Ok(Json(upload))
 }}
 
@@ -748,7 +783,7 @@ pub async fn start_upload_{table}_{name}(ctx: Ctx, {session}Json(request): Json<
 #[action(POST "/{path}/uploads/{name}/confirm", name = "{table}.finish_upload_{name}")]
 pub async fn finish_upload_{table}_{name}(ctx: Ctx, {session}Json(confirmation): Json<UploadConfirmation>) -> Result<Json<Upload>> {{
     {guard}
-    Ok(Json(ctx.storage().finish_direct_upload("{prefix}", &confirmation).await?))
+    Ok(Json(ctx.storage().{finish}.await?))
 }}
 
 /// O arquivo de `{name}`. No serviço `s3`, redireciona para uma URL pré-assinada que vale 5
@@ -1131,6 +1166,14 @@ fn input(field: &Field) -> String {
 /// vazio mantém o arquivo atual, e o changeset recusa a chave vazia.
 fn attachment_input(names: &Names, field: &Field, direct: bool) -> String {
     let (c, name, table) = (field.column(), &field.name, &names.table);
+    // Com tipos aceitos, o navegador já filtra a escolha; a conferência vale no servidor (ADR 0458).
+    let accept = match &field.kind {
+        Kind::Attachment { accept, .. } if !accept.is_empty() => {
+            let types: Vec<&str> = accept.iter().map(|kind| kind.media_type).collect();
+            format!("\n            accept=\"{}\"", types.join(","))
+        }
+        _ => String::new(),
+    };
     let direct = if direct {
         format!(", {{ start: routes.{table}.start_upload_{name}(), finish: routes.{table}.finish_upload_{name}() }}")
     } else {
@@ -1140,7 +1183,7 @@ fn attachment_input(names: &Names, field: &Field, direct: bool) -> String {
         r#"        <label className="block">
           <span className="text-sm font-medium">{label}</span>
           <input
-            type="file"
+            type="file"{accept}
             className="mt-1 w-full rounded border p-2"
             onChange={{(e) => {{
               const file = e.target.files?.[0];
@@ -1351,8 +1394,8 @@ async fn {table}_are_created_shown_edited_and_deleted() {{
     }
     let reference = fields.iter().any(Field::is_required_reference);
     for field in fields {
-        if let Kind::Attachment { prefix } = &field.kind {
-            out.push_str(&attachment_test(names, field, prefix, setup, writer, reference));
+        if let Kind::Attachment { prefix, accept } = &field.kind {
+            out.push_str(&attachment_test(names, field, prefix, accept, setup, writer, reference));
         }
     }
     if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
@@ -1378,9 +1421,41 @@ async fn blank_{name}_is_a_422_with_the_field_error() {{
 
 /// O teste do upload e do download de um `attachment` (ADR 0440). Com uma referência obrigatória,
 /// o registro não é criado (o `valid()` aponta para um id que não existe): só o upload é testado.
-fn attachment_test(names: &Names, field: &Field, prefix: &str, setup: &str, writer: &str, reference: bool) -> String {
+/// Com tipos aceitos, o arquivo é uma amostra do primeiro tipo, e o teste confere a recusa de
+/// outro conteúdo e de outra extensão (ADR 0458).
+fn attachment_test(
+    names: &Names,
+    field: &Field,
+    prefix: &str,
+    accept: &[super::fields::FileType],
+    setup: &str,
+    writer: &str,
+    reference: bool,
+) -> String {
     let Names { path, .. } = names;
     let (name, column) = (&field.name, field.column());
+    let ext = super::fields::sample_extension(accept);
+    let file = format!("{}_FILE", name.to_uppercase());
+    let sample = match accept.first() {
+        Some(kind) => format!("b\"{}\"", kind.sample.escape_ascii()),
+        None => "\"conteúdo fictício\".as_bytes()".to_owned(),
+    };
+    let refused = if accept.is_empty() {
+        String::new()
+    } else {
+        let labels = super::fields::file_kinds_labels(accept);
+        format!(
+            r#"
+
+    // Só {labels}, pelo conteúdo: um SVG com a extensão certa e um nome de outro tipo recebem `415`.
+    let svg = upload_form("/{path}/uploads/{name}", "exemplo.{ext}", b"<svg></svg>");
+    {writer}.request(svg).await.assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    {writer}
+        .post_json("/{path}/uploads/{name}/direct", &json!({{"file_name": "exemplo.svg", "size": 11}}))
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);"#
+        )
+    };
     let download = if reference {
         String::new()
     } else {
@@ -1391,9 +1466,9 @@ fn attachment_test(names: &Names, field: &Field, prefix: &str, setup: &str, writ
     let created: Value = {writer}.post_json("/{path}", &body).await.assert_status(StatusCode::CREATED).json();
     let id = created["id"].as_i64().expect("id numérico");
     let res = app.get(&format!("/{path}/{{id}}/{name}")).await.assert_status(StatusCode::OK);
-    assert_eq!(res.text(), "conteúdo fictício");
+    assert_eq!(&res.body[..], {file});
     let disposition = res.header("content-disposition").unwrap_or_default();
-    assert!(disposition.contains(&format!("{name}-{{id}}.pdf")), "{{disposition}}");
+    assert!(disposition.contains(&format!("{name}-{{id}}.{ext}")), "{{disposition}}");
 
     // Só vale a chave de um arquivo enviado a este campo, e de nenhum outro registro.
     let mut other = body.clone();
@@ -1403,7 +1478,8 @@ fn attachment_test(names: &Names, field: &Field, prefix: &str, setup: &str, writ
     assert!(matches!(res.status, StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY), "{{}}", res.text());
 
     // Trocar o arquivo descarta o anterior, e apagar o registro descarta o atual (ADR 0441).
-    let next: Value = {writer}.request(upload_form("/{path}/uploads/{name}")).await.assert_status(StatusCode::OK).json();
+    let next = upload_form("/{path}/uploads/{name}", "exemplo.{ext}", {file});
+    let next: Value = {writer}.request(next).await.assert_status(StatusCode::OK).json();
     let next = next["key"].as_str().expect("a chave do arquivo").to_owned();
     body["{column}"] = json!(next);
     {writer}.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::OK);
@@ -1416,17 +1492,21 @@ fn attachment_test(names: &Names, field: &Field, prefix: &str, setup: &str, writ
     };
     format!(
         r#"
+/// O arquivo fictício enviado a `{name}`.
+const {file}: &[u8] = {sample};
+
 #[tokio::test]
 async fn the_{name}_upload_stores_the_file_that_the_download_serves() {{
     let app = app().await;{setup}
-    let upload: Value = {writer}.request(upload_form("/{path}/uploads/{name}")).await.assert_status(StatusCode::OK).json();
+    let upload = upload_form("/{path}/uploads/{name}", "exemplo.{ext}", {file});
+    let upload: Value = {writer}.request(upload).await.assert_status(StatusCode::OK).json();
     let key = upload["key"].as_str().expect("a chave do arquivo").to_owned();
-    assert!(key.starts_with("{prefix}/") && key.ends_with(".pdf"), "{{key}}");
+    assert!(key.starts_with("{prefix}/") && key.ends_with(".{ext}"), "{{key}}");
 
     // Fora do `s3`, o envio direto devolve `null` e o arquivo vai pela action de upload; a
     // confirmação aceita só um arquivo deste campo que já chegou (ADR 0454).
     let start: Value = {writer}
-        .post_json("/{path}/uploads/{name}/direct", &json!({{"file_name": "exemplo.pdf", "size": 19}}))
+        .post_json("/{path}/uploads/{name}/direct", &json!({{"file_name": "exemplo.{ext}", "size": 19}}))
         .await
         .assert_status(StatusCode::OK)
         .json();
@@ -1435,7 +1515,7 @@ async fn the_{name}_upload_stores_the_file_that_the_download_serves() {{
     let done: Value = {writer}.post_json(confirm, &json!({{"key": key}})).await.assert_status(StatusCode::OK).json();
     assert_eq!((&done["key"], &done["size"]), (&upload["key"], &upload["size"]));
     {writer}.post_json(confirm, &json!({{"key": "relatorios/mensal.csv"}})).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
-    {writer}.post_json(confirm, &json!({{"key": "{prefix}/nao-enviado.pdf"}})).await.assert_status(StatusCode::CONFLICT);
+    {writer}.post_json(confirm, &json!({{"key": "{prefix}/nao-enviado.{ext}"}})).await.assert_status(StatusCode::CONFLICT);{refused}
 {download}}}
 "#
     )
@@ -1443,13 +1523,17 @@ async fn the_{name}_upload_stores_the_file_that_the_download_serves() {{
 
 /// Os auxiliares dos testes de `attachment`: o formulário do upload e a consulta ao storage.
 const ATTACHMENT_TEST_HELPERS: &str = r#"
-/// Um formulário multipart com um PDF fictício no campo `file`, para a action de upload `uri`.
-fn upload_form(uri: &str) -> Request<Body> {
+/// Um formulário multipart com `file` (chamado `file_name`) no campo `file`, para a action de
+/// upload `uri`.
+fn upload_form(uri: &str, file_name: &str, file: &[u8]) -> Request<Body> {
     let boundary = "rors-teste";
-    let form = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"exemplo.pdf\"\r\n\
-         Content-Type: application/pdf\r\n\r\nconteúdo fictício\r\n--{boundary}--\r\n"
-    );
+    let mut form = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    form.extend_from_slice(file);
+    form.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     Request::builder()
         .method("POST")
         .uri(uri)

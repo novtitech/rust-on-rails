@@ -2848,6 +2848,100 @@ fn attachment_fields_keep_a_checked_storage_key() {
     assert!(test.contains("\"contract_key\": \"leases/contract/exemplo.pdf\""), "{test}");
 }
 
+/// `attachment{png,jpeg}` lê os tipos aceitos pelos nomes do `rors-storage`, e a tabela da CLI
+/// bate com `FileKind`: a variante, a extensão, o media type, o nome e uma amostra que o
+/// `detect` reconhece (ADR 0458).
+#[test]
+fn attachment_types_follow_the_storage_file_kinds() {
+    use super::fields::{FILE_TYPES, Kind};
+    use rors::storage::FileKind;
+    assert_eq!(FILE_TYPES.len(), FileKind::ALL.len());
+    for (file_type, kind) in FILE_TYPES.iter().zip(FileKind::ALL) {
+        assert_eq!(file_type.variant, format!("{kind:?}"));
+        assert_eq!(FileKind::from_extension(file_type.name), Some(*kind));
+        assert_eq!(
+            (file_type.extension, file_type.media_type, file_type.label),
+            (kind.extension(), kind.media_type(), kind.label())
+        );
+        assert_eq!(FileKind::detect(file_type.sample), Some(*kind), "{}", file_type.name);
+    }
+
+    let fields = parse_fields(&args(&["photo:attachment{png,jpg}:null"])).unwrap();
+    let Some(Kind::Attachment { accept, .. }) = fields.first().map(|f| &f.kind) else { panic!("{fields:?}") };
+    assert_eq!(accept.iter().map(|t| t.variant).collect::<Vec<_>>(), ["Png", "Jpeg"]);
+    assert!(fields.first().is_some_and(|f| f.nullable && f.column() == "photo_key"));
+    for (field, expected) in [
+        ("photo:attachment{svg}", "o tipo de arquivo `svg` (em `photo:attachment{svg}`) não é reconhecido"),
+        ("photo:attachment{png,png}", "o tipo `png` aparece mais de uma vez"),
+        ("photo:attachment{}", "tem um tipo vazio; use um ou mais de: pdf, png, jpeg, gif, webp, zip"),
+        ("photo:attachment{png", "feche a lista com `}`"),
+        // `photo:attachment{png,jpeg}` sem aspas: o bash abre as chaves em dois argumentos.
+        ("photo:attachmentpng", "parece um `attachment{…}` aberto pelo shell"),
+    ] {
+        let message = err(parse_fields(&args(&[field])));
+        assert!(message.contains(expected), "{field}: {message}");
+    }
+
+    // Fora do `scaffold`, ninguém gera o upload: a lista seria ignorada em silêncio.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let message = err(model(root, &opts("Lease", &args(&["contract:attachment{pdf}"]), None), NOW));
+    assert!(message.contains("vale só no `rors g scaffold`") && message.contains("no `model`"), "{message}");
+    let message = err(migration(root, "CreateLeases", &args(&["contract:attachment{pdf}"]), NOW));
+    assert!(message.contains("vale só no `rors g scaffold`"), "{message}");
+}
+
+/// O scaffold com `attachment{png,jpeg}` confere o conteúdo nas três entradas do upload, filtra a
+/// escolha no navegador e testa a recusa (ADR 0458).
+#[test]
+fn scaffold_with_accepted_types_checks_the_content_of_every_upload() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["name:string", "photo:attachment{png,jpeg}", "contract:attachment"]);
+    scaffold(root, &opts("Member", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let actions = read(root, "src/features/members/actions.rs");
+    assert!(actions.contains("use rors::storage::FileKind;"), "{actions}");
+    assert!(
+        actions.contains("const MEMBERS_PHOTO_KINDS: &[FileKind] = &[FileKind::Png, FileKind::Jpeg];"),
+        "{actions}"
+    );
+    assert!(actions.contains("put_upload_as(\"members/photo\", part, MEMBERS_PHOTO_KINDS).await?"), "{actions}");
+    assert!(
+        actions.contains(
+            "start_direct_upload_as(\"members/photo\", &request, std::time::Duration::from_secs(300), MEMBERS_PHOTO_KINDS)?"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains("finish_direct_upload_as(\"members/photo\", &confirmation, MEMBERS_PHOTO_KINDS).await?"),
+        "{actions}"
+    );
+    assert!(actions.contains("Só aceita PNG ou JPEG, pelo conteúdo"), "{actions}");
+    // O campo sem lista continua aceitando qualquer conteúdo.
+    assert!(actions.contains("put_upload(\"members/contract\", part).await?"), "{actions}");
+    assert!(!actions.contains("MEMBERS_CONTRACT_KINDS"), "{actions}");
+
+    let form = read(root, "web/src/components/members/MemberForm.tsx");
+    assert!(form.contains("type=\"file\"\n            accept=\"image/png,image/jpeg\"\n"), "{form}");
+    assert_eq!(form.matches("accept=").count(), 1, "{form}");
+
+    let test = read(root, "tests/members.rs");
+    assert!(test.contains("const PHOTO_FILE: &[u8] = b\"\\x89PNG\\r\\n\\x1a\\n ficticio\";"), "{test}");
+    assert!(test.contains("const CONTRACT_FILE: &[u8] = \"conteúdo fictício\".as_bytes();"), "{test}");
+    assert!(test.contains("key.ends_with(\".png\")"), "{test}");
+    assert!(test.contains("upload_form(\"/members/uploads/photo\", \"exemplo.png\", b\"<svg></svg>\")"), "{test}");
+    assert!(test.contains("\"file_name\": \"exemplo.svg\""), "{test}");
+    assert!(test.contains("nao-enviado.png"), "{test}");
+    assert!(test.contains("key.ends_with(\".pdf\")"), "o campo sem lista segue com PDF: {test}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("photo_key: format!(\"members/photo/{n}.png\"),"), "{factories}");
+    assert!(factories.contains("contract_key: format!(\"members/contract/{n}.bin\"),"), "{factories}");
+
+    let message = err(scaffold(root, &opts("Memo", &args(&["edit:attachment{pdf}"]), None), NOW));
+    assert!(message.contains("/<recurso>/{id}/edit"), "{message}");
+}
+
 /// O `uploadFile` do ADR 0440 ainda intacto vira o atual, com o envio direto; alterado, fica
 /// como está, e o formulário envia só pela action de upload, para o projeto seguir compilando
 /// (ADR 0454).

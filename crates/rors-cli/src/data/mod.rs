@@ -370,10 +370,12 @@ fn migration_body(name: &str, args: &[String]) -> Result<(String, String)> {
     if let Some(table) = after_prefix(name, "Create") {
         let table = table.to_snake_case();
         let fields = parse_fields(args)?;
+        fields::refuse_accept(&fields, "migration")?;
         return Ok((render::create_table(&table, &fields), format!("Tabela `{table}`.")));
     }
     if let Some((columns, table)) = split_camel(name, "Add", "To") {
         let fields = parse_fields(args)?;
+        fields::refuse_accept(&fields, "migration")?;
         if fields.is_empty() {
             bail!("informe as colunas: `rors g migration {name} {}:string:null`", columns.to_snake_case());
         }
@@ -599,6 +601,9 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     let mut fields = parse_fields(opts.fields)?;
     fields::name_enums(&mut fields, &names.record);
     fields::name_attachments(&mut fields, &names.table);
+    if command != "scaffold" {
+        fields::refuse_accept(&fields, command)?;
+    }
     if fields.is_empty() {
         bail!("informe ao menos um campo: `rors g {command} {} name:string`", names.record);
     }

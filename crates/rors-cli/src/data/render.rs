@@ -156,7 +156,7 @@ pub fn record(names: &Names, fields: &[Field], command: &str, tenant: bool) -> S
     }
     out.push_str("}\n");
     for field in fields {
-        if let Kind::Attachment { prefix } = &field.kind {
+        if let Kind::Attachment { prefix, .. } = &field.kind {
             out.push_str(&format!(
                 "\n/// `{name}` só aceita arquivos enviados em `{prefix}/`: outra chave levaria o\n\
                  /// download a um arquivo que não é deste campo (ADR 0439).\n\

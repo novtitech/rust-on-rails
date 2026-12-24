@@ -392,7 +392,7 @@ fn to_field(field: &RustField, records: &str, table: &str) -> Result<Field> {
     };
     let kind = match ty {
         // A chave de um arquivo: o teste gerado manda uma chave válida.
-        "String" if field.storage_key => Kind::Attachment { prefix: String::new() },
+        "String" if field.storage_key => Kind::Attachment { prefix: String::new(), accept: Vec::new() },
         "String" => Kind::String,
         "i32" => Kind::Integer,
         "i64" => Kind::BigInt,
@@ -431,7 +431,9 @@ fn to_field(field: &RustField, records: &str, table: &str) -> Result<Field> {
     let limit = if kind == Kind::String { field.max_len } else { None };
     // A chave de exemplo do teste fica no prefixo que a validação gerada exige.
     let kind = match kind {
-        Kind::Attachment { .. } => Kind::Attachment { prefix: super::fields::attachment_prefix(table, &name) },
+        Kind::Attachment { .. } => {
+            Kind::Attachment { prefix: super::fields::attachment_prefix(table, &name), accept: Vec::new() }
+        }
         other => other,
     };
     Ok(Field { name, kind, nullable, unique: false, index: false, default: None, limit })

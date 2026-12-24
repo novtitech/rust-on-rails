@@ -23,9 +23,11 @@ pub enum Kind {
     Uuid,
     /// Um arquivo do `rors-storage`: a coluna `<nome>_key` guarda a `StorageKey` em texto, com
     /// até 512 bytes, conferida no changeset (ADR 0437) e presa a `prefix/` (`<tabela>/<campo>`,
-    /// preenchido por `name_attachments`, ADR 0439).
+    /// preenchido por `name_attachments`, ADR 0439). `accept` são os tipos aceitos
+    /// (`attachment{png,jpeg}`, ADR 0458), conferidos pelo conteúdo no upload; vazio aceita tudo.
     Attachment {
         prefix: String,
+        accept: Vec<FileType>,
     },
     /// Chave estrangeira para o Record `target` (tabela `table`).
     References {
@@ -43,12 +45,82 @@ pub enum Kind {
 /// Tamanho da coluna de um `attachment`: o `MAX_KEY_BYTES` da `StorageKey`.
 pub const MAX_ATTACHMENT_KEY: u32 = 512;
 
+/// Um tipo de arquivo que `attachment{…}` aceita, com o que o código gerado precisa dele. A CLI
+/// não depende do `rors-storage`; um teste confere esta tabela com `rors::storage::FileKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileType {
+    /// O nome na linha de comando (`jpeg`; `jpg` também vale).
+    pub name: &'static str,
+    /// A variante de `FileKind` (`Jpeg`).
+    pub variant: &'static str,
+    /// A extensão da chave gravada (`jpg`).
+    pub extension: &'static str,
+    /// O media type, para o `accept` do campo de arquivo (`image/jpeg`).
+    pub media_type: &'static str,
+    /// O nome nas mensagens (`JPEG`).
+    pub label: &'static str,
+    /// Um arquivo fictício deste tipo, para os testes gerados.
+    pub sample: &'static [u8],
+}
+
+/// Os tipos que o `rors-storage` reconhece pelos primeiros bytes (ADR 0456), na ordem de `FileKind::ALL`.
+pub const FILE_TYPES: &[FileType] = &[
+    FileType {
+        name: "pdf",
+        variant: "Pdf",
+        extension: "pdf",
+        media_type: "application/pdf",
+        label: "PDF",
+        sample: b"%PDF-1.7 ficticio",
+    },
+    FileType {
+        name: "png",
+        variant: "Png",
+        extension: "png",
+        media_type: "image/png",
+        label: "PNG",
+        sample: b"\x89PNG\r\n\x1a\n ficticio",
+    },
+    FileType {
+        name: "jpeg",
+        variant: "Jpeg",
+        extension: "jpg",
+        media_type: "image/jpeg",
+        label: "JPEG",
+        sample: b"\xff\xd8\xff\xe0 ficticio",
+    },
+    FileType {
+        name: "gif",
+        variant: "Gif",
+        extension: "gif",
+        media_type: "image/gif",
+        label: "GIF",
+        sample: b"GIF89a ficticio",
+    },
+    FileType {
+        name: "webp",
+        variant: "Webp",
+        extension: "webp",
+        media_type: "image/webp",
+        label: "WebP",
+        sample: b"RIFF\0\0\0\0WEBP ficticio",
+    },
+    FileType {
+        name: "zip",
+        variant: "Zip",
+        extension: "zip",
+        media_type: "application/zip",
+        label: "ZIP",
+        sample: b"PK\x03\x04 ficticio",
+    },
+];
+
 /// Mais valores num `enum{…}`.
 const MAX_ENUM_VALUES: usize = 64;
 
 /// Tipos aceitos, na ordem mostrada nas mensagens.
-const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, json, uuid, attachment, references, \
-     enum{a,b}";
+const KINDS: &str = "string, text, integer, bigint, float, boolean, date, datetime, binary, json, uuid, attachment, \
+     attachment{png,jpeg}, references, enum{a,b}";
 
 /// Tipos previstos no docs/07 que ainda não existem, com a alternativa de hoje.
 const PLANNED_KINDS: &[(&str, &str)] = &[
@@ -314,7 +386,7 @@ impl Field {
             Kind::Binary => "[1, 2, 3]".to_owned(),
             Kind::Json => "{\"chave\": \"valor\"}".to_owned(),
             Kind::Uuid => format!("\"{SAMPLE_UUID}\""),
-            Kind::Attachment { prefix } => format!("\"{prefix}/exemplo.pdf\""),
+            Kind::Attachment { prefix, accept } => format!("\"{prefix}/exemplo.{}\"", sample_extension(accept)),
             Kind::References { .. } if self.nullable => "null".to_owned(),
             Kind::References { .. } => "999".to_owned(),
             Kind::Enum { values, .. } => format!("\"{}\"", values.first().map_or("", String::as_str)),
@@ -453,6 +525,12 @@ fn parse_field(arg: &str) -> Result<Field> {
              `'status:enum{{draft,published}}'`"
         );
     }
+    if kind.starts_with("attachment") && kind != "attachment" && !kind.starts_with("attachment{") {
+        bail!(
+            "o tipo `{kind}` (em `{arg}`) parece um `attachment{{…}}` aberto pelo shell: ponha o campo entre aspas, \
+             como `'foto:attachment{{png,jpeg}}'`"
+        );
+    }
     if let Some((_, hint)) = PLANNED_KINDS.iter().find(|(k, _)| kind == *k || kind.starts_with(&format!("{k}{{"))) {
         bail!("o tipo `{kind}` (em `{arg}`) ainda não está disponível; por ora, {hint}");
     }
@@ -468,7 +546,8 @@ fn parse_field(arg: &str) -> Result<Field> {
         "binary" => Kind::Binary,
         "json" => Kind::Json,
         "uuid" => Kind::Uuid,
-        "attachment" => Kind::Attachment { prefix: String::new() },
+        "attachment" => Kind::Attachment { prefix: String::new(), accept: Vec::new() },
+        other if other.starts_with("attachment{") => attachment_kind(other, arg)?,
         "references" => references(name)?,
         other if other.starts_with("enum{") => enum_kind(name, other, arg)?,
         other => bail!("tipo `{other}` desconhecido em `{arg}`; use um de: {KINDS}"),
@@ -519,6 +598,33 @@ fn parse_field(arg: &str) -> Result<Field> {
         bail!("o padrão de `{arg}` passa do limite de {limit} caracteres");
     }
     Ok(field)
+}
+
+/// `attachment{png,jpeg}`: os tipos aceitos pelo conteúdo (ADR 0458), pelos nomes de
+/// [`FILE_TYPES`] (`jpg` vale como `jpeg`), sem repetir.
+fn attachment_kind(kind: &str, arg: &str) -> Result<Kind> {
+    let names = || FILE_TYPES.iter().map(|t| t.name).collect::<Vec<_>>().join(", ");
+    let Some(list) = kind.strip_prefix("attachment{").and_then(|k| k.strip_suffix('}')) else {
+        bail!("`{kind}` (em `{arg}`): feche a lista com `}}`, como `foto:attachment{{png,jpeg}}`");
+    };
+    let mut accept = Vec::new();
+    for name in list.split(',').map(str::trim) {
+        if name.is_empty() {
+            bail!("a lista de `{arg}` tem um tipo vazio; use um ou mais de: {}", names());
+        }
+        let wanted = if name == "jpg" { "jpeg" } else { name };
+        let Some(file_kind) = FILE_TYPES.iter().find(|t| t.name == wanted).copied() else {
+            bail!(
+                "o tipo de arquivo `{name}` (em `{arg}`) não é reconhecido pelo conteúdo; use um ou mais de: {}",
+                names()
+            );
+        };
+        if accept.contains(&file_kind) {
+            bail!("o tipo `{name}` aparece mais de uma vez em `{arg}`");
+        }
+        accept.push(file_kind);
+    }
+    Ok(Kind::Attachment { prefix: String::new(), accept })
 }
 
 /// `enum{draft,in_review}`: valores em snake_case, sem repetir, que voltam iguais do nome da
@@ -572,8 +678,47 @@ pub fn name_enums(fields: &mut [Field], record: &str) {
 /// enviados ao upload daquele campo (ADR 0439).
 pub fn name_attachments(fields: &mut [Field], table: &str) {
     for field in fields {
-        if let Kind::Attachment { prefix } = &mut field.kind {
+        if let Kind::Attachment { prefix, .. } = &mut field.kind {
             *prefix = attachment_prefix(table, &field.name);
+        }
+    }
+}
+
+/// Recusa `attachment{…}` fora do `scaffold`: a lista vale no upload que o `scaffold` gera, e
+/// `command` não gera upload, então ela seria ignorada em silêncio.
+pub fn refuse_accept(fields: &[Field], command: &str) -> Result<()> {
+    for field in fields {
+        if let Kind::Attachment { accept, .. } = &field.kind
+            && !accept.is_empty()
+        {
+            bail!(
+                "a lista de tipos de `{name}:attachment{{…}}` vale só no `rors g scaffold`, que gera o upload; no \
+                 `{command}`, use `{name}:attachment` e confira o tipo na sua action com `put_upload_as`",
+                name = field.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A extensão dos arquivos de exemplo de um `attachment`: a do primeiro tipo aceito, ou `pdf`.
+pub fn sample_extension(accept: &[FileType]) -> &'static str {
+    accept.first().map_or("pdf", |kind| kind.extension)
+}
+
+/// O `FileKind::Png, FileKind::Jpeg` de uma lista, para o código gerado.
+pub fn file_kinds_code(accept: &[FileType]) -> String {
+    accept.iter().map(|kind| format!("FileKind::{}", kind.variant)).collect::<Vec<_>>().join(", ")
+}
+
+/// Os nomes da lista para mensagens: `PNG ou JPEG`.
+pub fn file_kinds_labels(accept: &[FileType]) -> String {
+    match accept.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.label.to_owned(),
+        Some((last, rest)) => {
+            let rest: Vec<&str> = rest.iter().map(|k| k.label).collect();
+            format!("{} ou {}", rest.join(", "), last.label)
         }
     }
 }
