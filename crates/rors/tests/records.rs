@@ -831,11 +831,21 @@ impl Drop for DropSchema {
                 let section = DatabaseSection { url: base, ..Default::default() };
                 let admin = Db::connect_lazy(&section, std::path::Path::new(".")).ok()?;
                 // Um lock preso (transação esquecida por um teste) não pode travar a saída.
-                let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
-                let done = rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(sql))
-                    .execute(admin.as_postgres()?)
-                    .await
-                    .ok();
+                #[cfg(feature = "postgres")]
+                let done = {
+                    let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                    rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(sql))
+                        .execute(admin.as_postgres()?)
+                        .await
+                        .ok()
+                        .map(drop)
+                };
+                // Sem a feature `postgres`, não há schema para apagar.
+                #[cfg(not(feature = "postgres"))]
+                let done = {
+                    drop(schema);
+                    Some(())
+                };
                 admin.close().await;
                 done
             })
@@ -1047,12 +1057,14 @@ async fn a_savepoint_undoes_only_its_own_writes_and_keeps_the_transaction_usable
 async fn transactions_start_with_the_requested_isolation() {
     use rors::record::Isolation;
     both("isolation", |db| async move {
+        #[cfg_attr(not(feature = "postgres"), expect(unused_variables, reason = "só o PostgreSQL confere o nível"))]
         for (isolation, expected) in [
             (Isolation::Serializable, "serializable"),
             (Isolation::RepeatableRead, "repeatable read"),
             (Isolation::ReadCommitted, "read committed"),
         ] {
             let mut tx = db.begin_with(isolation).await.unwrap();
+            #[cfg(feature = "postgres")]
             if let Some(pg) = tx.as_postgres() {
                 let level: String =
                     rors::record::sqlx::query_scalar("SHOW transaction_isolation").fetch_one(&mut **pg).await.unwrap();
@@ -1097,7 +1109,9 @@ impl Conflict {
     }
 
     /// Depois de `tx` ler `id`: no PostgreSQL, outra conexão altera a linha e confirma.
+    #[cfg_attr(not(feature = "postgres"), expect(unused_variables, reason = "só o PostgreSQL altera a linha"))]
     async fn strike(&self, id: AuthorId) {
+        #[cfg(feature = "postgres")]
         if self.db.as_postgres().is_some() {
             let mut other = Author::find(id, &self.db).await.unwrap();
             other.update(Rename { name: "Outra conexão".into() }, &self.db).await.unwrap();
@@ -3288,10 +3302,16 @@ async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
         // Um valor fora da lista, gravado por fora, é erro de leitura que diz o que aceitar.
         let bogus = format!("UPDATE tickets SET state = 'bogus' WHERE id = {}", a.id.get());
         let update = rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(bogus));
-        if db.dialect() == Dialect::Sqlite {
-            update.execute(db.as_sqlite().unwrap()).await.unwrap();
-        } else {
-            update.execute(db.as_postgres().unwrap()).await.unwrap();
+        match db.as_sqlite() {
+            Some(pool) => {
+                update.execute(pool).await.unwrap();
+            }
+            #[cfg(feature = "postgres")]
+            None => {
+                update.execute(db.as_postgres().unwrap()).await.unwrap();
+            }
+            #[cfg(not(feature = "postgres"))]
+            None => panic!("dialeto sem suporte neste teste"),
         }
         let err = Ticket::find(a.id, &db).await.unwrap_err().to_string();
         assert!(err.starts_with("[RORS-DB-003]") && err.contains("tickets.state"), "{err}");
@@ -4887,6 +4907,7 @@ async fn data_migrations_run_in_resumable_batches_exactly_once() {
 }
 
 /// Marca a bio de todos os autores num lote só.
+#[cfg(feature = "postgres")]
 fn mark_all_step(tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__private::StepFuture<'_> {
     Box::pin(async move {
         if after.is_some() {
@@ -4901,6 +4922,7 @@ fn mark_all_step(tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__priva
 /// ADR 0341: no PostgreSQL, um lote que espera um lock além de `with_lock_timeout` desiste com
 /// `RORS-DB-041`, só ele é desfeito, e a próxima execução retoma do mesmo cursor. Sem o prazo,
 /// o lote esperaria a transação da aplicação para sempre.
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_data_migration_batch_waiting_for_a_lock_gives_up_after_the_lock_timeout() {
     use rors::record::DataMigrator;
