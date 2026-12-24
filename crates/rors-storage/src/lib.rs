@@ -11,6 +11,7 @@
 
 mod disk;
 mod key;
+mod kind;
 mod object;
 mod s3;
 mod sigv4;
@@ -23,6 +24,7 @@ use bytes::Bytes;
 use rors_core::{Config, Ctx, Services};
 
 pub use key::{MAX_KEY_BYTES, StorageKey};
+pub use kind::FileKind;
 pub use object::{ObjectStream, StoredFile};
 
 /// Maior valor aceito em `storage.max_object_bytes`: 5 GiB.
@@ -212,6 +214,10 @@ impl Storage {
     /// letras ou dígitos ASCII (`Contrato.PDF` dá `<prefix>/<uuid v7>.pdf`), para o download
     /// sair com um nome útil (ADR 0440).
     ///
+    /// Aceita qualquer conteúdo; o `kind` do `Upload` diz o tipo reconhecido pelos primeiros
+    /// bytes, depois de gravado. Para aceitar só alguns tipos, use
+    /// [`put_upload_as`](Self::put_upload_as), que recusa antes de gravar (ADR 0456).
+    ///
     /// ```ignore
     /// while let Some(part) = form.next_part().await? {
     ///     if part.name() == Some("contract") {
@@ -227,31 +233,62 @@ impl Storage {
     /// serviço falhar ou `prefix` não for um prefixo de chave válido (o `RORS-STOR-*` vai para
     /// o log). Em todos, nada é gravado.
     pub async fn put_upload(&self, prefix: &str, part: rors_web::Part<'_>) -> Result<Upload, rors_web::AppError> {
+        self.receive(prefix, part, None, "Storage::put_upload").await
+    }
+
+    /// O [`put_upload`](Self::put_upload) que só aceita os tipos de `accept`, conferidos pelos
+    /// primeiros bytes do arquivo, e não pelo nome nem pelo `Content-Type` do cliente (ADR 0456).
+    ///
+    /// O arquivo de outro tipo, ou de tipo não reconhecido (texto, SVG, HTML), é recusado antes
+    /// de gravar qualquer byte. A chave leva a extensão do tipo reconhecido (`Foto.PNG` com
+    /// conteúdo JPEG dá `<prefix>/<uuid v7>.jpg`), para o download sair com o nome certo.
+    ///
+    /// ```ignore
+    /// let upload = ctx.storage().put_upload_as("contratos", part, &[FileKind::Pdf]).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `415` (`RORS-WEB-415`) para um tipo fora de `accept`, com os tipos aceitos na mensagem;
+    /// os demais, como no `put_upload`.
+    pub async fn put_upload_as(
+        &self,
+        prefix: &str,
+        part: rors_web::Part<'_>,
+        accept: &[FileKind],
+    ) -> Result<Upload, rors_web::AppError> {
+        self.receive(prefix, part, Some(accept), "Storage::put_upload_as").await
+    }
+
+    /// Lê os primeiros bytes da parte, reconhece o tipo, confere `accept` e grava o arquivo
+    /// inteiro (os bytes lidos e o resto) numa chave nova.
+    async fn receive(
+        &self,
+        prefix: &str,
+        part: rors_web::Part<'_>,
+        accept: Option<&[FileKind]>,
+        operation: &'static str,
+    ) -> Result<Upload, rors_web::AppError> {
         let file_name = part.file_name();
-        let key = upload_key(prefix, file_name.as_deref()).map_err(|e| upload_failed("Storage::put_upload", &e))?;
         let content_type = part.content_type().map(str::to_owned);
-        match self.put_stream(&key, part).await {
-            Ok(size) => Ok(Upload { key, size, file_name, content_type }),
-            Err(StorageError::TooLarge { limit, .. }) => Err(too_large(limit)),
-            Err(StorageError::Source { source, .. }) => {
-                let body_limit = source
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::FileTooLarge);
-                Err(if body_limit {
-                    rors_web::AppError::new(
-                        axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-                        "RORS-WEB-413",
-                        "O corpo passa do limite da action.",
-                    )
-                } else {
-                    rors_web::AppError::new(
-                        axum::http::StatusCode::BAD_REQUEST,
-                        "RORS-WEB-400",
-                        "O upload foi interrompido ou está malformado.",
-                    )
-                })
+        let mut part = std::pin::pin!(part);
+        let head = read_head(part.as_mut()).await.map_err(|e| source_failed(&e))?;
+        let kind = FileKind::detect(head.signature().as_slice());
+        let key = match accept {
+            Some(accept) => {
+                let Some(kind) = kind.filter(|kind| accept.contains(kind)) else {
+                    return Err(not_accepted(accept));
+                };
+                upload_key_with(prefix, Some(kind.extension()))
             }
-            Err(e) => Err(upload_failed("Storage::put_upload", &e)),
+            None => upload_key(prefix, file_name.as_deref()),
+        }
+        .map_err(|e| upload_failed(operation, &e))?;
+        match self.put_stream(&key, Prefixed { head: head.chunks.into(), eof: head.eof, rest: part }).await {
+            Ok(size) => Ok(Upload { key, size, file_name, content_type, kind }),
+            Err(StorageError::TooLarge { limit, .. }) => Err(too_large(limit)),
+            Err(StorageError::Source { source, .. }) => Err(source_failed(source.as_ref())),
+            Err(e) => Err(upload_failed(operation, &e)),
         }
     }
 
@@ -548,7 +585,7 @@ impl Storage {
             .and_then(|()| StorageKey::new(&confirmation.key).map_err(|e| e.to_string()))
             .map_err(|message| rors_web::AppError::validation([("key".to_owned(), vec![message])].into()))?;
         match self.confirm_upload(&key).await {
-            Ok(Some(size)) => Ok(Upload { key, size, file_name: None, content_type: None }),
+            Ok(Some(size)) => Ok(Upload { key, size, file_name: None, content_type: None, kind: None }),
             Ok(None) => Err(rors_web::AppError::conflict(
                 "O arquivo ainda não chegou ao serviço de arquivos: envie-o pela URL antes de confirmar.",
             )),
@@ -617,6 +654,12 @@ pub struct Upload {
     pub file_name: Option<String>,
     /// O `Content-Type` declarado pelo cliente, não conferido contra o conteúdo.
     pub content_type: Option<String>,
+    /// O tipo reconhecido pelos primeiros bytes ([`FileKind`]), ou `None` se nenhum bate. Vazio
+    /// também no envio direto, em que o arquivo não passa pela aplicação (ADR 0456).
+    ///
+    /// Só informa: quando ele chega, o arquivo já está gravado, com a extensão do nome enviado.
+    /// Para recusar outro tipo antes de gravar, use [`Storage::put_upload_as`].
+    pub kind: Option<FileKind>,
 }
 
 /// O pedido de um envio direto que o cliente manda em JSON à action (ADR 0454).
@@ -795,14 +838,131 @@ const MAX_UPLOAD_EXTENSION: usize = 10;
 /// A chave nova de um upload: `<prefix>/<uuid v7>`, com a extensão do nome enviado se ela tem
 /// de 1 a 10 letras ou dígitos ASCII, em minúsculas. Qualquer outra fica de fora.
 fn upload_key(prefix: &str, file_name: Option<&str>) -> Result<StorageKey, StorageError> {
-    let key = StorageKey::generate(prefix)?;
     let extension = file_name.and_then(|name| name.rsplit_once('.')).and_then(|(stem, ext)| {
         let fits = (1..=MAX_UPLOAD_EXTENSION).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric());
         (fits && !stem.is_empty()).then_some(ext)
     });
+    upload_key_with(prefix, extension)
+}
+
+/// Uma chave nova sob `prefix`, com `extension` (já conferida) em minúsculas.
+fn upload_key_with(prefix: &str, extension: Option<&str>) -> Result<StorageKey, StorageError> {
+    let key = StorageKey::generate(prefix)?;
     match extension {
         Some(ext) => StorageKey::new(&format!("{key}.{}", ext.to_ascii_lowercase())),
         None => Ok(key),
+    }
+}
+
+/// O `413` ou o `400` de uma parte que falhou no meio: o corpo acima do `body_limit` da action,
+/// ou o upload interrompido ou malformado.
+fn source_failed(source: &(dyn std::error::Error + Send + Sync + 'static)) -> rors_web::AppError {
+    let body_limit =
+        source.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::FileTooLarge);
+    if body_limit {
+        rors_web::AppError::new(
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "RORS-WEB-413",
+            "O corpo passa do limite da action.",
+        )
+    } else {
+        rors_web::AppError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "RORS-WEB-400",
+            "O upload foi interrompido ou está malformado.",
+        )
+    }
+}
+
+/// O `415` de um arquivo cujo conteúdo não é de um dos tipos aceitos. A mensagem diz os
+/// aceitos, nunca o que o cliente declarou.
+fn not_accepted(accept: &[FileKind]) -> rors_web::AppError {
+    let names: Vec<&str> = accept.iter().map(|kind| kind.label()).collect();
+    let detail = match names.as_slice() {
+        [] => "Nenhum tipo de arquivo é aceito aqui.".to_owned(),
+        [one] => format!("O conteúdo do arquivo não é {one}: envie um arquivo {one}."),
+        [rest @ .., last] => {
+            format!("O conteúdo do arquivo não é de um tipo aceito: envie {} ou {last}.", rest.join(", "))
+        }
+    };
+    rors_web::AppError::new(axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE, "RORS-WEB-415", detail)
+}
+
+/// Os primeiros pedaços de uma parte, lidos para reconhecer o tipo antes de gravar.
+struct Head {
+    /// Os pedaços como chegaram, sem cópia, até somarem [`FileKind::SIGNATURE_BYTES`].
+    chunks: Vec<Bytes>,
+    /// Se a parte já terminou: o resto não é lido de novo depois do fim.
+    eof: bool,
+}
+
+impl Head {
+    /// Os primeiros [`FileKind::SIGNATURE_BYTES`] bytes (menos, se o arquivo for menor): a única
+    /// cópia, de no máximo 12 bytes.
+    fn signature(&self) -> Vec<u8> {
+        let mut signature = Vec::with_capacity(FileKind::SIGNATURE_BYTES);
+        for chunk in &self.chunks {
+            let missing = FileKind::SIGNATURE_BYTES.saturating_sub(signature.len());
+            signature.extend(chunk.iter().take(missing));
+        }
+        signature
+    }
+}
+
+/// Lê pedaços da parte até somarem [`FileKind::SIGNATURE_BYTES`] bytes ou o arquivo acabar.
+/// Pedaços vazios são ignorados, num limite de voltas que impede um laço sem fim.
+async fn read_head<S>(mut part: std::pin::Pin<&mut S>) -> Result<Head, std::io::Error>
+where
+    S: futures_core::Stream<Item = Result<Bytes, std::io::Error>>,
+{
+    const MAX_POLLS: usize = 64;
+    let mut head = Head { chunks: Vec::new(), eof: false };
+    let mut received = 0;
+    for _ in 0..MAX_POLLS {
+        if received >= FileKind::SIGNATURE_BYTES {
+            break;
+        }
+        match std::future::poll_fn(|cx| part.as_mut().poll_next(cx)).await {
+            Some(chunk) => {
+                let chunk = chunk?;
+                if !chunk.is_empty() {
+                    received += chunk.len();
+                    head.chunks.push(chunk);
+                }
+            }
+            None => {
+                head.eof = true;
+                break;
+            }
+        }
+    }
+    Ok(head)
+}
+
+/// Os pedaços já lidos por [`read_head`] seguidos do resto da parte, para o `put_stream`.
+struct Prefixed<'a, S> {
+    head: std::collections::VecDeque<Bytes>,
+    eof: bool,
+    rest: std::pin::Pin<&'a mut S>,
+}
+
+impl<S> futures_core::Stream for Prefixed<'_, S>
+where
+    S: futures_core::Stream<Item = Result<Bytes, std::io::Error>>,
+{
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        if let Some(chunk) = self.head.pop_front() {
+            return std::task::Poll::Ready(Some(Ok(chunk)));
+        }
+        if self.eof {
+            return std::task::Poll::Ready(None);
+        }
+        self.rest.as_mut().poll_next(cx)
     }
 }
 

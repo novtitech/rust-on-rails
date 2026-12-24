@@ -397,6 +397,159 @@ async fn put_upload_turns_a_body_over_the_limit_mid_file_into_413() {
     assert!(upload.key.as_str().starts_with("uploads/"));
 }
 
+/// Um formulário com o campo `file` (`file_name`, `content_type` e `content`), em pedaços de 3
+/// bytes: os primeiros bytes do arquivo chegam em vários pedaços.
+async fn file_form(file_name: &str, content_type: &str, content: &[u8]) -> rors_web::Multipart {
+    use axum::extract::FromRequest as _;
+    let mut body = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(content);
+    body.extend_from_slice(b"\r\n--b--\r\n");
+    let chunks = Trickle { chunks: body.chunks(3).map(Bytes::copy_from_slice).collect(), waited: false };
+    let req = axum::http::Request::post("/")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(axum::body::Body::from_stream(chunks))
+        .unwrap();
+    rors_web::Multipart::from_request(req, &()).await.unwrap()
+}
+
+const PDF: &[u8] = b"%PDF-1.7\n%ficticio\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
+const JPEG: &[u8] = b"\xff\xd8\xff\xe0\0\x10JFIF\0conteudo ficticio";
+
+#[tokio::test]
+async fn put_upload_as_takes_only_the_accepted_kinds_by_their_first_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let both = [FileKind::Pdf, FileKind::Png];
+
+    // O conteúdo vence o nome e o tipo declarados: a chave leva a extensão do tipo real.
+    let mut form = file_form("Contrato.PNG", "image/png", PDF).await;
+    let upload = store.put_upload_as("contratos", form.next_part().await.unwrap().unwrap(), &both).await.unwrap();
+    assert!(upload.key.as_str().starts_with("contratos/") && upload.key.as_str().ends_with(".pdf"), "{:?}", upload.key);
+    assert_eq!((upload.kind, upload.size), (Some(FileKind::Pdf), PDF.len() as u64));
+    assert_eq!(upload.content_type.as_deref(), Some("image/png"), "o declarado fica, só para mostrar");
+    assert_eq!(store.get(&upload.key).await.unwrap().unwrap().as_ref(), PDF, "o arquivo inteiro, sem perder a cabeça");
+
+    // Um SVG que se diz PNG, um JPEG e um arquivo vazio: `415`, sem gravar nada.
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+    for (name, content, accept, message) in [
+        ("foto.png", &svg[..], &[FileKind::Png][..], "O conteúdo do arquivo não é PNG: envie um arquivo PNG."),
+        ("foto.pdf", JPEG, &both[..], "O conteúdo do arquivo não é de um tipo aceito: envie PDF ou PNG."),
+        ("vazio.pdf", b"", &both[..], "envie PDF ou PNG"),
+        ("x.gif", JPEG, &[FileKind::Pdf, FileKind::Png, FileKind::Gif][..], "envie PDF, PNG ou GIF."),
+    ] {
+        let mut form = file_form(name, "image/png", content).await;
+        let err = store.put_upload_as("fotos", form.next_part().await.unwrap().unwrap(), accept).await.unwrap_err();
+        assert_eq!((err.status().as_u16(), err.code()), (415, "RORS-WEB-415"), "{name}");
+        assert!(err.detail().contains(message) && !err.detail().contains(name), "{name}: {}", err.detail());
+    }
+    assert!(!dir.path().join("storage/fotos").exists(), "nada foi gravado");
+
+    // Sem lista, o `put_upload` aceita tudo, mantém a extensão do nome e informa o tipo real.
+    let mut form = file_form("foto.bin", "application/octet-stream", JPEG).await;
+    let upload = store.put_upload("fotos", form.next_part().await.unwrap().unwrap()).await.unwrap();
+    assert!(upload.key.as_str().ends_with(".bin"));
+    assert_eq!(upload.kind, Some(FileKind::Jpeg));
+    assert_eq!(store.get(&upload.key).await.unwrap().unwrap().as_ref(), JPEG);
+    let mut form = file_form("vazio.txt", "text/plain", b"").await;
+    let upload = store.put_upload("fotos", form.next_part().await.unwrap().unwrap()).await.unwrap();
+    assert_eq!((upload.size, upload.kind), (0, None));
+}
+
+/// Um formulário a partir do corpo bruto: `lead` num pedaço só e `body` em pedaços de 1 byte.
+async fn raw_form(lead: Vec<u8>, body: Vec<u8>) -> rors_web::Multipart {
+    use axum::extract::FromRequest as _;
+    let mut pieces: std::collections::VecDeque<Bytes> = body.chunks(1).map(Bytes::copy_from_slice).collect();
+    if !lead.is_empty() {
+        pieces.push_front(Bytes::from(lead));
+    }
+    let chunks = Trickle { chunks: pieces, waited: false };
+    let req = axum::http::Request::post("/")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(axum::body::Body::from_stream(chunks))
+        .unwrap();
+    rors_web::Multipart::from_request(req, &()).await.unwrap()
+}
+
+/// A parte que falha antes de completar os primeiros 12 bytes: `400` se o corpo foi cortado,
+/// `413` se passou do limite da action, e nada é gravado (ADR 0456).
+#[tokio::test]
+async fn a_part_that_fails_inside_its_first_bytes_keeps_the_status_and_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "production", vec![]).unwrap();
+    let header = b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n".to_vec();
+
+    let mut cut = header.clone();
+    cut.extend_from_slice(b"%PD");
+    let mut form = raw_form(Vec::new(), cut).await;
+    let err =
+        store.put_upload_as("cortes", form.next_part().await.unwrap().unwrap(), &[FileKind::Pdf]).await.unwrap_err();
+    assert_eq!((err.status().as_u16(), err.code()), (400, "RORS-WEB-400"), "{}", err.detail());
+
+    // Um preâmbulo antes da primeira fronteira empurra o arquivo para perto do limite de 2 MiB:
+    // ele estoura 5 bytes depois do começo do arquivo.
+    let limit = 2 * 1024 * 1024;
+    let preamble = vec![b'p'; limit - 5 - 2 - header.len()];
+    let mut body = b"\r\n".to_vec();
+    body.extend_from_slice(&header);
+    body.extend_from_slice(b"%PDF-1.7 e mais um pouco do arquivo");
+    body.extend_from_slice(b"\r\n--b--\r\n");
+    let mut form = raw_form(preamble, body).await;
+    let part = form.next_part().await.unwrap().unwrap();
+    let err = store.put_upload_as("cortes", part, &[FileKind::Pdf]).await.unwrap_err();
+    assert_eq!((err.status().as_u16(), err.code()), (413, "RORS-WEB-413"), "{}", err.detail());
+    assert!(!dir.path().join("storage/cortes").exists(), "nada foi gravado");
+}
+
+/// Um stream que entra em pânico se for lido depois do fim, como o contrato de `Stream` permite.
+struct EndsOnce {
+    chunks: std::collections::VecDeque<Bytes>,
+    ended: bool,
+}
+
+impl futures_core::Stream for EndsOnce {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        assert!(!self.ended, "o stream foi lido depois do fim");
+        let next = self.chunks.pop_front();
+        self.ended = next.is_none();
+        std::task::Poll::Ready(next.map(Ok))
+    }
+}
+
+/// Um arquivo menor que a assinatura termina na leitura da cabeça: os pedaços lidos voltam
+/// inteiros, na ordem, sem cópia, e o resto não é lido de novo depois do fim (ADR 0456).
+#[tokio::test]
+async fn the_head_returns_its_chunks_and_never_reads_past_the_end() {
+    let pieces = [&b"ab"[..], b"", b"c"].map(Bytes::from_static);
+    let source = EndsOnce { chunks: pieces.into_iter().collect(), ended: false };
+    let mut source = std::pin::pin!(source);
+    let head = read_head(source.as_mut()).await.unwrap();
+    assert!(head.eof);
+    assert_eq!(head.signature(), b"abc");
+    assert_eq!(head.chunks, [&b"ab"[..], b"c"].map(Bytes::from_static), "o pedaço vazio não entra");
+    let mut all = Prefixed { head: head.chunks.into(), eof: head.eof, rest: source.as_mut() };
+    let mut out = Vec::new();
+    while let Some(chunk) = std::future::poll_fn(|cx| std::pin::Pin::new(&mut all).poll_next(cx)).await {
+        out.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(out, b"abc");
+
+    // Maior que a assinatura: a cabeça para em 12 bytes, e a assinatura copia só eles.
+    let big = Bytes::from(vec![7u8; 100_000]);
+    let source = EndsOnce { chunks: [big.clone()].into_iter().collect(), ended: false };
+    let head = read_head(std::pin::pin!(source).as_mut()).await.unwrap();
+    assert!(!head.eof);
+    assert_eq!(head.signature().len(), FileKind::SIGNATURE_BYTES);
+    assert_eq!(head.chunks[0].as_ptr(), big.as_ptr(), "o primeiro pedaço não é copiado");
+}
+
 #[tokio::test]
 async fn discard_removes_the_file_and_never_fails() {
     let dir = tempfile::tempdir().unwrap();
@@ -1042,7 +1195,7 @@ async fn direct_upload_actions_answer_with_the_status_of_each_case() {
     let headers: Vec<(&str, &str)> = upload.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     assert_eq!(raw_request("PUT", &upload.url, &headers, "12345").await.0, 200);
     let done = store.finish_direct_upload(prefix, &confirm(upload.key.as_str())).await.unwrap();
-    assert_eq!(done, Upload { key: upload.key.clone(), size: 5, file_name: None, content_type: None });
+    assert_eq!(done, Upload { key: upload.key.clone(), size: 5, file_name: None, content_type: None, kind: None });
 
     // Só chaves deste campo: nem de outro prefixo, nem da área dos pendentes, nem fora do formato.
     for other in
