@@ -460,4 +460,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0455](0455-repeticao-da-transacao-em-conflito.md) | Repetição da transação desfeita por conflito (`RORS-DB-047` com `409`, `transaction_with_retry`, `ErrorCode`) | Proposta |
 | [0456](0456-tipo-do-arquivo-pelo-conteudo.md) | Tipo do arquivo pelo conteúdo no upload (`FileKind`, `put_upload_as` com `415`, `Upload::kind`) | Proposta |
 | [0457](0457-tipo-do-arquivo-no-envio-direto.md) | Tipo do arquivo no envio direto ao bucket (`start_direct_upload_as` pela extensão, `finish_direct_upload_as` pelos primeiros bytes antes da cópia) | Proposta |
+| [0458](0458-tipos-aceitos-no-attachment.md) | Tipos aceitos no campo `attachment` dos geradores (`foto:attachment{png,jpeg}`, constante nas três actions de upload do `scaffold`, `accept` no formulário) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

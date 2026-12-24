@@ -54,6 +54,6 @@ No envio direto há duas dificuldades:
 
 ## Fora deste incremento
 
-- O tipo aceito no campo `attachment` dos geradores (`foto:attachment{png,jpeg}`), com o `scaffold` usando as três funções com lista.
-- O `accept` do campo de arquivo no formulário gerado, para o navegador já filtrar os tipos.
+- O tipo aceito no campo `attachment` dos geradores (`foto:attachment{png,jpeg}`), com o `scaffold` usando as três funções com lista (chegou no [ADR 0458](0458-tipos-aceitos-no-attachment.md)).
+- O `accept` do campo de arquivo no formulário gerado, para o navegador já filtrar os tipos (chegou no [ADR 0458](0458-tipos-aceitos-no-attachment.md)).
 - Prender a chave ao usuário que pediu a URL (por exemplo, um token assinado no `DirectUpload`), quando houver o módulo de autenticação: hoje qualquer chave existente sob o prefixo pode ser confirmada, o que, com lista, também responde se o arquivo de outra pessoa é de um tipo aceito, para quem conhecer a chave (UUID v7, 74 bits aleatórios).
