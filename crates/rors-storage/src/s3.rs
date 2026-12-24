@@ -19,7 +19,7 @@ use tokio::net::TcpStream;
 use url::{Host, Url};
 
 use crate::sigv4::{self, Credentials, EMPTY_PAYLOAD_SHA256, Scope, SignedRequest};
-use crate::{StorageError, StorageKey};
+use crate::{Confirmation, FileKind, StorageError, StorageKey, accepts};
 
 /// Quantos endereços de um host são tentados na conexão.
 const MAX_ADDRESSES: usize = 8;
@@ -489,27 +489,44 @@ impl S3 {
         (format!("{scheme}://{}{path_and_query}", self.authority), client)
     }
 
-    /// Confirma o envio direto de `key` (ADR 0453): o tamanho do arquivo, ou `None` se ele não
-    /// chegou. Com a chave final já gravada (confirmação repetida), devolve o tamanho dela, ou a
-    /// recusa acima de `limit`. Senão,
-    /// confere o pendente (acima de `limit`, apaga e recusa), copia no próprio bucket para a
-    /// chave final, presa à versão conferida (`x-amz-copy-source-if-match`), e apaga o pendente.
-    pub(crate) async fn confirm(&self, key: &StorageKey, limit: u64) -> Result<Option<u64>, StorageError> {
+    /// Confirma o envio direto de `key` (ADR 0453): o tamanho e o tipo do arquivo, ou
+    /// `Missing` se ele não chegou. Com a chave final já gravada (confirmação repetida), confere
+    /// a dela, sem apagá-la: acima de `limit` ou fora de `accept`, recusa. Senão, confere o
+    /// pendente (acima de `limit` ou fora de `accept`, apaga e recusa), copia no próprio bucket
+    /// para a chave final, presa à versão conferida (`x-amz-copy-source-if-match`), e apaga o
+    /// pendente. O tipo vem dos primeiros bytes da mesma versão (ADR 0457); com `accept`, a
+    /// chave final é conferida de novo depois da cópia e apagada se o tipo mudou.
+    pub(crate) async fn confirm(
+        &self,
+        key: &StorageKey,
+        limit: u64,
+        accept: Option<&[FileKind]>,
+    ) -> Result<Confirmation, StorageError> {
         if let Some(head) = self.head(key).await? {
             // Gravada por outro caminho acima do limite: recusada, mas não apagada daqui.
             if head.len > limit {
                 return Err(StorageError::TooLarge { key: key.to_string(), size: head.len, limit });
             }
-            return Ok(Some(head.len));
+            let kind = self.kind_of(key, &head).await?;
+            if !accepts(accept, kind) {
+                return Ok(Confirmation::Refused);
+            }
+            return Ok(Confirmation::Stored { len: head.len, kind });
         }
         let pending = key.pending_upload();
-        let Some(head) = self.head(&pending).await? else { return Ok(None) };
+        let Some(head) = self.head(&pending).await? else { return Ok(Confirmation::Missing) };
         if head.len > limit {
             self.delete(&pending).await?;
             return Err(StorageError::TooLarge { key: key.to_string(), size: head.len, limit });
         }
         let failed = |kind| StorageError::Io { action: "confirmar", key: key.to_string(), kind };
-        let etag = head.etag.ok_or_else(|| failed(ErrorKind::InvalidData))?;
+        // Leitura do tipo e cópia presas ao mesmo `ETag`: sem ele, nada é lido nem copiado.
+        let etag = head.etag.clone().ok_or_else(|| failed(ErrorKind::InvalidData))?;
+        let kind = self.kind_of(&pending, &head).await?;
+        if !accepts(accept, kind) {
+            self.delete(&pending).await?;
+            return Ok(Confirmation::Refused);
+        }
         let source = format!("/{}/{}", self.bucket, sigv4::encode_path(pending.as_str()));
         let signed = [("x-amz-copy-source", source.as_str()), ("x-amz-copy-source-if-match", etag.as_str())];
         let copy = async {
@@ -538,11 +555,39 @@ impl S3 {
             tracing::warn!(key = %key, "o bucket recusou a cópia do envio direto");
             return Err(failed(ErrorKind::Other));
         }
+        // Com tipos exigidos, a chave final é conferida de novo: um serviço que ignore as
+        // pré-condições (`If-None-Match` no envio, `x-amz-copy-source-if-match` na cópia) pode
+        // ter copiado outro conteúdo, enviado de novo entre a leitura e a cópia. A chave final
+        // acabou de ser criada por esta cópia, então apagá-la aqui é seguro.
+        if accept.is_some() {
+            let copied = Head { len: head.len, modified: None, etag: None };
+            if self.kind_of(key, &copied).await? != kind {
+                tracing::warn!(key = %key, "a chave final do envio direto não tem o tipo conferido no pendente");
+                self.delete(key).await?;
+                self.delete(&pending).await?;
+                return Ok(Confirmation::Refused);
+            }
+        }
         if let Err(e) = self.delete(&pending).await {
             // A chave final já está gravada; o pendente fica para a regra de ciclo de vida.
             tracing::warn!(key = %key, error = %e, "o envio direto foi confirmado, mas o pendente ficou no bucket");
         }
-        Ok(Some(head.len))
+        Ok(Confirmation::Stored { len: head.len, kind })
+    }
+
+    /// O tipo de `key` pelos primeiros bytes da versão de `head` (`Range` e `If-Match`): só
+    /// até [`FileKind::SIGNATURE_BYTES`] atravessam a rede. Um objeto vazio não tem tipo.
+    async fn kind_of(&self, key: &StorageKey, head: &Head) -> Result<Option<FileKind>, StorageError> {
+        let Some(end) = head.len.min(FileKind::SIGNATURE_BYTES as u64).checked_sub(1) else {
+            return Ok(None);
+        };
+        let failed = |kind| StorageError::Io { action: "conferir o tipo", key: key.to_string(), kind };
+        let read = async {
+            let body = self.fetch(key, Some((0, end)), head.etag.as_deref()).await?;
+            read_small(body).await
+        };
+        let head_bytes = self.within(read).await.map_err(failed)?.map_err(failed)?;
+        Ok(FileKind::detect(&head_bytes))
     }
 
     /// Grava `bytes` em `key`.

@@ -87,6 +87,19 @@ impl FileKind {
         }
     }
 
+    /// O tipo de uma extensão de arquivo, sem o ponto e sem diferença entre maiúsculas e
+    /// minúsculas (`PDF`, `jpeg` e `jpg`), ou `None` se não é de um tipo reconhecido.
+    #[must_use]
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        let known = [("jpeg", Self::Jpeg)];
+        Self::ALL
+            .iter()
+            .map(|kind| (kind.extension(), *kind))
+            .chain(known)
+            .find(|(name, _)| name.eq_ignore_ascii_case(extension))
+            .map(|(_, kind)| kind)
+    }
+
     /// O nome para mostrar numa mensagem (`PDF`).
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -140,6 +153,18 @@ mod tests {
         ];
         for head in heads {
             assert_eq!(FileKind::detect(head), None, "{head:?}");
+        }
+    }
+
+    #[test]
+    fn extensions_name_their_kind_ignoring_case() {
+        for kind in FileKind::ALL {
+            assert_eq!(FileKind::from_extension(kind.extension()), Some(*kind));
+            assert_eq!(FileKind::from_extension(&kind.extension().to_uppercase()), Some(*kind));
+        }
+        assert_eq!(FileKind::from_extension("JPEG"), Some(FileKind::Jpeg));
+        for other in ["", "svg", "html", "pdf.exe", "jpe", ".pdf"] {
+            assert_eq!(FileKind::from_extension(other), None, "{other}");
         }
     }
 

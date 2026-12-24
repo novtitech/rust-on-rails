@@ -529,12 +529,34 @@ impl Storage {
     /// `RORS-STOR-003` para o arquivo acima do limite (no `s3`, o pendente já foi apagado) e
     /// `RORS-STOR-004` se o serviço falhar.
     pub async fn confirm_upload(&self, key: &StorageKey) -> Result<Option<u64>, StorageError> {
+        // Sem lista de tipos, nada é recusado pelo tipo.
+        Ok(match self.confirm(key, None).await? {
+            Confirmation::Stored { len, .. } => Some(len),
+            Confirmation::Missing | Confirmation::Refused => None,
+        })
+    }
+
+    /// O [`confirm_upload`](Self::confirm_upload) com o tipo pelos primeiros bytes e, com
+    /// `accept`, a recusa de outro tipo: no `s3`, o pendente recusado é apagado antes da cópia.
+    async fn confirm(&self, key: &StorageKey, accept: Option<&[FileKind]>) -> Result<Confirmation, StorageError> {
         if let Backend::S3(s3) = &self.backend {
-            return s3.confirm(key, self.max_object_bytes).await;
+            return s3.confirm(key, self.max_object_bytes, accept).await;
         }
         // Fora do `s3` não há área dos pendentes: `key` já é o arquivo final, e um arquivo acima
-        // do limite é recusado sem ser apagado, como a chave final no `s3`.
-        Ok(self.open(key).await?.map(|file| file.len()))
+        // do limite ou de outro tipo é recusado sem ser apagado, como a chave final no `s3`.
+        let Some(file) = self.open(key).await? else { return Ok(Confirmation::Missing) };
+        let len = file.len();
+        let mut stream = std::pin::pin!(file.into_stream());
+        let head = read_head(stream.as_mut()).await.map_err(|e| StorageError::Io {
+            action: "conferir o tipo",
+            key: key.to_string(),
+            kind: e.kind(),
+        })?;
+        let kind = FileKind::detect(head.signature().as_slice());
+        if !accepts(accept, kind) {
+            return Ok(Confirmation::Refused);
+        }
+        Ok(Confirmation::Stored { len, kind })
     }
 
     /// Começa o envio direto de uma action de upload: [`presigned_upload`](Self::presigned_upload)
@@ -568,8 +590,9 @@ impl Storage {
     /// Termina o envio direto de uma action de upload: confere que a chave é deste `prefix` e
     /// chama [`confirm_upload`](Self::confirm_upload), com os erros já em `AppError` (ADR 0454).
     ///
-    /// Devolve o [`Upload`] com a chave para gravar no Record; o nome e o tipo ficam vazios,
-    /// porque o arquivo não passou pela aplicação.
+    /// Devolve o [`Upload`] com a chave para gravar no Record e o tipo reconhecido pelos
+    /// primeiros bytes; o nome e o tipo declarado ficam vazios, porque o arquivo não passou pela
+    /// aplicação. Para recusar outro tipo, use [`finish_direct_upload_as`](Self::finish_direct_upload_as).
     ///
     /// # Errors
     ///
@@ -584,13 +607,81 @@ impl Storage {
         let key = StorageKey::check_in(&confirmation.key, prefix)
             .and_then(|()| StorageKey::new(&confirmation.key).map_err(|e| e.to_string()))
             .map_err(|message| rors_web::AppError::validation([("key".to_owned(), vec![message])].into()))?;
-        match self.confirm_upload(&key).await {
-            Ok(Some(size)) => Ok(Upload { key, size, file_name: None, content_type: None, kind: None }),
-            Ok(None) => Err(rors_web::AppError::conflict(
+        self.finish(key, None, "Storage::finish_direct_upload").await
+    }
+
+    /// O [`start_direct_upload`](Self::start_direct_upload) que só aceita os tipos de `accept`
+    /// (ADR 0457).
+    ///
+    /// O arquivo ainda não existe, então o pedido é conferido pela extensão do nome: sem uma
+    /// extensão de um tipo aceito, a resposta é `415` antes de assinar. A chave leva a extensão
+    /// do tipo (`Foto.JPEG` dá `<prefix>/<uuid v7>.jpg`), e o
+    /// [`finish_direct_upload_as`](Self::finish_direct_upload_as) confere o conteúdo.
+    ///
+    /// # Errors
+    ///
+    /// `415` (`RORS-WEB-415`) para um nome sem extensão de um tipo aceito; os demais, como no
+    /// `start_direct_upload`.
+    pub fn start_direct_upload_as(
+        &self,
+        prefix: &str,
+        request: &UploadRequest,
+        expires: std::time::Duration,
+        accept: &[FileKind],
+    ) -> Result<Option<DirectUpload>, rors_web::AppError> {
+        let kind = request
+            .file_name
+            .as_deref()
+            .and_then(|name| name.rsplit_once('.'))
+            .and_then(|(_, extension)| FileKind::from_extension(extension))
+            .filter(|kind| accept.contains(kind))
+            .ok_or_else(|| unaccepted_name(accept))?;
+        let file_name = format!("arquivo.{}", kind.extension());
+        let request = UploadRequest { file_name: Some(file_name), size: request.size };
+        self.start_direct_upload(prefix, &request, expires)
+    }
+
+    /// O [`finish_direct_upload`](Self::finish_direct_upload) que confere o conteúdo pelos
+    /// primeiros bytes (ADR 0457): ele precisa ser do tipo da extensão da chave, que precisa
+    /// estar em `accept`. No `s3`, o arquivo recusado é apagado da área dos pendentes antes da
+    /// cópia, e a chave final nunca o recebe.
+    ///
+    /// # Errors
+    ///
+    /// `415` (`RORS-WEB-415`) para o conteúdo de outro tipo; os demais, como no
+    /// `finish_direct_upload`.
+    pub async fn finish_direct_upload_as(
+        &self,
+        prefix: &str,
+        confirmation: &UploadConfirmation,
+        accept: &[FileKind],
+    ) -> Result<Upload, rors_web::AppError> {
+        let key = StorageKey::check_in(&confirmation.key, prefix)
+            .and_then(|()| StorageKey::new(&confirmation.key).map_err(|e| e.to_string()))
+            .map_err(|message| rors_web::AppError::validation([("key".to_owned(), vec![message])].into()))?;
+        let expected = key.extension().and_then(FileKind::from_extension).filter(|kind| accept.contains(kind));
+        let Some(expected) = expected else { return Err(not_accepted(accept)) };
+        let result = self.finish(key, Some(&[expected]), "Storage::finish_direct_upload_as").await;
+        result.map_err(|e| if e.code() == "RORS-WEB-415" { not_accepted(accept) } else { e })
+    }
+
+    /// Confirma `key` e monta o `Upload`, com os erros em `AppError`.
+    async fn finish(
+        &self,
+        key: StorageKey,
+        accept: Option<&[FileKind]>,
+        operation: &'static str,
+    ) -> Result<Upload, rors_web::AppError> {
+        match self.confirm(&key, accept).await {
+            Ok(Confirmation::Stored { len, kind }) => {
+                Ok(Upload { key, size: len, file_name: None, content_type: None, kind })
+            }
+            Ok(Confirmation::Missing) => Err(rors_web::AppError::conflict(
                 "O arquivo ainda não chegou ao serviço de arquivos: envie-o pela URL antes de confirmar.",
             )),
+            Ok(Confirmation::Refused) => Err(not_accepted(accept.unwrap_or_default())),
             Err(StorageError::TooLarge { limit, .. }) => Err(too_large(limit)),
-            Err(e) => Err(upload_failed("Storage::finish_direct_upload", &e)),
+            Err(e) => Err(upload_failed(operation, &e)),
         }
     }
 
@@ -654,12 +745,28 @@ pub struct Upload {
     pub file_name: Option<String>,
     /// O `Content-Type` declarado pelo cliente, não conferido contra o conteúdo.
     pub content_type: Option<String>,
-    /// O tipo reconhecido pelos primeiros bytes ([`FileKind`]), ou `None` se nenhum bate. Vazio
-    /// também no envio direto, em que o arquivo não passa pela aplicação (ADR 0456).
+    /// O tipo reconhecido pelos primeiros bytes ([`FileKind`]), ou `None` se nenhum bate. No
+    /// envio direto, é lido do serviço na confirmação (ADR 0457).
     ///
     /// Só informa: quando ele chega, o arquivo já está gravado, com a extensão do nome enviado.
-    /// Para recusar outro tipo antes de gravar, use [`Storage::put_upload_as`].
+    /// Para recusar outro tipo antes de gravar, use [`Storage::put_upload_as`] ou, no envio
+    /// direto, [`Storage::finish_direct_upload_as`].
     pub kind: Option<FileKind>,
+}
+
+/// O resultado da confirmação de um envio direto.
+pub(crate) enum Confirmation {
+    /// O arquivo não chegou.
+    Missing,
+    /// O arquivo está na chave final, com o tamanho e o tipo pelos primeiros bytes.
+    Stored { len: u64, kind: Option<FileKind> },
+    /// O tipo não está na lista: no `s3`, o pendente foi apagado; a chave final nunca é apagada.
+    Refused,
+}
+
+/// Se o tipo `kind` passa na lista `accept` (`None` aceita tudo, inclusive o não reconhecido).
+pub(crate) fn accepts(accept: Option<&[FileKind]>, kind: Option<FileKind>) -> bool {
+    accept.is_none_or(|accept| kind.is_some_and(|kind| accept.contains(&kind)))
 }
 
 /// O pedido de um envio direto que o cliente manda em JSON à action (ADR 0454).
@@ -884,6 +991,18 @@ fn not_accepted(accept: &[FileKind]) -> rors_web::AppError {
         [rest @ .., last] => {
             format!("O conteúdo do arquivo não é de um tipo aceito: envie {} ou {last}.", rest.join(", "))
         }
+    };
+    rors_web::AppError::new(axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE, "RORS-WEB-415", detail)
+}
+
+/// O `415` do pedido de envio direto: só o nome foi conferido (o arquivo ainda não existe), então
+/// a mensagem fala da extensão, sem repetir o nome enviado.
+fn unaccepted_name(accept: &[FileKind]) -> rors_web::AppError {
+    let extensions: Vec<String> = accept.iter().map(|kind| format!(".{}", kind.extension())).collect();
+    let detail = match extensions.as_slice() {
+        [] => "Nenhum tipo de arquivo é aceito aqui.".to_owned(),
+        [one] => format!("O nome do arquivo precisa terminar com {one}."),
+        [rest @ .., last] => format!("O nome do arquivo precisa terminar com {} ou {last}.", rest.join(", ")),
     };
     rors_web::AppError::new(axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE, "RORS-WEB-415", detail)
 }

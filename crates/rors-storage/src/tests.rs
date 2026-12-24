@@ -579,6 +579,10 @@ struct FakeBucket {
     objects: std::sync::Arc<Mutex<BTreeMap<String, Bytes>>>,
     requests: std::sync::Arc<Mutex<Vec<String>>>,
     uploads: std::sync::Arc<Mutex<BTreeMap<String, OpenUpload>>>,
+    /// Para testes de falha: a próxima cópia ignora o `x-amz-copy-source-if-match` e copia
+    /// estes bytes, como um serviço sem a pré-condição em que o cliente enviou de novo entre a
+    /// leitura do tipo e a cópia.
+    careless_copy: std::sync::Arc<Mutex<Option<Bytes>>>,
 }
 
 /// Um envio em partes aberto no bucket falso: o caminho e as partes (número → `ETag` e bytes).
@@ -715,6 +719,10 @@ async fn fake_bucket() -> (String, FakeBucket) {
             let source = percent_decode(copy_source.strip_prefix("/loja-arquivos").unwrap_or(&copy_source));
             let source = format!("/loja-arquivos{source}");
             let Some(bytes) = objects.get(&source).cloned() else { return StatusCode::NOT_FOUND.into_response() };
+            if let Some(swapped) = bucket.careless_copy.lock().unwrap().take() {
+                objects.insert(path, swapped);
+                return "<CopyObjectResult><ETag>\"x\"</ETag></CopyObjectResult>".into_response();
+            }
             let etag = format!("\"{}\"", crate::sigv4::sha256_hex(&bytes).get(..16).unwrap());
             if text("x-amz-copy-source-if-match") != etag {
                 return StatusCode::PRECONDITION_FAILED.into_response();
@@ -877,17 +885,18 @@ async fn raw_request(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
-    body: &str,
+    body: impl AsRef<[u8]>,
 ) -> (u16, Vec<(String, String)>, String) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let body = body.as_ref();
     let rest = url.strip_prefix("http://").unwrap();
     let (authority, path) = rest.split_at(rest.find('/').unwrap());
     let mut stream = tokio::net::TcpStream::connect(authority).await.unwrap();
     let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
     let length = if method == "GET" { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
-    let request =
-        format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{extra}{length}Connection: close\r\n\r\n{body}");
+    let request = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{extra}{length}Connection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
     let mut reply = String::new();
     stream.read_to_string(&mut reply).await.unwrap();
     let (head, body) = reply.split_once("\r\n\r\n").unwrap();
@@ -1233,6 +1242,90 @@ async fn direct_upload_actions_answer_with_the_status_of_each_case() {
     assert_eq!(memory.start_direct_upload(prefix, &request, minutes).unwrap(), None);
     memory.put(&key("leases/contract/a.pdf"), "abc").await.unwrap();
     assert_eq!(memory.finish_direct_upload(prefix, &confirm("leases/contract/a.pdf")).await.unwrap().size, 3);
+}
+
+/// O envio direto com tipos aceitos: o pedido é conferido pela extensão, e a confirmação, pelos
+/// primeiros bytes do pendente, lidos com `Range` antes da cópia; o recusado sai do bucket e a
+/// chave final nunca o recebe (ADR 0457).
+#[tokio::test]
+async fn s3_direct_uploads_check_the_kind_of_the_pending_file_before_the_copy() {
+    use axum::http::StatusCode;
+    let (endpoint, bucket) = fake_bucket().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage(&dir, "test", s3_vars(&endpoint)).unwrap();
+    let minutes = std::time::Duration::from_secs(300);
+    let (prefix, images) = ("users/avatar", [FileKind::Png, FileKind::Jpeg]);
+    let request = |name: Option<&str>, size| UploadRequest { file_name: name.map(str::to_owned), size };
+    let confirm = |key: &str| UploadConfirmation { key: key.to_owned() };
+    let send = async |upload: &DirectUpload, body: &'static [u8]| {
+        let headers: Vec<(&str, &str)> = upload.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        raw_request("PUT", &upload.url, &headers, body).await.0
+    };
+
+    // O pedido: a extensão do nome precisa ser de um tipo aceito, e a chave leva a do tipo.
+    let jpeg =
+        store.start_direct_upload_as(prefix, &request(Some("Foto.JPEG"), 19), minutes, &images).unwrap().unwrap();
+    assert!(jpeg.key.as_str().starts_with("users/avatar/") && jpeg.key.as_str().ends_with(".jpg"), "{:?}", jpeg.key);
+    for name in [Some("foto.svg"), Some("foto"), None, Some("contrato.pdf")] {
+        let err = store.start_direct_upload_as(prefix, &request(name, 10), minutes, &images).unwrap_err();
+        assert_eq!((err.status(), err.code()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, "RORS-WEB-415"), "{name:?}");
+        assert_eq!(err.detail(), "O nome do arquivo precisa terminar com .png ou .jpg.");
+    }
+
+    // O conteúdo bate: confirmado com o tipo, lendo só os primeiros bytes do pendente.
+    assert_eq!(send(&jpeg, b"\xff\xd8\xff\xe0\0\x10JFIF\0ficticio").await, 200);
+    bucket.requests.lock().unwrap().clear();
+    let done = store.finish_direct_upload_as(prefix, &confirm(jpeg.key.as_str()), &images).await.unwrap();
+    assert_eq!((done.kind, done.size), (Some(FileKind::Jpeg), 19));
+    let pending = format!("GET /loja-arquivos/.rors-uploads/{} bytes=0-11", jpeg.key);
+    let copied = format!("GET /loja-arquivos/{} bytes=0-11", jpeg.key);
+    assert_eq!(bucket.seen("GET "), [pending, copied], "só os primeiros bytes, antes e depois da cópia");
+
+    // Um PNG com o conteúdo de um SVG: `415`, o pendente sai do bucket, e nada é copiado.
+    let fake = store.start_direct_upload_as(prefix, &request(Some("a.png"), 22), minutes, &images).unwrap().unwrap();
+    assert_eq!(send(&fake, b"<svg><script></script>").await, 200);
+    let err = store.finish_direct_upload_as(prefix, &confirm(fake.key.as_str()), &images).await.unwrap_err();
+    assert_eq!((err.status(), err.code()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, "RORS-WEB-415"));
+    assert_eq!(err.detail(), "O conteúdo do arquivo não é de um tipo aceito: envie PNG ou JPEG.");
+    let objects = bucket.objects.lock().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert!(!objects.iter().any(|k| k.contains(fake.key.as_str())), "nem pendente nem final: {objects:?}");
+
+    // Um JPEG numa chave `.png`: o conteúdo precisa ser o tipo da extensão da chave.
+    let other = store.start_direct_upload_as(prefix, &request(Some("b.png"), 19), minutes, &images).unwrap().unwrap();
+    assert_eq!(send(&other, b"\xff\xd8\xff\xe0\0\x10JFIF\0ficticio").await, 200);
+    let err = store.finish_direct_upload_as(prefix, &confirm(other.key.as_str()), &images).await.unwrap_err();
+    assert_eq!(err.code(), "RORS-WEB-415");
+    // Uma chave com a extensão de um tipo fora da lista nem chega ao bucket.
+    let err = store.finish_direct_upload_as(prefix, &confirm("users/avatar/x.gif"), &images).await.unwrap_err();
+    assert_eq!(err.code(), "RORS-WEB-415");
+
+    // Um serviço que ignora as pré-condições copia outro conteúdo, enviado entre a leitura do
+    // tipo e a cópia: a chave final é conferida de novo e apagada com o pendente.
+    let raced = store.start_direct_upload_as(prefix, &request(Some("c.png"), 12), minutes, &images).unwrap().unwrap();
+    assert_eq!(send(&raced, b"\x89PNG\r\n\x1a\n\0\0\0\r").await, 200);
+    *bucket.careless_copy.lock().unwrap() = Some(Bytes::from_static(b"<svg></svg>!"));
+    let err = store.finish_direct_upload_as(prefix, &confirm(raced.key.as_str()), &images).await.unwrap_err();
+    assert_eq!(err.code(), "RORS-WEB-415");
+    let objects = bucket.objects.lock().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert!(!objects.iter().any(|k| k.contains(raced.key.as_str())), "nem pendente nem final: {objects:?}");
+
+    // Sem lista, a confirmação aceita tudo e informa o tipo; um arquivo vazio não tem tipo.
+    let any = store.start_direct_upload(prefix, &request(Some("v.bin"), 0), minutes).unwrap().unwrap();
+    assert_eq!(send(&any, b"").await, 200);
+    let done = store.finish_direct_upload(prefix, &confirm(any.key.as_str())).await.unwrap();
+    assert_eq!((done.kind, done.size), (None, 0));
+
+    // Fora do `s3`, a chave já é o arquivo final: o de outro tipo é recusado e fica.
+    let memory = storage(&dir, "test", vec![("RORS__STORAGE__SERVICE", "memory".to_owned())]).unwrap();
+    assert_eq!(memory.start_direct_upload_as(prefix, &request(Some("a.png"), 3), minutes, &images).unwrap(), None);
+    let k = key("users/avatar/a.png");
+    memory.put(&k, "<svg/>").await.unwrap();
+    let err = memory.finish_direct_upload_as(prefix, &confirm(k.as_str()), &images).await.unwrap_err();
+    assert_eq!(err.code(), "RORS-WEB-415");
+    assert!(memory.exists(&k).await.unwrap(), "o arquivo final não é apagado pela confirmação");
+    memory.put(&k, &b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..]).await.unwrap();
+    let done = memory.finish_direct_upload_as(prefix, &confirm(k.as_str()), &images).await.unwrap();
+    assert_eq!(done.kind, Some(FileKind::Png));
 }
 
 /// Fora do `s3` não há pendente: a confirmação de um arquivo acima do limite (gravado antes de o
