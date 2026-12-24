@@ -583,7 +583,7 @@ impl Sessions {
             let sent = header_token(&req);
             let (sent, rebuilt) = match sent {
                 Some(sent) => (Some(sent), req),
-                None => match form_token(req, self.body_timeout).await {
+                None => match Box::pin(form_token(req, self.body_timeout)).await {
                     Ok(found) => found,
                     Err(response) => return *response,
                 },
@@ -629,7 +629,7 @@ impl Sessions {
         // O tenant (ADR 0389) é resolvido com a sessão já carregada: o resolvedor lê o usuário.
         let work = async {
             match &self.tenant {
-                Some(tenant) => tenant.run(req, next).await,
+                Some(tenant) => Box::pin(tenant.run(req, next)).await,
                 None => next.run(req).await,
             }
         };

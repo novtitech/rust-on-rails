@@ -109,6 +109,8 @@ Depois, o `ETag` ligado por padrão ([ADR 0163](0163-etag.md)) somou 3 alocaçõ
 
 Depois, a chave do limitador passou a ser montada na pilha, e o teste de fumaça passou a ligar o limitador, como no padrão: o teto foi para 34 ([ADR 0371](0371-chave-do-limitador-na-pilha.md)). O mesmo ADR registra a tentativa de encadear as camadas sem caixa, descartada porque piorava o tempo. Depois, o nonce da CSP passou a viver no próprio `CspNonce`, sem `Arc`, e o teto foi para 33 ([ADR 0372](0372-nonce-da-csp-sem-alocacao.md)).
 
+Depois, em 2026-12-24, a sessão passou a pôr numa caixa os dois caminhos raros dela: a leitura do token de CSRF no corpo do formulário (`POST` de formulário sem o cabeçalho) e o tenant, que só roda quando configurado. O futuro da sessão, a maior caixa da pilha, caiu de 9 000 para 4 744 bytes, e a requisição de 31,9 para 27,7 KB em `/ping`, sem alocação a mais no caminho comum. A alocação extra só acontece quando um desses caminhos roda. No `rors-bench` de tempo, em cinco rodadas alternadas com a máquina carregada (carga média de 14), o overhead ficou em 8,35 µs contra 8,49 µs antes em `/ping`, dentro do ruído.
+
 O que sobra, pelo perfil:
 
 - do Axum: o roteador de fora e o de cada rota (as caixas da `Route`), as extensões que ele insere (`MatchedPath`, `OriginalUri`, `UrlParams`) e a conversão dos corpos;
