@@ -41,6 +41,9 @@ pub(crate) struct S3 {
     bucket: String,
     /// Tamanho de cada parte do envio em partes (`storage.s3.part_size`, ADR 0448).
     part_size: usize,
+    /// Se as URLs assinadas podem ir ao navegador: não com o HTTP da rede interna fora de
+    /// `development` e `test`, porque o endereço só existe para o app (ADR 0468).
+    presigns: bool,
 }
 
 /// Maior corpo de resposta lido nas operações do envio em partes: o S3 responde XMLs curtos, e
@@ -299,6 +302,23 @@ fn last_modified(headers: &header::HeaderMap) -> Option<SystemTime> {
         .map(rors_web::LastModified::to_system_time)
 }
 
+/// Diz se `host` só existe dentro da rede do app: um nome sem ponto (o serviço de um Docker
+/// Compose, resolvido pelo DNS interno), `localhost` ou um IP privado, de loopback ou local
+/// único (IPv6). É uma barreira contra um endpoint copiado errado, não contra o DNS: fora
+/// ficam o link-local (`169.254.0.0/16`) e o `fd00:ec2::/32`, onde as nuvens servem as
+/// credenciais da máquina. O `url` já normalizou o host: `http://2130706433` chega aqui como
+/// `127.0.0.1`.
+fn is_internal_host(host: &Host<String>) -> bool {
+    match host {
+        Host::Domain(name) => !name.is_empty() && !name.contains('.'),
+        Host::Ipv4(ip) => ip.is_private() || ip.is_loopback(),
+        Host::Ipv6(ip) => {
+            let aws_metadata = ip.segments().starts_with(&[0xfd00, 0x0ec2]);
+            ip.is_loopback() || (ip.is_unique_local() && !aws_metadata)
+        }
+    }
+}
+
 /// O que uma operação recebeu do bucket.
 struct Reply {
     status: StatusCode,
@@ -307,7 +327,8 @@ struct Reply {
 }
 
 impl S3 {
-    /// Confere `[storage.s3]` no boot. `http://` só passa em `development` e `test`.
+    /// Confere `[storage.s3]` no boot. `http://` só passa em `development` e `test`, ou com
+    /// `allow_insecure_http` para um host da rede interna (ADR 0468).
     pub(crate) fn from_section(section: &S3Section, env: &str) -> Result<Self, StorageError> {
         let invalid = |msg: String| StorageError::Config(msg);
         check_bucket(&section.bucket)?;
@@ -353,12 +374,10 @@ impl S3 {
         // levaria a credencial para o log do boot.
         let bad = |what: &str| invalid(format!("`storage.s3.endpoint` {what}"));
         let url = Url::parse(&endpoint).map_err(|_| bad("não é uma URL válida"))?;
-        let tls = match url.scheme() {
-            "https" => true,
-            "http" if matches!(env, "development" | "test") => false,
-            "http" => return Err(bad("precisa ser `https://`; `http://` só vale em `development` e `test`")),
-            _ => return Err(bad("precisa ser `https://`")),
-        };
+        // O esquema antes do resto: `seaweedfs:8333`, sem `http://`, vira o esquema `seaweedfs`.
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(bad("precisa ser `https://`"));
+        }
         if !url.username().is_empty() || url.password().is_some() {
             return Err(bad("não pode ter usuário e senha; use `storage.s3.access_key_id` e `secret_access_key`"));
         }
@@ -366,6 +385,31 @@ impl S3 {
             return Err(bad("não pode ter caminho, consulta nem fragmento"));
         }
         let endpoint_host = url.host().ok_or_else(|| bad("não tem host"))?.to_owned();
+        let relaxed = matches!(env, "development" | "test");
+        let tls = match url.scheme() {
+            "https" => true,
+            "http" if relaxed => false,
+            "http" if section.allow_insecure_http && is_internal_host(&endpoint_host) => {
+                tracing::warn!(
+                    env,
+                    host = %endpoint_host,
+                    "storage.s3.allow_insecure_http: os arquivos vão ao bucket por HTTP, sem criptografia, pela rede interna"
+                );
+                false
+            }
+            "http" if section.allow_insecure_http => {
+                return Err(bad(
+                    "com `storage.s3.allow_insecure_http`, `http://` só vale para um host da rede interna: um nome \
+                     sem ponto (`seaweedfs`), `localhost` ou um IP privado; fora dela, use `https://`",
+                ));
+            }
+            "http" => {
+                return Err(bad("precisa ser `https://`; `http://` só vale em `development` e `test`, ou com \
+                     `storage.s3.allow_insecure_http = true` para um bucket na rede interna"));
+            }
+            _ => return Err(bad("precisa ser `https://`")),
+        };
+        let presigns = tls || relaxed;
         let port = url.port_or_known_default().ok_or_else(|| bad("não tem porta"))?;
         let host = if section.path_style {
             endpoint_host
@@ -394,7 +438,13 @@ impl S3 {
             prefix,
             bucket: section.bucket.clone(),
             part_size,
+            presigns,
         })
+    }
+
+    /// Se as URLs assinadas valem fora do app: falso no HTTP da rede interna em produção.
+    pub(crate) fn presigns(&self) -> bool {
+        self.presigns
     }
 
     /// O tamanho de cada parte do envio em partes: até ele, uma gravação vai num `PUT` só.
@@ -1110,6 +1160,61 @@ mod tests {
 
         let r2 = S3::from_section(&section("https://conta.r2.cloudflarestorage.com/", false), "production").unwrap();
         assert_eq!(r2.authority, "loja-arquivos.conta.r2.cloudflarestorage.com");
+    }
+
+    #[test]
+    fn insecure_http_in_production_is_only_for_an_internal_host() {
+        let insecure = |endpoint: &str| {
+            let mut s3 = section(endpoint, true);
+            s3.allow_insecure_http = true;
+            S3::from_section(&s3, "production")
+        };
+        for internal in [
+            "http://seaweedfs:8333",
+            "http://localhost:9000",
+            "http://10.0.1.7:8333",
+            "http://172.20.0.3",
+            "http://192.168.1.10:9000",
+            "http://127.0.0.1:9000",
+            "http://[::1]:9000",
+            "http://[fd00::7]:8333",
+            "http://2130706433",
+            "http://0x7f.1",
+            "http://10.0.0.1.",
+            "http://SEAWEEDFS:8333",
+        ] {
+            let s3 = insecure(internal).unwrap_or_else(|e| panic!("{internal}: {e}"));
+            assert!(!s3.tls, "{internal}");
+        }
+        assert_eq!(insecure("http://seaweedfs:8333").unwrap().authority, "seaweedfs:8333");
+        for public in [
+            "http://s3.exemplo.com",
+            "http://seaweedfs.",
+            "http://8.8.8.8",
+            "http://169.254.169.254",
+            "http://[2001:db8::1]",
+            "http://134744072",
+            "http://0x8.8.8.8",
+            "http://0.0.0.0",
+            "http://[::ffff:10.0.0.1]",
+            "http://[fd00:ec2::254]",
+            "http://evil%2Ecom",
+        ] {
+            let err = insecure(public).err().unwrap_or_else(|| panic!("{public} passou")).to_string();
+            assert!(err.contains("só vale para um host da rede interna"), "{public}: {err}");
+        }
+        let https = insecure("https://s3.exemplo.com").unwrap();
+        assert!(https.tls && https.presigns(), "a chave não muda nada com `https://`");
+        assert!(!insecure("http://seaweedfs:8333").unwrap().presigns(), "a URL assinada levaria ao host interno");
+        let dev = S3::from_section(&section("http://minio.local:9000", true), "development").unwrap();
+        assert!(dev.presigns(), "o MinIO local de `development` continua com URLs assinadas");
+        for bare in ["seaweedfs:8333", "localhost:9000"] {
+            let err = insecure(bare).err().unwrap().to_string();
+            assert!(err.contains("precisa ser `https://`"), "{bare}: {err}");
+        }
+
+        let off = S3::from_section(&section("http://seaweedfs:8333", true), "production").err().unwrap().to_string();
+        assert!(off.contains("storage.s3.allow_insecure_http = true"), "sem a chave, a mensagem ensina: {off}");
     }
 
     #[test]

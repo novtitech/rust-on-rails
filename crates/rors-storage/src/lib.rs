@@ -435,8 +435,9 @@ impl Storage {
     /// Uma URL temporária e assinada para o navegador baixar `key` direto do bucket do `s3`, sem
     /// o arquivo passar pela aplicação (ADR 0449). A resposta do bucket vem como anexo com o nome
     /// `filename` (limpo como o de um [`Download`](rors_web::Download)) e `no-store`. Devolve
-    /// `None` nos serviços `disk` e `memory`, que não têm um endereço próprio: sirva com
-    /// [`download_range`](Self::download_range).
+    /// `None` nos serviços `disk` e `memory`, que não têm um endereço próprio, e no `s3` aceito
+    /// por `storage.s3.allow_insecure_http`, cujo endereço só existe na rede interna (ADR 0468):
+    /// sirva com [`download_range`](Self::download_range).
     ///
     /// Quem tem a URL baixa o arquivo até ela vencer, sem login. Ela não pode ser revogada antes
     /// do prazo (só trocando as credenciais do bucket), continua valendo se o acesso for retirado
@@ -470,6 +471,7 @@ impl Storage {
         let secs = expires.as_secs();
         match &self.backend {
             Backend::Disk(_) | Backend::Memory(_) => Ok(None),
+            Backend::S3(s3) if !s3.presigns() => Ok(None),
             Backend::S3(s3) => {
                 let disposition = rors_web::Download::content_disposition(filename);
                 let response =
@@ -483,7 +485,8 @@ impl Storage {
     /// (ADR 0453): uma chave nova sob `prefix` (com a extensão de `file_name`, como no
     /// [`put_upload`](Self::put_upload)) e uma URL de `PUT` que só aceita exatamente `size`
     /// bytes, com `Content-Type: application/octet-stream`, uma vez só e até `expires`. Devolve
-    /// `None` no `disk` e no `memory`: receba o arquivo pela action com `put_upload`.
+    /// `None` no `disk`, no `memory` e no `s3` só alcançável pela rede interna (ADR 0468): receba
+    /// o arquivo pela action com `put_upload`.
     ///
     /// O fluxo:
     /// 1. a action confere o acesso e chama `presigned_upload` com o tamanho que o cliente diz;
@@ -519,6 +522,7 @@ impl Storage {
         }
         match &self.backend {
             Backend::Disk(_) | Backend::Memory(_) => Ok(None),
+            Backend::S3(s3) if !s3.presigns() => Ok(None),
             Backend::S3(s3) => {
                 let (url, headers) = s3.presigned_put(&key, size, secs);
                 let headers = headers.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
@@ -573,7 +577,7 @@ impl Storage {
     /// Começa o envio direto de uma action de upload: [`presigned_upload`](Self::presigned_upload)
     /// com os erros já em `AppError` (ADR 0454).
     ///
-    /// Devolve `None` no `disk` e no `memory`: o cliente envia o arquivo à action de
+    /// Devolve `None` no `disk`, no `memory` e no `s3` da rede interna: o cliente envia o arquivo à action de
     /// [`put_upload`](Self::put_upload). Use prazos de minutos: a URL vale até `expires`.
     ///
     /// ```ignore

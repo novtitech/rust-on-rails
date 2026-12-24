@@ -1707,6 +1707,15 @@ fn s3_configuration_is_checked_at_boot() {
     }
     let vars = set(s3_vars("https://minio.local"), "RORS__STORAGE__S3__ENDPOINT", "");
     assert!(storage(&dir, "production", vars).is_ok(), "sem endpoint, o do AWS S3 com HTTPS");
+    let vars = set(s3_vars("http://127.0.0.1:9000"), "RORS__STORAGE__S3__ALLOW_INSECURE_HTTP", "true");
+    let internal = storage(&dir, "production", vars).expect("HTTP pela rede interna, ligado de propósito (ADR 0468)");
+    let minute = std::time::Duration::from_secs(60);
+    assert_eq!(
+        internal.presigned_download(&key("a/b.pdf"), "b.pdf", minute).unwrap(),
+        None,
+        "o download passa pelo app"
+    );
+    assert!(internal.presigned_upload("a", Some("b.pdf"), 10, minute).unwrap().is_none(), "o envio passa pela action");
 }
 
 // O serviço `s3` contra um bucket de verdade (ADR 0465): roda só com `RORS_TEST_S3_ENDPOINT`
