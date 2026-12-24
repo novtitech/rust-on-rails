@@ -51,5 +51,5 @@ O ADR 0468 escreveu a regra de "host da rede interna" dentro do `rors-storage`. 
 
 ## Fora deste incremento
 
-- O Mailpit no compose do `rors deploy coolify` (`--with-mailpit`).
+- O Mailpit no compose do `rors deploy coolify` (`--with-mailpit`) (chegou no [ADR 0470](0470-email-no-compose-do-coolify.md)).
 - `mailer.smtp.ca_file`, para um servidor SMTP com certificado de uma CA própria.
