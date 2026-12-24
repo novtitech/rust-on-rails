@@ -519,6 +519,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0473-sqlite-em-wal",
     "decisoes/0474-seaweedfs-no-compose-do-coolify",
     "decisoes/0475-ca-propria-do-s3",
+    "decisoes/0476-ca-propria-do-smtp",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).

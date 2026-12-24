@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Certificate, CertificateStore, Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport as _, Tokio1Executor};
 use rors_core::admin::AdminFuture;
 use rors_core::config::MailerSection;
@@ -121,7 +122,7 @@ impl Mailer {
             }
             "file" => Transport::File(config.root().join(confined(&section.file_dir)?)),
             "memory" => Transport::Memory(Mutex::new(Vec::new())),
-            "smtp" => Transport::Smtp(smtp(section, env)?),
+            "smtp" => Transport::Smtp(smtp(section, env, config.root())?),
             other => {
                 return Err(invalid(format!(
                     "`mailer.delivery = \"{other}\"` desconhecida; use `auto`, `file`, `memory` ou `smtp`"
@@ -312,7 +313,11 @@ fn delivery_error(e: &lettre::transport::smtp::Error) -> MailError {
     })
 }
 
-fn smtp(section: &MailerSection, env: &str) -> Result<AsyncSmtpTransport<Tokio1Executor>, MailError> {
+fn smtp(
+    section: &MailerSection,
+    env: &str,
+    root: &std::path::Path,
+) -> Result<AsyncSmtpTransport<Tokio1Executor>, MailError> {
     let smtp = &section.smtp;
     let invalid = |msg: String| MailError::Config(msg);
     if smtp.host.trim().is_empty() {
@@ -341,12 +346,43 @@ fn smtp(section: &MailerSection, env: &str) -> Result<AsyncSmtpTransport<Tokio1E
     }
     .map_err(|e| invalid(format!("`mailer.smtp.host`: {e}")))?;
     let mut builder = builder.port(smtp.port).timeout(Some(timeout));
+    if !smtp.ca_file.is_empty() {
+        // As mesmas regras do `starttls` e do `tls`, com só as CAs do arquivo como raízes.
+        let params = own_ca(smtp, root)?;
+        builder = builder.tls(match smtp.tls.as_str() {
+            "tls" => Tls::Wrapper(params),
+            _ => Tls::Required(params),
+        });
+    }
     if !smtp.username.is_empty() {
         builder = builder.credentials(Credentials::new(smtp.username.clone(), smtp.password.clone()));
     } else if !smtp.password.is_empty() {
         return Err(invalid("`mailer.smtp.password` sem `mailer.smtp.username`".into()));
     }
     Ok(builder.build())
+}
+
+/// O TLS com as CAs do `mailer.smtp.ca_file`, e só elas (ADR 0476), conferido no boot. A
+/// mensagem cita o caminho configurado, nunca o conteúdo do arquivo.
+fn own_ca(smtp: &rors_core::config::SmtpSection, root: &std::path::Path) -> Result<TlsParameters, MailError> {
+    let bad = |what: &str| MailError::Config(format!("`mailer.smtp.ca_file = \"{}\"` {what}", smtp.ca_file));
+    if smtp.tls == "none" {
+        return Err(MailError::Config(
+            "`mailer.smtp.ca_file` só vale com `mailer.smtp.tls = \"starttls\"` ou `\"tls\"`; sem TLS, não há \
+             certificado para conferir"
+                .to_owned(),
+        ));
+    }
+    let pem = std::fs::read(root.join(&smtp.ca_file))
+        .map_err(|_| bad("não pôde ser lido: confira o caminho, relativo à raiz do projeto"))?;
+    let cert = Certificate::from_pem(&pem).map_err(|_| bad("não tem nenhum certificado PEM válido"))?;
+    TlsParameters::builder(smtp.host.trim().to_owned())
+        // Só as CAs do arquivo: as raízes públicas não entram. Os testes não pegam a troca por
+        // `Default`, porque o `lettre` não expõe as raízes de um `TlsParameters` (ADR 0476).
+        .certificate_store(CertificateStore::None)
+        .add_root_certificate(cert)
+        .build_rustls()
+        .map_err(|_| bad("tem um certificado que não serve como CA"))
 }
 
 /// Confere o SMTP sem TLS fora de `development` e `test` (ADR 0469): só para um servidor da
@@ -588,7 +624,19 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let (read, mut write) = socket.into_split();
+            converse(socket, auth, rcpt_reply).await
+        });
+        (port, server)
+    }
+
+    /// O diálogo do servidor SMTP falso sobre qualquer conexão: responde aos comandos e devolve
+    /// tudo o que recebeu.
+    async fn converse<S>(socket: S, auth: bool, rcpt_reply: &'static [u8]) -> String
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        {
+            let (read, mut write) = tokio::io::split(socket);
             let mut lines = BufReader::new(read).lines();
             let mut log = String::new();
             write.write_all(b"220 fake ESMTP\r\n").await.unwrap();
@@ -622,8 +670,113 @@ mod tests {
                 write.write_all(reply).await.unwrap();
             }
             log
+        }
+    }
+
+    /// Um servidor SMTP falso com TLS desde a conexão (`tls = "tls"`) em `localhost`, com o
+    /// certificado de uma CA criada no teste. Devolve a porta, o PEM da CA e o que ele recebeu,
+    /// vazio se o cliente desistiu no handshake.
+    async fn fake_smtps() -> (u16, String, tokio::task::JoinHandle<String>) {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.distinguished_name.push(rcgen::DnType::CommonName, "CA de teste do rors-mailer");
+        let ca = params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::new(params, ca_key);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert =
+            rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap().signed_by(&key, &issuer).unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let private = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], private.into())
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            match acceptor.accept(socket).await {
+                Ok(tls) => converse(tls, true, b"250 OK\r\n").await,
+                Err(_) => String::new(),
+            }
         });
-        (port, server)
+        (port, ca.pem(), server)
+    }
+
+    fn smtps_config(dir: &std::path::Path, port: u16, ca_file: Option<&str>) -> Config {
+        let loader = ConfigLoader::new(dir)
+            .env("production")
+            .env_vars(Vec::<(String, String)>::new())
+            .set("mailer.from", "loja@exemplo.com")
+            .set("mailer.delivery", "smtp")
+            .set("mailer.smtp.host", "localhost")
+            .set("mailer.smtp.tls", "tls")
+            .set("mailer.smtp.username", "loja")
+            .set("mailer.smtp.password", "s3nh4")
+            .set("mailer.smtp.timeout", "5s")
+            .set("mailer.smtp.port", i64::from(port));
+        match ca_file {
+            Some(file) => loader.set("mailer.smtp.ca_file", file),
+            None => loader,
+        }
+        .load()
+        .unwrap()
+    }
+
+    /// ADR 0476: com `mailer.smtp.ca_file`, o mailer confia só nas CAs do arquivo; sem ele, as
+    /// raízes públicas não conhecem uma CA própria, e nada sai antes do handshake.
+    #[tokio::test]
+    async fn smtp_over_tls_trusts_only_the_cas_of_ca_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (port, ca_pem, server) = fake_smtps().await;
+        std::fs::write(dir.path().join("smtp-ca.pem"), &ca_pem).unwrap();
+        let mailer = Mailer::from_config(&smtps_config(dir.path(), port, Some("smtp-ca.pem"))).unwrap();
+        // O prazo transforma um modo trocado (STARTTLS contra TLS desde a conexão, que esperam um
+        // pelo outro) em falha, em vez de travar o teste.
+        let sent = tokio::time::timeout(Duration::from_secs(10), mailer.deliver(&mail())).await;
+        sent.expect("a entrega termina").expect("TLS com a CA própria");
+        drop(mailer);
+        let log = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        assert!(log.contains("AUTH") && log.contains("MAIL FROM:<loja@exemplo.com>"), "{log}");
+
+        let (port, _, server) = fake_smtps().await;
+        let mailer = Mailer::from_config(&smtps_config(dir.path(), port, None)).unwrap();
+        let err = mailer.deliver(&mail()).await.unwrap_err().to_string();
+        assert!(err.contains("RORS-MAIL-003"), "{err}");
+        drop(mailer);
+        let log = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        assert!(log.is_empty(), "sem a CA, nem a senha nem o endereço saem: {log}");
+    }
+
+    #[test]
+    fn a_bad_ca_file_or_one_without_tls_is_refused_at_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vazio.pem"), "nada aqui\n").unwrap();
+        let garbage = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        std::fs::write(dir.path().join("lixo.pem"), garbage).unwrap();
+        for (file, expected) in [
+            ("nao-existe.pem", "não pôde ser lido"),
+            ("vazio.pem", "não tem nenhum certificado PEM válido"),
+            ("lixo.pem", "não serve como CA"),
+        ] {
+            let err = Mailer::from_config(&smtps_config(dir.path(), 465, Some(file))).unwrap_err().to_string();
+            assert!(err.contains("mailer.smtp.ca_file") && err.contains(expected), "{file}: {err}");
+            assert!(!err.contains("nada aqui") && !err.contains("AAAA"), "o conteúdo do arquivo fica fora: {err}");
+        }
+        let err = boot_err(
+            "test",
+            &[
+                ("mailer.delivery", "smtp"),
+                ("mailer.smtp.host", "localhost"),
+                ("mailer.smtp.tls", "none"),
+                ("mailer.smtp.ca_file", "smtp-ca.pem"),
+            ],
+        );
+        assert!(err.contains("só vale com `mailer.smtp.tls = \"starttls\"`"), "{err}");
     }
 
     #[tokio::test]

@@ -430,6 +430,9 @@ pub struct SmtpSection {
     /// Aceita `tls = "none"` fora de `development` e `test`, só para um servidor da rede interna
     /// e sem autenticação (padrão `false`, ADR 0469), como o Mailpit de um Docker Compose.
     pub allow_insecure_plaintext: bool,
+    /// Arquivo PEM com as CAs em que o cliente confia no servidor (ADR 0476), relativo à raiz do
+    /// projeto; vazio (padrão) usa as raízes públicas embutidas. Com ele, só essas CAs valem.
+    pub ca_file: String,
     pub username: String,
     /// Senha do SMTP; sensível, defina por `RORS__MAILER__SMTP__PASSWORD`.
     pub password: String,
@@ -444,6 +447,7 @@ impl Default for SmtpSection {
             port: 587,
             tls: "starttls".into(),
             allow_insecure_plaintext: false,
+            ca_file: String::new(),
             username: String::new(),
             password: String::new(),
             timeout: HumanDuration::from_secs(10),
@@ -458,6 +462,7 @@ impl fmt::Debug for SmtpSection {
             .field("port", &self.port)
             .field("tls", &self.tls)
             .field("allow_insecure_plaintext", &self.allow_insecure_plaintext)
+            .field("ca_file", &self.ca_file)
             .field("username", &self.username)
             .field("password", &if self.password.is_empty() { "" } else { "****" })
             .field("timeout", &self.timeout)
@@ -2108,6 +2113,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.ca_file",
+        description: "Arquivo PEM com as CAs em que o mailer confia no servidor SMTP (ADR 0476), para um servidor com certificado de uma CA própria; relativo à raiz do projeto. Vazio (padrão): as raízes públicas embutidas. Com ele, só as CAs do arquivo valem, com `tls = \"starttls\"` ou `\"tls\"`. Conferido no boot: o arquivo precisa ter ao menos um certificado que sirva como CA, e a chave é recusada com `tls = \"none\"`.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "mailer.smtp.allow_insecure_plaintext",
@@ -4748,6 +4761,19 @@ mod tests {
         let vars = vec![("RORS__MAILER__SMTP__ALLOW_INSECURE_PLAINTEXT", "true")];
         assert!(loader(&dir).env_vars(vars).load().unwrap().framework().mailer.smtp.allow_insecure_plaintext);
         let key = "mailer.smtp.allow_insecure_plaintext";
+        assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
+    }
+
+    /// ADR 0476: sem `ca_file`, as raízes públicas; com ele, o caminho do arquivo.
+    #[test]
+    fn smtp_ca_file_is_empty_by_default_and_can_be_set() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().mailer.smtp.ca_file.is_empty());
+        let dir = project(&[("rors.toml", "[mailer.smtp]\nca_file = \"config/smtp-ca.pem\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().mailer.smtp.ca_file, "config/smtp-ca.pem");
+        let vars = vec![("RORS__MAILER__SMTP__CA_FILE", "/etc/ca.pem")];
+        assert_eq!(loader(&dir).env_vars(vars).load().unwrap().framework().mailer.smtp.ca_file, "/etc/ca.pem");
+        let key = "mailer.smtp.ca_file";
         assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
     }
 
