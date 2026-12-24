@@ -99,13 +99,16 @@ impl Migrator {
 
     /// Estado de cada migration conhecida pelo código ou registrada no banco, por versão.
     ///
+    /// Só lê: sem a tabela de controle, todas as migrations do código estão pendentes. Não
+    /// cria a tabela nem espera o lock de quem está migrando, porque o `/ready` chama isto a cada
+    /// sonda, inclusive na versão antiga enquanto a nova migra.
+    ///
     /// # Errors
     ///
     /// `RORS-DB-003` se o banco estiver inacessível.
     pub async fn status(&self) -> Result<Vec<MigrationInfo>, DbError> {
-        self.ensure_table().await?;
-        let mut applied: BTreeMap<i64, AppliedRow> =
-            self.applied().await?.into_iter().map(|row| (row.version, row)).collect();
+        let rows = if self.table_exists().await? { self.applied().await? } else { Vec::new() };
+        let mut applied: BTreeMap<i64, AppliedRow> = rows.into_iter().map(|row| (row.version, row)).collect();
         let mut out: Vec<MigrationInfo> = self
             .migrations
             .iter()
@@ -133,6 +136,7 @@ impl Migrator {
     /// (`RORS-DB-009`), falha de uma migration (`RORS-DB-007`, só ela é desfeita; as anteriores
     /// do lote ficam aplicadas) ou banco inacessível (`RORS-DB-003`).
     pub async fn migrate(&self) -> Result<Vec<MigrationInfo>, DbError> {
+        self.ensure_table().await?;
         let status = self.status().await?;
         let missing: Vec<i64> =
             status.iter().filter(|m| m.state == MigrationState::MissingFromCode).map(|m| m.version).collect();
@@ -184,6 +188,7 @@ impl Migrator {
     /// definição inválida (`RORS-DB-009`), falha ao desfazer (`RORS-DB-007`) ou banco
     /// inacessível (`RORS-DB-003`).
     pub async fn rollback(&self, steps: u32) -> Result<Vec<MigrationInfo>, DbError> {
+        self.ensure_table().await?;
         let status = self.status().await?;
         let targets: Vec<&MigrationInfo> = status
             .iter()
@@ -302,6 +307,24 @@ impl Migrator {
         let mut tx = self.begin_locked().await?;
         tx.execute_script(ddl).await.map_err(|e| DbError::driver("criação de rors_schema_migrations", e))?;
         tx.commit().await
+    }
+
+    /// Se a tabela de controle existe, sem transação nem lock (no PostgreSQL, no `search_path`,
+    /// onde o `CREATE TABLE` a criaria).
+    async fn table_exists(&self) -> Result<bool, DbError> {
+        let found: Result<bool, sqlx::Error> = match &self.db.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rors_schema_migrations')",
+            )
+            .fetch_one(p)
+            .await,
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => {
+                sqlx::query_scalar("SELECT to_regclass('\"rors_schema_migrations\"') IS NOT NULL").fetch_one(p).await
+            }
+        };
+        found.map_err(|e| DbError::driver("leitura de rors_schema_migrations", e))
     }
 
     async fn applied(&self) -> Result<Vec<AppliedRow>, DbError> {
