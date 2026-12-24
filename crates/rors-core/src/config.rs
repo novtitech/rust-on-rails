@@ -1401,6 +1401,33 @@ pub struct DatabaseSection {
     /// Quanto uma migration espera por um lock de tabela no PostgreSQL antes de desistir
     /// (`lock_timeout`, ADR 0339). `0s` desliga.
     pub migration_lock_timeout: HumanDuration,
+    /// Modo do journal dos bancos SQLite em arquivo (ADR 0473). `wal` (padrão): quem lê não
+    /// espera quem escreve. Não se aplica ao SQLite em memória nem ao PostgreSQL.
+    pub sqlite_journal_mode: SqliteJournalMode,
+}
+
+/// Modo do journal do SQLite em arquivo (`PRAGMA journal_mode`, ADR 0473).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum SqliteJournalMode {
+    /// *Write-ahead log*: leituras e uma escrita ao mesmo tempo, com os arquivos `-wal` e `-shm`
+    /// ao lado do banco. Exige o banco num disco local (não funciona em sistema de arquivos de rede).
+    #[default]
+    Wal,
+    /// O journal de reversão do SQLite: quem escreve tranca o arquivo e quem lê espera.
+    Delete,
+}
+
+impl SqliteJournalMode {
+    /// O valor do `PRAGMA journal_mode`.
+    #[must_use]
+    pub fn as_pragma(self) -> &'static str {
+        match self {
+            Self::Wal => "WAL",
+            Self::Delete => "DELETE",
+        }
+    }
 }
 
 /// O que fazer com um provável N+1 numa requisição (ADR 0036).
@@ -1445,6 +1472,7 @@ impl Default for DatabaseSection {
             n_plus_one: NPlusOneMode::Auto,
             n_plus_one_threshold: 5,
             migration_lock_timeout: HumanDuration::from_secs(10),
+            sqlite_journal_mode: SqliteJournalMode::Wal,
         }
     }
 }
@@ -1474,6 +1502,7 @@ impl fmt::Debug for DatabaseSection {
             .field("n_plus_one", &self.n_plus_one)
             .field("n_plus_one_threshold", &self.n_plus_one_threshold)
             .field("migration_lock_timeout", &self.migration_lock_timeout)
+            .field("sqlite_journal_mode", &self.sqlite_journal_mode)
             .finish()
     }
 }
@@ -2426,6 +2455,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: true,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "database.sqlite_journal_mode",
+        description: "Modo do journal dos bancos SQLite em arquivo (ADR 0473), aplicado a cada conexão (`PRAGMA journal_mode`). `wal` (padrão): quem lê não espera quem escreve, e uma conexão aberta antes de uma migration enxerga as tabelas novas mesmo com outra conexão escrevendo; cria os arquivos `-wal` e `-shm` ao lado do banco e exige disco local (não funciona em sistema de arquivos de rede). `delete`: o journal de reversão, em que quem escreve tranca o arquivo. Um banco existente muda de modo na primeira conexão. Não se aplica ao SQLite em memória nem ao PostgreSQL.",
+        kind: "string (`wal`, `delete`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "database.sticky_reads",
@@ -4536,6 +4573,20 @@ mod tests {
         assert_eq!(off.framework().database.sticky_reads.as_duration(), std::time::Duration::ZERO);
         let err = loader(&dir).set("database.sticky_reads", "6m").load().unwrap_err().to_string();
         assert!(err.contains("database.sticky_reads"), "{err}");
+    }
+
+    /// ADR 0473: o SQLite em arquivo usa WAL por padrão, `delete` volta ao journal de reversão e
+    /// outro modo é recusado.
+    #[test]
+    fn sqlite_journal_mode_defaults_to_wal_and_can_be_delete() {
+        assert_eq!(DatabaseSection::default().sqlite_journal_mode, SqliteJournalMode::Wal);
+        let dir = project(&[("rors.toml", "[database]\nsqlite_journal_mode = \"delete\"\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().database.sqlite_journal_mode, SqliteJournalMode::Delete);
+        let wal = loader(&dir).set("database.sqlite_journal_mode", "wal").load().unwrap();
+        assert_eq!(wal.framework().database.sqlite_journal_mode.as_pragma(), "WAL");
+        let err = loader(&dir).set("database.sqlite_journal_mode", "memory").load().unwrap_err().to_string();
+        assert!(err.contains("sqlite_journal_mode"), "{err}");
     }
 
     /// ADR 0339: a espera por lock das migrations vale 10s por padrão, `0s` desliga e passa de

@@ -450,7 +450,13 @@ fn build_pool(dialect: Dialect, section: &DatabaseSection, root: &Path, masked: 
                     std::fs::create_dir_all(dir)
                         .map_err(|e| DbError::driver(format!("criação do diretório {}", dir.display()), e))?;
                 }
-                options = options.filename(file).create_if_missing(true);
+                // WAL por padrão (ADR 0473): no journal de reversão, uma conexão com o schema de
+                // antes de uma migration não consegue conferi-lo enquanto outra escreve e responde
+                // `no such table`.
+                options = options
+                    .filename(file)
+                    .create_if_missing(true)
+                    .pragma("journal_mode", section.sqlite_journal_mode.as_pragma());
             }
             Ok(Pool::Sqlite(pool_options(section).connect_lazy_with(options)))
         }
