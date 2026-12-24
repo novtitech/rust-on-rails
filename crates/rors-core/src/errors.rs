@@ -99,6 +99,16 @@ catalog! {
         "Guarde na sessão só identificadores e preferências pequenas; dados maiores ficam no banco, referenciados pelo id.";
     "RORS-AUTH-008", "docs/09-seguranca.md", "O gerador de números aleatórios do sistema operacional falhou ao criar um token.",
         "Confira se o processo tem acesso à fonte de aleatoriedade do sistema (`getrandom`, `/dev/urandom`); o token não é gerado e a operação falha fechada.";
+    "RORS-CACHE-001", "docs/03-arquitetura-interna.md", "`[cache]` inválida: `store` fora de `memory` e `null`, `max_entries` fora de 1 a 10 milhões ou `max_value_bytes` fora de 1 byte a 64 MiB; a aplicação não sobe.",
+        "Use `cache.store = \"memory\"` (ou `\"null\"` para desligar) e limites dentro da faixa; `rors config explain cache.store` mostra cada chave.";
+    "RORS-CACHE-002", "docs/03-arquitetura-interna.md", "Chave de cache inválida: vazia, acima de 250 bytes ou com caracteres de controle.",
+        "Monte a chave com partes curtas e estáveis (`produtos:42:resumo`); para entrada longa do usuário, use um hash dela na chave, não o texto.";
+    "RORS-CACHE-003", "docs/03-arquitetura-interna.md", "Valor que não vira JSON, ou maior que `cache.max_value_bytes` depois de convertido.",
+        "Guarde no cache só dados pequenos e serializáveis (o resultado de uma consulta, não o arquivo); aumente `cache.max_value_bytes` se o limite for baixo para o caso.";
+    "RORS-CACHE-004", "docs/03-arquitetura-interna.md", "O valor guardado não corresponde ao tipo pedido no `get` (a mesma chave usada para tipos diferentes, ou o tipo mudou num deploy).",
+        "Use uma chave por tipo e inclua uma versão nela (`produtos:v2:42`) quando o formato mudar; o valor antigo vence pelo prazo.";
+    "RORS-CACHE-005", "docs/03-arquitetura-interna.md", "`ctx.cache()` chamado numa aplicação sem o cache.",
+        "Chame `.cache()` em `App::builder()` (com `[cache]` na configuração, ou os padrões).";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",

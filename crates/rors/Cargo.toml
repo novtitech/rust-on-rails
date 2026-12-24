@@ -20,6 +20,8 @@ rors-macros.workspace = true
 rors-mailer.workspace = true
 # Arquivos (ADR 0431): `.storage()` e `ctx.storage()`.
 rors-storage.workspace = true
+# Cache (ADR 0462): `.cache()` e `ctx.cache()`.
+rors-cache.workspace = true
 # Webhooks enviados (ADR 0426): a entrega vai pela fila de jobs, então só com um dialeto.
 rors-webhooks = { workspace = true, optional = true }
 rors-record = { workspace = true, optional = true }

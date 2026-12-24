@@ -1923,6 +1923,7 @@ dependencies = [
  "axum",
  "linkme",
  "rors-auth",
+ "rors-cache",
  "rors-contract",
  "rors-core",
  "rors-i18n",
@@ -1969,6 +1970,18 @@ dependencies = [
  "tokio",
  "toml",
  "tower",
+]
+
+[[package]]
+name = "rors-cache"
+version = "0.6.0"
+dependencies = [
+ "rors-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

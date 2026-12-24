@@ -484,6 +484,40 @@ pub mod storage {
     }
 }
 
+/// Cache de valores da aplicação (ADR 0462): `.cache()` no `App::builder()` e `ctx.cache()`
+/// nas actions e nos jobs, com valores em JSON e prazo, no serviço `memory` ou `null`.
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).cache()
+/// }
+///
+/// let total: u64 = ctx
+///     .cache()
+///     .fetch("produtos:total", std::time::Duration::from_secs(60), || async {
+///         Ok::<_, AppError>(Product::query().count(&ctx.db()).await?)
+///     })
+///     .await?;
+/// ```
+pub mod cache {
+    pub use rors_cache::{Cache, CacheError, CtxCacheExt, MAX_KEY_BYTES, MAX_TTL};
+
+    /// `.cache()` em [`AppBuilder`](crate::AppBuilder): registra o cache.
+    pub trait CacheExt: Sized {
+        /// Confere `[cache]` no boot e registra o [`Cache`] para `ctx.cache()`. Configuração
+        /// inválida impede o boot (`RORS-CACHE-001`).
+        fn cache(self) -> Self;
+    }
+
+    impl CacheExt for crate::AppBuilder {
+        fn cache(self) -> Self {
+            self.on_boot(rors_cache::install)
+        }
+    }
+}
+
 /// I18n com [Project Fluent](https://projectfluent.org) (ADR 0026): mensagens em
 /// `config/locales/<idioma>/*.ftl`, embutidas no binário e conferidas na compilação.
 ///
@@ -552,6 +586,7 @@ pub mod html {
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
+    pub use crate::cache::{CacheExt as _, CtxCacheExt as _};
     pub use crate::i18n::{CtxI18nExt as _, I18nExt as _, Locale};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform, subscriber};

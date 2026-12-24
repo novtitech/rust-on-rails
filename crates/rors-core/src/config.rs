@@ -39,6 +39,7 @@ pub const FRAMEWORK_SECTIONS: &[&str] = &[
     "webhooks",
     "outgoing_webhooks",
     "storage",
+    "cache",
 ];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
@@ -83,6 +84,27 @@ pub struct FrameworkConfig {
     pub outgoing_webhooks: BTreeMap<String, OutgoingWebhookSection>,
     /// Arquivos guardados pela aplicação (`[storage]`, ADR 0431).
     pub storage: StorageSection,
+    /// Cache de valores da aplicação (`[cache]`, ADR 0462).
+    pub cache: CacheSection,
+}
+
+/// O cache da aplicação, `[cache]` (ADR 0462), conferido pelo `.cache()` no boot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CacheSection {
+    /// `memory` (padrão), na memória do processo, ou `null`, que não guarda nada.
+    pub store: String,
+    /// Mais valores guardados ao mesmo tempo no `memory` (padrão 10 000).
+    pub max_entries: usize,
+    /// Maior valor aceito, em bytes, depois de convertido em JSON (padrão 1 MiB).
+    pub max_value_bytes: usize,
+}
+
+impl Default for CacheSection {
+    fn default() -> Self {
+        Self { store: "memory".into(), max_entries: 10_000, max_value_bytes: 1024 * 1024 }
+    }
 }
 
 /// Onde a aplicação guarda arquivos, `[storage]` (ADR 0431), conferida pelo `.storage()` no boot.
@@ -1840,6 +1862,30 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: false,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "cache.store",
+        description: "Onde o `.cache()` guarda os valores (ADR 0462): `memory` (padrão), na memória do processo, que cada instância tem a sua e perde ao reiniciar; ou `null`, que não guarda nada (todo `fetch` calcula de novo), para desligar o cache sem mudar o código. Outro valor impede o boot (`RORS-CACHE-001`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.max_entries",
+        description: "Mais valores guardados ao mesmo tempo no `memory` (padrão `10000`, de 1 a 10 milhões). Cheio, o cache tira primeiro os vencidos e depois os que venceriam antes. Fora da faixa impede o boot (`RORS-CACHE-001`).",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.max_value_bytes",
+        description: "Maior valor aceito, em bytes, depois de convertido em JSON (padrão `1048576`, 1 MiB; de 1 byte a 64 MiB). Um valor maior não é guardado: `put` recusa com `RORS-CACHE-003`, e `fetch` devolve o valor calculado sem guardá-lo. Fora da faixa impede o boot (`RORS-CACHE-001`).",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "storage.service",
@@ -3926,6 +3972,26 @@ mod tests {
         assert_eq!(loader(&dir).load().unwrap().framework().frontend.budget.measure, BudgetMeasure::Gzip);
         let dir = project(&[("rors.toml", "[frontend.budget]\nmeasure = \"brotli\"\n")]);
         assert!(loader(&dir).load().is_err(), "uma medida desconhecida é recusada");
+    }
+
+    #[test]
+    fn cache_has_safe_defaults_and_takes_overrides() {
+        let dir = project(&[]);
+        let cache = loader(&dir).load().unwrap().framework().cache.clone();
+        assert_eq!(cache, CacheSection::default());
+        assert_eq!((cache.store.as_str(), cache.max_entries, cache.max_value_bytes), ("memory", 10_000, 1024 * 1024));
+
+        let dir = project(&[("rors.toml", "[cache]\nmax_entries = 50\n")]);
+        let vars = vec![("RORS__CACHE__STORE", "null"), ("RORS__CACHE__MAX_VALUE_BYTES", "2048")];
+        let cache = loader(&dir).env_vars(vars).load().unwrap().framework().cache.clone();
+        assert_eq!((cache.store.as_str(), cache.max_entries, cache.max_value_bytes), ("null", 50, 2048));
+        for key in ["cache.store", "cache.max_entries", "cache.max_value_bytes"] {
+            assert!(Config::explain(key).is_some(), "{key}");
+            assert!(!Config::is_sensitive(key), "{key}");
+        }
+        let dir = project(&[("rors.toml", "[cache]\nttl = \"1m\"\n")]);
+        let err = loader(&dir).load().unwrap_err().to_string();
+        assert!(err.contains("ttl"), "um campo desconhecido é recusado: {err}");
     }
 
     #[test]
