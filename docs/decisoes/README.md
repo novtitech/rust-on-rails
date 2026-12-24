@@ -474,4 +474,5 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0469](0469-smtp-sem-tls-na-rede-interna.md) | SMTP sem TLS na rede interna (`mailer.smtp.allow_insecure_plaintext`, sem senha) e a regra comum `rors_core::net::is_internal_host` | Proposta |
 | [0470](0470-email-no-compose-do-coolify.md) | E-mail no compose do Coolify (SMTP obrigatório com `.mailer()`, `--with-mailpit` com a interface protegida por senha) | Proposta |
 | [0471](0471-proxies-confiaveis-no-compose-do-coolify.md) | Proxies confiáveis no compose do Coolify (o `web` confia no `X-Forwarded-For` das redes privadas) | Proposta |
+| [0472](0472-endpoint-publico-das-urls-assinadas.md) | Endpoint público das URLs assinadas do S3 (`storage.s3.public_endpoint`, assinadas para o host que o navegador usa) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

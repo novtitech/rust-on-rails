@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `storage.s3.public_endpoint` (ADR 0472): o endereço do bucket nas URLs assinadas, que o navegador usa, assinadas para esse host; as operações do app seguem pelo `endpoint`. Com um bucket na rede interna (`allow_insecure_http`), devolve as URLs assinadas por um domínio `https://` que o proxy repassa ao bucket.
 - `rors deploy coolify`: o `web` confia no `X-Forwarded-For` das redes privadas, onde fica o proxy do Coolify, para o limite de requisições e o `ClientIp` verem o IP do cliente; a lista do projeto em `trusted_proxies`, se existir, vale (ADR 0471).
 - `rors deploy coolify`: com `.mailer()` no app, o compose leva o SMTP que `production` exige, pedindo no Coolify o remetente e o servidor que a configuração versionada não define; `--with-mailpit` sobe um Mailpit no recurso, com a interface protegida pelo usuário e a senha que o Coolify gera (ADR 0470).
 - `mailer.smtp.allow_insecure_plaintext` (ADR 0469): aceita `mailer.smtp.tls = "none"` em `production` para um servidor da rede interna sem autenticação, como o Mailpit de um Docker Compose. Padrão `false`; recusa `username` e `password` (a senha iria aberta) e avisa no log. A regra de host interno foi para `rors_core::net::is_internal_host`, comum ao S3 e ao SMTP.

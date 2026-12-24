@@ -44,6 +44,6 @@ Num self-hosting como o Coolify (ADR 0467), o bucket costuma ser um contêiner a
 
 ## Fora deste incremento
 
-- Um endpoint público para as URLs assinadas (`storage.s3.public_endpoint`), separado do endpoint interno.
+- Um endpoint público para as URLs assinadas (`storage.s3.public_endpoint`), separado do endpoint interno (chegou no [ADR 0472](0472-endpoint-publico-das-urls-assinadas.md)).
 - TLS com uma CA própria (`storage.s3.ca_file`).
 - O SeaweedFS no compose do `rors deploy coolify` (`--with-seaweedfs`).
