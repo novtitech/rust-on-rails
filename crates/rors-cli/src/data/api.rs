@@ -294,6 +294,18 @@ fn owned_api(root: &Path, names: &Names, body_fields: &[Field]) -> Result<OwnedA
             names.record
         );
     }
+    // As escritas da API reaproveitariam o `<Record>Input` sem conferir a pasta do dono de cada
+    // arquivo, que o `scaffold --owner` confere nas actions dele (ADR 0459).
+    // Pelos campos, não pelo texto do `actions.rs`: um `attachment` acrescentado à mão também conta.
+    if body_fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. })) {
+        bail!(
+            "`{}` tem dono e arquivo (`attachment`): a API com dono ainda não confere que cada chave é da pasta do \
+             dono, como as actions do `scaffold --owner`. Use as actions do scaffold, ou escreva a action da API \
+             chamando `{}_files_of` antes de gravar",
+            names.record,
+            names.table
+        );
+    }
     let fields: Vec<Field> = body_fields.iter().filter(|f| f.name != owner).cloned().collect();
     let refs = super::owned::references(root, names, &fields)?;
     Ok(OwnedApi { fields, refs })

@@ -2843,6 +2843,10 @@ fn attachment_fields_keep_a_checked_storage_key() {
         factories.contains("contract_key: format!(\"leases/contract/{n}.bin\"),"),
         "uma chave válida por linha, no prefixo do campo: {factories}"
     );
+    // Só com o arquivo, o `n` da chave ainda é usado: o parâmetro não pode virar `_n`.
+    model(root, &opts("Scan", &args(&["file:attachment"]), None), NOW + 1).unwrap().apply(root, false).unwrap();
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("pub fn scan_form(n: u32) -> ScanForm {"), "{factories}");
     api(root, &api_opts("Lease", "v1")).unwrap().apply(root, false).unwrap();
     let test = read(root, "tests/api_v1_leases.rs");
     assert!(test.contains("\"contract_key\": \"leases/contract/exemplo.pdf\""), "{test}");
@@ -3092,9 +3096,83 @@ fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
 
     let message = err(scaffold(root, &opts("Memo", &args(&["edit:attachment"]), None), NOW));
     assert!(message.contains("/<recurso>/{id}/edit"), "{message}");
+}
+
+/// Com dono, cada usuário envia para a própria pasta (`<tabela>/<campo>/<id>/`), o cadastro e a
+/// alteração só aceitam chaves dela, e só o dono baixa (ADR 0459).
+#[test]
+fn scaffold_with_an_owner_keeps_each_users_files_in_their_folder() {
+    let tmp = fullstack();
+    let root = tmp.path();
     auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
-    let message = err(scaffold_with(root, &opts("Note", &args(&["file:attachment"]), None), NOW, Owner::SignedInUser));
-    assert!(message.contains("ainda não gera o upload"), "{message}");
+    let fields = args(&["title:string", "photo:attachment{png}", "scan:attachment:null"]);
+    scaffold_with(root, &opts("Note", &fields, None), NOW, Owner::SignedInUser).unwrap().apply(root, false).unwrap();
+
+    let actions = read(root, "src/features/notes/actions.rs");
+    for expected in [
+        // Qualquer conta logada envia: o limite por IP vale no upload e no começo do envio direto.
+        "body_limit = \"26MiB\", skip_authz = \"cada usuário envia só para a própria pasta\", rate_limit = \"30/min\")]",
+        "name = \"notes.start_upload_photo\", skip_authz = \"cada usuário envia só para a própria pasta\", rate_limit = \"30/min\")]",
+        "name = \"notes.finish_upload_photo\", skip_authz = \"cada usuário envia só para a própria pasta\")]",
+        "let user = current_user(&ctx, &session).await?;\n    let prefix = format!(\"notes/photo/{}\", user.id.get());",
+        "put_upload_as(&prefix, part, NOTES_PHOTO_KINDS)",
+        "ctx.storage().finish_direct_upload(&prefix, &confirmation).await?",
+        // O download lê como a página de detalhe: o arquivo de outro usuário é `404`.
+        "-> Result<Response> {\n    let user = current_user(&ctx, &session).await?;\n    \
+         let note = Note::query().scoped::<NotePolicy>(&user).find(id, &ctx.db()).await?;\n    \
+         authorize!(manage_note(&user, &note))?;\n    let key = StorageKey::new(&note.photo_key)",
+        "pub(super) fn notes_files_of(owner: UserId, input: &NoteInput) -> Result<()> {",
+        "if let Err(message) = StorageKey::check_in(&input.photo_key, &format!(\"notes/photo/{}\", owner.get())) {",
+        "if let Some(key) = &input.scan_key\n        && let Err(message) = StorageKey::check_in(key, &format!(\"notes/scan/{}\", owner.get()))",
+        "    notes_files_of(user.id, &input)?;\n    let note = Note::create(input.into_form(user.id), &db).await?;",
+        "let owner = note.user_id;\n    notes_files_of(owner, &input)?;\n    let before = note.clone();\n    \
+         note.update(input.into_form(owner), &db).await?;\n    discard_replaced_notes_files(&ctx, &before, Some(&note)).await;",
+        "note.clone().delete(&db).await?;\n    discard_replaced_notes_files(&ctx, &note, None).await;",
+    ] {
+        assert!(actions.contains(expected), "falta {expected:?} em {actions}");
+    }
+
+    let test = read(root, "tests/notes.rs");
+    for expected in [
+        "use rors::storage::{CtxStorageExt as _, StorageKey};",
+        "fn valid_of(owner: i64) -> Value {",
+        "body[\"photo_key\"] = json!(format!(\"notes/photo/{owner}/exemplo.png\"));",
+        "let body = valid_of(ana_id);",
+        "async fn the_photo_files_belong_to_whoever_sent_them()",
+        "key.starts_with(&format!(\"notes/photo/{ana_id}/\"))",
+        "bia.post_json(confirm, &json!({\"key\": key})).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);",
+        "bia.get(&format!(\"/notes/{id}/photo\")).await.assert_status(StatusCode::NOT_FOUND);",
+        "assert!(problem[\"errors\"][\"photo_key\"].is_array(), \"{problem}\");",
+        // A pasta `7` não aceita a chave da pasta `70`.
+        "json!(format!(\"notes/photo/{ana_id}0/exemplo.png\"))",
+        "let res = ana.post_json(\"/notes\", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);",
+    ] {
+        assert!(test.contains(expected), "falta {expected:?} em {test}");
+    }
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("photo_key: format!(\"notes/photo/{}/{n}.png\", user_id.get()),"), "{factories}");
+
+    // A API com dono reaproveitaria o `NoteInput` sem conferir a pasta: recusada por ora.
+    let message = err(api(root, &api_opts("Note", "v1")));
+    assert!(message.contains("tem dono e arquivo") && message.contains("notes_files_of"), "{message}");
+
+    // Sem dono, num app com login, o download continua público: sem `session` sobrando, que o
+    // clippy do `rors verify` recusaria.
+    scaffold(root, &opts("Lease", &args(&["title:string", "file:attachment"]), None), NOW + 1)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    let actions = read(root, "src/features/leases/actions.rs");
+    assert!(
+        actions
+            .contains("pub async fn download_lease_file(ctx: Ctx, Path(id): Path<LeaseId>, range: Option<ByteRange>)"),
+        "{actions}"
+    );
+    assert!(
+        actions.contains("pub async fn upload_leases_file(ctx: Ctx, session: Session, mut form: Multipart)"),
+        "{actions}"
+    );
+    assert!(!actions.contains("rate_limit"), "sem dono, o upload segue a policy: {actions}");
 }
 
 #[test]

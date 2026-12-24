@@ -103,13 +103,6 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
     };
 
     let attachments = form_fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
-    if attachments && access == Access::Owned {
-        bail!(
-            "o scaffold com dono (`--owner` ou policy que recebe o registro) ainda não gera o upload de um \
-             `attachment`; gere sem o campo, ou use `rors generate resource`, em que a action recebe a chave do \
-             arquivo já gravado no storage"
-        );
-    }
 
     let refs = match access {
         Access::Owned => super::owned::references(root, &names, &form_fields)?,
@@ -128,21 +121,16 @@ pub fn scaffold_with(root: &Path, opts: &DataOpts<'_>, now: u64, owner: Owner) -
                 super::owned::actions(&names, &form_fields, &refs, &functions(&names)),
             )
         }
-        _ => {
-            let mut imports = action_imports(&names, access);
-            let mut code = actions(&names, access, &form_fields);
-            if attachments {
-                imports
-                    .push("use rors::storage::{DirectUpload, Upload, UploadConfirmation, UploadRequest};".to_owned());
-                if form_fields.iter().any(|f| matches!(&f.kind, Kind::Attachment { accept, .. } if !accept.is_empty()))
-                {
-                    imports.push("use rors::storage::FileKind;".to_owned());
-                }
-                code.push_str(&attachment_actions(&names, &form_fields, access));
-            }
-            (imports, code)
-        }
+        _ => (action_imports(&names, access), actions(&names, access, &form_fields)),
     };
+    let (mut imports, mut code) = (imports, code);
+    if attachments {
+        imports.push("use rors::storage::{DirectUpload, Upload, UploadConfirmation, UploadRequest};".to_owned());
+        if form_fields.iter().any(|f| matches!(&f.kind, Kind::Attachment { accept, .. } if !accept.is_empty())) {
+            imports.push("use rors::storage::FileKind;".to_owned());
+        }
+        code.push_str(&attachment_actions(&names, &form_fields, access));
+    }
     let mut content = merge(current.as_deref(), &imports, &code);
     if current.is_none() {
         let note = if access == Access::Owned { super::owned::ACTIONS_NOTE } else { ACTIONS_NOTE };
@@ -715,13 +703,34 @@ async fn discard_replaced_{table}_files(ctx: &Ctx, before: &{record}, after: Opt
     for field in fields {
         let Kind::Attachment { prefix, accept } = &field.kind else { continue };
         let (name, column) = (&field.name, field.column());
+        // Com dono, cada usuário envia para a própria pasta, `<prefixo>/<id>`, e o cadastro e a
+        // alteração só aceitam chaves dela (ADR 0459). Sem dono, o prefixo do campo.
+        let owned = access == Access::Owned;
+        let (guard, folder, target, authz, limited, download_session) = if owned {
+            (
+                format!(
+                    "let user = current_user(&ctx, &session).await?;\n    let prefix = format!(\"{prefix}/{{}}\", user.id.get());"
+                ),
+                format!(
+                    "`{prefix}/<id do usuário>/`, a pasta de quem envia: o cadastro e a alteração só aceitam\n/// chaves dela (ADR 0459)"
+                ),
+                "&prefix".to_owned(),
+                ", skip_authz = \"cada usuário envia só para a própria pasta\"",
+                // Qualquer conta logada envia: o limite por IP segura quem tenta encher o storage.
+                ", skip_authz = \"cada usuário envia só para a própria pasta\", rate_limit = \"30/min\"",
+                session,
+            )
+        } else {
+            let folder = format!("`{prefix}/`, o único prefixo que o changeset aceita");
+            (guard.clone(), folder, format!("\"{prefix}\""), "", "", "")
+        };
         // Com tipos aceitos, as três entradas conferem o conteúdo pelos primeiros bytes (ADR 0458).
         let (kinds, put, start, finish, accepted) = if accept.is_empty() {
             (
                 String::new(),
-                format!("put_upload(\"{prefix}\", part)"),
-                format!("start_direct_upload(\"{prefix}\", &request, std::time::Duration::from_secs(300))"),
-                format!("finish_direct_upload(\"{prefix}\", &confirmation)"),
+                format!("put_upload({target}, part)"),
+                format!("start_direct_upload({target}, &request, std::time::Duration::from_secs(300))"),
+                format!("finish_direct_upload({target}, &confirmation)"),
                 String::new(),
             )
         } else {
@@ -734,13 +743,25 @@ async fn discard_replaced_{table}_files(ctx: &Ctx, before: &{record}, after: Opt
                      const {constant}: &[FileKind] = &[{}];\n",
                     super::fields::file_kinds_code(accept)
                 ),
-                format!("put_upload_as(\"{prefix}\", part, {constant})"),
-                format!(
-                    "start_direct_upload_as(\"{prefix}\", &request, std::time::Duration::from_secs(300), {constant})"
-                ),
-                format!("finish_direct_upload_as(\"{prefix}\", &confirmation, {constant})"),
+                format!("put_upload_as({target}, part, {constant})"),
+                format!("start_direct_upload_as({target}, &request, std::time::Duration::from_secs(300), {constant})"),
+                format!("finish_direct_upload_as({target}, &confirmation, {constant})"),
                 format!(" Só aceita {labels}, pelo conteúdo, com `415` para o resto."),
             )
+        };
+        // Com dono, o download lê como a página de detalhe: só o dono, e o de outro usuário é `404`.
+        let (load, download_doc) = if owned {
+            (
+                format!(
+                    "let user = current_user(&ctx, &session).await?;\n    \
+                     let {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &ctx.db()).await?;\n    \
+                     authorize!({policy}(&user, &{var}))?;",
+                    policy = policy_fn(names)
+                ),
+                " Só o dono baixa:\n/// o arquivo de outro usuário responde `404`, como o registro (ADR 0459).",
+            )
+        } else {
+            (format!("let {var} = {record}::find(id, &ctx.db()).await?;"), "")
         };
         let key = if field.nullable {
             format!(
@@ -753,9 +774,9 @@ async fn discard_replaced_{table}_files(ctx: &Ctx, before: &{record}, after: Opt
         out.push_str(&format!(
             r#"{kinds}
 /// Recebe o arquivo de `{name}` no campo `file` do formulário e devolve a chave a gravar em
-/// `{column}`. O arquivo fica em `{prefix}/`, o único prefixo que o changeset aceita, e o
+/// `{column}`. O arquivo fica em {folder}, e o
 /// limite do corpo acompanha o `storage.max_object_bytes` padrão (25 MiB) com folga (ADR 0440).{accepted}
-#[action(POST "/{path}/uploads/{name}", name = "{table}.upload_{name}", body_limit = "26MiB")]
+#[action(POST "/{path}/uploads/{name}", name = "{table}.upload_{name}", body_limit = "26MiB"{limited})]
 pub async fn upload_{table}_{name}(ctx: Ctx, {session}mut form: Multipart) -> Result<Json<Upload>> {{
     {guard}
     while let Some(part) = form.next_part().await? {{
@@ -771,16 +792,16 @@ pub async fn upload_{table}_{name}(ctx: Ctx, {session}mut form: Multipart) -> Re
 /// Começa o envio direto de `{name}` ao bucket: devolve a chave e a URL do `PUT`, que aceita só
 /// o tamanho pedido e vale 5 minutos, ou `null` fora do serviço `s3`, e o arquivo vai pela action
 /// de upload (ADR 0454).
-#[action(POST "/{path}/uploads/{name}/direct", name = "{table}.start_upload_{name}")]
+#[action(POST "/{path}/uploads/{name}/direct", name = "{table}.start_upload_{name}"{limited})]
 pub async fn start_upload_{table}_{name}(ctx: Ctx, {session}Json(request): Json<UploadRequest>) -> Result<Json<Option<DirectUpload>>> {{
     {guard}
     let upload = ctx.storage().{start}?;
     Ok(Json(upload))
 }}
 
-/// Confirma o envio direto de `{name}`: confere que a chave é de `{prefix}/` e que o arquivo
+/// Confirma o envio direto de `{name}`: confere que a chave é de {folder}, e que o arquivo
 /// chegou, e devolve a chave a gravar em `{column}` (ADR 0454).
-#[action(POST "/{path}/uploads/{name}/confirm", name = "{table}.finish_upload_{name}")]
+#[action(POST "/{path}/uploads/{name}/confirm", name = "{table}.finish_upload_{name}"{authz})]
 pub async fn finish_upload_{table}_{name}(ctx: Ctx, {session}Json(confirmation): Json<UploadConfirmation>) -> Result<Json<Upload>> {{
     {guard}
     Ok(Json(ctx.storage().{finish}.await?))
@@ -788,10 +809,10 @@ pub async fn finish_upload_{table}_{name}(ctx: Ctx, {session}Json(confirmation):
 
 /// O arquivo de `{name}`. No serviço `s3`, redireciona para uma URL pré-assinada que vale 5
 /// minutos, e o navegador baixa direto do bucket (ADR 0450); no `disk` e no `memory`, serve
-/// daqui, com `Range` para retomar o download (ADR 0440).
+/// daqui, com `Range` para retomar o download (ADR 0440).{download_doc}
 #[action(GET "/{path}/{{id}}/{name}", name = "{table}.download_{name}")]
-pub async fn download_{var}_{name}(ctx: Ctx, Path(id): Path<{record}Id>, range: Option<ByteRange>) -> Result<Response> {{
-    let {var} = {record}::find(id, &ctx.db()).await?;
+pub async fn download_{var}_{name}(ctx: Ctx, {download_session}Path(id): Path<{record}Id>, range: Option<ByteRange>) -> Result<Response> {{
+    {load}
     {key}.map_err(|e| AppError::internal(e.to_string()))?;
     let filename = match key.extension() {{
         Some(ext) => format!("{name}-{{id}}.{{ext}}"),
@@ -1522,7 +1543,7 @@ async fn the_{name}_upload_stores_the_file_that_the_download_serves() {{
 }
 
 /// Os auxiliares dos testes de `attachment`: o formulário do upload e a consulta ao storage.
-const ATTACHMENT_TEST_HELPERS: &str = r#"
+pub(super) const ATTACHMENT_TEST_HELPERS: &str = r#"
 /// Um formulário multipart com `file` (chamado `file_name`) no campo `file`, para a action de
 /// upload `uri`.
 fn upload_form(uri: &str, file_name: &str, file: &[u8]) -> Request<Body> {
