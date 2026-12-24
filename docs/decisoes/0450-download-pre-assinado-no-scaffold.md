@@ -52,4 +52,4 @@ O [ADR 0449](0449-urls-pre-assinadas-do-s3.md) criou `presigned_download`. A fun
 ## Fora deste incremento
 
 - O mesmo redirecionamento no `scaffold` com dono, que ainda recusa o campo `attachment`.
-- O upload direto do navegador ao bucket.
+- O upload direto do navegador ao bucket (a API chegou no [ADR 0453](0453-envio-direto-ao-bucket.md); o uso no `scaffold` continua fora).

@@ -73,7 +73,7 @@ A assinatura já é própria ([ADR 0442](0442-assinatura-sigv4-propria.md)); fal
 
 ## Fora deste incremento
 
-- URLs pré-assinadas para envio direto do navegador ao bucket (`PUT` ou `POST` com política), que pedem a confirmação do envio na aplicação.
+- URLs pré-assinadas para envio direto do navegador ao bucket (`PUT` ou `POST` com política), que pedem a confirmação do envio na aplicação (chegou no [ADR 0453](0453-envio-direto-ao-bucket.md)).
 - Um atalho que redireciona ou serve conforme o serviço, e o uso no `scaffold` dos campos `attachment` (o uso no `scaffold` chegou no [ADR 0450](0450-download-pre-assinado-no-scaffold.md), sem atalho).
 - Outros parâmetros `response-*` (`response-content-type`).
 - Credenciais temporárias (STS): quando chegarem, o `presign` precisa levar o `X-Amz-Security-Token`, e o prazo efetivo passa a ser o menor entre o pedido e a validade da credencial.
