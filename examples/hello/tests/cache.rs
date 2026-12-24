@@ -101,6 +101,21 @@ fn sqlite_url(dir: &tempfile::TempDir) -> String {
     format!("sqlite://{}?mode=rwc", dir.path().join("app.sqlite3").display())
 }
 
+const METRICS_TOKEN: &str = "token-de-teste-com-mais-de-32-caracteres";
+
+/// O valor de uma série do `/metrics`, ou 0 se ela ainda não aparece.
+async fn metric(app: &TestApp, series: &str) -> f64 {
+    let req = rors::axum::http::Request::builder()
+        .uri("/metrics")
+        .header("authorization", format!("Bearer {METRICS_TOKEN}"))
+        .body(rors::axum::body::Body::empty())
+        .expect("requisição");
+    let text = app.request(req).await.text();
+    text.lines()
+        .find_map(|line| line.strip_prefix(series).map(str::trim))
+        .map_or(0.0, |value| value.parse().expect("número"))
+}
+
 async fn rows(app: &TestApp) -> i64 {
     rors::sql!("SELECT COUNT(*) FROM rors_cache").fetch_scalar::<i64>(&app.ctx().db()).await.expect("conta")
 }
@@ -254,13 +269,16 @@ async fn a_slow_database_cache_gives_up_after_cache_timeout() {
         // No journal de reversão, a trava exclusiva segura também as leituras.
         .set("database.sqlite_journal_mode", "delete")
         .set("cache.store", "database")
-        .set("cache.timeout", "200ms");
+        .set("cache.timeout", "200ms")
+        .set("metrics.token", METRICS_TOKEN);
     let app = TestApp::new(builder.cache());
     let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("`.database()` registra a administração");
     admin.migrate().await.expect("migrations do exemplo aplicam");
     let cache = app.ctx().cache();
     cache.put("lento", &1_u64, Duration::from_secs(60)).await.expect("guarda com o banco livre");
 
+    let reads_before = metric(&app, r#"rors_cache_reads_total{result="timeout"}"#).await;
+    let writes_before = metric(&app, r#"rors_cache_writes_total{result="timeout"}"#).await;
     let pool = app.ctx().db().as_sqlite().expect("o hello testa em SQLite").clone();
     let mut locker = pool.acquire().await.expect("conexão");
     rors::record::sqlx::raw_sql("BEGIN EXCLUSIVE").execute(&mut *locker).await.expect("trava o arquivo");
@@ -281,6 +299,11 @@ async fn a_slow_database_cache_gives_up_after_cache_timeout() {
 
     rors::record::sqlx::raw_sql("ROLLBACK").execute(&mut *locker).await.expect("solta o arquivo");
     drop(locker);
+    // ADR 0480: o `get` e a leitura do `fetch` estouram o prazo; o `put` também, e o `fetch` que
+    // não leu não grava.
+    let reads = metric(&app, r#"rors_cache_reads_total{result="timeout"}"#).await - reads_before;
+    let writes = metric(&app, r#"rors_cache_writes_total{result="timeout"}"#).await - writes_before;
+    assert!(reads >= 2.0 && writes >= 1.0, "prazos no `/metrics`: {reads} leituras, {writes} gravações");
     assert_eq!(cache.get::<u64>("lento").await.expect("lê com o banco livre"), Some(1), "nada mudou na trava");
 }
 

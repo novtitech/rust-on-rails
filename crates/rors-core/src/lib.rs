@@ -4,6 +4,7 @@
 pub mod actor;
 pub mod admin;
 pub mod app_metrics;
+pub mod cache_metrics;
 pub mod config;
 mod ctx;
 pub mod db_metrics;

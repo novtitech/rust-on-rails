@@ -26,7 +26,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rors_core::{Config, Ctx, Services};
+use rors_core::{Config, Ctx, Services, cache_metrics};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
@@ -265,7 +265,7 @@ impl Cache {
             Store::Memory(memory) => memory.lock().unwrap_or_else(PoisonError::into_inner).remove(key, Instant::now()),
             Store::Null => false,
             #[cfg(any(feature = "sqlite", feature = "postgres"))]
-            Store::Database(database) => self.within("apagar", key, database.delete(key, now_ms())).await?,
+            Store::Database(database) => self.within(Op::Delete, key, database.delete(key, now_ms())).await?,
         })
     }
 
@@ -301,15 +301,17 @@ impl Cache {
     }
 
     async fn read(&self, key: &str) -> Result<Option<Arc<[u8]>>, CacheError> {
-        Ok(match &self.store {
+        let found = match &self.store {
             Store::Memory(memory) => memory.lock().unwrap_or_else(PoisonError::into_inner).get(key, Instant::now()),
             Store::Null => None,
             #[cfg(any(feature = "sqlite", feature = "postgres"))]
             Store::Database(database) => {
-                let json = self.within("ler", key, database.get(key, now_ms())).await?;
+                let json = self.within(Op::Read, key, database.get(key, now_ms())).await?;
                 json.map(|json| Arc::from(json.into_bytes()))
             }
-        })
+        };
+        cache_metrics::record_read(if found.is_some() { cache_metrics::Read::Hit } else { cache_metrics::Read::Miss });
+        Ok(found)
     }
 
     async fn write(&self, key: &str, bytes: Arc<[u8]>, ttl: Duration) -> Result<(), CacheError> {
@@ -322,7 +324,9 @@ impl Cache {
                 let now = Instant::now();
                 let expires = now.checked_add(ttl).unwrap_or(now);
                 memory.lock().unwrap_or_else(PoisonError::into_inner).insert(key, bytes, now, expires);
+                cache_metrics::record_write(cache_metrics::Write::Stored);
             }
+            // O `null` não guarda nada, e não conta gravações.
             Store::Null => {}
             #[cfg(any(feature = "sqlite", feature = "postgres"))]
             Store::Database(database) => {
@@ -333,32 +337,74 @@ impl Cache {
                 })?;
                 let now = now_ms();
                 let expires = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
-                self.within("guardar", key, database.put(key, json, now, expires)).await?;
+                self.within(Op::Write, key, database.put(key, json, now, expires)).await?;
+                cache_metrics::record_write(cache_metrics::Write::Stored);
             }
         }
         Ok(())
     }
 
-    /// `op` dentro de `cache.timeout` (ADR 0479): estourado, a operação é abandonada e dá
-    /// `RORS-CACHE-006`, como uma falha do banco.
+    /// `work` dentro de `cache.timeout` (ADR 0479): estourado, a operação é abandonada e dá
+    /// `RORS-CACHE-006`, como uma falha do banco. A falha e o prazo contam no `/metrics`
+    /// (ADR 0480).
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     async fn within<T>(
         &self,
-        action: &'static str,
+        op: Op,
         key: &str,
-        op: impl Future<Output = Result<T, rors_record::DbError>>,
+        work: impl Future<Output = Result<T, rors_record::DbError>>,
     ) -> Result<T, CacheError> {
-        match tokio::time::timeout(self.timeout, op).await {
-            Ok(result) => result.map_err(|e| failed(action, key, e)),
-            Err(_) => Err(CacheError::Store {
-                action,
-                key: key.to_owned(),
-                source: format!(
-                    "o banco não respondeu em {} (`cache.timeout`)",
-                    rors_core::HumanDuration::from_millis(u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX))
-                )
-                .into(),
+        let action = op.verb();
+        match tokio::time::timeout(self.timeout, work).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(e)) => {
+                op.count_failure(false);
+                Err(failed(action, key, e))
+            }
+            Err(_) => {
+                op.count_failure(true);
+                let timeout =
+                    rors_core::HumanDuration::from_millis(u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX));
+                let source = format!("o banco não respondeu em {timeout} (`cache.timeout`)").into();
+                Err(CacheError::Store { action, key: key.to_owned(), source })
+            }
+        }
+    }
+}
+
+/// Uma operação no serviço do `database`, para a mensagem de erro e o `/metrics`.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[derive(Clone, Copy)]
+enum Op {
+    Read,
+    Write,
+    Delete,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+impl Op {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Read => "ler",
+            Self::Write => "guardar",
+            Self::Delete => "apagar",
+        }
+    }
+
+    /// Conta a falha no `/metrics` (ADR 0480): leituras e gravações, o `delete` não.
+    fn count_failure(self, timed_out: bool) {
+        match self {
+            Self::Read => cache_metrics::record_read(if timed_out {
+                cache_metrics::Read::Timeout
+            } else {
+                cache_metrics::Read::Error
             }),
+            Self::Write => cache_metrics::record_write(if timed_out {
+                cache_metrics::Write::Timeout
+            } else {
+                cache_metrics::Write::Error
+            }),
+            Self::Delete => {}
         }
     }
 }

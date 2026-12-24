@@ -415,7 +415,29 @@ pub(crate) async fn collect(ctx: &Ctx, timeout: Duration) -> String {
         render_event_counters(&mut out, &events, &subscribers);
         render_webhook_counters(&mut out, &rors_core::webhook_metrics::snapshot());
     }
+    render_cache_counters(&mut out, &rors_core::cache_metrics::snapshot());
     out
+}
+
+/// Os contadores do cache deste processo (ADR 0480): leituras e gravações por resultado. Ficam
+/// de fora até a primeira leitura ou gravação.
+fn render_cache_counters(out: &mut String, stats: &rors_core::cache_metrics::CacheStats) {
+    if stats.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "# HELP rors_cache_reads_total Leituras do cache deste processo, por resultado.");
+    let _ = writeln!(out, "# TYPE rors_cache_reads_total counter");
+    for (result, count) in
+        [("hit", stats.hits), ("miss", stats.misses), ("error", stats.read_errors), ("timeout", stats.read_timeouts)]
+    {
+        let _ = writeln!(out, "rors_cache_reads_total{{result=\"{result}\"}} {count}");
+    }
+    let _ = writeln!(out, "# HELP rors_cache_writes_total Gravações do cache deste processo, por resultado.");
+    let _ = writeln!(out, "# TYPE rors_cache_writes_total counter");
+    for (result, count) in [("stored", stats.stored), ("error", stats.write_errors), ("timeout", stats.write_timeouts)]
+    {
+        let _ = writeln!(out, "rors_cache_writes_total{{result=\"{result}\"}} {count}");
+    }
 }
 
 /// Os contadores de jobs deste processo (ADR 0112): enfileirados, falhas e duração das
@@ -639,6 +661,31 @@ mod tests {
         cfg.token = token.into();
         cfg.allow_networks = vec!["127.0.0.0/8".into()];
         MetricsAccess::from_config(&cfg, &["127.0.0.2".into()]).unwrap()
+    }
+
+    #[test]
+    fn cache_counters_render_by_result_and_stay_out_until_used() {
+        let mut out = String::new();
+        render_cache_counters(&mut out, &rors_core::cache_metrics::CacheStats::default());
+        assert_eq!(out, "", "sem leituras nem gravações, nada");
+
+        let mut stats = rors_core::cache_metrics::CacheStats::default();
+        (stats.hits, stats.misses, stats.read_errors, stats.read_timeouts) = (5, 3, 2, 1);
+        (stats.stored, stats.write_errors, stats.write_timeouts) = (4, 6, 7);
+        render_cache_counters(&mut out, &stats);
+        for line in [
+            "# TYPE rors_cache_reads_total counter",
+            r#"rors_cache_reads_total{result="hit"} 5"#,
+            r#"rors_cache_reads_total{result="miss"} 3"#,
+            r#"rors_cache_reads_total{result="error"} 2"#,
+            r#"rors_cache_reads_total{result="timeout"} 1"#,
+            "# TYPE rors_cache_writes_total counter",
+            r#"rors_cache_writes_total{result="stored"} 4"#,
+            r#"rors_cache_writes_total{result="error"} 6"#,
+            r#"rors_cache_writes_total{result="timeout"} 7"#,
+        ] {
+            assert!(out.lines().any(|l| l == line), "falta `{line}`:\n{out}");
+        }
     }
 
     #[test]
